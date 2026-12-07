@@ -113,7 +113,10 @@ impl Editor {
             return Ok(());
         }
         let previous = self.scene.document().clone();
-        let revision = self.revision.checked_add(1).ok_or_else(|| Error("scene revision exhausted".into()))?;
+        let revision = self
+            .revision
+            .checked_add(1)
+            .ok_or_else(|| Error("scene revision exhausted".into()))?;
         self.scene.replace(document)?;
         self.revision = revision;
         remember(&mut self.undo, previous);
@@ -169,7 +172,10 @@ impl Editor {
             return Ok(());
         };
         let previous = self.scene.document().clone();
-        let revision = self.revision.checked_add(1).ok_or_else(|| Error("scene revision exhausted".into()))?;
+        let revision = self
+            .revision
+            .checked_add(1)
+            .ok_or_else(|| Error("scene revision exhausted".into()))?;
         self.scene.replace(document)?;
         self.revision = revision;
         self.undo.pop_back();
@@ -182,7 +188,10 @@ impl Editor {
             return Ok(());
         };
         let previous = self.scene.document().clone();
-        let revision = self.revision.checked_add(1).ok_or_else(|| Error("scene revision exhausted".into()))?;
+        let revision = self
+            .revision
+            .checked_add(1)
+            .ok_or_else(|| Error("scene revision exhausted".into()))?;
         self.scene.replace(document)?;
         self.revision = revision;
         self.redo.pop_back();

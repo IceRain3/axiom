@@ -2,7 +2,11 @@
 //! The window thread processes at most one outstanding request per wake.
 use super::Desktop;
 use axiom_core::{Engine, Error, Result};
-use axiom_editor::{live::{self, LiveState, Visual}, live_scene::SceneState, Editor};
+use axiom_editor::{
+    live::{self, LiveState, Visual},
+    live_scene::SceneState,
+    Editor,
+};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::io::{self, BufRead, Read, Write};
@@ -170,12 +174,26 @@ impl Desktop {
                 .expect("live state")
                 .sync(visual.clone(), self.appearance_assets(), editable);
             let revision = self.editor.revision();
-            let state = control.engine.services_mut().get_mut::<SceneState>().expect("scene state");
-            state.editor = Some(std::mem::replace(&mut self.editor, Editor::new(axiom_scene::Scene::default())));
+            let state = control
+                .engine
+                .services_mut()
+                .get_mut::<SceneState>()
+                .expect("scene state");
+            state.editor = Some(std::mem::replace(
+                &mut self.editor,
+                Editor::new(axiom_scene::Scene::default()),
+            ));
             state.assets = self.assets.keys().cloned().collect();
             state.editable = editable;
             let reply = dispatch(&mut control.engine, envelope.request);
-            self.editor = control.engine.services_mut().get_mut::<SceneState>().expect("scene state").editor.take().expect("attached editor");
+            self.editor = control
+                .engine
+                .services_mut()
+                .get_mut::<SceneState>()
+                .expect("scene state")
+                .editor
+                .take()
+                .expect("attached editor");
             if self.editor.revision() != revision {
                 self.select(self.selected);
                 self.status = "External scene transaction applied".into();
