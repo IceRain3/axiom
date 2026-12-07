@@ -10,6 +10,7 @@ Axiom is a native Rust game engine whose capabilities are discoverable and exten
 - `axiom`: public facade and default capabilities.
 - `axiom-cli`: JSON-capable local command interface and persistent stdio session.
 - `axiom-runtime`: optional headless world plugin and fixed-step simulation.
+- `axiom-harness`: optional external agent orchestration; depends on core, never the reverse.
 
 The engine core depends on neither the CLI nor an agent harness. Service registration is staged before commit; a failed registration does not modify the registry. This is not a general transaction system: command execution can mutate state and is not automatically rolled back.
 
@@ -19,7 +20,7 @@ The control plane handles model sessions, discovery, permissions, observations a
 
 Runtime hot paths use native typed data and do not require JSON, reflection or dynamic agent calls. Reflection and command schemas describe selected interfaces, not arbitrary memory. Native plugins are trusted code. Untrusted extensions need a separate sandbox, capability checks and resource limits.
 
-Static Rust plugins are the initial extension mechanism. Dynamic ABI and hot reload are separate future specifications. The planned harness is optional and model-independent.
+Static Rust plugins are the initial extension mechanism. Dynamic ABI and hot reload are separate future specifications. The harness is optional and model-independent.
 
 ## First vertical slice
 
@@ -43,6 +44,12 @@ The built-in movement system runs first, followed by native function-pointer sys
 
 Checkpoints copy the world, registry, typed values, tick and system schedule. Rollback restores a copy without consuming the checkpoint, and preserves the high-water marks for entity and checkpoint IDs. A checkpoint does not restore other engine services, files, external effects or shared interior-mutable data in native custom types. Custom component authors must implement Clone with independent value semantics for rollback. Maximum four checkpoints; copies can be expensive in memory and time. No disk persistence or incremental snapshotting yet.
 
+## Agent harness
+
+The harness consumes a host-owned configuration and exposes only explicitly allowed command schemas. A replaceable model adapter receives the task and bounded recent observations and returns one structured decision. The session dispatches it to the core at a safe boundary and records a structured outcome. The host can require independent command-result checks on finish. A check failure returns feedback while turns remain; model claims alone do not mark a task verified.
+
+The current loop is synchronous and intended for headless development, not interactive frame execution. The raw local engine API is trusted; the agent-facing session is the policy boundary. The optional HTTP adapter is outside the engine and disabled by default. See [harness.md](harness.md) for protocol and limits.
+
 ## Current limitations
 
-No automatic schema validation, permissions, parallel scheduler, graphics, dynamic loading or model integration yet. Command handlers validate their own inputs. The stdio session is for a trusted local caller, not a network service; it has no input byte limit or timeouts. Single CLI calls start a fresh process. Plugin registration checks dependencies already loaded; it does not resolve them automatically. The ECS is a foundation, not an archetype-based general-purpose ECS; queries scan entity IDs and are intended for control-plane inspection.
+No automatic schema validation, engine-wide permissions, parallel scheduler, graphics or dynamic loading yet. Agent sessions have exact-command permissions but not fine-grained argument policies or an OS sandbox. Command handlers validate their own inputs. The stdio session is for a trusted local caller, not a network service; it has no input byte limit or timeouts. Single CLI calls start a fresh process. Plugin registration checks dependencies already loaded; it does not resolve them automatically. The ECS is a foundation, not an archetype-based general-purpose ECS; queries scan entity IDs and are intended for control-plane inspection.

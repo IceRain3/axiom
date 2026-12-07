@@ -20,12 +20,16 @@ Milestones are goals, not release dates.
 - [ ] Arbitrary runtime component schemas, joins and parallel scheduling
 - [ ] Memory benchmarks and reproducible performance results
 
-## Agent harness
+## Agent harness (current)
 - [x] Persistent stdio JSON Lines session and structured errors
-- [ ] Multi-session transport and lifecycle
-- [ ] Capability permissions and safe command boundaries
-- [ ] Pluggable model adapters and context assembly
-- [ ] Agent-driven test and verification loop
+- [x] Host-owned exact command allowlist and bounded decision turns
+- [x] Filtered model context, event log and pluggable Model interface
+- [x] Independent JSON Pointer finish checks and scripted offline scenario
+- [x] Optional Chat Completions HTTP adapter
+- [ ] Verify live provider compatibility and model quality benchmarks
+- [ ] Multi-session lifecycle, durable history and asynchronous frame-safe transport
+- [ ] Fine-grained capability permissions, OS sandbox and extensible verification
+- [ ] Dynamic plugin creation and build/test integration
 
 ## Graphics and beyond
 - [ ] Minimal renderer and input

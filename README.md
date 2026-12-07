@@ -45,7 +45,15 @@ The position will be approximately [60, 0]. See [the local protocol](docs/protoc
 
 ## Development status
 
-**Pre-alpha / v0.3 ECS foundation.** The runtime adds dense typed component columns, session-local component definitions, component queries, a sequential native system schedule and in-memory checkpoints. The built-in movement storage and v0.2 API remain compatible. Arbitrary runtime schemas, parallel scheduling, rendering, physics, model adapters, permission policies and the editor remain planned.
+**Pre-alpha / v0.4 Agent Harness.** The engine now has a model-independent agent session loop, exact command permissions, filtered context, event logs, independent finish checks and a replaceable model interface. An optional HTTP adapter supports compatible Chat Completions endpoints. The runtime and core have no model dependency.
+
+Try the scripted agent offline (PowerShell):
+
+```powershell
+Get-Content examples/agent/move-ship.jsonl | cargo run -p axiom-cli -- agent serve examples/agent/move-ship.json
+```
+
+See [Agent Harness](docs/harness.md) for connecting a real model, configuration, and trust boundaries. Rendering, physics, arbitrary runtime schemas, parallel scheduling, live asynchronous agent orchestration, dynamic native plugins and the editor remain planned.
 
 Try the [component and checkpoint workflow](docs/protocol.md#extend-and-restore-the-world). Run the CPU baseline with:
 

@@ -1,3 +1,5 @@
+mod agent;
+
 use axiom::prelude::*;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -62,6 +64,11 @@ fn serve(engine: &mut Engine, input: impl BufRead, mut output: impl Write) -> Cl
 
 fn run(args: &[String]) -> CliResult<()> {
     let mut engine = engine()?;
+    if let [command, rest @ ..] = args {
+        if command == "agent" {
+            return agent::run(&mut engine, rest);
+        }
+    }
     let value = match args {
         [command] if command == "serve" => {
             return serve(&mut engine, io::stdin().lock(), io::stdout().lock());
@@ -70,7 +77,7 @@ fn run(args: &[String]) -> CliResult<()> {
         [command, name, input] if command == "call" => {
             engine.invoke(name, serde_json::from_str(input)?)?
         }
-        _ => return Err("usage: axiom inspect | axiom call <command> <json> | axiom serve".into()),
+        _ => return Err("usage: axiom inspect | axiom call <command> <json> | axiom serve | axiom agent".into()),
     };
     println!("{value:#}");
     Ok(())

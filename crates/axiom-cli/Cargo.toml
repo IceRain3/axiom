@@ -9,7 +9,12 @@ repository.workspace = true
 name = "axiom"
 path = "src/main.rs"
 
+[features]
+default = []
+http = ["axiom-harness/http"]
+
 [dependencies]
 axiom.workspace = true
 serde_json.workspace = true
 serde.workspace = true
+axiom-harness.workspace = true
