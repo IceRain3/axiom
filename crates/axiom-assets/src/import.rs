@@ -9,7 +9,9 @@ pub(crate) fn io_error(error: std::io::Error) -> Error {
 
 pub(crate) fn resolve(root: &Path, path: &Path) -> Result<PathBuf> {
     if path.as_os_str().is_empty()
-        || path.components().any(|part| !matches!(part, Component::Normal(_) | Component::CurDir))
+        || path
+            .components()
+            .any(|part| !matches!(part, Component::Normal(_) | Component::CurDir))
     {
         return Err(Error("asset path must be relative to the root".into()));
     }
@@ -46,7 +48,10 @@ pub fn decode_mesh(bytes: &[u8]) -> Result<Mesh> {
     .map_err(|error| Error(error.to_string()))?;
     // MTL files are intentionally unsupported: the Axiom manifest supplies material data.
     materials.map_err(|error| Error(error.to_string()))?;
-    let mut result = Mesh { vertices: Vec::new(), indices: Vec::new() };
+    let mut result = Mesh {
+        vertices: Vec::new(),
+        indices: Vec::new(),
+    };
     for model in models {
         let mesh = model.mesh;
         let count = mesh.positions.len() / 3;
@@ -55,7 +60,7 @@ pub fn decode_mesh(bytes: &[u8]) -> Result<Mesh> {
             || mesh.normals.len() != count * 3
             || mesh.texcoords.len() != count * 2
             || mesh.indices.is_empty()
-            || mesh.indices.len() % 3 != 0
+            || !mesh.indices.len().is_multiple_of(3)
             || count > MAX_VERTICES - result.vertices.len()
             || mesh.indices.len() > MAX_INDICES - result.indices.len()
         {
@@ -63,15 +68,31 @@ pub fn decode_mesh(bytes: &[u8]) -> Result<Mesh> {
         }
         let base = result.vertices.len() as u32;
         for i in 0..count {
-            let position = [mesh.positions[i * 3], mesh.positions[i * 3 + 1], mesh.positions[i * 3 + 2]];
-            let normal = [mesh.normals[i * 3], mesh.normals[i * 3 + 1], mesh.normals[i * 3 + 2]];
+            let position = [
+                mesh.positions[i * 3],
+                mesh.positions[i * 3 + 1],
+                mesh.positions[i * 3 + 2],
+            ];
+            let normal = [
+                mesh.normals[i * 3],
+                mesh.normals[i * 3 + 1],
+                mesh.normals[i * 3 + 2],
+            ];
             let uv = [mesh.texcoords[i * 2], 1.0 - mesh.texcoords[i * 2 + 1]];
-            if position.iter().chain(&normal).chain(&uv).any(|v| !v.is_finite() || v.abs() > 1e6)
+            if position
+                .iter()
+                .chain(&normal)
+                .chain(&uv)
+                .any(|v| !v.is_finite() || v.abs() > 1e6)
                 || normal.iter().map(|v| v * v).sum::<f32>() < 1e-8
             {
                 return Err(Error("invalid OBJ vertex".into()));
             }
-            result.vertices.push(Vertex { position, normal, uv });
+            result.vertices.push(Vertex {
+                position,
+                normal,
+                uv,
+            });
         }
         for index in mesh.indices {
             if index as usize >= count {
@@ -98,8 +119,15 @@ pub fn decode_texture(bytes: &[u8]) -> Result<Texture> {
     limits.max_image_height = Some(MAX_TEXTURE_SIDE);
     limits.max_alloc = Some(64 * 1024 * 1024);
     reader.limits(limits);
-    let rgba = reader.decode().map_err(|error| Error(error.to_string()))?.into_rgba8();
-    let texture = Texture { width: rgba.width(), height: rgba.height(), rgba: rgba.into_raw() };
+    let rgba = reader
+        .decode()
+        .map_err(|error| Error(error.to_string()))?
+        .into_rgba8();
+    let texture = Texture {
+        width: rgba.width(),
+        height: rgba.height(),
+        rgba: rgba.into_raw(),
+    };
     texture.validate()?;
     Ok(texture)
 }
@@ -113,6 +141,12 @@ mod tests {
         assert!(decode_mesh(b"not a model").is_err());
         assert!(decode_mesh(b"v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n").is_err());
         assert!(decode_texture(b"not an image").is_err());
-        assert!(Texture { width: 2, height: 2, rgba: vec![0; 4] }.validate().is_err());
+        assert!(Texture {
+            width: 2,
+            height: 2,
+            rgba: vec![0; 4]
+        }
+        .validate()
+        .is_err());
     }
 }

@@ -88,7 +88,11 @@ fn cube() -> (Vec<Vertex>, Vec<u16>) {
     for (normal, positions) in faces {
         let start = vertices.len() as u16;
         let uv = [[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]];
-        vertices.extend(positions.into_iter().zip(uv).map(|(position, uv)| Vertex { position, normal, uv }));
+        vertices.extend(positions.into_iter().zip(uv).map(|(position, uv)| Vertex {
+            position,
+            normal,
+            uv,
+        }));
         indices.extend([0, 1, 2, 0, 2, 3].map(|i| start + i));
     }
     (vertices, indices)
@@ -142,7 +146,8 @@ impl Renderer3d {
             label: Some("Axiom 3D shader"),
             source: wgpu::ShaderSource::Wgsl(include_str!("mesh.wgsl").into()),
         });
-        let vertex_attributes = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 7 => Float32x2];
+        let vertex_attributes =
+            wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 7 => Float32x2];
         let instance_attributes = wgpu::vertex_attr_array![
             2 => Float32x4, 3 => Float32x4, 4 => Float32x4,
             5 => Float32x4, 6 => Float32x4
@@ -194,18 +199,26 @@ impl Renderer3d {
             cache: None,
         });
         let (vertices, indices) = if let Some(asset) = asset {
-            let vertices: Vec<_> = asset.mesh.vertices.iter().map(|vertex| Vertex {
-                position: vertex.position,
-                normal: vertex.normal,
-                uv: vertex.uv,
-            }).collect();
+            let vertices: Vec<_> = asset
+                .mesh
+                .vertices
+                .iter()
+                .map(|vertex| Vertex {
+                    position: vertex.position,
+                    normal: vertex.normal,
+                    uv: vertex.uv,
+                })
+                .collect();
             (vertices, asset.mesh.indices.clone())
         } else {
             let (vertices, indices) = cube();
             (vertices, indices.into_iter().map(u32::from).collect())
         };
-        if vertices.is_empty() || indices.is_empty() || vertices.len() > axiom_assets::MAX_VERTICES
-            || indices.len() > axiom_assets::MAX_INDICES || indices.iter().any(|&i| i as usize >= vertices.len())
+        if vertices.is_empty()
+            || indices.is_empty()
+            || vertices.len() > axiom_assets::MAX_VERTICES
+            || indices.len() > axiom_assets::MAX_INDICES
+            || indices.iter().any(|&i| i as usize >= vertices.len())
         {
             return Err(Error("invalid GPU mesh".into()));
         }
@@ -243,7 +256,11 @@ impl Renderer3d {
         let white = Texture::white();
         let texture = asset.map_or(&white, |asset| &asset.texture);
         texture.validate()?;
-        let size = wgpu::Extent3d { width: texture.width, height: texture.height, depth_or_array_layers: 1 };
+        let size = wgpu::Extent3d {
+            width: texture.width,
+            height: texture.height,
+            depth_or_array_layers: 1,
+        };
         let gpu_texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("Axiom base color texture"),
             size,
@@ -256,12 +273,16 @@ impl Renderer3d {
         });
         gpu.queue.write_texture(
             wgpu::TexelCopyTextureInfo {
-                texture: &gpu_texture, mip_level: 0, origin: wgpu::Origin3d::ZERO,
+                texture: &gpu_texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
                 aspect: wgpu::TextureAspect::All,
             },
             &texture.rgba,
             wgpu::TexelCopyBufferLayout {
-                offset: 0, bytes_per_row: Some(texture.width * 4), rows_per_image: Some(texture.height),
+                offset: 0,
+                bytes_per_row: Some(texture.width * 4),
+                rows_per_image: Some(texture.height),
             },
             size,
         );
@@ -277,8 +298,14 @@ impl Renderer3d {
             label: Some("Axiom material group"),
             layout: &pipeline.get_bind_group_layout(1),
             entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&texture_view) },
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&sampler) },
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&texture_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&sampler),
+                },
             ],
         });
         let depth = depth(&gpu);

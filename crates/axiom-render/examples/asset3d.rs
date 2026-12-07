@@ -39,7 +39,10 @@ fn add_mesh(world: &mut World, mesh: Mesh3d) -> Result<()> {
 impl Sandbox {
     fn new(root: &Path, manifest: &Path) -> Result<Self> {
         let mut engine = Engine::new();
-        engine.add(RuntimePlugin)?.add(Scene3dPlugin)?.add(AssetPlugin)?;
+        engine
+            .add(RuntimePlugin)?
+            .add(Scene3dPlugin)?
+            .add(AssetPlugin)?;
         let store = engine.services_mut().get_mut::<AssetStore>().unwrap();
         let handle = store.load(root, manifest)?;
         let asset = store.get(handle)?;
@@ -48,12 +51,15 @@ impl Sandbox {
         register_meshes(world)?;
         for z in -2_i32..=2 {
             for x in -2_i32..=2 {
-                add_mesh(world, Mesh3d {
-                    translation: [x as f32 * 2.5, 1.0, z as f32 * 2.5],
-                    rotation_y: (x + z) as f32 * 0.2,
-                    scale: [1.0; 3],
-                    color: asset.material.tint,
-                })?;
+                add_mesh(
+                    world,
+                    Mesh3d {
+                        translation: [x as f32 * 2.5, 1.0, z as f32 * 2.5],
+                        rotation_y: (x + z) as f32 * 0.2,
+                        scale: [1.0; 3],
+                        color: asset.material.tint,
+                    },
+                )?;
             }
         }
         let now = Instant::now();
@@ -165,7 +171,8 @@ impl ApplicationHandler for Sandbox {
             .map(Arc::new)
             .map_err(|error| Error(error.to_string()))
             .and_then(|window| {
-                let renderer = pollster::block_on(Renderer3d::new_with_asset(window.clone(), &self.asset))?;
+                let renderer =
+                    pollster::block_on(Renderer3d::new_with_asset(window.clone(), &self.asset))?;
                 Ok((window, renderer))
             });
         match result {
@@ -225,7 +232,10 @@ impl ApplicationHandler for Sandbox {
 fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let (root, manifest) = match args.as_slice() {
-        [] => (Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets")), Path::new("demo.json")),
+        [] => (
+            Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets")),
+            Path::new("demo.json"),
+        ),
         [root, manifest] => (Path::new(root), Path::new(manifest)),
         _ => return Err("usage: asset3d [asset-root manifest.json]".into()),
     };

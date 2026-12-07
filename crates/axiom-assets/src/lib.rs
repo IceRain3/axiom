@@ -122,19 +122,35 @@ impl AssetStore {
         let texture_path = import::resolve(&root, Path::new(&material.texture))?;
         let mesh = decode_mesh(&import::read(&mesh_path, 8 * 1024 * 1024)?)?;
         let texture = decode_texture(&import::read(&texture_path, 16 * 1024 * 1024)?)?;
-        let id = self.next_id.checked_add(1).ok_or_else(|| Error("asset IDs exhausted".into()))?;
-        self.entries.insert(id, Arc::new(Asset { mesh, texture, material }));
+        let id = self
+            .next_id
+            .checked_add(1)
+            .ok_or_else(|| Error("asset IDs exhausted".into()))?;
+        self.entries.insert(
+            id,
+            Arc::new(Asset {
+                mesh,
+                texture,
+                material,
+            }),
+        );
         self.paths.insert(path, id);
         self.next_id = id;
         Ok(id)
     }
 
     pub fn get(&self, id: u32) -> Result<Arc<Asset>> {
-        self.entries.get(&id).cloned().ok_or_else(|| Error("unknown asset ID".into()))
+        self.entries
+            .get(&id)
+            .cloned()
+            .ok_or_else(|| Error("unknown asset ID".into()))
     }
 
     pub fn list(&self) -> Vec<AssetInfo> {
-        self.entries.iter().map(|(&id, asset)| asset.info(id)).collect()
+        self.entries
+            .iter()
+            .map(|(&id, asset)| asset.info(id))
+            .collect()
     }
 }
 
@@ -157,7 +173,9 @@ impl Plugin for AssetPlugin {
                 if !input.as_object().is_some_and(|object| object.is_empty()) {
                     return Err(Error("expected an empty object".into()));
                 }
-                let store = services.get::<AssetStore>().ok_or_else(|| Error("missing asset store".into()))?;
+                let store = services
+                    .get::<AssetStore>()
+                    .ok_or_else(|| Error("missing asset store".into()))?;
                 Ok(json!(store.list()))
             },
         )
@@ -175,12 +193,22 @@ mod tests {
     fn manifest_import_and_cache() {
         let mut store = AssetStore::default();
         let id = store.load(Path::new(ROOT), Path::new("demo.json")).unwrap();
-        assert_eq!(store.load(Path::new(ROOT), Path::new("./demo.json")).unwrap(), id);
-        assert!(Arc::ptr_eq(&store.get(id).unwrap(), &store.get(id).unwrap()));
+        assert_eq!(
+            store
+                .load(Path::new(ROOT), Path::new("./demo.json"))
+                .unwrap(),
+            id
+        );
+        assert!(Arc::ptr_eq(
+            &store.get(id).unwrap(),
+            &store.get(id).unwrap()
+        ));
         let info = &store.list()[0];
         assert!(info.triangles > 0);
         assert_eq!(info.texture_size, [8, 8]);
-        assert!(store.load(Path::new(ROOT), Path::new("../Cargo.toml")).is_err());
+        assert!(store
+            .load(Path::new(ROOT), Path::new("../Cargo.toml"))
+            .is_err());
         assert_eq!(store.list().len(), 1);
     }
 
