@@ -148,14 +148,27 @@ impl Sandbox {
                 }
                 self.reset_stats();
             }
-            KeyCode::ArrowLeft => { self.angle -= 0.12; self.reset_stats(); }
-            KeyCode::ArrowRight => { self.angle += 0.12; self.reset_stats(); }
-            KeyCode::ArrowUp => { self.distance = (self.distance * 0.9).max(4.0); self.reset_stats(); }
-            KeyCode::ArrowDown => { self.distance = (self.distance / 0.9).min(500.0); self.reset_stats(); }
+            KeyCode::ArrowLeft => {
+                self.angle -= 0.12;
+                self.reset_stats();
+            }
+            KeyCode::ArrowRight => {
+                self.angle += 0.12;
+                self.reset_stats();
+            }
+            KeyCode::ArrowUp => {
+                self.distance = (self.distance * 0.9).max(4.0);
+                self.reset_stats();
+            }
+            KeyCode::ArrowDown => {
+                self.distance = (self.distance / 0.9).min(500.0);
+                self.reset_stats();
+            }
             KeyCode::Home => {
                 self.angle = 0.7;
                 self.distance = 45.0;
-                self.reset_stats(); }
+                self.reset_stats();
+            }
             _ => {}
         }
     }

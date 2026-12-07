@@ -521,9 +521,11 @@ impl Renderer3d {
             .write_buffer(&self.camera, 0, bytemuck::bytes_of(&uniform));
         if self.culling {
             if !self.visible.is_empty() {
-                self.gpu
-                    .queue
-                    .write_buffer(&self.instances, 0, bytemuck::cast_slice(&self.visible));
+                self.gpu.queue.write_buffer(
+                    &self.instances,
+                    0,
+                    bytemuck::cast_slice(&self.visible),
+                );
             }
         } else {
             // With culling off the caller already owns contiguous batches.
