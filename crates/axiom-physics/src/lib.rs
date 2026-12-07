@@ -1,11 +1,11 @@
-//! Translational 3D box and sphere physics, independent of graphics and agents.
+//! Box and sphere physics with optional sphere angular dynamics, independent of graphics and agents.
 #![forbid(unsafe_code)]
 
 mod solver;
 
 use axiom_core::{Error, Plugin, PluginContext, Result};
 use axiom_runtime::{Components, Entity, World};
-use glam::Vec3;
+use glam::{Quat, Vec3};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -13,6 +13,7 @@ pub const BODY_COMPONENT: &str = "body3d";
 pub const GRAVITY: f32 = -9.81;
 pub(crate) const MAX_SPEED: f32 = 200.0;
 pub(crate) const MAX_POSITION: f32 = 1e6;
+pub const MAX_ANGULAR_SPEED: f32 = 200.0;
 
 /// Axis-aligned boxes and spheres. Sphere half_extents must all equal the radius.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -29,6 +30,37 @@ impl ColliderShape {
     }
 }
 
+/// World-space angular velocity (rad/s) and unit quaternion (x, y, z, w).
+/// Available only on dynamic solid spheres.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AngularMotion {
+    pub orientation: [f32; 4],
+    pub velocity: [f32; 3],
+}
+
+impl Default for AngularMotion {
+    fn default() -> Self {
+        Self {
+            orientation: Quat::IDENTITY.to_array(),
+            velocity: [0.0; 3],
+        }
+    }
+}
+
+impl AngularMotion {
+    fn validate(&self) -> Result<()> {
+        let q = Quat::from_array(self.orientation);
+        if !q.is_finite()
+            || (q.length_squared() - 1.0).abs() > 0.001
+            || self.velocity.iter().any(|v| !(-MAX_ANGULAR_SPEED..=MAX_ANGULAR_SPEED).contains(v))
+        {
+            return Err(Error("invalid angular motion".into()));
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Body3d {
@@ -37,6 +69,8 @@ pub struct Body3d {
     pub half_extents: [f32; 3],
     #[serde(default, skip_serializing_if = "ColliderShape::is_box")]
     pub shape: ColliderShape,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub angular: Option<AngularMotion>,
     /// Zero makes a body static; positive values are inverse mass.
     pub inverse_mass: f32,
     pub restitution: f32,
@@ -50,6 +84,7 @@ impl Body3d {
             velocity: [0.0; 3],
             half_extents,
             shape: ColliderShape::Box,
+            angular: None,
             inverse_mass: 1.0,
             restitution: 0.15,
             friction: 0.6,
@@ -67,6 +102,13 @@ impl Body3d {
         Self {
             shape: ColliderShape::Sphere,
             ..Self::dynamic(position, [radius; 3])
+        }
+    }
+
+    pub fn rolling_sphere(position: [f32; 3], radius: f32) -> Self {
+        Self {
+            angular: Some(AngularMotion::default()),
+            ..Self::dynamic_sphere(position, radius)
         }
     }
 
@@ -99,6 +141,36 @@ impl Body3d {
         {
             return Err(Error("invalid body3d parameters".into()));
         }
+        if let Some(angular) = self.angular {
+            if self.shape != ColliderShape::Sphere || self.inverse_mass == 0.0 {
+                return Err(Error("angular motion requires a dynamic sphere".into()));
+            }
+            angular.validate()?;
+        }
+        Ok(())
+    }
+
+    /// Inverse moment of inertia of a uniform solid sphere, 5/(2*m*r^2).
+    /// Disabled rotation has zero inverse inertia.
+    pub fn inverse_inertia(&self) -> f32 {
+        if self.angular.is_some() {
+            2.5 * self.inverse_mass / self.half_extents[0].powi(2)
+        } else {
+            0.0
+        }
+    }
+
+    pub fn apply_angular_impulse(&mut self, impulse: [f32; 3]) -> Result<()> {
+        self.validate()?;
+        if impulse.iter().any(|v| !v.is_finite() || v.abs() > 1e6) {
+            return Err(Error("invalid angular impulse".into()));
+        }
+        let mut next = *self;
+        let inertia = next.inverse_inertia();
+        let angular = next.angular.as_mut().ok_or_else(|| Error("angular motion is disabled".into()))?;
+        angular.velocity = (Vec3::from_array(angular.velocity) + Vec3::from_array(impulse) * inertia).to_array();
+        next.validate()?;
+        *self = next;
         Ok(())
     }
 
@@ -117,6 +189,7 @@ impl Body3d {
                 "velocity": vector(-MAX_SPEED, MAX_SPEED),
                 "half_extents": vector(0.005, 500.0),
                 "shape": {"type": "string", "enum": ["box", "sphere"], "default": "box", "description": "Sphere requires all half_extents equal to its radius."},
+                "angular": {"anyOf": [{"type":"null"}, {"type":"object", "additionalProperties":false, "required":["orientation","velocity"], "properties":{"orientation":{"type":"array","minItems":4,"maxItems":4,"items":{"type":"number","minimum":-1.001,"maximum":1.001}}, "velocity":vector(-MAX_ANGULAR_SPEED, MAX_ANGULAR_SPEED)}}], "description":"Optional rotation for dynamic solid spheres; quaternion XYZW must be unit length."},
                 "inverse_mass": {"type": "number", "minimum": 0, "maximum": 1000},
                 "restitution": {"type": "number", "minimum": 0, "maximum": 1},
                 "friction": {"type": "number", "minimum": 0, "maximum": 1}
@@ -225,6 +298,23 @@ impl Plugin for PhysicsPlugin {
             },
         )?;
         context.command(
+            "angular_impulse",
+            "Apply a world-space angular impulse to a rotation-enabled dynamic sphere.",
+            json!({"type": "object", "additionalProperties": false, "required": ["id", "impulse"],
+                "properties": {"id": {"type": "integer", "minimum": 1, "maximum": u32::MAX},
+                    "impulse": {"type": "array", "minItems": 3, "maxItems": 3,
+                        "items": {"type": "number", "minimum": -1e6, "maximum": 1e6}}}}),
+            Body3d::schema(),
+            |services, input| {
+                let input: Impulse = serde_json::from_value(input).map_err(|error| Error(error.to_string()))?;
+                let world = services.get_mut::<World>().ok_or_else(|| Error("missing world".into()))?;
+                let body = world.components_mut().column_mut::<Body3d>(BODY_COMPONENT)?
+                    .get_mut(input.id).ok_or_else(|| Error("entity has no body3d".into()))?;
+                body.apply_angular_impulse(input.impulse)?;
+                Ok(json!(body))
+            },
+        )?;
+        context.command(
             "stats",
             "Count registered bodies by mass and shape and report the fixed gravity.",
             empty_schema,
@@ -323,6 +413,64 @@ mod tests {
     }
 
     #[test]
+    fn angular_inertia_impulse_and_validation() {
+        let mut sphere = Body3d::rolling_sphere([0.0; 3], 0.5);
+        assert_eq!(sphere.inverse_inertia(), 10.0);
+        sphere.apply_angular_impulse([0.0, 0.1, 0.0]).unwrap();
+        assert_eq!(sphere.angular.unwrap().velocity, [0.0, 1.0, 0.0]);
+        let old = sphere;
+        assert!(sphere.apply_angular_impulse([0.0, 1000.0, 0.0]).is_err());
+        assert_eq!(sphere, old);
+        sphere.shape = ColliderShape::Box;
+        assert!(sphere.validate().is_err());
+        sphere = old;
+        sphere.inverse_mass = 0.0;
+        assert!(sphere.validate().is_err());
+        sphere = old;
+        sphere.angular.as_mut().unwrap().orientation = [0.0; 4];
+        assert!(sphere.validate().is_err());
+        let mut legacy = Body3d::dynamic_sphere([0.0; 3], 0.5);
+        assert!(serde_json::to_value(legacy).unwrap().get("angular").is_none());
+        assert!(legacy.apply_angular_impulse([0.0, 1.0, 0.0]).is_err());
+    }
+
+    #[test]
+    fn angular_orientation_and_checkpoint_replay() {
+        let mut world = World::default();
+        initialize(&mut world).unwrap();
+        let mut sphere = Body3d::rolling_sphere([0.0, 20.0, 0.0], 0.5);
+        sphere.apply_angular_impulse([0.0, 0.1, 0.0]).unwrap();
+        let id = spawn(&mut world, sphere);
+        let checkpoint = world.checkpoint().unwrap();
+        world.step(60).unwrap();
+        let rotated = body(&world, id);
+        let q = Quat::from_array(rotated.angular.unwrap().orientation);
+        assert!(q.dot(Quat::from_rotation_y(1.0)).abs() > 0.99999);
+        assert!(rotated.validate().is_ok());
+        world.rollback(checkpoint).unwrap();
+        assert_eq!(body(&world, id), sphere);
+        world.step(60).unwrap();
+        assert_eq!(body(&world, id), rotated);
+    }
+
+    #[test]
+    fn floor_friction_converts_slide_into_roll() {
+        let mut world = World::default();
+        initialize(&mut world).unwrap();
+        spawn(&mut world, Body3d::fixed([0.0, -0.5, 0.0], [10.0, 0.5, 10.0]));
+        let mut sphere = Body3d::rolling_sphere([0.0, 0.5, 0.0], 0.5);
+        sphere.velocity[0] = 2.0;
+        let id = spawn(&mut world, sphere);
+        world.step(120).unwrap();
+        let rolling = body(&world, id);
+        let omega = rolling.angular.unwrap().velocity;
+        assert!(omega[2] < -1.0);
+        assert!((rolling.velocity[0] - 10.0 / 7.0).abs() < 0.02);
+        assert!((rolling.velocity[0] + omega[2] * 0.5).abs() < 0.02);
+        assert!(rolling.validate().is_ok());
+    }
+
+    #[test]
     fn sphere_validation_and_legacy_json() {
         let legacy = Body3d::dynamic([0.0; 3], [0.5; 3]);
         let json = serde_json::to_value(legacy).unwrap();
@@ -377,6 +525,18 @@ mod tests {
             .unwrap();
         assert!(initialize(&mut world).is_err());
         assert_eq!(world.system_names(), vec!["movement"]);
+    }
+
+    #[test]
+    fn reflected_angular_impulse() {
+        let mut engine = Engine::new();
+        engine.add(RuntimePlugin).unwrap().add(PhysicsPlugin).unwrap();
+        engine.invoke("physics.initialize", json!({})).unwrap();
+        let id = engine.invoke("world.spawn", json!({"name":"rolling sphere"})).unwrap()["id"].as_u64().unwrap();
+        engine.invoke("world.set_component", json!({"id":id,"component":BODY_COMPONENT,"value":Body3d::rolling_sphere([0.0; 3],0.5)})).unwrap();
+        let value = engine.invoke("physics.angular_impulse", json!({"id":id,"impulse":[0,0.1,0]})).unwrap();
+        assert_eq!(value["angular"]["velocity"], json!([0.0,1.0,0.0]));
+        assert!(engine.invoke("physics.angular_impulse", json!({"id":id,"impulse":[0,1000,0]})).is_err());
     }
 
     #[test]

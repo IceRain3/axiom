@@ -1,0 +1,10 @@
+{
+  "mesh": "models/sphere.obj",
+  "texture": "textures/rolling-checker.ppm",
+  "tint": [
+    1,
+    1,
+    1,
+    1
+  ]
+}

@@ -1,6 +1,6 @@
 //! Discrete AABB sweep-and-prune and sequential linear contact impulses.
-use crate::{Body3d, ColliderShape, GRAVITY, MAX_POSITION, MAX_SPEED};
-use glam::Vec3;
+use crate::{Body3d, ColliderShape, GRAVITY, MAX_ANGULAR_SPEED, MAX_POSITION, MAX_SPEED};
+use glam::{Quat, Vec3};
 
 const ITERATIONS: usize = 4;
 const RESTITUTION_THRESHOLD: f32 = 0.5;
@@ -53,6 +53,10 @@ pub(crate) fn step(bodies: &mut [Body3d], dt: f32) {
 
     for body in bodies.iter_mut().filter(|body| body.inverse_mass > 0.0) {
         keep_in_bounds(body);
+        if let Some(angular) = &mut body.angular {
+            let delta = Quat::from_scaled_axis(Vec3::from_array(angular.velocity) * dt);
+            angular.orientation = (delta * Quat::from_array(angular.orientation)).normalize().to_array();
+        }
     }
 }
 
@@ -85,6 +89,10 @@ fn resolve(a: &mut Body3d, b: &mut Body3d) {
         0.0
     };
     let speed_change = -(1.0 + restitution) * normal_speed;
+    if a.angular.is_some() || b.angular.is_some() {
+        resolve_angular_friction(a, b, normal, speed_change, mass);
+        return;
+    }
     let tangent = relative - normal * normal_speed;
     let tangent_speed = tangent.length();
     let friction = (a.friction * b.friction).sqrt();
@@ -96,6 +104,42 @@ fn resolve(a: &mut Body3d, b: &mut Body3d) {
     let change = normal * speed_change + friction_change;
     a.velocity = clamp_velocity(va - change * weight_a).to_array();
     b.velocity = clamp_velocity(vb + change * weight_b).to_array();
+}
+
+// The normal impulse passes through each sphere center. Only the tangential
+// impulse produces torque. AABB bodies and nonrotating spheres have zero
+// inverse angular inertia, preserving their previous translational behavior.
+fn resolve_angular_friction(a: &mut Body3d, b: &mut Body3d, normal: Vec3, speed_change: f32, mass: f32) {
+    let ia = a.inverse_inertia();
+    let ib = b.inverse_inertia();
+    let ra = normal * a.half_extents[0];
+    let rb = -normal * b.half_extents[0];
+    let va = Vec3::from_array(a.velocity);
+    let vb = Vec3::from_array(b.velocity);
+    let surface_a = a.angular.map_or(va, |state| va + Vec3::from_array(state.velocity).cross(ra));
+    let surface_b = b.angular.map_or(vb, |state| vb + Vec3::from_array(state.velocity).cross(rb));
+    let relative = surface_b - surface_a;
+    let tangent = relative - normal * relative.dot(normal);
+    let tangent_speed = tangent.length();
+    let jn = speed_change / mass;
+    let effective = mass + ia * ra.length_squared() + ib * rb.length_squared();
+    let friction = (a.friction * b.friction).sqrt();
+    let jt = if tangent_speed > 1e-6 {
+        -tangent / tangent_speed * (tangent_speed / effective).min(jn * friction)
+    } else {
+        Vec3::ZERO
+    };
+    let impulse = normal * jn + jt;
+    a.velocity = clamp_velocity(va - impulse * a.inverse_mass).to_array();
+    b.velocity = clamp_velocity(vb + impulse * b.inverse_mass).to_array();
+    if let Some(state) = &mut a.angular {
+        state.velocity = (Vec3::from_array(state.velocity) - ra.cross(jt) * ia)
+            .clamp(Vec3::splat(-MAX_ANGULAR_SPEED), Vec3::splat(MAX_ANGULAR_SPEED)).to_array();
+    }
+    if let Some(state) = &mut b.angular {
+        state.velocity = (Vec3::from_array(state.velocity) + rb.cross(jt) * ib)
+            .clamp(Vec3::splat(-MAX_ANGULAR_SPEED), Vec3::splat(MAX_ANGULAR_SPEED)).to_array();
+    }
 }
 
 // All normals point from A toward B, so the existing impulse/correction

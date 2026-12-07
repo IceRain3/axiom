@@ -56,8 +56,10 @@ Milestones are goals, not release dates.
 - [x] Add repeatable headless collision benchmark
 - [x] Record initial collision workload measurements
 - [x] Sphere/sphere and sphere/box narrowphase, reflected collider shape and mixed demo
-- [ ] Verify mixed collider demo and benchmark box-only regression
-- [ ] Angular dynamics, oriented/general colliders, CCD and joints
+- [x] Mixed collider demo launched on RTX 5070; all 110 tests passed; box-only benchmark recorded
+- [x] Opt-in sphere angular state, inertia, friction torque, angular impulse and rolling demo
+- [ ] Verify angular demo and benchmark box-only regression
+- [ ] Oriented/general colliders, box angular dynamics, CCD and joints
 - [x] OBJ import, PNG/JPEG/PPM textures, material manifests and CPU asset cache
 - [x] Textured GPU instancing and asset metadata
 - [x] Bundled OBJ demo launched on Windows / NVIDIA RTX 5070

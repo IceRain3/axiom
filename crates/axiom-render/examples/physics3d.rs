@@ -8,6 +8,7 @@ use axiom_render::{
     },
 };
 use axiom_runtime::{RuntimePlugin, World, FIXED_DT};
+use glam::{Mat4, Quat, Vec3};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
@@ -26,6 +27,7 @@ struct Sandbox {
     spheres: Vec<Instance3d>,
     sphere_handle: Option<u32>,
     mixed: bool,
+    rolling: bool,
     angle: f32,
     distance: f32,
     paused: bool,
@@ -53,7 +55,7 @@ fn add_body(world: &mut World, body: Body3d, color: [f32; 4]) -> Result<()> {
 }
 
 impl Sandbox {
-    fn new(mixed: bool) -> Result<Self> {
+    fn new(mixed: bool, rolling: bool) -> Result<Self> {
         let mut engine = Engine::new();
         engine
             .add(RuntimePlugin)?
@@ -67,6 +69,18 @@ impl Sandbox {
             Body3d::fixed([0.0, -0.5, 0.0], [7.0, 0.5, 7.0]),
             [0.12, 0.16, 0.23, 1.0],
         )?;
+        if rolling {
+            for i in 0..6 {
+                let mut body = Body3d::rolling_sphere([-4.5, 0.75, i as f32 * 1.7 - 4.25], 0.75);
+                body.velocity = [3.0, 0.0, 0.0];
+                body.restitution = 0.0;
+                if i % 2 == 0 {
+                    body.apply_angular_impulse([0.0, 0.0, -0.9])?;
+                }
+                add_body(world, body, [0.9, 0.9, 0.9, 1.0])?;
+            }
+            add_body(world, Body3d::fixed([3.5, 0.5, 0.0], [0.4, 0.5, 5.5]), [0.3, 0.4, 0.5, 1.0])?;
+        } else {
         for layer in 0..3 {
             for z in -3..3 {
                 for x in -3..3 {
@@ -92,6 +106,7 @@ impl Sandbox {
                 }
             }
         }
+        }
         let checkpoint = world.checkpoint()?;
         let now = Instant::now();
         Ok(Self {
@@ -102,9 +117,10 @@ impl Sandbox {
             spheres: Vec::new(),
             sphere_handle: None,
             mixed,
+            rolling,
             angle: 0.7,
             distance: 19.0,
-            paused: false,
+            paused: rolling,
             last: now,
             accumulator: 0.0,
             stats_at: now,
@@ -141,8 +157,13 @@ impl Sandbox {
                     if body.shape == ColliderShape::Sphere {
                         // Bundled sphere has unit radius, cube has unit width.
                         mesh.scale = body.half_extents;
+                        let model = if let Some(angular) = body.angular {
+                            Mat4::from_scale_rotation_translation(Vec3::from_array(mesh.scale), Quat::from_array(angular.orientation), Vec3::from_array(body.position))
+                        } else {
+                            mesh.matrix()
+                        };
                         self.spheres.push(Instance3d {
-                            model: mesh.matrix().to_cols_array_2d(),
+                            model: model.to_cols_array_2d(),
                             color: mesh.color,
                         });
                         continue;
@@ -243,7 +264,8 @@ impl ApplicationHandler for Sandbox {
                 if self.mixed {
                     let mut store = AssetStore::default();
                     let root = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets"));
-                    let id = store.load(root, Path::new("materials/physics-sphere.json"))?;
+                    let material = if self.rolling { "materials/rolling-sphere.json" } else { "materials/physics-sphere.json" };
+                    let id = store.load(root, Path::new(material))?;
                     let asset = store.get(id)?;
                     self.sphere_handle = Some(renderer.upload_asset(&asset)?);
                 }
@@ -305,12 +327,13 @@ impl ApplicationHandler for Sandbox {
 
 fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    let mixed = match args.as_slice() {
-        [] => false,
-        [flag] if flag == "--mixed" => true,
-        _ => return Err("usage: physics3d [--mixed]".into()),
+    let (mixed, rolling) = match args.as_slice() {
+        [] => (false, false),
+        [flag] if flag == "--mixed" => (true, false),
+        [flag] if flag == "--rolling" => (true, true),
+        _ => return Err("usage: physics3d [--mixed|--rolling]".into()),
     };
-    let mut sandbox = Sandbox::new(mixed)?;
+    let mut sandbox = Sandbox::new(mixed, rolling)?;
     EventLoop::new()?.run_app(&mut sandbox)?;
     if let Some(error) = sandbox.error {
         return Err(error.into());

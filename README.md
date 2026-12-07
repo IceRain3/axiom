@@ -45,7 +45,7 @@ The position will be approximately [60, 0]. See [the local protocol](docs/protoc
 
 ## Development status
 
-**Pre-alpha / v0.25 Mixed Collider Physics.** The engine now has a model-independent agent session loop, exact command permissions, filtered context, event logs, independent finish checks and a replaceable model interface. An optional HTTP adapter supports compatible Chat Completions endpoints. The runtime and core have no model dependency.
+**Pre-alpha / v0.26 Sphere Angular Dynamics.** The engine now has a model-independent agent session loop, exact command permissions, filtered context, event logs, independent finish checks and a replaceable model interface. An optional HTTP adapter supports compatible Chat Completions endpoints. The runtime and core have no model dependency.
 
 Try the scripted agent offline (PowerShell):
 
@@ -79,7 +79,7 @@ See [rendering](docs/rendering.md) for the graphics architecture, feature flags 
 cargo run -p axiom-render --features gpu,physics --release --example physics3d
 ```
 
-108 dynamic boxes fall, collide and settle on a static floor. Press R to restore the initial checkpoint. Add -- --mixed to the command to compare 54 spheres and 54 boxes falling on the same floor. The headless fixed-step solver supports box/box, sphere/sphere and sphere/box contacts, not general rigid-body dynamics. See [physics](docs/physics.md) for its API and limitations.
+108 dynamic boxes fall, collide and settle on a static floor. Press R to restore the initial checkpoint. Add -- --mixed to the command to compare 54 spheres and 54 boxes falling on the same floor. Add -- --rolling instead for six textured spheres with optional angular dynamics. Press Space to start the paused demo. The headless fixed-step solver supports box/box, sphere/sphere and sphere/box contacts, with opt-in solid-sphere rotation and friction torque, not general rigid-body dynamics. See [physics](docs/physics.md) for its API and limitations.
 
 ## Asset sandbox
 

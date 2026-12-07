@@ -64,3 +64,16 @@ Contributor run on the same RTX 5070 system; CPU model and detailed environment 
 Physics mean tick ms (100/1,000/2,500 bodies): 0.011798 / 0.310553 / 1.090673. No solver changes in this follow-up.
 
 100,000 cube stress viewer (12 triangles per cube, one draw): Fifo stabilized at 75 FPS with mean acquisition around 12.6 ms and render-call time around 13.27 ms, resolving the earlier discrepancy between last-frame acquisition samples and interval FPS. Immediate mode reached 813.3 FPS peak observed interval. Across eight uncapped OFF intervals median FPS 807.25, cull/pack 0.0001 ms, acquire 0.63775 ms, encode/submit 0.5688 ms, render call 1.1942 ms, delayed GPU 0.7335 ms. Across three uncapped ON intervals median FPS 645.5, cull/pack 1.2484 ms, acquire 0.0139 ms, encode/submit 0.2338 ms, render call 1.4981 ms, delayed GPU 0.211 ms. Visible instances 32,652–32,989, uploaded bytes 2,612,160–2,639,120 compared with 8,000,000 OFF. Camera changed slightly; these are indicative samples, not controlled repeat trials. Culling reduces GPU work but CPU culling can limit throughput for cheap geometry. No general engine comparison or gameplay FPS claim. Keep culling configurable and evaluate adaptive policy on varied workloads later.
+
+
+## Windows physics follow-up (v0.25)
+
+All 110 tests passed and the mixed collider viewer launched on the contributor's RTX 5070 system. The unchanged box-only physics_bench (one static floor, 120 measured ticks after warmup) reported:
+
+| Dynamic bodies | v0.12.1 mean ms | v0.25 mean ms | Time change |
+|---:|---:|---:|---:|
+| 100 | 0.011798 | 0.012743 | +8.0% |
+| 1,000 | 0.310553 | 0.331327 | +6.7% |
+| 2,500 | 1.090673 | 1.124968 | +3.1% |
+
+Single contributor runs; CPU and environment metadata not recorded. These measurements suggest a small time increase, not a controlled causal comparison. v0.26 preserves the old linear contact path for bodies without angular state; the larger body layout may still affect benchmark results. Re-measure rather than assuming no overhead.
