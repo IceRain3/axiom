@@ -196,19 +196,21 @@ impl Desktop {
                                 .and_then(|p| depths.get(&p).copied())
                                 .map_or(0usize, |d| d + 1);
                             depths.insert(node.id, depth);
-                            ui.push_id(node.id, |ui| ui.horizontal(|ui| {
-                                ui.add_space(depth as f32 * 13.0);
-                                let marker = if node.asset.is_some() { "◇" } else { "▸" };
-                                if ui
-                                    .selectable_label(
-                                        selected == Some(node.id),
-                                        format!("{marker} {}", node.name),
-                                    )
-                                    .clicked()
-                                {
-                                    selected = Some(node.id);
-                                }
-                            }));
+                            ui.push_id(node.id, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.add_space(depth as f32 * 13.0);
+                                    let marker = if node.asset.is_some() { "◇" } else { "▸" };
+                                    if ui
+                                        .selectable_label(
+                                            selected == Some(node.id),
+                                            format!("{marker} {}", node.name),
+                                        )
+                                        .clicked()
+                                    {
+                                        selected = Some(node.id);
+                                    }
+                                })
+                            });
                         }
                     });
                 if selected != self.selected {
@@ -217,15 +219,17 @@ impl Desktop {
                 ui.separator();
                 ui.heading("Assets");
                 let mut add = None;
-                egui::ScrollArea::vertical().id_salt("loaded_assets").show(ui, |ui| {
-                    for (path, batch) in &self.assets {
-                        ui.label(path);
-                        ui.small(format!("{} triangles", batch.asset.mesh.indices.len() / 3));
-                        if ui.small_button(format!("Add {path}")).clicked() {
-                            add = Some(path.clone());
+                egui::ScrollArea::vertical()
+                    .id_salt("loaded_assets")
+                    .show(ui, |ui| {
+                        for (path, batch) in &self.assets {
+                            ui.label(path);
+                            ui.small(format!("{} triangles", batch.asset.mesh.indices.len() / 3));
+                            if ui.small_button(format!("Add {path}")).clicked() {
+                                add = Some(path.clone());
+                            }
                         }
-                    }
-                });
+                    });
                 if let Some(asset) = add {
                     self.add(Some(asset));
                 }

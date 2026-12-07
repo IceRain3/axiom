@@ -102,7 +102,12 @@ impl Game {
             return Err(Error("invalid game rules version or limits".into()));
         }
         let nodes: BTreeSet<_> = scene.document().nodes.iter().map(|node| node.id).collect();
-        let parents: BTreeSet<_> = scene.document().nodes.iter().filter_map(|node| node.parent).collect();
+        let parents: BTreeSet<_> = scene
+            .document()
+            .nodes
+            .iter()
+            .filter_map(|node| node.parent)
+            .collect();
         let mut specs = BTreeMap::new();
         for spec in &rules.bodies {
             if !nodes.contains(&spec.node)
@@ -172,7 +177,9 @@ impl Game {
     }
 
     pub fn player_position(&self) -> [f32; 3] {
-        self.world.components().column::<Body3d>(BODY_COMPONENT)
+        self.world
+            .components()
+            .column::<Body3d>(BODY_COMPONENT)
             .expect("initialized physics")
             .get(self.player)
             .expect("player body")
@@ -180,7 +187,10 @@ impl Game {
     }
 
     pub fn score(&self) -> usize {
-        self.objects.iter().filter(|object| object.pickup && self.world.get(object.entity).is_err()).count()
+        self.objects
+            .iter()
+            .filter(|object| object.pickup && self.world.get(object.entity).is_err())
+            .count()
     }
 
     pub fn target(&self) -> usize {
@@ -201,7 +211,10 @@ impl Game {
             return Ok(());
         }
         let direction = input.direction() * 5.0;
-        let body = self.world.components_mut().column_mut::<Body3d>(BODY_COMPONENT)?
+        let body = self
+            .world
+            .components_mut()
+            .column_mut::<Body3d>(BODY_COMPONENT)?
             .get_mut(self.player)
             .ok_or_else(|| Error("missing player body".into()))?;
         body.velocity[0] = direction.x;
@@ -222,7 +235,10 @@ impl Game {
 
     /// Resolve render transforms from live physics rather than rewriting the scene file.
     pub fn render_objects(&self) -> impl Iterator<Item = RenderObject<'_>> {
-        let bodies = self.world.components().column::<Body3d>(BODY_COMPONENT)
+        let bodies = self
+            .world
+            .components()
+            .column::<Body3d>(BODY_COMPONENT)
             .expect("initialized physics");
         self.objects.iter().filter_map(move |object| {
             if self.world.get(object.entity).is_err() {
@@ -274,7 +290,10 @@ mod tests {
             id,
             name: format!("Node {id}"),
             parent: None,
-            transform: Transform { translation, ..Transform::default() },
+            transform: Transform {
+                translation,
+                ..Transform::default()
+            },
             asset: None,
         };
         let scene = Scene::new(Document {
@@ -284,13 +303,22 @@ mod tests {
                 node(2, [0.0, -0.5, 0.0]),
                 node(3, [2.0, 0.5, 0.0]),
             ],
-        }).unwrap();
+        })
+        .unwrap();
         let rules = Rules {
             version: 1,
             player: 1,
             bodies: vec![
-                BodySpec { node: 1, half_extents: [0.5; 3], dynamic: true },
-                BodySpec { node: 2, half_extents: [8.0, 0.5, 8.0], dynamic: false },
+                BodySpec {
+                    node: 1,
+                    half_extents: [0.5; 3],
+                    dynamic: true,
+                },
+                BodySpec {
+                    node: 2,
+                    half_extents: [8.0, 0.5, 8.0],
+                    dynamic: false,
+                },
             ],
             pickups: vec![3],
         };
@@ -303,7 +331,11 @@ mod tests {
         let mut game = Game::new(&scene, &rules).unwrap();
         let initial = game.player_position();
         for _ in 0..60 {
-            game.step(Input { right: true, ..Input::default() }).unwrap();
+            game.step(Input {
+                right: true,
+                ..Input::default()
+            })
+            .unwrap();
         }
         assert!(game.won());
         assert_eq!(game.score(), 1);
@@ -331,15 +363,30 @@ mod tests {
 
     #[test]
     fn diagonal_input_is_normalized_and_opposites_cancel() {
-        let direction = Input { forward: true, right: true, ..Input::default() }.direction();
+        let direction = Input {
+            forward: true,
+            right: true,
+            ..Input::default()
+        }
+        .direction();
         assert!((direction.length() - 1.0).abs() < 1e-6);
-        assert_eq!(Input { left: true, right: true, ..Input::default() }.direction(), Vec2::ZERO);
+        assert_eq!(
+            Input {
+                left: true,
+                right: true,
+                ..Input::default()
+            }
+            .direction(),
+            Vec2::ZERO
+        );
     }
 
     #[test]
     fn bundled_game_instantiates() {
-        let scene = Scene::from_json(include_bytes!("../../../assets/scenes/collect.json")).unwrap();
-        let rules: Rules = serde_json::from_str(include_str!("../../../assets/games/collect.json")).unwrap();
+        let scene =
+            Scene::from_json(include_bytes!("../../../assets/scenes/collect.json")).unwrap();
+        let rules: Rules =
+            serde_json::from_str(include_str!("../../../assets/games/collect.json")).unwrap();
         let game = Game::new(&scene, &rules).unwrap();
         assert_eq!(game.target(), 8);
         assert!(game.render_objects().count() > 8);
@@ -350,13 +397,27 @@ mod tests {
         let (scene, mut rules) = fixture();
         let mut doc = scene.document().clone();
         doc.nodes.push(Node {
-            id: 4, name: "Wall".into(), parent: None, asset: None,
-            transform: Transform { translation: [0.9, 0.5, 0.0], ..Transform::default() },
+            id: 4,
+            name: "Wall".into(),
+            parent: None,
+            asset: None,
+            transform: Transform {
+                translation: [0.9, 0.5, 0.0],
+                ..Transform::default()
+            },
         });
-        rules.bodies.push(BodySpec { node: 4, half_extents: [0.2, 0.5, 2.0], dynamic: false });
+        rules.bodies.push(BodySpec {
+            node: 4,
+            half_extents: [0.2, 0.5, 2.0],
+            dynamic: false,
+        });
         let mut game = Game::new(&Scene::new(doc).unwrap(), &rules).unwrap();
         for _ in 0..60 {
-            game.step(Input { right: true, ..Input::default() }).unwrap();
+            game.step(Input {
+                right: true,
+                ..Input::default()
+            })
+            .unwrap();
         }
         assert!(game.player_position()[0] < 0.25);
         assert_eq!(game.score(), 0);
