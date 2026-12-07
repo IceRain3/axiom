@@ -82,7 +82,7 @@ impl Plugin for ScenePlugin {
                 Ok(json!({"nodes": scene.document().nodes.len()}))
             },
         )?;
-        context.command(
+        context.read_command(
             "export",
             "Return the current versioned scene document.",
             json!({"type": "object", "additionalProperties": false}),
@@ -95,7 +95,7 @@ impl Plugin for ScenePlugin {
                 Ok(json!(scene.document()))
             },
         )?;
-        context.command(
+        context.read_command(
             "world_matrix",
             "Read a node's resolved world transform as four column vectors.",
             json!({"type": "object", "required": ["id"], "additionalProperties": false,

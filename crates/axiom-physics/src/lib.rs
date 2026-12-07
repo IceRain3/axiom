@@ -342,7 +342,7 @@ impl Plugin for PhysicsPlugin {
                 Ok(json!(body))
             },
         )?;
-        context.command(
+        context.read_command(
             "stats",
             "Count registered bodies by mass and shape and report the fixed gravity.",
             empty_schema,

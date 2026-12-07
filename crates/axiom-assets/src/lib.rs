@@ -279,7 +279,7 @@ impl Plugin for AssetPlugin {
 
     fn build(&self, context: &mut PluginContext) -> Result<()> {
         context.service(AssetStore::default())?;
-        context.command(
+        context.read_command(
             "list",
             "List loaded asset metadata without exposing filesystem paths.",
             json!({"type": "object", "additionalProperties": false}),

@@ -7,6 +7,9 @@ Milestones are goals, not release dates.
 - [x] Static plugin registration and dependency checks
 - [x] Typed service registry
 - [x] Discoverable JSON command descriptors and local CLI
+- [x] Read/write command handlers, plugin dependencies, command describe and immutable observe API
+- [x] Harness verification restricted to registered read commands
+- [ ] Verify reflection expansion; richer command capability policies
 - [ ] Verify CI, lock dependencies and establish reproducible builds
 
 ## Headless engine
@@ -62,7 +65,8 @@ Milestones are goals, not release dates.
 - [x] Opt-in swept sphere/static AABB CCD with earliest impact and bounded continuation
 - [x] CCD comparison matched expected positions/velocities on Windows; all 121 tests passed
 - [x] Native and reflected raycast, sphere overlap and sphere cast with bounded results
-- [ ] Verify query example; spatial acceleration and additional cast shapes
+- [x] Query demo returned expected hits and unchanged tick on Windows; all 127 tests passed
+- [ ] Spatial acceleration and additional cast shapes
 - [ ] Oriented/general colliders, box angular dynamics, dynamic-body CCD and joints
 - [x] OBJ import, PNG/JPEG/PPM textures, material manifests and CPU asset cache
 - [x] Textured GPU instancing and asset metadata

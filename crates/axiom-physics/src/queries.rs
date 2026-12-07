@@ -309,21 +309,21 @@ pub(crate) fn register(context: &mut PluginContext) -> Result<()> {
             "position":{"type":"array","minItems":3,"maxItems":3,"items":{"type":"number"}},
             "normal":{"type":"array","minItems":3,"maxItems":3,"items":{"type":"number"}},
             "initial_overlap":{"type":"boolean"}}}]});
-    context.command(
+    context.read_command(
         "raycast",
         "Read-only nearest ray hit; normalized direction, zero distance for initial overlaps.",
         std::mem::take(&mut ray),
         hit.clone(),
         |services, input| Ok(json!(raycast(world(services)?, parse(input)?)?)),
     )?;
-    context.command(
+    context.read_command(
         "sphere_cast",
         "Read-only nearest swept sphere hit against current box/sphere poses.",
         sphere,
         hit,
         |services, input| Ok(json!(sphere_cast(world(services)?, parse(input)?)?)),
     )?;
-    context.command("overlap_sphere", "Count sphere overlaps and return up to 64 sorted entity IDs.",
+    context.read_command("overlap_sphere", "Count sphere overlaps and return up to 64 sorted entity IDs.",
         json!({"type":"object","additionalProperties":false,"required":["center","radius"],
             "properties":{"center":vector,"radius":radius,"limit":{"type":"integer","minimum":1,"maximum":MAX_OVERLAP_RESULTS},"filter":filter}}),
         json!({"type":"object","required":["total","ids"],"properties":{"total":{"type":"integer"},"ids":{"type":"array","maxItems":MAX_OVERLAP_RESULTS,"items":{"type":"integer"}}}}),

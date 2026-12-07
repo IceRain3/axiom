@@ -196,7 +196,7 @@ impl Plugin for Scene3dPlugin {
                 Ok(json!({"component": MESH_COMPONENT}))
             },
         )?;
-        context.command(
+        context.read_command(
             "camera",
             "Inspect the perspective camera.",
             empty.clone(),
@@ -224,7 +224,7 @@ impl Plugin for Scene3dPlugin {
                 Ok(json!(camera))
             },
         )?;
-        context.command(
+        context.read_command(
             "count",
             "Count entities with registered cube meshes.",
             empty,

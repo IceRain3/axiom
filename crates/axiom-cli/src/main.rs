@@ -168,6 +168,11 @@ mod tests {
         assert_eq!(reply["result"]["entities"], 0);
         let reply = response(&mut engine, r#"{"id":4,"method":"inspect"}"#);
         assert!(reply["result"]["plugin_details"].as_array().unwrap().iter().any(|plugin| plugin["name"] == "world"));
+        #[cfg(feature = "physics")]
+        {
+            assert_eq!(engine.describe("physics.raycast").unwrap().access, CommandAccess::Read);
+            assert_eq!(engine.describe("physics.initialize").unwrap().access, CommandAccess::Write);
+        }
     }
 
     #[test]

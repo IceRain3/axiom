@@ -186,7 +186,7 @@ impl Plugin for RenderPlugin {
 
     fn build(&self, context: &mut PluginContext) -> Result<()> {
         context.service(RenderSettings::default())?;
-        context.command(
+        context.read_command(
             "settings",
             "Inspect the 2D camera and render settings.",
             json!({"type": "object", "additionalProperties": false}),
@@ -214,7 +214,7 @@ impl Plugin for RenderPlugin {
                 Ok(json!(value))
             },
         )?;
-        context.command(
+        context.read_command(
             "visible",
             "Count visible entities for a viewport, without creating a GPU surface.",
             json!({"type": "object", "required": ["width", "height"],

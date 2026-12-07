@@ -56,13 +56,13 @@ impl Plugin for AudioPlugin {
     fn build(&self, context: &mut PluginContext) -> Result<()> {
         context.service(Mixer::default())?;
         let ok = json!({"type":"object","properties":{"ok":{"const":true}},"required":["ok"],"additionalProperties":false});
-        context.command("status", "Inspect headless mixer state.", json!({"type":"object","additionalProperties":false}),
+        context.read_command("status", "Inspect headless mixer state.", json!({"type":"object","additionalProperties":false}),
             json!({"type":"object","required":["sample_rate","clips","active_voices","master","listener"]}),
             |services, input| {
                 if !input.as_object().is_some_and(|object| object.is_empty()) {
                     return Err(Error("expected empty object".into()));
                 }
-                let mixer = mixer(services)?;
+                let mixer = services.get::<Mixer>().ok_or_else(|| Error("missing audio mixer".into()))?;
                 Ok(json!({"sample_rate":mixer.sample_rate(),"clips":mixer.clip_count(),"active_voices":mixer.active_voices(),"master":mixer.master(),"listener":mixer.listener()}))
             })?;
         context.command(

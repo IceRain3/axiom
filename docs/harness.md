@@ -64,3 +64,7 @@ The HTTP client uses a 60-second timeout, rejects redirects, disables system pro
 - The stdio input uses line buffering and is intended for a trusted local transport, not network ingress. No OS sandbox, asynchronous scheduler, token accounting, durable session storage, dynamic plugin compilation or automatic rollback is implemented. Failed commands may have side effects. HTTP errors terminate the task without automatic retry.
 
 See [protocol.md](protocol.md) for engine-level commands.
+
+## v0.29 verification
+
+Finish checks must refer to an allowed command registered through PluginContext::read_command. Session construction rejects write checks even when allowed for ordinary model calls. Checks execute via Engine::observe with shared service access. Existing external plugins must explicitly migrate observation handlers; legacy command registration defaults to write. This protects the ordinary service mutation path, not arbitrary trusted native plugin side effects.
