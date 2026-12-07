@@ -56,8 +56,10 @@ Milestones are goals, not release dates.
 - [x] Instantiate authoring scenes into independent play worlds with native physics
 - [x] First playable collect demo: WASD, pickups, score, victory and checkpoint reset
 - [x] Playable demo launched and selection fix verified on Windows / NVIDIA RTX 5070
-- [x] Depth-first editor hierarchy and collapsible groups (manual retest pending)
-- [ ] Editor Play/Stop, general game scripting, audio and transform gizmos
+- [x] Depth-first editor hierarchy and collapsible groups verified locally
+- [x] Viewport bounds picking, axis drag tools and isolated Play/Stop for Collect rules
+- [ ] Verify viewport interaction and Play/Stop on desktop hardware
+- [ ] General game scripting, audio, exact triangle picking and advanced transform gizmos
 - [ ] External OBJ compatibility testing, glTF and mipmaps
 - [ ] Render graph
 - [ ] Agent-accessible debugging and profiling

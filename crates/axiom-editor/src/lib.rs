@@ -1,6 +1,8 @@
 //! Editor transactions shared by desktop and future external clients.
 #![forbid(unsafe_code)]
 
+pub mod viewport;
+
 use axiom_core::{Error, Result};
 use axiom_scene::{Document, Node, Scene, Transform};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};

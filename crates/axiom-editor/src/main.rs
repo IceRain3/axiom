@@ -2,16 +2,23 @@
 
 use axiom_assets::{Asset, AssetStore};
 use axiom_core::{Error, Result};
-use axiom_editor::{hierarchy_rows, Editor};
+use axiom_editor::{
+    hierarchy_rows,
+    viewport::{adjust, project, Bounds, Mode, Ray},
+    Editor,
+};
+use axiom_game::{Game, Input, Rules, FIXED_DT};
 use axiom_render::{
     gpu3d::Renderer3d,
     scene3d::{Camera3d, Instance3d},
 };
 use axiom_scene::{Node, Scene};
-use egui::{Color32, Context, Rect};
+use egui::{Color32, Context, Pos2, Rect};
+use glam::{Mat4, Vec2, Vec3};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Instant;
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
 use winit::event::WindowEvent;
@@ -21,11 +28,37 @@ use winit::window::{Window, WindowId};
 struct Batch {
     asset: Arc<Asset>,
     handle: u32,
+    bounds: Bounds,
     instances: Vec<Instance3d>,
+}
+
+struct GizmoHandle {
+    axis: usize,
+    start: Pos2,
+    end: Pos2,
+    units_per_point: f32,
+}
+
+struct GizmoDrag {
+    node: Node,
+    mode: Mode,
+    axis: usize,
+    start: Pos2,
+    direction: egui::Vec2,
+    units_per_point: f32,
+    candidate: Option<Node>,
 }
 
 struct Desktop {
     editor: Editor,
+    rules: Option<Rules>,
+    play: Option<Game>,
+    play_last: Instant,
+    play_accumulator: f64,
+    cube_instances: Vec<Instance3d>,
+    mode: Mode,
+    drag: Option<GizmoDrag>,
+    preview: Option<Scene>,
     assets: BTreeMap<String, Batch>,
     selected: Option<u32>,
     collapsed: BTreeSet<u32>,
@@ -47,7 +80,7 @@ struct Desktop {
 }
 
 impl Desktop {
-    fn new(root: &Path, path: &Path) -> Result<Self> {
+    fn new(root: &Path, path: &Path, rules: Option<Rules>) -> Result<Self> {
         let scene = Scene::load(path)?;
         let mut store = AssetStore::default();
         let mut assets = BTreeMap::new();
@@ -55,11 +88,15 @@ impl Desktop {
             if let Some(path) = &node.asset {
                 if !assets.contains_key(path) {
                     let id = store.load(root, Path::new(path))?;
+                    let asset = store.get(id)?;
+                    let bounds = Bounds::from_positions(asset.mesh.vertices.iter().map(|vertex| vertex.position))
+                        .ok_or_else(|| Error("asset has no valid bounds".into()))?;
                     assets.insert(
                         path.clone(),
                         Batch {
-                            asset: store.get(id)?,
+                            asset,
                             handle: 0,
+                            bounds,
                             instances: Vec::new(),
                         },
                     );
@@ -73,6 +110,14 @@ impl Desktop {
         context.set_visuals(egui::Visuals::dark());
         Ok(Self {
             editor: Editor::new(scene),
+            rules,
+            play: None,
+            play_last: Instant::now(),
+            play_accumulator: 0.0,
+            cube_instances: Vec::new(),
+            mode: Mode::Move,
+            drag: None,
+            preview: None,
             assets,
             selected: None,
             collapsed: BTreeSet::new(),
@@ -95,6 +140,8 @@ impl Desktop {
     }
 
     fn select(&mut self, id: Option<u32>) {
+        self.drag = None;
+        self.preview = None;
         self.parent_choices = false;
         self.asset_choices = false;
         self.draft = id.and_then(|id| {
@@ -138,12 +185,221 @@ impl Desktop {
         }
     }
 
+    fn camera(&self) -> Camera3d {
+        if self.play.is_some() {
+            Camera3d {
+                eye: [10.0, 17.0, 19.0],
+                target: [0.0; 3],
+                fov_degrees: 44.0,
+            }
+        } else {
+            Camera3d {
+                eye: [
+                    self.angle.cos() * self.elevation.cos() * self.distance,
+                    self.elevation.sin() * self.distance,
+                    self.angle.sin() * self.elevation.cos() * self.distance,
+                ],
+                ..Camera3d::default()
+            }
+        }
+    }
+
+    fn toggle_play(&mut self) {
+        self.drag = None;
+        self.preview = None;
+        if self.play.take().is_some() {
+            self.select(self.selected);
+            self.status = "Play stopped; authoring scene unchanged".into();
+        } else if let Some(rules) = &self.rules {
+            match Game::new(self.editor.scene(), rules) {
+                Ok(game) => {
+                    self.play = Some(game);
+                    self.play_last = Instant::now();
+                    self.play_accumulator = 0.0;
+                    self.status = "Play mode: WASD to move".into();
+                }
+                Err(error) => self.status = error.to_string(),
+            }
+        }
+    }
+
+    fn tick_play(&mut self, ctx: &Context) {
+        let Some(game) = &mut self.play else { return; };
+        let now = Instant::now();
+        let elapsed = now.duration_since(self.play_last).as_secs_f64().min(0.1);
+        self.play_last = now;
+        let input = ctx.input(|i| {
+            if !i.focused {
+                Input::default()
+            } else {
+                Input {
+                    left: i.key_down(egui::Key::A),
+                    right: i.key_down(egui::Key::D),
+                    forward: i.key_down(egui::Key::W),
+                    backward: i.key_down(egui::Key::S),
+                }
+            }
+        });
+        self.play_accumulator += elapsed;
+        while self.play_accumulator >= FIXED_DT {
+            if let Err(error) = game.step(input) {
+                self.status = error.to_string();
+                self.play = None;
+                return;
+            }
+            self.play_accumulator -= FIXED_DT;
+        }
+    }
+
+    fn proxy_matrix(&self, id: u32, matrix: Mat4) -> Option<Mat4> {
+        let spec = self.rules.as_ref()?.bodies.iter().find(|spec| spec.node == id)?;
+        Some(Mat4::from_scale_rotation_translation(
+            Vec3::from_array(spec.half_extents) * 2.0,
+            glam::Quat::IDENTITY,
+            matrix.w_axis.truncate(),
+        ))
+    }
+
+    fn pick(&self, rect: Rect, point: Pos2) -> Option<u32> {
+        let vp = self.camera().view_projection(rect.width() / rect.height()).ok()?;
+        let uv = Vec2::new((point.x - rect.min.x) / rect.width(), (point.y - rect.min.y) / rect.height());
+        let ray = Ray::from_viewport(vp, uv)?;
+        ray.pick(self.editor.scene().iter().filter_map(|(node, matrix)| {
+            if let Some(path) = &node.asset {
+                Some((node.id, *matrix, self.assets.get(path)?.bounds))
+            } else {
+                Some((node.id, self.proxy_matrix(node.id, *matrix)?, Bounds::CUBE))
+            }
+        }))
+    }
+
+    fn handles(&self, rect: Rect) -> Vec<GizmoHandle> {
+        let Some(node) = self.selected.and_then(|id| self.editor.scene().document().nodes.iter().find(|node| node.id == id)) else {
+            return Vec::new();
+        };
+        let Ok(matrix) = self.editor.scene().world_matrix(node.id) else { return Vec::new(); };
+        let parent = node.parent.and_then(|id| self.editor.scene().world_matrix(id).ok()).unwrap_or(Mat4::IDENTITY);
+        let Ok(vp) = self.camera().view_projection(rect.width() / rect.height()) else { return Vec::new(); };
+        let screen = |p: Vec3| project(vp, p).map(|uv| rect.min + egui::vec2(uv.x * rect.width(), uv.y * rect.height()));
+        let origin = matrix.w_axis.truncate();
+        let Some(start) = screen(origin) else { return Vec::new(); };
+        let mut handles = Vec::new();
+        for (axis, basis) in [Vec3::X, Vec3::Y, Vec3::Z].into_iter().enumerate() {
+            let Some(point) = screen(origin + parent.transform_vector3(basis)) else { continue; };
+            let delta = point - start;
+            let length = delta.length();
+            if length >= 2.0 {
+                handles.push(GizmoHandle {
+                    axis, start, end: start + delta / length * 64.0, units_per_point: 1.0 / length,
+                });
+            }
+        }
+        handles
+    }
+
+    fn preview_drag(&mut self, point: Pos2) {
+        let Some(drag) = &mut self.drag else { return; };
+        let distance = (point - drag.start).dot(drag.direction);
+        let delta = if drag.mode == Mode::Move { distance * drag.units_per_point } else { distance * 0.01 };
+        let mut node = drag.node.clone();
+        node.transform = adjust(node.transform, drag.mode, drag.axis, delta);
+        let mut document = self.editor.scene().document().clone();
+        if let Some(target) = document.nodes.iter_mut().find(|target| target.id == node.id) {
+            *target = node.clone();
+            if let Ok(scene) = Scene::new(document) {
+                self.preview = Some(scene);
+                drag.candidate = Some(node);
+                return;
+            }
+        }
+        self.preview = None;
+        drag.candidate = None;
+    }
+
+    fn viewport_ui(&mut self, ui: &mut egui::Ui) {
+        let (rect, response) = ui.allocate_exact_size(ui.available_size(), egui::Sense::click_and_drag());
+        self.viewport = rect;
+        if self.play.is_some() {
+            ui.painter().text(rect.left_top() + egui::vec2(12.0, 12.0), egui::Align2::LEFT_TOP,
+                "PLAY MODE / WASD", egui::FontId::proportional(14.0), Color32::LIGHT_GRAY);
+            return;
+        }
+        let handles = self.handles(rect);
+        if response.drag_started() {
+            let start = ui.input(|i| i.pointer.press_origin()).or_else(|| response.interact_pointer_pos());
+            if let Some(start) = start {
+                if let Some(handle) = handles.iter().filter(|h| h.end.distance(start) <= 14.0)
+                    .min_by(|a,b| a.end.distance(start).total_cmp(&b.end.distance(start))) {
+                    if let Some(node) = self.editor.scene().document().nodes.iter().find(|node| Some(node.id) == self.selected) {
+                        self.drag = Some(GizmoDrag {
+                            node: node.clone(), mode: self.mode, axis: handle.axis, start,
+                            direction: (handle.end - handle.start).normalized(), units_per_point: handle.units_per_point,
+                            candidate: None,
+                        });
+                    }
+                }
+            }
+        }
+        if response.dragged() {
+            if self.drag.is_some() {
+                if let Some(point) = response.interact_pointer_pos() { self.preview_drag(point); }
+            } else {
+                let delta = ui.input(|i| i.pointer.delta());
+                self.angle = (self.angle - delta.x * 0.008).rem_euclid(std::f32::consts::TAU);
+                self.elevation = (self.elevation + delta.y * 0.006).clamp(0.08, 1.45);
+            }
+        }
+        if response.drag_stopped() {
+            if let Some(drag) = self.drag.take() {
+                self.preview = None;
+                if let Some(node) = drag.candidate {
+                    let result = self.editor.edit(node);
+                    self.report(result, "Transform applied");
+                    self.select(self.selected);
+                }
+            }
+        }
+        if response.clicked() {
+            if let Some(point) = response.interact_pointer_pos() {
+                let selected = self.pick(rect, point);
+                self.select(selected);
+            }
+        }
+        if response.hovered() && self.drag.is_none() {
+            let scroll = ui.input(|i| i.smooth_scroll_delta.y);
+            self.distance = (self.distance * (-scroll * 0.003).exp()).clamp(2.0, 100.0);
+        }
+        let colors = [Color32::from_rgb(240, 85, 85), Color32::from_rgb(95, 220, 110), Color32::from_rgb(90, 150, 255)];
+        for handle in self.handles(rect) {
+            let color = colors[handle.axis];
+            let painter = ui.painter();
+            painter.line_segment([handle.start, handle.end], egui::Stroke::new(2.5, color));
+            painter.circle_filled(handle.end, 6.0, color);
+            painter.text(handle.end + egui::vec2(8.0, -8.0), egui::Align2::LEFT_BOTTOM,
+                ["X", "Y", "Z"][handle.axis], egui::FontId::proportional(13.0), color);
+        }
+        ui.painter().text(rect.left_top() + egui::vec2(12.0, 12.0), egui::Align2::LEFT_TOP,
+            "Click: select / Drag: orbit / Drag axis: transform / Scroll: zoom",
+            egui::FontId::proportional(13.0), Color32::LIGHT_GRAY);
+    }
+
     fn ui(&mut self, ctx: &Context) {
         egui::TopBottomPanel::top("toolbar").show(ctx, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.heading("AXIOM");
                 ui.label(concat!("EDITOR  /  ", env!("CARGO_PKG_VERSION")));
                 ui.separator();
+                let playing = self.play.is_some();
+                if ui.add_enabled(playing || self.rules.is_some(), egui::Button::new(if playing { "Stop" } else { "Play" })).clicked() {
+                    self.toggle_play();
+                }
+                if let Some(game) = &self.play {
+                    ui.label(format!("{}/{}  {}", game.score(), game.target(), if game.won() { "YOU WIN!" } else { "WASD" }));
+                }
+                ui.add_enabled_ui(self.play.is_none(), |ui| {
+                ui.selectable_value(&mut self.mode, Mode::Move, "Move");
+                ui.selectable_value(&mut self.mode, Mode::Rotate, "Rotate");
+                ui.selectable_value(&mut self.mode, Mode::Scale, "Scale");
                 if ui
                     .add_enabled(self.editor.can_undo(), egui::Button::new("Undo"))
                     .clicked()
@@ -174,6 +430,7 @@ impl Desktop {
                 } else {
                     "Saved state"
                 });
+                });
             });
         });
 
@@ -183,7 +440,7 @@ impl Desktop {
                 ui.separator();
                 ui.label("Save as:");
                 ui.text_edit_singleline(&mut self.save_path);
-                if ui.button("Save new file").clicked() {
+                if ui.add_enabled(self.play.is_none(), egui::Button::new("Save new file")).clicked() {
                     let result = self.editor.save_as(Path::new(&self.save_path));
                     self.report(result, "Scene saved");
                 }
@@ -194,6 +451,7 @@ impl Desktop {
             .default_width(220.0)
             .show(ctx, |ui| {
                 ui.heading("Hierarchy");
+                if self.play.is_some() { ui.disable(); }
                 ui.label(format!(
                     "{} nodes",
                     self.editor.scene().document().nodes.len()
@@ -267,6 +525,7 @@ impl Desktop {
             .default_width(270.0)
             .show(ctx, |ui| {
                 ui.heading("Inspector");
+                if self.play.is_some() { ui.disable(); }
                 let Some(mut node) = self.draft.clone() else {
                     ui.label("Select a node in the hierarchy.");
                     return;
@@ -383,27 +642,8 @@ impl Desktop {
 
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
-            .show(ctx, |ui| {
-                let (rect, response) =
-                    ui.allocate_exact_size(ui.available_size(), egui::Sense::drag());
-                self.viewport = rect;
-                if response.dragged() {
-                    let delta = ui.input(|i| i.pointer.delta());
-                    self.angle = (self.angle - delta.x * 0.008).rem_euclid(std::f32::consts::TAU);
-                    self.elevation = (self.elevation + delta.y * 0.006).clamp(0.08, 1.45);
-                }
-                if response.hovered() {
-                    let scroll = ui.input(|i| i.smooth_scroll_delta.y);
-                    self.distance = (self.distance * (-scroll * 0.003).exp()).clamp(2.0, 100.0);
-                }
-                ui.painter().text(
-                    rect.left_top() + egui::vec2(12.0, 12.0),
-                    egui::Align2::LEFT_TOP,
-                    "PERSPECTIVE  /  Drag: orbit · Scroll: zoom",
-                    egui::FontId::proportional(13.0),
-                    Color32::LIGHT_GRAY,
-                );
-            });
+            .show(ctx, |ui| self.viewport_ui(ui));
+        self.tick_play(ctx);
     }
 
     fn draw(&mut self) -> Result<()> {
@@ -420,6 +660,7 @@ impl Desktop {
             .unwrap()
             .handle_platform_output(&window, output.platform_output);
         let jobs = context.tessellate(output.shapes, output.pixels_per_point);
+        let camera = self.camera();
         let renderer = self.renderer.as_mut().unwrap();
         let painter = self.painter.as_mut().unwrap();
         let [width, height] = renderer.size();
@@ -439,36 +680,38 @@ impl Desktop {
         for batch in self.assets.values_mut() {
             batch.instances.clear();
         }
-        for (node, matrix) in self.editor.scene().iter() {
-            if let Some(path) = &node.asset {
-                let batch = self
-                    .assets
-                    .get_mut(path)
-                    .ok_or_else(|| Error("missing scene asset".into()))?;
-                let color = if self.selected == Some(node.id) {
-                    [1.0, 0.9, 0.35, 1.0]
+        self.cube_instances.clear();
+        if let Some(game) = &self.play {
+            for object in game.render_objects() {
+                let mut color = object.tint;
+                let instance = if let Some(path) = object.asset {
+                    let batch = self.assets.get_mut(path).ok_or_else(|| Error("missing game asset".into()))?;
+                    for (value, tint) in color.iter_mut().zip(batch.asset.material.tint) { *value *= tint; }
+                    batch.instances.push(Instance3d { model: object.matrix.to_cols_array_2d(), color });
+                    None
                 } else {
-                    batch.asset.material.tint
+                    Some(Instance3d { model: object.matrix.to_cols_array_2d(), color })
                 };
-                batch.instances.push(Instance3d {
-                    model: matrix.to_cols_array_2d(),
-                    color,
-                });
+                if let Some(instance) = instance { self.cube_instances.push(instance); }
+            }
+        } else {
+            let scene = self.preview.as_ref().unwrap_or(self.editor.scene());
+            for (node, matrix) in scene.iter() {
+                let selected = self.selected == Some(node.id);
+                if let Some(path) = &node.asset {
+                    let batch = self.assets.get_mut(path).ok_or_else(|| Error("missing scene asset".into()))?;
+                    let color = if selected { [1.0, 0.9, 0.35, 1.0] } else { batch.asset.material.tint };
+                    batch.instances.push(Instance3d { model: matrix.to_cols_array_2d(), color });
+                } else if let Some(spec) = self.rules.as_ref().and_then(|rules| rules.bodies.iter().find(|spec| spec.node == node.id)) {
+                    let model = Mat4::from_scale_rotation_translation(
+                        Vec3::from_array(spec.half_extents) * 2.0, glam::Quat::IDENTITY, matrix.w_axis.truncate());
+                    let color = if selected { [1.0, 0.9, 0.35, 1.0] } else if spec.dynamic { [0.08, 0.65, 0.9, 1.0] } else { [0.15, 0.2, 0.28, 1.0] };
+                    self.cube_instances.push(Instance3d { model: model.to_cols_array_2d(), color });
+                }
             }
         }
-        let batches: Vec<_> = self
-            .assets
-            .values()
-            .map(|batch| (batch.handle, batch.instances.as_slice()))
-            .collect();
-        let camera = Camera3d {
-            eye: [
-                self.angle.cos() * self.elevation.cos() * self.distance,
-                self.elevation.sin() * self.distance,
-                self.angle.sin() * self.elevation.cos() * self.distance,
-            ],
-            ..Camera3d::default()
-        };
+        let mut batches: Vec<_> = self.assets.values().map(|batch| (batch.handle, batch.instances.as_slice())).collect();
+        batches.push((0, self.cube_instances.as_slice()));
         renderer.render_with_overlay(
             &batches,
             &camera,
@@ -574,6 +817,10 @@ impl ApplicationHandler for Desktop {
                 }
                 event_loop.exit();
             }
+            WindowEvent::Focused(false) => {
+                self.drag = None;
+                self.preview = None;
+            }
             WindowEvent::Resized(size) => self
                 .renderer
                 .as_mut()
@@ -596,18 +843,20 @@ impl ApplicationHandler for Desktop {
 
 fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    let (root, path) = match args.as_slice() {
+    let (root, path, rules) = match args.as_slice() {
         [] => (
             Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets")),
             Path::new(concat!(
                 env!("CARGO_MANIFEST_DIR"),
                 "/../../assets/scenes/demo.json"
             )),
+            None,
         ),
-        [root, path] => (Path::new(root), Path::new(path)),
-        _ => return Err("usage: axiom-editor [asset-root scene.json]".into()),
+        [root, path] => (Path::new(root), Path::new(path), None),
+        [root, path, rules] => (Path::new(root), Path::new(path), Some(Rules::load(Path::new(rules))?)),
+        _ => return Err("usage: axiom-editor [asset-root scene.json [rules.json]]".into()),
     };
-    let mut desktop = Desktop::new(root, path)?;
+    let mut desktop = Desktop::new(root, path, rules)?;
     EventLoop::new()?.run_app(&mut desktop)?;
     if let Some(error) = desktop.error {
         return Err(error.into());

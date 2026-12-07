@@ -7,11 +7,13 @@ repository.workspace = true
 
 [features]
 default = []
-desktop = ["dep:axiom-assets", "dep:axiom-render", "dep:egui", "dep:egui-wgpu", "dep:egui-winit", "dep:wgpu", "dep:winit", "dep:pollster"]
+desktop = ["dep:axiom-game", "dep:axiom-assets", "dep:axiom-render", "dep:egui", "dep:egui-wgpu", "dep:egui-winit", "dep:wgpu", "dep:winit", "dep:pollster"]
 
 [dependencies]
 axiom-core.workspace = true
 axiom-scene.workspace = true
+glam = "0.29"
+axiom-game = { workspace = true, optional = true }
 axiom-assets = { workspace = true, optional = true }
 axiom-render = { workspace = true, features = ["gpu"], optional = true }
 egui = { version = "0.31.1", optional = true }
