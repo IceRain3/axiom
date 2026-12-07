@@ -55,6 +55,13 @@ struct Desktop {
     play: Option<Game>,
     play_last: Instant,
     play_accumulator: f64,
+    show_performance: bool,
+    culling: bool,
+    frame_ms: f64,
+    last_frame: Instant,
+    ui_ms: f64,
+    extraction_ms: f64,
+    simulation_ms: f64,
     cube_instances: Vec<Instance3d>,
     mode: Mode,
     drag: Option<GizmoDrag>,
@@ -116,6 +123,13 @@ impl Desktop {
             play: None,
             play_last: Instant::now(),
             play_accumulator: 0.0,
+            show_performance: true,
+            culling: true,
+            frame_ms: 0.0,
+            last_frame: Instant::now(),
+            ui_ms: 0.0,
+            extraction_ms: 0.0,
+            simulation_ms: 0.0,
             cube_instances: Vec::new(),
             mode: Mode::Move,
             drag: None,
@@ -450,7 +464,7 @@ impl Desktop {
         for handle in self.handles(rect) {
             let color = colors[handle.axis];
             let painter = ui.painter();
-            painter.line_segment([handle.start, handle.end], egui::Stroke::new(2.5, color));
+            painter.line_segment([handle.start, handle.end], egui::Stroke::new(2.5_f32, color));
             painter.circle_filled(handle.end, 6.0, color);
             painter.text(
                 handle.end + egui::vec2(8.0, -8.0),
@@ -475,6 +489,7 @@ impl Desktop {
                 ui.heading("AXIOM");
                 ui.label(concat!("EDITOR  /  ", env!("CARGO_PKG_VERSION")));
                 ui.separator();
+                ui.checkbox(&mut self.show_performance, "Stats");
                 let playing = self.play.is_some();
                 if ui
                     .add_enabled(
@@ -626,6 +641,24 @@ impl Desktop {
         egui::SidePanel::right("inspector")
             .default_width(270.0)
             .show(ctx, |ui| {
+                if self.show_performance {
+                    ui.heading("Performance");
+                    ui.checkbox(&mut self.culling, "Frustum culling");
+                    if let Some(renderer) = &self.renderer {
+                        let stats = renderer.stats();
+                        ui.label(format!("Frame: {:.2} ms ({:.0} FPS)", self.frame_ms, if self.frame_ms > 0.0 { 1000.0 / self.frame_ms } else { 0.0 }));
+                        ui.label(format!("UI + sim: {:.2} ms", self.ui_ms));
+                        ui.label(format!("Simulation: {:.2} ms", self.simulation_ms));
+                        ui.label(format!("Extraction: {:.2} ms", self.extraction_ms));
+                        ui.label(format!("Acquire: {:.2} ms", stats.acquire_ms));
+                        ui.label(format!("Cull + pack: {:.2} ms", stats.cull_ms));
+                        ui.label(format!("Encode/submit: {:.2} ms", stats.encode_submit_ms));
+                        ui.label(format!("GPU opaque: {}", stats.gpu_pass_ms.map_or("n/a".into(), |ms| format!("{ms:.3} ms"))));
+                        ui.label(format!("Visible: {}/{}", stats.visible, stats.submitted));
+                        ui.label(format!("Draws: {} | upload: {} B", stats.draw_calls, stats.uploaded_bytes));
+                    }
+                    ui.separator();
+                }
                 ui.heading("Inspector");
                 if self.play.is_some() {
                     ui.disable();
@@ -747,7 +780,9 @@ impl Desktop {
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
             .show(ctx, |ui| self.viewport_ui(ui));
+        let simulation_start = Instant::now();
         self.tick_play(ctx);
+        self.simulation_ms = simulation_start.elapsed().as_secs_f64() * 1000.0;
     }
 
     fn draw(&mut self) -> Result<()> {
@@ -756,6 +791,9 @@ impl Desktop {
         if size.width == 0 || size.height == 0 {
             return Ok(());
         }
+        let frame_start = Instant::now();
+        self.frame_ms = frame_start.duration_since(self.last_frame).as_secs_f64() * 1000.0;
+        self.last_frame = frame_start;
         let raw = self.input.as_mut().unwrap().take_egui_input(&window);
         let context = self.context.clone();
         let output = context.run(raw, |ctx| self.ui(ctx));
@@ -764,8 +802,10 @@ impl Desktop {
             .unwrap()
             .handle_platform_output(&window, output.platform_output);
         let jobs = context.tessellate(output.shapes, output.pixels_per_point);
+        self.ui_ms = frame_start.elapsed().as_secs_f64() * 1000.0;
         let camera = self.camera();
         let renderer = self.renderer.as_mut().unwrap();
+        renderer.set_culling(self.culling);
         let painter = self.painter.as_mut().unwrap();
         let [width, height] = renderer.size();
         let screen = egui_wgpu::ScreenDescriptor {
@@ -781,6 +821,7 @@ impl Desktop {
         for (id, delta) in &output.textures_delta.set {
             painter.update_texture(renderer.device(), renderer.queue(), *id, delta);
         }
+        let extract_start = Instant::now();
         for batch in self.assets.values_mut() {
             batch.instances.clear();
         }
@@ -859,6 +900,7 @@ impl Desktop {
             .map(|batch| (batch.handle, batch.instances.as_slice()))
             .collect();
         batches.push((0, self.cube_instances.as_slice()));
+        self.extraction_ms = extract_start.elapsed().as_secs_f64() * 1000.0;
         renderer.render_with_overlay(
             &batches,
             &camera,

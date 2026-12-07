@@ -6,6 +6,7 @@ pub mod gpu;
 #[cfg(feature = "gpu")]
 pub mod gpu3d;
 pub mod scene3d;
+pub mod visibility;
 
 use axiom_core::{Error, Plugin, PluginContext, Result};
 use axiom_runtime::World;

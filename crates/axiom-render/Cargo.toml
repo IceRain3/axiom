@@ -46,3 +46,7 @@ required-features = ["gpu"]
 [[example]]
 name = "scene3d"
 required-features = ["gpu"]
+
+[[example]]
+name = "stress3d"
+required-features = ["gpu"]

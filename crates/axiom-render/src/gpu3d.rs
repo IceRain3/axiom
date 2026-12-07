@@ -1,11 +1,17 @@
 //! Instanced indexed mesh rendering with depth testing and directional lighting.
 use crate::gpu::surface::GpuSurface;
+mod timing;
+
 use crate::scene3d::{Camera3d, Frame3d, Instance3d};
+use crate::visibility::{Bounds, Frustum};
+use glam::Mat4;
+use self::timing::GpuTimer;
 use axiom_assets::{Asset, Texture};
 use axiom_core::{Error, Result};
 use axiom_runtime::MAX_ENTITIES;
 use bytemuck::{Pod, Zeroable};
 use std::sync::Arc;
+use std::time::Instant;
 use wgpu::util::DeviceExt;
 use winit::window::Window;
 
@@ -122,6 +128,7 @@ struct GpuMesh {
     indices: wgpu::Buffer,
     material_group: wgpu::BindGroup,
     index_count: u32,
+    bounds: Bounds,
 }
 
 impl GpuMesh {
@@ -155,6 +162,8 @@ impl GpuMesh {
         {
             return Err(Error("invalid GPU mesh".into()));
         }
+        let bounds = Bounds::from_positions(vertices.iter().map(|vertex| vertex.position))
+            .ok_or_else(|| Error("invalid mesh bounds".into()))?;
         let index_count = indices.len() as u32;
         let vertices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("Axiom mesh vertices"),
@@ -226,8 +235,23 @@ impl GpuMesh {
             indices,
             material_group,
             index_count,
+            bounds,
         })
     }
+}
+
+/// CPU wall times and submission counts for the last presented frame.
+/// gpu_pass_ms is a delayed sample of the opaque 3D GPU pass, not whole-frame GPU time.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct RenderStats {
+    pub submitted: usize,
+    pub visible: usize,
+    pub draw_calls: usize,
+    pub uploaded_bytes: usize,
+    pub acquire_ms: f64,
+    pub cull_ms: f64,
+    pub encode_submit_ms: f64,
+    pub gpu_pass_ms: Option<f64>,
 }
 
 pub struct Renderer3d {
@@ -238,6 +262,11 @@ pub struct Renderer3d {
     instances: wgpu::Buffer,
     camera: wgpu::Buffer,
     camera_group: wgpu::BindGroup,
+    visible: Vec<Instance3d>,
+    draws: Vec<(u32, u32, u32)>,
+    culling: bool,
+    timer: Option<GpuTimer>,
+    stats: RenderStats,
 }
 
 impl Renderer3d {
@@ -330,6 +359,7 @@ impl Renderer3d {
         });
         let mesh = GpuMesh::new(&gpu, &pipeline, asset)?;
         let depth = depth(&gpu);
+        let timer = GpuTimer::new(&gpu.device, &gpu.queue);
         Ok(Self {
             gpu,
             depth,
@@ -338,7 +368,24 @@ impl Renderer3d {
             instances,
             camera,
             camera_group,
+            visible: Vec::new(),
+            draws: Vec::new(),
+            culling: true,
+            timer,
+            stats: RenderStats::default(),
         })
+    }
+
+    pub fn stats(&self) -> RenderStats {
+        self.stats
+    }
+
+    pub fn set_culling(&mut self, enabled: bool) {
+        self.culling = enabled;
+    }
+
+    pub fn timestamp_supported(&self) -> bool {
+        self.timer.is_some()
     }
 
     pub fn adapter_name(&self) -> &str {
@@ -420,29 +467,49 @@ impl Renderer3d {
         if total > MAX_ENTITIES {
             return Err(Error("mesh instance limit exceeded".into()));
         }
+        let aspect = width as f32 / height as f32;
+        let view_projection = camera.view_projection(aspect)?;
+        if let Some(timer) = &mut self.timer {
+            timer.poll(&self.gpu.device);
+        }
+        let start = Instant::now();
         let Some(output) = self.gpu.acquire()? else {
             return Ok(false);
         };
-        let aspect = width as f32 / height as f32;
+        let acquire_ms = start.elapsed().as_secs_f64() * 1000.0;
+        let start = Instant::now();
+        let frustum = Frustum::new(view_projection);
+        self.visible.clear();
+        self.draws.clear();
+        for &(id, instances) in batches {
+            let first = self.visible.len() as u32;
+            let bounds = self.meshes[id as usize].bounds;
+            if self.culling {
+                self.visible.extend(instances.iter().copied().filter(|instance| {
+                    frustum.visible(Mat4::from_cols_array_2d(&instance.model), bounds)
+                }));
+            } else {
+                self.visible.extend_from_slice(instances);
+            }
+            let end = self.visible.len() as u32;
+            if end != first {
+                self.draws.push((id, first, end));
+            }
+        }
+        let cull_ms = start.elapsed().as_secs_f64() * 1000.0;
+        let encode_start = Instant::now();
         let [eye_x, eye_y, eye_z] = camera.eye;
         let uniform = CameraUniform {
-            view_projection: camera.view_projection(aspect)?.to_cols_array_2d(),
+            view_projection: view_projection.to_cols_array_2d(),
             eye: [eye_x, eye_y, eye_z, 1.0],
         };
         self.gpu
             .queue
             .write_buffer(&self.camera, 0, bytemuck::bytes_of(&uniform));
-        let mut offset = 0usize;
-        for &(_, instances) in batches {
-            if !instances.is_empty() {
-                self.gpu.queue.write_buffer(
-                    &self.instances,
-                    (offset * std::mem::size_of::<Instance3d>()) as u64,
-                    bytemuck::cast_slice(instances),
-                );
-            }
-            offset += instances.len();
+        if !self.visible.is_empty() {
+            self.gpu.queue.write_buffer(&self.instances, 0, bytemuck::cast_slice(&self.visible));
         }
+        let measure = self.timer.as_ref().is_some_and(GpuTimer::ready);
         let view = output.texture.create_view(&Default::default());
         let mut encoder = self
             .gpu
@@ -474,7 +541,7 @@ impl Renderer3d {
                     }),
                     stencil_ops: None,
                 }),
-                timestamp_writes: None,
+                timestamp_writes: self.timer.as_ref().filter(|_| measure).map(GpuTimer::writes),
                 occlusion_query_set: None,
             });
             pass.set_viewport(x as f32, y as f32, width as f32, height as f32, 0.0, 1.0);
@@ -482,22 +549,33 @@ impl Renderer3d {
             pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, &self.camera_group, &[]);
             pass.set_vertex_buffer(1, self.instances.slice(..));
-            let mut first = 0u32;
-            for &(id, instances) in batches {
-                let end = first + instances.len() as u32;
-                if first != end {
-                    let mesh = &self.meshes[id as usize];
-                    pass.set_bind_group(1, &mesh.material_group, &[]);
-                    pass.set_vertex_buffer(0, mesh.vertices.slice(..));
-                    pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
-                    pass.draw_indexed(0..mesh.index_count, 0, first..end);
-                }
-                first = end;
+            for &(id, first, end) in &self.draws {
+                let mesh = &self.meshes[id as usize];
+                pass.set_bind_group(1, &mesh.material_group, &[]);
+                pass.set_vertex_buffer(0, mesh.vertices.slice(..));
+                pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..mesh.index_count, 0, first..end);
             }
+        }
+        if let Some(timer) = self.timer.as_ref().filter(|_| measure) {
+            timer.resolve(&mut encoder);
         }
         overlay(&self.gpu.device, &self.gpu.queue, &mut encoder, &view);
         self.gpu.queue.submit(Some(encoder.finish()));
+        if let Some(timer) = self.timer.as_mut().filter(|_| measure) {
+            timer.map();
+        }
         output.present();
+        self.stats = RenderStats {
+            submitted: total,
+            visible: self.visible.len(),
+            draw_calls: self.draws.len(),
+            uploaded_bytes: self.visible.len() * std::mem::size_of::<Instance3d>(),
+            acquire_ms,
+            cull_ms,
+            encode_submit_ms: encode_start.elapsed().as_secs_f64() * 1000.0,
+            gpu_pass_ms: self.timer.as_ref().and_then(GpuTimer::latest),
+        };
         Ok(true)
     }
 }

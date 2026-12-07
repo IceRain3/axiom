@@ -28,8 +28,13 @@ impl GpuSurface {
             .await
             .ok_or_else(|| Error("no compatible GPU adapter".into()))?;
         let adapter_name = adapter.get_info().name;
+        let required_features = adapter.features() & wgpu::Features::TIMESTAMP_QUERY;
+        let descriptor = wgpu::DeviceDescriptor {
+            required_features,
+            ..Default::default()
+        };
         let (device, queue) = adapter
-            .request_device(&wgpu::DeviceDescriptor::default(), None)
+            .request_device(&descriptor, None)
             .await
             .map_err(|error| Error(error.to_string()))?;
         let config = surface

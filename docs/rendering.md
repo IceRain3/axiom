@@ -61,3 +61,7 @@ The CLI render feature registers both render plugins. In a fresh serve session:
 ```
 
 Initialization registers the component once per world. The command-based scene and graphical example run in separate processes. Native callers can use register_meshes, Mesh3d, Frame3d and Renderer3d directly without a model or network. All currently registered meshes use the same cube geometry; extraction has no 3D frustum culling yet. The 218-mesh demo is a visual smoke test, not a performance benchmark.
+
+## v0.12 update
+
+The 3D renderer now culls instance bounds against six clip planes before upload, packs visible instances in a reused CPU vector and submits one instance upload per frame. Culling is enabled by default and can be disabled for comparison. See [performance.md](performance.md).
