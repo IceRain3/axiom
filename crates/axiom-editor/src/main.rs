@@ -204,6 +204,8 @@ impl Desktop {
                             });
                         }
                     });
+                if selected != self.selected {
+                    self.select(selected);
                 }
                 ui.separator();
                 ui.heading("Assets");
@@ -221,7 +223,6 @@ impl Desktop {
                     self.add(Some(asset));
                 }
             });
-
 
         egui::SidePanel::right("inspector")
             .default_width(270.0)
@@ -256,8 +257,57 @@ impl Desktop {
                             .prefix(format!("{axis}: ")),
                     );
                 }
+                ui.label("Uniform scale");
+                ui.add(
+                    egui::DragValue::new(&mut node.transform.scale)
+                        .speed(0.02)
+                        .range(0.001..=1000.0),
+                );
+                ui.separator();
+                egui::ComboBox::from_id_salt("parent")
+                    .selected_text(node.parent.map_or("Root".into(), |id| format!("#{id}")))
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut node.parent, None, "Root");
+                        for candidate in &self.editor.scene().document().nodes {
+                            if candidate.id == node.id {
+                                break;
+                            }
+                            ui.selectable_value(
+                                &mut node.parent,
+                                Some(candidate.id),
+                                &candidate.name,
+                            );
+                        }
+                    });
+                egui::ComboBox::from_id_salt("asset")
+                    .selected_text(node.asset.as_deref().unwrap_or("Empty"))
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut node.asset, None, "Empty");
+                        for path in self.assets.keys() {
+                            ui.selectable_value(&mut node.asset, Some(path.clone()), path);
+                        }
+                    });
+                if let Ok(matrix) = self.editor.scene().world_matrix(node.id) {
+                    let p = matrix.w_axis;
+                    ui.label(format!("World: {:.2}, {:.2}, {:.2}", p.x, p.y, p.z));
+                }
+                ui.separator();
+                if ui.button("Apply changes").clicked() {
+                    let result = self.editor.edit(node.clone());
+                    self.report(result, "Node updated");
+                }
+                self.draft = Some(node.clone());
+                if ui.button("Revert draft").clicked() {
+                    self.select(self.selected);
+                }
+                if ui.button("Delete leaf").clicked() {
+                    let result = self.editor.delete_leaf(node.id);
+                    if result.is_ok() {
+                        self.select(None);
+                    }
+                    self.report(result, "Node deleted");
+                }
             });
-
 
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
