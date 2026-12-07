@@ -32,7 +32,11 @@ pub(crate) fn step(bodies: &mut [Body3d], dt: f32) {
     for _ in 0..ITERATIONS {
         order.clear();
         order.extend(bodies.iter().enumerate().map(|(i, body)| {
-            (i, body.position[0] - body.half_extents[0], body.position[0] + body.half_extents[0])
+            (
+                i,
+                body.position[0] - body.half_extents[0],
+                body.position[0] + body.half_extents[0],
+            )
         }));
         order.sort_unstable_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
         for (i, &(a, _, max_x)) in order.iter().enumerate() {

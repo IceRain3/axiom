@@ -3,7 +3,7 @@ use axiom_render::{
     gpu3d::Renderer3d,
     scene3d::{register_meshes, Camera3d, Frame3d, Mesh3d, Scene3dPlugin, MESH_COMPONENT},
 };
-use axiom_physics::{initialize, Body3d, PhysicsPlugin, BODY_COMPONENT};
+
 use axiom_runtime::{RuntimePlugin, World, FIXED_DT};
 use std::sync::Arc;
 use std::time::Instant;
@@ -48,7 +48,10 @@ fn add_body(world: &mut World, body: Body3d, color: [f32; 4]) -> Result<()> {
 impl Sandbox {
     fn new() -> Result<Self> {
         let mut engine = Engine::new();
-        engine.add(RuntimePlugin)?.add(Scene3dPlugin)?.add(PhysicsPlugin)?;
+        engine
+            .add(RuntimePlugin)?
+            .add(Scene3dPlugin)?
+            .add(PhysicsPlugin)?;
         let world = engine.services_mut().get_mut::<World>().unwrap();
         register_meshes(world)?;
         initialize(world)?;
@@ -61,7 +64,11 @@ impl Sandbox {
             for z in -3..3 {
                 for x in -3..3 {
                     let mut body = Body3d::dynamic(
-                        [x as f32 * 1.35 + 0.675, 2.0 + layer as f32 * 2.0, z as f32 * 1.35 + 0.675],
+                        [
+                            x as f32 * 1.35 + 0.675,
+                            2.0 + layer as f32 * 2.0,
+                            z as f32 * 1.35 + 0.675,
+                        ],
                         [0.5; 3],
                     );
                     body.restitution = 0.4;

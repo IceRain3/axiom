@@ -46,9 +46,18 @@ impl Body3d {
     }
 
     pub fn validate(&self) -> Result<()> {
-        if self.position.iter().any(|v| !(-MAX_POSITION..=MAX_POSITION).contains(v))
-            || self.velocity.iter().any(|v| !(-MAX_SPEED..=MAX_SPEED).contains(v))
-            || self.half_extents.iter().any(|v| !(0.005..=500.0).contains(v))
+        if self
+            .position
+            .iter()
+            .any(|v| !(-MAX_POSITION..=MAX_POSITION).contains(v))
+            || self
+                .velocity
+                .iter()
+                .any(|v| !(-MAX_SPEED..=MAX_SPEED).contains(v))
+            || self
+                .half_extents
+                .iter()
+                .any(|v| !(0.005..=500.0).contains(v))
             || !(0.0..=1000.0).contains(&self.inverse_mass)
             || !(0.0..=1.0).contains(&self.restitution)
             || !(0.0..=1.0).contains(&self.friction)
@@ -60,10 +69,12 @@ impl Body3d {
     }
 
     pub fn schema() -> Value {
-        let vector = |min: f32, max: f32| json!({
-            "type": "array", "minItems": 3, "maxItems": 3,
-            "items": {"type": "number", "minimum": min, "maximum": max}
-        });
+        let vector = |min: f32, max: f32| {
+            json!({
+                "type": "array", "minItems": 3, "maxItems": 3,
+                "items": {"type": "number", "minimum": min, "maximum": max}
+            })
+        };
         json!({
             "type": "object", "additionalProperties": false,
             "required": ["position", "velocity", "half_extents", "inverse_mass", "restitution", "friction"],
@@ -148,7 +159,9 @@ impl Plugin for PhysicsPlugin {
             }}),
             |services, input| {
                 empty(&input)?;
-                let world = services.get_mut::<World>().ok_or_else(|| Error("missing world".into()))?;
+                let world = services
+                    .get_mut::<World>()
+                    .ok_or_else(|| Error("missing world".into()))?;
                 initialize(world)?;
                 Ok(json!({"component": BODY_COMPONENT}))
             },
@@ -162,10 +175,16 @@ impl Plugin for PhysicsPlugin {
                         "items": {"type": "number", "minimum": -1e6, "maximum": 1e6}}}}),
             Body3d::schema(),
             |services, input| {
-                let input: Impulse = serde_json::from_value(input).map_err(|error| Error(error.to_string()))?;
-                let world = services.get_mut::<World>().ok_or_else(|| Error("missing world".into()))?;
-                let body = world.components_mut().column_mut::<Body3d>(BODY_COMPONENT)?
-                    .get_mut(input.id).ok_or_else(|| Error("entity has no body3d".into()))?;
+                let input: Impulse =
+                    serde_json::from_value(input).map_err(|error| Error(error.to_string()))?;
+                let world = services
+                    .get_mut::<World>()
+                    .ok_or_else(|| Error("missing world".into()))?;
+                let body = world
+                    .components_mut()
+                    .column_mut::<Body3d>(BODY_COMPONENT)?
+                    .get_mut(input.id)
+                    .ok_or_else(|| Error("entity has no body3d".into()))?;
                 body.apply_impulse(input.impulse)?;
                 Ok(json!(body))
             },
@@ -179,7 +198,9 @@ impl Plugin for PhysicsPlugin {
                     "gravity": {"type": "number"}}}),
             |services, input| {
                 empty(&input)?;
-                let world = services.get::<World>().ok_or_else(|| Error("missing world".into()))?;
+                let world = services
+                    .get::<World>()
+                    .ok_or_else(|| Error("missing world".into()))?;
                 let column = world.components().column::<Body3d>(BODY_COMPONENT)?;
                 let mut dynamic = 0;
                 let mut fixed = 0;
@@ -209,7 +230,12 @@ mod tests {
     }
 
     fn body(world: &World, id: u32) -> Body3d {
-        *world.components().column::<Body3d>(BODY_COMPONENT).unwrap().get(id).unwrap()
+        *world
+            .components()
+            .column::<Body3d>(BODY_COMPONENT)
+            .unwrap()
+            .get(id)
+            .unwrap()
     }
 
     #[test]
@@ -232,7 +258,10 @@ mod tests {
     fn floor_contact_and_static_body() {
         let mut world = World::default();
         initialize(&mut world).unwrap();
-        let floor = spawn(&mut world, Body3d::fixed([0.0, -0.5, 0.0], [10.0, 0.5, 10.0]));
+        let floor = spawn(
+            &mut world,
+            Body3d::fixed([0.0, -0.5, 0.0], [10.0, 0.5, 10.0]),
+        );
         let id = spawn(&mut world, Body3d::dynamic([0.0, 3.0, 0.0], [0.5; 3]));
         world.step(120).unwrap();
         assert!((body(&world, id).position[1] - 0.5).abs() < 0.01);
@@ -257,7 +286,9 @@ mod tests {
     #[test]
     fn initialization_conflict_leaves_no_partial_system() {
         let mut world = World::default();
-        world.register_kind(BODY_COMPONENT, axiom_runtime::ComponentKind::Bool).unwrap();
+        world
+            .register_kind(BODY_COMPONENT, axiom_runtime::ComponentKind::Bool)
+            .unwrap();
         assert!(initialize(&mut world).is_err());
         assert_eq!(world.system_names(), vec!["movement"]);
     }
@@ -265,14 +296,34 @@ mod tests {
     #[test]
     fn reflected_impulse_and_validation() {
         let mut engine = Engine::new();
-        engine.add(RuntimePlugin).unwrap().add(PhysicsPlugin).unwrap();
+        engine
+            .add(RuntimePlugin)
+            .unwrap()
+            .add(PhysicsPlugin)
+            .unwrap();
         engine.invoke("physics.initialize", json!({})).unwrap();
         assert!(engine.invoke("physics.initialize", json!({})).is_err());
-        let id = engine.invoke("world.spawn", json!({"name": "box"})).unwrap()["id"].as_u64().unwrap();
+        let id = engine
+            .invoke("world.spawn", json!({"name": "box"}))
+            .unwrap()["id"]
+            .as_u64()
+            .unwrap();
         let initial = Body3d::dynamic([0.0, 3.0, 0.0], [0.5; 3]);
-        engine.invoke("world.set_component", json!({"id": id, "component": BODY_COMPONENT, "value": initial})).unwrap();
-        assert!(engine.invoke("physics.impulse", json!({"id": id, "impulse": [1000, 0, 0]})).is_err());
-        let result = engine.invoke("physics.impulse", json!({"id": id, "impulse": [2, 0, 0]})).unwrap();
+        engine
+            .invoke(
+                "world.set_component",
+                json!({"id": id, "component": BODY_COMPONENT, "value": initial}),
+            )
+            .unwrap();
+        assert!(engine
+            .invoke(
+                "physics.impulse",
+                json!({"id": id, "impulse": [1000, 0, 0]})
+            )
+            .is_err());
+        let result = engine
+            .invoke("physics.impulse", json!({"id": id, "impulse": [2, 0, 0]}))
+            .unwrap();
         assert_eq!(result["velocity"], json!([2.0, 0.0, 0.0]));
         engine.invoke("world.step", json!({"steps": 1})).unwrap();
         let result = engine.invoke("physics.stats", json!({})).unwrap();
