@@ -15,7 +15,7 @@ impl Plugin for CorePlugin {
     }
 
     fn build(&self, context: &mut PluginContext) -> Result<()> {
-        context.command(
+        context.read_command(
             "ping",
             "Check that the engine is reachable.",
             json!({"type": "object", "additionalProperties": false}),
@@ -32,7 +32,7 @@ impl Plugin for CorePlugin {
 
 pub mod prelude {
     pub use crate::{
-        Column, Component, ComponentKind, Components, CorePlugin, Engine, Entity, Error, Plugin,
+        Column, CommandAccess, Component, ComponentKind, Components, CorePlugin, Engine, Entity, Error, Plugin,
         PluginContext, Result, RuntimePlugin, Services, SystemFn, World, FIXED_DT,
     };
 }

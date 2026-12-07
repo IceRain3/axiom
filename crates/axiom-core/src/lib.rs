@@ -35,15 +35,31 @@ impl Services {
     }
 }
 
+/// Read commands receive shared services; write commands receive mutable services.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CommandAccess {
+    Read,
+    Write,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct CommandInfo {
     pub name: String,
+    pub plugin: &'static str,
+    pub access: CommandAccess,
     pub description: String,
     pub input_schema: Value,
     pub output_schema: Value,
 }
 
-type Handler = Box<dyn Fn(&mut Services, Value) -> Result<Value> + Send + Sync>;
+type WriteHandler = Box<dyn Fn(&mut Services, Value) -> Result<Value> + Send + Sync>;
+type ReadHandler = Box<dyn Fn(&Services, Value) -> Result<Value> + Send + Sync>;
+
+enum Handler {
+    Read(ReadHandler),
+    Write(WriteHandler),
+}
 
 struct Command {
     info: CommandInfo,
@@ -85,6 +101,30 @@ impl PluginContext {
         output_schema: Value,
         handler: impl Fn(&mut Services, Value) -> Result<Value> + Send + Sync + 'static,
     ) -> Result<()> {
+        self.register_command(name, description, input_schema, output_schema, Handler::Write(Box::new(handler)))
+    }
+
+    /// Register an observation with shared service access. Native plugins must
+    /// still avoid interior mutability, external side effects and hidden state.
+    pub fn read_command(
+        &mut self,
+        name: &str,
+        description: &str,
+        input_schema: Value,
+        output_schema: Value,
+        handler: impl Fn(&Services, Value) -> Result<Value> + Send + Sync + 'static,
+    ) -> Result<()> {
+        self.register_command(name, description, input_schema, output_schema, Handler::Read(Box::new(handler)))
+    }
+
+    fn register_command(
+        &mut self,
+        name: &str,
+        description: &str,
+        input_schema: Value,
+        output_schema: Value,
+        handler: Handler,
+    ) -> Result<()> {
         if !valid_identifier(name) {
             return Err(Error(format!("invalid command identifier: {name}")));
         }
@@ -94,6 +134,11 @@ impl PluginContext {
         }
         let info = CommandInfo {
             name: name.clone(),
+            plugin: self.namespace,
+            access: match &handler {
+                Handler::Read(_) => CommandAccess::Read,
+                Handler::Write(_) => CommandAccess::Write,
+            },
             description: description.into(),
             input_schema,
             output_schema,
@@ -102,7 +147,7 @@ impl PluginContext {
             name,
             Command {
                 info,
-                handler: Box::new(handler),
+                handler,
             },
         );
         Ok(())
@@ -117,9 +162,17 @@ fn valid_identifier(name: &str) -> bool {
 }
 
 #[derive(Debug, Serialize)]
+pub struct PluginInfo<'a> {
+    pub name: &'a str,
+    pub dependencies: &'a [&'a str],
+    pub commands: Vec<&'a str>,
+}
+
+#[derive(Debug, Serialize)]
 pub struct EngineInfo<'a> {
     pub protocol_version: u32,
     pub plugins: Vec<&'a str>,
+    pub plugin_details: Vec<PluginInfo<'a>>,
     pub commands: Vec<&'a CommandInfo>,
 }
 
@@ -173,11 +226,29 @@ impl Engine {
         EngineInfo {
             protocol_version: 1,
             plugins: self.plugins.keys().copied().collect(),
+            plugin_details: self.plugins.iter().map(|(&name, &dependencies)| PluginInfo {
+                name,
+                dependencies,
+                commands: self.commands.values().filter(|command| command.info.plugin == name).map(|command| command.info.name.as_str()).collect(),
+            }).collect(),
             commands: self
                 .commands
                 .values()
                 .map(|command| &command.info)
                 .collect(),
+        }
+    }
+
+    pub fn describe(&self, name: &str) -> Result<&CommandInfo> {
+        self.commands.get(name).map(|command| &command.info).ok_or_else(|| Error(format!("unknown command: {name}")))
+    }
+
+    /// Invoke only a registered read handler through an immutable engine reference.
+    pub fn observe(&self, name: &str, input: Value) -> Result<Value> {
+        let command = self.commands.get(name).ok_or_else(|| Error(format!("unknown command: {name}")))?;
+        match &command.handler {
+            Handler::Read(handler) => handler(&self.services, input),
+            Handler::Write(_) => Err(Error(format!("command requires write access: {name}"))),
         }
     }
 
@@ -188,7 +259,10 @@ impl Engine {
             .commands
             .get(name)
             .ok_or_else(|| Error(format!("unknown command: {name}")))?;
-        (command.handler)(&mut self.services, input)
+        match &command.handler {
+            Handler::Read(handler) => handler(&self.services, input),
+            Handler::Write(handler) => handler(&mut self.services, input),
+        }
     }
 
     pub fn services(&self) -> &Services {
@@ -217,6 +291,9 @@ mod tests {
 
         fn build(&self, context: &mut PluginContext) -> Result<()> {
             context.service(Counter(0))?;
+            context.read_command("value", "Read the counter.", json!({}), json!({"type":"integer"}), |services, _| {
+                Ok(json!(services.get::<Counter>().ok_or_else(|| Error("missing counter".into()))?.0))
+            })?;
             context.command(
                 "increment",
                 "Increment the counter.",
@@ -299,6 +376,22 @@ mod tests {
         assert!(engine.add(Failing).is_err());
         assert!(engine.services().get::<u32>().is_none());
         assert!(engine.inspect().plugins.is_empty());
+    }
+
+    #[test]
+    fn observation_rejects_writes_and_describes_dependencies() {
+        let mut engine = Engine::new();
+        engine.add(CounterPlugin).unwrap().add(Dependent).unwrap();
+        assert_eq!(engine.describe("counter.increment").unwrap().access, CommandAccess::Write);
+        assert_eq!(engine.describe("counter.value").unwrap().access, CommandAccess::Read);
+        assert_eq!(engine.describe("counter.value").unwrap().plugin, "counter");
+        assert!(engine.observe("counter.increment", json!(5)).is_err());
+        assert_eq!(engine.observe("counter.value", json!({})).unwrap(), json!(0));
+        engine.invoke("counter.increment", json!(3)).unwrap();
+        assert_eq!(engine.observe("counter.value", json!({})).unwrap(), json!(3));
+        assert_eq!(engine.inspect().plugin_details[1].dependencies, &["counter"]);
+        assert_eq!(engine.inspect().plugin_details[0].commands, ["counter.increment", "counter.value"]);
+        assert!(engine.describe("unknown").is_err());
     }
 
     #[test]

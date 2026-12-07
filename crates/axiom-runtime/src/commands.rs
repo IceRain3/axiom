@@ -72,6 +72,21 @@ pub(crate) fn command<T: DeserializeOwned>(
     })
 }
 
+pub(crate) fn read_command<T: DeserializeOwned>(
+    context: &mut PluginContext,
+    name: &str,
+    description: &str,
+    schema: Value,
+    output: Value,
+    handler: impl Fn(&World, T) -> Result<Value> + Send + Sync + 'static,
+) -> Result<()> {
+    context.read_command(name, description, schema, output, move |services, input| {
+        let input = decode(input)?;
+        let world = services.get::<World>().ok_or_else(|| Error("missing world service".into()))?;
+        handler(world, input)
+    })
+}
+
 pub(crate) fn register(context: &mut PluginContext) -> Result<()> {
     let empty = json!({"type": "object", "additionalProperties": false});
     let id = json!({"type": "integer", "minimum": 1, "maximum": u32::MAX});
@@ -96,7 +111,7 @@ pub(crate) fn register(context: &mut PluginContext) -> Result<()> {
         "properties": {"ok": {"const": true}}
     });
 
-    command(
+    read_command(
         context,
         "components",
         "Discover built-in and registered component fields and input schemas.",
@@ -116,7 +131,7 @@ pub(crate) fn register(context: &mut PluginContext) -> Result<()> {
             Ok(json!({"id": id}))
         },
     )?;
-    command(
+    read_command(
         context,
         "get",
         "Inspect one entity by ID.",
@@ -157,7 +172,7 @@ pub(crate) fn register(context: &mut PluginContext) -> Result<()> {
             Ok(json!({"ok": true}))
         },
     )?;
-    command(
+    read_command(
         context,
         "list",
         "Inspect a page of entities in storage order; mutations may change that order.",
@@ -193,7 +208,7 @@ pub(crate) fn register(context: &mut PluginContext) -> Result<()> {
             Ok(json!({"tick": world.tick(), "fixed_dt": FIXED_DT}))
         },
     )?;
-    command(
+    read_command(
         context,
         "status",
         "Inspect the simulation clock and entity count without serializing entities.",

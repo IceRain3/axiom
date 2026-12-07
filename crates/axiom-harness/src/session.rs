@@ -218,7 +218,7 @@ impl Session {
                     .iter()
                     .map(|check| {
                         let (passed, observation) = match engine
-                            .invoke(&check.command, check.input.clone())
+                            .observe(&check.command, check.input.clone())
                         {
                             Ok(value) => {
                                 let passed = value.pointer(&check.pointer) == Some(&check.expected);

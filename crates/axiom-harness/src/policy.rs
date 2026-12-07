@@ -1,4 +1,4 @@
-use axiom_core::{Engine, Error, Result};
+use axiom_core::{CommandAccess, Engine, Error, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeSet;
@@ -61,6 +61,9 @@ impl Config {
         for check in &self.checks {
             if !self.permits(&check.command) {
                 return Err(Error("verification command is not allowed".into()));
+            }
+            if engine.describe(&check.command)?.access != CommandAccess::Read {
+                return Err(Error("verification requires a read command".into()));
             }
             if !check.pointer.is_empty() && !check.pointer.starts_with('/') {
                 return Err(Error("verification pointer must be a JSON Pointer".into()));

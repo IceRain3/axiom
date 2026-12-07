@@ -1,5 +1,5 @@
 //! Agent-facing component discovery, queries and checkpoint commands.
-use crate::commands::command;
+use crate::commands::{command, read_command};
 use crate::ComponentKind;
 use axiom_core::{PluginContext, Result};
 use serde::Deserialize;
@@ -67,7 +67,7 @@ pub(crate) fn register(context: &mut PluginContext) -> Result<()> {
             Ok(json!({"ok": true}))
         },
     )?;
-    command(
+    read_command(
         context,
         "get_component",
         "Read one built-in or custom component. Missing components return an error.",
@@ -86,7 +86,7 @@ pub(crate) fn register(context: &mut PluginContext) -> Result<()> {
             Ok(json!({"removed": world.remove_component(input.id, &input.component)?}))
         },
     )?;
-    command(
+    read_command(
         context,
         "query",
         "Find entity IDs containing all named components. Returns a bounded page.",
@@ -102,7 +102,7 @@ pub(crate) fn register(context: &mut PluginContext) -> Result<()> {
             Ok(json!({"total": total, "ids": ids}))
         },
     )?;
-    command(
+    read_command(
         context,
         "systems",
         "Inspect native systems in execution order; movement runs first.",

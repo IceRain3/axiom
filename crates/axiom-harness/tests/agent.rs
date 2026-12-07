@@ -129,6 +129,16 @@ fn verifier_must_use_an_allowed_command() {
 }
 
 #[test]
+fn verifier_cannot_use_write_command_even_when_allowed() {
+    let engine = engine();
+    let mut config = config();
+    config.checks[0].command = "world.spawn".into();
+    config.checks[0].input = json!({"name":"must not spawn"});
+    assert!(Session::new(&engine, config).is_err());
+    assert!(engine.services().get::<World>().unwrap().entities().is_empty());
+}
+
+#[test]
 fn model_failure_is_reported() {
     let mut engine = engine();
     let mut session = Session::new(&engine, config()).unwrap();

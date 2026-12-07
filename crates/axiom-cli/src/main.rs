@@ -14,6 +14,15 @@ enum Request {
     Inspect {
         id: Value,
     },
+    Describe {
+        id: Value,
+        command: String,
+    },
+    Observe {
+        id: Value,
+        command: String,
+        input: Value,
+    },
     Call {
         id: Value,
         command: String,
@@ -59,6 +68,11 @@ fn response(engine: &mut Engine, line: &str) -> Value {
             id,
             serde_json::to_value(engine.inspect()).map_err(|error| Error(error.to_string())),
         ),
+        Request::Describe { id, command } => (
+            id,
+            engine.describe(&command).and_then(|info| serde_json::to_value(info).map_err(|error| Error(error.to_string()))),
+        ),
+        Request::Observe { id, command, input } => (id, engine.observe(&command, input)),
         Request::Call { id, command, input } => (id, engine.invoke(&command, input)),
     };
     match result {
@@ -113,11 +127,13 @@ fn run(args: &[String]) -> CliResult<()> {
                 return serve(&mut engine, io::stdin().lock(), io::stdout().lock());
             }
             [command] if command == "inspect" => serde_json::to_value(engine.inspect())?,
+            [command, name] if command == "describe" => serde_json::to_value(engine.describe(name)?)?,
+            [command, name, input] if command == "observe" => engine.observe(name, serde_json::from_str(input)?)?,
             [command, name, input] if command == "call" => {
                 engine.invoke(name, serde_json::from_str(input)?)?
             }
             _ => return Err(
-                "usage: axiom inspect | axiom call <command> <json> | axiom serve | axiom agent"
+                "usage: axiom inspect | axiom describe <command> | axiom observe <command> <json> | axiom call <command> <json> | axiom serve | axiom agent"
                     .into(),
             ),
         };
@@ -140,6 +156,19 @@ fn main() -> ExitCode {
 mod tests {
     use super::*;
     use std::io::Cursor;
+
+    #[test]
+    fn reflection_and_read_only_protocol() {
+        let mut engine = engine().unwrap();
+        let reply = response(&mut engine, r#"{"id":1,"method":"describe","command":"world.spawn"}"#);
+        assert_eq!(reply["result"]["access"], "write");
+        let denied = response(&mut engine, r#"{"id":2,"method":"observe","command":"world.spawn","input":{"name":"denied"}}"#);
+        assert!(denied["error"].is_object());
+        let reply = response(&mut engine, r#"{"id":3,"method":"observe","command":"world.status","input":{}}"#);
+        assert_eq!(reply["result"]["entities"], 0);
+        let reply = response(&mut engine, r#"{"id":4,"method":"inspect"}"#);
+        assert!(reply["result"]["plugin_details"].as_array().unwrap().iter().any(|plugin| plugin["name"] == "world"));
+    }
 
     #[test]
     fn session_persists_world_and_recovers_from_errors() {
