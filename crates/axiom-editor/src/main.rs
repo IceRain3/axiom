@@ -5,6 +5,7 @@ use axiom_assets::{catalog::Catalog, Asset, AssetStore, MaterialSettings, MAX_AS
 mod animation_ui;
 mod appearance_ui;
 mod browser_ui;
+mod control;
 use axiom_core::{Error, Result};
 use axiom_editor::{
     appearance::Appearance,
@@ -60,6 +61,7 @@ struct GizmoDrag {
 
 struct Desktop {
     editor: Editor,
+    control: Option<control::Control>,
     rules: Option<Rules>,
     play: Option<Game>,
     play_last: Instant,
@@ -148,6 +150,7 @@ impl Desktop {
         context.set_visuals(egui::Visuals::dark());
         Ok(Self {
             editor: Editor::new(scene),
+            control: None,
             rules,
             play: None,
             play_last: Instant::now(),
@@ -1216,12 +1219,17 @@ impl ApplicationHandler for Desktop {
                 self.painter = Some(painter);
                 window.request_redraw();
                 self.window = Some(window);
+                self.service_control();
             }
             Err(error) => {
                 self.error = Some(error);
                 event_loop.exit();
             }
         }
+    }
+
+    fn user_event(&mut self, _: &ActiveEventLoop, _: ()) {
+        self.service_control();
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
@@ -1271,10 +1279,13 @@ impl ApplicationHandler for Desktop {
 
 fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let mut args: Vec<_> = std::env::args_os().skip(1).collect();
+    let mut control_stdio = false;
     let mut hdr = false;
     let mut ibl = false;
     while let Some(arg) = args.last() {
-        if arg == "--hdr" {
+        if arg == "--control-stdio" {
+            control_stdio = true;
+        } else if arg == "--hdr" {
             hdr = true;
         } else if arg == "--ibl" {
             ibl = true;
@@ -1322,7 +1333,7 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
                 Some(Rules::load(Path::new(rules))?),
             ),
             _ => return Err(
-                "usage: axiom-editor [asset-root scene.json [rules.json]] [--lights lights.json] [--appearance appearance.json] [--animation clip.json] [--hdr] [--ibl]"
+                "usage: axiom-editor [asset-root scene.json [rules.json]] [--lights lights.json] [--appearance appearance.json] [--animation clip.json] [--hdr] [--ibl] [--control-stdio]"
                     .into(),
             ),
         };
@@ -1338,7 +1349,12 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     desktop.post.enabled = hdr;
     desktop.post.bloom = !ibl;
     desktop.environment.enabled = ibl;
-    EventLoop::new()?.run_app(&mut desktop)?;
+    let event_loop = EventLoop::new()?;
+    if control_stdio {
+        desktop.control = Some(control::Control::start(event_loop.create_proxy())?);
+        eprintln!("Live control enabled (trusted stdin / stdout JSONL)");
+    }
+    event_loop.run_app(&mut desktop)?;
     if let Some(error) = desktop.error {
         return Err(error.into());
     }

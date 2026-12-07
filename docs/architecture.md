@@ -79,3 +79,10 @@ No automatic schema validation, engine-wide permissions, parallel scheduler, gen
 ## Game framework foundation (v0.11)
 
 The axiom-game crate turns a validated Scene and game-specific Rules into a separate native World. Document-local node IDs map to runtime entities, and physics bodies use resolved world positions. Game input advances fixed ticks, pickups are removed from the runtime world, and reset restores a checkpoint. Rendering consumes typed live transforms and groups them by asset. The optional desktop example does not depend on editor or harness. This is a small initial gameplay framework; generic gameplay scripting, audio and editor Play/Stop are not implemented.
+
+
+## Agent-native authoring direction (v0.30)
+
+Axiom supplies native foundations rather than prescribing every game's appearance or behavior. External development agents should be interchangeable. Prefer inspectable, validated project/engine state and composable Rust extension points to a fixed catalog of game-specific actions. Human and programmatic authoring should target the same authoritative values. A future coding workflow can edit Rust plugins, WGSL shaders and project files, build and test in a host-controlled workspace, then explicitly load verified artifacts; arbitrary native execution through reflected commands is not the extension mechanism. Keep model work off the frame thread and shipping builds independent of the harness.
+
+The first live editor control slice is opt-in stdio, using the core command registry. A worker handles blocking I/O, parsing and output; the window event loop consumes one queued request at a safe boundary and applies a validated visual transaction to the same material/light/post/environment state read by the UI and renderer. It does not own another simulated world. No command processing occurs in ordinary frames without a request. Native command decoding, validation and response construction do occur at the boundary, so this is not a hard frame-time guarantee. See [live-control.md](live-control.md).

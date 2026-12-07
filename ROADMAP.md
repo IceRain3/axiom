@@ -9,7 +9,8 @@ Milestones are goals, not release dates.
 - [x] Discoverable JSON command descriptors and local CLI
 - [x] Read/write command handlers, plugin dependencies, command describe and immutable observe API
 - [x] Harness verification restricted to registered read commands
-- [ ] Verify reflection expansion; richer command capability policies
+- [x] Reflection and immutable observation verified on Windows; all 130 tests passed
+- [ ] Richer command capability policies
 - [ ] Verify CI, lock dependencies and establish reproducible builds
 
 ## Headless engine
@@ -30,6 +31,9 @@ Milestones are goals, not release dates.
 - [x] Independent JSON Pointer finish checks and scripted offline scenario
 - [x] Optional Chat Completions HTTP adapter
 - [ ] Verify live provider compatibility and model quality benchmarks
+- [x] Opt-in desktop stdio bridge with one outstanding request and shared live visual values
+- [x] Validated atomic visual patch, read-only observation and guarded last-edit undo
+- [ ] Verify live visual demo; scene/game/audio editing, screenshots and richer transactions
 - [ ] Multi-session lifecycle, durable history and asynchronous frame-safe transport
 - [ ] Fine-grained capability permissions, OS sandbox and extensible verification
 - [ ] Dynamic plugin creation and build/test integration

@@ -11,3 +11,7 @@ Axiom is an agent-native game engine written in Rust. AI is an external developm
 - Add tests for behavior and failure paths. Run `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace`.
 - Do not report unrun checks as successful.
 - Do not commit credentials or model API keys.
+
+## Authoring direction
+
+Build reusable engine primitives and discoverable extension seams rather than hardcoding one game's visual style or rules. Make authoring state inspectable and editable by external tools using the same authoritative values as the editor. Keep arbitrary Rust/WGSL source changes in a host-controlled build/test workflow, separate from runtime data commands. Do not require a particular LLM, provider or network service.
