@@ -597,7 +597,12 @@ impl Renderer3d {
             light_direction_intensity: [lx, ly, lz, self.lighting.intensity],
             light_color: [r, g, b, 0.0],
             shadow_projection: shadow_projection.to_cols_array_2d(),
-            shadow_params: [if self.shadows.enabled { 1.0 } else { 0.0 }, 0.0007, 0.0, 0.0],
+            shadow_params: [
+                if self.shadows.enabled { 1.0 } else { 0.0 },
+                0.0007,
+                0.0,
+                0.0,
+            ],
         };
         self.gpu
             .queue
@@ -631,7 +636,12 @@ impl Renderer3d {
                 label: Some("Axiom 3D frame"),
             });
         let shadow_draw_calls = if self.shadows.enabled {
-            self.shadow_map.prepare(&self.gpu.device, &self.gpu.queue, shadow_projection, batches);
+            self.shadow_map.prepare(
+                &self.gpu.device,
+                &self.gpu.queue,
+                shadow_projection,
+                batches,
+            );
             self.shadow_map.encode(&mut encoder, &self.meshes, batches)
         } else {
             0
@@ -695,7 +705,11 @@ impl Renderer3d {
             draw_calls: self.draws.len(),
             uploaded_bytes: visible_count * std::mem::size_of::<Instance3d>(),
             shadow_draw_calls,
-            shadow_uploaded_bytes: if self.shadows.enabled { total * std::mem::size_of::<Instance3d>() } else { 0 },
+            shadow_uploaded_bytes: if self.shadows.enabled {
+                total * std::mem::size_of::<Instance3d>()
+            } else {
+                0
+            },
             acquire_ms,
             cull_ms,
             encode_submit_ms: encode_start.elapsed().as_secs_f64() * 1000.0,

@@ -130,7 +130,10 @@ impl Sandbox {
             intensity: self.light_intensity,
             ..Lighting::default()
         })?;
-        renderer.set_shadows(ShadowSettings { enabled: self.shadows, ..ShadowSettings::default() })?;
+        renderer.set_shadows(ShadowSettings {
+            enabled: self.shadows,
+            ..ShadowSettings::default()
+        })?;
         renderer.render_batches(&batches, &camera)?;
         Ok(())
     }

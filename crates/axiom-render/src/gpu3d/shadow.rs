@@ -15,20 +15,23 @@ pub(super) struct ShadowMap {
 
 impl ShadowMap {
     pub(super) fn new(device: &wgpu::Device, layouts: &[wgpu::VertexBufferLayout<'_>]) -> Self {
-        let view = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("Axiom directional shadow map"),
-            size: wgpu::Extent3d {
-                width: SHADOW_RESOLUTION,
-                height: SHADOW_RESOLUTION,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: DEPTH_FORMAT,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-            view_formats: &[],
-        }).create_view(&Default::default());
+        let view = device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: Some("Axiom directional shadow map"),
+                size: wgpu::Extent3d {
+                    width: SHADOW_RESOLUTION,
+                    height: SHADOW_RESOLUTION,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: DEPTH_FORMAT,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            })
+            .create_view(&Default::default());
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("Axiom shadow comparison sampler"),
             compare: Some(wgpu::CompareFunction::LessEqual),
@@ -78,7 +81,14 @@ impl ShadowMap {
                 resource: camera.as_entire_binding(),
             }],
         });
-        Self { view, sampler, pipeline, camera, group, instances: None }
+        Self {
+            view,
+            sampler,
+            pipeline,
+            camera,
+            group,
+            instances: None,
+        }
     }
 
     /// Separate buffer preserves off-camera casters even when the main pass culls.
@@ -89,13 +99,19 @@ impl ShadowMap {
         matrix: Mat4,
         batches: &[(u32, &[Instance3d])],
     ) {
-        let buffer = self.instances.get_or_insert_with(|| device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Axiom shadow caster instances"),
-            size: (MAX_ENTITIES * std::mem::size_of::<Instance3d>()) as u64,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        }));
-        queue.write_buffer(&self.camera, 0, bytemuck::bytes_of(&matrix.to_cols_array_2d()));
+        let buffer = self.instances.get_or_insert_with(|| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("Axiom shadow caster instances"),
+                size: (MAX_ENTITIES * std::mem::size_of::<Instance3d>()) as u64,
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+        });
+        queue.write_buffer(
+            &self.camera,
+            0,
+            bytemuck::bytes_of(&matrix.to_cols_array_2d()),
+        );
         let mut offset = 0u64;
         for &(_, instances) in batches {
             if !instances.is_empty() {
@@ -128,7 +144,13 @@ impl ShadowMap {
         });
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, &self.group, &[]);
-        pass.set_vertex_buffer(1, self.instances.as_ref().expect("prepared shadow buffer").slice(..));
+        pass.set_vertex_buffer(
+            1,
+            self.instances
+                .as_ref()
+                .expect("prepared shadow buffer")
+                .slice(..),
+        );
         let mut first = 0u32;
         let mut draws = 0;
         for &(id, instances) in batches {

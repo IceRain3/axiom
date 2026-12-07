@@ -59,7 +59,10 @@ mod tests {
     fn light_projection_contains_center_and_orders_depth() {
         let settings = ShadowSettings::default();
         for direction in [[0.6, 1.0, 0.4], [0.0, 1.0, 0.0], [0.0, -1.0, 0.0]] {
-            let light = Lighting { direction, ..Lighting::default() };
+            let light = Lighting {
+                direction,
+                ..Lighting::default()
+            };
             let matrix = settings.view_projection(light).unwrap();
             let center = matrix.project_point3(Vec3::ZERO);
             let near = matrix.project_point3(Vec3::from_array(direction).normalize());
@@ -74,7 +77,17 @@ mod tests {
     fn invalid_volume_is_rejected() {
         let settings = ShadowSettings::default();
         assert!(!settings.enabled);
-        assert!(ShadowSettings { half_extent: 0.0, ..settings }.validate().is_err());
-        assert!(ShadowSettings { center: [f32::NAN, 0.0, 0.0], ..settings }.validate().is_err());
+        assert!(ShadowSettings {
+            half_extent: 0.0,
+            ..settings
+        }
+        .validate()
+        .is_err());
+        assert!(ShadowSettings {
+            center: [f32::NAN, 0.0, 0.0],
+            ..settings
+        }
+        .validate()
+        .is_err());
     }
 }

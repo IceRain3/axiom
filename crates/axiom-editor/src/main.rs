@@ -678,7 +678,10 @@ impl Desktop {
                             "Draws: {} | upload: {} B",
                             stats.draw_calls, stats.uploaded_bytes
                         ));
-                        ui.label(format!("Shadow draws: {} | upload: {} B", stats.shadow_draw_calls, stats.shadow_uploaded_bytes));
+                        ui.label(format!(
+                            "Shadow draws: {} | upload: {} B",
+                            stats.shadow_draw_calls, stats.shadow_uploaded_bytes
+                        ));
                     }
                     ui.separator();
                 }
@@ -829,7 +832,10 @@ impl Desktop {
         let camera = self.camera();
         let renderer = self.renderer.as_mut().unwrap();
         renderer.set_culling(self.culling);
-        renderer.set_shadows(axiom_render::shadows::ShadowSettings { enabled: self.shadows, ..Default::default() })?;
+        renderer.set_shadows(axiom_render::shadows::ShadowSettings {
+            enabled: self.shadows,
+            ..Default::default()
+        })?;
         let painter = self.painter.as_mut().unwrap();
         let [width, height] = renderer.size();
         let screen = egui_wgpu::ScreenDescriptor {
