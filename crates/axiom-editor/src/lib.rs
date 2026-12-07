@@ -217,14 +217,26 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         let expanded = BTreeSet::new();
-        assert_eq!(order(&editor, &expanded), vec![(a, 0), (c, 1), (d, 2), (b, 0)]);
-        assert_eq!(order(&editor, &BTreeSet::from([c])), vec![(a, 0), (c, 1), (b, 0)]);
+        assert_eq!(
+            order(&editor, &expanded),
+            vec![(a, 0), (c, 1), (d, 2), (b, 0)]
+        );
+        assert_eq!(
+            order(&editor, &BTreeSet::from([c])),
+            vec![(a, 0), (c, 1), (b, 0)]
+        );
         let mut node = editor.scene().document().nodes[2].clone();
         node.parent = Some(b);
         editor.edit(node).unwrap();
-        assert_eq!(order(&editor, &expanded), vec![(a, 0), (b, 0), (c, 1), (d, 2)]);
+        assert_eq!(
+            order(&editor, &expanded),
+            vec![(a, 0), (b, 0), (c, 1), (d, 2)]
+        );
         editor.undo().unwrap();
-        assert_eq!(order(&editor, &expanded), vec![(a, 0), (c, 1), (d, 2), (b, 0)]);
+        assert_eq!(
+            order(&editor, &expanded),
+            vec![(a, 0), (c, 1), (d, 2), (b, 0)]
+        );
     }
 
     #[test]
