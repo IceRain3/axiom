@@ -1,0 +1,16 @@
+{
+  "directional": {
+    "direction": [
+      0.6,
+      1,
+      0.4
+    ],
+    "color": [
+      0.9,
+      0.82,
+      0.72
+    ],
+    "intensity": 0.15
+  },
+  "local": []
+}

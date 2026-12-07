@@ -13,10 +13,15 @@ struct Camera {
     shadow_params: vec4<f32>,
     local_count: vec4<u32>,
     local_lights: array<LocalLight, 8>,
+    environment: vec4<f32>,
+    environment_params: vec4<f32>,
 }
 @group(0) @binding(0) var<uniform> camera: Camera;
 @group(0) @binding(1) var shadow_depth: texture_depth_2d;
 @group(0) @binding(2) var shadow_sampler: sampler_comparison;
+@group(0) @binding(3) var env_specular: texture_cube<f32>;
+@group(0) @binding(4) var env_diffuse: texture_cube<f32>;
+@group(0) @binding(5) var env_sampler: sampler;
 @group(1) @binding(0) var base_color: texture_2d<f32>;
 @group(1) @binding(1) var base_sampler: sampler;
 struct Material {
@@ -132,6 +137,30 @@ fn local_radiance(source: LocalLight, l: vec3<f32>, distance_squared: f32) -> ve
     return source.color_intensity.rgb * source.color_intensity.w * attenuation;
 }
 
+fn rotate_environment(d: vec3<f32>) -> vec3<f32> {
+    let s = camera.environment.z;
+    let c = camera.environment.w;
+    return vec3<f32>(c * d.x - s * d.z, d.y, s * d.x + c * d.z);
+}
+
+fn ambient_pbr(albedo: vec3<f32>, n: vec3<f32>, v: vec3<f32>) -> vec3<f32> {
+    let metallic = material.parameters.y;
+    let roughness = material.parameters.z;
+    let f0 = mix(vec3<f32>(0.04), albedo, metallic);
+    if camera.environment.x < 0.5 {
+        return albedo * (1.0 - metallic) * 0.15 + f0 * 0.06;
+    }
+    let nv = clamp(dot(n, v), 0.0, 1.0);
+    let f = f0 + (max(vec3<f32>(1.0 - roughness), f0) - f0) * pow(1.0 - nv, 5.0);
+    let scale = camera.environment_params.x;
+    let diffuse = textureSampleLevel(env_diffuse, env_sampler, rotate_environment(n), 0.0).rgb * scale;
+    let r = rotate_environment(reflect(-v, n));
+    let specular = textureSampleLevel(env_specular, env_sampler, r, roughness * camera.environment_params.y).rgb * scale;
+    // Roughness-aware Fresnel approximation, not an integrated BRDF LUT.
+    return ((vec3<f32>(1.0) - f) * (1.0 - metallic) * albedo * diffuse + f * specular)
+        * camera.environment.y;
+}
+
 fn shade(in: VertexOut, hdr: bool) -> vec4<f32> {
     let n = safe_normalize(in.normal);
     let light = safe_normalize(camera.light_direction_intensity.xyz);
@@ -142,9 +171,7 @@ fn shade(in: VertexOut, hdr: bool) -> vec4<f32> {
     let directional = camera.light_color.rgb * camera.light_direction_intensity.w;
     var linear: vec3<f32>;
     if pbr {
-        let metallic = material.parameters.y;
-        let f0 = mix(vec3<f32>(0.04), albedo, metallic);
-        linear = albedo * (1.0 - metallic) * 0.15 + f0 * 0.06
+        linear = ambient_pbr(albedo, n, view)
                + pbr_direct(albedo, n, light, view, directional) * visibility
                + material.emissive.rgb;
     } else {

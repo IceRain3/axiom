@@ -45,7 +45,7 @@ The position will be approximately [60, 0]. See [the local protocol](docs/protoc
 
 ## Development status
 
-**Pre-alpha / v0.16 HDR and Bloom.** The engine now has a model-independent agent session loop, exact command permissions, filtered context, event logs, independent finish checks and a replaceable model interface. An optional HTTP adapter supports compatible Chat Completions endpoints. The runtime and core have no model dependency.
+**Pre-alpha / v0.17 Studio Environment Lighting.** The engine now has a model-independent agent session loop, exact command permissions, filtered context, event logs, independent finish checks and a replaceable model interface. An optional HTTP adapter supports compatible Chat Completions endpoints. The runtime and core have no model dependency.
 
 Try the scripted agent offline (PowerShell):
 
@@ -71,7 +71,7 @@ cargo run -p axiom-render --features gpu --release --example sandbox3d
 
 The scene contains 218 instanced cubes (floor tiles and rotating columns), a perspective camera, depth testing and directional lighting. Left/right orbit, up/down or +/- zoom, Space pauses, Home resets and Esc exits.
 
-See [rendering](docs/rendering.md) for the graphics architecture, feature flags and current limits. glTF, environment lighting, cascaded shadows, general rigid-body physics, arbitrary runtime schemas, parallel scheduling, live asynchronous agent orchestration, dynamic native plugins and advanced editor features remain planned.
+See [rendering](docs/rendering.md) for the graphics architecture, feature flags and current limits. glTF, external HDR environment import, cascaded shadows, general rigid-body physics, arbitrary runtime schemas, parallel scheduling, live asynchronous agent orchestration, dynamic native plugins and advanced editor features remain planned.
 
 ## Physics sandbox
 
@@ -129,6 +129,14 @@ cargo run -p axiom-render --features gpu --release --example scene3d -- assets a
 ```
 
 A fixed camera shows three emissive spheres and one matte reference. B toggles the halo, H toggles the optional HDR path, U/Y adjusts exposure. The window title shows current state. The previous direct surface path remains default. See [post-processing](docs/postprocess.md).
+
+## Studio environment lighting
+
+```sh
+cargo run -p axiom-render --features gpu --release --example scene3d -- assets assets/scenes/studio.json assets/lighting/studio.json --ibl
+```
+
+Four spheres compare polished, satin and rough metal against a dielectric reference under a baked procedural studio environment. E toggles environment lighting, N/M rotate the environment, and Home resets. See [environment lighting](docs/environment.md).
 
 ## Desktop editor
 

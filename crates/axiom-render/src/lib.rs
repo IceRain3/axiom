@@ -5,6 +5,7 @@
 pub mod gpu;
 #[cfg(feature = "gpu")]
 pub mod gpu3d;
+pub mod environment;
 pub mod lighting;
 pub mod postprocess;
 pub mod shadows;

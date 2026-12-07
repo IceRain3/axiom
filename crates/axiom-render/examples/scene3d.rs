@@ -1,6 +1,7 @@
 use axiom_assets::{Asset, AssetStore};
 use axiom_core::{Error, Result};
 use axiom_render::{
+    environment::EnvironmentSettings,
     gpu3d::Renderer3d,
     lighting::{LightRig, Lighting},
     postprocess::PostSettings,
@@ -38,6 +39,8 @@ struct Sandbox {
     solo_light: Option<usize>,
     post: PostSettings,
     demo_hdr: bool,
+    demo_ibl: bool,
+    environment: EnvironmentSettings,
     light_angle: f32,
     light_intensity: f32,
     shadows: bool,
@@ -46,7 +49,7 @@ struct Sandbox {
 }
 
 impl Sandbox {
-    fn new(root: &Path, path: &Path, rig: LightRig, hdr: bool) -> Result<Self> {
+    fn new(root: &Path, path: &Path, rig: LightRig, hdr: bool, ibl: bool) -> Result<Self> {
         let scene = Scene::load(path)?;
         let mut store = AssetStore::default();
         let mut batches = BTreeMap::new();
@@ -92,9 +95,12 @@ impl Sandbox {
             solo_light: None,
             post: PostSettings {
                 enabled: hdr,
+                bloom: !ibl,
                 ..Default::default()
             },
             demo_hdr: hdr,
+            demo_ibl: ibl,
+            environment: EnvironmentSettings { enabled: ibl, ..Default::default() },
             shadows: !hdr,
             last: Instant::now(),
             error: None,
@@ -154,6 +160,7 @@ impl Sandbox {
             &self.rig.local
         })?;
         renderer.set_post_settings(self.post)?;
+        renderer.set_environment(self.environment)?;
         renderer.set_shadows(ShadowSettings {
             enabled: self.shadows,
             ..ShadowSettings::default()
@@ -172,7 +179,8 @@ impl Sandbox {
                 format!("all {}", self.rig.local.len())
             };
             window.set_title(&format!(
-                "AXIOM | HDR {} | Bloom {} | EV {:+.1} | Lights {} | H/B, U/Y, 0-3, L, T",
+                "AXIOM | IBL {} | HDR {} | Bloom {} | EV {:+.1} | Lights {} | E: IBL, N/M: rotate",
+                if self.environment.enabled { "ON" } else { "OFF" },
                 if self.post.enabled { "ON" } else { "OFF" },
                 if self.post.bloom_active() {
                     "ON"
@@ -204,6 +212,9 @@ impl Sandbox {
                 self.local_enabled = !self.local_enabled;
                 eprintln!("Local lights: {}", self.local_enabled);
             }
+            KeyCode::KeyE => self.environment.enabled = !self.environment.enabled,
+            KeyCode::KeyN => self.environment.rotation_degrees = (self.environment.rotation_degrees - 15.0).rem_euclid(360.0),
+            KeyCode::KeyM => self.environment.rotation_degrees = (self.environment.rotation_degrees + 15.0).rem_euclid(360.0),
             KeyCode::KeyH => self.post.enabled = !self.post.enabled,
             KeyCode::KeyB => self.post.bloom = !self.post.bloom,
             KeyCode::KeyU => self.post.exposure_ev = (self.post.exposure_ev + 0.5).min(4.0),
@@ -236,9 +247,11 @@ impl Sandbox {
                 self.distance = if self.demo_hdr { 13.0 } else { 19.0 };
                 self.post = PostSettings {
                     enabled: self.demo_hdr,
+                    bloom: !self.demo_ibl,
                     ..Default::default()
                 };
                 self.solo_light = None;
+                self.environment = EnvironmentSettings { enabled: self.demo_ibl, ..Default::default() };
                 self.paused = self.demo_hdr;
                 self.shadows = !self.demo_hdr;
                 self.light_angle = 0.0;
@@ -315,6 +328,7 @@ impl ApplicationHandler for Sandbox {
                             | KeyCode::KeyL
                             | KeyCode::KeyH
                             | KeyCode::KeyB
+                            | KeyCode::KeyE
                     ) || !event.repeat
                     {
                         self.key(key);
@@ -336,8 +350,17 @@ impl ApplicationHandler for Sandbox {
 
 fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let mut args: Vec<_> = std::env::args_os().skip(1).collect();
-    let hdr = args.last().is_some_and(|arg| arg == "--hdr");
-    if hdr {
+    let mut hdr = false;
+    let mut ibl = false;
+    while let Some(arg) = args.last() {
+        if arg == "--hdr" {
+            hdr = true;
+        } else if arg == "--ibl" {
+            ibl = true;
+            hdr = true;
+        } else {
+            break;
+        }
         args.pop();
     }
     let (root, scene, rig) = match args.as_slice() {
@@ -355,9 +378,9 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
             Path::new(scene),
             LightRig::load(Path::new(lights))?,
         ),
-        _ => return Err("usage: scene3d [asset-root scene.json [lights.json]] [--hdr]".into()),
+        _ => return Err("usage: scene3d [asset-root scene.json [lights.json]] [--hdr] [--ibl]".into()),
     };
-    let mut sandbox = Sandbox::new(root, scene, rig, hdr)?;
+    let mut sandbox = Sandbox::new(root, scene, rig, hdr, ibl)?;
     EventLoop::new()?.run_app(&mut sandbox)?;
     if let Some(error) = sandbox.error {
         return Err(error.into());

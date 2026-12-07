@@ -9,6 +9,7 @@ use axiom_editor::{
 };
 use axiom_game::{Game, Input, Rules, FIXED_DT};
 use axiom_render::{
+    environment::EnvironmentSettings,
     gpu3d::Renderer3d,
     lighting::LightRig,
     postprocess::PostSettings,
@@ -62,6 +63,7 @@ struct Desktop {
     shadows: bool,
     light_rig: LightRig,
     post: PostSettings,
+    environment: EnvironmentSettings,
     local_enabled: bool,
     frame_ms: f64,
     last_frame: Instant,
@@ -134,6 +136,7 @@ impl Desktop {
             shadows: false,
             light_rig: LightRig::default(),
             post: PostSettings::default(),
+            environment: EnvironmentSettings::default(),
             local_enabled: true,
             frame_ms: 0.0,
             last_frame: Instant::now(),
@@ -504,6 +507,11 @@ impl Desktop {
                 ui.separator();
                 ui.checkbox(&mut self.show_performance, "Stats");
                 ui.checkbox(&mut self.shadows, "Shadows");
+                ui.checkbox(&mut self.environment.enabled, "IBL");
+                if self.environment.enabled {
+                    ui.add(egui::DragValue::new(&mut self.environment.intensity).speed(0.05).range(0.0..=4.0).prefix("IBL "));
+                    ui.add(egui::DragValue::new(&mut self.environment.rotation_degrees).speed(1.0).range(-360.0..=360.0).suffix("°"));
+                }
                 ui.checkbox(&mut self.post.enabled, "HDR");
                 if self.post.enabled {
                     ui.checkbox(&mut self.post.bloom, "Bloom");
@@ -854,6 +862,7 @@ impl Desktop {
         let renderer = self.renderer.as_mut().unwrap();
         renderer.set_culling(self.culling);
         renderer.set_post_settings(self.post)?;
+        renderer.set_environment(self.environment)?;
         renderer.set_lighting(self.light_rig.directional)?;
         renderer.set_local_lights(if self.local_enabled {
             &self.light_rig.local
@@ -1090,8 +1099,17 @@ impl ApplicationHandler for Desktop {
 
 fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let mut args: Vec<_> = std::env::args_os().skip(1).collect();
-    let hdr = args.last().is_some_and(|arg| arg == "--hdr");
-    if hdr {
+    let mut hdr = false;
+    let mut ibl = false;
+    while let Some(arg) = args.last() {
+        if arg == "--hdr" {
+            hdr = true;
+        } else if arg == "--ibl" {
+            ibl = true;
+            hdr = true;
+        } else {
+            break;
+        }
         args.pop();
     }
     let light_rig = if args.len() >= 2 && args[args.len() - 2] == "--lights" {
@@ -1118,13 +1136,15 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
                 Some(Rules::load(Path::new(rules))?),
             ),
             _ => return Err(
-                "usage: axiom-editor [asset-root scene.json [rules.json]] [--lights lights.json] [--hdr]"
+                "usage: axiom-editor [asset-root scene.json [rules.json]] [--lights lights.json] [--hdr] [--ibl]"
                     .into(),
             ),
         };
     let mut desktop = Desktop::new(root, path, rules)?;
     desktop.light_rig = light_rig;
     desktop.post.enabled = hdr;
+    desktop.post.bloom = !ibl;
+    desktop.environment.enabled = ibl;
     EventLoop::new()?.run_app(&mut desktop)?;
     if let Some(error) = desktop.error {
         return Err(error.into());

@@ -44,8 +44,10 @@ Milestones are goals, not release dates.
 - [x] Bounded point and spot lights, validated lighting document and gallery
 - [x] Local lighting viewer launched and toggled on RTX 5070; visual quality not established
 - [x] Solo-light comparison controls, optional scene-linear HDR target, exposure, bloom and editor controls
-- [ ] Verify post-processing and local light quality and performance on desktop hardware
-- [ ] Cascaded shadows, environment lighting, normal maps and advanced postprocessing
+- [x] HDR viewer launched on RTX 5070 and all 73 tests passed; visual quality not established
+- [x] Procedural studio cubemaps, diffuse convolution, GGX roughness prefilter and editor IBL controls
+- [ ] Verify environment/post-processing quality and performance on desktop hardware
+- [ ] Cascaded shadows, external HDR environments, BRDF LUT, normal maps and advanced postprocessing
 - [x] Headless translational box physics, contact impulses and rollback
 - [x] Optional physics visualization and reflected commands
 - [x] Physics demo launched on Windows / NVIDIA RTX 5070

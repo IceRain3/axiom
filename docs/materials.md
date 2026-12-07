@@ -36,3 +36,7 @@ Single directional light, opaque surfaces only. Directional shadows added in [v0
 ## v0.16 update
 
 The optional HDR path sums scene-linear contributions and applies exposure and tone mapping in a separate composite pass. Direct LDR rendering remains the default. See [postprocess.md](postprocess.md).
+
+## v0.17 update
+
+Optional studio environment lighting replaces the constant ambient approximation for PBR materials with diffuse irradiance and roughness-dependent specular cubemap sampling. See [environment.md](environment.md).

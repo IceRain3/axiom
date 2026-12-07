@@ -1,12 +1,15 @@
 //! Instanced indexed mesh rendering with depth testing and directional lighting.
 use crate::gpu::surface::GpuSurface;
+mod environment;
 mod post;
 mod shadow;
 mod timing;
 
+use self::environment::EnvironmentMaps;
 use self::post::{PostProcess, HDR_FORMAT};
 use self::shadow::ShadowMap;
 use self::timing::GpuTimer;
+use crate::environment::{EnvironmentSettings, RADIANCE_SCALE, SPECULAR_LEVELS};
 use crate::lighting::{validate_local_lights, LightRig, Lighting, LocalLight, MAX_LOCAL_LIGHTS};
 use crate::postprocess::PostSettings;
 use crate::scene3d::{Camera3d, Frame3d, Instance3d};
@@ -43,6 +46,8 @@ struct CameraUniform {
     shadow_params: [f32; 4],
     local_count: [u32; 4],
     local_lights: [LightUniform; MAX_LOCAL_LIGHTS],
+    environment: [f32; 4],
+    environment_params: [f32; 4],
 }
 
 #[repr(C)]
@@ -338,6 +343,7 @@ pub struct Renderer3d {
     draws: Vec<(u32, u32, u32)>,
     culling: bool,
     lighting: Lighting,
+    environment: EnvironmentSettings,
     local_lights: Vec<LocalLight>,
     shadows: ShadowSettings,
     shadow_map: ShadowMap,
@@ -406,12 +412,25 @@ impl Renderer3d {
             ty: wgpu::BindingType::Sampler(ty),
             count: None,
         };
+        let cube = |binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                view_dimension: wgpu::TextureViewDimension::Cube,
+                multisampled: false,
+            },
+            count: None,
+        };
         let camera_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("Axiom shared camera layout"),
             entries: &[
                 uniform(0, wgpu::ShaderStages::VERTEX_FRAGMENT),
                 texture(1, wgpu::TextureSampleType::Depth),
                 sampler(2, wgpu::SamplerBindingType::Comparison),
+                cube(3),
+                cube(4),
+                sampler(5, wgpu::SamplerBindingType::Filtering),
             ],
         });
         let material_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -478,6 +497,7 @@ impl Renderer3d {
             mapped_at_creation: false,
         });
         let shadow_map = ShadowMap::new(device, &layouts);
+        let environment_maps = EnvironmentMaps::new(device, &gpu.queue)?;
         let camera_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Axiom camera bind group"),
             layout: &pipeline.get_bind_group_layout(0),
@@ -493,6 +513,18 @@ impl Renderer3d {
                 wgpu::BindGroupEntry {
                     binding: 2,
                     resource: wgpu::BindingResource::Sampler(&shadow_map.sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::TextureView(&environment_maps.specular),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: wgpu::BindingResource::TextureView(&environment_maps.diffuse),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: wgpu::BindingResource::Sampler(&environment_maps.sampler),
                 },
             ],
         });
@@ -514,12 +546,23 @@ impl Renderer3d {
             draws: Vec::new(),
             culling: true,
             lighting: Lighting::default(),
+            environment: EnvironmentSettings::default(),
             local_lights: Vec::new(),
             shadows: ShadowSettings::default(),
             shadow_map,
             timer,
             stats: RenderStats::default(),
         })
+    }
+
+    pub fn environment(&self) -> EnvironmentSettings {
+        self.environment
+    }
+
+    pub fn set_environment(&mut self, settings: EnvironmentSettings) -> Result<()> {
+        settings.validate()?;
+        self.environment = settings;
+        Ok(())
     }
 
     pub fn post_settings(&self) -> PostSettings {
@@ -719,6 +762,7 @@ impl Renderer3d {
         for (target, &light) in local_lights.iter_mut().zip(&self.local_lights) {
             *target = light.into();
         }
+        let (sin, cos) = self.environment.rotation_degrees.to_radians().sin_cos();
         let uniform = CameraUniform {
             view_projection: view_projection.to_cols_array_2d(),
             eye: [eye_x, eye_y, eye_z, 1.0],
@@ -733,6 +777,8 @@ impl Renderer3d {
             ],
             local_count: [self.local_lights.len() as u32, 0, 0, 0],
             local_lights,
+            environment: [if self.environment.enabled { 1.0 } else { 0.0 }, self.environment.intensity, sin, cos],
+            environment_params: [RADIANCE_SCALE, (SPECULAR_LEVELS - 1) as f32, 0.0, 0.0],
         };
         self.gpu
             .queue
@@ -878,7 +924,8 @@ mod tests {
     #[test]
     fn light_uniform_matches_wgsl_layout() {
         assert_eq!(std::mem::size_of::<LightUniform>(), 64);
-        assert_eq!(std::mem::size_of::<CameraUniform>(), 720);
+        assert_eq!(std::mem::size_of::<CameraUniform>(), 752);
+        assert_eq!(std::mem::offset_of!(CameraUniform, environment), 720);
         assert_eq!(std::mem::offset_of!(CameraUniform, local_lights), 208);
     }
 
