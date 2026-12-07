@@ -1,0 +1,13 @@
+[package]
+name = "axiom-assets"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+axiom-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tobj = { version = "4.0", default-features = false }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "pnm"] }

@@ -1,0 +1,5 @@
+{
+  "mesh": "models/pyramid.obj",
+  "texture": "textures/checker.ppm",
+  "tint": [0.85, 0.95, 1.0, 1.0]
+}

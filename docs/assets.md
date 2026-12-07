@@ -1,0 +1,33 @@
+# Asset foundation (v0.8)
+
+A native Rust CPU importer and cache, independent of graphics, physics and models. OBJ parsing uses tobj; image decoding uses image with PNG, JPEG and PNM enabled. The included pyramid and checker texture are original project assets.
+
+```sh
+cargo run -p axiom-render --features gpu --release --example asset3d
+```
+
+The example displays 25 instances of a textured pyramid. Existing 2D, cube and physics examples remain available. Space pauses rotation, arrows orbit/zoom, +/- zoom, Home resets and Esc exits.
+
+## Import your own asset
+
+Export a triangulated OBJ with vertex normals and UV coordinates. Do not include an mtllib declaration: this milestone uses an Axiom JSON material manifest, not MTL. Place the OBJ and PNG/JPEG texture in an asset root. Example manifest:
+
+```json
+{"mesh":"models/my_model.obj","texture":"textures/albedo.png","tint":[1,1,1,1]}
+```
+
+All paths are relative to the supplied asset root, not to the manifest directory.
+
+```sh
+cargo run -p axiom-render --features gpu --release --example asset3d -- assets custom.json
+```
+
+The demo uses the material tint as the instance color. The renderer samples the texture in sRGB format, applies basic directional lighting, and ignores alpha (opaque pass). OBJ groups are merged into one indexed mesh. UV V is flipped on import.
+
+## API and resource lifetime
+
+AssetStore::load(root, manifest) returns a local numeric ID and caches the result by canonical manifest path. AssetStore::get returns Arc<Asset>; repeated loads return the same ID. AssetPlugin registers a store and the read-only assets.list metadata command. No remote or agent-callable file loading is exposed. Host callers select the root and manifest explicitly. Canonicalization rejects traversal and symlink targets outside the root; this is not a filesystem sandbox and does not defend against concurrent hostile filesystem changes.
+
+Limits: 16 bundles, 250,000 vertices and 750,000 indices per mesh, 2048 pixels per texture dimension, 8 MiB OBJ and 16 MiB encoded texture. Image decoder allocation limits are best effort. No eviction or hot reload yet; reload requires a new cache. Asset metadata and resources are outside World checkpoints.
+
+Renderer3d::new_with_asset uploads mesh and texture once; subsequent frames upload only instances and camera. The existing Renderer3d::new uses the cube and a white fallback texture. One geometry/material texture per renderer is supported; mixed meshes in one scene, asset references on ECS entities, mipmaps, glTF, material graphs, PBR and async streaming remain future work.

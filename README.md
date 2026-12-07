@@ -45,7 +45,7 @@ The position will be approximately [60, 0]. See [the local protocol](docs/protoc
 
 ## Development status
 
-**Pre-alpha / v0.7 Physics Foundation.** The engine now has a model-independent agent session loop, exact command permissions, filtered context, event logs, independent finish checks and a replaceable model interface. An optional HTTP adapter supports compatible Chat Completions endpoints. The runtime and core have no model dependency.
+**Pre-alpha / v0.8 Asset Foundation.** The engine now has a model-independent agent session loop, exact command permissions, filtered context, event logs, independent finish checks and a replaceable model interface. An optional HTTP adapter supports compatible Chat Completions endpoints. The runtime and core have no model dependency.
 
 Try the scripted agent offline (PowerShell):
 
@@ -71,7 +71,7 @@ cargo run -p axiom-render --features gpu --release --example sandbox3d
 
 The scene contains 218 instanced cubes (floor tiles and rotating columns), a perspective camera, depth testing and directional lighting. Left/right orbit, up/down or +/- zoom, Space pauses, Home resets and Esc exits.
 
-See [rendering](docs/rendering.md) for the graphics architecture, feature flags and current limits. Textures, arbitrary mesh assets, PBR, shadows, general rigid-body physics, arbitrary runtime schemas, parallel scheduling, live asynchronous agent orchestration, dynamic native plugins and the editor remain planned.
+See [rendering](docs/rendering.md) for the graphics architecture, feature flags and current limits. Multi-material scenes, glTF, PBR, shadows, general rigid-body physics, arbitrary runtime schemas, parallel scheduling, live asynchronous agent orchestration, dynamic native plugins and the editor remain planned.
 
 ## Physics sandbox
 
@@ -80,6 +80,14 @@ cargo run -p axiom-render --features gpu,physics --release --example physics3d
 ```
 
 108 dynamic boxes fall, collide and settle on a static floor. Press R to restore the initial checkpoint. The physics module is a headless fixed-step translational AABB solver, not a general rigid-body engine. See [physics](docs/physics.md) for its API and limitations.
+
+## Asset sandbox
+
+```sh
+cargo run -p axiom-render --features gpu --release --example asset3d
+```
+
+25 instances of a bundled OBJ model with a file-backed color texture, loaded through the native asset cache. Use `-- <asset-root> <manifest.json>` to load your own asset. See [assets](docs/assets.md).
 
 Try the [component and checkpoint workflow](docs/protocol.md#extend-and-restore-the-world). Run the CPU baseline with:
 

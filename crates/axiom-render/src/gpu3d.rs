@@ -1,6 +1,7 @@
-//! Instanced cube rendering with depth testing and directional lighting.
+//! Instanced indexed mesh rendering with depth testing and directional lighting.
 use crate::gpu::surface::GpuSurface;
 use crate::scene3d::{Camera3d, Frame3d, Instance3d};
+use axiom_assets::{Asset, Texture};
 use axiom_core::{Error, Result};
 use axiom_runtime::MAX_ENTITIES;
 use bytemuck::{Pod, Zeroable};
@@ -15,6 +16,7 @@ const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 struct Vertex {
     position: [f32; 3],
     normal: [f32; 3],
+    uv: [f32; 2],
 }
 
 #[repr(C)]
@@ -85,7 +87,8 @@ fn cube() -> (Vec<Vertex>, Vec<u16>) {
     let mut indices = Vec::with_capacity(36);
     for (normal, positions) in faces {
         let start = vertices.len() as u16;
-        vertices.extend(positions.map(|position| Vertex { position, normal }));
+        let uv = [[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]];
+        vertices.extend(positions.into_iter().zip(uv).map(|(position, uv)| Vertex { position, normal, uv }));
         indices.extend([0, 1, 2, 0, 2, 3].map(|i| start + i));
     }
     (vertices, indices)
@@ -119,17 +122,27 @@ pub struct Renderer3d {
     instances: wgpu::Buffer,
     camera: wgpu::Buffer,
     camera_group: wgpu::BindGroup,
+    material_group: wgpu::BindGroup,
+    index_count: u32,
 }
 
 impl Renderer3d {
     pub async fn new(window: Arc<Window>) -> Result<Self> {
+        Self::new_inner(window, None).await
+    }
+
+    pub async fn new_with_asset(window: Arc<Window>, asset: &Asset) -> Result<Self> {
+        Self::new_inner(window, Some(asset)).await
+    }
+
+    async fn new_inner(window: Arc<Window>, asset: Option<&Asset>) -> Result<Self> {
         let gpu = GpuSurface::new(window).await?;
         let device = &gpu.device;
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Axiom 3D shader"),
             source: wgpu::ShaderSource::Wgsl(include_str!("mesh.wgsl").into()),
         });
-        let vertex_attributes = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3];
+        let vertex_attributes = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 7 => Float32x2];
         let instance_attributes = wgpu::vertex_attr_array![
             2 => Float32x4, 3 => Float32x4, 4 => Float32x4,
             5 => Float32x4, 6 => Float32x4
@@ -180,14 +193,30 @@ impl Renderer3d {
             multiview: None,
             cache: None,
         });
-        let (vertices, indices) = cube();
+        let (vertices, indices) = if let Some(asset) = asset {
+            let vertices: Vec<_> = asset.mesh.vertices.iter().map(|vertex| Vertex {
+                position: vertex.position,
+                normal: vertex.normal,
+                uv: vertex.uv,
+            }).collect();
+            (vertices, asset.mesh.indices.clone())
+        } else {
+            let (vertices, indices) = cube();
+            (vertices, indices.into_iter().map(u32::from).collect())
+        };
+        if vertices.is_empty() || indices.is_empty() || vertices.len() > axiom_assets::MAX_VERTICES
+            || indices.len() > axiom_assets::MAX_INDICES || indices.iter().any(|&i| i as usize >= vertices.len())
+        {
+            return Err(Error("invalid GPU mesh".into()));
+        }
+        let index_count = indices.len() as u32;
         let vertices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("Axiom cube vertices"),
+            label: Some("Axiom mesh vertices"),
             contents: bytemuck::cast_slice(&vertices),
             usage: wgpu::BufferUsages::VERTEX,
         });
         let indices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("Axiom cube indices"),
+            label: Some("Axiom mesh indices"),
             contents: bytemuck::cast_slice(&indices),
             usage: wgpu::BufferUsages::INDEX,
         });
@@ -211,6 +240,47 @@ impl Renderer3d {
                 resource: camera.as_entire_binding(),
             }],
         });
+        let white = Texture::white();
+        let texture = asset.map_or(&white, |asset| &asset.texture);
+        texture.validate()?;
+        let size = wgpu::Extent3d { width: texture.width, height: texture.height, depth_or_array_layers: 1 };
+        let gpu_texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("Axiom base color texture"),
+            size,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8UnormSrgb,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        gpu.queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &gpu_texture, mip_level: 0, origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            &texture.rgba,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0, bytes_per_row: Some(texture.width * 4), rows_per_image: Some(texture.height),
+            },
+            size,
+        );
+        let texture_view = gpu_texture.create_view(&Default::default());
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            address_mode_u: wgpu::AddressMode::Repeat,
+            address_mode_v: wgpu::AddressMode::Repeat,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        let material_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Axiom material group"),
+            layout: &pipeline.get_bind_group_layout(1),
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&texture_view) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&sampler) },
+            ],
+        });
         let depth = depth(&gpu);
         Ok(Self {
             gpu,
@@ -221,6 +291,8 @@ impl Renderer3d {
             instances,
             camera,
             camera_group,
+            material_group,
+            index_count,
         })
     }
 
@@ -292,10 +364,11 @@ impl Renderer3d {
             });
             pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, &self.camera_group, &[]);
+            pass.set_bind_group(1, &self.material_group, &[]);
             pass.set_vertex_buffer(0, self.vertices.slice(..));
             pass.set_vertex_buffer(1, self.instances.slice(..));
-            pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint16);
-            pass.draw_indexed(0..36, 0, 0..frame.instances.len() as u32);
+            pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
+            pass.draw_indexed(0..self.index_count, 0, 0..frame.instances.len() as u32);
         }
         self.gpu.queue.submit(Some(encoder.finish()));
         output.present();
@@ -312,7 +385,7 @@ mod tests {
     fn cube_has_outward_winding() {
         let (vertices, indices) = cube();
         assert_eq!((vertices.len(), indices.len()), (24, 36));
-        for triangle in indices.chunks_exact(3) {
+        for triangle in indices.as_chunks::<3>().0 {
             let [a, b, c] = [triangle[0], triangle[1], triangle[2]]
                 .map(|index| Vec3::from_array(vertices[index as usize].position));
             let normal = Vec3::from_array(vertices[triangle[0] as usize].normal);

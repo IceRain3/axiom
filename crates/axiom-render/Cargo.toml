@@ -11,6 +11,7 @@ gpu = ["dep:wgpu", "dep:winit", "dep:bytemuck"]
 physics = ["dep:axiom-physics"]
 
 [dependencies]
+axiom-assets.workspace = true
 glam = "0.29"
 axiom-core.workspace = true
 axiom-runtime.workspace = true
@@ -36,3 +37,7 @@ required-features = ["gpu"]
 [[example]]
 name = "physics3d"
 required-features = ["gpu", "physics"]
+
+[[example]]
+name = "asset3d"
+required-features = ["gpu"]

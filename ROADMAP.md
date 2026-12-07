@@ -41,8 +41,12 @@ Milestones are goals, not release dates.
 - [ ] General mesh assets, full rotations, PBR and shadow passes
 - [x] Headless translational box physics, contact impulses and rollback
 - [x] Optional physics visualization and reflected commands
-- [ ] Validate physics demo and benchmark collision workloads
+- [x] Physics demo launched on Windows / NVIDIA RTX 5070
+- [ ] Benchmark collision workloads
 - [ ] Angular dynamics, general colliders, CCD and joints
-- [ ] Render graph and assets
+- [x] OBJ import, PNG/JPEG/PPM textures, material manifests and CPU asset cache
+- [x] Textured GPU instancing and asset metadata
+- [ ] Validate imported model demo, multiple mesh/material batches, glTF and mipmaps
+- [ ] Render graph
 - [ ] Agent-accessible debugging and profiling
 - [ ] Editor, plugin ecosystem and optional dynamic extension loading
