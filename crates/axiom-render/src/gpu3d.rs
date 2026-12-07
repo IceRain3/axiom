@@ -2,14 +2,14 @@
 use crate::gpu::surface::GpuSurface;
 mod timing;
 
+use self::timing::GpuTimer;
 use crate::scene3d::{Camera3d, Frame3d, Instance3d};
 use crate::visibility::{Bounds, Frustum};
-use glam::Mat4;
-use self::timing::GpuTimer;
 use axiom_assets::{Asset, Texture};
 use axiom_core::{Error, Result};
 use axiom_runtime::MAX_ENTITIES;
 use bytemuck::{Pod, Zeroable};
+use glam::Mat4;
 use std::sync::Arc;
 use std::time::Instant;
 use wgpu::util::DeviceExt;
@@ -485,9 +485,10 @@ impl Renderer3d {
             let first = self.visible.len() as u32;
             let bounds = self.meshes[id as usize].bounds;
             if self.culling {
-                self.visible.extend(instances.iter().copied().filter(|instance| {
-                    frustum.visible(Mat4::from_cols_array_2d(&instance.model), bounds)
-                }));
+                self.visible
+                    .extend(instances.iter().copied().filter(|instance| {
+                        frustum.visible(Mat4::from_cols_array_2d(&instance.model), bounds)
+                    }));
             } else {
                 self.visible.extend_from_slice(instances);
             }
@@ -507,7 +508,9 @@ impl Renderer3d {
             .queue
             .write_buffer(&self.camera, 0, bytemuck::bytes_of(&uniform));
         if !self.visible.is_empty() {
-            self.gpu.queue.write_buffer(&self.instances, 0, bytemuck::cast_slice(&self.visible));
+            self.gpu
+                .queue
+                .write_buffer(&self.instances, 0, bytemuck::cast_slice(&self.visible));
         }
         let measure = self.timer.as_ref().is_some_and(GpuTimer::ready);
         let view = output.texture.create_view(&Default::default());
@@ -541,7 +544,11 @@ impl Renderer3d {
                     }),
                     stencil_ops: None,
                 }),
-                timestamp_writes: self.timer.as_ref().filter(|_| measure).map(GpuTimer::writes),
+                timestamp_writes: self
+                    .timer
+                    .as_ref()
+                    .filter(|_| measure)
+                    .map(GpuTimer::writes),
                 occlusion_query_set: None,
             });
             pass.set_viewport(x as f32, y as f32, width as f32, height as f32, 0.0, 1.0);

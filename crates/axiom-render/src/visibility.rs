@@ -29,7 +29,10 @@ impl Bounds {
         }
         let center = min * 0.5 + max * 0.5;
         let half_extent = max * 0.5 - min * 0.5;
-        Some(Self { center, half_extent })
+        Some(Self {
+            center,
+            half_extent,
+        })
     }
 }
 
@@ -42,7 +45,9 @@ impl Frustum {
     pub fn new(view_projection: Mat4) -> Self {
         let rows = view_projection.transpose();
         let [x, y, z, w] = [rows.x_axis, rows.y_axis, rows.z_axis, rows.w_axis];
-        Self { planes: [w + x, w - x, w + y, w - y, z, w - z] }
+        Self {
+            planes: [w + x, w - x, w + y, w - y, z, w - z],
+        }
     }
 
     /// Reject only when the entire transformed box lies outside a clip plane.
@@ -71,9 +76,20 @@ mod tests {
     #[test]
     fn rejects_offscreen_and_behind_camera() {
         let frustum = Frustum::new(Mat4::perspective_rh(1.0, 1.0, 0.1, 100.0));
-        assert!(frustum.visible(Mat4::from_translation(Vec3::new(0.0, 0.0, -5.0)), Bounds::CUBE));
-        for position in [[100.0, 0.0, -5.0], [0.0, 0.0, 5.0], [0.0, 0.0, -200.0], [0.0, 100.0, -5.0]] {
-            assert!(!frustum.visible(Mat4::from_translation(Vec3::from_array(position)), Bounds::CUBE));
+        assert!(frustum.visible(
+            Mat4::from_translation(Vec3::new(0.0, 0.0, -5.0)),
+            Bounds::CUBE
+        ));
+        for position in [
+            [100.0, 0.0, -5.0],
+            [0.0, 0.0, 5.0],
+            [0.0, 0.0, -200.0],
+            [0.0, 100.0, -5.0],
+        ] {
+            assert!(!frustum.visible(
+                Mat4::from_translation(Vec3::from_array(position)),
+                Bounds::CUBE
+            ));
         }
     }
 

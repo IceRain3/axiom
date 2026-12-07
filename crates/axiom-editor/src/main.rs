@@ -123,7 +123,7 @@ impl Desktop {
             play: None,
             play_last: Instant::now(),
             play_accumulator: 0.0,
-            show_performance: true,
+            show_performance: false,
             culling: true,
             frame_ms: 0.0,
             last_frame: Instant::now(),
@@ -464,7 +464,10 @@ impl Desktop {
         for handle in self.handles(rect) {
             let color = colors[handle.axis];
             let painter = ui.painter();
-            painter.line_segment([handle.start, handle.end], egui::Stroke::new(2.5_f32, color));
+            painter.line_segment(
+                [handle.start, handle.end],
+                egui::Stroke::new(2.5_f32, color),
+            );
             painter.circle_filled(handle.end, 6.0, color);
             painter.text(
                 handle.end + egui::vec2(8.0, -8.0),
@@ -646,16 +649,32 @@ impl Desktop {
                     ui.checkbox(&mut self.culling, "Frustum culling");
                     if let Some(renderer) = &self.renderer {
                         let stats = renderer.stats();
-                        ui.label(format!("Frame: {:.2} ms ({:.0} FPS)", self.frame_ms, if self.frame_ms > 0.0 { 1000.0 / self.frame_ms } else { 0.0 }));
+                        ui.label(format!(
+                            "Frame: {:.2} ms ({:.0} FPS)",
+                            self.frame_ms,
+                            if self.frame_ms > 0.0 {
+                                1000.0 / self.frame_ms
+                            } else {
+                                0.0
+                            }
+                        ));
                         ui.label(format!("UI + sim: {:.2} ms", self.ui_ms));
                         ui.label(format!("Simulation: {:.2} ms", self.simulation_ms));
                         ui.label(format!("Extraction: {:.2} ms", self.extraction_ms));
                         ui.label(format!("Acquire: {:.2} ms", stats.acquire_ms));
                         ui.label(format!("Cull + pack: {:.2} ms", stats.cull_ms));
                         ui.label(format!("Encode/submit: {:.2} ms", stats.encode_submit_ms));
-                        ui.label(format!("GPU opaque: {}", stats.gpu_pass_ms.map_or("n/a".into(), |ms| format!("{ms:.3} ms"))));
+                        ui.label(format!(
+                            "GPU opaque: {}",
+                            stats
+                                .gpu_pass_ms
+                                .map_or("n/a".into(), |ms| format!("{ms:.3} ms"))
+                        ));
                         ui.label(format!("Visible: {}/{}", stats.visible, stats.submitted));
-                        ui.label(format!("Draws: {} | upload: {} B", stats.draw_calls, stats.uploaded_bytes));
+                        ui.label(format!(
+                            "Draws: {} | upload: {} B",
+                            stats.draw_calls, stats.uploaded_bytes
+                        ));
                     }
                     ui.separator();
                 }

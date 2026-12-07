@@ -44,9 +44,12 @@ impl GpuTimer {
             mapped_at_creation: false,
         });
         Some(Self {
-            queries, resolved, readback,
+            queries,
+            resolved,
+            readback,
             state: Arc::new(AtomicU8::new(IDLE)),
-            period_ns, latest_ms: None,
+            period_ns,
+            latest_ms: None,
         })
     }
 
@@ -70,9 +73,14 @@ impl GpuTimer {
     pub(super) fn map(&mut self) {
         self.state.store(PENDING, Ordering::Release);
         let state = self.state.clone();
-        self.readback.slice(..).map_async(wgpu::MapMode::Read, move |result| {
-            state.store(if result.is_ok() { MAPPED } else { FAILED }, Ordering::Release);
-        });
+        self.readback
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, move |result| {
+                state.store(
+                    if result.is_ok() { MAPPED } else { FAILED },
+                    Ordering::Release,
+                );
+            });
     }
 
     pub(super) fn poll(&mut self, device: &wgpu::Device) {
@@ -82,7 +90,9 @@ impl GpuTimer {
                 let bytes = self.readback.slice(..).get_mapped_range();
                 let start = u64::from_ne_bytes(bytes[0..8].try_into().expect("timestamp size"));
                 let end = u64::from_ne_bytes(bytes[8..16].try_into().expect("timestamp size"));
-                self.latest_ms = end.checked_sub(start).map(|ticks| ticks as f64 * self.period_ns / 1e6);
+                self.latest_ms = end
+                    .checked_sub(start)
+                    .map(|ticks| ticks as f64 * self.period_ns / 1e6);
                 drop(bytes);
                 self.readback.unmap();
                 self.state.store(IDLE, Ordering::Release);

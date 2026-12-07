@@ -1,5 +1,8 @@
 use axiom_core::{Error, Result};
-use axiom_render::{gpu3d::Renderer3d, scene3d::{Camera3d, Frame3d, Instance3d}};
+use axiom_render::{
+    gpu3d::Renderer3d,
+    scene3d::{Camera3d, Frame3d, Instance3d},
+};
 use glam::{Mat4, Vec3};
 use std::sync::Arc;
 use std::time::Instant;
@@ -26,9 +29,16 @@ struct Sandbox {
 impl Sandbox {
     fn new() -> Self {
         let mut result = Self {
-            window: None, renderer: None, frame: Frame3d::default(),
-            count: 1000, culling: true, angle: 0.7, distance: 45.0,
-            stats_at: Instant::now(), frames: 0, error: None,
+            window: None,
+            renderer: None,
+            frame: Frame3d::default(),
+            count: 1000,
+            culling: true,
+            angle: 0.7,
+            distance: 45.0,
+            stats_at: Instant::now(),
+            frames: 0,
+            error: None,
         };
         result.populate(1000);
         result
@@ -49,7 +59,11 @@ impl Sandbox {
             );
             self.frame.instances.push(Instance3d {
                 model: model.to_cols_array_2d(),
-                color: if i % 2 == 0 { [0.08, 0.6, 0.8, 1.0] } else { [0.8, 0.32, 0.1, 1.0] },
+                color: if i % 2 == 0 {
+                    [0.08, 0.6, 0.8, 1.0]
+                } else {
+                    [0.8, 0.32, 0.1, 1.0]
+                },
             });
         }
         self.stats_at = Instant::now();
@@ -57,10 +71,16 @@ impl Sandbox {
     }
 
     fn draw(&mut self) -> Result<()> {
-        let Some(renderer) = &mut self.renderer else { return Ok(()); };
+        let Some(renderer) = &mut self.renderer else {
+            return Ok(());
+        };
         renderer.set_culling(self.culling);
         let camera = Camera3d {
-            eye: [self.angle.cos() * self.distance, self.distance * 0.53, self.angle.sin() * self.distance],
+            eye: [
+                self.angle.cos() * self.distance,
+                self.distance * 0.53,
+                self.angle.sin() * self.distance,
+            ],
             ..Camera3d::default()
         };
         if renderer.render(&self.frame, &camera)? {
@@ -69,14 +89,18 @@ impl Sandbox {
         let interval = self.stats_at.elapsed().as_secs_f64();
         if interval >= 1.0 {
             let stats = renderer.stats();
-            let gpu = stats.gpu_pass_ms.map_or("n/a".into(), |ms| format!("{ms:.3}"));
+            let gpu = stats
+                .gpu_pass_ms
+                .map_or("n/a".into(), |ms| format!("{ms:.3}"));
             let title = format!(
                 "AXIOM | {} | {:.0} FPS | {}/{} visible | cull {:.3} ms | GPU {} ms | 1/2/3 count, C toggle",
                 if self.culling { "CULL ON" } else { "CULL OFF" },
                 f64::from(self.frames) / interval,
                 stats.visible, stats.submitted, stats.cull_ms, gpu
             );
-            if let Some(window) = &self.window { window.set_title(&title); }
+            if let Some(window) = &self.window {
+                window.set_title(&title);
+            }
             println!("count={},culling={},fps={:.1},visible={},draws={},upload_bytes={},acquire_ms={:.4},cull_pack_ms={:.4},encode_submit_ms={:.4},gpu_opaque_ms={}",
                 self.count, self.culling, f64::from(self.frames) / interval, stats.visible, stats.draw_calls,
                 stats.uploaded_bytes, stats.acquire_ms, stats.cull_ms, stats.encode_submit_ms, gpu);
@@ -100,7 +124,10 @@ impl Sandbox {
             KeyCode::ArrowRight => self.angle += 0.12,
             KeyCode::ArrowUp => self.distance = (self.distance * 0.9).max(4.0),
             KeyCode::ArrowDown => self.distance = (self.distance / 0.9).min(500.0),
-            KeyCode::Home => { self.angle = 0.7; self.distance = 45.0; }
+            KeyCode::Home => {
+                self.angle = 0.7;
+                self.distance = 45.0;
+            }
             _ => {}
         }
     }

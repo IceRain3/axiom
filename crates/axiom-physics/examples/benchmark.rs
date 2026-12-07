@@ -11,18 +11,29 @@ fn main() -> Result<()> {
         let mut world = World::default();
         initialize(&mut world)?;
         let floor = world.spawn("floor".into(), [0.0; 2], [0.0; 2])?;
-        world.insert_component(floor, BODY_COMPONENT, Body3d::fixed([0.0, -0.5, 0.0], [80.0, 0.5, 80.0]))?;
+        world.insert_component(
+            floor,
+            BODY_COMPONENT,
+            Body3d::fixed([0.0, -0.5, 0.0], [80.0, 0.5, 80.0]),
+        )?;
         let side = (count as f32).sqrt().ceil() as usize;
         for i in 0..count {
             let id = world.spawn("box".into(), [0.0; 2], [0.0; 2])?;
-            let position = [(i % side) as f32 * 1.5 - 40.0, 2.0, (i / side) as f32 * 1.5 - 40.0];
+            let position = [
+                (i % side) as f32 * 1.5 - 40.0,
+                2.0,
+                (i / side) as f32 * 1.5 - 40.0,
+            ];
             world.insert_component(id, BODY_COMPONENT, Body3d::dynamic(position, [0.5; 3]))?;
         }
         world.step(120)?;
         let start = Instant::now();
         world.step(120)?;
         black_box(world.components().column::<Body3d>(BODY_COMPONENT)?);
-        println!("{count},1,120,{:.6}", start.elapsed().as_secs_f64() * 1000.0 / 120.0);
+        println!(
+            "{count},1,120,{:.6}",
+            start.elapsed().as_secs_f64() * 1000.0 / 120.0
+        );
     }
     Ok(())
 }
