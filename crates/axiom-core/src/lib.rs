@@ -194,6 +194,12 @@ impl Engine {
     pub fn services(&self) -> &Services {
         &self.services
     }
+
+    /// Trusted native callers may access services directly at safe boundaries.
+    /// This is not part of the untrusted agent command interface.
+    pub fn services_mut(&mut self) -> &mut Services {
+        &mut self.services
+    }
 }
 
 #[cfg(test)]

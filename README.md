@@ -45,7 +45,7 @@ The position will be approximately [60, 0]. See [the local protocol](docs/protoc
 
 ## Development status
 
-**Pre-alpha / v0.4 Agent Harness.** The engine now has a model-independent agent session loop, exact command permissions, filtered context, event logs, independent finish checks and a replaceable model interface. An optional HTTP adapter supports compatible Chat Completions endpoints. The runtime and core have no model dependency.
+**Pre-alpha / v0.5 Rendering Foundation.** The engine now has a model-independent agent session loop, exact command permissions, filtered context, event logs, independent finish checks and a replaceable model interface. An optional HTTP adapter supports compatible Chat Completions endpoints. The runtime and core have no model dependency.
 
 Try the scripted agent offline (PowerShell):
 
@@ -53,7 +53,17 @@ Try the scripted agent offline (PowerShell):
 Get-Content examples/agent/move-ship.jsonl | cargo run -p axiom-cli -- agent serve examples/agent/move-ship.json
 ```
 
-See [Agent Harness](docs/harness.md) for connecting a real model, configuration, and trust boundaries. Rendering, physics, arbitrary runtime schemas, parallel scheduling, live asynchronous agent orchestration, dynamic native plugins and the editor remain planned.
+The Harness remains optional; no model is required for development. See [Agent Harness](docs/harness.md) for the deferred live-model integration.
+
+## GPU sandbox
+
+```sh
+cargo run -p axiom-render --features gpu --release --example sandbox
+```
+
+A desktop window displays 2,500 moving entities with a native GPU instancing pipeline, camera controls and FPS statistics. Space pauses, arrows pan, +/- zoom, Home resets the camera and Esc exits.
+
+See [rendering](docs/rendering.md) for the graphics architecture, feature flags and current limits. Textures, 3D rendering, physics, arbitrary runtime schemas, parallel scheduling, live asynchronous agent orchestration, dynamic native plugins and the editor remain planned.
 
 Try the [component and checkpoint workflow](docs/protocol.md#extend-and-restore-the-world). Run the CPU baseline with:
 

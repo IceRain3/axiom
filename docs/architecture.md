@@ -11,6 +11,7 @@ Axiom is a native Rust game engine whose capabilities are discoverable and exten
 - `axiom-cli`: JSON-capable local command interface and persistent stdio session.
 - `axiom-runtime`: optional headless world plugin and fixed-step simulation.
 - `axiom-harness`: optional external agent orchestration; depends on core, never the reverse.
+- `axiom-render`: optional 2D render state, extraction and feature-gated desktop GPU backend.
 
 The engine core depends on neither the CLI nor an agent harness. Service registration is staged before commit; a failed registration does not modify the registry. This is not a general transaction system: command execution can mutate state and is not automatically rolled back.
 
@@ -50,6 +51,10 @@ The harness consumes a host-owned configuration and exposes only explicitly allo
 
 The current loop is synchronous and intended for headless development, not interactive frame execution. The raw local engine API is trusted; the agent-facing session is the policy boundary. The optional HTTP adapter is outside the engine and disabled by default. See [harness.md](harness.md) for protocol and limits.
 
+## Rendering foundation
+
+The renderer is independent of the model harness. A RenderPlugin owns camera settings as a typed service; Frame extracts visible entities from the World with aspect-correct projection, then the optional desktop backend uploads instances to a reusable GPU buffer and draws procedural sprites. The window host owns the GPU surface and runs fixed simulation ticks separately from presentation. Render settings are discoverable through core commands; direct native frame extraction does not serialize JSON. See [rendering.md](rendering.md).
+
 ## Current limitations
 
-No automatic schema validation, engine-wide permissions, parallel scheduler, graphics or dynamic loading yet. Agent sessions have exact-command permissions but not fine-grained argument policies or an OS sandbox. Command handlers validate their own inputs. The stdio session is for a trusted local caller, not a network service; it has no input byte limit or timeouts. Single CLI calls start a fresh process. Plugin registration checks dependencies already loaded; it does not resolve them automatically. The ECS is a foundation, not an archetype-based general-purpose ECS; queries scan entity IDs and are intended for control-plane inspection.
+No automatic schema validation, engine-wide permissions, parallel scheduler, 3D graphics or dynamic loading yet. Agent sessions have exact-command permissions but not fine-grained argument policies or an OS sandbox. Command handlers validate their own inputs. The stdio session is for a trusted local caller, not a network service; it has no input byte limit or timeouts. Single CLI calls start a fresh process. Plugin registration checks dependencies already loaded; it does not resolve them automatically. The ECS is a foundation, not an archetype-based general-purpose ECS; queries scan entity IDs and are intended for control-plane inspection.

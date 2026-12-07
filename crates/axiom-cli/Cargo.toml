@@ -12,9 +12,11 @@ path = "src/main.rs"
 [features]
 default = []
 http = ["axiom-harness/http"]
+render = ["dep:axiom-render"]
 
 [dependencies]
 axiom.workspace = true
 serde_json.workspace = true
 serde.workspace = true
 axiom-harness.workspace = true
+axiom-render = { workspace = true, optional = true }

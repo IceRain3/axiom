@@ -9,7 +9,7 @@ Milestones are goals, not release dates.
 - [x] Discoverable JSON command descriptors and local CLI
 - [ ] Verify CI, lock dependencies and establish reproducible builds
 
-## Headless engine (current)
+## Headless engine
 - [x] Fixed-layout world and deterministic test scenarios
 - [x] Explicit simulation steps and bounded entity inspection
 - [x] Commands for discovering and mutating built-in components
@@ -20,7 +20,7 @@ Milestones are goals, not release dates.
 - [ ] Arbitrary runtime component schemas, joins and parallel scheduling
 - [ ] Memory benchmarks and reproducible performance results
 
-## Agent harness (current)
+## Agent harness
 - [x] Persistent stdio JSON Lines session and structured errors
 - [x] Host-owned exact command allowlist and bounded decision turns
 - [x] Filtered model context, event log and pluggable Model interface
@@ -31,8 +31,10 @@ Milestones are goals, not release dates.
 - [ ] Fine-grained capability permissions, OS sandbox and extensible verification
 - [ ] Dynamic plugin creation and build/test integration
 
-## Graphics and beyond
-- [ ] Minimal renderer and input
+## Graphics and beyond (current)
+- [x] Optional desktop GPU backend, 2D instancing, camera and keyboard input
+- [x] Inspectable render settings and CPU visibility extraction
+- [ ] Validate GPU demo on real desktop hardware
 - [ ] Render graph, assets and physics
 - [ ] Agent-accessible debugging and profiling
 - [ ] Editor, plugin ecosystem and optional dynamic extension loading

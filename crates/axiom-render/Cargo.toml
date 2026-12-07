@@ -1,0 +1,24 @@
+[package]
+name = "axiom-render"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+default = []
+gpu = ["dep:wgpu", "dep:winit", "dep:pollster", "dep:bytemuck"]
+
+[dependencies]
+axiom-core.workspace = true
+axiom-runtime.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+wgpu = { version = "24.0.5", optional = true }
+winit = { version = "0.30", optional = true }
+pollster = { version = "0.4", optional = true }
+bytemuck = { version = "1", features = ["derive"], optional = true }
+
+[[example]]
+name = "sandbox"
+required-features = ["gpu"]

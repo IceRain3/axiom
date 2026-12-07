@@ -1,0 +1,42 @@
+# Rendering foundation (v0.5)
+
+Axiom uses wgpu 24 for GPU access and winit 0.30 for desktop windows. The scene extraction, instance layout, camera, shaders and draw submission belong to Axiom. This is a deliberately small 2D backend, not a general render graph or a finished 3D engine.
+
+## Run without a model
+
+```sh
+cargo run -p axiom-render --features gpu --release --example sandbox
+```
+
+Requires a desktop graphics adapter and working graphics drivers. The example creates 2,500 moving entities, wraps them around a fixed region and draws them as colored discs. FPS in the title is measured presentation throughput, affected by vsync, GPU, drivers and window size. It is not a general engine benchmark.
+
+Controls: Space pause/resume, arrow keys pan, plus/minus zoom, Home reset, Esc exit.
+
+## Architecture
+
+- RenderPlugin: typed RenderSettings service and reflected commands.
+- Frame: reusable CPU instance vector; orthographic projection and simple viewport culling.
+- Renderer: surface/device/queue, one persistent instance buffer, one render pipeline and one instanced draw for nonempty frames.
+- WGSL: procedural quad and soft-edged disc shader.
+- Sandbox: winit event loop, fixed 60 Hz simulation, bounded catch-up and window lifecycle. Demo-specific wrapping lives here rather than in the core.
+
+The GPU feature is disabled by default; the core and runtime never depend on the renderer. The CLI's optional render feature adds render metadata and CPU extraction commands without opening a window. The GPU viewer is a separate process and is not connected to CLI sessions yet.
+
+```sh
+cargo run -p axiom-cli --features render -- serve
+```
+
+Send JSON Lines requests:
+
+```json
+{"id":1,"method":"call","command":"render.settings","input":{}}
+{"id":2,"method":"call","command":"world.spawn","input":{"name":"Player"}}
+{"id":3,"method":"call","command":"render.visible","input":{"width":1280,"height":720}}
+{"id":4,"method":"call","command":"render.configure","input":{"center":[0,0],"vertical_span":15,"radius":0.2,"background":[0.01,0.02,0.04,1]}}
+```
+
+The settings command returns the camera center, vertical world span, shared sprite radius and background RGBA. The visible command counts instances without initializing a GPU. All current entities render with a deterministic palette based on their ID. Render settings are separate from World checkpoints and are not restored by world.rollback.
+
+## Limitations
+
+No textures, meshes, depth buffer, materials, lighting, render graph, GPU profiling, GPU capture or real-time external command transport yet. No GPU hardware is required for the CPU tests; desktop presentation needs a manual hardware smoke test. The sandbox is not a game editor. The fixed buffer supports the current runtime maximum of 100,000 entities; the full ECS and GPU performance have not yet been benchmarked together.
