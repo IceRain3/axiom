@@ -6,10 +6,16 @@ pub mod gpu;
 #[cfg(feature = "gpu")]
 pub mod gpu3d;
 pub mod lighting;
+pub mod postprocess;
 pub mod shadows;
 
 #[cfg(test)]
 mod shader_tests {
+    #[test]
+    fn post_shader_validates_without_gpu() {
+        validate(include_str!("post.wgsl"));
+    }
+
     #[test]
     fn shadow_shader_validates_without_gpu() {
         validate(include_str!("shadow.wgsl"));

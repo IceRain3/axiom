@@ -132,8 +132,7 @@ fn local_radiance(source: LocalLight, l: vec3<f32>, distance_squared: f32) -> ve
     return source.color_intensity.rgb * source.color_intensity.w * attenuation;
 }
 
-@fragment
-fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
+fn shade(in: VertexOut, hdr: bool) -> vec4<f32> {
     let n = safe_normalize(in.normal);
     let light = safe_normalize(camera.light_direction_intensity.xyz);
     let view = safe_normalize(camera.eye.xyz - in.world);
@@ -172,9 +171,20 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
             }
         }
     }
-    if pbr {
+    if pbr && !hdr {
         linear = linear / (vec3<f32>(1.0) + linear);
     }
     let fog = 1.0 - exp(-length(camera.eye.xyz - in.world) * 0.014);
     return vec4<f32>(mix(linear, vec3<f32>(0.012, 0.018, 0.032), fog), 1.0);
+}
+
+@fragment
+fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
+    return shade(in, false);
+}
+
+@fragment
+fn fs_hdr(in: VertexOut) -> @location(0) vec4<f32> {
+    let color = shade(in, true);
+    return vec4<f32>(clamp(color.rgb, vec3<f32>(0.0), vec3<f32>(65000.0)), 1.0);
 }

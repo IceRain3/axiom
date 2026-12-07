@@ -11,6 +11,7 @@ use axiom_game::{Game, Input, Rules, FIXED_DT};
 use axiom_render::{
     gpu3d::Renderer3d,
     lighting::LightRig,
+    postprocess::PostSettings,
     scene3d::{Camera3d, Instance3d},
 };
 use axiom_scene::{Node, Scene};
@@ -60,6 +61,7 @@ struct Desktop {
     culling: bool,
     shadows: bool,
     light_rig: LightRig,
+    post: PostSettings,
     local_enabled: bool,
     frame_ms: f64,
     last_frame: Instant,
@@ -131,6 +133,7 @@ impl Desktop {
             culling: true,
             shadows: false,
             light_rig: LightRig::default(),
+            post: PostSettings::default(),
             local_enabled: true,
             frame_ms: 0.0,
             last_frame: Instant::now(),
@@ -501,6 +504,11 @@ impl Desktop {
                 ui.separator();
                 ui.checkbox(&mut self.show_performance, "Stats");
                 ui.checkbox(&mut self.shadows, "Shadows");
+                ui.checkbox(&mut self.post.enabled, "HDR");
+                if self.post.enabled {
+                    ui.checkbox(&mut self.post.bloom, "Bloom");
+                    ui.add(egui::DragValue::new(&mut self.post.exposure_ev).speed(0.1).range(-4.0..=4.0).prefix("EV "));
+                }
                 if !self.light_rig.local.is_empty() {
                     ui.checkbox(&mut self.local_enabled, "Local lights");
                 }
@@ -840,6 +848,7 @@ impl Desktop {
         let camera = self.camera();
         let renderer = self.renderer.as_mut().unwrap();
         renderer.set_culling(self.culling);
+        renderer.set_post_settings(self.post)?;
         renderer.set_lighting(self.light_rig.directional)?;
         renderer.set_local_lights(if self.local_enabled {
             &self.light_rig.local
@@ -1076,6 +1085,8 @@ impl ApplicationHandler for Desktop {
 
 fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let mut args: Vec<_> = std::env::args_os().skip(1).collect();
+    let hdr = args.last().is_some_and(|arg| arg == "--hdr");
+    if hdr { args.pop(); }
     let light_rig = if args.len() >= 2 && args[args.len() - 2] == "--lights" {
         let path = args.pop().expect("lighting path");
         args.pop();
@@ -1100,12 +1111,13 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
                 Some(Rules::load(Path::new(rules))?),
             ),
             _ => return Err(
-                "usage: axiom-editor [asset-root scene.json [rules.json]] [--lights lights.json]"
+                "usage: axiom-editor [asset-root scene.json [rules.json]] [--lights lights.json] [--hdr]"
                     .into(),
             ),
         };
     let mut desktop = Desktop::new(root, path, rules)?;
     desktop.light_rig = light_rig;
+    desktop.post.enabled = hdr;
     EventLoop::new()?.run_app(&mut desktop)?;
     if let Some(error) = desktop.error {
         return Err(error.into());

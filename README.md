@@ -45,7 +45,7 @@ The position will be approximately [60, 0]. See [the local protocol](docs/protoc
 
 ## Development status
 
-**Pre-alpha / v0.15 Advanced Lighting.** The engine now has a model-independent agent session loop, exact command permissions, filtered context, event logs, independent finish checks and a replaceable model interface. An optional HTTP adapter supports compatible Chat Completions endpoints. The runtime and core have no model dependency.
+**Pre-alpha / v0.16 HDR and Bloom.** The engine now has a model-independent agent session loop, exact command permissions, filtered context, event logs, independent finish checks and a replaceable model interface. An optional HTTP adapter supports compatible Chat Completions endpoints. The runtime and core have no model dependency.
 
 Try the scripted agent offline (PowerShell):
 
@@ -121,6 +121,14 @@ cargo run -p axiom-render --features gpu --release --example scene3d -- assets a
 ```
 
 Two colored point lights and a green spotlight illuminate the receiver scene. L toggles local lights; I/O adjusts the directional light. The editor accepts an optional trailing `--lights assets/lighting/gallery.json`. See [lighting](docs/lighting.md).
+
+## HDR and bloom
+
+```sh
+cargo run -p axiom-render --features gpu --release --example scene3d -- assets assets/scenes/bloom.json --hdr
+```
+
+A fixed camera shows three emissive spheres and one matte reference. B toggles the halo, H toggles the optional HDR path, U/Y adjusts exposure. The window title shows current state. The previous direct surface path remains default. See [post-processing](docs/postprocess.md).
 
 ## Desktop editor
 

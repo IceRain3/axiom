@@ -1,11 +1,14 @@
 //! Instanced indexed mesh rendering with depth testing and directional lighting.
 use crate::gpu::surface::GpuSurface;
+mod post;
 mod shadow;
 mod timing;
 
+use self::post::{PostProcess, HDR_FORMAT};
 use self::shadow::ShadowMap;
 use self::timing::GpuTimer;
 use crate::lighting::{validate_local_lights, LightRig, Lighting, LocalLight, MAX_LOCAL_LIGHTS};
+use crate::postprocess::PostSettings;
 use crate::scene3d::{Camera3d, Frame3d, Instance3d};
 use crate::shadows::ShadowSettings;
 use crate::visibility::{Bounds, Frustum};
@@ -313,6 +316,7 @@ pub struct RenderStats {
     pub uploaded_bytes: usize,
     pub shadow_draw_calls: usize,
     pub shadow_uploaded_bytes: usize,
+    pub post_draw_calls: usize,
     pub acquire_ms: f64,
     pub cull_ms: f64,
     pub encode_submit_ms: f64,
@@ -323,6 +327,9 @@ pub struct Renderer3d {
     gpu: GpuSurface,
     depth: wgpu::TextureView,
     pipeline: wgpu::RenderPipeline,
+    hdr_pipeline: wgpu::RenderPipeline,
+    post: Option<PostProcess>,
+    post_settings: PostSettings,
     meshes: Vec<GpuMesh>,
     instances: wgpu::Buffer,
     camera: wgpu::Buffer,
@@ -372,9 +379,57 @@ impl Renderer3d {
                 attributes: &instance_attributes,
             },
         ];
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        // Explicit shared layouts keep mesh bind groups compatible with both paths.
+        let uniform = |binding, visibility| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        };
+        let texture = |binding, sample_type| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type,
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        };
+        let sampler = |binding, ty| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Sampler(ty),
+            count: None,
+        };
+        let camera_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("Axiom shared camera layout"),
+            entries: &[
+                uniform(0, wgpu::ShaderStages::VERTEX_FRAGMENT),
+                texture(1, wgpu::TextureSampleType::Depth),
+                sampler(2, wgpu::SamplerBindingType::Comparison),
+            ],
+        });
+        let material_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("Axiom shared material layout"),
+            entries: &[
+                texture(0, wgpu::TextureSampleType::Float { filterable: true }),
+                sampler(1, wgpu::SamplerBindingType::Filtering),
+                uniform(2, wgpu::ShaderStages::FRAGMENT),
+            ],
+        });
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("Axiom shared mesh layout"),
+            bind_group_layouts: &[&camera_layout, &material_layout],
+            push_constant_ranges: &[],
+        });
+        let make_pipeline = |format, entry_point| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("Axiom 3D pipeline"),
-            layout: None,
+            layout: Some(&pipeline_layout),
             vertex: wgpu::VertexState {
                 module: &shader,
                 entry_point: Some("vs_main"),
@@ -395,10 +450,10 @@ impl Renderer3d {
             multisample: wgpu::MultisampleState::default(),
             fragment: Some(wgpu::FragmentState {
                 module: &shader,
-                entry_point: Some("fs_main"),
+                entry_point: Some(entry_point),
                 compilation_options: Default::default(),
                 targets: &[Some(wgpu::ColorTargetState {
-                    format: gpu.config.format,
+                    format,
                     blend: None,
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
@@ -406,6 +461,8 @@ impl Renderer3d {
             multiview: None,
             cache: None,
         });
+        let pipeline = make_pipeline(gpu.config.format, "fs_main");
+        let hdr_pipeline = make_pipeline(HDR_FORMAT, "fs_hdr");
         let instances = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Axiom mesh instances"),
             size: (MAX_ENTITIES * std::mem::size_of::<Instance3d>()) as u64,
@@ -444,6 +501,9 @@ impl Renderer3d {
             gpu,
             depth,
             pipeline,
+            hdr_pipeline,
+            post: None,
+            post_settings: PostSettings::default(),
             meshes: vec![mesh],
             instances,
             camera,
@@ -458,6 +518,16 @@ impl Renderer3d {
             timer,
             stats: RenderStats::default(),
         })
+    }
+
+    pub fn post_settings(&self) -> PostSettings {
+        self.post_settings
+    }
+
+    pub fn set_post_settings(&mut self, settings: PostSettings) -> Result<()> {
+        settings.validate()?;
+        self.post_settings = settings;
+        Ok(())
     }
 
     pub fn shadows(&self) -> ShadowSettings {
@@ -687,6 +757,12 @@ impl Renderer3d {
         }
         let measure = self.timer.as_ref().is_some_and(GpuTimer::ready);
         let view = output.texture.create_view(&Default::default());
+        if self.post_settings.enabled {
+            let post = self.post.get_or_insert_with(|| PostProcess::new(&self.gpu.device, self.gpu.config.format));
+            post.prepare(&self.gpu.device, &self.gpu.queue, [self.gpu.config.width, self.gpu.config.height], self.post_settings);
+        }
+        let post = self.post.as_ref().filter(|_| self.post_settings.enabled);
+        let color_view = post.map_or(&view, PostProcess::scene_view);
         let mut encoder = self
             .gpu
             .device
@@ -708,7 +784,7 @@ impl Renderer3d {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Axiom opaque pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &view,
+                    view: color_view,
                     resolve_target: None,
                     ops: wgpu::Operations {
                         load: wgpu::LoadOp::Clear(wgpu::Color {
@@ -737,7 +813,7 @@ impl Renderer3d {
             });
             pass.set_viewport(x as f32, y as f32, width as f32, height as f32, 0.0, 1.0);
             pass.set_scissor_rect(x, y, width, height);
-            pass.set_pipeline(&self.pipeline);
+            pass.set_pipeline(if post.is_some() { &self.hdr_pipeline } else { &self.pipeline });
             pass.set_bind_group(0, &self.camera_group, &[]);
             pass.set_vertex_buffer(1, self.instances.slice(..));
             for &(id, first, end) in &self.draws {
@@ -750,6 +826,9 @@ impl Renderer3d {
         }
         if let Some(timer) = self.timer.as_ref().filter(|_| measure) {
             timer.resolve(&mut encoder);
+        }
+        if let Some(post) = post {
+            post.encode(&mut encoder, &view, self.post_settings);
         }
         overlay(&self.gpu.device, &self.gpu.queue, &mut encoder, &view);
         self.gpu.queue.submit(Some(encoder.finish()));
@@ -768,6 +847,7 @@ impl Renderer3d {
             } else {
                 0
             },
+            post_draw_calls: self.post_settings.draw_calls(),
             acquire_ms,
             cull_ms,
             encode_submit_ms: encode_start.elapsed().as_secs_f64() * 1000.0,

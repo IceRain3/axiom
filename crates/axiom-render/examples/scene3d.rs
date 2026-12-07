@@ -3,6 +3,7 @@ use axiom_core::{Error, Result};
 use axiom_render::{
     gpu3d::Renderer3d,
     lighting::{LightRig, Lighting},
+    postprocess::PostSettings,
     scene3d::{Camera3d, Instance3d},
     shadows::ShadowSettings,
 };
@@ -34,6 +35,9 @@ struct Sandbox {
     paused: bool,
     rig: LightRig,
     local_enabled: bool,
+    solo_light: Option<usize>,
+    post: PostSettings,
+    demo_hdr: bool,
     light_angle: f32,
     light_intensity: f32,
     shadows: bool,
@@ -42,7 +46,7 @@ struct Sandbox {
 }
 
 impl Sandbox {
-    fn new(root: &Path, path: &Path, rig: LightRig) -> Result<Self> {
+    fn new(root: &Path, path: &Path, rig: LightRig, hdr: bool) -> Result<Self> {
         let scene = Scene::load(path)?;
         let mut store = AssetStore::default();
         let mut batches = BTreeMap::new();
@@ -74,14 +78,17 @@ impl Sandbox {
             batches,
             window: None,
             renderer: None,
-            angle: 0.7,
-            distance: 19.0,
-            paused: false,
+            angle: if hdr { std::f32::consts::FRAC_PI_2 } else { 0.7 },
+            distance: if hdr { 13.0 } else { 19.0 },
+            paused: hdr,
             light_angle: 0.0,
             light_intensity: rig.directional.intensity,
             rig,
             local_enabled: true,
-            shadows: true,
+            solo_light: None,
+            post: PostSettings { enabled: hdr, ..Default::default() },
+            demo_hdr: hdr,
+            shadows: !hdr,
             last: Instant::now(),
             error: None,
         })
@@ -132,17 +139,39 @@ impl Sandbox {
             intensity: self.light_intensity,
             ..self.rig.directional
         })?;
-        renderer.set_local_lights(if self.local_enabled {
-            &self.rig.local
-        } else {
+        renderer.set_local_lights(if !self.local_enabled {
             &[]
+        } else if let Some(index) = self.solo_light {
+            self.rig.local.get(index..=index).unwrap_or(&[])
+        } else {
+            &self.rig.local
         })?;
+        renderer.set_post_settings(self.post)?;
         renderer.set_shadows(ShadowSettings {
             enabled: self.shadows,
             ..ShadowSettings::default()
         })?;
         renderer.render_batches(&batches, &camera)?;
         Ok(())
+    }
+
+    fn update_title(&self) {
+        if let Some(window) = &self.window {
+            let local = if !self.local_enabled {
+                "off".into()
+            } else if let Some(index) = self.solo_light {
+                format!("only {}", index + 1)
+            } else {
+                format!("all {}", self.rig.local.len())
+            };
+            window.set_title(&format!(
+                "AXIOM | HDR {} | Bloom {} | EV {:+.1} | Lights {} | H/B, U/Y, 0-3, L, T",
+                if self.post.enabled { "ON" } else { "OFF" },
+                if self.post.bloom_active() { "ON" } else { "OFF" },
+                self.post.exposure_ev,
+                local
+            ));
+        }
     }
 
     fn key(&mut self, key: KeyCode) {
@@ -164,19 +193,39 @@ impl Sandbox {
                 self.local_enabled = !self.local_enabled;
                 eprintln!("Local lights: {}", self.local_enabled);
             }
+            KeyCode::KeyH => self.post.enabled = !self.post.enabled,
+            KeyCode::KeyB => self.post.bloom = !self.post.bloom,
+            KeyCode::KeyU => self.post.exposure_ev = (self.post.exposure_ev + 0.5).min(4.0),
+            KeyCode::KeyY => self.post.exposure_ev = (self.post.exposure_ev - 0.5).max(-4.0),
+            KeyCode::Digit0 => {
+                self.solo_light = None;
+                self.local_enabled = true;
+            }
+            KeyCode::Digit1 | KeyCode::Digit2 | KeyCode::Digit3 => {
+                let index = match key { KeyCode::Digit1 => 0, KeyCode::Digit2 => 1, _ => 2 };
+                if index < self.rig.local.len() {
+                    self.solo_light = Some(index);
+                    self.local_enabled = true;
+                }
+            }
             KeyCode::KeyJ => self.light_angle -= 0.15,
             KeyCode::KeyK => self.light_angle += 0.15,
             KeyCode::KeyI => self.light_intensity = (self.light_intensity + 0.5).min(32.0),
             KeyCode::KeyO => self.light_intensity = (self.light_intensity - 0.5).max(0.0),
             KeyCode::Home => {
-                self.angle = 0.7;
-                self.distance = 19.0;
+                self.angle = if self.demo_hdr { std::f32::consts::FRAC_PI_2 } else { 0.7 };
+                self.distance = if self.demo_hdr { 13.0 } else { 19.0 };
+                self.post = PostSettings { enabled: self.demo_hdr, ..Default::default() };
+                self.solo_light = None;
+                self.paused = self.demo_hdr;
+                self.shadows = !self.demo_hdr;
                 self.light_angle = 0.0;
                 self.light_intensity = self.rig.directional.intensity;
                 self.local_enabled = true;
             }
             _ => {}
         }
+        self.update_title();
     }
 }
 
@@ -208,6 +257,7 @@ impl ApplicationHandler for Sandbox {
                 self.last = Instant::now();
                 window.request_redraw();
                 self.window = Some(window);
+                self.update_title();
             }
             Err(error) => {
                 self.error = Some(error);
@@ -236,7 +286,7 @@ impl ApplicationHandler for Sandbox {
                 if let PhysicalKey::Code(key) = event.physical_key {
                     if key == KeyCode::Escape {
                         event_loop.exit();
-                    } else if !matches!(key, KeyCode::Space | KeyCode::KeyT | KeyCode::KeyL)
+                    } else if !matches!(key, KeyCode::Space | KeyCode::KeyT | KeyCode::KeyL | KeyCode::KeyH | KeyCode::KeyB)
                         || !event.repeat
                     {
                         self.key(key);
@@ -257,7 +307,9 @@ impl ApplicationHandler for Sandbox {
 }
 
 fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
-    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    let mut args: Vec<_> = std::env::args_os().skip(1).collect();
+    let hdr = args.last().is_some_and(|arg| arg == "--hdr");
+    if hdr { args.pop(); }
     let (root, scene, rig) = match args.as_slice() {
         [] => (
             Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets")),
@@ -273,9 +325,9 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
             Path::new(scene),
             LightRig::load(Path::new(lights))?,
         ),
-        _ => return Err("usage: scene3d [asset-root scene.json [lights.json]]".into()),
+        _ => return Err("usage: scene3d [asset-root scene.json [lights.json]] [--hdr]".into()),
     };
-    let mut sandbox = Sandbox::new(root, scene, rig)?;
+    let mut sandbox = Sandbox::new(root, scene, rig, hdr)?;
     EventLoop::new()?.run_app(&mut sandbox)?;
     if let Some(error) = sandbox.error {
         return Err(error.into());

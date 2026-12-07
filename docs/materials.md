@@ -32,3 +32,7 @@ Unit tests validate parameters and import one gallery bundle. A CPU-only Naga te
 ## Remaining work
 
 Single directional light, opaque surfaces only. Directional shadows added in [v0.14](shadows.md). Point and spot lights added in [v0.15](lighting.md). No normal maps, metallic/roughness texture channels, environment reflection, IBL, HDR render target, bloom, or glTF. Metals may look dark away from the highlight because there is no reflected environment. No live model integration or new runtime dependency families.
+
+## v0.16 update
+
+The optional HDR path sums scene-linear contributions and applies exposure and tone mapping in a separate composite pass. Direct LDR rendering remains the default. See [postprocess.md](postprocess.md).
