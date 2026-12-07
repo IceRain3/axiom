@@ -46,7 +46,10 @@ impl Default for Listener {
 impl Listener {
     pub fn validate(&self) -> Result<()> {
         let right = Vec3::from_array(self.right);
-        if !valid_position(self.position) || !valid_position(self.right) || right.length_squared() < 1e-6 {
+        if !valid_position(self.position)
+            || !valid_position(self.right)
+            || right.length_squared() < 1e-6
+        {
             return Err(Error("invalid audio listener".into()));
         }
         Ok(())
@@ -98,7 +101,9 @@ impl Source {
             let delta = Vec3::from_array(position) - Vec3::from_array(listener.position);
             let distance = delta.length();
             let pan = if distance > 1e-6 {
-                (delta / distance).dot(Vec3::from_array(listener.right).normalize()).clamp(-1.0, 1.0)
+                (delta / distance)
+                    .dot(Vec3::from_array(listener.right).normalize())
+                    .clamp(-1.0, 1.0)
             } else {
                 0.0
             };
@@ -107,7 +112,10 @@ impl Source {
             (0.0, 1.0)
         };
         let gain = self.gain * attenuation;
-        [gain * ((1.0 - pan) * 0.5).sqrt(), gain * ((1.0 + pan) * 0.5).sqrt()]
+        [
+            gain * ((1.0 - pan) * 0.5).sqrt(),
+            gain * ((1.0 + pan) * 0.5).sqrt(),
+        ]
     }
 }
 
@@ -122,9 +130,18 @@ struct Voice {
 /// Commands contain no file paths, allocations or device handles.
 #[derive(Debug, Clone, Copy)]
 pub enum Command {
-    Play { slot: usize, clip: usize, source: Source },
-    Stop { slot: usize },
-    Source { slot: usize, source: Source },
+    Play {
+        slot: usize,
+        clip: usize,
+        source: Source,
+    },
+    Stop {
+        slot: usize,
+    },
+    Source {
+        slot: usize,
+        source: Source,
+    },
     Listener(Listener),
     Master(f32),
 }
@@ -225,12 +242,18 @@ impl Mixer {
                 });
             }
             Command::Stop { slot } => {
-                let voice = self.voices.get_mut(slot).ok_or_else(|| Error("unknown audio slot".into()))?;
+                let voice = self
+                    .voices
+                    .get_mut(slot)
+                    .ok_or_else(|| Error("unknown audio slot".into()))?;
                 *voice = None;
             }
             Command::Source { slot, source } => {
                 source.validate()?;
-                let voice = self.voices.get_mut(slot).and_then(Option::as_mut)
+                let voice = self
+                    .voices
+                    .get_mut(slot)
+                    .and_then(Option::as_mut)
                     .ok_or_else(|| Error("inactive audio slot".into()))?;
                 voice.source = source;
                 voice.gains = source.stereo_gains(self.listener);
@@ -248,7 +271,13 @@ impl Mixer {
             let length = clip.samples.len();
             let index = voice.cursor as usize;
             let fraction = (voice.cursor - index as f64) as f32;
-            let next = if index + 1 < length { index + 1 } else if voice.source.looping { 0 } else { index };
+            let next = if index + 1 < length {
+                index + 1
+            } else if voice.source.looping {
+                0
+            } else {
+                index
+            };
             let sample = clip.samples[index] * (1.0 - fraction) + clip.samples[next] * fraction;
             mixed[0] += sample * voice.gains[0];
             mixed[1] += sample * voice.gains[1];
@@ -278,7 +307,9 @@ mod tests {
 
     fn test_mixer() -> Mixer {
         let mut mixer = Mixer::new(48000).unwrap();
-        mixer.add_clip(Clip::new(24000, vec![1.0, 0.0]).unwrap()).unwrap();
+        mixer
+            .add_clip(Clip::new(24000, vec![1.0, 0.0]).unwrap())
+            .unwrap();
         mixer.apply(Command::Master(1.0)).unwrap();
         mixer
     }
@@ -286,7 +317,13 @@ mod tests {
     #[test]
     fn resampling_and_one_shot_finish() {
         let mut mixer = test_mixer();
-        mixer.apply(Command::Play { slot: 0, clip: 0, source: Source::default() }).unwrap();
+        mixer
+            .apply(Command::Play {
+                slot: 0,
+                clip: 0,
+                source: Source::default(),
+            })
+            .unwrap();
         let mut frames = [[0.0; 2]; 5];
         mixer.render(&mut frames);
         assert!((frames[0][0] - 0.5f32.sqrt()).abs() < 1e-6);
@@ -299,42 +336,115 @@ mod tests {
     #[test]
     fn stereo_pan_distance_and_listener_change() {
         let mut mixer = test_mixer();
-        let source = Source { position: Some([-2.0, 0.0, 0.0]), looping: true, ..Default::default() };
-        mixer.apply(Command::Play { slot: 0, clip: 0, source }).unwrap();
+        let source = Source {
+            position: Some([-2.0, 0.0, 0.0]),
+            looping: true,
+            ..Default::default()
+        };
+        mixer
+            .apply(Command::Play {
+                slot: 0,
+                clip: 0,
+                source,
+            })
+            .unwrap();
         let left = mixer.next_frame();
         assert!((left[0] - 0.8).abs() < 1e-6 && left[1] == 0.0);
-        mixer.apply(Command::Listener(Listener { right: [-1.0, 0.0, 0.0], ..Default::default() })).unwrap();
+        mixer
+            .apply(Command::Listener(Listener {
+                right: [-1.0, 0.0, 0.0],
+                ..Default::default()
+            }))
+            .unwrap();
         let right = mixer.next_frame();
         assert!(right[0] == 0.0 && right[1] > 0.0);
-        mixer.apply(Command::Source { slot: 0, source: Source { position: Some([20.0, 0.0, 0.0]), ..source } }).unwrap();
+        mixer
+            .apply(Command::Source {
+                slot: 0,
+                source: Source {
+                    position: Some([20.0, 0.0, 0.0]),
+                    ..source
+                },
+            })
+            .unwrap();
         assert_eq!(mixer.next_frame(), [0.0; 2]);
     }
 
     #[test]
     fn loops_clips_and_rejects_invalid_updates() {
         let mut mixer = test_mixer();
-        let source = Source { looping: true, ..Default::default() };
+        let source = Source {
+            looping: true,
+            ..Default::default()
+        };
         for slot in 0..MAX_VOICES {
-            mixer.apply(Command::Play { slot, clip: 0, source }).unwrap();
+            mixer
+                .apply(Command::Play {
+                    slot,
+                    clip: 0,
+                    source,
+                })
+                .unwrap();
         }
         assert_eq!(mixer.next_frame(), [1.0; 2]);
         assert!(mixer.apply(Command::Master(f32::NAN)).is_err());
         assert_eq!(mixer.master(), 1.0);
-        assert!(mixer.apply(Command::Play { slot: MAX_VOICES, clip: 0, source }).is_err());
-        assert!(mixer.apply(Command::Play { slot: 0, clip: 99, source }).is_err());
-        for _ in 0..20 { mixer.next_frame(); }
+        assert!(mixer
+            .apply(Command::Play {
+                slot: MAX_VOICES,
+                clip: 0,
+                source
+            })
+            .is_err());
+        assert!(mixer
+            .apply(Command::Play {
+                slot: 0,
+                clip: 99,
+                source
+            })
+            .is_err());
+        for _ in 0..20 {
+            mixer.next_frame();
+        }
         assert_eq!(mixer.active_voices(), MAX_VOICES);
-        for slot in 0..MAX_VOICES { mixer.apply(Command::Stop { slot }).unwrap(); }
+        for slot in 0..MAX_VOICES {
+            mixer.apply(Command::Stop { slot }).unwrap();
+        }
         assert_eq!(mixer.next_frame(), [0.0; 2]);
     }
 
     #[test]
     fn source_resolves_parented_scene_position() {
-        let scene = Scene::new(Document { version: 1, nodes: vec![
-            Node { id: 1, name: "Group".into(), parent: None, transform: Transform { translation: [2.0, 1.0, 0.0], ..Default::default() }, asset: None },
-            Node { id: 2, name: "Emitter".into(), parent: Some(1), transform: Transform { translation: [3.0, 0.0, 0.0], ..Default::default() }, asset: None },
-        ] }).unwrap();
-        assert_eq!(Source::default().at_node(&scene, 2).unwrap().position, Some([5.0, 1.0, 0.0]));
+        let scene = Scene::new(Document {
+            version: 1,
+            nodes: vec![
+                Node {
+                    id: 1,
+                    name: "Group".into(),
+                    parent: None,
+                    transform: Transform {
+                        translation: [2.0, 1.0, 0.0],
+                        ..Default::default()
+                    },
+                    asset: None,
+                },
+                Node {
+                    id: 2,
+                    name: "Emitter".into(),
+                    parent: Some(1),
+                    transform: Transform {
+                        translation: [3.0, 0.0, 0.0],
+                        ..Default::default()
+                    },
+                    asset: None,
+                },
+            ],
+        })
+        .unwrap();
+        assert_eq!(
+            Source::default().at_node(&scene, 2).unwrap().position,
+            Some([5.0, 1.0, 0.0])
+        );
         assert!(Source::default().at_node(&scene, 9).is_err());
     }
 }

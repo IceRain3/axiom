@@ -35,7 +35,10 @@ fn engine() -> Result<Engine> {
     #[cfg(feature = "audio")]
     {
         engine.add(axiom_audio::AudioPlugin)?;
-        let mixer = engine.services_mut().get_mut::<axiom_audio::Mixer>().expect("registered audio mixer");
+        let mixer = engine
+            .services_mut()
+            .get_mut::<axiom_audio::Mixer>()
+            .expect("registered audio mixer");
         mixer.add_clip(axiom_audio::Clip::tone(48000, 440.0, 0.5)?)?;
     }
     Ok(engine)

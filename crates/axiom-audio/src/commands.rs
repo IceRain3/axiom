@@ -5,7 +5,9 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 fn mixer(services: &mut Services) -> Result<&mut Mixer> {
-    services.get_mut::<Mixer>().ok_or_else(|| Error("missing audio mixer".into()))
+    services
+        .get_mut::<Mixer>()
+        .ok_or_else(|| Error("missing audio mixer".into()))
 }
 
 fn parse<T: serde::de::DeserializeOwned>(input: Value) -> Result<T> {
@@ -36,18 +38,20 @@ struct Slot {
 
 fn source_schema() -> Value {
     json!({"type":"object","additionalProperties":false,
-        "required":["position","gain","range","looping"],"properties":{
-            "position":{"anyOf":[{"type":"null"},{"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3}]},
-            "gain":{"type":"number","minimum":0,"maximum":1},
-            "range":{"type":"number","minimum":0.1,"maximum":1000},
-            "looping":{"type":"boolean"}
-        }})
+    "required":["position","gain","range","looping"],"properties":{
+        "position":{"anyOf":[{"type":"null"},{"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3}]},
+        "gain":{"type":"number","minimum":0,"maximum":1},
+        "range":{"type":"number","minimum":0.1,"maximum":1000},
+        "looping":{"type":"boolean"}
+    }})
 }
 
 pub struct AudioPlugin;
 
 impl Plugin for AudioPlugin {
-    fn name(&self) -> &'static str { "audio" }
+    fn name(&self) -> &'static str {
+        "audio"
+    }
 
     fn build(&self, context: &mut PluginContext) -> Result<()> {
         context.service(Mixer::default())?;
@@ -61,19 +65,29 @@ impl Plugin for AudioPlugin {
                 let mixer = mixer(services)?;
                 Ok(json!({"sample_rate":mixer.sample_rate(),"clips":mixer.clip_count(),"active_voices":mixer.active_voices(),"master":mixer.master(),"listener":mixer.listener()}))
             })?;
-        context.command("master", "Set master gain.", json!({"type":"number","minimum":0,"maximum":1}), ok.clone(),
+        context.command(
+            "master",
+            "Set master gain.",
+            json!({"type":"number","minimum":0,"maximum":1}),
+            ok.clone(),
             |services, input| {
                 mixer(services)?.apply(Command::Master(parse(input)?))?;
                 Ok(json!({"ok":true}))
-            })?;
-        context.command("listener", "Set listener position and right axis.", json!({"type":"object","additionalProperties":false,
+            },
+        )?;
+        context.command(
+            "listener",
+            "Set listener position and right axis.",
+            json!({"type":"object","additionalProperties":false,
             "required":["position","right"],"properties":{
                 "position":{"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3},
-                "right":{"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3}}}), ok.clone(),
+                "right":{"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3}}}),
+            ok.clone(),
             |services, input| {
                 mixer(services)?.apply(Command::Listener(parse::<Listener>(input)?))?;
                 Ok(json!({"ok":true}))
-            })?;
+            },
+        )?;
         context.command("play", "Start a host-registered clip in a voice slot, replacing its prior voice.",
             json!({"type":"object","additionalProperties":false,"required":["slot","clip"],"properties":{
                 "slot":{"type":"integer","minimum":0,"maximum":31},"clip":{"type":"integer","minimum":0,"maximum":31},"source":source_schema()}}), ok.clone(),
@@ -127,9 +141,16 @@ mod tests {
         let mut engine = Engine::new();
         engine.add(AudioPlugin).unwrap();
         let mixer = engine.services_mut().get_mut::<Mixer>().unwrap();
-        mixer.add_clip(Clip::tone(48000, 440.0, 0.02).unwrap()).unwrap();
-        engine.invoke("audio.play", json!({"slot":0,"clip":0})).unwrap();
-        assert_eq!(engine.invoke("audio.status", json!({})).unwrap()["active_voices"], 1);
+        mixer
+            .add_clip(Clip::tone(48000, 440.0, 0.02).unwrap())
+            .unwrap();
+        engine
+            .invoke("audio.play", json!({"slot":0,"clip":0}))
+            .unwrap();
+        assert_eq!(
+            engine.invoke("audio.status", json!({})).unwrap()["active_voices"],
+            1
+        );
         assert!(engine.invoke("audio.advance", json!(4097)).is_err());
         let report = engine.invoke("audio.advance", json!(1024)).unwrap();
         assert!(report["peak"][0].as_f64().unwrap() > 0.0);

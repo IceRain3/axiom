@@ -26,8 +26,12 @@ pub struct Output {
 
 impl Output {
     pub fn open(mut mixer: Mixer) -> Result<Self> {
-        let device = cpal::default_host().default_output_device().ok_or_else(|| Error("no default audio output device".into()))?;
-        let supported = device.default_output_config().map_err(|e| Error(e.to_string()))?;
+        let device = cpal::default_host()
+            .default_output_device()
+            .ok_or_else(|| Error("no default audio output device".into()))?;
+        let supported = device
+            .default_output_config()
+            .map_err(|e| Error(e.to_string()))?;
         let config = supported.config();
         if !(1..=8).contains(&config.channels) {
             return Err(Error("unsupported output channel count".into()));
@@ -39,16 +43,28 @@ impl Output {
             SampleFormat::F32 => build::<f32>(&device, &config, mixer, receiver, status.clone()),
             SampleFormat::I16 => build::<i16>(&device, &config, mixer, receiver, status.clone()),
             SampleFormat::U16 => build::<u16>(&device, &config, mixer, receiver, status.clone()),
-            format => return Err(Error(format!("unsupported output sample format: {format:?}"))),
+            format => {
+                return Err(Error(format!(
+                    "unsupported output sample format: {format:?}"
+                )))
+            }
         }?;
         stream.play().map_err(|e| Error(e.to_string()))?;
-        Ok(Self { _stream: stream, commands, status, sample_rate: config.sample_rate.0, channels: config.channels })
+        Ok(Self {
+            _stream: stream,
+            commands,
+            status,
+            sample_rate: config.sample_rate.0,
+            channels: config.channels,
+        })
     }
 
     /// Success means enqueued, not yet applied. A full or disconnected queue
     /// returns immediately; invalid commands are counted by the consumer.
     pub fn send(&self, command: Command) -> Result<()> {
-        self.commands.try_send(command).map_err(|e| Error(e.to_string()))
+        self.commands
+            .try_send(command)
+            .map_err(|e| Error(e.to_string()))
     }
 
     pub fn failed(&self) -> bool {
@@ -69,27 +85,37 @@ fn build<T: SizedSample + FromSample<f32>>(
 ) -> Result<cpal::Stream> {
     let channels = usize::from(config.channels);
     let errors = status.clone();
-    device.build_output_stream(
-        config,
-        move |data: &mut [T], _: &cpal::OutputCallbackInfo| {
-            for _ in 0..QUEUE_CAPACITY {
-                let Ok(command) = receiver.try_recv() else { break };
-                if mixer.apply(command).is_err() {
-                    status.rejected.fetch_add(1, Ordering::Relaxed);
-                }
-            }
-            for frame in data.chunks_mut(channels) {
-                let [left, right] = mixer.next_frame();
-                if channels == 1 {
-                    frame[0] = T::from_sample((left + right) * 0.5);
-                } else {
-                    for (index, sample) in frame.iter_mut().enumerate() {
-                        *sample = T::from_sample(match index { 0 => left, 1 => right, _ => 0.0 });
+    device
+        .build_output_stream(
+            config,
+            move |data: &mut [T], _: &cpal::OutputCallbackInfo| {
+                for _ in 0..QUEUE_CAPACITY {
+                    let Ok(command) = receiver.try_recv() else {
+                        break;
+                    };
+                    if mixer.apply(command).is_err() {
+                        status.rejected.fetch_add(1, Ordering::Relaxed);
                     }
                 }
-            }
-        },
-        move |_| { errors.failed.store(true, Ordering::Relaxed); },
-        None,
-    ).map_err(|e| Error(e.to_string()))
+                for frame in data.chunks_mut(channels) {
+                    let [left, right] = mixer.next_frame();
+                    if channels == 1 {
+                        frame[0] = T::from_sample((left + right) * 0.5);
+                    } else {
+                        for (index, sample) in frame.iter_mut().enumerate() {
+                            *sample = T::from_sample(match index {
+                                0 => left,
+                                1 => right,
+                                _ => 0.0,
+                            });
+                        }
+                    }
+                }
+            },
+            move |_| {
+                errors.failed.store(true, Ordering::Relaxed);
+            },
+            None,
+        )
+        .map_err(|e| Error(e.to_string()))
 }

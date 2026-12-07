@@ -14,7 +14,9 @@ pub struct Clip {
 
 impl Clip {
     pub fn new(rate: u32, samples: Vec<f32>) -> Result<Self> {
-        if !valid_rate(rate) || samples.is_empty() || samples.len() > (rate * MAX_SECONDS) as usize
+        if !valid_rate(rate)
+            || samples.is_empty()
+            || samples.len() > (rate * MAX_SECONDS) as usize
             || samples.iter().any(|sample| !(-1.0..=1.0).contains(sample))
         {
             return Err(Error("invalid audio clip".into()));
@@ -31,16 +33,19 @@ impl Clip {
     }
 
     pub fn tone(rate: u32, hz: f32, seconds: f32) -> Result<Self> {
-        if !valid_rate(rate) || !(20.0..=2000.0).contains(&hz) || !(0.02..=10.0).contains(&seconds) {
+        if !valid_rate(rate) || !(20.0..=2000.0).contains(&hz) || !(0.02..=10.0).contains(&seconds)
+        {
             return Err(Error("invalid tone parameters".into()));
         }
         let count = (seconds * rate as f32).round() as usize;
         let fade = (rate as f32 * 0.005).max(1.0);
-        let samples = (0..count).map(|i| {
-            let envelope = (i.min(count - 1 - i) as f32 / fade).min(1.0);
-            let phase = std::f32::consts::TAU * hz * i as f32 / rate as f32;
-            phase.sin() * envelope * 0.25
-        }).collect();
+        let samples = (0..count)
+            .map(|i| {
+                let envelope = (i.min(count - 1 - i) as f32 / fade).min(1.0);
+                let phase = std::f32::consts::TAU * hz * i as f32 / rate as f32;
+                phase.sin() * envelope * 0.25
+            })
+            .collect();
         Self::new(rate, samples)
     }
 
@@ -49,10 +54,13 @@ impl Clip {
         if bytes.len() as u64 > MAX_BYTES {
             return Err(Error("WAV exceeds byte limit".into()));
         }
-        let mut reader = hound::WavReader::new(Cursor::new(bytes)).map_err(|e| Error(e.to_string()))?;
+        let mut reader =
+            hound::WavReader::new(Cursor::new(bytes)).map_err(|e| Error(e.to_string()))?;
         let spec = reader.spec();
-        if !valid_rate(spec.sample_rate) || !(1..=2).contains(&spec.channels)
-            || reader.duration() == 0 || reader.duration() > spec.sample_rate * MAX_SECONDS
+        if !valid_rate(spec.sample_rate)
+            || !(1..=2).contains(&spec.channels)
+            || reader.duration() == 0
+            || reader.duration() > spec.sample_rate * MAX_SECONDS
         {
             return Err(Error("unsupported WAV rate, channels or duration".into()));
         }
@@ -96,8 +104,11 @@ impl Clip {
 
     pub fn load_wav(path: &Path) -> Result<Self> {
         let mut bytes = Vec::new();
-        std::fs::File::open(path).map_err(|e| Error(e.to_string()))?
-            .take(MAX_BYTES + 1).read_to_end(&mut bytes).map_err(|e| Error(e.to_string()))?;
+        std::fs::File::open(path)
+            .map_err(|e| Error(e.to_string()))?
+            .take(MAX_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|e| Error(e.to_string()))?;
         Self::from_wav(&bytes)
     }
 }
@@ -109,7 +120,12 @@ mod tests {
     #[test]
     fn wav_downmix_and_validation() {
         let mut bytes = Cursor::new(Vec::new());
-        let spec = hound::WavSpec { channels: 2, sample_rate: 48000, bits_per_sample: 16, sample_format: hound::SampleFormat::Int };
+        let spec = hound::WavSpec {
+            channels: 2,
+            sample_rate: 48000,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
         let mut writer = hound::WavWriter::new(&mut bytes, spec).unwrap();
         for sample in [16384i16, -16384, 8192, 8192] {
             writer.write_sample(sample).unwrap();
