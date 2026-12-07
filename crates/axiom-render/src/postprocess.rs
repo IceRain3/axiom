@@ -72,8 +72,23 @@ mod tests {
     fn invalid_post_settings_rejected() {
         let settings = PostSettings::default();
         assert!(settings.validate().is_ok());
-        assert!(PostSettings { exposure_ev: f32::NAN, ..settings }.validate().is_err());
-        assert!(PostSettings { strength: -1.0, ..settings }.validate().is_err());
-        assert!(PostSettings { threshold: 0.0, ..settings }.validate().is_err());
+        assert!(PostSettings {
+            exposure_ev: f32::NAN,
+            ..settings
+        }
+        .validate()
+        .is_err());
+        assert!(PostSettings {
+            strength: -1.0,
+            ..settings
+        }
+        .validate()
+        .is_err());
+        assert!(PostSettings {
+            threshold: 0.0,
+            ..settings
+        }
+        .validate()
+        .is_err());
     }
 }

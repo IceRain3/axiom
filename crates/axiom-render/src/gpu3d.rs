@@ -427,40 +427,42 @@ impl Renderer3d {
             bind_group_layouts: &[&camera_layout, &material_layout],
             push_constant_ranges: &[],
         });
-        let make_pipeline = |format, entry_point| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("Axiom 3D pipeline"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_main"),
-                compilation_options: Default::default(),
-                buffers: &layouts,
-            },
-            primitive: wgpu::PrimitiveState {
-                cull_mode: Some(wgpu::Face::Back),
-                ..Default::default()
-            },
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: DEPTH_FORMAT,
-                depth_write_enabled: true,
-                depth_compare: wgpu::CompareFunction::Less,
-                stencil: Default::default(),
-                bias: Default::default(),
-            }),
-            multisample: wgpu::MultisampleState::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some(entry_point),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format,
-                    blend: None,
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            multiview: None,
-            cache: None,
-        });
+        let make_pipeline = |format, entry_point| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("Axiom 3D pipeline"),
+                layout: Some(&pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs_main"),
+                    compilation_options: Default::default(),
+                    buffers: &layouts,
+                },
+                primitive: wgpu::PrimitiveState {
+                    cull_mode: Some(wgpu::Face::Back),
+                    ..Default::default()
+                },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: DEPTH_FORMAT,
+                    depth_write_enabled: true,
+                    depth_compare: wgpu::CompareFunction::Less,
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: wgpu::MultisampleState::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some(entry_point),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format,
+                        blend: None,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                multiview: None,
+                cache: None,
+            })
+        };
         let pipeline = make_pipeline(gpu.config.format, "fs_main");
         let hdr_pipeline = make_pipeline(HDR_FORMAT, "fs_hdr");
         let instances = device.create_buffer(&wgpu::BufferDescriptor {
@@ -758,8 +760,15 @@ impl Renderer3d {
         let measure = self.timer.as_ref().is_some_and(GpuTimer::ready);
         let view = output.texture.create_view(&Default::default());
         if self.post_settings.enabled {
-            let post = self.post.get_or_insert_with(|| PostProcess::new(&self.gpu.device, self.gpu.config.format));
-            post.prepare(&self.gpu.device, &self.gpu.queue, [self.gpu.config.width, self.gpu.config.height], self.post_settings);
+            let post = self
+                .post
+                .get_or_insert_with(|| PostProcess::new(&self.gpu.device, self.gpu.config.format));
+            post.prepare(
+                &self.gpu.device,
+                &self.gpu.queue,
+                [self.gpu.config.width, self.gpu.config.height],
+                self.post_settings,
+            );
         }
         let post = self.post.as_ref().filter(|_| self.post_settings.enabled);
         let color_view = post.map_or(&view, PostProcess::scene_view);
@@ -813,7 +822,11 @@ impl Renderer3d {
             });
             pass.set_viewport(x as f32, y as f32, width as f32, height as f32, 0.0, 1.0);
             pass.set_scissor_rect(x, y, width, height);
-            pass.set_pipeline(if post.is_some() { &self.hdr_pipeline } else { &self.pipeline });
+            pass.set_pipeline(if post.is_some() {
+                &self.hdr_pipeline
+            } else {
+                &self.pipeline
+            });
             pass.set_bind_group(0, &self.camera_group, &[]);
             pass.set_vertex_buffer(1, self.instances.slice(..));
             for &(id, first, end) in &self.draws {

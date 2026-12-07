@@ -71,31 +71,33 @@ impl PostProcess {
             label: Some("Axiom post shader"),
             source: wgpu::ShaderSource::Wgsl(include_str!("../post.wgsl").into()),
         });
-        let pipeline = |entry_point, format| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("Axiom fullscreen pipeline"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_screen"),
-                compilation_options: Default::default(),
-                buffers: &[],
-            },
-            primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some(entry_point),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format,
-                    blend: None,
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            multiview: None,
-            cache: None,
-        });
+        let pipeline = |entry_point, format| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("Axiom fullscreen pipeline"),
+                layout: Some(&pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs_screen"),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some(entry_point),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format,
+                        blend: None,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                multiview: None,
+                cache: None,
+            })
+        };
         let extract = pipeline("fs_bright", HDR_FORMAT);
         let blur_x = pipeline("fs_blur_x", HDR_FORMAT);
         let blur_y = pipeline("fs_blur_y", HDR_FORMAT);
@@ -113,23 +115,49 @@ impl PostProcess {
             mapped_at_creation: false,
         });
         Self {
-            layout, sampler, uniform, extract, blur_x, blur_y, composite,
-            targets: None, surface_srgb: format.is_srgb(),
+            layout,
+            sampler,
+            uniform,
+            extract,
+            blur_x,
+            blur_y,
+            composite,
+            targets: None,
+            surface_srgb: format.is_srgb(),
         }
     }
 
-    pub(super) fn prepare(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, size: [u32; 2], settings: PostSettings) {
-        if self.targets.as_ref().is_none_or(|targets| targets.size != size) {
-            let texture = |label, [width, height]| device.create_texture(&wgpu::TextureDescriptor {
-                label: Some(label),
-                size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: HDR_FORMAT,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-                view_formats: &[],
-            }).create_view(&Default::default());
+    pub(super) fn prepare(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        size: [u32; 2],
+        settings: PostSettings,
+    ) {
+        if self
+            .targets
+            .as_ref()
+            .is_none_or(|targets| targets.size != size)
+        {
+            let texture = |label, [width, height]| {
+                device
+                    .create_texture(&wgpu::TextureDescriptor {
+                        label: Some(label),
+                        size: wgpu::Extent3d {
+                            width,
+                            height,
+                            depth_or_array_layers: 1,
+                        },
+                        mip_level_count: 1,
+                        sample_count: 1,
+                        dimension: wgpu::TextureDimension::D2,
+                        format: HDR_FORMAT,
+                        usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                            | wgpu::TextureUsages::TEXTURE_BINDING,
+                        view_formats: &[],
+                    })
+                    .create_view(&Default::default())
+            };
             let scene = texture("Axiom HDR scene", size);
             let reduced = size.map(|side| side.div_ceil(4).max(1));
             let bright = texture("Axiom bloom bright", reduced);
@@ -139,10 +167,22 @@ impl PostProcess {
                     label: Some("Axiom post textures"),
                     layout: &self.layout,
                     entries: &[
-                        wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(source) },
-                        wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(glow) },
-                        wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&self.sampler) },
-                        wgpu::BindGroupEntry { binding: 3, resource: self.uniform.as_entire_binding() },
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: wgpu::BindingResource::TextureView(source),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::TextureView(glow),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: wgpu::BindingResource::Sampler(&self.sampler),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 3,
+                            resource: self.uniform.as_entire_binding(),
+                        },
                     ],
                 })
             };
@@ -152,13 +192,25 @@ impl PostProcess {
             let composite_group = group(&scene, &bright);
             let plain_group = group(&scene, &scene);
             self.targets = Some(Targets {
-                size, scene, bright, scratch, extract_group, blur_x_group, blur_y_group, composite_group, plain_group,
+                size,
+                scene,
+                bright,
+                scratch,
+                extract_group,
+                blur_x_group,
+                blur_y_group,
+                composite_group,
+                plain_group,
             });
         }
         let params = [
             settings.exposure(),
             settings.threshold,
-            if settings.bloom_active() { settings.strength } else { 0.0 },
+            if settings.bloom_active() {
+                settings.strength
+            } else {
+                0.0
+            },
             if self.surface_srgb { 0.0 } else { 1.0 },
         ];
         queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&params));
@@ -168,19 +220,48 @@ impl PostProcess {
         &self.targets.as_ref().expect("prepared HDR target").scene
     }
 
-    pub(super) fn encode(&self, encoder: &mut wgpu::CommandEncoder, output: &wgpu::TextureView, settings: PostSettings) {
+    pub(super) fn encode(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        output: &wgpu::TextureView,
+        settings: PostSettings,
+    ) {
         let targets = self.targets.as_ref().expect("prepared HDR targets");
         if settings.bloom_active() {
-            draw(encoder, &targets.bright, &self.extract, &targets.extract_group);
-            draw(encoder, &targets.scratch, &self.blur_x, &targets.blur_x_group);
-            draw(encoder, &targets.bright, &self.blur_y, &targets.blur_y_group);
+            draw(
+                encoder,
+                &targets.bright,
+                &self.extract,
+                &targets.extract_group,
+            );
+            draw(
+                encoder,
+                &targets.scratch,
+                &self.blur_x,
+                &targets.blur_x_group,
+            );
+            draw(
+                encoder,
+                &targets.bright,
+                &self.blur_y,
+                &targets.blur_y_group,
+            );
         }
-        let group = if settings.bloom_active() { &targets.composite_group } else { &targets.plain_group };
+        let group = if settings.bloom_active() {
+            &targets.composite_group
+        } else {
+            &targets.plain_group
+        };
         draw(encoder, output, &self.composite, group);
     }
 }
 
-fn draw(encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView, pipeline: &wgpu::RenderPipeline, group: &wgpu::BindGroup) {
+fn draw(
+    encoder: &mut wgpu::CommandEncoder,
+    target: &wgpu::TextureView,
+    pipeline: &wgpu::RenderPipeline,
+    group: &wgpu::BindGroup,
+) {
     let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some("Axiom post pass"),
         color_attachments: &[Some(wgpu::RenderPassColorAttachment {

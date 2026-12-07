@@ -78,7 +78,11 @@ impl Sandbox {
             batches,
             window: None,
             renderer: None,
-            angle: if hdr { std::f32::consts::FRAC_PI_2 } else { 0.7 },
+            angle: if hdr {
+                std::f32::consts::FRAC_PI_2
+            } else {
+                0.7
+            },
             distance: if hdr { 13.0 } else { 19.0 },
             paused: hdr,
             light_angle: 0.0,
@@ -86,7 +90,10 @@ impl Sandbox {
             rig,
             local_enabled: true,
             solo_light: None,
-            post: PostSettings { enabled: hdr, ..Default::default() },
+            post: PostSettings {
+                enabled: hdr,
+                ..Default::default()
+            },
             demo_hdr: hdr,
             shadows: !hdr,
             last: Instant::now(),
@@ -167,7 +174,11 @@ impl Sandbox {
             window.set_title(&format!(
                 "AXIOM | HDR {} | Bloom {} | EV {:+.1} | Lights {} | H/B, U/Y, 0-3, L, T",
                 if self.post.enabled { "ON" } else { "OFF" },
-                if self.post.bloom_active() { "ON" } else { "OFF" },
+                if self.post.bloom_active() {
+                    "ON"
+                } else {
+                    "OFF"
+                },
                 self.post.exposure_ev,
                 local
             ));
@@ -202,7 +213,11 @@ impl Sandbox {
                 self.local_enabled = true;
             }
             KeyCode::Digit1 | KeyCode::Digit2 | KeyCode::Digit3 => {
-                let index = match key { KeyCode::Digit1 => 0, KeyCode::Digit2 => 1, _ => 2 };
+                let index = match key {
+                    KeyCode::Digit1 => 0,
+                    KeyCode::Digit2 => 1,
+                    _ => 2,
+                };
                 if index < self.rig.local.len() {
                     self.solo_light = Some(index);
                     self.local_enabled = true;
@@ -213,9 +228,16 @@ impl Sandbox {
             KeyCode::KeyI => self.light_intensity = (self.light_intensity + 0.5).min(32.0),
             KeyCode::KeyO => self.light_intensity = (self.light_intensity - 0.5).max(0.0),
             KeyCode::Home => {
-                self.angle = if self.demo_hdr { std::f32::consts::FRAC_PI_2 } else { 0.7 };
+                self.angle = if self.demo_hdr {
+                    std::f32::consts::FRAC_PI_2
+                } else {
+                    0.7
+                };
                 self.distance = if self.demo_hdr { 13.0 } else { 19.0 };
-                self.post = PostSettings { enabled: self.demo_hdr, ..Default::default() };
+                self.post = PostSettings {
+                    enabled: self.demo_hdr,
+                    ..Default::default()
+                };
                 self.solo_light = None;
                 self.paused = self.demo_hdr;
                 self.shadows = !self.demo_hdr;
@@ -286,8 +308,14 @@ impl ApplicationHandler for Sandbox {
                 if let PhysicalKey::Code(key) = event.physical_key {
                     if key == KeyCode::Escape {
                         event_loop.exit();
-                    } else if !matches!(key, KeyCode::Space | KeyCode::KeyT | KeyCode::KeyL | KeyCode::KeyH | KeyCode::KeyB)
-                        || !event.repeat
+                    } else if !matches!(
+                        key,
+                        KeyCode::Space
+                            | KeyCode::KeyT
+                            | KeyCode::KeyL
+                            | KeyCode::KeyH
+                            | KeyCode::KeyB
+                    ) || !event.repeat
                     {
                         self.key(key);
                     }
@@ -309,7 +337,9 @@ impl ApplicationHandler for Sandbox {
 fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let mut args: Vec<_> = std::env::args_os().skip(1).collect();
     let hdr = args.last().is_some_and(|arg| arg == "--hdr");
-    if hdr { args.pop(); }
+    if hdr {
+        args.pop();
+    }
     let (root, scene, rig) = match args.as_slice() {
         [] => (
             Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets")),

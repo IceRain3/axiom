@@ -507,7 +507,12 @@ impl Desktop {
                 ui.checkbox(&mut self.post.enabled, "HDR");
                 if self.post.enabled {
                     ui.checkbox(&mut self.post.bloom, "Bloom");
-                    ui.add(egui::DragValue::new(&mut self.post.exposure_ev).speed(0.1).range(-4.0..=4.0).prefix("EV "));
+                    ui.add(
+                        egui::DragValue::new(&mut self.post.exposure_ev)
+                            .speed(0.1)
+                            .range(-4.0..=4.0)
+                            .prefix("EV "),
+                    );
                 }
                 if !self.light_rig.local.is_empty() {
                     ui.checkbox(&mut self.local_enabled, "Local lights");
@@ -1086,7 +1091,9 @@ impl ApplicationHandler for Desktop {
 fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let mut args: Vec<_> = std::env::args_os().skip(1).collect();
     let hdr = args.last().is_some_and(|arg| arg == "--hdr");
-    if hdr { args.pop(); }
+    if hdr {
+        args.pop();
+    }
     let light_rig = if args.len() >= 2 && args[args.len() - 2] == "--lights" {
         let path = args.pop().expect("lighting path");
         args.pop();
