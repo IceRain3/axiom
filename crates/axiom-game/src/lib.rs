@@ -150,7 +150,11 @@ impl Game {
             }
         }
 
-        let script = rules.script.as_ref().map(|program| Script::new(program.clone(), scene, rules.player)).transpose()?;
+        let script = rules
+            .script
+            .as_ref()
+            .map(|program| Script::new(program.clone(), scene, rules.player))
+            .transpose()?;
         let mut world = World::default();
         initialize(&mut world)?;
         let mut objects = Vec::with_capacity(nodes.len());
@@ -218,7 +222,9 @@ impl Game {
     }
 
     pub fn target(&self) -> usize {
-        self.script.as_ref().map_or(self.pickup_count, Script::target)
+        self.script
+            .as_ref()
+            .map_or(self.pickup_count, Script::target)
     }
 
     pub fn events(&self) -> &[Event] {
@@ -230,7 +236,9 @@ impl Game {
     }
 
     pub fn won(&self) -> bool {
-        self.script.as_ref().map_or_else(|| self.score() == self.target(), Script::won)
+        self.script
+            .as_ref()
+            .map_or_else(|| self.score() == self.target(), Script::won)
     }
 
     pub fn reset(&mut self) -> Result<()> {
@@ -435,17 +443,30 @@ mod tests {
     #[test]
     fn scripted_gate_game_and_reset() {
         let scene = Scene::from_json(include_bytes!("../../../assets/scenes/gate.json")).unwrap();
-        let rules: Rules = serde_json::from_str(include_str!("../../../assets/games/gate.json")).unwrap();
+        let rules: Rules =
+            serde_json::from_str(include_str!("../../../assets/games/gate.json")).unwrap();
         let mut game = Game::new(&scene, &rules).unwrap();
         assert!(game.scripted());
         assert_eq!(game.target(), 2);
         for _ in 0..180 {
-            game.step(Input { right: true, ..Default::default() }).unwrap();
+            game.step(Input {
+                right: true,
+                ..Default::default()
+            })
+            .unwrap();
         }
         assert!(game.won());
         assert_eq!(game.score(), 2);
-        assert!(game.render_objects().all(|object| ![7, 8].contains(&object.node)));
-        assert_eq!(game.events().iter().map(|e| e.rule.as_str()).collect::<Vec<_>>(), ["key_collected", "timer_ready", "exit_reached"]);
+        assert!(game
+            .render_objects()
+            .all(|object| ![7, 8].contains(&object.node)));
+        assert_eq!(
+            game.events()
+                .iter()
+                .map(|e| e.rule.as_str())
+                .collect::<Vec<_>>(),
+            ["key_collected", "timer_ready", "exit_reached"]
+        );
         let tick = game.world().tick();
         game.step(Input::default()).unwrap();
         assert_eq!(game.world().tick(), tick);

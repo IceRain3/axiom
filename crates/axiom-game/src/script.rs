@@ -54,22 +54,38 @@ pub struct Event {
 
 impl Program {
     pub fn validate(&self, scene: &Scene, player: u32) -> Result<()> {
-        if !(1..=MAX_SCORE).contains(&self.target) || self.rules.is_empty() || self.rules.len() > MAX_RULES {
+        if !(1..=MAX_SCORE).contains(&self.target)
+            || self.rules.is_empty()
+            || self.rules.len() > MAX_RULES
+        {
             return Err(Error("invalid script target or rule count".into()));
         }
         let nodes: BTreeSet<_> = scene.document().nodes.iter().map(|node| node.id).collect();
-        let parents: BTreeSet<_> = scene.document().nodes.iter().filter_map(|node| node.parent).collect();
+        let parents: BTreeSet<_> = scene
+            .document()
+            .nodes
+            .iter()
+            .filter_map(|node| node.parent)
+            .collect();
         let mut names = BTreeSet::new();
         for rule in &self.rules {
-            if rule.name.trim().is_empty() || rule.name.chars().count() > 64
-                || !names.insert(&rule.name) || rule.min_score > self.target
+            if rule.name.trim().is_empty()
+                || rule.name.chars().count() > 64
+                || !names.insert(&rule.name)
+                || rule.min_score > self.target
                 || rule.actions.len() > MAX_ACTIONS
             {
-                return Err(Error("invalid script rule name, condition or action count".into()));
+                return Err(Error(
+                    "invalid script rule name, condition or action count".into(),
+                ));
             }
             match rule.when {
                 Trigger::Near { a, b, radius } => {
-                    if a == b || !nodes.contains(&a) || !nodes.contains(&b) || !(0.05..=100.0).contains(&radius) {
+                    if a == b
+                        || !nodes.contains(&a)
+                        || !nodes.contains(&b)
+                        || !(0.05..=100.0).contains(&radius)
+                    {
                         return Err(Error("invalid proximity trigger".into()));
                     }
                 }
@@ -83,7 +99,9 @@ impl Program {
                 match *action {
                     Action::Remove { node } => {
                         if node == player || !nodes.contains(&node) || parents.contains(&node) {
-                            return Err(Error("remove must reference a non-player leaf node".into()));
+                            return Err(Error(
+                                "remove must reference a non-player leaf node".into(),
+                            ));
                         }
                     }
                     Action::AddScore { amount } => {
@@ -114,7 +132,10 @@ impl Script {
         let count = program.rules.len();
         Ok(Self {
             program,
-            positions: scene.iter().map(|(node, matrix)| (node.id, matrix.w_axis.truncate())).collect(),
+            positions: scene
+                .iter()
+                .map(|(node, matrix)| (node.id, matrix.w_axis.truncate()))
+                .collect(),
             fired: vec![false; count],
             events: Vec::with_capacity(count),
             score: 0,
@@ -158,9 +179,13 @@ impl Script {
                     let position = |node: u32| -> Option<Vec3> {
                         let entity = *entities.get(&node)?;
                         world.get(entity).ok()?;
-                        Some(bodies.get(entity).map_or(self.positions[&node], |body| Vec3::from_array(body.position)))
+                        Some(bodies.get(entity).map_or(self.positions[&node], |body| {
+                            Vec3::from_array(body.position)
+                        }))
                     };
-                    position(a).zip(position(b)).is_some_and(|(a, b)| a.distance_squared(b) <= radius * radius)
+                    position(a)
+                        .zip(position(b))
+                        .is_some_and(|(a, b)| a.distance_squared(b) <= radius * radius)
                 }
             };
             if !ready {
@@ -181,7 +206,12 @@ impl Script {
                 }
             }
             self.fired[index] = true;
-            self.events.push(Event { tick, rule: rule.name.clone(), score: self.score, won: self.won });
+            self.events.push(Event {
+                tick,
+                rule: rule.name.clone(),
+                score: self.score,
+                won: self.won,
+            });
             if self.won {
                 break;
             }
@@ -208,7 +238,11 @@ mod tests {
         program.rules[0].actions.push(Action::Remove { node: 1 });
         assert!(program.validate(&scene, 1).is_err());
         program.rules[0].actions.pop();
-        program.rules[0].when = Trigger::Near { a: 1, b: 999, radius: 1.0 };
+        program.rules[0].when = Trigger::Near {
+            a: 1,
+            b: 999,
+            radius: 1.0,
+        };
         assert!(program.validate(&scene, 1).is_err());
         program.rules[0].when = Trigger::AfterTicks { ticks: 0 };
         assert!(program.validate(&scene, 1).is_err());
@@ -223,8 +257,18 @@ mod tests {
         rules.script = Some(Program {
             target: 3,
             rules: vec![
-                Rule { name: "first".into(), when: Trigger::AfterTicks { ticks: 2 }, min_score: 0, actions: vec![Action::AddScore { amount: 1 }] },
-                Rule { name: "second".into(), when: Trigger::AfterTicks { ticks: 1 }, min_score: 1, actions: vec![Action::AddScore { amount: 3 }] },
+                Rule {
+                    name: "first".into(),
+                    when: Trigger::AfterTicks { ticks: 2 },
+                    min_score: 0,
+                    actions: vec![Action::AddScore { amount: 1 }],
+                },
+                Rule {
+                    name: "second".into(),
+                    when: Trigger::AfterTicks { ticks: 1 },
+                    min_score: 1,
+                    actions: vec![Action::AddScore { amount: 3 }],
+                },
             ],
         });
         let mut game = Game::new(&scene, &rules).unwrap();
@@ -246,8 +290,22 @@ mod tests {
         rules.script = Some(Program {
             target: 1,
             rules: vec![
-                Rule { name: "remove".into(), when: Trigger::AfterTicks { ticks: 1 }, min_score: 0, actions: vec![Action::Remove { node: 8 }] },
-                Rule { name: "near".into(), when: Trigger::Near { a: 1, b: 8, radius: 100.0 }, min_score: 0, actions: vec![Action::Win] },
+                Rule {
+                    name: "remove".into(),
+                    when: Trigger::AfterTicks { ticks: 1 },
+                    min_score: 0,
+                    actions: vec![Action::Remove { node: 8 }],
+                },
+                Rule {
+                    name: "near".into(),
+                    when: Trigger::Near {
+                        a: 1,
+                        b: 8,
+                        radius: 100.0,
+                    },
+                    min_score: 0,
+                    actions: vec![Action::Win],
+                },
             ],
         });
         let mut game = Game::new(&scene, &rules).unwrap();

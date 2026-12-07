@@ -126,10 +126,16 @@ impl Desktop {
                 "YOU WIN!"
             } else if self.paused {
                 "Paused"
+            } else if self.game.scripted() {
+                "Find key, reach exit"
             } else {
-                if self.game.scripted() { "Find key, reach exit" } else { "Collect all gems" }
+                "Collect all gems"
             };
-            let event = self.game.events().last().map_or("-", |event| event.rule.as_str());
+            let event = self
+                .game
+                .events()
+                .last()
+                .map_or("-", |event| event.rule.as_str());
             window.set_title(&format!(
                 "AXIOM | {status} | {}/{} | Event: {event} | WASD: move | Space: pause | R: restart | Esc: quit",
                 self.game.score(),
