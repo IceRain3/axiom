@@ -841,7 +841,11 @@ impl Desktop {
         let renderer = self.renderer.as_mut().unwrap();
         renderer.set_culling(self.culling);
         renderer.set_lighting(self.light_rig.directional)?;
-        renderer.set_local_lights(if self.local_enabled { &self.light_rig.local } else { &[] })?;
+        renderer.set_local_lights(if self.local_enabled {
+            &self.light_rig.local
+        } else {
+            &[]
+        })?;
         renderer.set_shadows(axiom_render::shadows::ShadowSettings {
             enabled: self.shadows,
             ..Default::default()
@@ -1079,23 +1083,27 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     } else {
         LightRig::default()
     };
-    let (root, path, rules) = match args.as_slice() {
-        [] => (
-            Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets")),
-            Path::new(concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/../../assets/scenes/demo.json"
-            )),
-            None,
-        ),
-        [root, path] => (Path::new(root), Path::new(path), None),
-        [root, path, rules] => (
-            Path::new(root),
-            Path::new(path),
-            Some(Rules::load(Path::new(rules))?),
-        ),
-        _ => return Err("usage: axiom-editor [asset-root scene.json [rules.json]] [--lights lights.json]".into()),
-    };
+    let (root, path, rules) =
+        match args.as_slice() {
+            [] => (
+                Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets")),
+                Path::new(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/../../assets/scenes/demo.json"
+                )),
+                None,
+            ),
+            [root, path] => (Path::new(root), Path::new(path), None),
+            [root, path, rules] => (
+                Path::new(root),
+                Path::new(path),
+                Some(Rules::load(Path::new(rules))?),
+            ),
+            _ => return Err(
+                "usage: axiom-editor [asset-root scene.json [rules.json]] [--lights lights.json]"
+                    .into(),
+            ),
+        };
     let mut desktop = Desktop::new(root, path, rules)?;
     desktop.light_rig = light_rig;
     EventLoop::new()?.run_app(&mut desktop)?;

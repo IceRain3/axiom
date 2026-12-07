@@ -67,7 +67,10 @@ pub struct LocalLight {
 
 impl LocalLight {
     pub fn validate(&self) -> Result<()> {
-        if self.position.iter().any(|v| !v.is_finite() || v.abs() > 1e5)
+        if self
+            .position
+            .iter()
+            .any(|v| !v.is_finite() || v.abs() > 1e5)
             || self.color.iter().any(|v| !(0.0..=1.0).contains(v))
             || !(0.0..=128.0).contains(&self.intensity)
             || !(0.1..=1000.0).contains(&self.range)
@@ -142,11 +145,15 @@ mod tests {
 
     #[test]
     fn bundled_rig_has_point_and_spot_lights() {
-        let rig = LightRig::from_json(include_bytes!("../../../assets/lighting/gallery.json")).unwrap();
+        let rig =
+            LightRig::from_json(include_bytes!("../../../assets/lighting/gallery.json")).unwrap();
         assert_eq!(rig.local.len(), 3);
         assert!(rig.local.iter().any(|light| light.cone.is_none()));
         assert!(rig.local.iter().any(|light| light.cone.is_some()));
-        assert_eq!(LightRig::from_json(&serde_json::to_vec(&rig).unwrap()).unwrap(), rig);
+        assert_eq!(
+            LightRig::from_json(&serde_json::to_vec(&rig).unwrap()).unwrap(),
+            rig
+        );
         assert!(LightRig::from_json(b"{}").unwrap().local.is_empty());
     }
 
@@ -161,13 +168,53 @@ mod tests {
         };
         assert!(validate_local_lights(&[light; MAX_LOCAL_LIGHTS]).is_ok());
         assert!(validate_local_lights(&[light; MAX_LOCAL_LIGHTS + 1]).is_err());
-        assert!(LocalLight { range: 0.0, ..light }.validate().is_err());
-        assert!(LocalLight { position: [f32::NAN; 3], ..light }.validate().is_err());
-        assert!(LocalLight { intensity: -1.0, ..light }.validate().is_err());
-        let cone = SpotCone { direction: [0.0, -1.0, 0.0], inner_degrees: 15.0, outer_degrees: 30.0 };
-        assert!(LocalLight { cone: Some(cone), ..light }.validate().is_ok());
-        assert!(LocalLight { cone: Some(SpotCone { outer_degrees: 15.0, ..cone }), ..light }.validate().is_err());
-        assert!(LocalLight { cone: Some(SpotCone { direction: [0.0; 3], ..cone }), ..light }.validate().is_err());
+        assert!(LocalLight {
+            range: 0.0,
+            ..light
+        }
+        .validate()
+        .is_err());
+        assert!(LocalLight {
+            position: [f32::NAN; 3],
+            ..light
+        }
+        .validate()
+        .is_err());
+        assert!(LocalLight {
+            intensity: -1.0,
+            ..light
+        }
+        .validate()
+        .is_err());
+        let cone = SpotCone {
+            direction: [0.0, -1.0, 0.0],
+            inner_degrees: 15.0,
+            outer_degrees: 30.0,
+        };
+        assert!(LocalLight {
+            cone: Some(cone),
+            ..light
+        }
+        .validate()
+        .is_ok());
+        assert!(LocalLight {
+            cone: Some(SpotCone {
+                outer_degrees: 15.0,
+                ..cone
+            }),
+            ..light
+        }
+        .validate()
+        .is_err());
+        assert!(LocalLight {
+            cone: Some(SpotCone {
+                direction: [0.0; 3],
+                ..cone
+            }),
+            ..light
+        }
+        .validate()
+        .is_err());
     }
 
     #[test]

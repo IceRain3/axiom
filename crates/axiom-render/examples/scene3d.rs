@@ -132,7 +132,11 @@ impl Sandbox {
             intensity: self.light_intensity,
             ..self.rig.directional
         })?;
-        renderer.set_local_lights(if self.local_enabled { &self.rig.local } else { &[] })?;
+        renderer.set_local_lights(if self.local_enabled {
+            &self.rig.local
+        } else {
+            &[]
+        })?;
         renderer.set_shadows(ShadowSettings {
             enabled: self.shadows,
             ..ShadowSettings::default()
@@ -182,7 +186,9 @@ impl ApplicationHandler for Sandbox {
             return;
         }
         let attributes = Window::default_attributes()
-            .with_title("AXIOM | Scene Sandbox | L: local lights | T: shadows | J/K: sun | I/O: intensity")
+            .with_title(
+                "AXIOM | Scene Sandbox | L: local lights | T: shadows | J/K: sun | I/O: intensity",
+            )
             .with_inner_size(LogicalSize::new(1280.0, 720.0));
         let result = event_loop
             .create_window(attributes)
@@ -230,7 +236,9 @@ impl ApplicationHandler for Sandbox {
                 if let PhysicalKey::Code(key) = event.physical_key {
                     if key == KeyCode::Escape {
                         event_loop.exit();
-                    } else if !matches!(key, KeyCode::Space | KeyCode::KeyT | KeyCode::KeyL) || !event.repeat {
+                    } else if !matches!(key, KeyCode::Space | KeyCode::KeyT | KeyCode::KeyL)
+                        || !event.repeat
+                    {
                         self.key(key);
                     }
                 }
@@ -260,7 +268,11 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
             LightRig::default(),
         ),
         [root, scene] => (Path::new(root), Path::new(scene), LightRig::default()),
-        [root, scene, lights] => (Path::new(root), Path::new(scene), LightRig::load(Path::new(lights))?),
+        [root, scene, lights] => (
+            Path::new(root),
+            Path::new(scene),
+            LightRig::load(Path::new(lights))?,
+        ),
         _ => return Err("usage: scene3d [asset-root scene.json [lights.json]]".into()),
     };
     let mut sandbox = Sandbox::new(root, scene, rig)?;
