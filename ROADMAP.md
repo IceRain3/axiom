@@ -60,7 +60,9 @@ Milestones are goals, not release dates.
 - [x] Opt-in sphere angular state, inertia, friction torque, angular impulse and rolling demo
 - [x] Rolling demo launched on RTX 5070; all 115 tests passed and box-only benchmark recorded
 - [x] Opt-in swept sphere/static AABB CCD with earliest impact and bounded continuation
-- [ ] Verify CCD comparison and box-only performance
+- [x] CCD comparison matched expected positions/velocities on Windows; all 121 tests passed
+- [x] Native and reflected raycast, sphere overlap and sphere cast with bounded results
+- [ ] Verify query example; spatial acceleration and additional cast shapes
 - [ ] Oriented/general colliders, box angular dynamics, dynamic-body CCD and joints
 - [x] OBJ import, PNG/JPEG/PPM textures, material manifests and CPU asset cache
 - [x] Textured GPU instancing and asset metadata

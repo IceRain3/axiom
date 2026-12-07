@@ -16,3 +16,7 @@ glam = "0.29"
 [[example]]
 name = "physics_bench"
 path = "examples/benchmark.rs"
+
+[[example]]
+name = "physics_queries"
+path = "examples/queries.rs"

@@ -45,7 +45,7 @@ The position will be approximately [60, 0]. See [the local protocol](docs/protoc
 
 ## Development status
 
-**Pre-alpha / v0.27 Continuous Collision Detection.** The engine now has a model-independent agent session loop, exact command permissions, filtered context, event logs, independent finish checks and a replaceable model interface. An optional HTTP adapter supports compatible Chat Completions endpoints. The runtime and core have no model dependency.
+**Pre-alpha / v0.28 Physics Queries.** The engine now has a model-independent agent session loop, exact command permissions, filtered context, event logs, independent finish checks and a replaceable model interface. An optional HTTP adapter supports compatible Chat Completions endpoints. The runtime and core have no model dependency.
 
 Try the scripted agent offline (PowerShell):
 
@@ -170,6 +170,14 @@ cargo run -p axiom-editor --features desktop --release -- assets assets/scenes/a
 ```
 
 Play or scrub a transform clip in the Animation window. The preview does not edit the source scene. See [animation](docs/animation.md).
+
+## Physics queries
+
+```sh
+cargo run -p axiom-physics --release --example physics_queries
+```
+
+Read-only raycast, sphere overlap and sphere cast queries are exposed to native Rust and reflected commands. See [physics queries](docs/physics.md#v028-physics-queries).
 
 ## Desktop editor
 

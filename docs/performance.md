@@ -82,3 +82,8 @@ Single contributor runs; CPU and environment metadata not recorded. These measur
 ## Windows physics follow-up (v0.26)
 
 All 115 tests passed and the rolling demo launched on RTX 5070. Box-only physics_bench mean tick ms (100/1,000/2,500 bodies): 0.012589 / 0.304388 / 1.066197, compared with v0.25 0.012743 / 0.331327 / 1.124968 (-1.2%, -8.1%, -5.2%). Single runs, not evidence of causal speedup. No regression observed in this run. v0.27 CCD is opt-in; a scan for enabled bodies remains even when disabled. Re-measure box-only workload and separately evaluate CCD workloads.
+
+
+## Windows physics follow-up (v0.27)
+
+All 121 tests passed. The CCD comparison printed red X=1.5, vx=180 and green X=-0.2401, vx=0 after one tick, with green stationary through tick four. Box-only mean tick ms for 100/1,000/2,500 bodies: 0.013214 / 0.299146 / 1.062668 (v0.26: 0.012589 / 0.304388 / 1.066197). Single runs; not a controlled comparison or CCD-enabled benchmark. v0.28 queries run only when explicitly requested and add no per-tick solver work.

@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 mod ccd;
+pub mod queries;
 mod solver;
 
 use axiom_core::{Error, Plugin, PluginContext, Result};
@@ -277,6 +278,7 @@ impl Plugin for PhysicsPlugin {
     }
 
     fn build(&self, context: &mut PluginContext) -> Result<()> {
+        queries::register(context)?;
         let empty_schema = json!({"type": "object", "additionalProperties": false});
         context.command(
             "initialize",
