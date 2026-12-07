@@ -65,7 +65,11 @@ impl Ray {
         if !origin.is_finite() || !length.is_finite() || length <= 0.0 {
             return None;
         }
-        Some(Self { origin, direction: delta / length, length })
+        Some(Self {
+            origin,
+            direction: delta / length,
+            length,
+        })
     }
 
     /// Intersect in mesh-local space. Do not normalize the transformed direction:
@@ -98,7 +102,8 @@ impl Ray {
     }
 
     pub fn pick(self, objects: impl IntoIterator<Item = (u32, Mat4, Bounds)>) -> Option<u32> {
-        objects.into_iter()
+        objects
+            .into_iter()
             .filter_map(|(id, model, bounds)| self.hit(model, bounds).map(|t| (id, t)))
             .min_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)))
             .map(|(id, _)| id)
@@ -137,10 +142,16 @@ mod tests {
     fn center_ray_selects_nearest_even_with_different_scales() {
         let ray = Ray::from_viewport(view(), Vec2::splat(0.5)).unwrap();
         let farther = Mat4::from_scale(Vec3::splat(2.0));
-        let closer = Mat4::from_translation(Vec3::new(0.0, 0.0, 3.0))
-            * Mat4::from_scale(Vec3::splat(0.25));
-        assert_eq!(ray.pick([(1, farther, Bounds::CUBE), (2, closer, Bounds::CUBE)]), Some(2));
-        assert_eq!(ray.pick([(1, Mat4::from_translation(Vec3::X * 5.0), Bounds::CUBE)]), None);
+        let closer =
+            Mat4::from_translation(Vec3::new(0.0, 0.0, 3.0)) * Mat4::from_scale(Vec3::splat(0.25));
+        assert_eq!(
+            ray.pick([(1, farther, Bounds::CUBE), (2, closer, Bounds::CUBE)]),
+            Some(2)
+        );
+        assert_eq!(
+            ray.pick([(1, Mat4::from_translation(Vec3::X * 5.0), Bounds::CUBE)]),
+            None
+        );
     }
 
     #[test]
@@ -149,7 +160,10 @@ mod tests {
         let uv = project(view(), center).unwrap();
         assert!(uv.x > 0.5 && uv.y < 0.5);
         let ray = Ray::from_viewport(view(), uv).unwrap();
-        assert_eq!(ray.pick([(7, Mat4::from_translation(center), Bounds::CUBE)]), Some(7));
+        assert_eq!(
+            ray.pick([(7, Mat4::from_translation(center), Bounds::CUBE)]),
+            Some(7)
+        );
     }
 
     #[test]
