@@ -60,7 +60,9 @@ impl Clip {
         let mut nodes = BTreeSet::new();
         let mut total = 0;
         for track in &self.tracks {
-            if track.node == 0 || !nodes.insert(track.node) || track.keys.is_empty()
+            if track.node == 0
+                || !nodes.insert(track.node)
+                || track.keys.is_empty()
                 || track.keys.len() > MAX_KEYS - total
             {
                 return Err(Error("invalid animation track or key limit".into()));
@@ -69,7 +71,9 @@ impl Clip {
             let mut last = -1.0;
             for key in &track.keys {
                 if !(0.0..=self.duration).contains(&key.time) || key.time <= last {
-                    return Err(Error("key times must be strictly increasing within the clip".into()));
+                    return Err(Error(
+                        "key times must be strictly increasing within the clip".into(),
+                    ));
                 }
                 key.transform.matrix()?;
                 last = key.time;
@@ -89,8 +93,11 @@ impl Clip {
 
     pub fn load(path: &Path) -> Result<Self> {
         let mut bytes = Vec::new();
-        std::fs::File::open(path).map_err(|e| Error(e.to_string()))?
-            .take(MAX_BYTES + 1).read_to_end(&mut bytes).map_err(|e| Error(e.to_string()))?;
+        std::fs::File::open(path)
+            .map_err(|e| Error(e.to_string()))?
+            .take(MAX_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|e| Error(e.to_string()))?;
         Self::from_json(&bytes)
     }
 }
@@ -111,7 +118,13 @@ impl Player {
         for track in &clip.tracks {
             scene.world_matrix(track.node)?;
         }
-        let player = Self { clip, time: 0.0, speed: 1.0, looping: true, playing: false };
+        let player = Self {
+            clip,
+            time: 0.0,
+            speed: 1.0,
+            looping: true,
+            playing: false,
+        };
         player.pose(scene)?;
         Ok(player)
     }
@@ -198,7 +211,10 @@ impl Player {
     pub fn pose(&self, scene: &Scene) -> Result<Scene> {
         let mut document = scene.document().clone();
         for track in &self.clip.tracks {
-            let node = document.nodes.iter_mut().find(|node| node.id == track.node)
+            let node = document
+                .nodes
+                .iter_mut()
+                .find(|node| node.id == track.node)
                 .ok_or_else(|| Error(format!("missing animated node: {}", track.node)))?;
             node.transform = sample(track, self.time);
         }
@@ -221,11 +237,16 @@ fn sample(track: &Track, time: f32) -> Transform {
         let [x, y, z] = value.rotation;
         Quat::from_euler(EulerRot::XYZ, x, y, z)
     };
-    let (x, y, z) = quat(a.transform).slerp(quat(b.transform), t).to_euler(EulerRot::XYZ);
+    let (x, y, z) = quat(a.transform)
+        .slerp(quat(b.transform), t)
+        .to_euler(EulerRot::XYZ);
     Transform {
-        translation: Vec3::from_array(a.transform.translation).lerp(Vec3::from_array(b.transform.translation), t).to_array(),
+        translation: Vec3::from_array(a.transform.translation)
+            .lerp(Vec3::from_array(b.transform.translation), t)
+            .to_array(),
         rotation: [x, y, z],
-        scale: (a.transform.scale + (b.transform.scale - a.transform.scale) * t).clamp(0.001, 1000.0),
+        scale: (a.transform.scale + (b.transform.scale - a.transform.scale) * t)
+            .clamp(0.001, 1000.0),
     }
 }
 
@@ -236,16 +257,51 @@ mod tests {
 
     fn fixture() -> (Clip, Scene) {
         let clip = Clip {
-            version: 1, name: "Test".into(), duration: 2.0,
-            tracks: vec![Track { node: 1, interpolation: Interpolation::Linear, keys: vec![
-                Keyframe { time: 0.0, transform: Transform::default() },
-                Keyframe { time: 2.0, transform: Transform { translation: [4.0, 0.0, 0.0], scale: 2.0, ..Default::default() } },
-            ] }],
+            version: 1,
+            name: "Test".into(),
+            duration: 2.0,
+            tracks: vec![Track {
+                node: 1,
+                interpolation: Interpolation::Linear,
+                keys: vec![
+                    Keyframe {
+                        time: 0.0,
+                        transform: Transform::default(),
+                    },
+                    Keyframe {
+                        time: 2.0,
+                        transform: Transform {
+                            translation: [4.0, 0.0, 0.0],
+                            scale: 2.0,
+                            ..Default::default()
+                        },
+                    },
+                ],
+            }],
         };
-        let scene = Scene::new(Document { version: 1, nodes: vec![
-            Node { id: 1, name: "Parent".into(), parent: None, transform: Transform::default(), asset: None },
-            Node { id: 2, name: "Child".into(), parent: Some(1), transform: Transform { translation: [1.0, 0.0, 0.0], ..Default::default() }, asset: None },
-        ] }).unwrap();
+        let scene = Scene::new(Document {
+            version: 1,
+            nodes: vec![
+                Node {
+                    id: 1,
+                    name: "Parent".into(),
+                    parent: None,
+                    transform: Transform::default(),
+                    asset: None,
+                },
+                Node {
+                    id: 2,
+                    name: "Child".into(),
+                    parent: Some(1),
+                    transform: Transform {
+                        translation: [1.0, 0.0, 0.0],
+                        ..Default::default()
+                    },
+                    asset: None,
+                },
+            ],
+        })
+        .unwrap();
         (clip, scene)
     }
 
@@ -266,7 +322,14 @@ mod tests {
         clip.tracks[0].keys[1].transform.rotation[1] = std::f32::consts::FRAC_PI_2;
         let mut player = Player::new(clip.clone(), &scene).unwrap();
         player.seek(1.0).unwrap();
-        let axis = player.pose(&scene).unwrap().world_matrix(1).unwrap().x_axis.truncate().normalize();
+        let axis = player
+            .pose(&scene)
+            .unwrap()
+            .world_matrix(1)
+            .unwrap()
+            .x_axis
+            .truncate()
+            .normalize();
         assert!((axis.x - std::f32::consts::FRAC_1_SQRT_2).abs() < 1e-5);
         assert!((axis.z + std::f32::consts::FRAC_1_SQRT_2).abs() < 1e-5);
         clip.tracks[0].interpolation = Interpolation::Step;
@@ -317,7 +380,8 @@ mod tests {
     #[test]
     fn bundled_clip_and_scene_sample_across_duration() {
         let clip = Clip::from_json(include_bytes!("../../../assets/animations/demo.json")).unwrap();
-        let scene = Scene::from_json(include_bytes!("../../../assets/scenes/animation.json")).unwrap();
+        let scene =
+            Scene::from_json(include_bytes!("../../../assets/scenes/animation.json")).unwrap();
         let duration = clip.duration;
         let mut player = Player::new(clip, &scene).unwrap();
         for i in 0..=120 {

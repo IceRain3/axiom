@@ -6,7 +6,10 @@ use std::time::Instant;
 impl Desktop {
     pub(super) fn animation_ui(&mut self, ctx: &Context) {
         let now = Instant::now();
-        let elapsed = now.duration_since(self.animation_last).as_secs_f32().min(0.1);
+        let elapsed = now
+            .duration_since(self.animation_last)
+            .as_secs_f32()
+            .min(0.1);
         self.animation_last = now;
         let Some(player) = &mut self.animation else {
             return;
@@ -31,9 +34,20 @@ impl Desktop {
             .default_width(370.0)
             .show(ctx, |ui| {
                 ui.heading(&player.clip().name);
-                ui.label(format!("{} tracks | {:.2} s", player.clip().tracks.len(), player.clip().duration));
+                ui.label(format!(
+                    "{} tracks | {:.2} s",
+                    player.clip().tracks.len(),
+                    player.clip().duration
+                ));
                 ui.horizontal(|ui| {
-                    if ui.button(if player.playing() { "Pause" } else { "Play clip" }).clicked() {
+                    if ui
+                        .button(if player.playing() {
+                            "Pause"
+                        } else {
+                            "Play clip"
+                        })
+                        .clicked()
+                    {
                         if player.playing() {
                             player.pause();
                         } else {
@@ -53,7 +67,12 @@ impl Desktop {
                     }
                 });
                 let mut time = player.time();
-                if ui.add(egui::Slider::new(&mut time, 0.0..=player.clip().duration).text("Time (s)")).changed() {
+                if ui
+                    .add(
+                        egui::Slider::new(&mut time, 0.0..=player.clip().duration).text("Time (s)"),
+                    )
+                    .changed()
+                {
                     player.pause();
                     if let Err(error) = player.seek(time) {
                         self.status = error.to_string();
@@ -67,7 +86,10 @@ impl Desktop {
                     player.set_looping(looping);
                 }
                 let mut speed = player.speed();
-                if ui.add(egui::Slider::new(&mut speed, -4.0..=4.0).text("Speed")).changed() {
+                if ui
+                    .add(egui::Slider::new(&mut speed, -4.0..=4.0).text("Speed"))
+                    .changed()
+                {
                     if let Err(error) = player.set_speed(speed) {
                         self.status = error.to_string();
                     }

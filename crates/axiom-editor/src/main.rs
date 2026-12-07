@@ -530,8 +530,13 @@ impl Desktop {
                 let scroll = ui.input(|i| i.smooth_scroll_delta.y);
                 self.distance = (self.distance * (-scroll * 0.003).exp()).clamp(2.0, 100.0);
             }
-            ui.painter().text(rect.left_top() + egui::vec2(12.0, 12.0), egui::Align2::LEFT_TOP,
-                "ANIMATION PREVIEW / Drag: orbit / Scroll: zoom", egui::FontId::proportional(14.0), Color32::LIGHT_GRAY);
+            ui.painter().text(
+                rect.left_top() + egui::vec2(12.0, 12.0),
+                egui::Align2::LEFT_TOP,
+                "ANIMATION PREVIEW / Drag: orbit / Scroll: zoom",
+                egui::FontId::proportional(14.0),
+                Color32::LIGHT_GRAY,
+            );
             return;
         }
         let handles = self.handles(rect);
@@ -739,7 +744,10 @@ impl Desktop {
                 ui.label("Save as:");
                 ui.text_edit_singleline(&mut self.save_path);
                 if ui
-                    .add_enabled(self.play.is_none() && self.animation_pose.is_none(), egui::Button::new("Save new file"))
+                    .add_enabled(
+                        self.play.is_none() && self.animation_pose.is_none(),
+                        egui::Button::new("Save new file"),
+                    )
                     .clicked()
                 {
                     let result = self.editor.save_as(Path::new(&self.save_path));
@@ -1076,7 +1084,11 @@ impl Desktop {
                 }
             }
         } else {
-            let scene = self.animation_pose.as_ref().or(self.preview.as_ref()).unwrap_or(self.editor.scene());
+            let scene = self
+                .animation_pose
+                .as_ref()
+                .or(self.preview.as_ref())
+                .unwrap_or(self.editor.scene());
             for (node, matrix) in scene.iter() {
                 let selected = self.selected == Some(node.id);
                 if let Some(path) = &node.asset {
@@ -1084,11 +1096,12 @@ impl Desktop {
                         .assets
                         .get_mut(path)
                         .ok_or_else(|| Error("missing scene asset".into()))?;
-                    let color = if selected && !self.show_appearance && self.animation_pose.is_none() {
-                        [1.0, 0.9, 0.35, 1.0]
-                    } else {
-                        batch.settings.tint
-                    };
+                    let color =
+                        if selected && !self.show_appearance && self.animation_pose.is_none() {
+                            [1.0, 0.9, 0.35, 1.0]
+                        } else {
+                            batch.settings.tint
+                        };
                     batch.instances.push(Instance3d {
                         model: matrix.to_cols_array_2d(),
                         color,
