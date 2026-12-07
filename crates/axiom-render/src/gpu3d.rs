@@ -125,7 +125,11 @@ struct GpuMesh {
 }
 
 impl GpuMesh {
-    fn new(gpu: &GpuSurface, pipeline: &wgpu::RenderPipeline, asset: Option<&Asset>) -> Result<Self> {
+    fn new(
+        gpu: &GpuSurface,
+        pipeline: &wgpu::RenderPipeline,
+        asset: Option<&Asset>,
+    ) -> Result<Self> {
         let device = &gpu.device;
         let (vertices, indices) = if let Some(asset) = asset {
             let vertices: Vec<_> = asset
@@ -217,7 +221,12 @@ impl GpuMesh {
                 },
             ],
         });
-        Ok(Self { vertices, indices, material_group, index_count })
+        Ok(Self {
+            vertices,
+            indices,
+            material_group,
+            index_count,
+        })
     }
 }
 
@@ -359,7 +368,11 @@ impl Renderer3d {
     }
 
     /// One draw per nonempty batch; all batches share one depth pass and instance buffer.
-    pub fn render_batches(&mut self, batches: &[(u32, &[Instance3d])], camera: &Camera3d) -> Result<bool> {
+    pub fn render_batches(
+        &mut self,
+        batches: &[(u32, &[Instance3d])],
+        camera: &Camera3d,
+    ) -> Result<bool> {
         let mut total = 0usize;
         for &(id, instances) in batches {
             if self.meshes.get(id as usize).is_none() {

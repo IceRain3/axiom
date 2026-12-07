@@ -1,6 +1,9 @@
 use axiom_assets::{Asset, AssetStore};
 use axiom_core::{Error, Result};
-use axiom_render::{gpu3d::Renderer3d, scene3d::{Camera3d, Instance3d}};
+use axiom_render::{
+    gpu3d::Renderer3d,
+    scene3d::{Camera3d, Instance3d},
+};
 use axiom_scene::Scene;
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -40,17 +43,35 @@ impl Sandbox {
             if let Some(asset) = &node.asset {
                 if !batches.contains_key(asset) {
                     let id = store.load(root, Path::new(asset))?;
-                    batches.insert(asset.clone(), Batch { asset: store.get(id)?, handle: 0, instances: Vec::new() });
+                    batches.insert(
+                        asset.clone(),
+                        Batch {
+                            asset: store.get(id)?,
+                            handle: 0,
+                            instances: Vec::new(),
+                        },
+                    );
                 }
             }
         }
         if batches.len() > 16 {
             return Err(Error("scene has too many distinct asset references".into()));
         }
-        eprintln!("Scene: {} nodes, {} asset batches", scene.document().nodes.len(), batches.len());
+        eprintln!(
+            "Scene: {} nodes, {} asset batches",
+            scene.document().nodes.len(),
+            batches.len()
+        );
         Ok(Self {
-            scene, batches, window: None, renderer: None, angle: 0.7,
-            distance: 19.0, paused: false, last: Instant::now(), error: None,
+            scene,
+            batches,
+            window: None,
+            renderer: None,
+            angle: 0.7,
+            distance: 19.0,
+            paused: false,
+            last: Instant::now(),
+            error: None,
         })
     }
 
@@ -69,16 +90,27 @@ impl Sandbox {
         }
         for (node, matrix) in self.scene.iter() {
             if let Some(asset) = &node.asset {
-                let batch = self.batches.get_mut(asset).ok_or_else(|| Error("missing asset batch".into()))?;
+                let batch = self
+                    .batches
+                    .get_mut(asset)
+                    .ok_or_else(|| Error("missing asset batch".into()))?;
                 batch.instances.push(Instance3d {
                     model: matrix.to_cols_array_2d(),
                     color: batch.asset.material.tint,
                 });
             }
         }
-        let batches: Vec<_> = self.batches.values().map(|batch| (batch.handle, batch.instances.as_slice())).collect();
+        let batches: Vec<_> = self
+            .batches
+            .values()
+            .map(|batch| (batch.handle, batch.instances.as_slice()))
+            .collect();
         let camera = Camera3d {
-            eye: [self.angle.cos() * self.distance, self.distance * 0.53, self.angle.sin() * self.distance],
+            eye: [
+                self.angle.cos() * self.distance,
+                self.distance * 0.53,
+                self.angle.sin() * self.distance,
+            ],
             ..Camera3d::default()
         };
         renderer.render_batches(&batches, &camera)?;
@@ -129,7 +161,6 @@ impl ApplicationHandler for Sandbox {
                 eprintln!("GPU: {}", renderer.adapter_name());
                 self.renderer = Some(renderer);
                 self.last = Instant::now();
-                self.stats_at = self.last;
                 window.request_redraw();
                 self.window = Some(window);
             }
@@ -183,7 +214,10 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let (root, scene) = match args.as_slice() {
         [] => (
             Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets")),
-            Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/scenes/demo.json")),
+            Path::new(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../assets/scenes/demo.json"
+            )),
         ),
         [root, scene] => (Path::new(root), Path::new(scene)),
         _ => return Err("usage: scene3d [asset-root scene.json]".into()),

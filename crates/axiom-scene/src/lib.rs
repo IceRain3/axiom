@@ -38,8 +38,14 @@ impl Default for Transform {
 
 impl Transform {
     pub fn matrix(&self) -> Result<Mat4> {
-        if self.translation.iter().any(|v| !v.is_finite() || v.abs() > 1e6)
-            || self.rotation.iter().any(|v| !v.is_finite() || v.abs() > 1e6)
+        if self
+            .translation
+            .iter()
+            .any(|v| !v.is_finite() || v.abs() > 1e6)
+            || self
+                .rotation
+                .iter()
+                .any(|v| !v.is_finite() || v.abs() > 1e6)
             || !(0.001..=1000.0).contains(&self.scale)
         {
             return Err(Error("invalid local transform".into()));
@@ -76,7 +82,10 @@ pub struct Document {
 
 impl Default for Document {
     fn default() -> Self {
-        Self { version: 1, nodes: Vec::new() }
+        Self {
+            version: 1,
+            nodes: Vec::new(),
+        }
     }
 }
 
@@ -90,11 +99,13 @@ pub struct Scene {
 impl Scene {
     pub fn new(document: Document) -> Result<Self> {
         if document.version != 1 || document.nodes.len() > MAX_NODES {
-            return Err(Error("unsupported scene version or node limit exceeded".into()));
+            return Err(Error(
+                "unsupported scene version or node limit exceeded".into(),
+            ));
         }
-        let mut indices = BTreeMap::new();
-        let mut matrices = Vec::with_capacity(document.nodes.len());
-        let mut depths = Vec::with_capacity(document.nodes.len());
+        let mut indices: BTreeMap<u32, usize> = BTreeMap::new();
+        let mut matrices: Vec<Mat4> = Vec::with_capacity(document.nodes.len());
+        let mut depths: Vec<usize> = Vec::with_capacity(document.nodes.len());
         for (index, node) in document.nodes.iter().enumerate() {
             if node.id == 0 || indices.contains_key(&node.id) {
                 return Err(Error("duplicate or zero node ID".into()));
@@ -103,35 +114,49 @@ impl Scene {
                 return Err(Error("invalid node name".into()));
             }
             if let Some(asset) = &node.asset {
-                if asset.is_empty() || asset.len() > 256 || asset.contains('\\')
-                    || asset.contains(':') || asset.contains('\0')
-                    || Path::new(asset).components().any(|part| !matches!(part, Component::Normal(_)))
+                if asset.is_empty()
+                    || asset.len() > 256
+                    || asset.contains('\\')
+                    || asset.contains(':')
+                    || asset.contains('\0')
+                    || Path::new(asset)
+                        .components()
+                        .any(|part| !matches!(part, Component::Normal(_)))
                 {
-                    return Err(Error("asset reference must be a relative manifest path".into()));
+                    return Err(Error(
+                        "asset reference must be a relative manifest path".into(),
+                    ));
                 }
             }
             let local = node.transform.matrix()?;
             let (matrix, depth) = match node.parent {
                 None => (local, 1),
                 Some(parent) => {
-                    let &parent_index = indices.get(&parent).ok_or_else(|| {
-                        Error("parent must exist and precede its child".into())
-                    })?;
+                    let &parent_index = indices
+                        .get(&parent)
+                        .ok_or_else(|| Error("parent must exist and precede its child".into()))?;
                     (matrices[parent_index] * local, depths[parent_index] + 1)
                 }
             };
             let scale = matrix.x_axis.truncate().length();
-            if depth > MAX_DEPTH || !matrix.is_finite()
+            if depth > MAX_DEPTH
+                || !matrix.is_finite()
                 || !(0.001..=1000.0).contains(&scale)
                 || matrix.w_axis.truncate().abs().max_element() > 1e6
             {
-                return Err(Error("world transform or hierarchy depth exceeds limits".into()));
+                return Err(Error(
+                    "world transform or hierarchy depth exceeds limits".into(),
+                ));
             }
             indices.insert(node.id, index);
             matrices.push(matrix);
             depths.push(depth);
         }
-        Ok(Self { document, indices, matrices })
+        Ok(Self {
+            document,
+            indices,
+            matrices,
+        })
     }
 
     pub fn document(&self) -> &Document {
@@ -143,7 +168,10 @@ impl Scene {
     }
 
     fn index(&self, id: u32) -> Result<usize> {
-        self.indices.get(&id).copied().ok_or_else(|| Error(format!("unknown scene node: {id}")))
+        self.indices
+            .get(&id)
+            .copied()
+            .ok_or_else(|| Error(format!("unknown scene node: {id}")))
     }
 
     pub fn world_matrix(&self, id: u32) -> Result<Mat4> {
@@ -200,9 +228,13 @@ impl Scene {
         if bytes.len() as u64 > MAX_BYTES {
             return Err(Error("encoded scene exceeds byte limit".into()));
         }
-        let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(path)
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)
             .map_err(|error| Error(error.to_string()))?;
-        file.write_all(&bytes).map_err(|error| Error(error.to_string()))
+        file.write_all(&bytes)
+            .map_err(|error| Error(error.to_string()))
     }
 }
 
@@ -226,14 +258,20 @@ mod tests {
         root.transform.scale = 2.0;
         let mut child = node(2, Some(1));
         child.transform.translation = [1.0, 0.0, 0.0];
-        Document { version: 1, nodes: vec![root, child] }
+        Document {
+            version: 1,
+            nodes: vec![root, child],
+        }
     }
 
     #[test]
     fn parent_transform_propagates() {
         let mut scene = Scene::new(document()).unwrap();
         assert_eq!(scene.world_matrix(2).unwrap().w_axis.x, 12.0);
-        let transform = Transform { translation: [3.0, 0.0, 0.0], ..Transform::default() };
+        let transform = Transform {
+            translation: [3.0, 0.0, 0.0],
+            ..Transform::default()
+        };
         scene.set_transform(1, transform).unwrap();
         assert_eq!(scene.world_matrix(2).unwrap().w_axis.x, 4.0);
         scene.reparent(2, None).unwrap();
@@ -254,7 +292,15 @@ mod tests {
         let mut scene = Scene::new(document()).unwrap();
         assert!(scene.reparent(1, Some(2)).is_err());
         assert!(scene.reparent(2, Some(999)).is_err());
-        assert!(scene.set_transform(1, Transform { scale: 0.0, ..Transform::default() }).is_err());
+        assert!(scene
+            .set_transform(
+                1,
+                Transform {
+                    scale: 0.0,
+                    ..Transform::default()
+                }
+            )
+            .is_err());
         assert_eq!(scene.document(), &document());
     }
 
@@ -273,7 +319,10 @@ mod tests {
         let scene = Scene::new(document()).unwrap();
         let decoded = Scene::from_json(&scene.to_json().unwrap()).unwrap();
         assert_eq!(decoded.document(), scene.document());
-        assert_eq!(decoded.world_matrix(2).unwrap(), scene.world_matrix(2).unwrap());
+        assert_eq!(
+            decoded.world_matrix(2).unwrap(),
+            scene.world_matrix(2).unwrap()
+        );
         assert!(Scene::from_json(br#"{"version":2,"nodes":[]}"#).is_err());
     }
 }

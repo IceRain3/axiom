@@ -39,10 +39,10 @@ fn transform_schema() -> Value {
     let vector = json!({"type": "array", "minItems": 3, "maxItems": 3,
         "items": {"type": "number", "minimum": -1e6, "maximum": 1e6}});
     json!({"type": "object", "additionalProperties": false,
-        "required": ["translation", "rotation", "scale"], "properties": {
-            "translation": vector, "rotation": vector,
-            "scale": {"type": "number", "minimum": 0.001, "maximum": 1000}
-        }})
+    "required": ["translation", "rotation", "scale"], "properties": {
+        "translation": vector, "rotation": vector,
+        "scale": {"type": "number", "minimum": 0.001, "maximum": 1000}
+    }})
 }
 
 pub struct ScenePlugin;
@@ -57,15 +57,15 @@ impl Plugin for ScenePlugin {
         let id = json!({"type": "integer", "minimum": 1, "maximum": u32::MAX});
         let parent = json!({"anyOf": [id, {"type": "null"}]});
         let document = json!({"type": "object", "additionalProperties": false,
-            "required": ["version", "nodes"], "properties": {
-                "version": {"const": 1},
-                "nodes": {"type": "array", "maxItems": MAX_NODES, "items": {
-                    "type": "object", "additionalProperties": false, "required": ["id", "name"],
-                    "properties": {"id": id, "name": {"type": "string", "minLength": 1, "maxLength": 128},
-                        "parent": parent, "transform": transform_schema(),
-                        "asset": {"type": ["string", "null"], "maxLength": 256}}
-                }}
-            }});
+        "required": ["version", "nodes"], "properties": {
+            "version": {"const": 1},
+            "nodes": {"type": "array", "maxItems": MAX_NODES, "items": {
+                "type": "object", "additionalProperties": false, "required": ["id", "name"],
+                "properties": {"id": id, "name": {"type": "string", "minLength": 1, "maxLength": 128},
+                    "parent": parent, "transform": transform_schema(),
+                    "asset": {"type": ["string", "null"], "maxLength": 256}}
+            }}
+        }});
         let ack = json!({"type": "object", "required": ["nodes"],
             "properties": {"nodes": {"type": "integer"}}});
         context.command(
@@ -75,7 +75,9 @@ impl Plugin for ScenePlugin {
             ack,
             |services, input| {
                 let doc: Document = decode(input)?;
-                let scene = services.get_mut::<Scene>().ok_or_else(|| Error("missing scene".into()))?;
+                let scene = services
+                    .get_mut::<Scene>()
+                    .ok_or_else(|| Error("missing scene".into()))?;
                 scene.replace(doc)?;
                 Ok(json!({"nodes": scene.document().nodes.len()}))
             },
@@ -87,7 +89,9 @@ impl Plugin for ScenePlugin {
             document,
             |services, input| {
                 empty(&input)?;
-                let scene = services.get::<Scene>().ok_or_else(|| Error("missing scene".into()))?;
+                let scene = services
+                    .get::<Scene>()
+                    .ok_or_else(|| Error("missing scene".into()))?;
                 Ok(json!(scene.document()))
             },
         )?;
@@ -100,11 +104,14 @@ impl Plugin for ScenePlugin {
                 "type": "array", "minItems": 4, "maxItems": 4, "items": {"type": "number"}}}),
             |services, input| {
                 let input: NodeRef = decode(input)?;
-                let scene = services.get::<Scene>().ok_or_else(|| Error("missing scene".into()))?;
+                let scene = services
+                    .get::<Scene>()
+                    .ok_or_else(|| Error("missing scene".into()))?;
                 Ok(json!(scene.world_matrix(input.id)?.to_cols_array_2d()))
             },
         )?;
-        let ok = json!({"type": "object", "required": ["ok"], "properties": {"ok": {"const": true}}});
+        let ok =
+            json!({"type": "object", "required": ["ok"], "properties": {"ok": {"const": true}}});
         context.command(
             "set_transform",
             "Replace a local transform and recompute descendant world transforms.",
@@ -113,7 +120,9 @@ impl Plugin for ScenePlugin {
             ok.clone(),
             |services, input| {
                 let input: Edit = decode(input)?;
-                let scene = services.get_mut::<Scene>().ok_or_else(|| Error("missing scene".into()))?;
+                let scene = services
+                    .get_mut::<Scene>()
+                    .ok_or_else(|| Error("missing scene".into()))?;
                 scene.set_transform(input.id, input.transform)?;
                 Ok(json!({"ok": true}))
             },
@@ -126,7 +135,9 @@ impl Plugin for ScenePlugin {
             ok,
             |services, input| {
                 let input: Parent = decode(input)?;
-                let scene = services.get_mut::<Scene>().ok_or_else(|| Error("missing scene".into()))?;
+                let scene = services
+                    .get_mut::<Scene>()
+                    .ok_or_else(|| Error("missing scene".into()))?;
                 scene.reparent(input.id, input.parent)?;
                 Ok(json!({"ok": true}))
             },
@@ -143,16 +154,36 @@ mod tests {
     fn reflected_scene_edit() {
         let mut engine = Engine::new();
         engine.add(ScenePlugin).unwrap();
-        engine.invoke("scene.replace", json!({"version": 1, "nodes": [
-            {"id": 1, "name": "root"},
-            {"id": 2, "name": "child", "parent": 1}
-        ]})).unwrap();
-        engine.invoke("scene.set_transform", json!({"id": 1, "transform": {
-            "translation": [2, 0, 0], "rotation": [0, 0, 0], "scale": 1
-        }})).unwrap();
-        let matrix = engine.invoke("scene.world_matrix", json!({"id": 2})).unwrap();
+        engine
+            .invoke(
+                "scene.replace",
+                json!({"version": 1, "nodes": [
+                    {"id": 1, "name": "root"},
+                    {"id": 2, "name": "child", "parent": 1}
+                ]}),
+            )
+            .unwrap();
+        engine
+            .invoke(
+                "scene.set_transform",
+                json!({"id": 1, "transform": {
+                    "translation": [2, 0, 0], "rotation": [0, 0, 0], "scale": 1
+                }}),
+            )
+            .unwrap();
+        let matrix = engine
+            .invoke("scene.world_matrix", json!({"id": 2}))
+            .unwrap();
         assert_eq!(matrix[3], json!([2.0, 0.0, 0.0, 1.0]));
-        assert!(engine.invoke("scene.reparent", json!({"id": 1, "parent": 2})).is_err());
-        assert_eq!(engine.invoke("scene.export", json!({})).unwrap()["nodes"].as_array().unwrap().len(), 2);
+        assert!(engine
+            .invoke("scene.reparent", json!({"id": 1, "parent": 2}))
+            .is_err());
+        assert_eq!(
+            engine.invoke("scene.export", json!({})).unwrap()["nodes"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
     }
 }
