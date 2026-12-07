@@ -5,6 +5,21 @@
 pub mod gpu;
 #[cfg(feature = "gpu")]
 pub mod gpu3d;
+pub mod lighting;
+
+#[cfg(test)]
+mod shader_tests {
+    #[test]
+    fn mesh_shader_validates_without_gpu() {
+        let module = naga::front::wgsl::parse_str(include_str!("mesh.wgsl")).unwrap();
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::all(),
+        )
+        .validate(&module)
+        .unwrap();
+    }
+}
 pub mod scene3d;
 pub mod visibility;
 

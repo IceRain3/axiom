@@ -57,12 +57,36 @@ impl Texture {
     }
 }
 
+/// Optional opaque metallic/roughness material parameters in linear color space.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PbrMaterial {
+    pub metallic: f32,
+    pub roughness: f32,
+    #[serde(default)]
+    pub emissive: [f32; 3],
+}
+
+impl PbrMaterial {
+    pub fn validate(&self) -> Result<()> {
+        if !(0.0..=1.0).contains(&self.metallic)
+            || !(0.045..=1.0).contains(&self.roughness)
+            || self.emissive.iter().any(|v| !(0.0..=16.0).contains(v))
+        {
+            return Err(Error("invalid PBR material parameters".into()));
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Manifest {
     pub mesh: String,
     pub texture: String,
     pub tint: [f32; 4],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pbr: Option<PbrMaterial>,
 }
 
 #[derive(Debug)]
@@ -79,6 +103,7 @@ pub struct AssetInfo {
     pub triangles: usize,
     pub texture_size: [u32; 2],
     pub tint: [f32; 4],
+    pub pbr: Option<PbrMaterial>,
 }
 
 impl Asset {
@@ -89,6 +114,7 @@ impl Asset {
             triangles: self.mesh.indices.len() / 3,
             texture_size: [self.texture.width, self.texture.height],
             tint: self.material.tint,
+            pbr: self.material.pbr,
         }
     }
 }
@@ -117,6 +143,9 @@ impl AssetStore {
             .map_err(|error| Error(error.to_string()))?;
         if material.tint.iter().any(|v| !(0.0..=1.0).contains(v)) {
             return Err(Error("invalid material tint".into()));
+        }
+        if let Some(pbr) = material.pbr {
+            pbr.validate()?;
         }
         let mesh_path = import::resolve(&root, Path::new(&material.mesh))?;
         let texture_path = import::resolve(&root, Path::new(&material.texture))?;
@@ -205,11 +234,26 @@ mod tests {
         ));
         let info = &store.list()[0];
         assert!(info.triangles > 0);
+        assert!(info.pbr.is_none());
         assert_eq!(info.texture_size, [8, 8]);
         assert!(store
             .load(Path::new(ROOT), Path::new("../Cargo.toml"))
             .is_err());
         assert_eq!(store.list().len(), 1);
+    }
+
+    #[test]
+    fn pbr_material_validation_and_import() {
+        let mut store = AssetStore::default();
+        let id = store.load(Path::new(ROOT), Path::new("materials/pbr-0-0.json")).unwrap();
+        let asset = store.get(id).unwrap();
+        let pbr = asset.material.pbr.unwrap();
+        assert_eq!(pbr.metallic, 0.0);
+        assert_eq!(pbr.roughness, 0.1);
+        assert!(asset.mesh.indices.len() > 1000);
+        assert!(PbrMaterial { roughness: 0.0, ..pbr }.validate().is_err());
+        assert!(PbrMaterial { metallic: f32::NAN, ..pbr }.validate().is_err());
+        assert!(PbrMaterial { emissive: [17.0, 0.0, 0.0], ..pbr }.validate().is_err());
     }
 
     #[test]

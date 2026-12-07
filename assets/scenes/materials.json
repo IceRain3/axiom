@@ -1,0 +1,167 @@
+{
+  "version": 1,
+  "nodes": [
+    {
+      "id": 1,
+      "name": "Metallic 0 / Roughness 0.1",
+      "asset": "materials/pbr-0-0.json",
+      "transform": {
+        "translation": [
+          -2.5,
+          0,
+          -2.5
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": 1
+      }
+    },
+    {
+      "id": 2,
+      "name": "Metallic 0.5 / Roughness 0.1",
+      "asset": "materials/pbr-0-1.json",
+      "transform": {
+        "translation": [
+          0,
+          0,
+          -2.5
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": 1
+      }
+    },
+    {
+      "id": 3,
+      "name": "Metallic 1 / Roughness 0.1",
+      "asset": "materials/pbr-0-2.json",
+      "transform": {
+        "translation": [
+          2.5,
+          0,
+          -2.5
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": 1
+      }
+    },
+    {
+      "id": 4,
+      "name": "Metallic 0 / Roughness 0.4",
+      "asset": "materials/pbr-1-0.json",
+      "transform": {
+        "translation": [
+          -2.5,
+          0,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": 1
+      }
+    },
+    {
+      "id": 5,
+      "name": "Metallic 0.5 / Roughness 0.4",
+      "asset": "materials/pbr-1-1.json",
+      "transform": {
+        "translation": [
+          0,
+          0,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": 1
+      }
+    },
+    {
+      "id": 6,
+      "name": "Metallic 1 / Roughness 0.4",
+      "asset": "materials/pbr-1-2.json",
+      "transform": {
+        "translation": [
+          2.5,
+          0,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": 1
+      }
+    },
+    {
+      "id": 7,
+      "name": "Metallic 0 / Roughness 0.85",
+      "asset": "materials/pbr-2-0.json",
+      "transform": {
+        "translation": [
+          -2.5,
+          0,
+          2.5
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": 1
+      }
+    },
+    {
+      "id": 8,
+      "name": "Metallic 0.5 / Roughness 0.85",
+      "asset": "materials/pbr-2-1.json",
+      "transform": {
+        "translation": [
+          0,
+          0,
+          2.5
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": 1
+      }
+    },
+    {
+      "id": 9,
+      "name": "Metallic 1 / Roughness 0.85",
+      "asset": "materials/pbr-2-2.json",
+      "transform": {
+        "translation": [
+          2.5,
+          0,
+          2.5
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": 1
+      }
+    }
+  ]
+}

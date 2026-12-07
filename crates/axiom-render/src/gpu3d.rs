@@ -3,6 +3,7 @@ use crate::gpu::surface::GpuSurface;
 mod timing;
 
 use self::timing::GpuTimer;
+use crate::lighting::Lighting;
 use crate::scene3d::{Camera3d, Frame3d, Instance3d};
 use crate::visibility::{Bounds, Frustum};
 use axiom_assets::{Asset, Texture};
@@ -30,6 +31,15 @@ struct Vertex {
 struct CameraUniform {
     view_projection: [[f32; 4]; 4],
     eye: [f32; 4],
+    light_direction_intensity: [f32; 4],
+    light_color: [f32; 4],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct MaterialUniform {
+    parameters: [f32; 4],
+    emissive: [f32; 4],
 }
 
 fn cube() -> (Vec<Vertex>, Vec<u16>) {
@@ -216,6 +226,20 @@ impl GpuMesh {
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
+        let mut material = MaterialUniform {
+            parameters: [0.0; 4],
+            emissive: [0.0; 4],
+        };
+        if let Some(pbr) = asset.and_then(|asset| asset.material.pbr) {
+            pbr.validate()?;
+            material.parameters = [1.0, pbr.metallic, pbr.roughness, 0.0];
+            material.emissive[..3].copy_from_slice(&pbr.emissive);
+        }
+        let material_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("Axiom material uniform"),
+            contents: bytemuck::bytes_of(&material),
+            usage: wgpu::BufferUsages::UNIFORM,
+        });
         let material_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Axiom material group"),
             layout: &pipeline.get_bind_group_layout(1),
@@ -227,6 +251,10 @@ impl GpuMesh {
                 wgpu::BindGroupEntry {
                     binding: 1,
                     resource: wgpu::BindingResource::Sampler(&sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: material_buffer.as_entire_binding(),
                 },
             ],
         });
@@ -265,6 +293,7 @@ pub struct Renderer3d {
     visible: Vec<Instance3d>,
     draws: Vec<(u32, u32, u32)>,
     culling: bool,
+    lighting: Lighting,
     timer: Option<GpuTimer>,
     stats: RenderStats,
 }
@@ -371,9 +400,20 @@ impl Renderer3d {
             visible: Vec::new(),
             draws: Vec::new(),
             culling: true,
+            lighting: Lighting::default(),
             timer,
             stats: RenderStats::default(),
         })
+    }
+
+    pub fn lighting(&self) -> Lighting {
+        self.lighting
+    }
+
+    pub fn set_lighting(&mut self, lighting: Lighting) -> Result<()> {
+        lighting.validate()?;
+        self.lighting = lighting;
+        Ok(())
     }
 
     pub fn stats(&self) -> RenderStats {
@@ -512,9 +552,13 @@ impl Renderer3d {
         let cull_ms = start.elapsed().as_secs_f64() * 1000.0;
         let encode_start = Instant::now();
         let [eye_x, eye_y, eye_z] = camera.eye;
+        let [lx, ly, lz] = self.lighting.direction;
+        let [r, g, b] = self.lighting.color;
         let uniform = CameraUniform {
             view_projection: view_projection.to_cols_array_2d(),
             eye: [eye_x, eye_y, eye_z, 1.0],
+            light_direction_intensity: [lx, ly, lz, self.lighting.intensity],
+            light_color: [r, g, b, 0.0],
         };
         self.gpu
             .queue

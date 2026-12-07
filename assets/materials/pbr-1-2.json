@@ -1,0 +1,19 @@
+{
+  "mesh": "models/sphere.obj",
+  "texture": "textures/white.ppm",
+  "tint": [
+    0.75,
+    0.32,
+    0.09,
+    1
+  ],
+  "pbr": {
+    "metallic": 1,
+    "roughness": 0.4,
+    "emissive": [
+      0,
+      0,
+      0
+    ]
+  }
+}

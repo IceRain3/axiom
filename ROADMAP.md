@@ -38,7 +38,8 @@ Milestones are goals, not release dates.
 - [x] Perspective 3D camera, typed mesh components, indexed cube instancing and depth buffer
 - [x] Basic directional lighting and interactive 3D sandbox
 - [x] 3D demo launched on Windows / NVIDIA RTX 5070
-- [ ] General mesh assets, full rotations, PBR and shadow passes
+- [x] Optional metallic/roughness PBR materials, directional light settings and material gallery
+- [ ] Shadow passes, environment lighting, normal maps and HDR postprocessing
 - [x] Headless translational box physics, contact impulses and rollback
 - [x] Optional physics visualization and reflected commands
 - [x] Physics demo launched on Windows / NVIDIA RTX 5070
@@ -67,6 +68,7 @@ Milestones are goals, not release dates.
 - [x] CPU phase timings, optional asynchronous GPU opaque-pass timestamps and editor stats
 - [x] 1k/10k/100k rendering stress viewer and headless culling benchmark
 - [x] Record initial Windows / RTX 5070 baseline and implement diagonal culling fast path
-- [ ] Validate optimized baseline, frame pacing and broader workloads
+- [x] Record v0.12.1 culling improvement and uncapped stress results on Windows
+- [ ] Benchmark broader workloads and adaptive culling
 - [ ] Agent-accessible debugging and profiling
 - [ ] Advanced editor features, plugin ecosystem and optional dynamic extension loading

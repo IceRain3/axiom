@@ -35,3 +35,7 @@ Renderer3d::new_with_asset uploads mesh and texture once; subsequent frames uplo
 ## v0.9 update
 
 Renderer3d now supports upload_asset and render_batches, with up to 16 additional GPU bundles and one shared instance buffer. Existing single-mesh calls remain compatible. See [scenes.md](scenes.md) for persistent asset references and multi-mesh scenes.
+
+## v0.13 update
+
+An optional `pbr` manifest block selects the metallic/roughness path; legacy manifests remain valid. See [materials.md](materials.md).

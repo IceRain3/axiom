@@ -45,7 +45,7 @@ The position will be approximately [60, 0]. See [the local protocol](docs/protoc
 
 ## Development status
 
-**Pre-alpha / v0.12.1 Performance Foundation.** The engine now has a model-independent agent session loop, exact command permissions, filtered context, event logs, independent finish checks and a replaceable model interface. An optional HTTP adapter supports compatible Chat Completions endpoints. The runtime and core have no model dependency.
+**Pre-alpha / v0.13 PBR Foundation.** The engine now has a model-independent agent session loop, exact command permissions, filtered context, event logs, independent finish checks and a replaceable model interface. An optional HTTP adapter supports compatible Chat Completions endpoints. The runtime and core have no model dependency.
 
 Try the scripted agent offline (PowerShell):
 
@@ -71,7 +71,7 @@ cargo run -p axiom-render --features gpu --release --example sandbox3d
 
 The scene contains 218 instanced cubes (floor tiles and rotating columns), a perspective camera, depth testing and directional lighting. Left/right orbit, up/down or +/- zoom, Space pauses, Home resets and Esc exits.
 
-See [rendering](docs/rendering.md) for the graphics architecture, feature flags and current limits. glTF, PBR, shadows, general rigid-body physics, arbitrary runtime schemas, parallel scheduling, live asynchronous agent orchestration, dynamic native plugins and advanced editor features remain planned.
+See [rendering](docs/rendering.md) for the graphics architecture, feature flags and current limits. glTF, environment lighting, shadow passes, general rigid-body physics, arbitrary runtime schemas, parallel scheduling, live asynchronous agent orchestration, dynamic native plugins and advanced editor features remain planned.
 
 ## Physics sandbox
 
@@ -97,6 +97,14 @@ cargo run -p axiom-cli --features scene -- scene validate assets/scenes/demo.jso
 ```
 
 A versioned scene document with two parent groups, 30 renderable child nodes, two distinct mesh/material batches and cached hierarchical transforms. See [scenes](docs/scenes.md) for editing and saving.
+
+## PBR material gallery
+
+```sh
+cargo run -p axiom-render --features gpu --release --example scene3d -- assets assets/scenes/materials.json
+```
+
+Nine spheres compare metallic and roughness values. J/K rotates the directional light, I/O changes intensity, Space pauses the camera. Existing assets without a pbr block retain legacy lighting. See [materials](docs/materials.md).
 
 ## Desktop editor
 

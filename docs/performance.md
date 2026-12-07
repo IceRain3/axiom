@@ -49,4 +49,18 @@ Single contributor-provided release-mode run, GPU NVIDIA GeForce RTX 5070; CPU m
 
 ## v0.12.1 follow-up
 
-Physics example is now physics_bench to avoid Cargo output-name collisions. Unrotated diagonal transforms use exact world AABB plane tests; rotated transforms retain the general local-plane algorithm. With culling off, original instance batches are uploaded directly (one upload per nonempty batch) rather than copied to the packing vector. Culling on retains a single packed upload. These changes are not yet benchmarked. Stress viewer V toggles the default presentation mode and Immediate or Mailbox when supported; actual mode is reported, and compositor/driver can still cap FPS. CPU phase values are means over presented frames in each reporting interval; render_call includes the entire render function, GPU is still the latest delayed sample. Changing count, camera, culling, presentation mode or size resets the reporting interval. Compare after warm-up at fixed settings. Editor behavior and default presentation are unchanged.
+Physics example is now physics_bench to avoid Cargo output-name collisions. Unrotated diagonal transforms use exact world AABB plane tests; rotated transforms retain the general local-plane algorithm. With culling off, original instance batches are uploaded directly (one upload per nonempty batch) rather than copied to the packing vector. Culling on retains a single packed upload. Initial follow-up measurements are recorded below. Stress viewer V toggles the default presentation mode and Immediate or Mailbox when supported; actual mode is reported, and compositor/driver can still cap FPS. CPU phase values are means over presented frames in each reporting interval; render_call includes the entire render function, GPU is still the latest delayed sample. Changing count, camera, culling, presentation mode or size resets the reporting interval. Compare after warm-up at fixed settings. Editor behavior and default presentation are unchanged.
+
+## Windows follow-up (v0.12.1)
+
+Contributor run on the same RTX 5070 system; CPU model and detailed environment remain unspecified. All 61 tests passed and the example-name collision disappeared.
+
+| Culling-only instances | v0.12.0 mean ms | v0.12.1 mean ms |
+|---:|---:|---:|
+| 1,000 | 0.018754 | 0.014261 |
+| 10,000 | 0.144272 | 0.129161 |
+| 100,000 | 1.444089 | 1.163017 |
+
+Physics mean tick ms (100/1,000/2,500 bodies): 0.011798 / 0.310553 / 1.090673. No solver changes in this follow-up.
+
+100,000 cube stress viewer (12 triangles per cube, one draw): Fifo stabilized at 75 FPS with mean acquisition around 12.6 ms and render-call time around 13.27 ms, resolving the earlier discrepancy between last-frame acquisition samples and interval FPS. Immediate mode reached 813.3 FPS peak observed interval. Across eight uncapped OFF intervals median FPS 807.25, cull/pack 0.0001 ms, acquire 0.63775 ms, encode/submit 0.5688 ms, render call 1.1942 ms, delayed GPU 0.7335 ms. Across three uncapped ON intervals median FPS 645.5, cull/pack 1.2484 ms, acquire 0.0139 ms, encode/submit 0.2338 ms, render call 1.4981 ms, delayed GPU 0.211 ms. Visible instances 32,652–32,989, uploaded bytes 2,612,160–2,639,120 compared with 8,000,000 OFF. Camera changed slightly; these are indicative samples, not controlled repeat trials. Culling reduces GPU work but CPU culling can limit throughput for cheap geometry. No general engine comparison or gameplay FPS claim. Keep culling configurable and evaluate adaptive policy on varied workloads later.

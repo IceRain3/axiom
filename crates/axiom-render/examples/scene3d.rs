@@ -2,6 +2,7 @@ use axiom_assets::{Asset, AssetStore};
 use axiom_core::{Error, Result};
 use axiom_render::{
     gpu3d::Renderer3d,
+    lighting::Lighting,
     scene3d::{Camera3d, Instance3d},
 };
 use axiom_scene::Scene;
@@ -30,6 +31,8 @@ struct Sandbox {
     angle: f32,
     distance: f32,
     paused: bool,
+    light_angle: f32,
+    light_intensity: f32,
     last: Instant,
     error: Option<Error>,
 }
@@ -70,6 +73,8 @@ impl Sandbox {
             angle: 0.7,
             distance: 19.0,
             paused: false,
+            light_angle: 0.5880026,
+            light_intensity: 3.0,
             last: Instant::now(),
             error: None,
         })
@@ -113,6 +118,11 @@ impl Sandbox {
             ],
             ..Camera3d::default()
         };
+        renderer.set_lighting(Lighting {
+            direction: [0.7211103 * self.light_angle.cos(), 1.0, 0.7211103 * self.light_angle.sin()],
+            intensity: self.light_intensity,
+            ..Lighting::default()
+        })?;
         renderer.render_batches(&batches, &camera)?;
         Ok(())
     }
@@ -128,9 +138,15 @@ impl Sandbox {
             KeyCode::Minus | KeyCode::NumpadSubtract | KeyCode::ArrowDown => {
                 self.distance = (self.distance / 0.9).min(100.0);
             }
+            KeyCode::KeyJ => self.light_angle -= 0.15,
+            KeyCode::KeyK => self.light_angle += 0.15,
+            KeyCode::KeyI => self.light_intensity = (self.light_intensity + 0.5).min(32.0),
+            KeyCode::KeyO => self.light_intensity = (self.light_intensity - 0.5).max(0.0),
             KeyCode::Home => {
                 self.angle = 0.7;
                 self.distance = 19.0;
+                self.light_angle = 0.5880026;
+                self.light_intensity = 3.0;
             }
             _ => {}
         }
@@ -143,7 +159,7 @@ impl ApplicationHandler for Sandbox {
             return;
         }
         let attributes = Window::default_attributes()
-            .with_title("AXIOM | Scene Sandbox")
+            .with_title("AXIOM | Scene Sandbox | J/K: light direction | I/O: intensity")
             .with_inner_size(LogicalSize::new(1280.0, 720.0));
         let result = event_loop
             .create_window(attributes)
