@@ -33,7 +33,9 @@ Milestones are goals, not release dates.
 - [ ] Verify live provider compatibility and model quality benchmarks
 - [x] Opt-in desktop stdio bridge with one outstanding request and shared live visual values
 - [x] Validated atomic visual patch, read-only observation and guarded last-edit undo
-- [ ] Verify live visual demo; scene/game/audio editing, screenshots and richer transactions
+- [x] Live visual edit accepted by Windows editor on RTX 5070; all 134 tests passed
+- [x] Live scene inspection and atomic node edit batches with revision guards and shared editor history
+- [ ] Verify live scene edits; project persistence, game/audio editing, screenshots and richer transactions
 - [ ] Multi-session lifecycle, durable history and asynchronous frame-safe transport
 - [ ] Fine-grained capability permissions, OS sandbox and extensible verification
 - [ ] Dynamic plugin creation and build/test integration

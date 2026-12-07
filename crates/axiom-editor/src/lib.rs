@@ -7,6 +7,8 @@ pub mod viewport;
 pub mod appearance;
 #[cfg(feature = "desktop")]
 pub mod live;
+#[cfg(feature = "desktop")]
+pub mod live_scene;
 
 use axiom_core::{Error, Result};
 use axiom_scene::{Document, Node, Scene, Transform};
@@ -62,6 +64,7 @@ pub struct Editor {
     redo: VecDeque<Document>,
     saved: Document,
     high_id: u32,
+    revision: u64,
 }
 
 fn remember(history: &mut VecDeque<Document>, document: Document) {
@@ -81,11 +84,16 @@ impl Editor {
             redo: VecDeque::new(),
             saved,
             high_id,
+            revision: 0,
         }
     }
 
     pub fn scene(&self) -> &Scene {
         &self.scene
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.revision
     }
 
     pub fn dirty(&self) -> bool {
@@ -105,7 +113,9 @@ impl Editor {
             return Ok(());
         }
         let previous = self.scene.document().clone();
+        let revision = self.revision.checked_add(1).ok_or_else(|| Error("scene revision exhausted".into()))?;
         self.scene.replace(document)?;
+        self.revision = revision;
         remember(&mut self.undo, previous);
         self.redo.clear();
         Ok(())
@@ -159,7 +169,9 @@ impl Editor {
             return Ok(());
         };
         let previous = self.scene.document().clone();
+        let revision = self.revision.checked_add(1).ok_or_else(|| Error("scene revision exhausted".into()))?;
         self.scene.replace(document)?;
+        self.revision = revision;
         self.undo.pop_back();
         remember(&mut self.redo, previous);
         Ok(())
@@ -170,7 +182,9 @@ impl Editor {
             return Ok(());
         };
         let previous = self.scene.document().clone();
+        let revision = self.revision.checked_add(1).ok_or_else(|| Error("scene revision exhausted".into()))?;
         self.scene.replace(document)?;
+        self.revision = revision;
         self.redo.pop_back();
         remember(&mut self.undo, previous);
         Ok(())
