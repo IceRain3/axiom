@@ -46,8 +46,10 @@ Milestones are goals, not release dates.
 - [x] Solo-light comparison controls, optional scene-linear HDR target, exposure, bloom and editor controls
 - [x] HDR viewer launched on RTX 5070 and all 73 tests passed; visual quality not established
 - [x] Procedural studio cubemaps, diffuse convolution, GGX roughness prefilter and editor IBL controls
-- [ ] Verify environment/post-processing quality and performance on desktop hardware
-- [ ] Cascaded shadows, external HDR environments, BRDF LUT, normal maps and advanced postprocessing
+- [x] Studio viewer launched on RTX 5070 and all 76 tests passed; visual quality not established
+- [x] Optional tangent-space normal textures, derivative tangent frame, material metadata and comparison scene
+- [ ] Verify environment/post-processing/normal map quality and performance on desktop hardware
+- [ ] Cascaded shadows, external HDR environments, BRDF LUT, normal-map mipmaps and advanced postprocessing
 - [x] Headless translational box physics, contact impulses and rollback
 - [x] Optional physics visualization and reflected commands
 - [x] Physics demo launched on Windows / NVIDIA RTX 5070

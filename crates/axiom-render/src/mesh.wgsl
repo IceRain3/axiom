@@ -29,6 +29,7 @@ struct Material {
     emissive: vec4<f32>,
 }
 @group(1) @binding(2) var<uniform> material: Material;
+@group(1) @binding(3) var normal_texture: texture_2d<f32>;
 
 struct VertexOut {
     @builtin(position) clip: vec4<f32>,
@@ -161,12 +162,46 @@ fn ambient_pbr(albedo: vec3<f32>, n: vec3<f32>, v: vec3<f32>) -> vec3<f32> {
         * camera.environment.y;
 }
 
+// Derivative tangent frame, including mirrored UV handedness.
+fn mapped_normal(in: VertexOut, n: vec3<f32>) -> vec3<f32> {
+    if material.parameters.w <= 0.0 || camera.environment_params.z < 0.5 {
+        return n;
+    }
+    let px = dpdx(in.world);
+    let py = dpdy(in.world);
+    let ux = dpdx(in.uv);
+    let uy = dpdy(in.uv);
+    let det = ux.x * uy.y - ux.y * uy.x;
+    if abs(det) < 1e-12 {
+        return n;
+    }
+    let handed = sign(det);
+    let raw_t = (px * uy.y - py * ux.y) * handed;
+    let raw_b = (py * ux.x - px * uy.x) * handed;
+    let tangent = raw_t - n * dot(n, raw_t);
+    let len2 = dot(tangent, tangent);
+    if len2 < 1e-20 {
+        return n;
+    }
+    let t = tangent * inverseSqrt(len2);
+    let cross_b = cross(n, t);
+    let b = cross_b * select(-1.0, 1.0, dot(cross_b, raw_b) >= 0.0);
+    let texel = textureSampleLevel(normal_texture, base_sampler, in.uv, 0.0).rgb * 2.0 - 1.0;
+    let strength = material.parameters.w;
+    let result = t * texel.x * strength + b * texel.y * strength * material.emissive.w + n * max(texel.z, 0.0);
+    if dot(result, result) < 1e-8 {
+        return n;
+    }
+    return normalize(result);
+}
+
 fn shade(in: VertexOut, hdr: bool) -> vec4<f32> {
-    let n = safe_normalize(in.normal);
+    let geometric_normal = safe_normalize(in.normal);
+    let n = mapped_normal(in, geometric_normal);
     let light = safe_normalize(camera.light_direction_intensity.xyz);
     let view = safe_normalize(camera.eye.xyz - in.world);
     let albedo = textureSample(base_color, base_sampler, in.uv).rgb * in.color.rgb;
-    let visibility = shadow_visibility(in.world, max(dot(n, light), 0.0));
+    let visibility = shadow_visibility(in.world, max(dot(geometric_normal, light), 0.0));
     let pbr = material.parameters.x > 0.5;
     let directional = camera.light_color.rgb * camera.light_direction_intensity.w;
     var linear: vec3<f32>;

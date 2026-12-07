@@ -1,0 +1,19 @@
+{
+  "mesh": "models/shadow-floor.obj",
+  "texture": "textures/white.ppm",
+  "tint": [
+    0.6,
+    0.48,
+    0.32,
+    1
+  ],
+  "pbr": {
+    "metallic": 0,
+    "roughness": 0.36
+  },
+  "normal_map": {
+    "texture": "textures/tile-normal.ppm",
+    "strength": 1,
+    "flip_y": false
+  }
+}

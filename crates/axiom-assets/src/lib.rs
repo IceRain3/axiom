@@ -79,6 +79,25 @@ impl PbrMaterial {
     }
 }
 
+/// Tangent-space normal texture, sampled in linear color space.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NormalMap {
+    pub texture: String,
+    pub strength: f32,
+    #[serde(default)]
+    pub flip_y: bool,
+}
+
+impl NormalMap {
+    pub fn validate(&self) -> Result<()> {
+        if self.texture.is_empty() || !(0.0..=2.0).contains(&self.strength) {
+            return Err(Error("invalid normal map settings".into()));
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Manifest {
@@ -87,12 +106,15 @@ pub struct Manifest {
     pub tint: [f32; 4],
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pbr: Option<PbrMaterial>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub normal_map: Option<NormalMap>,
 }
 
 #[derive(Debug)]
 pub struct Asset {
     pub mesh: Mesh,
     pub texture: Texture,
+    pub normal_texture: Option<Texture>,
     pub material: Manifest,
 }
 
@@ -104,6 +126,9 @@ pub struct AssetInfo {
     pub texture_size: [u32; 2],
     pub tint: [f32; 4],
     pub pbr: Option<PbrMaterial>,
+    pub normal_texture_size: Option<[u32; 2]>,
+    pub normal_strength: Option<f32>,
+    pub normal_flip_y: Option<bool>,
 }
 
 impl Asset {
@@ -115,6 +140,9 @@ impl Asset {
             texture_size: [self.texture.width, self.texture.height],
             tint: self.material.tint,
             pbr: self.material.pbr,
+            normal_texture_size: self.normal_texture.as_ref().map(|t| [t.width, t.height]),
+            normal_strength: self.material.normal_map.as_ref().map(|m| m.strength),
+            normal_flip_y: self.material.normal_map.as_ref().map(|m| m.flip_y),
         }
     }
 }
@@ -151,6 +179,13 @@ impl AssetStore {
         let texture_path = import::resolve(&root, Path::new(&material.texture))?;
         let mesh = decode_mesh(&import::read(&mesh_path, 8 * 1024 * 1024)?)?;
         let texture = decode_texture(&import::read(&texture_path, 16 * 1024 * 1024)?)?;
+        let normal_texture = if let Some(normal) = &material.normal_map {
+            normal.validate()?;
+            let path = import::resolve(&root, Path::new(&normal.texture))?;
+            Some(decode_texture(&import::read(&path, 16 * 1024 * 1024)?)?)
+        } else {
+            None
+        };
         let id = self
             .next_id
             .checked_add(1)
@@ -160,6 +195,7 @@ impl AssetStore {
             Arc::new(Asset {
                 mesh,
                 texture,
+                normal_texture,
                 material,
             }),
         );
@@ -235,6 +271,7 @@ mod tests {
         let info = &store.list()[0];
         assert!(info.triangles > 0);
         assert!(info.pbr.is_none());
+        assert!(info.normal_texture_size.is_none());
         assert_eq!(info.texture_size, [8, 8]);
         assert!(store
             .load(Path::new(ROOT), Path::new("../Cargo.toml"))
@@ -271,6 +308,28 @@ mod tests {
         }
         .validate()
         .is_err());
+    }
+
+    #[test]
+    fn imports_normal_map_and_reports_metadata() {
+        let mut store = AssetStore::default();
+        let id = store.load(Path::new(ROOT), Path::new("materials/normal-tile.json")).unwrap();
+        let asset = store.get(id).unwrap();
+        let normal = asset.normal_texture.as_ref().unwrap();
+        assert_eq!([normal.width, normal.height], [64, 64]);
+        assert_eq!(asset.mesh.indices.len(), 6);
+        assert_eq!(store.list()[0].normal_strength, Some(1.0));
+        assert_eq!(store.list()[0].normal_texture_size, Some([64, 64]));
+        assert_eq!(store.list()[0].normal_flip_y, Some(false));
+    }
+
+    #[test]
+    fn rejects_invalid_normal_map_parameters() {
+        let settings = NormalMap { texture: "textures/tile-normal.ppm".into(), strength: 1.0, flip_y: false };
+        assert!(settings.validate().is_ok());
+        assert!(NormalMap { strength: f32::NAN, ..settings.clone() }.validate().is_err());
+        assert!(NormalMap { strength: 2.1, ..settings.clone() }.validate().is_err());
+        assert!(NormalMap { texture: String::new(), ..settings }.validate().is_err());
     }
 
     #[test]

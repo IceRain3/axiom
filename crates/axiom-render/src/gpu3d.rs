@@ -230,38 +230,44 @@ impl GpuMesh {
         });
         let white = Texture::white();
         let texture = asset.map_or(&white, |asset| &asset.texture);
-        texture.validate()?;
-        let size = wgpu::Extent3d {
-            width: texture.width,
-            height: texture.height,
-            depth_or_array_layers: 1,
+        let upload = |texture: &Texture, format: wgpu::TextureFormat| -> Result<wgpu::TextureView> {
+            texture.validate()?;
+            let size = wgpu::Extent3d {
+                width: texture.width,
+                height: texture.height,
+                depth_or_array_layers: 1,
+            };
+            let gpu_texture = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("Axiom base color texture"),
+                size,
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            });
+            gpu.queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &gpu_texture,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                &texture.rgba,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(texture.width * 4),
+                    rows_per_image: Some(texture.height),
+                },
+                size,
+            );
+            Ok(gpu_texture.create_view(&Default::default()))
         };
-        let gpu_texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("Axiom base color texture"),
-            size,
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8UnormSrgb,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-        });
-        gpu.queue.write_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture: &gpu_texture,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            &texture.rgba,
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(texture.width * 4),
-                rows_per_image: Some(texture.height),
-            },
-            size,
-        );
-        let texture_view = gpu_texture.create_view(&Default::default());
+        let texture_view = upload(texture, wgpu::TextureFormat::Rgba8UnormSrgb)?;
+        let neutral = Texture { width: 1, height: 1, rgba: vec![128, 128, 255, 255] };
+        let normal = asset.and_then(|asset| asset.normal_texture.as_ref());
+        let normal_view = upload(normal.unwrap_or(&neutral), wgpu::TextureFormat::Rgba8Unorm)?;
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             address_mode_u: wgpu::AddressMode::Repeat,
             address_mode_v: wgpu::AddressMode::Repeat,
@@ -277,6 +283,14 @@ impl GpuMesh {
             pbr.validate()?;
             material.parameters = [1.0, pbr.metallic, pbr.roughness, 0.0];
             material.emissive[..3].copy_from_slice(&pbr.emissive);
+        }
+        if let Some(settings) = asset.and_then(|asset| asset.material.normal_map.as_ref()) {
+            settings.validate()?;
+            if normal.is_none() {
+                return Err(Error("missing normal texture".into()));
+            }
+            material.parameters[3] = settings.strength;
+            material.emissive[3] = if settings.flip_y { -1.0 } else { 1.0 };
         }
         let material_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("Axiom material uniform"),
@@ -298,6 +312,10 @@ impl GpuMesh {
                 wgpu::BindGroupEntry {
                     binding: 2,
                     resource: material_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::TextureView(&normal_view),
                 },
             ],
         });
@@ -344,6 +362,7 @@ pub struct Renderer3d {
     culling: bool,
     lighting: Lighting,
     environment: EnvironmentSettings,
+    normal_mapping: bool,
     local_lights: Vec<LocalLight>,
     shadows: ShadowSettings,
     shadow_map: ShadowMap,
@@ -439,6 +458,7 @@ impl Renderer3d {
                 texture(0, wgpu::TextureSampleType::Float { filterable: true }),
                 sampler(1, wgpu::SamplerBindingType::Filtering),
                 uniform(2, wgpu::ShaderStages::FRAGMENT),
+                texture(3, wgpu::TextureSampleType::Float { filterable: true }),
             ],
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -547,12 +567,21 @@ impl Renderer3d {
             culling: true,
             lighting: Lighting::default(),
             environment: EnvironmentSettings::default(),
+            normal_mapping: true,
             local_lights: Vec::new(),
             shadows: ShadowSettings::default(),
             shadow_map,
             timer,
             stats: RenderStats::default(),
         })
+    }
+
+    pub fn set_normal_mapping(&mut self, enabled: bool) {
+        self.normal_mapping = enabled;
+    }
+
+    pub fn normal_mapping(&self) -> bool {
+        self.normal_mapping
     }
 
     pub fn environment(&self) -> EnvironmentSettings {
@@ -783,7 +812,7 @@ impl Renderer3d {
                 sin,
                 cos,
             ],
-            environment_params: [RADIANCE_SCALE, (SPECULAR_LEVELS - 1) as f32, 0.0, 0.0],
+            environment_params: [RADIANCE_SCALE, (SPECULAR_LEVELS - 1) as f32, if self.normal_mapping { 1.0 } else { 0.0 }, 0.0],
         };
         self.gpu
             .queue

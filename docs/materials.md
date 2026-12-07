@@ -40,3 +40,7 @@ The optional HDR path sums scene-linear contributions and applies exposure and t
 ## v0.17 update
 
 Optional studio environment lighting replaces the constant ambient approximation for PBR materials with diffuse irradiance and roughness-dependent specular cubemap sampling. See [environment.md](environment.md).
+
+## v0.18 update
+
+The optional `normal_map` manifest block adds tangent-space detail to legacy and PBR materials. See [normal-maps.md](normal-maps.md).

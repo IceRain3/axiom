@@ -64,6 +64,7 @@ struct Desktop {
     light_rig: LightRig,
     post: PostSettings,
     environment: EnvironmentSettings,
+    normal_mapping: bool,
     local_enabled: bool,
     frame_ms: f64,
     last_frame: Instant,
@@ -137,6 +138,7 @@ impl Desktop {
             light_rig: LightRig::default(),
             post: PostSettings::default(),
             environment: EnvironmentSettings::default(),
+            normal_mapping: true,
             local_enabled: true,
             frame_ms: 0.0,
             last_frame: Instant::now(),
@@ -507,6 +509,7 @@ impl Desktop {
                 ui.separator();
                 ui.checkbox(&mut self.show_performance, "Stats");
                 ui.checkbox(&mut self.shadows, "Shadows");
+                ui.checkbox(&mut self.normal_mapping, "Normal maps");
                 ui.checkbox(&mut self.environment.enabled, "IBL");
                 if self.environment.enabled {
                     ui.add(
@@ -873,6 +876,7 @@ impl Desktop {
         renderer.set_culling(self.culling);
         renderer.set_post_settings(self.post)?;
         renderer.set_environment(self.environment)?;
+        renderer.set_normal_mapping(self.normal_mapping);
         renderer.set_lighting(self.light_rig.directional)?;
         renderer.set_local_lights(if self.local_enabled {
             &self.light_rig.local

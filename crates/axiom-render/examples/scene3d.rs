@@ -41,6 +41,7 @@ struct Sandbox {
     demo_hdr: bool,
     demo_ibl: bool,
     environment: EnvironmentSettings,
+    normal_mapping: bool,
     light_angle: f32,
     light_intensity: f32,
     shadows: bool,
@@ -100,6 +101,7 @@ impl Sandbox {
             },
             demo_hdr: hdr,
             demo_ibl: ibl,
+            normal_mapping: true,
             environment: EnvironmentSettings {
                 enabled: ibl,
                 ..Default::default()
@@ -164,6 +166,7 @@ impl Sandbox {
         })?;
         renderer.set_post_settings(self.post)?;
         renderer.set_environment(self.environment)?;
+        renderer.set_normal_mapping(self.normal_mapping);
         renderer.set_shadows(ShadowSettings {
             enabled: self.shadows,
             ..ShadowSettings::default()
@@ -182,7 +185,8 @@ impl Sandbox {
                 format!("all {}", self.rig.local.len())
             };
             window.set_title(&format!(
-                "AXIOM | IBL {} | HDR {} | Bloom {} | EV {:+.1} | Lights {} | E: IBL, N/M: rotate",
+                "AXIOM | Normal {} | IBL {} | HDR {} | Bloom {} | EV {:+.1} | Lights {} | G: normal, J/K: sun",
+                if self.normal_mapping { "ON" } else { "OFF" },
                 if self.environment.enabled {
                     "ON"
                 } else {
@@ -219,6 +223,7 @@ impl Sandbox {
                 self.local_enabled = !self.local_enabled;
                 eprintln!("Local lights: {}", self.local_enabled);
             }
+            KeyCode::KeyG => self.normal_mapping = !self.normal_mapping,
             KeyCode::KeyE => self.environment.enabled = !self.environment.enabled,
             KeyCode::KeyN => {
                 self.environment.rotation_degrees =
@@ -268,6 +273,7 @@ impl Sandbox {
                     enabled: self.demo_ibl,
                     ..Default::default()
                 };
+                self.normal_mapping = true;
                 self.paused = self.demo_hdr;
                 self.shadows = !self.demo_hdr;
                 self.light_angle = 0.0;
@@ -345,6 +351,7 @@ impl ApplicationHandler for Sandbox {
                             | KeyCode::KeyH
                             | KeyCode::KeyB
                             | KeyCode::KeyE
+                            | KeyCode::KeyG
                     ) || !event.repeat
                     {
                         self.key(key);

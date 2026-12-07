@@ -202,6 +202,6 @@ mod tests {
         assert_eq!(sharp.len(), 8 * 8 * 6 * 4);
         assert_ne!(sharp, rough);
         assert_eq!(rough, bake_level(8, Some(0.85)).unwrap());
-        assert!(sharp.chunks_exact(4).all(|pixel| pixel[3] == 255));
+        assert!(sharp.as_chunks::<4>().0.iter().all(|pixel| pixel[3] == 255));
     }
 }

@@ -45,7 +45,7 @@ The position will be approximately [60, 0]. See [the local protocol](docs/protoc
 
 ## Development status
 
-**Pre-alpha / v0.17 Studio Environment Lighting.** The engine now has a model-independent agent session loop, exact command permissions, filtered context, event logs, independent finish checks and a replaceable model interface. An optional HTTP adapter supports compatible Chat Completions endpoints. The runtime and core have no model dependency.
+**Pre-alpha / v0.18 Normal Mapping.** The engine now has a model-independent agent session loop, exact command permissions, filtered context, event logs, independent finish checks and a replaceable model interface. An optional HTTP adapter supports compatible Chat Completions endpoints. The runtime and core have no model dependency.
 
 Try the scripted agent offline (PowerShell):
 
@@ -137,6 +137,14 @@ cargo run -p axiom-render --features gpu --release --example scene3d -- assets a
 ```
 
 Four spheres compare polished, satin and rough metal against a dielectric reference under a baked procedural studio environment. E toggles environment lighting, N/M rotate the environment, and Home resets. See [environment lighting](docs/environment.md).
+
+## Normal maps
+
+```sh
+cargo run -p axiom-render --features gpu --release --example scene3d -- assets assets/scenes/normal-maps.json assets/lighting/normal-maps.json --hdr
+```
+
+Two identical two-triangle planes use the same material except for a tangent-space normal map on the right. G toggles normal mapping, J/K rotates the light. The editor has a Normal maps toggle. See [normal maps](docs/normal-maps.md).
 
 ## Desktop editor
 
