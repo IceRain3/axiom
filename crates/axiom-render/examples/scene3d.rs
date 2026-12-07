@@ -100,7 +100,10 @@ impl Sandbox {
             },
             demo_hdr: hdr,
             demo_ibl: ibl,
-            environment: EnvironmentSettings { enabled: ibl, ..Default::default() },
+            environment: EnvironmentSettings {
+                enabled: ibl,
+                ..Default::default()
+            },
             shadows: !hdr,
             last: Instant::now(),
             error: None,
@@ -180,7 +183,11 @@ impl Sandbox {
             };
             window.set_title(&format!(
                 "AXIOM | IBL {} | HDR {} | Bloom {} | EV {:+.1} | Lights {} | E: IBL, N/M: rotate",
-                if self.environment.enabled { "ON" } else { "OFF" },
+                if self.environment.enabled {
+                    "ON"
+                } else {
+                    "OFF"
+                },
                 if self.post.enabled { "ON" } else { "OFF" },
                 if self.post.bloom_active() {
                     "ON"
@@ -213,8 +220,14 @@ impl Sandbox {
                 eprintln!("Local lights: {}", self.local_enabled);
             }
             KeyCode::KeyE => self.environment.enabled = !self.environment.enabled,
-            KeyCode::KeyN => self.environment.rotation_degrees = (self.environment.rotation_degrees - 15.0).rem_euclid(360.0),
-            KeyCode::KeyM => self.environment.rotation_degrees = (self.environment.rotation_degrees + 15.0).rem_euclid(360.0),
+            KeyCode::KeyN => {
+                self.environment.rotation_degrees =
+                    (self.environment.rotation_degrees - 15.0).rem_euclid(360.0)
+            }
+            KeyCode::KeyM => {
+                self.environment.rotation_degrees =
+                    (self.environment.rotation_degrees + 15.0).rem_euclid(360.0)
+            }
             KeyCode::KeyH => self.post.enabled = !self.post.enabled,
             KeyCode::KeyB => self.post.bloom = !self.post.bloom,
             KeyCode::KeyU => self.post.exposure_ev = (self.post.exposure_ev + 0.5).min(4.0),
@@ -251,7 +264,10 @@ impl Sandbox {
                     ..Default::default()
                 };
                 self.solo_light = None;
-                self.environment = EnvironmentSettings { enabled: self.demo_ibl, ..Default::default() };
+                self.environment = EnvironmentSettings {
+                    enabled: self.demo_ibl,
+                    ..Default::default()
+                };
                 self.paused = self.demo_hdr;
                 self.shadows = !self.demo_hdr;
                 self.light_angle = 0.0;
@@ -378,7 +394,11 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
             Path::new(scene),
             LightRig::load(Path::new(lights))?,
         ),
-        _ => return Err("usage: scene3d [asset-root scene.json [lights.json]] [--hdr] [--ibl]".into()),
+        _ => {
+            return Err(
+                "usage: scene3d [asset-root scene.json [lights.json]] [--hdr] [--ibl]".into(),
+            )
+        }
     };
     let mut sandbox = Sandbox::new(root, scene, rig, hdr, ibl)?;
     EventLoop::new()?.run_app(&mut sandbox)?;

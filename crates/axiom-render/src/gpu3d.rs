@@ -777,7 +777,12 @@ impl Renderer3d {
             ],
             local_count: [self.local_lights.len() as u32, 0, 0, 0],
             local_lights,
-            environment: [if self.environment.enabled { 1.0 } else { 0.0 }, self.environment.intensity, sin, cos],
+            environment: [
+                if self.environment.enabled { 1.0 } else { 0.0 },
+                self.environment.intensity,
+                sin,
+                cos,
+            ],
             environment_params: [RADIANCE_SCALE, (SPECULAR_LEVELS - 1) as f32, 0.0, 0.0],
         };
         self.gpu

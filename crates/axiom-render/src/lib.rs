@@ -1,11 +1,11 @@
 //! Inspectable 2D and 3D rendering with native frame extraction.
 #![forbid(unsafe_code)]
 
+pub mod environment;
 #[cfg(feature = "gpu")]
 pub mod gpu;
 #[cfg(feature = "gpu")]
 pub mod gpu3d;
-pub mod environment;
 pub mod lighting;
 pub mod postprocess;
 pub mod shadows;

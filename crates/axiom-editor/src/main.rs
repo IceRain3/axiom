@@ -509,8 +509,18 @@ impl Desktop {
                 ui.checkbox(&mut self.shadows, "Shadows");
                 ui.checkbox(&mut self.environment.enabled, "IBL");
                 if self.environment.enabled {
-                    ui.add(egui::DragValue::new(&mut self.environment.intensity).speed(0.05).range(0.0..=4.0).prefix("IBL "));
-                    ui.add(egui::DragValue::new(&mut self.environment.rotation_degrees).speed(1.0).range(-360.0..=360.0).suffix("°"));
+                    ui.add(
+                        egui::DragValue::new(&mut self.environment.intensity)
+                            .speed(0.05)
+                            .range(0.0..=4.0)
+                            .prefix("IBL "),
+                    );
+                    ui.add(
+                        egui::DragValue::new(&mut self.environment.rotation_degrees)
+                            .speed(1.0)
+                            .range(-360.0..=360.0)
+                            .suffix("°"),
+                    );
                 }
                 ui.checkbox(&mut self.post.enabled, "HDR");
                 if self.post.enabled {

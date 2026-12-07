@@ -113,15 +113,21 @@ fn convolve(n: Vec3, roughness: Option<f32>, radiance: impl Fn(Vec3) -> Vec3) ->
 }
 
 fn encode(color: Vec3) -> [u8; 4] {
-    let [r, g, b] = (color / RADIANCE_SCALE).clamp(Vec3::ZERO, Vec3::ONE).to_array();
-    [(r * 255.0).round() as u8, (g * 255.0).round() as u8, (b * 255.0).round() as u8, 255]
+    let [r, g, b] = (color / RADIANCE_SCALE)
+        .clamp(Vec3::ZERO, Vec3::ONE)
+        .to_array();
+    [
+        (r * 255.0).round() as u8,
+        (g * 255.0).round() as u8,
+        (b * 255.0).round() as u8,
+        255,
+    ]
 }
 
 /// Six tightly packed RGBA8 linear faces, in GPU layer order. Values represent
 /// radiance in 0..RADIANCE_SCALE; this bounded encoding avoids an extra dependency.
 pub fn bake_level(size: u32, roughness: Option<f32>) -> Result<Vec<u8>> {
-    if !(1..=SPECULAR_SIZE).contains(&size)
-        || roughness.is_some_and(|r| !(0.0..=1.0).contains(&r))
+    if !(1..=SPECULAR_SIZE).contains(&size) || roughness.is_some_and(|r| !(0.0..=1.0).contains(&r))
     {
         return Err(Error("invalid environment bake parameters".into()));
     }
@@ -131,7 +137,11 @@ pub fn bake_level(size: u32, roughness: Option<f32>) -> Result<Vec<u8>> {
             for x in 0..size {
                 let u = (x as f32 + 0.5) * 2.0 / size as f32 - 1.0;
                 let v = (y as f32 + 0.5) * 2.0 / size as f32 - 1.0;
-                pixels.extend_from_slice(&encode(convolve(direction(face, u, v), roughness, studio)));
+                pixels.extend_from_slice(&encode(convolve(
+                    direction(face, u, v),
+                    roughness,
+                    studio,
+                )));
             }
         }
     }
@@ -147,8 +157,18 @@ mod tests {
         let settings = EnvironmentSettings::default();
         assert!(!settings.enabled);
         assert!(settings.validate().is_ok());
-        assert!(EnvironmentSettings { intensity: f32::NAN, ..settings }.validate().is_err());
-        assert!(EnvironmentSettings { rotation_degrees: 361.0, ..settings }.validate().is_err());
+        assert!(EnvironmentSettings {
+            intensity: f32::NAN,
+            ..settings
+        }
+        .validate()
+        .is_err());
+        assert!(EnvironmentSettings {
+            rotation_degrees: 361.0,
+            ..settings
+        }
+        .validate()
+        .is_err());
         assert!(bake_level(0, None).is_err());
         assert!(bake_level(65, None).is_err());
         assert!(bake_level(4, Some(-1.0)).is_err());
@@ -159,14 +179,22 @@ mod tests {
         let color = Vec3::new(0.2, 1.0, 3.0);
         for n in [Vec3::X, Vec3::Y, -Vec3::Z] {
             for roughness in [None, Some(0.0), Some(0.4), Some(1.0)] {
-                assert!((convolve(n, roughness, |_| color) - color).abs().max_element() < 1e-5);
+                assert!(
+                    (convolve(n, roughness, |_| color) - color)
+                        .abs()
+                        .max_element()
+                        < 1e-5
+                );
             }
         }
     }
 
     #[test]
     fn cube_order_and_bake_are_deterministic() {
-        for (face, expected) in [Vec3::X, -Vec3::X, Vec3::Y, -Vec3::Y, Vec3::Z, -Vec3::Z].into_iter().enumerate() {
+        for (face, expected) in [Vec3::X, -Vec3::X, Vec3::Y, -Vec3::Y, Vec3::Z, -Vec3::Z]
+            .into_iter()
+            .enumerate()
+        {
             assert_eq!(direction(face, 0.0, 0.0), expected);
         }
         let sharp = bake_level(8, Some(0.0)).unwrap();

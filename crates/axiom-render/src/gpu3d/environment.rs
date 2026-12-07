@@ -19,14 +19,28 @@ impl EnvironmentMaps {
             mipmap_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
-        Ok(Self { specular, diffuse, sampler })
+        Ok(Self {
+            specular,
+            diffuse,
+            sampler,
+        })
     }
 }
 
-fn cube(device: &wgpu::Device, queue: &wgpu::Queue, side: u32, levels: u32, specular: bool) -> Result<wgpu::TextureView> {
+fn cube(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    side: u32,
+    levels: u32,
+    specular: bool,
+) -> Result<wgpu::TextureView> {
     let texture = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("Axiom baked environment"),
-        size: wgpu::Extent3d { width: side, height: side, depth_or_array_layers: 6 },
+        size: wgpu::Extent3d {
+            width: side,
+            height: side,
+            depth_or_array_layers: 6,
+        },
         mip_level_count: levels,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
@@ -51,7 +65,11 @@ fn cube(device: &wgpu::Device, queue: &wgpu::Queue, side: u32, levels: u32, spec
                 bytes_per_row: Some(size * 4),
                 rows_per_image: Some(size),
             },
-            wgpu::Extent3d { width: size, height: size, depth_or_array_layers: 6 },
+            wgpu::Extent3d {
+                width: size,
+                height: size,
+                depth_or_array_layers: 6,
+            },
         );
     }
     Ok(texture.create_view(&wgpu::TextureViewDescriptor {
