@@ -189,10 +189,7 @@ mod tests {
         world.set_custom(b, "health", json!(70)).unwrap();
         assert!(world.set_custom(b, "health", json!("bad")).is_err());
         assert_eq!(world.get_component(b, "health").unwrap(), json!(70));
-        assert_eq!(
-            world.query(&["health".into()], 1, 1).unwrap(),
-            (2, vec![b])
-        );
+        assert_eq!(world.query(&["health".into()], 1, 1).unwrap(), (2, vec![b]));
         world.despawn(a).unwrap();
         assert_eq!(
             world.components().column::<i64>("health").unwrap().get(b),
@@ -240,8 +237,12 @@ mod tests {
     #[test]
     fn invalid_registration_and_checkpoint_limits() {
         let mut world = World::default();
-        assert!(world.register_kind("position", ComponentKind::Bool).is_err());
-        assert!(world.register_kind("bad name", ComponentKind::Bool).is_err());
+        assert!(world
+            .register_kind("position", ComponentKind::Bool)
+            .is_err());
+        assert!(world
+            .register_kind("bad name", ComponentKind::Bool)
+            .is_err());
         world.register_kind("tag", ComponentKind::Bool).unwrap();
         assert!(world.register_kind("tag", ComponentKind::I64).is_err());
         for _ in 0..MAX_CHECKPOINTS {

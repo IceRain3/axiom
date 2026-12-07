@@ -184,7 +184,9 @@ impl Components {
 
     pub fn register_kind(&mut self, name: &str, kind: ComponentKind) -> Result<()> {
         match kind {
-            ComponentKind::Bool => self.register(name, json!({"type": "boolean"}), |_: &bool| Ok(())),
+            ComponentKind::Bool => {
+                self.register(name, json!({"type": "boolean"}), |_: &bool| Ok(()))
+            }
             ComponentKind::I64 => self.register(name, json!({"type": "integer"}), |_: &i64| Ok(())),
             ComponentKind::F64 => self.register(name, json!({"type": "number"}), |v: &f64| {
                 if v.is_finite() {
