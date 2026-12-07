@@ -125,7 +125,9 @@ impl World {
 
 fn validate_name(name: &str) -> Result<()> {
     if name.trim().is_empty() || name.chars().count() > 128 {
-        return Err(Error("name must contain 1..=128 non-blank characters".into()));
+        return Err(Error(
+            "name must contain 1..=128 non-blank characters".into(),
+        ));
     }
     Ok(())
 }
@@ -135,7 +137,9 @@ fn validate_vector(value: [f64; 2]) -> Result<()> {
         .iter()
         .any(|v| !v.is_finite() || v.abs() > MAX_INPUT_COORD)
     {
-        return Err(Error("vector values must be finite and within +/-1e9".into()));
+        return Err(Error(
+            "vector values must be finite and within +/-1e9".into(),
+        ));
     }
     Ok(())
 }

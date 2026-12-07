@@ -152,12 +152,12 @@ pub(crate) fn register(context: &mut PluginContext) -> Result<()> {
         "set_component",
         "Set a component field. See world.components for available fields.",
         json!({"type": "object", "required": ["id", "component", "value"],
-            "additionalProperties": false,
-            "properties": {"id": id, "component": {"enum": ["name", "position", "velocity"]}, "value": {}},
-            "allOf": [
-                {"if": {"properties": {"component": {"const": "name"}}}, "then": {"properties": {"value": name}}},
-                {"if": {"properties": {"component": {"enum": ["position", "velocity"]}}}, "then": {"properties": {"value": vector}}}
-            ]}),
+        "additionalProperties": false,
+        "properties": {"id": id, "component": {"enum": ["name", "position", "velocity"]}, "value": {}},
+        "allOf": [
+            {"if": {"properties": {"component": {"const": "name"}}}, "then": {"properties": {"value": name}}},
+            {"if": {"properties": {"component": {"enum": ["position", "velocity"]}}}, "then": {"properties": {"value": vector}}}
+        ]}),
         ack,
         |world, input: SetComponent| {
             match input.component.as_str() {
@@ -187,7 +187,9 @@ pub(crate) fn register(context: &mut PluginContext) -> Result<()> {
             let entities = world.entities();
             let start = input.offset.min(entities.len());
             let end = start.saturating_add(input.limit).min(entities.len());
-            Ok(json!({"tick": world.tick(), "total": entities.len(), "entities": &entities[start..end]}))
+            Ok(
+                json!({"tick": world.tick(), "total": entities.len(), "entities": &entities[start..end]}),
+            )
         },
     )?;
     command(
@@ -211,7 +213,9 @@ pub(crate) fn register(context: &mut PluginContext) -> Result<()> {
         json!({"type": "object", "required": ["tick", "fixed_dt", "entities"],
             "properties": {"tick": {"type": "integer"}, "fixed_dt": {"type": "number"}, "entities": {"type": "integer"}}}),
         |world, _: Empty| {
-            Ok(json!({"tick": world.tick(), "fixed_dt": FIXED_DT, "entities": world.entities().len()}))
+            Ok(
+                json!({"tick": world.tick(), "fixed_dt": FIXED_DT, "entities": world.entities().len()}),
+            )
         },
     )
 }
