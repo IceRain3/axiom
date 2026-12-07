@@ -91,7 +91,10 @@ pub struct Overlap {
 }
 
 fn position(value: [f32; 3]) -> Result<DVec3> {
-    if value.iter().any(|v| !(-MAX_POSITION..=MAX_POSITION).contains(v)) {
+    if value
+        .iter()
+        .any(|v| !(-MAX_POSITION..=MAX_POSITION).contains(v))
+    {
         return Err(Error("invalid query position".into()));
     }
     Ok(Vec3::from_array(value).as_dvec3())
@@ -203,7 +206,9 @@ fn cast(
                     radius as f32,
                     body,
                 )
-                .map(|(fraction, normal)| (f64::from(fraction) * f64::from(distance), normal.as_dvec3())),
+                .map(|(fraction, normal)| {
+                    (f64::from(fraction) * f64::from(distance), normal.as_dvec3())
+                }),
             }
         };
         let Some((t, normal)) = contact else {
@@ -212,9 +217,10 @@ fn cast(
         if t > f64::from(distance) {
             continue;
         }
-        if best.as_ref().is_none_or(|hit| {
-            t.total_cmp(&hit.distance).then(id.cmp(&hit.id)).is_lt()
-        }) {
+        if best
+            .as_ref()
+            .is_none_or(|hit| t.total_cmp(&hit.distance).then(id.cmp(&hit.id)).is_lt())
+        {
             best = Some(Hit {
                 id,
                 distance: t,
@@ -238,7 +244,14 @@ pub fn raycast(world: &World, query: Ray) -> Result<Option<Hit>> {
 pub fn sphere_cast(world: &World, query: SphereCast) -> Result<Option<Hit>> {
     let origin = position(query.origin)?;
     let dir = direction(query.direction, query.distance)?;
-    cast(world, origin, dir, query.distance, radius(query.radius)?, query.filter)
+    cast(
+        world,
+        origin,
+        dir,
+        query.distance,
+        radius(query.radius)?,
+        query.filter,
+    )
 }
 
 /// Count all touching/intersecting colliders; return the lowest IDs up to limit.
@@ -262,11 +275,16 @@ pub fn overlap_sphere(world: &World, query: SphereOverlap) -> Result<Overlap> {
             }
         }
     }
-    Ok(Overlap { total, ids: ids.into_sorted_vec() })
+    Ok(Overlap {
+        total,
+        ids: ids.into_sorted_vec(),
+    })
 }
 
 fn world(services: &Services) -> Result<&World> {
-    services.get::<World>().ok_or_else(|| Error("missing world".into()))
+    services
+        .get::<World>()
+        .ok_or_else(|| Error("missing world".into()))
 }
 
 fn parse<T: serde::de::DeserializeOwned>(input: Value) -> Result<T> {
@@ -283,7 +301,7 @@ pub(crate) fn register(context: &mut PluginContext) -> Result<()> {
     let mut ray = json!({"type":"object","additionalProperties":false,"required":["origin","direction","distance"],
         "properties":{"origin":vector,"direction":vector,"distance":{"type":"number","minimum":0.001,"maximum":MAX_DISTANCE},"filter":filter}});
     let mut sphere = ray.clone();
-    sphere["required"] = json!(["origin","direction","distance","radius"]);
+    sphere["required"] = json!(["origin", "direction", "distance", "radius"]);
     sphere["properties"]["radius"] = radius.clone();
     let hit = json!({"anyOf":[{"type":"null"},{"type":"object","additionalProperties":false,
         "required":["id","distance","position","normal","initial_overlap"],"properties":{
@@ -291,12 +309,20 @@ pub(crate) fn register(context: &mut PluginContext) -> Result<()> {
             "position":{"type":"array","minItems":3,"maxItems":3,"items":{"type":"number"}},
             "normal":{"type":"array","minItems":3,"maxItems":3,"items":{"type":"number"}},
             "initial_overlap":{"type":"boolean"}}}]});
-    context.command("raycast", "Read-only nearest ray hit; normalized direction, zero distance for initial overlaps.",
-        std::mem::take(&mut ray), hit.clone(),
-        |services, input| Ok(json!(raycast(world(services)?, parse(input)?)?)))?;
-    context.command("sphere_cast", "Read-only nearest swept sphere hit against current box/sphere poses.",
-        sphere, hit,
-        |services, input| Ok(json!(sphere_cast(world(services)?, parse(input)?)?)))?;
+    context.command(
+        "raycast",
+        "Read-only nearest ray hit; normalized direction, zero distance for initial overlaps.",
+        std::mem::take(&mut ray),
+        hit.clone(),
+        |services, input| Ok(json!(raycast(world(services)?, parse(input)?)?)),
+    )?;
+    context.command(
+        "sphere_cast",
+        "Read-only nearest swept sphere hit against current box/sphere poses.",
+        sphere,
+        hit,
+        |services, input| Ok(json!(sphere_cast(world(services)?, parse(input)?)?)),
+    )?;
     context.command("overlap_sphere", "Count sphere overlaps and return up to 64 sorted entity IDs.",
         json!({"type":"object","additionalProperties":false,"required":["center","radius"],
             "properties":{"center":vector,"radius":radius,"limit":{"type":"integer","minimum":1,"maximum":MAX_OVERLAP_RESULTS},"filter":filter}}),
@@ -313,13 +339,20 @@ mod tests {
     use axiom_runtime::RuntimePlugin;
 
     fn add(world: &mut World, body: Body3d) -> u32 {
-        let id = world.spawn("query target".into(), [0.0; 2], [0.0; 2]).unwrap();
+        let id = world
+            .spawn("query target".into(), [0.0; 2], [0.0; 2])
+            .unwrap();
         world.insert_component(id, BODY_COMPONENT, body).unwrap();
         id
     }
 
     fn ray() -> Ray {
-        Ray { origin: [0.0; 3], direction: [2.0, 0.0, 0.0], distance: 10.0, filter: Filter::default() }
+        Ray {
+            origin: [0.0; 3],
+            direction: [2.0, 0.0, 0.0],
+            distance: 10.0,
+            filter: Filter::default(),
+        }
     }
 
     #[test]
@@ -335,12 +368,24 @@ mod tests {
         let mut query = ray();
         query.filter.kind = BodyKind::Static;
         assert_eq!(raycast(&world, query).unwrap().unwrap().id, far);
-        query.filter = Filter { exclude: Some(near), ..Default::default() };
+        query.filter = Filter {
+            exclude: Some(near),
+            ..Default::default()
+        };
         assert_eq!(raycast(&world, query).unwrap().unwrap().distance, 5.0);
         query.distance = 4.0;
         assert!(raycast(&world, query).unwrap().is_none());
         assert_eq!(world.tick(), 0);
-        assert_eq!(world.components().column::<Body3d>(BODY_COMPONENT).unwrap().get(near).unwrap().position, [3.0, 0.0, 0.0]);
+        assert_eq!(
+            world
+                .components()
+                .column::<Body3d>(BODY_COMPONENT)
+                .unwrap()
+                .get(near)
+                .unwrap()
+                .position,
+            [3.0, 0.0, 0.0]
+        );
     }
 
     #[test]
@@ -375,10 +420,24 @@ mod tests {
         let first = add(&mut world, Body3d::fixed_sphere([0.0; 3], 0.5));
         add(&mut world, Body3d::fixed([0.9, 0.9, 0.0], [0.5; 3]));
         let third = add(&mut world, Body3d::fixed([1.0, 0.0, 0.0], [0.5; 3]));
-        let mut query = SphereOverlap { center: [0.0; 3], radius: 0.5, limit: 1, filter: Filter::default() };
-        assert_eq!(overlap_sphere(&world, query).unwrap(), Overlap { total: 2, ids: vec![first] });
+        let mut query = SphereOverlap {
+            center: [0.0; 3],
+            radius: 0.5,
+            limit: 1,
+            filter: Filter::default(),
+        };
+        assert_eq!(
+            overlap_sphere(&world, query).unwrap(),
+            Overlap {
+                total: 2,
+                ids: vec![first]
+            }
+        );
         query.limit = 2;
-        assert_eq!(overlap_sphere(&world, query).unwrap().ids, vec![first, third]);
+        assert_eq!(
+            overlap_sphere(&world, query).unwrap().ids,
+            vec![first, third]
+        );
     }
 
     #[test]
@@ -387,7 +446,13 @@ mod tests {
         initialize(&mut world).unwrap();
         let box_id = add(&mut world, Body3d::fixed([3.0, 0.0, 0.0], [0.5; 3]));
         let sphere_id = add(&mut world, Body3d::dynamic_sphere([6.0, 0.0, 0.0], 0.5));
-        let mut query = SphereCast { origin: [0.0; 3], direction: [1.0, 0.0, 0.0], distance: 10.0, radius: 0.5, filter: Filter::default() };
+        let mut query = SphereCast {
+            origin: [0.0; 3],
+            direction: [1.0, 0.0, 0.0],
+            distance: 10.0,
+            radius: 0.5,
+            filter: Filter::default(),
+        };
         let hit = sphere_cast(&world, query).unwrap().unwrap();
         assert_eq!(hit.id, box_id);
         assert!((hit.distance - 2.0).abs() < 1e-5);
@@ -403,15 +468,37 @@ mod tests {
     #[test]
     fn reflected_queries_and_rejected_inputs() {
         let mut engine = Engine::new();
-        engine.add(RuntimePlugin).unwrap().add(PhysicsPlugin).unwrap();
+        engine
+            .add(RuntimePlugin)
+            .unwrap()
+            .add(PhysicsPlugin)
+            .unwrap();
         engine.invoke("physics.initialize", json!({})).unwrap();
-        let id = add(engine.services_mut().get_mut::<World>().unwrap(), Body3d::fixed([3.0, 0.0, 0.0], [0.5; 3]));
+        let id = add(
+            engine.services_mut().get_mut::<World>().unwrap(),
+            Body3d::fixed([3.0, 0.0, 0.0], [0.5; 3]),
+        );
         let hit = engine.invoke("physics.raycast", json!(ray())).unwrap();
         assert_eq!(hit["id"], id);
         assert_eq!(hit["distance"], 2.5);
-        let hits = engine.invoke("physics.overlap_sphere", json!({"center":[3,0,0],"radius":1})).unwrap();
+        let hits = engine
+            .invoke(
+                "physics.overlap_sphere",
+                json!({"center":[3,0,0],"radius":1}),
+            )
+            .unwrap();
         assert_eq!(hits["ids"], json!([id]));
-        assert!(engine.invoke("physics.sphere_cast", json!({"origin":[0,0,0],"direction":[1,0,0],"distance":10,"radius":0.5})).unwrap()["distance"].as_f64().unwrap() < 2.01);
+        assert!(
+            engine
+                .invoke(
+                    "physics.sphere_cast",
+                    json!({"origin":[0,0,0],"direction":[1,0,0],"distance":10,"radius":0.5})
+                )
+                .unwrap()["distance"]
+                .as_f64()
+                .unwrap()
+                < 2.01
+        );
         let world = engine.services().get::<World>().unwrap();
         let mut invalid = ray();
         invalid.direction = [0.0; 3];

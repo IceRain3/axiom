@@ -17,13 +17,28 @@ fn main() -> Result<()> {
         println!("{name}: entity {id}");
     }
     for (command, input) in [
-        ("physics.raycast", json!({"origin":[0,0,0],"direction":[1,0,0],"distance":10})),
-        ("physics.sphere_cast", json!({"origin":[0,0,0],"direction":[1,0,0],"distance":10,"radius":0.5})),
-        ("physics.overlap_sphere", json!({"center":[3,0,0],"radius":1})),
-        ("physics.raycast", json!({"origin":[0,0,0],"direction":[1,0,0],"distance":10,"filter":{"kind":"dynamic"}})),
+        (
+            "physics.raycast",
+            json!({"origin":[0,0,0],"direction":[1,0,0],"distance":10}),
+        ),
+        (
+            "physics.sphere_cast",
+            json!({"origin":[0,0,0],"direction":[1,0,0],"distance":10,"radius":0.5}),
+        ),
+        (
+            "physics.overlap_sphere",
+            json!({"center":[3,0,0],"radius":1}),
+        ),
+        (
+            "physics.raycast",
+            json!({"origin":[0,0,0],"direction":[1,0,0],"distance":10,"filter":{"kind":"dynamic"}}),
+        ),
     ] {
         println!("{command}: {}", engine.invoke(command, input)?);
     }
-    println!("World tick: {}", engine.services().get::<World>().expect("world").tick());
+    println!(
+        "World tick: {}",
+        engine.services().get::<World>().expect("world").tick()
+    );
     Ok(())
 }
