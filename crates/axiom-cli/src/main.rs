@@ -69,16 +69,20 @@ fn run(args: &[String]) -> CliResult<()> {
             return agent::run(&mut engine, rest);
         }
     }
-    let value = match args {
-        [command] if command == "serve" => {
-            return serve(&mut engine, io::stdin().lock(), io::stdout().lock());
-        }
-        [command] if command == "inspect" => serde_json::to_value(engine.inspect())?,
-        [command, name, input] if command == "call" => {
-            engine.invoke(name, serde_json::from_str(input)?)?
-        }
-        _ => return Err("usage: axiom inspect | axiom call <command> <json> | axiom serve | axiom agent".into()),
-    };
+    let value =
+        match args {
+            [command] if command == "serve" => {
+                return serve(&mut engine, io::stdin().lock(), io::stdout().lock());
+            }
+            [command] if command == "inspect" => serde_json::to_value(engine.inspect())?,
+            [command, name, input] if command == "call" => {
+                engine.invoke(name, serde_json::from_str(input)?)?
+            }
+            _ => return Err(
+                "usage: axiom inspect | axiom call <command> <json> | axiom serve | axiom agent"
+                    .into(),
+            ),
+        };
     println!("{value:#}");
     Ok(())
 }

@@ -63,7 +63,10 @@ fn retries_failed_verification_and_completes() {
     assert_eq!(session.report().turns, 4);
     assert!(matches!(
         session.report().events[1],
-        Event::Finish { accepted: false, .. }
+        Event::Finish {
+            accepted: false,
+            ..
+        }
     ));
 }
 
@@ -77,17 +80,17 @@ fn denied_command_cannot_mutate_world() {
         .iter()
         .any(|tool| tool.name == "world.despawn"));
     session
-        .apply(
-            &mut engine,
-            call("world.spawn", json!({"name": "ship"})),
-        )
+        .apply(&mut engine, call("world.spawn", json!({"name": "ship"})))
         .unwrap();
     session
         .apply(&mut engine, call("world.despawn", json!({"id": 1})))
         .unwrap();
     assert!(matches!(
         session.report().events[1],
-        Event::Tool { observation: Observation::Denied, .. }
+        Event::Tool {
+            observation: Observation::Denied,
+            ..
+        }
     ));
     assert!(engine.services().get::<World>().unwrap().get(1).is_ok());
 }
@@ -145,5 +148,10 @@ fn oversized_actions_do_not_execute() {
         )
         .unwrap();
     assert!(matches!(session.report().events[0], Event::Rejected { .. }));
-    assert!(engine.services().get::<World>().unwrap().entities().is_empty());
+    assert!(engine
+        .services()
+        .get::<World>()
+        .unwrap()
+        .entities()
+        .is_empty());
 }

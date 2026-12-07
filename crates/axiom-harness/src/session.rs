@@ -217,20 +217,20 @@ impl Session {
                     .checks
                     .iter()
                     .map(|check| {
-                        let (passed, observation) =
-                            match engine.invoke(&check.command, check.input.clone()) {
-                                Ok(value) => {
-                                    let passed =
-                                        value.pointer(&check.pointer) == Some(&check.expected);
-                                    (passed, bounded(value))
-                                }
-                                Err(error) => (
-                                    false,
-                                    Observation::Error {
-                                        message: bounded_message(&error.to_string()),
-                                    },
-                                ),
-                            };
+                        let (passed, observation) = match engine
+                            .invoke(&check.command, check.input.clone())
+                        {
+                            Ok(value) => {
+                                let passed = value.pointer(&check.pointer) == Some(&check.expected);
+                                (passed, bounded(value))
+                            }
+                            Err(error) => (
+                                false,
+                                Observation::Error {
+                                    message: bounded_message(&error.to_string()),
+                                },
+                            ),
+                        };
                         CheckResult {
                             command: check.command.clone(),
                             pointer: check.pointer.clone(),

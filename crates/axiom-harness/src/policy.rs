@@ -53,7 +53,9 @@ impl Config {
         let mut seen = BTreeSet::new();
         for name in &self.allow {
             if !seen.insert(name) || !info.commands.iter().any(|entry| &entry.name == name) {
-                return Err(Error(format!("unknown or duplicate allowed command: {name}")));
+                return Err(Error(format!(
+                    "unknown or duplicate allowed command: {name}"
+                )));
             }
         }
         for check in &self.checks {

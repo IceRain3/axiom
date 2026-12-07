@@ -115,7 +115,9 @@ mod tests {
 
     #[test]
     fn refuses_insecure_remote_endpoint() {
-        assert!(ChatCompletions::new("http://example.com/v1/chat/completions", "m".into(), None)
-            .is_err());
+        assert!(
+            ChatCompletions::new("http://example.com/v1/chat/completions", "m".into(), None)
+                .is_err()
+        );
     }
 }

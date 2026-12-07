@@ -65,7 +65,9 @@ fn run_http(engine: &mut Engine, session: &mut Session) -> CliResult<()> {
 
 pub(crate) fn run(engine: &mut Engine, args: &[String]) -> CliResult<()> {
     let [mode, path] = args else {
-        return Err("usage: axiom agent serve <config.json> | axiom agent run <config.json>".into());
+        return Err(
+            "usage: axiom agent serve <config.json> | axiom agent run <config.json>".into(),
+        );
     };
     let mut session = Session::new(engine, load_config(path)?)?;
     match mode.as_str() {
