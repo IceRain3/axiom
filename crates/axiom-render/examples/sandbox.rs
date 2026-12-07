@@ -71,8 +71,10 @@ impl Sandbox {
                     if x.abs() > 16.0 || y.abs() > 9.0 {
                         self.wraps.push((
                             entity.id,
-                            [(x + 16.0).rem_euclid(32.0) - 16.0,
-                             (y + 9.0).rem_euclid(18.0) - 9.0],
+                            [
+                                (x + 16.0).rem_euclid(32.0) - 16.0,
+                                (y + 9.0).rem_euclid(18.0) - 9.0,
+                            ],
                         ));
                     }
                 }

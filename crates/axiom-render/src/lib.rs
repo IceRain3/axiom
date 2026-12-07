@@ -182,10 +182,10 @@ impl Plugin for RenderPlugin {
             "visible",
             "Count visible entities for a viewport, without creating a GPU surface.",
             json!({"type": "object", "required": ["width", "height"],
-                "additionalProperties": false, "properties": {
-                    "width": {"type": "integer", "minimum": 1, "maximum": u32::MAX},
-                    "height": {"type": "integer", "minimum": 1, "maximum": u32::MAX}
-                }}),
+            "additionalProperties": false, "properties": {
+                "width": {"type": "integer", "minimum": 1, "maximum": u32::MAX},
+                "height": {"type": "integer", "minimum": 1, "maximum": u32::MAX}
+            }}),
             json!({"type": "object", "required": ["instances", "tick"], "properties": {
                 "instances": {"type": "integer"}, "tick": {"type": "integer"}
             }}),
@@ -216,7 +216,9 @@ mod tests {
     fn camera_preserves_aspect_and_culls() {
         let mut world = World::default();
         world.spawn("center".into(), [0.0; 2], [0.0; 2]).unwrap();
-        world.spawn("outside".into(), [40.0, 0.0], [0.0; 2]).unwrap();
+        world
+            .spawn("outside".into(), [40.0, 0.0], [0.0; 2])
+            .unwrap();
         let mut frame = Frame::default();
         frame
             .extract(&world, &RenderSettings::default(), 1600, 800)
@@ -231,18 +233,29 @@ mod tests {
     fn invalid_camera_does_not_replace_settings() {
         let mut engine = Engine::new();
         assert!(engine.add(RenderPlugin).is_err());
-        engine.add(RuntimePlugin).unwrap().add(RenderPlugin).unwrap();
+        engine
+            .add(RuntimePlugin)
+            .unwrap()
+            .add(RenderPlugin)
+            .unwrap();
         let initial = engine.invoke("render.settings", json!({})).unwrap();
         let mut invalid = initial.clone();
         invalid["vertical_span"] = json!(0);
         assert!(engine.invoke("render.configure", invalid).is_err());
-        assert_eq!(engine.invoke("render.settings", json!({})).unwrap(), initial);
+        assert_eq!(
+            engine.invoke("render.settings", json!({})).unwrap(),
+            initial
+        );
     }
 
     #[test]
     fn reflected_visibility_tracks_world() {
         let mut engine = Engine::new();
-        engine.add(RuntimePlugin).unwrap().add(RenderPlugin).unwrap();
+        engine
+            .add(RuntimePlugin)
+            .unwrap()
+            .add(RenderPlugin)
+            .unwrap();
         engine
             .invoke("world.spawn", json!({"name": "a", "velocity": [60, 0]}))
             .unwrap();
