@@ -53,7 +53,10 @@ impl AngularMotion {
         let q = Quat::from_array(self.orientation);
         if !q.is_finite()
             || (q.length_squared() - 1.0).abs() > 0.001
-            || self.velocity.iter().any(|v| !(-MAX_ANGULAR_SPEED..=MAX_ANGULAR_SPEED).contains(v))
+            || self
+                .velocity
+                .iter()
+                .any(|v| !(-MAX_ANGULAR_SPEED..=MAX_ANGULAR_SPEED).contains(v))
         {
             return Err(Error("invalid angular motion".into()));
         }
@@ -167,8 +170,12 @@ impl Body3d {
         }
         let mut next = *self;
         let inertia = next.inverse_inertia();
-        let angular = next.angular.as_mut().ok_or_else(|| Error("angular motion is disabled".into()))?;
-        angular.velocity = (Vec3::from_array(angular.velocity) + Vec3::from_array(impulse) * inertia).to_array();
+        let angular = next
+            .angular
+            .as_mut()
+            .ok_or_else(|| Error("angular motion is disabled".into()))?;
+        angular.velocity =
+            (Vec3::from_array(angular.velocity) + Vec3::from_array(impulse) * inertia).to_array();
         next.validate()?;
         *self = next;
         Ok(())
@@ -306,10 +313,16 @@ impl Plugin for PhysicsPlugin {
                         "items": {"type": "number", "minimum": -1e6, "maximum": 1e6}}}}),
             Body3d::schema(),
             |services, input| {
-                let input: Impulse = serde_json::from_value(input).map_err(|error| Error(error.to_string()))?;
-                let world = services.get_mut::<World>().ok_or_else(|| Error("missing world".into()))?;
-                let body = world.components_mut().column_mut::<Body3d>(BODY_COMPONENT)?
-                    .get_mut(input.id).ok_or_else(|| Error("entity has no body3d".into()))?;
+                let input: Impulse =
+                    serde_json::from_value(input).map_err(|error| Error(error.to_string()))?;
+                let world = services
+                    .get_mut::<World>()
+                    .ok_or_else(|| Error("missing world".into()))?;
+                let body = world
+                    .components_mut()
+                    .column_mut::<Body3d>(BODY_COMPONENT)?
+                    .get_mut(input.id)
+                    .ok_or_else(|| Error("entity has no body3d".into()))?;
                 body.apply_angular_impulse(input.impulse)?;
                 Ok(json!(body))
             },
@@ -430,7 +443,10 @@ mod tests {
         sphere.angular.as_mut().unwrap().orientation = [0.0; 4];
         assert!(sphere.validate().is_err());
         let mut legacy = Body3d::dynamic_sphere([0.0; 3], 0.5);
-        assert!(serde_json::to_value(legacy).unwrap().get("angular").is_none());
+        assert!(serde_json::to_value(legacy)
+            .unwrap()
+            .get("angular")
+            .is_none());
         assert!(legacy.apply_angular_impulse([0.0, 1.0, 0.0]).is_err());
     }
 
@@ -457,7 +473,10 @@ mod tests {
     fn floor_friction_converts_slide_into_roll() {
         let mut world = World::default();
         initialize(&mut world).unwrap();
-        spawn(&mut world, Body3d::fixed([0.0, -0.5, 0.0], [10.0, 0.5, 10.0]));
+        spawn(
+            &mut world,
+            Body3d::fixed([0.0, -0.5, 0.0], [10.0, 0.5, 10.0]),
+        );
         let mut sphere = Body3d::rolling_sphere([0.0, 0.5, 0.0], 0.5);
         sphere.velocity[0] = 2.0;
         let id = spawn(&mut world, sphere);
@@ -530,13 +549,31 @@ mod tests {
     #[test]
     fn reflected_angular_impulse() {
         let mut engine = Engine::new();
-        engine.add(RuntimePlugin).unwrap().add(PhysicsPlugin).unwrap();
+        engine
+            .add(RuntimePlugin)
+            .unwrap()
+            .add(PhysicsPlugin)
+            .unwrap();
         engine.invoke("physics.initialize", json!({})).unwrap();
-        let id = engine.invoke("world.spawn", json!({"name":"rolling sphere"})).unwrap()["id"].as_u64().unwrap();
+        let id = engine
+            .invoke("world.spawn", json!({"name":"rolling sphere"}))
+            .unwrap()["id"]
+            .as_u64()
+            .unwrap();
         engine.invoke("world.set_component", json!({"id":id,"component":BODY_COMPONENT,"value":Body3d::rolling_sphere([0.0; 3],0.5)})).unwrap();
-        let value = engine.invoke("physics.angular_impulse", json!({"id":id,"impulse":[0,0.1,0]})).unwrap();
-        assert_eq!(value["angular"]["velocity"], json!([0.0,1.0,0.0]));
-        assert!(engine.invoke("physics.angular_impulse", json!({"id":id,"impulse":[0,1000,0]})).is_err());
+        let value = engine
+            .invoke(
+                "physics.angular_impulse",
+                json!({"id":id,"impulse":[0,0.1,0]}),
+            )
+            .unwrap();
+        assert_eq!(value["angular"]["velocity"], json!([0.0, 1.0, 0.0]));
+        assert!(engine
+            .invoke(
+                "physics.angular_impulse",
+                json!({"id":id,"impulse":[0,1000,0]})
+            )
+            .is_err());
     }
 
     #[test]

@@ -55,7 +55,9 @@ pub(crate) fn step(bodies: &mut [Body3d], dt: f32) {
         keep_in_bounds(body);
         if let Some(angular) = &mut body.angular {
             let delta = Quat::from_scaled_axis(Vec3::from_array(angular.velocity) * dt);
-            angular.orientation = (delta * Quat::from_array(angular.orientation)).normalize().to_array();
+            angular.orientation = (delta * Quat::from_array(angular.orientation))
+                .normalize()
+                .to_array();
         }
     }
 }
@@ -109,36 +111,59 @@ fn resolve(a: &mut Body3d, b: &mut Body3d) {
 // The normal impulse passes through each sphere center. Only the tangential
 // impulse produces torque. AABB bodies and nonrotating spheres have zero
 // inverse angular inertia, preserving their previous translational behavior.
-fn resolve_angular_friction(a: &mut Body3d, b: &mut Body3d, normal: Vec3, speed_change: f32, mass: f32) {
-    let ia = a.inverse_inertia();
-    let ib = b.inverse_inertia();
+fn resolve_angular_friction(
+    a: &mut Body3d,
+    b: &mut Body3d,
+    normal: Vec3,
+    speed_change: f32,
+    mass: f32,
+) {
+    // Express impulses in velocity-change units (multiplied by total inverse
+    // mass) to avoid overflow for very heavy bodies.
+    let weight_a = a.inverse_mass / mass;
+    let weight_b = b.inverse_mass / mass;
+    let ia = if a.angular.is_some() {
+        2.5 * weight_a / a.half_extents[0].powi(2)
+    } else {
+        0.0
+    };
+    let ib = if b.angular.is_some() {
+        2.5 * weight_b / b.half_extents[0].powi(2)
+    } else {
+        0.0
+    };
     let ra = normal * a.half_extents[0];
     let rb = -normal * b.half_extents[0];
     let va = Vec3::from_array(a.velocity);
     let vb = Vec3::from_array(b.velocity);
-    let surface_a = a.angular.map_or(va, |state| va + Vec3::from_array(state.velocity).cross(ra));
-    let surface_b = b.angular.map_or(vb, |state| vb + Vec3::from_array(state.velocity).cross(rb));
+    let surface_a = a.angular.map_or(va, |state| {
+        va + Vec3::from_array(state.velocity).cross(ra)
+    });
+    let surface_b = b.angular.map_or(vb, |state| {
+        vb + Vec3::from_array(state.velocity).cross(rb)
+    });
     let relative = surface_b - surface_a;
     let tangent = relative - normal * relative.dot(normal);
     let tangent_speed = tangent.length();
-    let jn = speed_change / mass;
-    let effective = mass + ia * ra.length_squared() + ib * rb.length_squared();
+    let effective = 1.0 + ia * ra.length_squared() + ib * rb.length_squared();
     let friction = (a.friction * b.friction).sqrt();
     let jt = if tangent_speed > 1e-6 {
-        -tangent / tangent_speed * (tangent_speed / effective).min(jn * friction)
+        -tangent / tangent_speed * (tangent_speed / effective).min(speed_change * friction)
     } else {
         Vec3::ZERO
     };
-    let impulse = normal * jn + jt;
-    a.velocity = clamp_velocity(va - impulse * a.inverse_mass).to_array();
-    b.velocity = clamp_velocity(vb + impulse * b.inverse_mass).to_array();
+    let change = normal * speed_change + jt;
+    a.velocity = clamp_velocity(va - change * weight_a).to_array();
+    b.velocity = clamp_velocity(vb + change * weight_b).to_array();
     if let Some(state) = &mut a.angular {
         state.velocity = (Vec3::from_array(state.velocity) - ra.cross(jt) * ia)
-            .clamp(Vec3::splat(-MAX_ANGULAR_SPEED), Vec3::splat(MAX_ANGULAR_SPEED)).to_array();
+            .clamp(Vec3::splat(-MAX_ANGULAR_SPEED), Vec3::splat(MAX_ANGULAR_SPEED))
+            .to_array();
     }
     if let Some(state) = &mut b.angular {
         state.velocity = (Vec3::from_array(state.velocity) + rb.cross(jt) * ib)
-            .clamp(Vec3::splat(-MAX_ANGULAR_SPEED), Vec3::splat(MAX_ANGULAR_SPEED)).to_array();
+            .clamp(Vec3::splat(-MAX_ANGULAR_SPEED), Vec3::splat(MAX_ANGULAR_SPEED))
+            .to_array();
     }
 }
 
@@ -238,6 +263,17 @@ mod tests {
         assert!((depth - (0.5 - 0.18f32.sqrt())).abs() < 1e-6);
         assert_eq!(normal, -reverse);
         assert_eq!(depth, reversed_depth);
+    }
+
+    #[test]
+    fn very_heavy_rotating_sphere_contact_remains_finite() {
+        let mut floor = Body3d::fixed([0.0, -0.5, 0.0], [10.0, 0.5, 10.0]);
+        let mut sphere = Body3d::rolling_sphere([0.0, 0.4, 0.0], 0.5);
+        sphere.inverse_mass = f32::MIN_POSITIVE;
+        sphere.velocity = [2.0, -100.0, 0.0];
+        resolve(&mut floor, &mut sphere);
+        assert!(sphere.validate().is_ok());
+        assert_eq!(floor.velocity, [0.0; 3]);
     }
 
     #[test]

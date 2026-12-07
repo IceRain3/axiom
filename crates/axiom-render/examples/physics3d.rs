@@ -79,33 +79,37 @@ impl Sandbox {
                 }
                 add_body(world, body, [0.9, 0.9, 0.9, 1.0])?;
             }
-            add_body(world, Body3d::fixed([3.5, 0.5, 0.0], [0.4, 0.5, 5.5]), [0.3, 0.4, 0.5, 1.0])?;
+            add_body(
+                world,
+                Body3d::fixed([3.5, 0.5, 0.0], [0.4, 0.5, 5.5]),
+                [0.3, 0.4, 0.5, 1.0],
+            )?;
         } else {
-        for layer in 0..3 {
-            for z in -3..3 {
-                for x in -3..3 {
-                    let mut body = Body3d::dynamic(
-                        [
-                            x as f32 * 1.35 + 0.675,
-                            2.0 + layer as f32 * 2.0,
-                            z as f32 * 1.35 + 0.675,
-                        ],
-                        [0.5; 3],
-                    );
-                    if mixed && (x + z + layer) % 2 == 0 {
-                        body.shape = ColliderShape::Sphere;
+            for layer in 0..3 {
+                for z in -3..3 {
+                    for x in -3..3 {
+                        let mut body = Body3d::dynamic(
+                            [
+                                x as f32 * 1.35 + 0.675,
+                                2.0 + layer as f32 * 2.0,
+                                z as f32 * 1.35 + 0.675,
+                            ],
+                            [0.5; 3],
+                        );
+                        if mixed && (x + z + layer) % 2 == 0 {
+                            body.shape = ColliderShape::Sphere;
+                        }
+                        body.restitution = 0.4;
+                        body.velocity = [x as f32 * 0.09, 0.0, z as f32 * 0.09];
+                        let color = match layer {
+                            0 => [0.04, 0.58, 0.78, 1.0],
+                            1 => [0.9, 0.28, 0.07, 1.0],
+                            _ => [0.45, 0.2, 0.85, 1.0],
+                        };
+                        add_body(world, body, color)?;
                     }
-                    body.restitution = 0.4;
-                    body.velocity = [x as f32 * 0.09, 0.0, z as f32 * 0.09];
-                    let color = match layer {
-                        0 => [0.04, 0.58, 0.78, 1.0],
-                        1 => [0.9, 0.28, 0.07, 1.0],
-                        _ => [0.45, 0.2, 0.85, 1.0],
-                    };
-                    add_body(world, body, color)?;
                 }
             }
-        }
         }
         let checkpoint = world.checkpoint()?;
         let now = Instant::now();
@@ -158,7 +162,11 @@ impl Sandbox {
                         // Bundled sphere has unit radius, cube has unit width.
                         mesh.scale = body.half_extents;
                         let model = if let Some(angular) = body.angular {
-                            Mat4::from_scale_rotation_translation(Vec3::from_array(mesh.scale), Quat::from_array(angular.orientation), Vec3::from_array(body.position))
+                            Mat4::from_scale_rotation_translation(
+                                Vec3::from_array(mesh.scale),
+                                Quat::from_array(angular.orientation),
+                                Vec3::from_array(body.position),
+                            )
                         } else {
                             mesh.matrix()
                         };
@@ -264,7 +272,11 @@ impl ApplicationHandler for Sandbox {
                 if self.mixed {
                     let mut store = AssetStore::default();
                     let root = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets"));
-                    let material = if self.rolling { "materials/rolling-sphere.json" } else { "materials/physics-sphere.json" };
+                    let material = if self.rolling {
+                        "materials/rolling-sphere.json"
+                    } else {
+                        "materials/physics-sphere.json"
+                    };
                     let id = store.load(root, Path::new(material))?;
                     let asset = store.get(id)?;
                     self.sphere_handle = Some(renderer.upload_asset(&asset)?);
