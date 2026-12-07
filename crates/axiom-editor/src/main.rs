@@ -29,6 +29,8 @@ struct Desktop {
     assets: BTreeMap<String, Batch>,
     selected: Option<u32>,
     draft: Option<Node>,
+    parent_choices: bool,
+    asset_choices: bool,
     status: String,
     save_path: String,
     angle: f32,
@@ -73,6 +75,8 @@ impl Desktop {
             assets,
             selected: None,
             draft: None,
+            parent_choices: false,
+            asset_choices: false,
             status: "Scene loaded".into(),
             save_path: "edited-scene.json".into(),
             angle: 0.7,
@@ -89,6 +93,8 @@ impl Desktop {
     }
 
     fn select(&mut self, id: Option<u32>) {
+        self.parent_choices = false;
+        self.asset_choices = false;
         self.draft = id.and_then(|id| {
             self.editor
                 .scene()
@@ -180,6 +186,7 @@ impl Desktop {
                 ));
                 let mut selected = self.selected;
                 egui::ScrollArea::vertical()
+                    .id_salt("hierarchy_nodes")
                     .max_height(ui.available_height() * 0.67)
                     .show(ui, |ui| {
                         let mut depths = BTreeMap::new();
@@ -189,7 +196,7 @@ impl Desktop {
                                 .and_then(|p| depths.get(&p).copied())
                                 .map_or(0usize, |d| d + 1);
                             depths.insert(node.id, depth);
-                            ui.horizontal(|ui| {
+                            ui.push_id(node.id, |ui| ui.horizontal(|ui| {
                                 ui.add_space(depth as f32 * 13.0);
                                 let marker = if node.asset.is_some() { "◇" } else { "▸" };
                                 if ui
@@ -201,7 +208,7 @@ impl Desktop {
                                 {
                                     selected = Some(node.id);
                                 }
-                            });
+                            }));
                         }
                     });
                 if selected != self.selected {
@@ -210,7 +217,7 @@ impl Desktop {
                 ui.separator();
                 ui.heading("Assets");
                 let mut add = None;
-                egui::ScrollArea::vertical().show(ui, |ui| {
+                egui::ScrollArea::vertical().id_salt("loaded_assets").show(ui, |ui| {
                     for (path, batch) in &self.assets {
                         ui.label(path);
                         ui.small(format!("{} triangles", batch.asset.mesh.indices.len() / 3));
@@ -264,29 +271,62 @@ impl Desktop {
                         .range(0.001..=1000.0),
                 );
                 ui.separator();
-                egui::ComboBox::from_id_salt("parent")
-                    .selected_text(node.parent.map_or("Root".into(), |id| format!("#{id}")))
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut node.parent, None, "Root");
-                        for candidate in &self.editor.scene().document().nodes {
-                            if candidate.id == node.id {
-                                break;
+                let parent_label = node.parent.map_or("Root".into(), |id| format!("#{id}"));
+                if ui.button(format!("Parent: {parent_label}")).clicked() {
+                    self.parent_choices = !self.parent_choices;
+                    self.asset_choices = false;
+                }
+                if self.parent_choices {
+                    egui::ScrollArea::vertical()
+                        .id_salt(("parent_choices", node.id))
+                        .max_height(140.0)
+                        .show(ui, |ui| {
+                            if ui.selectable_label(node.parent.is_none(), "Root").clicked() {
+                                node.parent = None;
+                                self.parent_choices = false;
                             }
-                            ui.selectable_value(
-                                &mut node.parent,
-                                Some(candidate.id),
-                                &candidate.name,
-                            );
-                        }
-                    });
-                egui::ComboBox::from_id_salt("asset")
-                    .selected_text(node.asset.as_deref().unwrap_or("Empty"))
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut node.asset, None, "Empty");
-                        for path in self.assets.keys() {
-                            ui.selectable_value(&mut node.asset, Some(path.clone()), path);
-                        }
-                    });
+                            for candidate in &self.editor.scene().document().nodes {
+                                if candidate.id == node.id {
+                                    break;
+                                }
+                                if ui
+                                    .selectable_label(
+                                        node.parent == Some(candidate.id),
+                                        format!("{} #{}", candidate.name, candidate.id),
+                                    )
+                                    .clicked()
+                                {
+                                    node.parent = Some(candidate.id);
+                                    self.parent_choices = false;
+                                }
+                            }
+                        });
+                }
+                let asset_label = node.asset.as_deref().unwrap_or("Empty");
+                if ui.button(format!("Asset: {asset_label}")).clicked() {
+                    self.asset_choices = !self.asset_choices;
+                    self.parent_choices = false;
+                }
+                if self.asset_choices {
+                    egui::ScrollArea::vertical()
+                        .id_salt(("asset_choices", node.id))
+                        .max_height(120.0)
+                        .show(ui, |ui| {
+                            if ui.selectable_label(node.asset.is_none(), "Empty").clicked() {
+                                node.asset = None;
+                                self.asset_choices = false;
+                            }
+                            for path in self.assets.keys() {
+                                if ui
+                                    .selectable_label(node.asset.as_ref() == Some(path), path)
+                                    .clicked()
+                                {
+                                    node.asset = Some(path.clone());
+                                    self.asset_choices = false;
+                                }
+                            }
+                        });
+                }
                 if let Ok(matrix) = self.editor.scene().world_matrix(node.id) {
                     let p = matrix.w_axis;
                     ui.label(format!("World: {:.2}, {:.2}, {:.2}", p.x, p.y, p.z));
