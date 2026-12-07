@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 pub use axiom_core::*;
+pub use axiom_runtime::{Entity, RuntimePlugin, World, FIXED_DT};
 use serde_json::json;
 
 pub struct CorePlugin;
@@ -28,5 +29,8 @@ impl Plugin for CorePlugin {
 }
 
 pub mod prelude {
-    pub use crate::{CorePlugin, Engine, Error, Plugin, PluginContext, Result, Services};
+    pub use crate::{
+        CorePlugin, Engine, Entity, Error, Plugin, PluginContext, Result, RuntimePlugin, Services,
+        World, FIXED_DT,
+    };
 }

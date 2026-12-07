@@ -27,11 +27,25 @@ cargo run -p axiom-cli -- call core.ping '{}'
 cargo run -p axiom --example hello_plugin
 ```
 
-The CLI prints JSON; its current calls start a fresh engine each time. Persistent sessions, simulation, model adapters and live engine control are not yet implemented.
+Single CLI calls start a fresh engine. For a persistent headless world, run:
+
+```sh
+cargo run -p axiom-cli -- serve
+```
+
+Send one JSON request per line (including from PowerShell or an agent subprocess):
+
+```json
+{"id":1,"method":"call","command":"world.spawn","input":{"name":"ship","velocity":[60,0]}}
+{"id":2,"method":"call","command":"world.step","input":{"steps":60}}
+{"id":3,"method":"call","command":"world.get","input":{"id":1}}
+```
+
+The position will be approximately [60, 0]. See [the local protocol](docs/protocol.md) for discovery, component mutation and response formats.
 
 ## Development status
 
-**Pre-alpha / foundation.** The current code provides a plugin registry, typed services, command discovery and invocation. Rendering, ECS, physics, the agent harness and editor are planned.
+**Pre-alpha / v0.2 headless runtime.** The code includes a plugin registry, typed services, discoverable commands, a fixed-layout world with a 60 Hz simulation, and a persistent JSON Lines CLI session. A general ECS, rendering, physics, model adapters, permission policies and editor are planned.
 
 Read the [architecture](docs/architecture.md), [roadmap](ROADMAP.md) and [contributing guide](CONTRIBUTING.md).
 

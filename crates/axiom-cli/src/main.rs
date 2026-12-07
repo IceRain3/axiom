@@ -1,29 +1,119 @@
 use axiom::prelude::*;
+use serde::Deserialize;
 use serde_json::{json, Value};
+use std::io::{self, BufRead, Write};
 use std::process::ExitCode;
 
-fn run(args: &[String]) -> std::result::Result<Value, Box<dyn std::error::Error>> {
+type CliResult<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+#[derive(Deserialize)]
+#[serde(tag = "method", rename_all = "snake_case", deny_unknown_fields)]
+enum Request {
+    Inspect {
+        id: Value,
+    },
+    Call {
+        id: Value,
+        command: String,
+        input: Value,
+    },
+}
+
+fn engine() -> Result<Engine> {
     let mut engine = Engine::new();
-    engine.add(CorePlugin)?;
-    match args {
-        [command] if command == "inspect" => Ok(serde_json::to_value(engine.inspect())?),
-        [command, name, input] if command == "call" => {
-            Ok(engine.invoke(name, serde_json::from_str(input)?)?)
-        }
-        _ => Err("usage: axiom inspect | axiom call <command> <json>".into()),
+    engine.add(CorePlugin)?.add(RuntimePlugin)?;
+    Ok(engine)
+}
+
+fn response(engine: &mut Engine, line: &str) -> Value {
+    let parsed: Value = match serde_json::from_str(line) {
+        Ok(value) => value,
+        Err(error) => return json!({"id": null, "error": {"message": error.to_string()}}),
+    };
+    let id = parsed.get("id").cloned().unwrap_or(Value::Null);
+    let request = match serde_json::from_value::<Request>(parsed) {
+        Ok(request) => request,
+        Err(error) => return json!({"id": id, "error": {"message": error.to_string()}}),
+    };
+    let (id, result) = match request {
+        Request::Inspect { id } => (
+            id,
+            serde_json::to_value(engine.inspect()).map_err(|error| Error(error.to_string())),
+        ),
+        Request::Call { id, command, input } => (id, engine.invoke(&command, input)),
+    };
+    match result {
+        Ok(value) => json!({"id": id, "result": value}),
+        Err(error) => json!({"id": id, "error": {"message": error.to_string()}}),
     }
+}
+
+fn serve(engine: &mut Engine, input: impl BufRead, mut output: impl Write) -> CliResult<()> {
+    for line in input.lines() {
+        let line = line?;
+        if line.trim().is_empty() {
+            continue;
+        }
+        writeln!(output, "{}", response(engine, &line))?;
+        output.flush()?;
+    }
+    Ok(())
+}
+
+fn run(args: &[String]) -> CliResult<()> {
+    let mut engine = engine()?;
+    let value = match args {
+        [command] if command == "serve" => {
+            return serve(&mut engine, io::stdin().lock(), io::stdout().lock());
+        }
+        [command] if command == "inspect" => serde_json::to_value(engine.inspect())?,
+        [command, name, input] if command == "call" => {
+            engine.invoke(name, serde_json::from_str(input)?)?
+        }
+        _ => return Err("usage: axiom inspect | axiom call <command> <json> | axiom serve".into()),
+    };
+    println!("{value:#}");
+    Ok(())
 }
 
 fn main() -> ExitCode {
     let args: Vec<_> = std::env::args().skip(1).collect();
     match run(&args) {
-        Ok(value) => {
-            println!("{value:#}");
-            ExitCode::SUCCESS
-        }
+        Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("{}", json!({"error": error.to_string()}));
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+
+    #[test]
+    fn session_persists_world_and_recovers_from_errors() {
+        let mut engine = engine().unwrap();
+        let requests = concat!(
+            "{\"id\":1,\"method\":\"call\",\"command\":\"world.spawn\",\"input\":{\"name\":\"ship\",\"velocity\":[60,0]}}\n",
+            "not json\n",
+            "{\"id\":2,\"method\":\"call\",\"command\":\"world.step\",\"input\":{\"steps\":3}}\n",
+            "{\"id\":3,\"method\":\"call\",\"command\":\"world.get\",\"input\":{\"id\":1}}\n",
+            "{\"id\":4,\"method\":\"inspect\"}\n"
+        );
+        let mut output = Vec::new();
+        serve(&mut engine, Cursor::new(requests), &mut output).unwrap();
+        let text = String::from_utf8(output).unwrap();
+        let replies: Vec<Value> = text
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(replies.len(), 5);
+        assert_eq!(replies[0]["result"]["id"], 1);
+        assert!(replies[1]["error"].is_object());
+        assert_eq!(replies[2]["result"]["tick"], 3);
+        assert_eq!(replies[3]["result"]["position"], json!([3.0, 0.0]));
+        assert_eq!(replies[4]["result"]["protocol_version"], 1);
     }
 }
