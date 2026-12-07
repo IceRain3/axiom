@@ -71,13 +71,22 @@ impl Sandbox {
             [0.12, 0.16, 0.23, 1.0],
         )?;
         if ccd_demo {
-            add_body(world, Body3d::fixed([0.0, 0.75, 0.0], [0.04, 0.75, 2.5]), [0.6, 0.65, 0.7, 1.0])?;
+            add_body(
+                world,
+                Body3d::fixed([0.0, 0.75, 0.0], [0.04, 0.75, 2.5]),
+                [0.6, 0.65, 0.7, 1.0],
+            )?;
             for enabled in [false, true] {
-                let mut body = Body3d::dynamic_sphere([-1.5, 0.75, if enabled { 1.2 } else { -1.2 }], 0.2);
+                let mut body =
+                    Body3d::dynamic_sphere([-1.5, 0.75, if enabled { 1.2 } else { -1.2 }], 0.2);
                 body.velocity = [180.0, 0.0, 0.0];
                 body.restitution = 0.0;
                 body.ccd = enabled;
-                let color = if enabled { [0.15, 1.0, 0.25, 1.0] } else { [1.0, 0.15, 0.1, 1.0] };
+                let color = if enabled {
+                    [0.15, 1.0, 0.25, 1.0]
+                } else {
+                    [1.0, 0.15, 0.1, 1.0]
+                };
                 add_body(world, body, color)?;
             }
         } else if rolling {
@@ -244,8 +253,17 @@ impl Sandbox {
                     return;
                 }
                 if let Ok(bodies) = world.components().column::<Body3d>(BODY_COMPONENT) {
-                    for (_, body) in bodies.iter().filter(|(_, body)| body.shape == ColliderShape::Sphere) {
-                        println!("tick {} | CCD {} | x = {:.4} | vx = {:.4}", world.tick(), if body.ccd { "ON " } else { "OFF" }, body.position[0], body.velocity[0]);
+                    for (_, body) in bodies
+                        .iter()
+                        .filter(|(_, body)| body.shape == ColliderShape::Sphere)
+                    {
+                        println!(
+                            "tick {} | CCD {} | x = {:.4} | vx = {:.4}",
+                            world.tick(),
+                            if body.ccd { "ON " } else { "OFF" },
+                            body.position[0],
+                            body.velocity[0]
+                        );
                     }
                 }
             }

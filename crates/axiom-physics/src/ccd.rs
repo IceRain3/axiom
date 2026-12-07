@@ -97,16 +97,20 @@ mod tests {
     #[test]
     fn sweep_hits_face_and_rejects_corner_false_positive() {
         let obstacle = Body3d::fixed([0.0; 3], [0.5; 3]);
-        let hit = sweep_sphere_box(Vec3::new(-2.0, 0.0, 0.0), Vec3::X * 4.0, 0.5, &obstacle).unwrap();
+        let hit =
+            sweep_sphere_box(Vec3::new(-2.0, 0.0, 0.0), Vec3::X * 4.0, 0.5, &obstacle).unwrap();
         assert!((hit.0 - 0.25).abs() < 1e-6);
         assert_eq!(hit.1, -Vec3::X);
-        assert!(sweep_sphere_box(Vec3::new(-2.0, 0.9, 0.9), Vec3::X * 4.0, 0.5, &obstacle).is_none());
+        assert!(
+            sweep_sphere_box(Vec3::new(-2.0, 0.9, 0.9), Vec3::X * 4.0, 0.5, &obstacle).is_none()
+        );
     }
 
     #[test]
     fn rounded_corner_contact_has_radial_normal() {
         let obstacle = Body3d::fixed([0.0; 3], [0.5; 3]);
-        let hit = sweep_sphere_box(Vec3::new(-2.0, 0.8, 0.0), Vec3::X * 4.0, 0.5, &obstacle).unwrap();
+        let hit =
+            sweep_sphere_box(Vec3::new(-2.0, 0.8, 0.0), Vec3::X * 4.0, 0.5, &obstacle).unwrap();
         assert!((hit.0 - 0.275).abs() < 1e-6);
         assert!((hit.1 - Vec3::new(-0.8, 0.6, 0.0)).length() < 1e-6);
     }
@@ -114,7 +118,10 @@ mod tests {
     #[test]
     fn touching_inward_hits_but_separating_and_overlap_do_not() {
         let obstacle = Body3d::fixed([0.0; 3], [0.5; 3]);
-        assert_eq!(sweep_sphere_box(-Vec3::X, Vec3::X, 0.5, &obstacle), Some((0.0, -Vec3::X)));
+        assert_eq!(
+            sweep_sphere_box(-Vec3::X, Vec3::X, 0.5, &obstacle),
+            Some((0.0, -Vec3::X))
+        );
         assert!(sweep_sphere_box(-Vec3::X, -Vec3::X, 0.5, &obstacle).is_none());
         assert!(sweep_sphere_box(-Vec3::X, Vec3::Y, 0.5, &obstacle).is_none());
         assert!(sweep_sphere_box(Vec3::ZERO, Vec3::X, 0.5, &obstacle).is_none());

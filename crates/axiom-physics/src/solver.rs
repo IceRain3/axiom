@@ -20,7 +20,11 @@ fn keep_in_bounds(body: &mut Body3d) {
 
 pub(crate) fn step(bodies: &mut [Body3d], dt: f32) {
     let fixed_boxes = if bodies.iter().any(|body| body.ccd) {
-        bodies.iter().filter(|body| body.inverse_mass == 0.0 && body.shape == ColliderShape::Box).copied().collect::<Vec<_>>()
+        bodies
+            .iter()
+            .filter(|body| body.inverse_mass == 0.0 && body.shape == ColliderShape::Box)
+            .copied()
+            .collect::<Vec<_>>()
     } else {
         Vec::new()
     };
@@ -98,7 +102,9 @@ fn sweep_body(body: &mut Body3d, fixed_boxes: &[Body3d], dt: f32) {
         let displacement = Vec3::from_array(body.velocity) * remaining;
         let mut closest = None;
         for obstacle in fixed_boxes {
-            if let Some(hit) = ccd::sweep_sphere_box(start, displacement, body.half_extents[0], obstacle) {
+            if let Some(hit) =
+                ccd::sweep_sphere_box(start, displacement, body.half_extents[0], obstacle)
+            {
                 if closest.as_ref().is_none_or(|(time, _, _)| hit.0 < *time) {
                     closest = Some((hit.0, hit.1, obstacle));
                 }
@@ -110,7 +116,8 @@ fn sweep_body(body: &mut Body3d, fixed_boxes: &[Body3d], dt: f32) {
         };
         body.position = (start + displacement * time + outward * 0.0001).to_array();
         let mut fixed = *obstacle;
-        resolve_velocity(body, &mut fixed, -outward, body.inverse_mass);
+        let mass = body.inverse_mass;
+        resolve_velocity(body, &mut fixed, -outward, mass);
         remaining *= 1.0 - time;
         if remaining <= 1e-7 {
             return;
@@ -179,12 +186,12 @@ fn resolve_angular_friction(
     let rb = -normal * b.half_extents[0];
     let va = Vec3::from_array(a.velocity);
     let vb = Vec3::from_array(b.velocity);
-    let surface_a = a.angular.map_or(va, |state| {
-        va + Vec3::from_array(state.velocity).cross(ra)
-    });
-    let surface_b = b.angular.map_or(vb, |state| {
-        vb + Vec3::from_array(state.velocity).cross(rb)
-    });
+    let surface_a = a
+        .angular
+        .map_or(va, |state| va + Vec3::from_array(state.velocity).cross(ra));
+    let surface_b = b
+        .angular
+        .map_or(vb, |state| vb + Vec3::from_array(state.velocity).cross(rb));
     let relative = surface_b - surface_a;
     let tangent = relative - normal * relative.dot(normal);
     let tangent_speed = tangent.length();
@@ -200,12 +207,18 @@ fn resolve_angular_friction(
     b.velocity = clamp_velocity(vb + change * weight_b).to_array();
     if let Some(state) = &mut a.angular {
         state.velocity = (Vec3::from_array(state.velocity) - ra.cross(jt) * ia)
-            .clamp(Vec3::splat(-MAX_ANGULAR_SPEED), Vec3::splat(MAX_ANGULAR_SPEED))
+            .clamp(
+                Vec3::splat(-MAX_ANGULAR_SPEED),
+                Vec3::splat(MAX_ANGULAR_SPEED),
+            )
             .to_array();
     }
     if let Some(state) = &mut b.angular {
         state.velocity = (Vec3::from_array(state.velocity) + rb.cross(jt) * ib)
-            .clamp(Vec3::splat(-MAX_ANGULAR_SPEED), Vec3::splat(MAX_ANGULAR_SPEED))
+            .clamp(
+                Vec3::splat(-MAX_ANGULAR_SPEED),
+                Vec3::splat(MAX_ANGULAR_SPEED),
+            )
             .to_array();
     }
 }
