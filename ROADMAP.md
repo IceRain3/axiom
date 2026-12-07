@@ -72,7 +72,10 @@ Milestones are goals, not release dates.
 - [x] Viewport bounds picking, axis drag tools and isolated Play/Stop for Collect rules
 - [ ] Verify viewport interaction and Play/Stop on desktop hardware
 - [ ] General game scripting, audio, exact triangle picking and advanced transform gizmos
-- [ ] External OBJ compatibility testing, glTF and mipmaps
+- [x] Normal-map viewer launched on RTX 5070 and all 78 tests passed
+- [x] Optional static glTF/GLB conversion, hierarchy, material factors and base/normal images
+- [ ] Verify imported native scenes on desktop and test external Blender exports
+- [ ] External OBJ compatibility testing, full glTF support and mipmaps
 - [ ] Render graph
 - [x] Conservative 3D frustum culling, reused packed instance buffer and render counters
 - [x] CPU phase timings, optional asynchronous GPU opaque-pass timestamps and editor stats

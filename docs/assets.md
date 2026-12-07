@@ -39,3 +39,7 @@ Renderer3d now supports upload_asset and render_batches, with up to 16 additiona
 ## v0.13 update
 
 An optional `pbr` manifest block selects the metallic/roughness path; legacy manifests remain valid. See [materials.md](materials.md).
+
+## v0.19 update
+
+The optional host-side glTF/GLB converter exports native OBJ/material bundles and a scene document without changing the existing runtime loader. See [gltf-import.md](gltf-import.md).

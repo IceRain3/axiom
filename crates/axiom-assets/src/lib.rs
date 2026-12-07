@@ -3,6 +3,9 @@
 
 mod import;
 
+#[cfg(feature = "gltf-import")]
+pub mod gltf_import;
+
 use axiom_core::{Error, Plugin, PluginContext, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};

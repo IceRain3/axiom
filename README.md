@@ -45,7 +45,7 @@ The position will be approximately [60, 0]. See [the local protocol](docs/protoc
 
 ## Development status
 
-**Pre-alpha / v0.18 Normal Mapping.** The engine now has a model-independent agent session loop, exact command permissions, filtered context, event logs, independent finish checks and a replaceable model interface. An optional HTTP adapter supports compatible Chat Completions endpoints. The runtime and core have no model dependency.
+**Pre-alpha / v0.19 Static glTF / GLB Import.** The engine now has a model-independent agent session loop, exact command permissions, filtered context, event logs, independent finish checks and a replaceable model interface. An optional HTTP adapter supports compatible Chat Completions endpoints. The runtime and core have no model dependency.
 
 Try the scripted agent offline (PowerShell):
 
@@ -71,7 +71,7 @@ cargo run -p axiom-render --features gpu --release --example sandbox3d
 
 The scene contains 218 instanced cubes (floor tiles and rotating columns), a perspective camera, depth testing and directional lighting. Left/right orbit, up/down or +/- zoom, Space pauses, Home resets and Esc exits.
 
-See [rendering](docs/rendering.md) for the graphics architecture, feature flags and current limits. glTF, external HDR environment import, cascaded shadows, general rigid-body physics, arbitrary runtime schemas, parallel scheduling, live asynchronous agent orchestration, dynamic native plugins and advanced editor features remain planned.
+See [rendering](docs/rendering.md) for the graphics architecture, feature flags and current limits. Full glTF compatibility, external HDR environment import, cascaded shadows, general rigid-body physics, arbitrary runtime schemas, parallel scheduling, live asynchronous agent orchestration, dynamic native plugins and advanced editor features remain planned.
 
 ## Physics sandbox
 
@@ -145,6 +145,15 @@ cargo run -p axiom-render --features gpu --release --example scene3d -- assets a
 ```
 
 Two identical two-triangle planes use the same material except for a tangent-space normal map on the right. G toggles normal mapping, J/K rotates the light. The editor has a Normal maps toggle. See [normal maps](docs/normal-maps.md).
+
+## Import a glTF or GLB model
+
+```sh
+cargo run -p axiom-assets --features gltf-import --release --example import_gltf -- assets/gltf/demo.gltf imported-demo
+cargo run -p axiom-editor --features desktop --release -- imported-demo imported-demo/scene.json --ibl
+```
+
+The optional Rust importer converts a static glTF 2.0 scene to native assets and an editable hierarchy. Use a new output directory. Supports opaque triangle meshes, base-color and normal textures, scalar PBR factors, shared meshes and positive uniform transforms. See [glTF import](docs/gltf-import.md) for limitations and Blender export settings.
 
 ## Desktop editor
 
