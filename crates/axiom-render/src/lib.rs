@@ -6,12 +6,22 @@ pub mod gpu;
 #[cfg(feature = "gpu")]
 pub mod gpu3d;
 pub mod lighting;
+pub mod shadows;
 
 #[cfg(test)]
 mod shader_tests {
     #[test]
+    fn shadow_shader_validates_without_gpu() {
+        validate(include_str!("shadow.wgsl"));
+    }
+
+    #[test]
     fn mesh_shader_validates_without_gpu() {
-        let module = naga::front::wgsl::parse_str(include_str!("mesh.wgsl")).unwrap();
+        validate(include_str!("mesh.wgsl"));
+    }
+
+    fn validate(source: &str) {
+        let module = naga::front::wgsl::parse_str(source).unwrap();
         naga::valid::Validator::new(
             naga::valid::ValidationFlags::all(),
             naga::valid::Capabilities::all(),

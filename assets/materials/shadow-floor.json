@@ -1,0 +1,14 @@
+{
+  "mesh": "models/shadow-floor.obj",
+  "texture": "textures/white.ppm",
+  "tint": [
+    0.55,
+    0.6,
+    0.65,
+    1
+  ],
+  "pbr": {
+    "metallic": 0,
+    "roughness": 0.9
+  }
+}

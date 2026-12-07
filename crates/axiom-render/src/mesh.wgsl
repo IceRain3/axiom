@@ -3,8 +3,12 @@ struct Camera {
     eye: vec4<f32>,
     light_direction_intensity: vec4<f32>,
     light_color: vec4<f32>,
+    shadow_projection: mat4x4<f32>,
+    shadow_params: vec4<f32>,
 }
 @group(0) @binding(0) var<uniform> camera: Camera;
+@group(0) @binding(1) var shadow_depth: texture_depth_2d;
+@group(0) @binding(2) var shadow_sampler: sampler_comparison;
 @group(1) @binding(0) var base_color: texture_2d<f32>;
 @group(1) @binding(1) var base_sampler: sampler;
 struct Material {
@@ -56,7 +60,30 @@ fn geometry_schlick(ndot: f32, k: f32) -> f32 {
     return ndot / max(ndot * (1.0 - k) + k, 1e-6);
 }
 
-fn pbr_direct(albedo: vec3<f32>, n: vec3<f32>, l: vec3<f32>, v: vec3<f32>) -> vec3<f32> {
+// A 3x3 percentage-closer filter. Outside the fixed shadow volume stays lit.
+fn shadow_visibility(world: vec3<f32>, nl: f32) -> f32 {
+    if camera.shadow_params.x < 0.5 || nl <= 0.0 {
+        return 1.0;
+    }
+    let clip = camera.shadow_projection * vec4<f32>(world, 1.0);
+    let p = clip.xyz / clip.w;
+    let uv = vec2<f32>(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);
+    if p.z < 0.0 || p.z > 1.0 || any(uv < vec2<f32>(0.0)) || any(uv > vec2<f32>(1.0)) {
+        return 1.0;
+    }
+    let texel = 1.0 / vec2<f32>(textureDimensions(shadow_depth));
+    let bias = camera.shadow_params.y * (2.0 - nl);
+    var visibility = 0.0;
+    for (var y = -1; y <= 1; y += 1) {
+        for (var x = -1; x <= 1; x += 1) {
+            let sample_uv = uv + vec2<f32>(f32(x), f32(y)) * texel;
+            visibility += textureSampleCompareLevel(shadow_depth, shadow_sampler, sample_uv, p.z - bias);
+        }
+    }
+    return visibility / 9.0;
+}
+
+fn pbr_direct(albedo: vec3<f32>, n: vec3<f32>, l: vec3<f32>, v: vec3<f32>, visibility: f32) -> vec3<f32> {
     let pi = 3.14159265;
     let metallic = material.parameters.y;
     let roughness = material.parameters.z;
@@ -78,7 +105,7 @@ fn pbr_direct(albedo: vec3<f32>, n: vec3<f32>, l: vec3<f32>, v: vec3<f32>) -> ve
     let radiance = camera.light_color.rgb * camera.light_direction_intensity.w;
     // Constant ambient approximation only; no environment reflection or IBL yet.
     let ambient = albedo * (1.0 - metallic) * 0.15 + f0 * 0.06;
-    let linear = ambient + (diffuse + specular) * radiance * nl + material.emissive.rgb;
+    let linear = ambient + (diffuse + specular) * radiance * nl * visibility + material.emissive.rgb;
     // Per-fragment Reinhard tone mapping to the existing LDR target.
     return linear / (vec3<f32>(1.0) + linear);
 }
@@ -89,17 +116,18 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     let light = safe_normalize(camera.light_direction_intensity.xyz);
     let view = safe_normalize(camera.eye.xyz - in.world);
     let albedo = textureSample(base_color, base_sampler, in.uv).rgb * in.color.rgb;
+    let visibility = shadow_visibility(in.world, max(dot(n, light), 0.0));
     var linear: vec3<f32>;
     if material.parameters.x > 0.5 {
-        linear = pbr_direct(albedo, n, light, view);
+        linear = pbr_direct(albedo, n, light, view, visibility);
     } else {
         let halfway = safe_normalize(light + view);
         let diffuse = max(dot(n, light), 0.0);
         let intensity = camera.light_direction_intensity.w / 3.0;
         let specular = pow(max(dot(n, halfway), 0.0), 40.0) * 0.22 * diffuse * intensity;
         let ambient = vec3<f32>(0.19, 0.23, 0.33);
-        linear = albedo * (ambient + diffuse * camera.light_color.rgb * intensity)
-               + vec3<f32>(specular);
+        linear = albedo * (ambient + diffuse * camera.light_color.rgb * intensity * visibility)
+               + vec3<f32>(specular * visibility);
     }
     let fog = 1.0 - exp(-length(camera.eye.xyz - in.world) * 0.014);
     return vec4<f32>(mix(linear, vec3<f32>(0.012, 0.018, 0.032), fog), 1.0);

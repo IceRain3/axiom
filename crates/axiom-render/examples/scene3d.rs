@@ -4,6 +4,7 @@ use axiom_render::{
     gpu3d::Renderer3d,
     lighting::Lighting,
     scene3d::{Camera3d, Instance3d},
+    shadows::ShadowSettings,
 };
 use axiom_scene::Scene;
 use std::collections::BTreeMap;
@@ -33,6 +34,7 @@ struct Sandbox {
     paused: bool,
     light_angle: f32,
     light_intensity: f32,
+    shadows: bool,
     last: Instant,
     error: Option<Error>,
 }
@@ -75,6 +77,7 @@ impl Sandbox {
             paused: false,
             light_angle: 0.5880026,
             light_intensity: 3.0,
+            shadows: true,
             last: Instant::now(),
             error: None,
         })
@@ -127,6 +130,7 @@ impl Sandbox {
             intensity: self.light_intensity,
             ..Lighting::default()
         })?;
+        renderer.set_shadows(ShadowSettings { enabled: self.shadows, ..ShadowSettings::default() })?;
         renderer.render_batches(&batches, &camera)?;
         Ok(())
     }
@@ -141,6 +145,10 @@ impl Sandbox {
             }
             KeyCode::Minus | KeyCode::NumpadSubtract | KeyCode::ArrowDown => {
                 self.distance = (self.distance / 0.9).min(100.0);
+            }
+            KeyCode::KeyT => {
+                self.shadows = !self.shadows;
+                eprintln!("Shadows: {}", self.shadows);
             }
             KeyCode::KeyJ => self.light_angle -= 0.15,
             KeyCode::KeyK => self.light_angle += 0.15,
@@ -163,7 +171,7 @@ impl ApplicationHandler for Sandbox {
             return;
         }
         let attributes = Window::default_attributes()
-            .with_title("AXIOM | Scene Sandbox | J/K: light direction | I/O: intensity")
+            .with_title("AXIOM | Scene Sandbox | T: shadows | J/K: light | I/O: intensity")
             .with_inner_size(LogicalSize::new(1280.0, 720.0));
         let result = event_loop
             .create_window(attributes)
@@ -211,7 +219,7 @@ impl ApplicationHandler for Sandbox {
                 if let PhysicalKey::Code(key) = event.physical_key {
                     if key == KeyCode::Escape {
                         event_loop.exit();
-                    } else if key != KeyCode::Space || !event.repeat {
+                    } else if !matches!(key, KeyCode::Space | KeyCode::KeyT) || !event.repeat {
                         self.key(key);
                     }
                 }

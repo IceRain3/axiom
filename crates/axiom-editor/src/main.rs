@@ -57,6 +57,7 @@ struct Desktop {
     play_accumulator: f64,
     show_performance: bool,
     culling: bool,
+    shadows: bool,
     frame_ms: f64,
     last_frame: Instant,
     ui_ms: f64,
@@ -125,6 +126,7 @@ impl Desktop {
             play_accumulator: 0.0,
             show_performance: false,
             culling: true,
+            shadows: false,
             frame_ms: 0.0,
             last_frame: Instant::now(),
             ui_ms: 0.0,
@@ -493,6 +495,7 @@ impl Desktop {
                 ui.label(concat!("EDITOR  /  ", env!("CARGO_PKG_VERSION")));
                 ui.separator();
                 ui.checkbox(&mut self.show_performance, "Stats");
+                ui.checkbox(&mut self.shadows, "Shadows");
                 let playing = self.play.is_some();
                 if ui
                     .add_enabled(
@@ -675,6 +678,7 @@ impl Desktop {
                             "Draws: {} | upload: {} B",
                             stats.draw_calls, stats.uploaded_bytes
                         ));
+                        ui.label(format!("Shadow draws: {} | upload: {} B", stats.shadow_draw_calls, stats.shadow_uploaded_bytes));
                     }
                     ui.separator();
                 }
@@ -825,6 +829,7 @@ impl Desktop {
         let camera = self.camera();
         let renderer = self.renderer.as_mut().unwrap();
         renderer.set_culling(self.culling);
+        renderer.set_shadows(axiom_render::shadows::ShadowSettings { enabled: self.shadows, ..Default::default() })?;
         let painter = self.painter.as_mut().unwrap();
         let [width, height] = renderer.size();
         let screen = egui_wgpu::ScreenDescriptor {

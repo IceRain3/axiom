@@ -31,4 +31,4 @@ Unit tests validate parameters and import one gallery bundle. A CPU-only Naga te
 
 ## Remaining work
 
-Single directional light, opaque surfaces only. No shadows, point or spot lights, normal maps, metallic/roughness texture channels, environment reflection, IBL, HDR render target, bloom, or glTF. Metals may look dark away from the highlight because there is no reflected environment. No live model integration or new runtime dependency families.
+Single directional light, opaque surfaces only. Directional shadows added in [v0.14](shadows.md). No point or spot lights, normal maps, metallic/roughness texture channels, environment reflection, IBL, HDR render target, bloom, or glTF. Metals may look dark away from the highlight because there is no reflected environment. No live model integration or new runtime dependency families.

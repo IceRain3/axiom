@@ -39,7 +39,9 @@ Milestones are goals, not release dates.
 - [x] Basic directional lighting and interactive 3D sandbox
 - [x] 3D demo launched on Windows / NVIDIA RTX 5070
 - [x] Optional metallic/roughness PBR materials, directional light settings and material gallery
-- [ ] Shadow passes, environment lighting, normal maps and HDR postprocessing
+- [x] Optional directional shadow depth pass, PCF, editor toggle and receiver gallery
+- [ ] Verify shadow quality and performance on desktop hardware
+- [ ] Cascaded shadows, environment lighting, normal maps and HDR postprocessing
 - [x] Headless translational box physics, contact impulses and rollback
 - [x] Optional physics visualization and reflected commands
 - [x] Physics demo launched on Windows / NVIDIA RTX 5070

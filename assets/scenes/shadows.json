@@ -1,0 +1,113 @@
+{
+  "version": 1,
+  "nodes": [
+    {
+      "id": 1,
+      "name": "Shadow receiver",
+      "asset": "materials/shadow-floor.json",
+      "transform": {
+        "translation": [
+          0,
+          0,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": 6
+      }
+    },
+    {
+      "id": 2,
+      "name": "Sphere 1",
+      "asset": "materials/pbr-0-0.json",
+      "transform": {
+        "translation": [
+          -2,
+          1,
+          -2
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": 1
+      }
+    },
+    {
+      "id": 3,
+      "name": "Sphere 2",
+      "asset": "materials/pbr-1-1.json",
+      "transform": {
+        "translation": [
+          2,
+          1,
+          -2
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": 1
+      }
+    },
+    {
+      "id": 4,
+      "name": "Sphere 3",
+      "asset": "materials/pbr-2-0.json",
+      "transform": {
+        "translation": [
+          -2,
+          1,
+          2
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": 1
+      }
+    },
+    {
+      "id": 5,
+      "name": "Sphere 4",
+      "asset": "materials/pbr-1-2.json",
+      "transform": {
+        "translation": [
+          2,
+          1,
+          2
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": 1
+      }
+    },
+    {
+      "id": 6,
+      "name": "Pyramid",
+      "asset": "demo.json",
+      "transform": {
+        "translation": [
+          0,
+          0,
+          0
+        ],
+        "rotation": [
+          0,
+          0.4,
+          0
+        ],
+        "scale": 1.4
+      }
+    }
+  ]
+}

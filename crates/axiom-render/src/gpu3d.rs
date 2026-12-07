@@ -1,10 +1,13 @@
 //! Instanced indexed mesh rendering with depth testing and directional lighting.
 use crate::gpu::surface::GpuSurface;
+mod shadow;
 mod timing;
 
+use self::shadow::ShadowMap;
 use self::timing::GpuTimer;
 use crate::lighting::Lighting;
 use crate::scene3d::{Camera3d, Frame3d, Instance3d};
+use crate::shadows::ShadowSettings;
 use crate::visibility::{Bounds, Frustum};
 use axiom_assets::{Asset, Texture};
 use axiom_core::{Error, Result};
@@ -33,6 +36,8 @@ struct CameraUniform {
     eye: [f32; 4],
     light_direction_intensity: [f32; 4],
     light_color: [f32; 4],
+    shadow_projection: [[f32; 4]; 4],
+    shadow_params: [f32; 4],
 }
 
 #[repr(C)]
@@ -276,6 +281,8 @@ pub struct RenderStats {
     pub visible: usize,
     pub draw_calls: usize,
     pub uploaded_bytes: usize,
+    pub shadow_draw_calls: usize,
+    pub shadow_uploaded_bytes: usize,
     pub acquire_ms: f64,
     pub cull_ms: f64,
     pub encode_submit_ms: f64,
@@ -294,6 +301,8 @@ pub struct Renderer3d {
     draws: Vec<(u32, u32, u32)>,
     culling: bool,
     lighting: Lighting,
+    shadows: ShadowSettings,
+    shadow_map: ShadowMap,
     timer: Option<GpuTimer>,
     stats: RenderStats,
 }
@@ -378,13 +387,24 @@ impl Renderer3d {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let shadow_map = ShadowMap::new(device, &layouts);
         let camera_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Axiom camera bind group"),
             layout: &pipeline.get_bind_group_layout(0),
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: camera.as_entire_binding(),
-            }],
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: camera.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&shadow_map.view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Sampler(&shadow_map.sampler),
+                },
+            ],
         });
         let mesh = GpuMesh::new(&gpu, &pipeline, asset)?;
         let depth = depth(&gpu);
@@ -401,9 +421,21 @@ impl Renderer3d {
             draws: Vec::new(),
             culling: true,
             lighting: Lighting::default(),
+            shadows: ShadowSettings::default(),
+            shadow_map,
             timer,
             stats: RenderStats::default(),
         })
+    }
+
+    pub fn shadows(&self) -> ShadowSettings {
+        self.shadows
+    }
+
+    pub fn set_shadows(&mut self, settings: ShadowSettings) -> Result<()> {
+        settings.validate()?;
+        self.shadows = settings;
+        Ok(())
     }
 
     pub fn lighting(&self) -> Lighting {
@@ -554,11 +586,18 @@ impl Renderer3d {
         let [eye_x, eye_y, eye_z] = camera.eye;
         let [lx, ly, lz] = self.lighting.direction;
         let [r, g, b] = self.lighting.color;
+        let shadow_projection = if self.shadows.enabled {
+            self.shadows.view_projection(self.lighting)?
+        } else {
+            Mat4::IDENTITY
+        };
         let uniform = CameraUniform {
             view_projection: view_projection.to_cols_array_2d(),
             eye: [eye_x, eye_y, eye_z, 1.0],
             light_direction_intensity: [lx, ly, lz, self.lighting.intensity],
             light_color: [r, g, b, 0.0],
+            shadow_projection: shadow_projection.to_cols_array_2d(),
+            shadow_params: [if self.shadows.enabled { 1.0 } else { 0.0 }, 0.0007, 0.0, 0.0],
         };
         self.gpu
             .queue
@@ -591,6 +630,12 @@ impl Renderer3d {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("Axiom 3D frame"),
             });
+        let shadow_draw_calls = if self.shadows.enabled {
+            self.shadow_map.prepare(&self.gpu.device, &self.gpu.queue, shadow_projection, batches);
+            self.shadow_map.encode(&mut encoder, &self.meshes, batches)
+        } else {
+            0
+        };
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Axiom opaque pass"),
@@ -649,6 +694,8 @@ impl Renderer3d {
             visible: visible_count,
             draw_calls: self.draws.len(),
             uploaded_bytes: visible_count * std::mem::size_of::<Instance3d>(),
+            shadow_draw_calls,
+            shadow_uploaded_bytes: if self.shadows.enabled { total * std::mem::size_of::<Instance3d>() } else { 0 },
             acquire_ms,
             cull_ms,
             encode_submit_ms: encode_start.elapsed().as_secs_f64() * 1000.0,

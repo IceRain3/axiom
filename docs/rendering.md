@@ -65,3 +65,7 @@ Initialization registers the component once per world. The command-based scene a
 ## v0.12 update
 
 The 3D renderer now culls instance bounds against six clip planes before upload, packs visible instances in a reused CPU vector and submits one instance upload per frame. Culling is enabled by default and can be disabled for comparison. See [performance.md](performance.md).
+
+## v0.14 update
+
+The optional directional shadow depth pass uses a separate instance stream, so camera culling does not remove off-camera casters. See [shadows.md](shadows.md).
