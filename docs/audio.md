@@ -1,0 +1,38 @@
+# Audio foundation (v0.22)
+
+Axiom audio is a separate Rust crate with no rendering or model dependency. The default headless mixer requires no audio hardware. The optional output feature uses CPAL 0.15.3; Linux builds of that feature need the ALSA development package (Ubuntu: libasound2-dev). WAV decoding uses hound 3.5.1. No external sound files are needed for the example.
+
+## Audible comparison
+
+```sh
+cargo run -p axiom-audio --features output --release --example spatial_audio
+```
+
+Use a normal, comfortable listening volume; headphones or stereo speakers are recommended. The example creates a short faded tone and resolves four emitter positions from assets/scenes/audio.json. It plays left, center, right, and far/quiet, then exits. Mono output cannot demonstrate panning. This is a standalone output demo, not an editor viewport feature.
+
+## Native mixer
+
+Mixer owns a bounded clip cache (32 clips and 4 million total mono samples) and 32 reusable voice slots. Host-loaded clips use zero-based stable indices; playing an occupied slot replaces that voice. Clip::from_wav/load_wav decode bounded 16 MiB WAV data, PCM integer or float, mono or stereo (downmixed), 8–192 kHz and up to 30 seconds. Clip::tone generates short faded sine waves. No streaming or compressed codecs yet. Mixer::next_frame/render produce stereo floats with linear interpolation across sample rates and a clamped master output. Default master gain is 0.3.
+
+Source has optional world position, gain 0..1, range 0.1..1000 and looping. Listener has world position and a right-ear axis. Positional sound uses equal-power stereo pan and a linear distance fade to zero at range; nonspatial sound is centered. Source::at_node resolves a scene node's current world position, including parent transforms; call again and submit a Source update after motion. No automatic ECS schedule or persistent audio component yet. This is simple stereo spatialization, not HRTF, surround, occlusion, Doppler, or reverberation.
+
+Command changes play/stop/source/listener/master; validation precedes mutation. Output::open takes ownership of a prepared mixer and runs it in the device callback. It accepts the default device's F32/I16/U16 format, 1..8 channels (mono downmix, first two channels for stereo, remaining silent), and 8–192 kHz. Hosts submit fixed-size commands using a bounded nonblocking queue (64 messages). Enqueue success is not playback confirmation; inspect failed() and rejected_commands(). No decoding or file reads in the callback; the sample loop has no allocations or locks. The standard library queue and invalid-command error creation are not guaranteed hard real-time. No automatic device reconnection, smoothing of live gain changes, voice stealing, streaming or limiter beyond hard clipping. All device output is opt-in.
+
+## Model-independent reflection
+
+The AudioPlugin exposes audio.status, master, listener, play, source, stop and advance using the same headless Mixer service. A trusted host registers clips; external commands cannot read files or open a device. audio.advance accepts 1..4096 frames, advances the mixer and reports stereo peak values and active voice count, not raw audio. The optional CLI audio feature registers a single generated clip (index 0):
+
+```sh
+cargo run -p axiom-cli --features audio -- inspect
+cargo run -p axiom-cli --features audio -- serve
+```
+
+Example persistent JSONL requests:
+
+```json
+{"id":1,"method":"call","command":"audio.play","input":{"slot":0,"clip":0}}
+{"id":2,"method":"call","command":"audio.advance","input":4096}
+{"id":3,"method":"call","command":"audio.status","input":{}}
+```
+
+Headless service and real device adapter are separate mixer owners in this milestone; CLI commands do not control the demo's device stream. No LLM is required. Tests cover WAV conversion, generated tone bounds, interpolation, looping, spatial pan, scene transform resolution and reflected control. Hardware output must be verified manually.

@@ -45,7 +45,7 @@ The position will be approximately [60, 0]. See [the local protocol](docs/protoc
 
 ## Development status
 
-**Pre-alpha / v0.21 Asset Browser.** The engine now has a model-independent agent session loop, exact command permissions, filtered context, event logs, independent finish checks and a replaceable model interface. An optional HTTP adapter supports compatible Chat Completions endpoints. The runtime and core have no model dependency.
+**Pre-alpha / v0.22 Audio Foundation.** The engine now has a model-independent agent session loop, exact command permissions, filtered context, event logs, independent finish checks and a replaceable model interface. An optional HTTP adapter supports compatible Chat Completions endpoints. The runtime and core have no model dependency.
 
 Try the scripted agent offline (PowerShell):
 
@@ -154,6 +154,14 @@ cargo run -p axiom-editor --features desktop --release -- imported-demo imported
 ```
 
 The optional Rust importer converts a static glTF 2.0 scene to native assets and an editable hierarchy. Use a new output directory. Supports opaque triangle meshes, base-color and normal textures, scalar PBR factors, shared meshes and positive uniform transforms. See [glTF import](docs/gltf-import.md) for limitations and Blender export settings.
+
+## Audio
+
+```sh
+cargo run -p axiom-audio --features output --release --example spatial_audio
+```
+
+Four generated tones demonstrate left, center, right and distance attenuation. The headless mixer supports WAV clips, looping, bounded voices and reflected audio controls; the CPAL output adapter is optional. Linux output builds require ALSA development headers. See [audio](docs/audio.md).
 
 ## Desktop editor
 

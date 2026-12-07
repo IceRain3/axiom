@@ -71,7 +71,7 @@ Milestones are goals, not release dates.
 - [x] Depth-first editor hierarchy and collapsible groups verified locally
 - [x] Viewport bounds picking, axis drag tools and isolated Play/Stop for Collect rules
 - [ ] Verify viewport interaction and Play/Stop on desktop hardware
-- [ ] General game scripting, audio, exact triangle picking and advanced transform gizmos
+- [ ] General game scripting, editor audio integration, exact triangle picking and advanced transform gizmos
 - [x] Normal-map viewer launched on RTX 5070 and all 78 tests passed
 - [x] Optional static glTF/GLB conversion, hierarchy, material factors and base/normal images
 - [x] Bundled glTF converted and opened in Windows editor; all 81 tests passed
@@ -79,7 +79,10 @@ Milestones are goals, not release dates.
 - [x] Live shared scalar material editing, light rig editing and explicit appearance sidecar
 - [x] Appearance editor launched on RTX 5070; all 85 tests passed; basic interaction reported working
 - [x] Bounded manifest catalog, search, on-demand GPU loading and asset insertion
-- [ ] Verify asset browser interaction; unified appearance undo/redo and per-node overrides
+- [x] Asset Browser verified on Windows / RTX 5070; all 87 tests and three-platform CI passed
+- [ ] Unified appearance undo/redo and per-node overrides
+- [x] Headless audio mixer, bounded WAV clips and voices, positional stereo, reflected commands and optional CPAL output
+- [ ] Verify audio device playback and integrate live audio sources into editor/game
 - [ ] External OBJ compatibility testing, full glTF support and mipmaps
 - [ ] Render graph
 - [x] Conservative 3D frustum culling, reused packed instance buffer and render counters

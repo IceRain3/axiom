@@ -1,0 +1,95 @@
+//! Optional CPAL device adapter. The callback owns its mixer; hosts send
+//! bounded, nonblocking commands. No file reads or decoding in the callback.
+use crate::{Command, Mixer};
+use axiom_core::{Error, Result};
+use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use cpal::{FromSample, SampleFormat, SizedSample};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
+use std::sync::Arc;
+
+const QUEUE_CAPACITY: usize = 64;
+
+#[derive(Default)]
+struct Status {
+    failed: AtomicBool,
+    rejected: AtomicU32,
+}
+
+pub struct Output {
+    _stream: cpal::Stream,
+    commands: SyncSender<Command>,
+    status: Arc<Status>,
+    pub sample_rate: u32,
+    pub channels: u16,
+}
+
+impl Output {
+    pub fn open(mut mixer: Mixer) -> Result<Self> {
+        let device = cpal::default_host().default_output_device().ok_or_else(|| Error("no default audio output device".into()))?;
+        let supported = device.default_output_config().map_err(|e| Error(e.to_string()))?;
+        let config = supported.config();
+        if !(1..=8).contains(&config.channels) {
+            return Err(Error("unsupported output channel count".into()));
+        }
+        mixer.set_sample_rate(config.sample_rate.0)?;
+        let (commands, receiver) = sync_channel(QUEUE_CAPACITY);
+        let status = Arc::new(Status::default());
+        let stream = match supported.sample_format() {
+            SampleFormat::F32 => build::<f32>(&device, &config, mixer, receiver, status.clone()),
+            SampleFormat::I16 => build::<i16>(&device, &config, mixer, receiver, status.clone()),
+            SampleFormat::U16 => build::<u16>(&device, &config, mixer, receiver, status.clone()),
+            format => return Err(Error(format!("unsupported output sample format: {format:?}"))),
+        }?;
+        stream.play().map_err(|e| Error(e.to_string()))?;
+        Ok(Self { _stream: stream, commands, status, sample_rate: config.sample_rate.0, channels: config.channels })
+    }
+
+    /// Success means enqueued, not yet applied. A full or disconnected queue
+    /// returns immediately; invalid commands are counted by the consumer.
+    pub fn send(&self, command: Command) -> Result<()> {
+        self.commands.try_send(command).map_err(|e| Error(e.to_string()))
+    }
+
+    pub fn failed(&self) -> bool {
+        self.status.failed.load(Ordering::Relaxed)
+    }
+
+    pub fn rejected_commands(&self) -> u32 {
+        self.status.rejected.load(Ordering::Relaxed)
+    }
+}
+
+fn build<T: SizedSample + FromSample<f32>>(
+    device: &cpal::Device,
+    config: &cpal::StreamConfig,
+    mut mixer: Mixer,
+    receiver: Receiver<Command>,
+    status: Arc<Status>,
+) -> Result<cpal::Stream> {
+    let channels = usize::from(config.channels);
+    let errors = status.clone();
+    device.build_output_stream(
+        config,
+        move |data: &mut [T], _: &cpal::OutputCallbackInfo| {
+            for _ in 0..QUEUE_CAPACITY {
+                let Ok(command) = receiver.try_recv() else { break };
+                if mixer.apply(command).is_err() {
+                    status.rejected.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+            for frame in data.chunks_mut(channels) {
+                let [left, right] = mixer.next_frame();
+                if channels == 1 {
+                    frame[0] = T::from_sample((left + right) * 0.5);
+                } else {
+                    for (index, sample) in frame.iter_mut().enumerate() {
+                        *sample = T::from_sample(match index { 0 => left, 1 => right, _ => 0.0 });
+                    }
+                }
+            }
+        },
+        move |_| { errors.failed.store(true, Ordering::Relaxed); },
+        None,
+    ).map_err(|e| Error(e.to_string()))
+}
