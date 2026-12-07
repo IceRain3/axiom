@@ -213,13 +213,20 @@ impl Desktop {
     }
 
     fn appearance_assets(&self) -> BTreeMap<String, bool> {
-        self.assets.iter().map(|(path, batch)| (path.clone(), batch.asset.normal_texture.is_some())).collect()
+        self.assets
+            .iter()
+            .map(|(path, batch)| (path.clone(), batch.asset.normal_texture.is_some()))
+            .collect()
     }
 
     fn appearance(&self) -> Appearance {
         Appearance {
             version: 1,
-            materials: self.assets.iter().map(|(path, batch)| (path.clone(), batch.settings)).collect(),
+            materials: self
+                .assets
+                .iter()
+                .map(|(path, batch)| (path.clone(), batch.settings))
+                .collect(),
             lighting: self.light_rig.clone(),
         }
     }

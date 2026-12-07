@@ -89,7 +89,12 @@ impl From<MaterialSettings> for MaterialUniform {
     fn from(settings: MaterialSettings) -> Self {
         let mut uniform = Self {
             parameters: [0.0, 0.0, 0.0, settings.normal_strength],
-            emissive: [0.0, 0.0, 0.0, if settings.normal_flip_y { -1.0 } else { 1.0 }],
+            emissive: [
+                0.0,
+                0.0,
+                0.0,
+                if settings.normal_flip_y { -1.0 } else { 1.0 },
+            ],
         };
         if let Some(pbr) = settings.pbr {
             uniform.parameters[..3].copy_from_slice(&[1.0, pbr.metallic, pbr.roughness]);
@@ -303,7 +308,9 @@ impl GpuMesh {
                 return Err(Error("missing normal texture".into()));
             }
         }
-        let settings = asset.map_or_else(MaterialSettings::default, |asset| MaterialSettings::from_manifest(&asset.material));
+        let settings = asset.map_or_else(MaterialSettings::default, |asset| {
+            MaterialSettings::from_manifest(&asset.material)
+        });
         let has_normal = normal.is_some();
         settings.validate(has_normal)?;
         let material = MaterialUniform::from(settings);
@@ -699,18 +706,26 @@ impl Renderer3d {
     /// Update the shared material uniform without replacing geometry or textures.
     /// Tint remains a per-instance multiplier owned by the caller.
     pub fn set_material(&mut self, handle: u32, settings: MaterialSettings) -> Result<()> {
-        let mesh = self.meshes.get_mut(handle as usize).ok_or_else(|| Error("unknown GPU mesh handle".into()))?;
+        let mesh = self
+            .meshes
+            .get_mut(handle as usize)
+            .ok_or_else(|| Error("unknown GPU mesh handle".into()))?;
         settings.validate(mesh.has_normal)?;
         if mesh.settings != settings {
             let uniform = MaterialUniform::from(settings);
-            self.gpu.queue.write_buffer(&mesh.material_buffer, 0, bytemuck::bytes_of(&uniform));
+            self.gpu
+                .queue
+                .write_buffer(&mesh.material_buffer, 0, bytemuck::bytes_of(&uniform));
             mesh.settings = settings;
         }
         Ok(())
     }
 
     pub fn material(&self, handle: u32) -> Result<MaterialSettings> {
-        self.meshes.get(handle as usize).map(|mesh| mesh.settings).ok_or_else(|| Error("unknown GPU mesh handle".into()))
+        self.meshes
+            .get(handle as usize)
+            .map(|mesh| mesh.settings)
+            .ok_or_else(|| Error("unknown GPU mesh handle".into()))
     }
 
     pub fn upload_asset(&mut self, asset: &Asset) -> Result<u32> {
@@ -998,7 +1013,11 @@ mod tests {
     #[test]
     fn edited_material_uniform_preserves_channels() {
         let settings = MaterialSettings {
-            pbr: Some(axiom_assets::PbrMaterial { metallic: 0.7, roughness: 0.2, emissive: [2.0, 0.5, 0.0] }),
+            pbr: Some(axiom_assets::PbrMaterial {
+                metallic: 0.7,
+                roughness: 0.2,
+                emissive: [2.0, 0.5, 0.0],
+            }),
             normal_strength: 1.5,
             normal_flip_y: true,
             ..Default::default()
@@ -1007,7 +1026,10 @@ mod tests {
         assert_eq!(std::mem::size_of::<MaterialUniform>(), 32);
         assert_eq!(uniform.parameters, [1.0, 0.7, 0.2, 1.5]);
         assert_eq!(uniform.emissive, [2.0, 0.5, 0.0, -1.0]);
-        assert_eq!(MaterialUniform::from(MaterialSettings::default()).parameters[0], 0.0);
+        assert_eq!(
+            MaterialUniform::from(MaterialSettings::default()).parameters[0],
+            0.0
+        );
     }
 
     #[test]

@@ -149,7 +149,9 @@ impl MaterialSettings {
             || !(0.0..=2.0).contains(&self.normal_strength)
             || (!has_normal && (self.normal_strength != 0.0 || self.normal_flip_y))
         {
-            return Err(Error("invalid material settings or missing normal texture".into()));
+            return Err(Error(
+                "invalid material settings or missing normal texture".into(),
+            ));
         }
         if let Some(pbr) = self.pbr {
             pbr.validate()?;
@@ -405,11 +407,28 @@ mod tests {
     fn scalar_material_settings_validate_texture_availability() {
         let settings = MaterialSettings::default();
         assert!(settings.validate(false).is_ok());
-        let mapped = MaterialSettings { normal_strength: 1.0, ..settings };
+        let mapped = MaterialSettings {
+            normal_strength: 1.0,
+            ..settings
+        };
         assert!(mapped.validate(true).is_ok());
         assert!(mapped.validate(false).is_err());
-        assert!(MaterialSettings { tint: [2.0; 4], ..settings }.validate(true).is_err());
-        assert!(MaterialSettings { pbr: Some(PbrMaterial { metallic: 0.5, roughness: 0.0, emissive: [0.0; 3] }), ..settings }.validate(true).is_err());
+        assert!(MaterialSettings {
+            tint: [2.0; 4],
+            ..settings
+        }
+        .validate(true)
+        .is_err());
+        assert!(MaterialSettings {
+            pbr: Some(PbrMaterial {
+                metallic: 0.5,
+                roughness: 0.0,
+                emissive: [0.0; 3]
+            }),
+            ..settings
+        }
+        .validate(true)
+        .is_err());
     }
 
     #[test]
