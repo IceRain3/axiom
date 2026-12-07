@@ -23,6 +23,8 @@ struct Sandbox {
     distance: f32,
     stats_at: Instant,
     frames: u32,
+    cpu_sums: [f64; 4],
+    vsync: bool,
     error: Option<Error>,
 }
 
@@ -38,6 +40,8 @@ impl Sandbox {
             distance: 45.0,
             stats_at: Instant::now(),
             frames: 0,
+            cpu_sums: [0.0; 4],
+            vsync: true,
             error: None,
         };
         result.populate(1000);
@@ -66,8 +70,13 @@ impl Sandbox {
                 },
             });
         }
+        self.reset_stats();
+    }
+
+    fn reset_stats(&mut self) {
         self.stats_at = Instant::now();
         self.frames = 0;
+        self.cpu_sums = [0.0; 4];
     }
 
     fn draw(&mut self) -> Result<()> {
@@ -83,29 +92,41 @@ impl Sandbox {
             ],
             ..Camera3d::default()
         };
+        let start = Instant::now();
         if renderer.render(&self.frame, &camera)? {
             self.frames += 1;
+            let stats = renderer.stats();
+            for (sum, sample) in self.cpu_sums.iter_mut().zip([
+                stats.acquire_ms,
+                stats.cull_ms,
+                stats.encode_submit_ms,
+                start.elapsed().as_secs_f64() * 1000.0,
+            ]) {
+                *sum += sample;
+            }
         }
         let interval = self.stats_at.elapsed().as_secs_f64();
-        if interval >= 1.0 {
+        if interval >= 1.0 && self.frames > 0 {
             let stats = renderer.stats();
+            let means = self.cpu_sums.map(|sum| sum / f64::from(self.frames));
+            let present = renderer.present_mode();
             let gpu = stats
                 .gpu_pass_ms
                 .map_or("n/a".into(), |ms| format!("{ms:.3}"));
             let title = format!(
-                "AXIOM | {} | {:.0} FPS | {}/{} visible | cull {:.3} ms | GPU {} ms | 1/2/3 count, C toggle",
+                "AXIOM | {} | {:?} | {:.0} FPS | {}/{} visible | cull {:.3} ms | GPU {} ms | 1/2/3 count, C/V toggle",
                 if self.culling { "CULL ON" } else { "CULL OFF" },
+                present,
                 f64::from(self.frames) / interval,
-                stats.visible, stats.submitted, stats.cull_ms, gpu
+                stats.visible, stats.submitted, means[1], gpu
             );
             if let Some(window) = &self.window {
                 window.set_title(&title);
             }
-            println!("count={},culling={},fps={:.1},visible={},draws={},upload_bytes={},acquire_ms={:.4},cull_pack_ms={:.4},encode_submit_ms={:.4},gpu_opaque_ms={}",
-                self.count, self.culling, f64::from(self.frames) / interval, stats.visible, stats.draw_calls,
-                stats.uploaded_bytes, stats.acquire_ms, stats.cull_ms, stats.encode_submit_ms, gpu);
-            self.stats_at = Instant::now();
-            self.frames = 0;
+            println!("count={},culling={},present={:?},frames={},fps={:.1},visible={},draws={},upload_bytes={},mean_acquire_ms={:.4},mean_cull_pack_ms={:.4},mean_encode_submit_ms={:.4},mean_render_call_ms={:.4},gpu_opaque_latest_ms={}",
+                self.count, self.culling, present, self.frames, f64::from(self.frames) / interval, stats.visible, stats.draw_calls,
+                stats.uploaded_bytes, means[0], means[1], means[2], means[3], gpu);
+            self.reset_stats();
         }
         Ok(())
     }
@@ -117,17 +138,24 @@ impl Sandbox {
             KeyCode::Digit3 => self.populate(100_000),
             KeyCode::KeyC => {
                 self.culling = !self.culling;
-                self.stats_at = Instant::now();
-                self.frames = 0;
+                self.reset_stats();
             }
-            KeyCode::ArrowLeft => self.angle -= 0.12,
-            KeyCode::ArrowRight => self.angle += 0.12,
-            KeyCode::ArrowUp => self.distance = (self.distance * 0.9).max(4.0),
-            KeyCode::ArrowDown => self.distance = (self.distance / 0.9).min(500.0),
+            KeyCode::KeyV => {
+                self.vsync = !self.vsync;
+                if let Some(renderer) = &mut self.renderer {
+                    renderer.set_vsync(self.vsync);
+                    eprintln!("Present mode: {:?}", renderer.present_mode());
+                }
+                self.reset_stats();
+            }
+            KeyCode::ArrowLeft => { self.angle -= 0.12; self.reset_stats(); }
+            KeyCode::ArrowRight => { self.angle += 0.12; self.reset_stats(); }
+            KeyCode::ArrowUp => { self.distance = (self.distance * 0.9).max(4.0); self.reset_stats(); }
+            KeyCode::ArrowDown => { self.distance = (self.distance / 0.9).min(500.0); self.reset_stats(); }
             KeyCode::Home => {
                 self.angle = 0.7;
                 self.distance = 45.0;
-            }
+                self.reset_stats(); }
             _ => {}
         }
     }
@@ -179,6 +207,7 @@ impl ApplicationHandler for Sandbox {
                 if let Some(renderer) = &mut self.renderer {
                     renderer.resize(size.width, size.height);
                 }
+                self.reset_stats();
             }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
                 if let PhysicalKey::Code(key) = event.physical_key {

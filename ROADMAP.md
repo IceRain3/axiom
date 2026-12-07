@@ -43,7 +43,7 @@ Milestones are goals, not release dates.
 - [x] Optional physics visualization and reflected commands
 - [x] Physics demo launched on Windows / NVIDIA RTX 5070
 - [x] Add repeatable headless collision benchmark
-- [ ] Record collision workload measurements
+- [x] Record initial collision workload measurements
 - [ ] Angular dynamics, general colliders, CCD and joints
 - [x] OBJ import, PNG/JPEG/PPM textures, material manifests and CPU asset cache
 - [x] Textured GPU instancing and asset metadata
@@ -66,6 +66,7 @@ Milestones are goals, not release dates.
 - [x] Conservative 3D frustum culling, reused packed instance buffer and render counters
 - [x] CPU phase timings, optional asynchronous GPU opaque-pass timestamps and editor stats
 - [x] 1k/10k/100k rendering stress viewer and headless culling benchmark
-- [ ] Record real hardware benchmark results and optimize measured bottlenecks
+- [x] Record initial Windows / RTX 5070 baseline and implement diagonal culling fast path
+- [ ] Validate optimized baseline, frame pacing and broader workloads
 - [ ] Agent-accessible debugging and profiling
 - [ ] Advanced editor features, plugin ecosystem and optional dynamic extension loading

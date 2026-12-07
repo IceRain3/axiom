@@ -9,7 +9,7 @@ Run in release mode:
 ```sh
 cargo run -p axiom-runtime --release --example benchmark
 cargo run -p axiom-render --release --example visibility_bench
-cargo run -p axiom-physics --release --example benchmark
+cargo run -p axiom-physics --release --example physics_bench
 cargo run -p axiom-render --features gpu --release --example stress3d
 ```
 
@@ -28,3 +28,25 @@ Toggle Stats to show frame interval, UI/tessellation including simulation, simul
 ## Next
 
 Collect measured results before changing the ECS or physics solver. The current broadphase still allocates a scratch vector per tick and can degrade to quadratic work; dense collision scenes, dynamic scene hierarchies, memory profiling, GPU overdraw, occlusion, parallel scheduling and trace export remain future work.
+
+## Initial Windows baseline (v0.12)
+
+Single contributor-provided release-mode run, GPU NVIDIA GeForce RTX 5070; CPU model and detailed driver/environment metadata not recorded. Not a comparative engine benchmark.
+
+| Workload | Count | Mean ms |
+|---|---:|---:|
+| Movement tick | 1,000 | 0.000999 |
+| Movement tick | 10,000 | 0.009209 |
+| Movement tick | 100,000 | 0.237648 |
+| Culling only | 1,000 | 0.018754 |
+| Culling only | 10,000 | 0.144272 |
+| Culling only | 100,000 | 1.444089 |
+| Physics tick | 100 | 0.013285 |
+| Physics tick | 1,000 | 0.304102 |
+| Physics tick | 2,500 | 1.099657 |
+
+100k stress grid: median of 10 ON samples with 33,288 visible and 11 OFF samples: opaque GPU pass 0.2325 vs 0.620 ms, cull/pack 1.2762 vs 0.5435 ms, encode/submit 0.3098 vs 0.8141 ms. Instance bytes 2,663,040 vs 8,000,000. Both medians 75 FPS. GPU samples are delayed, camera movement can affect OFF samples, and CPU/GPU timings cannot be added to predict FPS. The reported acquisition medians (~38 ms) are inconsistent with the reported frame rate if representative of every frame; no conclusion about maximum FPS or precise cause is warranted.
+
+## v0.12.1 follow-up
+
+Physics example is now physics_bench to avoid Cargo output-name collisions. Unrotated diagonal transforms use exact world AABB plane tests; rotated transforms retain the general local-plane algorithm. With culling off, original instance batches are uploaded directly (one upload per nonempty batch) rather than copied to the packing vector. Culling on retains a single packed upload. These changes are not yet benchmarked. Stress viewer V toggles the default presentation mode and Immediate or Mailbox when supported; actual mode is reported, and compositor/driver can still cap FPS. CPU phase values are means over presented frames in each reporting interval; render_call includes the entire render function, GPU is still the latest delayed sample. Changing count, camera, culling, presentation mode or size resets the reporting interval. Compare after warm-up at fixed settings. Editor behavior and default presentation are unchanged.

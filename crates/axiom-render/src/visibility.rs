@@ -39,20 +39,48 @@ impl Bounds {
 /// Clip planes for wgpu's [-w,w] XY and [0,w] Z clip volume.
 pub struct Frustum {
     planes: [Vec4; 6],
+    abs_normals: [Vec3; 6],
 }
 
 impl Frustum {
     pub fn new(view_projection: Mat4) -> Self {
         let rows = view_projection.transpose();
         let [x, y, z, w] = [rows.x_axis, rows.y_axis, rows.z_axis, rows.w_axis];
+        let planes = [w + x, w - x, w + y, w - y, z, w - z];
         Self {
-            planes: [w + x, w - x, w + y, w - y, z, w - z],
+            planes,
+            abs_normals: planes.map(|plane| plane.truncate().abs()),
         }
     }
 
     /// Reject only when the entire transformed box lies outside a clip plane.
     /// Supports rotated, offset and nonuniformly scaled affine bounds.
     pub fn visible(&self, model: Mat4, bounds: Bounds) -> bool {
+        // Common unrotated instances have diagonal linear transforms.
+        // Their world-space AABB is exact, so no per-plane matrix multiply is needed.
+        if model.x_axis.y == 0.0
+            && model.x_axis.z == 0.0
+            && model.y_axis.x == 0.0
+            && model.y_axis.z == 0.0
+            && model.z_axis.x == 0.0
+            && model.z_axis.y == 0.0
+        {
+            let scale = Vec3::new(model.x_axis.x, model.y_axis.y, model.z_axis.z);
+            let center = model.w_axis.truncate() + scale * bounds.center;
+            let extent = scale.abs() * bounds.half_extent;
+            for (plane, abs_normal) in self.planes.iter().zip(self.abs_normals) {
+                let distance = plane.truncate().dot(center) + plane.w;
+                let radius = abs_normal.dot(extent);
+                if outside(distance, radius) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        self.visible_general(model, bounds)
+    }
+
+    fn visible_general(&self, model: Mat4, bounds: Bounds) -> bool {
         let transpose = model.transpose();
         for plane in self.planes {
             let local = transpose * plane;
@@ -60,12 +88,16 @@ impl Frustum {
             let distance = normal.dot(bounds.center) + local.w;
             let radius = normal.abs().dot(bounds.half_extent);
             // Retain touching boxes and tolerate floating point cancellation.
-            if distance + radius < -1e-5 * (distance.abs() + radius + 1.0) {
+            if outside(distance, radius) {
                 return false;
             }
         }
         true
     }
+}
+
+fn outside(distance: f32, radius: f32) -> bool {
+    distance + radius < -1e-5 * (distance.abs() + radius + 1.0)
 }
 
 #[cfg(test)]
@@ -105,6 +137,30 @@ mod tests {
         let offset = Bounds::from_positions([[9.0, -0.5, 0.0], [11.0, 0.5, 1.0]]).unwrap();
         assert!(frustum.visible(Mat4::from_translation(Vec3::new(-10.0, 0.0, 0.0)), offset));
         assert!(!frustum.visible(Mat4::IDENTITY, offset));
+    }
+
+    #[test]
+    fn diagonal_fast_path_matches_general_path() {
+        let frustum = Frustum::new(
+            Mat4::perspective_rh(0.9, 1.7, 0.1, 200.0)
+                * Mat4::look_at_rh(Vec3::new(4.0, 7.0, 12.0), Vec3::ZERO, Vec3::Y),
+        );
+        let offset = Bounds::from_positions([[-1.0, 0.0, -0.5], [2.0, 3.0, 1.0]]).unwrap();
+        for x in -30..=30 {
+            for z in -30..=30 {
+                let model = Mat4::from_scale_rotation_translation(
+                    Vec3::new(-0.75, 2.0, 0.25),
+                    Quat::IDENTITY,
+                    Vec3::new(x as f32 * 0.9, 0.3, z as f32 * 0.9),
+                );
+                for bounds in [Bounds::CUBE, offset] {
+                    assert_eq!(
+                        frustum.visible(model, bounds),
+                        frustum.visible_general(model, bounds)
+                    );
+                }
+            }
+        }
     }
 
     #[test]

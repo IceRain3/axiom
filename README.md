@@ -45,7 +45,7 @@ The position will be approximately [60, 0]. See [the local protocol](docs/protoc
 
 ## Development status
 
-**Pre-alpha / v0.12 Performance Foundation.** The engine now has a model-independent agent session loop, exact command permissions, filtered context, event logs, independent finish checks and a replaceable model interface. An optional HTTP adapter supports compatible Chat Completions endpoints. The runtime and core have no model dependency.
+**Pre-alpha / v0.12.1 Performance Foundation.** The engine now has a model-independent agent session loop, exact command permissions, filtered context, event logs, independent finish checks and a replaceable model interface. An optional HTTP adapter supports compatible Chat Completions endpoints. The runtime and core have no model dependency.
 
 Try the scripted agent offline (PowerShell):
 
@@ -126,11 +126,11 @@ This measures only the built-in movement loop, not a complete game or a comparis
 
 ```sh
 cargo run -p axiom-render --release --example visibility_bench
-cargo run -p axiom-physics --release --example benchmark
+cargo run -p axiom-physics --release --example physics_bench
 cargo run -p axiom-render --features gpu --release --example stress3d
 ```
 
-The 3D stress viewer supports 1k/10k/100k instances (keys 1/2/3) and culling comparison (C). The editor exposes CPU timings, visibility, draw calls, upload bytes and optional asynchronous GPU opaque-pass timings. See [performance](docs/performance.md). No performance numbers are claimed until measured on real hardware.
+The 3D stress viewer supports 1k/10k/100k instances (keys 1/2/3) culling comparison (C) and presentation-mode toggle (V). The editor exposes CPU timings, visibility, draw calls, upload bytes and optional asynchronous GPU opaque-pass timings. See [performance](docs/performance.md). See the [initial measured baseline](docs/performance.md#initial-windows-baseline-v012) for local results and caveats.
 
 Read the [architecture](docs/architecture.md), [roadmap](ROADMAP.md) and [contributing guide](CONTRIBUTING.md).
 

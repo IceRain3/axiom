@@ -10,6 +10,8 @@ pub(crate) struct GpuSurface {
     pub(crate) config: wgpu::SurfaceConfiguration,
     pub(crate) suspended: bool,
     pub(crate) adapter_name: String,
+    default_present: wgpu::PresentMode,
+    fast_present: Option<wgpu::PresentMode>,
 }
 
 impl GpuSurface {
@@ -40,6 +42,11 @@ impl GpuSurface {
         let config = surface
             .get_default_config(&adapter, size.width.max(1), size.height.max(1))
             .ok_or_else(|| Error("surface has no compatible configuration".into()))?;
+        let default_present = config.present_mode;
+        let capabilities = surface.get_capabilities(&adapter);
+        let fast_present = [wgpu::PresentMode::Immediate, wgpu::PresentMode::Mailbox]
+            .into_iter()
+            .find(|mode| capabilities.present_modes.contains(mode));
         surface.configure(&device, &config);
         Ok(Self {
             surface,
@@ -48,7 +55,23 @@ impl GpuSurface {
             config,
             suspended: size.width == 0 || size.height == 0,
             adapter_name,
+            default_present,
+            fast_present,
         })
+    }
+
+    pub(crate) fn set_vsync(&mut self, enabled: bool) {
+        let mode = if enabled {
+            self.default_present
+        } else {
+            self.fast_present.unwrap_or(self.default_present)
+        };
+        if mode != self.config.present_mode {
+            self.config.present_mode = mode;
+            if !self.suspended {
+                self.surface.configure(&self.device, &self.config);
+            }
+        }
     }
 
     pub(crate) fn resize(&mut self, width: u32, height: u32) {

@@ -384,6 +384,16 @@ impl Renderer3d {
         self.culling = enabled;
     }
 
+    /// Change presentation preference. If no non-FIFO mode is supported,
+    /// keep the original FIFO-compatible mode. Compositors may still limit FPS.
+    pub fn set_vsync(&mut self, enabled: bool) {
+        self.gpu.set_vsync(enabled);
+    }
+
+    pub fn present_mode(&self) -> wgpu::PresentMode {
+        self.gpu.config.present_mode
+    }
+
     pub fn timestamp_supported(&self) -> bool {
         self.timer.is_some()
     }
@@ -481,18 +491,20 @@ impl Renderer3d {
         let frustum = Frustum::new(view_projection);
         self.visible.clear();
         self.draws.clear();
+        let mut visible_count = 0usize;
         for &(id, instances) in batches {
-            let first = self.visible.len() as u32;
-            let bounds = self.meshes[id as usize].bounds;
+            let first = visible_count as u32;
             if self.culling {
+                let bounds = self.meshes[id as usize].bounds;
                 self.visible
                     .extend(instances.iter().copied().filter(|instance| {
                         frustum.visible(Mat4::from_cols_array_2d(&instance.model), bounds)
                     }));
+                visible_count = self.visible.len();
             } else {
-                self.visible.extend_from_slice(instances);
+                visible_count += instances.len();
             }
-            let end = self.visible.len() as u32;
+            let end = visible_count as u32;
             if end != first {
                 self.draws.push((id, first, end));
             }
@@ -507,10 +519,23 @@ impl Renderer3d {
         self.gpu
             .queue
             .write_buffer(&self.camera, 0, bytemuck::bytes_of(&uniform));
-        if !self.visible.is_empty() {
-            self.gpu
-                .queue
-                .write_buffer(&self.instances, 0, bytemuck::cast_slice(&self.visible));
+        if self.culling {
+            if !self.visible.is_empty() {
+                self.gpu
+                    .queue
+                    .write_buffer(&self.instances, 0, bytemuck::cast_slice(&self.visible));
+            }
+        } else {
+            // With culling off the caller already owns contiguous batches.
+            // Avoid copying all instances into the temporary packing vector.
+            let mut offset = 0u64;
+            for &(_, instances) in batches {
+                if !instances.is_empty() {
+                    let bytes = bytemuck::cast_slice(instances);
+                    self.gpu.queue.write_buffer(&self.instances, offset, bytes);
+                    offset += bytes.len() as u64;
+                }
+            }
         }
         let measure = self.timer.as_ref().is_some_and(GpuTimer::ready);
         let view = output.texture.create_view(&Default::default());
@@ -575,9 +600,9 @@ impl Renderer3d {
         output.present();
         self.stats = RenderStats {
             submitted: total,
-            visible: self.visible.len(),
+            visible: visible_count,
             draw_calls: self.draws.len(),
-            uploaded_bytes: self.visible.len() * std::mem::size_of::<Instance3d>(),
+            uploaded_bytes: visible_count * std::mem::size_of::<Instance3d>(),
             acquire_ms,
             cull_ms,
             encode_submit_ms: encode_start.elapsed().as_secs_f64() * 1000.0,
