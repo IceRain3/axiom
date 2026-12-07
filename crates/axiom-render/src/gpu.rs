@@ -90,7 +90,8 @@ impl Renderer {
         };
         let view = output.texture.create_view(&Default::default());
         if !frame.instances.is_empty() {
-            self.gpu.queue
+            self.gpu
+                .queue
                 .write_buffer(&self.instances, 0, bytemuck::cast_slice(&frame.instances));
         }
         let mut encoder = self

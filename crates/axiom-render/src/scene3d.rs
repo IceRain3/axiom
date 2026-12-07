@@ -18,7 +18,10 @@ pub struct Mesh3d {
 
 impl Mesh3d {
     pub fn validate(&self) -> Result<()> {
-        if self.translation.iter().any(|v| !v.is_finite() || v.abs() > 1e6)
+        if self
+            .translation
+            .iter()
+            .any(|v| !v.is_finite() || v.abs() > 1e6)
             || !self.rotation_y.is_finite()
             || self.scale.iter().any(|v| !(0.001..=1000.0).contains(v))
             || self.color.iter().any(|v| !(0.0..=1.0).contains(v))
@@ -95,8 +98,10 @@ impl Camera3d {
         {
             return Err(Error("invalid 3D camera".into()));
         }
-        Ok(Mat4::perspective_rh(self.fov_degrees.to_radians(), aspect, 0.1, 2000.0)
-            * Mat4::look_at_rh(eye, target, Vec3::Y))
+        Ok(
+            Mat4::perspective_rh(self.fov_degrees.to_radians(), aspect, 0.1, 2000.0)
+                * Mat4::look_at_rh(eye, target, Vec3::Y),
+        )
     }
 
     fn schema() -> Value {
@@ -206,7 +211,11 @@ impl Plugin for Scene3dPlugin {
                 let world = services
                     .get::<World>()
                     .ok_or_else(|| Error("missing world".into()))?;
-                let count = world.components().column::<Mesh3d>(MESH_COMPONENT)?.iter().count();
+                let count = world
+                    .components()
+                    .column::<Mesh3d>(MESH_COMPONENT)?
+                    .iter()
+                    .count();
                 Ok(json!({"instances": count}))
             },
         )
@@ -251,28 +260,58 @@ mod tests {
     fn camera_rejects_degenerate_view() {
         let camera = Camera3d::default();
         assert!(camera.view_projection(16.0 / 9.0).unwrap().is_finite());
-        let invalid = Camera3d { eye: camera.target, ..camera };
+        let invalid = Camera3d {
+            eye: camera.target,
+            ..camera
+        };
         assert!(invalid.view_projection(1.0).is_err());
     }
 
     #[test]
     fn reflected_mesh_registration_and_validation() {
         let mut engine = Engine::new();
-        engine.add(RuntimePlugin).unwrap().add(Scene3dPlugin).unwrap();
+        engine
+            .add(RuntimePlugin)
+            .unwrap()
+            .add(Scene3dPlugin)
+            .unwrap();
         engine.invoke("render3d.initialize", json!({})).unwrap();
-        let entity = engine.invoke("world.spawn", json!({"name": "cube"})).unwrap();
+        let entity = engine
+            .invoke("world.spawn", json!({"name": "cube"}))
+            .unwrap();
         let id = entity["id"].as_u64().unwrap();
-        engine.invoke("world.set_component", json!({
-            "id": id, "component": MESH_COMPONENT, "value": mesh()
-        })).unwrap();
+        engine
+            .invoke(
+                "world.set_component",
+                json!({
+                    "id": id, "component": MESH_COMPONENT, "value": mesh()
+                }),
+            )
+            .unwrap();
         let mut bad = mesh();
         bad.scale[0] = 0.0;
-        assert!(engine.invoke("world.set_component", json!({
-            "id": id, "component": MESH_COMPONENT, "value": bad
-        })).is_err());
-        assert_eq!(engine.invoke("render3d.count", json!({})).unwrap()["instances"], 1);
-        assert_eq!(engine.invoke("world.get_component", json!({
-            "id": id, "component": MESH_COMPONENT
-        })).unwrap(), json!(mesh()));
+        assert!(engine
+            .invoke(
+                "world.set_component",
+                json!({
+                    "id": id, "component": MESH_COMPONENT, "value": bad
+                })
+            )
+            .is_err());
+        assert_eq!(
+            engine.invoke("render3d.count", json!({})).unwrap()["instances"],
+            1
+        );
+        assert_eq!(
+            engine
+                .invoke(
+                    "world.get_component",
+                    json!({
+                        "id": id, "component": MESH_COMPONENT
+                    })
+                )
+                .unwrap(),
+            json!(mesh())
+        );
     }
 }

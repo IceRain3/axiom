@@ -42,24 +42,30 @@ impl Sandbox {
         for z in -6_i32..=6 {
             for x in -6_i32..=6 {
                 let shade = if (x + z) % 2 == 0 { 0.13 } else { 0.075 };
-                add_mesh(world, Mesh3d {
-                    translation: [x as f32, -0.15, z as f32],
-                    rotation_y: 0.0,
-                    scale: [0.98, 0.2, 0.98],
-                    color: [shade, shade * 1.15, shade * 1.5, 1.0],
-                })?;
+                add_mesh(
+                    world,
+                    Mesh3d {
+                        translation: [x as f32, -0.15, z as f32],
+                        rotation_y: 0.0,
+                        scale: [0.98, 0.2, 0.98],
+                        color: [shade, shade * 1.15, shade * 1.5, 1.0],
+                    },
+                )?;
                 if x.abs() % 2 == 0 && z.abs() % 2 == 0 {
                     let h = 0.7 + ((x * x + z * z) % 9) as f32 * 0.25;
-                    add_mesh(world, Mesh3d {
-                        translation: [x as f32, h * 0.5, z as f32],
-                        rotation_y: (x + z) as f32 * 0.2,
-                        scale: [0.72, h, 0.72],
-                        color: if (x + z) % 4 == 0 {
-                            [0.03, 0.56, 0.74, 1.0]
-                        } else {
-                            [0.86, 0.24, 0.075, 1.0]
+                    add_mesh(
+                        world,
+                        Mesh3d {
+                            translation: [x as f32, h * 0.5, z as f32],
+                            rotation_y: (x + z) as f32 * 0.2,
+                            scale: [0.72, h, 0.72],
+                            color: if (x + z) % 4 == 0 {
+                                [0.03, 0.56, 0.74, 1.0]
+                            } else {
+                                [0.86, 0.24, 0.075, 1.0]
+                            },
                         },
-                    })?;
+                    )?;
                 }
             }
         }
@@ -93,7 +99,9 @@ impl Sandbox {
             while self.accumulator >= FIXED_DT {
                 world.step(1)?;
                 self.accumulator -= FIXED_DT;
-                let meshes = world.components_mut().column_mut::<Mesh3d>(MESH_COMPONENT)?;
+                let meshes = world
+                    .components_mut()
+                    .column_mut::<Mesh3d>(MESH_COMPONENT)?;
                 for (_, mesh) in meshes.iter_mut() {
                     if mesh.translation[1] > 0.0 {
                         mesh.rotation_y = (mesh.rotation_y + 0.45 * FIXED_DT as f32)
@@ -105,7 +113,11 @@ impl Sandbox {
         self.frame.extract(world)?;
         let tick = world.tick();
         let camera = Camera3d {
-            eye: [self.angle.cos() * self.distance, self.distance * 0.53, self.angle.sin() * self.distance],
+            eye: [
+                self.angle.cos() * self.distance,
+                self.distance * 0.53,
+                self.angle.sin() * self.distance,
+            ],
             ..Camera3d::default()
         };
         *self.engine.services_mut().get_mut::<Camera3d>().unwrap() = camera;
@@ -184,7 +196,12 @@ impl ApplicationHandler for Sandbox {
         }
     }
 
-    fn window_event(&mut self, event_loop: &ActiveEventLoop, window_id: WindowId, event: WindowEvent) {
+    fn window_event(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        window_id: WindowId,
+        event: WindowEvent,
+    ) {
         if self.window.as_ref().map(|window| window.id()) != Some(window_id) {
             return;
         }
