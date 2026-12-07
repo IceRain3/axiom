@@ -119,7 +119,11 @@ impl Sandbox {
             ..Camera3d::default()
         };
         renderer.set_lighting(Lighting {
-            direction: [0.7211103 * self.light_angle.cos(), 1.0, 0.7211103 * self.light_angle.sin()],
+            direction: [
+                0.7211103 * self.light_angle.cos(),
+                1.0,
+                0.7211103 * self.light_angle.sin(),
+            ],
             intensity: self.light_intensity,
             ..Lighting::default()
         })?;

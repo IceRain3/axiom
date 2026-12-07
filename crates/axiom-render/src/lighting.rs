@@ -47,8 +47,23 @@ mod tests {
     fn rejects_invalid_lights() {
         let light = Lighting::default();
         assert!(light.validate().is_ok());
-        assert!(Lighting { direction: [0.0; 3], ..light }.validate().is_err());
-        assert!(Lighting { intensity: f32::NAN, ..light }.validate().is_err());
-        assert!(Lighting { color: [-1.0, 0.0, 0.0], ..light }.validate().is_err());
+        assert!(Lighting {
+            direction: [0.0; 3],
+            ..light
+        }
+        .validate()
+        .is_err());
+        assert!(Lighting {
+            intensity: f32::NAN,
+            ..light
+        }
+        .validate()
+        .is_err());
+        assert!(Lighting {
+            color: [-1.0, 0.0, 0.0],
+            ..light
+        }
+        .validate()
+        .is_err());
     }
 }

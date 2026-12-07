@@ -245,15 +245,32 @@ mod tests {
     #[test]
     fn pbr_material_validation_and_import() {
         let mut store = AssetStore::default();
-        let id = store.load(Path::new(ROOT), Path::new("materials/pbr-0-0.json")).unwrap();
+        let id = store
+            .load(Path::new(ROOT), Path::new("materials/pbr-0-0.json"))
+            .unwrap();
         let asset = store.get(id).unwrap();
         let pbr = asset.material.pbr.unwrap();
         assert_eq!(pbr.metallic, 0.0);
         assert_eq!(pbr.roughness, 0.1);
         assert!(asset.mesh.indices.len() > 1000);
-        assert!(PbrMaterial { roughness: 0.0, ..pbr }.validate().is_err());
-        assert!(PbrMaterial { metallic: f32::NAN, ..pbr }.validate().is_err());
-        assert!(PbrMaterial { emissive: [17.0, 0.0, 0.0], ..pbr }.validate().is_err());
+        assert!(PbrMaterial {
+            roughness: 0.0,
+            ..pbr
+        }
+        .validate()
+        .is_err());
+        assert!(PbrMaterial {
+            metallic: f32::NAN,
+            ..pbr
+        }
+        .validate()
+        .is_err());
+        assert!(PbrMaterial {
+            emissive: [17.0, 0.0, 0.0],
+            ..pbr
+        }
+        .validate()
+        .is_err());
     }
 
     #[test]
