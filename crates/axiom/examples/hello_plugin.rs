@@ -15,7 +15,9 @@ impl Plugin for HelloPlugin {
             json!({"type": "string"}),
             json!({"type": "string"}),
             |_, input| {
-                let name = input.as_str().ok_or_else(|| Error("expected a name".into()))?;
+                let name = input
+                    .as_str()
+                    .ok_or_else(|| Error("expected a name".into()))?;
                 Ok(json!(format!("Hello, {name}!")))
             },
         )
