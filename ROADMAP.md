@@ -51,8 +51,12 @@ Milestones are goals, not release dates.
 - [x] Local/world transforms, scene validation and JSON roundtrip
 - [x] Scene viewer, validation and file roundtrip verified on Windows / NVIDIA RTX 5070
 - [x] Desktop editor foundation with GPU viewport, hierarchy, inspector, asset list and undo/redo
-- [ ] Verify desktop editor interactively
-- [ ] Integrate authoring scene with live ECS and physics, play mode and transform gizmos
+- [x] Desktop editor launched and object edits verified on Windows / NVIDIA RTX 5070
+- [x] Persistent inline parent/asset selection and stable hierarchy widget IDs (manual retest pending)
+- [x] Instantiate authoring scenes into independent play worlds with native physics
+- [x] First playable collect demo: WASD, pickups, score, victory and checkpoint reset
+- [ ] Verify playable demo and selection fix on real desktop hardware
+- [ ] Editor Play/Stop, general game scripting, audio and transform gizmos
 - [ ] External OBJ compatibility testing, glTF and mipmaps
 - [ ] Render graph
 - [ ] Agent-accessible debugging and profiling

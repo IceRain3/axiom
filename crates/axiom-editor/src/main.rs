@@ -128,7 +128,7 @@ impl Desktop {
         egui::TopBottomPanel::top("toolbar").show(ctx, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.heading("AXIOM");
-                ui.label("EDITOR  /  0.10");
+                ui.label(concat!("EDITOR  /  ", env!("CARGO_PKG_VERSION")));
                 ui.separator();
                 if ui
                     .add_enabled(self.editor.can_undo(), egui::Button::new("Undo"))

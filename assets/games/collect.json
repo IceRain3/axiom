@@ -1,0 +1,106 @@
+{
+  "version": 1,
+  "player": 1,
+  "bodies": [
+    {
+      "node": 1,
+      "half_extents": [
+        0.45,
+        0.5,
+        0.45
+      ],
+      "dynamic": true
+    },
+    {
+      "node": 2,
+      "half_extents": [
+        7,
+        0.5,
+        7
+      ],
+      "dynamic": false
+    },
+    {
+      "node": 3,
+      "half_extents": [
+        7,
+        0.5,
+        0.25
+      ],
+      "dynamic": false
+    },
+    {
+      "node": 4,
+      "half_extents": [
+        7,
+        0.5,
+        0.25
+      ],
+      "dynamic": false
+    },
+    {
+      "node": 5,
+      "half_extents": [
+        0.25,
+        0.5,
+        7
+      ],
+      "dynamic": false
+    },
+    {
+      "node": 6,
+      "half_extents": [
+        0.25,
+        0.5,
+        7
+      ],
+      "dynamic": false
+    },
+    {
+      "node": 7,
+      "half_extents": [
+        0.65,
+        0.65,
+        0.65
+      ],
+      "dynamic": false
+    },
+    {
+      "node": 8,
+      "half_extents": [
+        0.65,
+        0.65,
+        0.65
+      ],
+      "dynamic": false
+    },
+    {
+      "node": 9,
+      "half_extents": [
+        0.65,
+        0.65,
+        0.65
+      ],
+      "dynamic": false
+    },
+    {
+      "node": 10,
+      "half_extents": [
+        0.65,
+        0.65,
+        0.65
+      ],
+      "dynamic": false
+    }
+  ],
+  "pickups": [
+    11,
+    12,
+    13,
+    14,
+    15,
+    16,
+    17,
+    18
+  ]
+}

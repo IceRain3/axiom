@@ -17,3 +17,7 @@ cargo run -p axiom-editor --features desktop --release -- assets edited-scene.js
 No automatic writes to the original document. Closing with unsaved applied changes prints a warning to stderr, but there is no confirmation dialog yet.
 
 The editor crate's transaction layer builds without desktop dependencies. The desktop feature uses egui 0.31 with winit and the existing wgpu 24 renderer. The scene and UI render in the same window and share the GPU device. The asset list shows assets referenced by the document when it opened; importing new resources, live reload, simulation play/stop, physics binding, picking, gizmos and general component editing are planned. The existing headless and GPU examples remain separate. No LLM is used.
+
+## v0.11 selection fix
+
+Parent and asset choices are now persistent inline lists instead of transient combo popups. Click Parent or Asset to expand its list, choose an entry, and click Apply changes. Hierarchy rows and scroll areas have explicit widget IDs. Switching the selected node closes the choice lists. Manual confirmation on Windows is still required.

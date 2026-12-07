@@ -1,0 +1,364 @@
+//! Instantiate an authoring scene into a headless, fixed-step game world.
+#![forbid(unsafe_code)]
+
+use axiom_core::{Error, Result};
+use axiom_physics::{initialize, Body3d, BODY_COMPONENT};
+use axiom_runtime::World;
+use axiom_scene::Scene;
+use glam::{Mat4, Vec2, Vec3, Vec4};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::Read;
+use std::path::Path;
+
+pub use axiom_runtime::FIXED_DT;
+
+const MAX_BODIES: usize = 256;
+const MAX_RULE_BYTES: u64 = 1024 * 1024;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BodySpec {
+    pub node: u32,
+    pub half_extents: [f32; 3],
+    #[serde(default)]
+    pub dynamic: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Rules {
+    pub version: u32,
+    pub player: u32,
+    pub bodies: Vec<BodySpec>,
+    pub pickups: Vec<u32>,
+}
+
+impl Rules {
+    pub fn load(path: &Path) -> Result<Self> {
+        let mut bytes = Vec::new();
+        std::fs::File::open(path)
+            .map_err(|error| Error(error.to_string()))?
+            .take(MAX_RULE_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|error| Error(error.to_string()))?;
+        if bytes.len() as u64 > MAX_RULE_BYTES {
+            return Err(Error("game rules exceed byte limit".into()));
+        }
+        serde_json::from_slice(&bytes).map_err(|error| Error(error.to_string()))
+    }
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+pub struct Input {
+    pub left: bool,
+    pub right: bool,
+    pub forward: bool,
+    pub backward: bool,
+}
+
+impl Input {
+    fn direction(self) -> Vec2 {
+        Vec2::new(
+            f32::from(u8::from(self.right)) - f32::from(u8::from(self.left)),
+            f32::from(u8::from(self.backward)) - f32::from(u8::from(self.forward)),
+        )
+        .normalize_or_zero()
+    }
+}
+
+struct Object {
+    node: u32,
+    entity: u32,
+    asset: Option<String>,
+    matrix: Mat4,
+    pickup: bool,
+}
+
+pub struct RenderObject<'a> {
+    pub node: u32,
+    pub asset: Option<&'a str>,
+    pub matrix: Mat4,
+    pub tint: [f32; 4],
+}
+
+/// Play state is separate from the authoring scene. Reset restores a native checkpoint.
+pub struct Game {
+    world: World,
+    objects: Vec<Object>,
+    entities: BTreeMap<u32, u32>,
+    player: u32,
+    checkpoint: u32,
+    pickup_count: usize,
+}
+
+impl Game {
+    pub fn new(scene: &Scene, rules: &Rules) -> Result<Self> {
+        if rules.version != 1
+            || rules.bodies.len() > MAX_BODIES
+            || rules.pickups.is_empty()
+            || rules.pickups.len() > scene.document().nodes.len()
+        {
+            return Err(Error("invalid game rules version or limits".into()));
+        }
+        let nodes: BTreeSet<_> = scene.document().nodes.iter().map(|node| node.id).collect();
+        let parents: BTreeSet<_> = scene.document().nodes.iter().filter_map(|node| node.parent).collect();
+        let mut specs = BTreeMap::new();
+        for spec in &rules.bodies {
+            if !nodes.contains(&spec.node)
+                || parents.contains(&spec.node)
+                || specs.insert(spec.node, spec).is_some()
+            {
+                return Err(Error("body must reference a unique leaf node".into()));
+            }
+        }
+        if !specs.get(&rules.player).is_some_and(|spec| spec.dynamic) {
+            return Err(Error("player must have a dynamic body".into()));
+        }
+        let mut pickups = BTreeSet::new();
+        for &id in &rules.pickups {
+            if !nodes.contains(&id)
+                || parents.contains(&id)
+                || specs.contains_key(&id)
+                || !pickups.insert(id)
+            {
+                return Err(Error("pickup must reference a unique non-body leaf".into()));
+            }
+        }
+
+        let mut world = World::default();
+        initialize(&mut world)?;
+        let mut objects = Vec::with_capacity(nodes.len());
+        let mut entities = BTreeMap::new();
+        for (node, matrix) in scene.iter() {
+            let entity = world.spawn(node.name.clone(), [0.0; 2], [0.0; 2])?;
+            entities.insert(node.id, entity);
+            if let Some(spec) = specs.get(&node.id) {
+                let position = matrix.w_axis.truncate().to_array();
+                let mut body = if spec.dynamic {
+                    Body3d::dynamic(position, spec.half_extents)
+                } else {
+                    Body3d::fixed(position, spec.half_extents)
+                };
+                body.restitution = 0.0;
+                world.insert_component(entity, BODY_COMPONENT, body)?;
+            }
+            objects.push(Object {
+                node: node.id,
+                entity,
+                asset: node.asset.clone(),
+                matrix: *matrix,
+                pickup: pickups.contains(&node.id),
+            });
+        }
+        let player = entities[&rules.player];
+        let checkpoint = world.checkpoint()?;
+        Ok(Self {
+            world,
+            objects,
+            entities,
+            player,
+            checkpoint,
+            pickup_count: pickups.len(),
+        })
+    }
+
+    pub fn world(&self) -> &World {
+        &self.world
+    }
+
+    pub fn entity_for_node(&self, node: u32) -> Option<u32> {
+        self.entities.get(&node).copied()
+    }
+
+    pub fn player_position(&self) -> [f32; 3] {
+        self.world.components().column::<Body3d>(BODY_COMPONENT)
+            .expect("initialized physics")
+            .get(self.player)
+            .expect("player body")
+            .position
+    }
+
+    pub fn score(&self) -> usize {
+        self.objects.iter().filter(|object| object.pickup && self.world.get(object.entity).is_err()).count()
+    }
+
+    pub fn target(&self) -> usize {
+        self.pickup_count
+    }
+
+    pub fn won(&self) -> bool {
+        self.score() == self.target()
+    }
+
+    pub fn reset(&mut self) -> Result<()> {
+        self.world.rollback(self.checkpoint)
+    }
+
+    /// One simulation tick. The desktop host samples input and schedules ticks.
+    pub fn step(&mut self, input: Input) -> Result<()> {
+        if self.won() {
+            return Ok(());
+        }
+        let direction = input.direction() * 5.0;
+        let body = self.world.components_mut().column_mut::<Body3d>(BODY_COMPONENT)?
+            .get_mut(self.player)
+            .ok_or_else(|| Error("missing player body".into()))?;
+        body.velocity[0] = direction.x;
+        body.velocity[2] = direction.y;
+        self.world.step(1)?;
+
+        let player = Vec3::from_array(self.player_position());
+        for object in &self.objects {
+            if object.pickup
+                && self.world.get(object.entity).is_ok()
+                && player.distance_squared(object.matrix.w_axis.truncate()) <= 1.0
+            {
+                self.world.despawn(object.entity)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Resolve render transforms from live physics rather than rewriting the scene file.
+    pub fn render_objects(&self) -> impl Iterator<Item = RenderObject<'_>> {
+        let bodies = self.world.components().column::<Body3d>(BODY_COMPONENT)
+            .expect("initialized physics");
+        self.objects.iter().filter_map(move |object| {
+            if self.world.get(object.entity).is_err() {
+                return None;
+            }
+            let body = bodies.get(object.entity);
+            if body.is_none() && object.asset.is_none() && !object.pickup {
+                return None;
+            }
+            let mut matrix = object.matrix;
+            let tint = if object.entity == self.player {
+                [0.08, 0.65, 0.9, 1.0]
+            } else if object.pickup {
+                [1.0, 0.82, 0.18, 1.0]
+            } else if body.is_some_and(|body| body.inverse_mass == 0.0) {
+                [0.15, 0.2, 0.28, 1.0]
+            } else {
+                [1.0; 4]
+            };
+            if let Some(body) = body {
+                if object.asset.is_none() {
+                    matrix = Mat4::from_scale_rotation_translation(
+                        Vec3::from_array(body.half_extents) * 2.0,
+                        glam::Quat::IDENTITY,
+                        Vec3::from_array(body.position),
+                    );
+                } else {
+                    let [x, y, z] = body.position;
+                    matrix.w_axis = Vec4::new(x, y, z, 1.0);
+                }
+            }
+            Some(RenderObject {
+                node: object.node,
+                asset: object.asset.as_deref(),
+                matrix,
+                tint,
+            })
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axiom_scene::{Document, Node, Transform};
+
+    fn fixture() -> (Scene, Rules) {
+        let node = |id, translation| Node {
+            id,
+            name: format!("Node {id}"),
+            parent: None,
+            transform: Transform { translation, ..Transform::default() },
+            asset: None,
+        };
+        let scene = Scene::new(Document {
+            version: 1,
+            nodes: vec![
+                node(1, [0.0, 0.5, 0.0]),
+                node(2, [0.0, -0.5, 0.0]),
+                node(3, [2.0, 0.5, 0.0]),
+            ],
+        }).unwrap();
+        let rules = Rules {
+            version: 1,
+            player: 1,
+            bodies: vec![
+                BodySpec { node: 1, half_extents: [0.5; 3], dynamic: true },
+                BodySpec { node: 2, half_extents: [8.0, 0.5, 8.0], dynamic: false },
+            ],
+            pickups: vec![3],
+        };
+        (scene, rules)
+    }
+
+    #[test]
+    fn movement_pickup_win_and_reset() {
+        let (scene, rules) = fixture();
+        let mut game = Game::new(&scene, &rules).unwrap();
+        let initial = game.player_position();
+        for _ in 0..60 {
+            game.step(Input { right: true, ..Input::default() }).unwrap();
+        }
+        assert!(game.won());
+        assert_eq!(game.score(), 1);
+        assert!(game.player_position()[0] >= 1.0);
+        assert!(game.render_objects().all(|object| object.node != 3));
+        assert_eq!(scene.document().nodes.len(), 3);
+        game.reset().unwrap();
+        assert_eq!(game.player_position(), initial);
+        assert_eq!(game.world().tick(), 0);
+        assert_eq!(game.score(), 0);
+        assert!(game.render_objects().any(|object| object.node == 3));
+    }
+
+    #[test]
+    fn invalid_role_bindings_are_rejected() {
+        let (scene, mut rules) = fixture();
+        rules.pickups.push(1);
+        assert!(Game::new(&scene, &rules).is_err());
+        rules.pickups = vec![3, 3];
+        assert!(Game::new(&scene, &rules).is_err());
+        rules.pickups = vec![3];
+        rules.player = 2;
+        assert!(Game::new(&scene, &rules).is_err());
+    }
+
+    #[test]
+    fn diagonal_input_is_normalized_and_opposites_cancel() {
+        let direction = Input { forward: true, right: true, ..Input::default() }.direction();
+        assert!((direction.length() - 1.0).abs() < 1e-6);
+        assert_eq!(Input { left: true, right: true, ..Input::default() }.direction(), Vec2::ZERO);
+    }
+
+    #[test]
+    fn bundled_game_instantiates() {
+        let scene = Scene::from_json(include_bytes!("../../../assets/scenes/collect.json")).unwrap();
+        let rules: Rules = serde_json::from_str(include_str!("../../../assets/games/collect.json")).unwrap();
+        let game = Game::new(&scene, &rules).unwrap();
+        assert_eq!(game.target(), 8);
+        assert!(game.render_objects().count() > 8);
+    }
+
+    #[test]
+    fn static_wall_blocks_player() {
+        let (scene, mut rules) = fixture();
+        let mut doc = scene.document().clone();
+        doc.nodes.push(Node {
+            id: 4, name: "Wall".into(), parent: None, asset: None,
+            transform: Transform { translation: [0.9, 0.5, 0.0], ..Transform::default() },
+        });
+        rules.bodies.push(BodySpec { node: 4, half_extents: [0.2, 0.5, 2.0], dynamic: false });
+        let mut game = Game::new(&Scene::new(doc).unwrap(), &rules).unwrap();
+        for _ in 0..60 {
+            game.step(Input { right: true, ..Input::default() }).unwrap();
+        }
+        assert!(game.player_position()[0] < 0.25);
+        assert_eq!(game.score(), 0);
+    }
+}

@@ -10,11 +10,12 @@ members = [
     "crates/axiom-assets",
     "crates/axiom-scene",
     "crates/axiom-editor",
+    "crates/axiom-game",
 ]
 resolver = "2"
 
 [workspace.package]
-version = "0.10.0"
+version = "0.11.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/IceRain3/axiom"
@@ -28,5 +29,6 @@ axiom-render = { path = "crates/axiom-render" }
 axiom-physics = { path = "crates/axiom-physics" }
 axiom-assets = { path = "crates/axiom-assets" }
 axiom-scene = { path = "crates/axiom-scene" }
+axiom-game = { path = "crates/axiom-game" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

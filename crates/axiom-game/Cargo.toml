@@ -1,0 +1,27 @@
+[package]
+name = "axiom-game"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+default = []
+desktop = ["dep:axiom-assets", "dep:axiom-render", "dep:winit", "dep:pollster"]
+
+[dependencies]
+axiom-core.workspace = true
+axiom-runtime.workspace = true
+axiom-physics.workspace = true
+axiom-scene.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+glam = "0.29"
+axiom-assets = { workspace = true, optional = true }
+axiom-render = { workspace = true, features = ["gpu"], optional = true }
+winit = { version = "0.30", optional = true }
+pollster = { version = "0.4", optional = true }
+
+[[example]]
+name = "collect"
+required-features = ["desktop"]

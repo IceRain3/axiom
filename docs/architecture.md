@@ -75,3 +75,7 @@ The optional axiom-editor application edits Scene documents through a bounded un
 ## Current limitations
 
 No automatic schema validation, engine-wide permissions, parallel scheduler, general 3D asset pipeline or dynamic loading yet. Agent sessions have exact-command permissions but not fine-grained argument policies or an OS sandbox. Command handlers validate their own inputs. The stdio session is for a trusted local caller, not a network service; it has no input byte limit or timeouts. Single CLI calls start a fresh process. Plugin registration checks dependencies already loaded; it does not resolve them automatically. The ECS is a foundation, not an archetype-based general-purpose ECS; queries scan entity IDs and are intended for control-plane inspection.
+
+## Game framework foundation (v0.11)
+
+The axiom-game crate turns a validated Scene and game-specific Rules into a separate native World. Document-local node IDs map to runtime entities, and physics bodies use resolved world positions. Game input advances fixed ticks, pickups are removed from the runtime world, and reset restores a checkpoint. Rendering consumes typed live transforms and groups them by asset. The optional desktop example does not depend on editor or harness. This is a small initial gameplay framework; generic gameplay scripting, audio and editor Play/Stop are not implemented.

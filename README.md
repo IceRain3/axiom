@@ -45,7 +45,7 @@ The position will be approximately [60, 0]. See [the local protocol](docs/protoc
 
 ## Development status
 
-**Pre-alpha / v0.10 Editor Foundation.** The engine now has a model-independent agent session loop, exact command permissions, filtered context, event logs, independent finish checks and a replaceable model interface. An optional HTTP adapter supports compatible Chat Completions endpoints. The runtime and core have no model dependency.
+**Pre-alpha / v0.11 Game Framework Foundation.** The engine now has a model-independent agent session loop, exact command permissions, filtered context, event logs, independent finish checks and a replaceable model interface. An optional HTTP adapter supports compatible Chat Completions endpoints. The runtime and core have no model dependency.
 
 Try the scripted agent offline (PowerShell):
 
@@ -105,6 +105,14 @@ cargo run -p axiom-editor --features desktop --release
 ```
 
 Open the bundled scene with a GPU viewport, hierarchy, inspector, loaded asset list, validated edit transactions, undo/redo and non-overwriting Save As. Use `-- assets edited-scene.json` to open a saved scene. See [editor](docs/editor.md). No model is required.
+
+## First playable game: Collect
+
+```sh
+cargo run -p axiom-game --features desktop --release --example collect
+```
+
+Move the blue player with WASD, collect eight textured gems, avoid the walls and restart with R. Space pauses and Esc exits. The game uses a saved authoring scene, native ECS, box physics, fixed-step input and the existing multi-mesh renderer. No editor or LLM is required. See [game framework](docs/game.md).
 
 Try the [component and checkpoint workflow](docs/protocol.md#extend-and-restore-the-world). Run the CPU baseline with:
 

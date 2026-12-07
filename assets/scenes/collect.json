@@ -1,0 +1,319 @@
+{
+  "version": 1,
+  "nodes": [
+    {
+      "id": 1,
+      "name": "Player",
+      "transform": {
+        "translation": [
+          0,
+          0.5,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": 1
+      }
+    },
+    {
+      "id": 2,
+      "name": "Floor",
+      "transform": {
+        "translation": [
+          0,
+          -0.5,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": 1
+      }
+    },
+    {
+      "id": 3,
+      "name": "North wall",
+      "transform": {
+        "translation": [
+          0,
+          0.5,
+          -7
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": 1
+      }
+    },
+    {
+      "id": 4,
+      "name": "South wall",
+      "transform": {
+        "translation": [
+          0,
+          0.5,
+          7
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": 1
+      }
+    },
+    {
+      "id": 5,
+      "name": "West wall",
+      "transform": {
+        "translation": [
+          -7,
+          0.5,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": 1
+      }
+    },
+    {
+      "id": 6,
+      "name": "East wall",
+      "transform": {
+        "translation": [
+          7,
+          0.5,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": 1
+      }
+    },
+    {
+      "id": 7,
+      "name": "Obstacle",
+      "transform": {
+        "translation": [
+          -2,
+          0.65,
+          -2
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": 1
+      }
+    },
+    {
+      "id": 8,
+      "name": "Obstacle",
+      "transform": {
+        "translation": [
+          2,
+          0.65,
+          2
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": 1
+      }
+    },
+    {
+      "id": 9,
+      "name": "Obstacle",
+      "transform": {
+        "translation": [
+          -2,
+          0.65,
+          2
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": 1
+      }
+    },
+    {
+      "id": 10,
+      "name": "Obstacle",
+      "transform": {
+        "translation": [
+          2,
+          0.65,
+          -2
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": 1
+      }
+    },
+    {
+      "id": 11,
+      "name": "Gem",
+      "transform": {
+        "translation": [
+          -5,
+          0.7,
+          -5
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": 0.45
+      },
+      "asset": "demo-alt.json"
+    },
+    {
+      "id": 12,
+      "name": "Gem",
+      "transform": {
+        "translation": [
+          0,
+          0.7,
+          -5
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": 0.45
+      },
+      "asset": "demo-alt.json"
+    },
+    {
+      "id": 13,
+      "name": "Gem",
+      "transform": {
+        "translation": [
+          5,
+          0.7,
+          -5
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": 0.45
+      },
+      "asset": "demo-alt.json"
+    },
+    {
+      "id": 14,
+      "name": "Gem",
+      "transform": {
+        "translation": [
+          -5,
+          0.7,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": 0.45
+      },
+      "asset": "demo-alt.json"
+    },
+    {
+      "id": 15,
+      "name": "Gem",
+      "transform": {
+        "translation": [
+          5,
+          0.7,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": 0.45
+      },
+      "asset": "demo-alt.json"
+    },
+    {
+      "id": 16,
+      "name": "Gem",
+      "transform": {
+        "translation": [
+          -5,
+          0.7,
+          5
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": 0.45
+      },
+      "asset": "demo-alt.json"
+    },
+    {
+      "id": 17,
+      "name": "Gem",
+      "transform": {
+        "translation": [
+          0,
+          0.7,
+          5
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": 0.45
+      },
+      "asset": "demo-alt.json"
+    },
+    {
+      "id": 18,
+      "name": "Gem",
+      "transform": {
+        "translation": [
+          5,
+          0.7,
+          5
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": 0.45
+      },
+      "asset": "demo-alt.json"
+    }
+  ]
+}
