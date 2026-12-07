@@ -13,6 +13,7 @@ path = "src/main.rs"
 default = []
 http = ["axiom-harness/http"]
 render = ["dep:axiom-render"]
+physics = ["dep:axiom-physics"]
 
 [dependencies]
 axiom.workspace = true
@@ -20,3 +21,4 @@ serde_json.workspace = true
 serde.workspace = true
 axiom-harness.workspace = true
 axiom-render = { workspace = true, optional = true }
+axiom-physics = { workspace = true, optional = true }

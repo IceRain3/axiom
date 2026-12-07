@@ -62,6 +62,12 @@ impl<T> Column<T> {
         self.values.get_mut(*self.indices.get(&id)?)
     }
 
+    /// Dense native values, in the same order as iter().
+    /// Trusted systems must preserve the registered component invariants.
+    pub fn values_mut(&mut self) -> &mut [T] {
+        &mut self.values
+    }
+
     pub fn iter(&self) -> impl Iterator<Item = (u32, &T)> {
         self.ids.iter().copied().zip(&self.values)
     }

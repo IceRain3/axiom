@@ -6,11 +6,12 @@ members = [
     "crates/axiom-runtime",
     "crates/axiom-harness",
     "crates/axiom-render",
+    "crates/axiom-physics",
 ]
 resolver = "2"
 
 [workspace.package]
-version = "0.6.0"
+version = "0.7.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/IceRain3/axiom"
@@ -21,5 +22,6 @@ axiom = { path = "crates/axiom" }
 axiom-runtime = { path = "crates/axiom-runtime" }
 axiom-harness = { path = "crates/axiom-harness" }
 axiom-render = { path = "crates/axiom-render" }
+axiom-physics = { path = "crates/axiom-physics" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

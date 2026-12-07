@@ -37,8 +37,12 @@ Milestones are goals, not release dates.
 - [x] 2D demo launched on Windows / NVIDIA RTX 5070
 - [x] Perspective 3D camera, typed mesh components, indexed cube instancing and depth buffer
 - [x] Basic directional lighting and interactive 3D sandbox
-- [ ] Validate 3D demo on real desktop hardware
+- [x] 3D demo launched on Windows / NVIDIA RTX 5070
 - [ ] General mesh assets, full rotations, PBR and shadow passes
-- [ ] Render graph, assets and physics
+- [x] Headless translational box physics, contact impulses and rollback
+- [x] Optional physics visualization and reflected commands
+- [ ] Validate physics demo and benchmark collision workloads
+- [ ] Angular dynamics, general colliders, CCD and joints
+- [ ] Render graph and assets
 - [ ] Agent-accessible debugging and profiling
 - [ ] Editor, plugin ecosystem and optional dynamic extension loading

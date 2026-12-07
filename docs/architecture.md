@@ -12,6 +12,7 @@ Axiom is a native Rust game engine whose capabilities are discoverable and exten
 - `axiom-runtime`: optional headless world plugin and fixed-step simulation.
 - `axiom-harness`: optional external agent orchestration; depends on core, never the reverse.
 - `axiom-render`: optional 2D/3D render state, extraction and feature-gated desktop GPU backends.
+- `axiom-physics`: optional native fixed-step box physics, independent of rendering and models.
 
 The engine core depends on neither the CLI nor an agent harness. Service registration is staged before commit; a failed registration does not modify the registry. This is not a general transaction system: command execution can mutate state and is not automatically rolled back.
 
@@ -54,6 +55,10 @@ The current loop is synchronous and intended for headless development, not inter
 ## Rendering foundation
 
 The renderer is independent of the model harness. A RenderPlugin owns camera settings as a typed service; Frame extracts visible entities from the World with aspect-correct projection, then the optional desktop backend uploads instances to a reusable GPU buffer and draws procedural sprites. The window host owns the GPU surface and runs fixed simulation ticks separately from presentation. Render settings are discoverable through core commands; direct native frame extraction does not serialize JSON. See [rendering.md](rendering.md).
+
+## Physics foundation
+
+Physics registers a typed body3d column and a native system atomically. World.step advances physics at the existing fixed timestep. Body state and the system schedule participate in world checkpoints. A sweep on the X axis reduces candidate pairs; the discrete solver applies positional correction and linear contact impulses. The graphics example uses native frame extraction with authoritative physics positions without introducing a render dependency into physics. See [physics.md](physics.md) for limitations.
 
 ## Current limitations
 

@@ -129,9 +129,19 @@ pub struct Frame3d {
 
 impl Frame3d {
     pub fn extract(&mut self, world: &World) -> Result<()> {
+        self.extract_with(world, |_, mesh| *mesh)
+    }
+
+    /// Allow a native host to resolve authoritative transforms, e.g. from physics.
+    pub fn extract_with(
+        &mut self,
+        world: &World,
+        mut resolve: impl FnMut(u32, &Mesh3d) -> Mesh3d,
+    ) -> Result<()> {
         let meshes = world.components().column::<Mesh3d>(MESH_COMPONENT)?;
         self.instances.clear();
-        for (_, mesh) in meshes.iter() {
+        for (id, mesh) in meshes.iter() {
+            let mesh = resolve(id, mesh);
             mesh.validate()?;
             self.instances.push(Instance3d {
                 model: mesh.matrix().to_cols_array_2d(),

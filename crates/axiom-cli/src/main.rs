@@ -28,6 +28,8 @@ fn engine() -> Result<Engine> {
     engine
         .add(axiom_render::RenderPlugin)?
         .add(axiom_render::scene3d::Scene3dPlugin)?;
+    #[cfg(feature = "physics")]
+    engine.add(axiom_physics::PhysicsPlugin)?;
     Ok(engine)
 }
 

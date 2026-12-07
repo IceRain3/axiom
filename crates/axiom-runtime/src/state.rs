@@ -105,7 +105,7 @@ impl World {
         Ok((total, page))
     }
 
-    pub fn register_system(&mut self, name: &str, run: SystemFn) -> Result<()> {
+    fn validate_system(&self, name: &str) -> Result<()> {
         if !valid_name(name)
             || name == "movement"
             || self.systems.iter().any(|system| system.name == name)
@@ -115,8 +115,31 @@ impl World {
         if self.systems.len() >= MAX_SYSTEMS {
             return Err(Error("system limit reached".into()));
         }
+        Ok(())
+    }
+
+    pub fn register_system(&mut self, name: &str, run: SystemFn) -> Result<()> {
+        self.validate_system(name)?;
         self.systems.push(System {
             name: name.into(),
+            run,
+        });
+        Ok(())
+    }
+
+    /// Register a component and its system together, without partial registration on error.
+    pub fn register_component_system<T: Component>(
+        &mut self,
+        name: &str,
+        schema: Value,
+        validate: fn(&T) -> Result<()>,
+        system: &str,
+        run: SystemFn,
+    ) -> Result<()> {
+        self.validate_system(system)?;
+        self.components.register(name, schema, validate)?;
+        self.systems.push(System {
+            name: system.into(),
             run,
         });
         Ok(())
