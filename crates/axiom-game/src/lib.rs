@@ -1,6 +1,9 @@
 //! Instantiate an authoring scene into a headless, fixed-step game world.
 #![forbid(unsafe_code)]
 
+pub mod script;
+use script::{Event, Program, Script};
+
 use axiom_core::{Error, Result};
 use axiom_physics::{initialize, Body3d, BODY_COMPONENT};
 use axiom_runtime::World;
@@ -39,7 +42,10 @@ pub struct Rules {
     pub version: u32,
     pub player: u32,
     pub bodies: Vec<BodySpec>,
+    #[serde(default)]
     pub pickups: Vec<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub script: Option<Program>,
 }
 
 impl Rules {
@@ -98,13 +104,18 @@ pub struct Game {
     player: u32,
     checkpoint: u32,
     pickup_count: usize,
+    script: Option<Script>,
 }
 
 impl Game {
     pub fn new(scene: &Scene, rules: &Rules) -> Result<Self> {
-        if rules.version != 1
+        let valid_mode = match rules.version {
+            1 => rules.script.is_none() && !rules.pickups.is_empty(),
+            2 => rules.script.is_some() && rules.pickups.is_empty(),
+            _ => false,
+        };
+        if !valid_mode
             || rules.bodies.len() > MAX_BODIES
-            || rules.pickups.is_empty()
             || rules.pickups.len() > scene.document().nodes.len()
         {
             return Err(Error("invalid game rules version or limits".into()));
@@ -139,6 +150,7 @@ impl Game {
             }
         }
 
+        let script = rules.script.as_ref().map(|program| Script::new(program.clone(), scene, rules.player)).transpose()?;
         let mut world = World::default();
         initialize(&mut world)?;
         let mut objects = Vec::with_capacity(nodes.len());
@@ -173,6 +185,7 @@ impl Game {
             player,
             checkpoint,
             pickup_count: pickups.len(),
+            script,
         })
     }
 
@@ -195,6 +208,9 @@ impl Game {
     }
 
     pub fn score(&self) -> usize {
+        if let Some(script) = &self.script {
+            return script.score();
+        }
         self.objects
             .iter()
             .filter(|object| object.pickup && self.world.get(object.entity).is_err())
@@ -202,15 +218,27 @@ impl Game {
     }
 
     pub fn target(&self) -> usize {
-        self.pickup_count
+        self.script.as_ref().map_or(self.pickup_count, Script::target)
+    }
+
+    pub fn events(&self) -> &[Event] {
+        self.script.as_ref().map_or(&[], Script::events)
+    }
+
+    pub fn scripted(&self) -> bool {
+        self.script.is_some()
     }
 
     pub fn won(&self) -> bool {
-        self.score() == self.target()
+        self.script.as_ref().map_or_else(|| self.score() == self.target(), Script::won)
     }
 
     pub fn reset(&mut self) -> Result<()> {
-        self.world.rollback(self.checkpoint)
+        self.world.rollback(self.checkpoint)?;
+        if let Some(script) = &mut self.script {
+            script.reset();
+        }
+        Ok(())
     }
 
     /// One simulation tick. The desktop host samples input and schedules ticks.
@@ -228,6 +256,9 @@ impl Game {
         body.velocity[0] = direction.x;
         body.velocity[2] = direction.y;
         self.world.step(1)?;
+        if let Some(script) = &mut self.script {
+            return script.step(&mut self.world, &self.entities);
+        }
 
         let player = Vec3::from_array(self.player_position());
         for object in &self.objects {
@@ -329,6 +360,7 @@ mod tests {
                 },
             ],
             pickups: vec![3],
+            script: None,
         };
         (scene, rules)
     }
@@ -398,6 +430,31 @@ mod tests {
         let game = Game::new(&scene, &rules).unwrap();
         assert_eq!(game.target(), 8);
         assert!(game.render_objects().count() > 8);
+    }
+
+    #[test]
+    fn scripted_gate_game_and_reset() {
+        let scene = Scene::from_json(include_bytes!("../../../assets/scenes/gate.json")).unwrap();
+        let rules: Rules = serde_json::from_str(include_str!("../../../assets/games/gate.json")).unwrap();
+        let mut game = Game::new(&scene, &rules).unwrap();
+        assert!(game.scripted());
+        assert_eq!(game.target(), 2);
+        for _ in 0..180 {
+            game.step(Input { right: true, ..Default::default() }).unwrap();
+        }
+        assert!(game.won());
+        assert_eq!(game.score(), 2);
+        assert!(game.render_objects().all(|object| ![7, 8].contains(&object.node)));
+        assert_eq!(game.events().iter().map(|e| e.rule.as_str()).collect::<Vec<_>>(), ["key_collected", "timer_ready", "exit_reached"]);
+        let tick = game.world().tick();
+        game.step(Input::default()).unwrap();
+        assert_eq!(game.world().tick(), tick);
+        game.reset().unwrap();
+        assert!(!game.won());
+        assert_eq!(game.score(), 0);
+        assert!(game.events().is_empty());
+        assert_eq!(game.world().tick(), 0);
+        assert!(game.render_objects().any(|object| object.node == 7));
     }
 
     #[test]

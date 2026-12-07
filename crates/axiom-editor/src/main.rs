@@ -698,6 +698,9 @@ impl Desktop {
                         game.target(),
                         if game.won() { "YOU WIN!" } else { "WASD" }
                     ));
+                    if let Some(event) = game.events().last() {
+                        ui.label(format!("Event: {} @ tick {}", event.rule, event.tick));
+                    }
                 }
                 ui.add_enabled_ui(self.play.is_none() && self.animation_pose.is_none(), |ui| {
                     ui.selectable_value(&mut self.mode, Mode::Move, "Move");

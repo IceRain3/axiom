@@ -45,7 +45,7 @@ The position will be approximately [60, 0]. See [the local protocol](docs/protoc
 
 ## Development status
 
-**Pre-alpha / v0.23 Transform Animation.** The engine now has a model-independent agent session loop, exact command permissions, filtered context, event logs, independent finish checks and a replaceable model interface. An optional HTTP adapter supports compatible Chat Completions endpoints. The runtime and core have no model dependency.
+**Pre-alpha / v0.24 Declarative Game Rules.** The engine now has a model-independent agent session loop, exact command permissions, filtered context, event logs, independent finish checks and a replaceable model interface. An optional HTTP adapter supports compatible Chat Completions endpoints. The runtime and core have no model dependency.
 
 Try the scripted agent offline (PowerShell):
 
@@ -180,6 +180,14 @@ cargo run -p axiom-editor --features desktop --release
 The Asset Browser scans native manifests in the active asset root, searches by path, loads resources on demand and adds nodes without restarting. The Appearance window provides live shared material editing, directional and local light controls, and a non-overwriting appearance sidecar. See [appearance editing](docs/editor.md#v020-appearance-editor).
 
 Open the bundled scene with a GPU viewport, hierarchy, inspector, loaded asset list, validated edit transactions, undo/redo and non-overwriting Save As. Use `-- assets edited-scene.json` to open a saved scene. See [editor](docs/editor.md). No model is required.
+
+## Scripted gate demo
+
+```sh
+cargo run -p axiom-game --features desktop --release --example collect -- assets assets/scenes/gate.json assets/games/gate.json
+```
+
+Hold D to collect the key, remove the gate and reach the exit. R resets the world and rule history. Version-2 game rules contain typed proximity/timer triggers, score guards, actions and a bounded event log. See [game scripting](docs/scripting.md).
 
 ## First playable game: Collect
 

@@ -127,10 +127,11 @@ impl Desktop {
             } else if self.paused {
                 "Paused"
             } else {
-                "Collect all gems"
+                if self.game.scripted() { "Find key, reach exit" } else { "Collect all gems" }
             };
+            let event = self.game.events().last().map_or("-", |event| event.rule.as_str());
             window.set_title(&format!(
-                "AXIOM | {status} | {}/{} | WASD: move | Space: pause | R: restart | Esc: quit",
+                "AXIOM | {status} | {}/{} | Event: {event} | WASD: move | Space: pause | R: restart | Esc: quit",
                 self.game.score(),
                 self.game.target()
             ));

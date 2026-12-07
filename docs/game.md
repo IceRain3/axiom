@@ -27,3 +27,7 @@ Game::new(&scene, &rules), step(Input), player_position, score, target, won, res
 ## Limitations
 
 This milestone provides a narrow playable collection game and reusable scene-to-world binding, not a finished generic game framework. No audio, jump, scripting, level transitions, game save files, editor Play/Stop, rotated physics or continuous collision detection. Static and dynamic box colliders use the existing solver. Asset bundles are loaded at startup, and there is no live scene reload. GPU behavior requires manual verification.
+
+## v0.24 update
+
+Version-1 Collect remains supported. Version-2 rules use typed one-shot conditions and actions rather than hardcoded pickup victory. See [scripting.md](scripting.md).

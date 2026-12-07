@@ -1,0 +1,124 @@
+{
+  "version": 2,
+  "player": 1,
+  "bodies": [
+    {
+      "node": 1,
+      "half_extents": [
+        0.45,
+        0.5,
+        0.45
+      ],
+      "dynamic": true
+    },
+    {
+      "node": 2,
+      "half_extents": [
+        7,
+        0.5,
+        5
+      ],
+      "dynamic": false
+    },
+    {
+      "node": 3,
+      "half_extents": [
+        7,
+        0.5,
+        0.25
+      ],
+      "dynamic": false
+    },
+    {
+      "node": 4,
+      "half_extents": [
+        7,
+        0.5,
+        0.25
+      ],
+      "dynamic": false
+    },
+    {
+      "node": 5,
+      "half_extents": [
+        0.25,
+        0.5,
+        5
+      ],
+      "dynamic": false
+    },
+    {
+      "node": 6,
+      "half_extents": [
+        0.25,
+        0.5,
+        5
+      ],
+      "dynamic": false
+    },
+    {
+      "node": 7,
+      "half_extents": [
+        0.25,
+        0.75,
+        5
+      ],
+      "dynamic": false
+    }
+  ],
+  "script": {
+    "target": 2,
+    "rules": [
+      {
+        "name": "key_collected",
+        "when": {
+          "type": "near",
+          "a": 1,
+          "b": 8,
+          "radius": 1
+        },
+        "actions": [
+          {
+            "type": "remove",
+            "node": 8
+          },
+          {
+            "type": "remove",
+            "node": 7
+          },
+          {
+            "type": "add_score",
+            "amount": 1
+          }
+        ]
+      },
+      {
+        "name": "timer_ready",
+        "when": {
+          "type": "after_ticks",
+          "ticks": 30
+        },
+        "actions": []
+      },
+      {
+        "name": "exit_reached",
+        "when": {
+          "type": "near",
+          "a": 1,
+          "b": 9,
+          "radius": 1.2
+        },
+        "min_score": 1,
+        "actions": [
+          {
+            "type": "add_score",
+            "amount": 1
+          },
+          {
+            "type": "win"
+          }
+        ]
+      }
+    ]
+  }
+}
