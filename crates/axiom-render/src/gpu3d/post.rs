@@ -139,7 +139,7 @@ impl PostProcess {
             .as_ref()
             .is_none_or(|targets| targets.size != size)
         {
-            let texture = |label, [width, height]| {
+            let texture = |label: &str, [width, height]: [u32; 2]| {
                 device
                     .create_texture(&wgpu::TextureDescriptor {
                         label: Some(label),
