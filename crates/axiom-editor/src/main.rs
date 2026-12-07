@@ -167,7 +167,9 @@ impl Desktop {
             drag: None,
             preview: None,
             assets,
-            asset_root: root.canonicalize().map_err(|error| Error(error.to_string()))?,
+            asset_root: root
+                .canonicalize()
+                .map_err(|error| Error(error.to_string()))?,
             asset_store: store,
             catalog: Catalog::default(),
             show_browser: false,
@@ -237,16 +239,26 @@ impl Desktop {
         if self.assets.len() >= MAX_ASSETS {
             return Err(Error("asset limit reached; reopen a smaller scene".into()));
         }
-        let renderer = self.renderer.as_mut().ok_or_else(|| Error("renderer not ready".into()))?;
+        let renderer = self
+            .renderer
+            .as_mut()
+            .ok_or_else(|| Error("renderer not ready".into()))?;
         let id = self.asset_store.load(&self.asset_root, Path::new(path))?;
         let asset = self.asset_store.get(id)?;
-        let bounds = Bounds::from_positions(asset.mesh.vertices.iter().map(|vertex| vertex.position))
-            .ok_or_else(|| Error("asset has no valid bounds".into()))?;
+        let bounds =
+            Bounds::from_positions(asset.mesh.vertices.iter().map(|vertex| vertex.position))
+                .ok_or_else(|| Error("asset has no valid bounds".into()))?;
         let handle = renderer.upload_asset(&asset)?;
-        self.assets.insert(path.to_owned(), Batch {
-            settings: MaterialSettings::from_manifest(&asset.material),
-            asset, handle, bounds, instances: Vec::new(),
-        });
+        self.assets.insert(
+            path.to_owned(),
+            Batch {
+                settings: MaterialSettings::from_manifest(&asset.material),
+                asset,
+                handle,
+                bounds,
+                instances: Vec::new(),
+            },
+        );
         Ok(())
     }
 
@@ -258,7 +270,14 @@ impl Desktop {
     }
 
     fn appearance(&self) -> Appearance {
-        let referenced: BTreeSet<_> = self.editor.scene().document().nodes.iter().filter_map(|node| node.asset.as_deref()).collect();
+        let referenced: BTreeSet<_> = self
+            .editor
+            .scene()
+            .document()
+            .nodes
+            .iter()
+            .filter_map(|node| node.asset.as_deref())
+            .collect();
         Appearance {
             version: 1,
             materials: self
@@ -592,7 +611,11 @@ impl Desktop {
                 ui.separator();
                 ui.checkbox(&mut self.show_performance, "Stats");
                 ui.checkbox(&mut self.show_appearance, "Appearance");
-                if ui.checkbox(&mut self.show_browser, "Asset Browser").changed() && self.show_browser {
+                if ui
+                    .checkbox(&mut self.show_browser, "Asset Browser")
+                    .changed()
+                    && self.show_browser
+                {
                     let result = self.refresh_catalog();
                     self.report(result, "Asset catalog refreshed");
                 }

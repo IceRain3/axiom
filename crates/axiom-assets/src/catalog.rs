@@ -86,7 +86,9 @@ impl Catalog {
 
     pub fn matching<'a>(&'a self, query: &str) -> impl Iterator<Item = &'a CatalogEntry> {
         let query = query.trim().to_lowercase();
-        self.entries.iter().filter(move |entry| entry.path.to_lowercase().contains(&query))
+        self.entries
+            .iter()
+            .filter(move |entry| entry.path.to_lowercase().contains(&query))
     }
 }
 
@@ -116,7 +118,10 @@ fn inspect(root: &Path, path: &Path) -> Option<CatalogEntry> {
         normal.validate().ok()?;
         import::resolve(root, Path::new(&normal.texture)).ok()?;
     }
-    Some(CatalogEntry { path: name, manifest })
+    Some(CatalogEntry {
+        path: name,
+        manifest,
+    })
 }
 
 #[cfg(test)]
@@ -128,10 +133,22 @@ mod tests {
     fn discovers_bundled_manifests_not_scene_documents() {
         let catalog = Catalog::scan(Path::new(ROOT)).unwrap();
         assert!(!catalog.truncated);
-        assert!(catalog.entries.iter().any(|entry| entry.path == "demo.json"));
-        assert!(catalog.entries.iter().any(|entry| entry.path == "materials/normal-tile.json"));
-        assert!(!catalog.entries.iter().any(|entry| entry.path.starts_with("scenes/")));
-        assert!(catalog.entries.windows(2).all(|pair| pair[0].path < pair[1].path));
+        assert!(catalog
+            .entries
+            .iter()
+            .any(|entry| entry.path == "demo.json"));
+        assert!(catalog
+            .entries
+            .iter()
+            .any(|entry| entry.path == "materials/normal-tile.json"));
+        assert!(!catalog
+            .entries
+            .iter()
+            .any(|entry| entry.path.starts_with("scenes/")));
+        assert!(catalog
+            .entries
+            .windows(2)
+            .all(|pair| pair[0].path < pair[1].path));
         assert_eq!(catalog.matching("PBR-").count(), 9);
         assert_eq!(catalog.matching("not-a-real-material").count(), 0);
     }
