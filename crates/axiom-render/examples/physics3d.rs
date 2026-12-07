@@ -116,14 +116,7 @@ impl Sandbox {
                 self.accumulator -= FIXED_DT;
             }
         }
-        let bodies = world.components().column::<Body3d>(BODY_COMPONENT)?;
-        self.frame.extract_with(world, |id, mesh| {
-            let mut mesh = *mesh;
-            if let Some(body) = bodies.get(id) {
-                mesh.translation = body.position;
-            }
-            mesh
-        })?;
+        self.frame.extract_physics(world)?;
         let tick = world.tick();
         let camera = Camera3d {
             eye: [

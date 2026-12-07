@@ -1,0 +1,10 @@
+{
+  "mesh": "models/octahedron.obj",
+  "texture": "textures/checker.ppm",
+  "tint": [
+    1,
+    0.45,
+    0.25,
+    1
+  ]
+}

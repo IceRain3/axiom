@@ -1,0 +1,197 @@
+use axiom_assets::{Asset, AssetStore};
+use axiom_core::{Error, Result};
+use axiom_render::{gpu3d::Renderer3d, scene3d::{Camera3d, Instance3d}};
+use axiom_scene::Scene;
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Instant;
+use winit::application::ApplicationHandler;
+use winit::dpi::LogicalSize;
+use winit::event::{ElementState, WindowEvent};
+use winit::event_loop::{ActiveEventLoop, EventLoop};
+use winit::keyboard::{KeyCode, PhysicalKey};
+use winit::window::{Window, WindowId};
+
+struct Batch {
+    asset: Arc<Asset>,
+    handle: u32,
+    instances: Vec<Instance3d>,
+}
+
+struct Sandbox {
+    scene: Scene,
+    batches: BTreeMap<String, Batch>,
+    window: Option<Arc<Window>>,
+    renderer: Option<Renderer3d>,
+    angle: f32,
+    distance: f32,
+    paused: bool,
+    last: Instant,
+    error: Option<Error>,
+}
+
+impl Sandbox {
+    fn new(root: &Path, path: &Path) -> Result<Self> {
+        let scene = Scene::load(path)?;
+        let mut store = AssetStore::default();
+        let mut batches = BTreeMap::new();
+        for (node, _) in scene.iter() {
+            if let Some(asset) = &node.asset {
+                if !batches.contains_key(asset) {
+                    let id = store.load(root, Path::new(asset))?;
+                    batches.insert(asset.clone(), Batch { asset: store.get(id)?, handle: 0, instances: Vec::new() });
+                }
+            }
+        }
+        if batches.len() > 16 {
+            return Err(Error("scene has too many distinct asset references".into()));
+        }
+        eprintln!("Scene: {} nodes, {} asset batches", scene.document().nodes.len(), batches.len());
+        Ok(Self {
+            scene, batches, window: None, renderer: None, angle: 0.7,
+            distance: 19.0, paused: false, last: Instant::now(), error: None,
+        })
+    }
+
+    fn draw(&mut self) -> Result<()> {
+        let Some(renderer) = &mut self.renderer else {
+            return Ok(());
+        };
+        let now = Instant::now();
+        let dt = now.duration_since(self.last).as_secs_f32().min(0.1);
+        self.last = now;
+        if !self.paused {
+            self.angle = (self.angle + 0.2 * dt).rem_euclid(std::f32::consts::TAU);
+        }
+        for batch in self.batches.values_mut() {
+            batch.instances.clear();
+        }
+        for (node, matrix) in self.scene.iter() {
+            if let Some(asset) = &node.asset {
+                let batch = self.batches.get_mut(asset).ok_or_else(|| Error("missing asset batch".into()))?;
+                batch.instances.push(Instance3d {
+                    model: matrix.to_cols_array_2d(),
+                    color: batch.asset.material.tint,
+                });
+            }
+        }
+        let batches: Vec<_> = self.batches.values().map(|batch| (batch.handle, batch.instances.as_slice())).collect();
+        let camera = Camera3d {
+            eye: [self.angle.cos() * self.distance, self.distance * 0.53, self.angle.sin() * self.distance],
+            ..Camera3d::default()
+        };
+        renderer.render_batches(&batches, &camera)?;
+        Ok(())
+    }
+
+    fn key(&mut self, key: KeyCode) {
+        match key {
+            KeyCode::Space => self.paused = !self.paused,
+            KeyCode::ArrowLeft => self.angle -= 0.12,
+            KeyCode::ArrowRight => self.angle += 0.12,
+            KeyCode::Equal | KeyCode::NumpadAdd | KeyCode::ArrowUp => {
+                self.distance = (self.distance * 0.9).max(4.0);
+            }
+            KeyCode::Minus | KeyCode::NumpadSubtract | KeyCode::ArrowDown => {
+                self.distance = (self.distance / 0.9).min(100.0);
+            }
+            KeyCode::Home => {
+                self.angle = 0.7;
+                self.distance = 19.0;
+            }
+            _ => {}
+        }
+    }
+}
+
+impl ApplicationHandler for Sandbox {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        if self.window.is_some() {
+            return;
+        }
+        let attributes = Window::default_attributes()
+            .with_title("AXIOM | Scene Sandbox")
+            .with_inner_size(LogicalSize::new(1280.0, 720.0));
+        let result = event_loop
+            .create_window(attributes)
+            .map(Arc::new)
+            .map_err(|error| Error(error.to_string()))
+            .and_then(|window| {
+                let mut renderer = pollster::block_on(Renderer3d::new(window.clone()))?;
+                for batch in self.batches.values_mut() {
+                    batch.handle = renderer.upload_asset(&batch.asset)?;
+                }
+                Ok((window, renderer))
+            });
+        match result {
+            Ok((window, renderer)) => {
+                eprintln!("GPU: {}", renderer.adapter_name());
+                self.renderer = Some(renderer);
+                self.last = Instant::now();
+                self.stats_at = self.last;
+                window.request_redraw();
+                self.window = Some(window);
+            }
+            Err(error) => {
+                self.error = Some(error);
+                event_loop.exit();
+            }
+        }
+    }
+
+    fn window_event(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        window_id: WindowId,
+        event: WindowEvent,
+    ) {
+        if self.window.as_ref().map(|window| window.id()) != Some(window_id) {
+            return;
+        }
+        match event {
+            WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::Resized(size) => {
+                if let Some(renderer) = &mut self.renderer {
+                    renderer.resize(size.width, size.height);
+                }
+            }
+            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
+                if let PhysicalKey::Code(key) = event.physical_key {
+                    if key == KeyCode::Escape {
+                        event_loop.exit();
+                    } else if key != KeyCode::Space || !event.repeat {
+                        self.key(key);
+                    }
+                }
+            }
+            WindowEvent::RedrawRequested => {
+                if let Err(error) = self.draw() {
+                    self.error = Some(error);
+                    event_loop.exit();
+                } else if let Some(window) = &self.window {
+                    window.request_redraw();
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    let (root, scene) = match args.as_slice() {
+        [] => (
+            Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets")),
+            Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/scenes/demo.json")),
+        ),
+        [root, scene] => (Path::new(root), Path::new(scene)),
+        _ => return Err("usage: scene3d [asset-root scene.json]".into()),
+    };
+    let mut sandbox = Sandbox::new(root, scene)?;
+    EventLoop::new()?.run_app(&mut sandbox)?;
+    if let Some(error) = sandbox.error {
+        return Err(error.into());
+    }
+    Ok(())
+}

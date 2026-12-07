@@ -132,6 +132,20 @@ impl Frame3d {
         self.extract_with(world, |_, mesh| *mesh)
     }
 
+    #[cfg(feature = "physics")]
+    pub fn extract_physics(&mut self, world: &World) -> Result<()> {
+        use axiom_physics::{Body3d, BODY_COMPONENT};
+
+        let bodies = world.components().column::<Body3d>(BODY_COMPONENT)?;
+        self.extract_with(world, |id, mesh| {
+            let mut mesh = *mesh;
+            if let Some(body) = bodies.get(id) {
+                mesh.translation = body.position;
+            }
+            mesh
+        })
+    }
+
     /// Allow a native host to resolve authoritative transforms, e.g. from physics.
     pub fn extract_with(
         &mut self,

@@ -31,3 +31,7 @@ AssetStore::load(root, manifest) returns a local numeric ID and caches the resul
 Limits: 16 bundles, 250,000 vertices and 750,000 indices per mesh, 2048 pixels per texture dimension, 8 MiB OBJ and 16 MiB encoded texture. Image decoder allocation limits are best effort. No eviction or hot reload yet; reload requires a new cache. Asset metadata and resources are outside World checkpoints.
 
 Renderer3d::new_with_asset uploads mesh and texture once; subsequent frames upload only instances and camera. The existing Renderer3d::new uses the cube and a white fallback texture. One geometry/material texture per renderer is supported; mixed meshes in one scene, asset references on ECS entities, mipmaps, glTF, material graphs, PBR and async streaming remain future work.
+
+## v0.9 update
+
+Renderer3d now supports upload_asset and render_batches, with up to 16 additional GPU bundles and one shared instance buffer. Existing single-mesh calls remain compatible. See [scenes.md](scenes.md) for persistent asset references and multi-mesh scenes.

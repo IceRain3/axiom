@@ -30,6 +30,8 @@ fn engine() -> Result<Engine> {
         .add(axiom_render::scene3d::Scene3dPlugin)?;
     #[cfg(feature = "physics")]
     engine.add(axiom_physics::PhysicsPlugin)?;
+    #[cfg(feature = "scene")]
+    engine.add(axiom_scene::ScenePlugin)?;
     Ok(engine)
 }
 
@@ -69,6 +71,27 @@ fn serve(engine: &mut Engine, input: impl BufRead, mut output: impl Write) -> Cl
 }
 
 fn run(args: &[String]) -> CliResult<()> {
+    #[cfg(feature = "scene")]
+    if let [command, mode, rest @ ..] = args {
+        if command == "scene" {
+            use axiom_scene::Scene;
+            use std::path::Path;
+
+            match (mode.as_str(), rest) {
+                ("validate", [path]) => {
+                    let scene = Scene::load(Path::new(path))?;
+                    println!("{}", json!({"nodes": scene.document().nodes.len(), "valid": true}));
+                    return Ok(());
+                }
+                ("roundtrip", [source, target]) => {
+                    Scene::load(Path::new(source))?.save_new(Path::new(target))?;
+                    println!("{}", json!({"saved": true}));
+                    return Ok(());
+                }
+                _ => return Err("usage: axiom scene validate <path> | axiom scene roundtrip <source> <new-target>".into()),
+            }
+        }
+    }
     let mut engine = engine()?;
     if let [command, rest @ ..] = args {
         if command == "agent" {

@@ -46,7 +46,11 @@ Milestones are goals, not release dates.
 - [ ] Angular dynamics, general colliders, CCD and joints
 - [x] OBJ import, PNG/JPEG/PPM textures, material manifests and CPU asset cache
 - [x] Textured GPU instancing and asset metadata
-- [ ] Validate imported model demo, multiple mesh/material batches, glTF and mipmaps
+- [x] Bundled OBJ demo launched on Windows / NVIDIA RTX 5070
+- [x] Multiple mesh/material batches and versioned scene hierarchy
+- [x] Local/world transforms, scene validation and JSON roundtrip
+- [ ] Integrate authoring scene with live ECS, physics and editor
+- [ ] External OBJ compatibility testing, glTF and mipmaps
 - [ ] Render graph
 - [ ] Agent-accessible debugging and profiling
 - [ ] Editor, plugin ecosystem and optional dynamic extension loading

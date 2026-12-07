@@ -64,6 +64,10 @@ Physics registers a typed body3d column and a native system atomically. World.st
 
 The axiom-assets crate imports validated OBJ geometry and file-backed color textures into immutable shared CPU bundles. A host-owned cache deduplicates loads by canonical manifest path and exposes metadata through assets.list. The 3D backend can upload one selected bundle instead of its built-in cube and draw instances with a sampled sRGB texture. Files are loaded outside the frame loop; the renderer keeps persistent GPU resources. See [assets.md](assets.md).
 
+## Scene foundation
+
+The axiom-scene crate owns versioned authoring documents, stable document-local node IDs, parent relationships, uniform local transforms and cached world matrices. Edits validate a complete candidate before replacing live state. The scene viewer resolves asset paths through a host-owned cache and submits distinct geometry/material batches to one GPU depth pass. Scene documents are separate from the simulation ECS and World checkpoints at this stage. See [scenes.md](scenes.md).
+
 ## Current limitations
 
 No automatic schema validation, engine-wide permissions, parallel scheduler, general 3D asset pipeline or dynamic loading yet. Agent sessions have exact-command permissions but not fine-grained argument policies or an OS sandbox. Command handlers validate their own inputs. The stdio session is for a trusted local caller, not a network service; it has no input byte limit or timeouts. Single CLI calls start a fresh process. Plugin registration checks dependencies already loaded; it does not resolve them automatically. The ECS is a foundation, not an archetype-based general-purpose ECS; queries scan entity IDs and are intended for control-plane inspection.

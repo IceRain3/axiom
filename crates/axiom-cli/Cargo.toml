@@ -14,6 +14,7 @@ default = []
 http = ["axiom-harness/http"]
 render = ["dep:axiom-render"]
 physics = ["dep:axiom-physics"]
+scene = ["dep:axiom-scene"]
 
 [dependencies]
 axiom.workspace = true
@@ -22,3 +23,4 @@ serde.workspace = true
 axiom-harness.workspace = true
 axiom-render = { workspace = true, optional = true }
 axiom-physics = { workspace = true, optional = true }
+axiom-scene = { workspace = true, optional = true }

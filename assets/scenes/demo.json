@@ -1,0 +1,609 @@
+{
+  "version": 1,
+  "nodes": [
+    {
+      "id": 1,
+      "name": "West group",
+      "transform": {
+        "translation": [
+          -3,
+          0,
+          0
+        ],
+        "rotation": [
+          0,
+          0.4,
+          0
+        ],
+        "scale": 1
+      }
+    },
+    {
+      "id": 2,
+      "name": "East group",
+      "transform": {
+        "translation": [
+          3,
+          0,
+          0
+        ],
+        "rotation": [
+          0,
+          -0.4,
+          0
+        ],
+        "scale": 1
+      }
+    },
+    {
+      "id": 3,
+      "name": "Model 3",
+      "parent": 1,
+      "asset": "demo.json",
+      "transform": {
+        "translation": [
+          -1.7,
+          0.5,
+          -3.4
+        ],
+        "rotation": [
+          0,
+          -0.6000000000000001,
+          0
+        ],
+        "scale": 0.65
+      }
+    },
+    {
+      "id": 4,
+      "name": "Model 4",
+      "parent": 1,
+      "asset": "demo-alt.json",
+      "transform": {
+        "translation": [
+          -1.7,
+          0.5,
+          -1.7
+        ],
+        "rotation": [
+          0,
+          -0.4,
+          0
+        ],
+        "scale": 0.65
+      }
+    },
+    {
+      "id": 5,
+      "name": "Model 5",
+      "parent": 1,
+      "asset": "demo.json",
+      "transform": {
+        "translation": [
+          -1.7,
+          0.5,
+          0
+        ],
+        "rotation": [
+          0,
+          -0.2,
+          0
+        ],
+        "scale": 0.65
+      }
+    },
+    {
+      "id": 6,
+      "name": "Model 6",
+      "parent": 1,
+      "asset": "demo-alt.json",
+      "transform": {
+        "translation": [
+          -1.7,
+          0.5,
+          1.7
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": 0.65
+      }
+    },
+    {
+      "id": 7,
+      "name": "Model 7",
+      "parent": 1,
+      "asset": "demo.json",
+      "transform": {
+        "translation": [
+          -1.7,
+          0.5,
+          3.4
+        ],
+        "rotation": [
+          0,
+          0.2,
+          0
+        ],
+        "scale": 0.65
+      }
+    },
+    {
+      "id": 8,
+      "name": "Model 8",
+      "parent": 1,
+      "asset": "demo-alt.json",
+      "transform": {
+        "translation": [
+          0,
+          0.5,
+          -3.4
+        ],
+        "rotation": [
+          0,
+          -0.4,
+          0
+        ],
+        "scale": 0.65
+      }
+    },
+    {
+      "id": 9,
+      "name": "Model 9",
+      "parent": 1,
+      "asset": "demo.json",
+      "transform": {
+        "translation": [
+          0,
+          0.5,
+          -1.7
+        ],
+        "rotation": [
+          0,
+          -0.2,
+          0
+        ],
+        "scale": 0.65
+      }
+    },
+    {
+      "id": 10,
+      "name": "Model 10",
+      "parent": 1,
+      "asset": "demo-alt.json",
+      "transform": {
+        "translation": [
+          0,
+          0.5,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": 0.65
+      }
+    },
+    {
+      "id": 11,
+      "name": "Model 11",
+      "parent": 1,
+      "asset": "demo.json",
+      "transform": {
+        "translation": [
+          0,
+          0.5,
+          1.7
+        ],
+        "rotation": [
+          0,
+          0.2,
+          0
+        ],
+        "scale": 0.65
+      }
+    },
+    {
+      "id": 12,
+      "name": "Model 12",
+      "parent": 1,
+      "asset": "demo-alt.json",
+      "transform": {
+        "translation": [
+          0,
+          0.5,
+          3.4
+        ],
+        "rotation": [
+          0,
+          0.4,
+          0
+        ],
+        "scale": 0.65
+      }
+    },
+    {
+      "id": 13,
+      "name": "Model 13",
+      "parent": 1,
+      "asset": "demo.json",
+      "transform": {
+        "translation": [
+          1.7,
+          0.5,
+          -3.4
+        ],
+        "rotation": [
+          0,
+          -0.2,
+          0
+        ],
+        "scale": 0.65
+      }
+    },
+    {
+      "id": 14,
+      "name": "Model 14",
+      "parent": 1,
+      "asset": "demo-alt.json",
+      "transform": {
+        "translation": [
+          1.7,
+          0.5,
+          -1.7
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": 0.65
+      }
+    },
+    {
+      "id": 15,
+      "name": "Model 15",
+      "parent": 1,
+      "asset": "demo.json",
+      "transform": {
+        "translation": [
+          1.7,
+          0.5,
+          0
+        ],
+        "rotation": [
+          0,
+          0.2,
+          0
+        ],
+        "scale": 0.65
+      }
+    },
+    {
+      "id": 16,
+      "name": "Model 16",
+      "parent": 1,
+      "asset": "demo-alt.json",
+      "transform": {
+        "translation": [
+          1.7,
+          0.5,
+          1.7
+        ],
+        "rotation": [
+          0,
+          0.4,
+          0
+        ],
+        "scale": 0.65
+      }
+    },
+    {
+      "id": 17,
+      "name": "Model 17",
+      "parent": 1,
+      "asset": "demo.json",
+      "transform": {
+        "translation": [
+          1.7,
+          0.5,
+          3.4
+        ],
+        "rotation": [
+          0,
+          0.6000000000000001,
+          0
+        ],
+        "scale": 0.65
+      }
+    },
+    {
+      "id": 18,
+      "name": "Model 18",
+      "parent": 2,
+      "asset": "demo-alt.json",
+      "transform": {
+        "translation": [
+          -1.7,
+          0.5,
+          -3.4
+        ],
+        "rotation": [
+          0,
+          -0.6000000000000001,
+          0
+        ],
+        "scale": 0.65
+      }
+    },
+    {
+      "id": 19,
+      "name": "Model 19",
+      "parent": 2,
+      "asset": "demo.json",
+      "transform": {
+        "translation": [
+          -1.7,
+          0.5,
+          -1.7
+        ],
+        "rotation": [
+          0,
+          -0.4,
+          0
+        ],
+        "scale": 0.65
+      }
+    },
+    {
+      "id": 20,
+      "name": "Model 20",
+      "parent": 2,
+      "asset": "demo-alt.json",
+      "transform": {
+        "translation": [
+          -1.7,
+          0.5,
+          0
+        ],
+        "rotation": [
+          0,
+          -0.2,
+          0
+        ],
+        "scale": 0.65
+      }
+    },
+    {
+      "id": 21,
+      "name": "Model 21",
+      "parent": 2,
+      "asset": "demo.json",
+      "transform": {
+        "translation": [
+          -1.7,
+          0.5,
+          1.7
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": 0.65
+      }
+    },
+    {
+      "id": 22,
+      "name": "Model 22",
+      "parent": 2,
+      "asset": "demo-alt.json",
+      "transform": {
+        "translation": [
+          -1.7,
+          0.5,
+          3.4
+        ],
+        "rotation": [
+          0,
+          0.2,
+          0
+        ],
+        "scale": 0.65
+      }
+    },
+    {
+      "id": 23,
+      "name": "Model 23",
+      "parent": 2,
+      "asset": "demo.json",
+      "transform": {
+        "translation": [
+          0,
+          0.5,
+          -3.4
+        ],
+        "rotation": [
+          0,
+          -0.4,
+          0
+        ],
+        "scale": 0.65
+      }
+    },
+    {
+      "id": 24,
+      "name": "Model 24",
+      "parent": 2,
+      "asset": "demo-alt.json",
+      "transform": {
+        "translation": [
+          0,
+          0.5,
+          -1.7
+        ],
+        "rotation": [
+          0,
+          -0.2,
+          0
+        ],
+        "scale": 0.65
+      }
+    },
+    {
+      "id": 25,
+      "name": "Model 25",
+      "parent": 2,
+      "asset": "demo.json",
+      "transform": {
+        "translation": [
+          0,
+          0.5,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": 0.65
+      }
+    },
+    {
+      "id": 26,
+      "name": "Model 26",
+      "parent": 2,
+      "asset": "demo-alt.json",
+      "transform": {
+        "translation": [
+          0,
+          0.5,
+          1.7
+        ],
+        "rotation": [
+          0,
+          0.2,
+          0
+        ],
+        "scale": 0.65
+      }
+    },
+    {
+      "id": 27,
+      "name": "Model 27",
+      "parent": 2,
+      "asset": "demo.json",
+      "transform": {
+        "translation": [
+          0,
+          0.5,
+          3.4
+        ],
+        "rotation": [
+          0,
+          0.4,
+          0
+        ],
+        "scale": 0.65
+      }
+    },
+    {
+      "id": 28,
+      "name": "Model 28",
+      "parent": 2,
+      "asset": "demo-alt.json",
+      "transform": {
+        "translation": [
+          1.7,
+          0.5,
+          -3.4
+        ],
+        "rotation": [
+          0,
+          -0.2,
+          0
+        ],
+        "scale": 0.65
+      }
+    },
+    {
+      "id": 29,
+      "name": "Model 29",
+      "parent": 2,
+      "asset": "demo.json",
+      "transform": {
+        "translation": [
+          1.7,
+          0.5,
+          -1.7
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": 0.65
+      }
+    },
+    {
+      "id": 30,
+      "name": "Model 30",
+      "parent": 2,
+      "asset": "demo-alt.json",
+      "transform": {
+        "translation": [
+          1.7,
+          0.5,
+          0
+        ],
+        "rotation": [
+          0,
+          0.2,
+          0
+        ],
+        "scale": 0.65
+      }
+    },
+    {
+      "id": 31,
+      "name": "Model 31",
+      "parent": 2,
+      "asset": "demo.json",
+      "transform": {
+        "translation": [
+          1.7,
+          0.5,
+          1.7
+        ],
+        "rotation": [
+          0,
+          0.4,
+          0
+        ],
+        "scale": 0.65
+      }
+    },
+    {
+      "id": 32,
+      "name": "Model 32",
+      "parent": 2,
+      "asset": "demo-alt.json",
+      "transform": {
+        "translation": [
+          1.7,
+          0.5,
+          3.4
+        ],
+        "rotation": [
+          0,
+          0.6000000000000001,
+          0
+        ],
+        "scale": 0.65
+      }
+    }
+  ]
+}

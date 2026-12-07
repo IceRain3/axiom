@@ -24,6 +24,7 @@ bytemuck = { version = "1", features = ["derive"], optional = true }
 axiom-physics = { workspace = true, optional = true }
 
 [dev-dependencies]
+axiom-scene.workspace = true
 pollster = "0.4"
 
 [[example]]
@@ -40,4 +41,8 @@ required-features = ["gpu", "physics"]
 
 [[example]]
 name = "asset3d"
+required-features = ["gpu"]
+
+[[example]]
+name = "scene3d"
 required-features = ["gpu"]

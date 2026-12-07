@@ -117,17 +117,118 @@ fn depth(gpu: &GpuSurface) -> wgpu::TextureView {
         .create_view(&Default::default())
 }
 
+struct GpuMesh {
+    vertices: wgpu::Buffer,
+    indices: wgpu::Buffer,
+    material_group: wgpu::BindGroup,
+    index_count: u32,
+}
+
+impl GpuMesh {
+    fn new(gpu: &GpuSurface, pipeline: &wgpu::RenderPipeline, asset: Option<&Asset>) -> Result<Self> {
+        let device = &gpu.device;
+        let (vertices, indices) = if let Some(asset) = asset {
+            let vertices: Vec<_> = asset
+                .mesh
+                .vertices
+                .iter()
+                .map(|vertex| Vertex {
+                    position: vertex.position,
+                    normal: vertex.normal,
+                    uv: vertex.uv,
+                })
+                .collect();
+            (vertices, asset.mesh.indices.clone())
+        } else {
+            let (vertices, indices) = cube();
+            (vertices, indices.into_iter().map(u32::from).collect())
+        };
+        if vertices.is_empty()
+            || indices.is_empty()
+            || vertices.len() > axiom_assets::MAX_VERTICES
+            || indices.len() > axiom_assets::MAX_INDICES
+            || indices.iter().any(|&i| i as usize >= vertices.len())
+        {
+            return Err(Error("invalid GPU mesh".into()));
+        }
+        let index_count = indices.len() as u32;
+        let vertices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("Axiom mesh vertices"),
+            contents: bytemuck::cast_slice(&vertices),
+            usage: wgpu::BufferUsages::VERTEX,
+        });
+        let indices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("Axiom mesh indices"),
+            contents: bytemuck::cast_slice(&indices),
+            usage: wgpu::BufferUsages::INDEX,
+        });
+        let white = Texture::white();
+        let texture = asset.map_or(&white, |asset| &asset.texture);
+        texture.validate()?;
+        let size = wgpu::Extent3d {
+            width: texture.width,
+            height: texture.height,
+            depth_or_array_layers: 1,
+        };
+        let gpu_texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("Axiom base color texture"),
+            size,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8UnormSrgb,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        gpu.queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &gpu_texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            &texture.rgba,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(texture.width * 4),
+                rows_per_image: Some(texture.height),
+            },
+            size,
+        );
+        let texture_view = gpu_texture.create_view(&Default::default());
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            address_mode_u: wgpu::AddressMode::Repeat,
+            address_mode_v: wgpu::AddressMode::Repeat,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        let material_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Axiom material group"),
+            layout: &pipeline.get_bind_group_layout(1),
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&texture_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&sampler),
+                },
+            ],
+        });
+        Ok(Self { vertices, indices, material_group, index_count })
+    }
+}
+
 pub struct Renderer3d {
     gpu: GpuSurface,
     depth: wgpu::TextureView,
     pipeline: wgpu::RenderPipeline,
-    vertices: wgpu::Buffer,
-    indices: wgpu::Buffer,
+    meshes: Vec<GpuMesh>,
     instances: wgpu::Buffer,
     camera: wgpu::Buffer,
     camera_group: wgpu::BindGroup,
-    material_group: wgpu::BindGroup,
-    index_count: u32,
 }
 
 impl Renderer3d {
@@ -198,41 +299,6 @@ impl Renderer3d {
             multiview: None,
             cache: None,
         });
-        let (vertices, indices) = if let Some(asset) = asset {
-            let vertices: Vec<_> = asset
-                .mesh
-                .vertices
-                .iter()
-                .map(|vertex| Vertex {
-                    position: vertex.position,
-                    normal: vertex.normal,
-                    uv: vertex.uv,
-                })
-                .collect();
-            (vertices, asset.mesh.indices.clone())
-        } else {
-            let (vertices, indices) = cube();
-            (vertices, indices.into_iter().map(u32::from).collect())
-        };
-        if vertices.is_empty()
-            || indices.is_empty()
-            || vertices.len() > axiom_assets::MAX_VERTICES
-            || indices.len() > axiom_assets::MAX_INDICES
-            || indices.iter().any(|&i| i as usize >= vertices.len())
-        {
-            return Err(Error("invalid GPU mesh".into()));
-        }
-        let index_count = indices.len() as u32;
-        let vertices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("Axiom mesh vertices"),
-            contents: bytemuck::cast_slice(&vertices),
-            usage: wgpu::BufferUsages::VERTEX,
-        });
-        let indices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("Axiom mesh indices"),
-            contents: bytemuck::cast_slice(&indices),
-            usage: wgpu::BufferUsages::INDEX,
-        });
         let instances = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Axiom mesh instances"),
             size: (MAX_ENTITIES * std::mem::size_of::<Instance3d>()) as u64,
@@ -253,73 +319,16 @@ impl Renderer3d {
                 resource: camera.as_entire_binding(),
             }],
         });
-        let white = Texture::white();
-        let texture = asset.map_or(&white, |asset| &asset.texture);
-        texture.validate()?;
-        let size = wgpu::Extent3d {
-            width: texture.width,
-            height: texture.height,
-            depth_or_array_layers: 1,
-        };
-        let gpu_texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("Axiom base color texture"),
-            size,
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8UnormSrgb,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-        });
-        gpu.queue.write_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture: &gpu_texture,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            &texture.rgba,
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(texture.width * 4),
-                rows_per_image: Some(texture.height),
-            },
-            size,
-        );
-        let texture_view = gpu_texture.create_view(&Default::default());
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            address_mode_u: wgpu::AddressMode::Repeat,
-            address_mode_v: wgpu::AddressMode::Repeat,
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            ..Default::default()
-        });
-        let material_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Axiom material group"),
-            layout: &pipeline.get_bind_group_layout(1),
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&texture_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::Sampler(&sampler),
-                },
-            ],
-        });
+        let mesh = GpuMesh::new(&gpu, &pipeline, asset)?;
         let depth = depth(&gpu);
         Ok(Self {
             gpu,
             depth,
             pipeline,
-            vertices,
-            indices,
+            meshes: vec![mesh],
             instances,
             camera,
             camera_group,
-            material_group,
-            index_count,
         })
     }
 
@@ -334,8 +343,31 @@ impl Renderer3d {
         }
     }
 
+    /// Upload an immutable mesh/material once. Handles are local to this renderer.
+    pub fn upload_asset(&mut self, asset: &Asset) -> Result<u32> {
+        if self.meshes.len() >= 17 {
+            return Err(Error("GPU mesh cache limit reached".into()));
+        }
+        let mesh = GpuMesh::new(&self.gpu, &self.pipeline, Some(asset))?;
+        let id = self.meshes.len() as u32;
+        self.meshes.push(mesh);
+        Ok(id)
+    }
+
     pub fn render(&mut self, frame: &Frame3d, camera: &Camera3d) -> Result<bool> {
-        if frame.instances.len() > MAX_ENTITIES {
+        self.render_batches(&[(0, &frame.instances)], camera)
+    }
+
+    /// One draw per nonempty batch; all batches share one depth pass and instance buffer.
+    pub fn render_batches(&mut self, batches: &[(u32, &[Instance3d])], camera: &Camera3d) -> Result<bool> {
+        let mut total = 0usize;
+        for &(id, instances) in batches {
+            if self.meshes.get(id as usize).is_none() {
+                return Err(Error("unknown GPU mesh handle".into()));
+            }
+            total = total.saturating_add(instances.len());
+        }
+        if total > MAX_ENTITIES {
             return Err(Error("mesh instance limit exceeded".into()));
         }
         let Some(output) = self.gpu.acquire()? else {
@@ -350,10 +382,16 @@ impl Renderer3d {
         self.gpu
             .queue
             .write_buffer(&self.camera, 0, bytemuck::bytes_of(&uniform));
-        if !frame.instances.is_empty() {
-            self.gpu
-                .queue
-                .write_buffer(&self.instances, 0, bytemuck::cast_slice(&frame.instances));
+        let mut offset = 0usize;
+        for &(_, instances) in batches {
+            if !instances.is_empty() {
+                self.gpu.queue.write_buffer(
+                    &self.instances,
+                    (offset * std::mem::size_of::<Instance3d>()) as u64,
+                    bytemuck::cast_slice(instances),
+                );
+            }
+            offset += instances.len();
         }
         let view = output.texture.create_view(&Default::default());
         let mut encoder = self
@@ -391,11 +429,19 @@ impl Renderer3d {
             });
             pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, &self.camera_group, &[]);
-            pass.set_bind_group(1, &self.material_group, &[]);
-            pass.set_vertex_buffer(0, self.vertices.slice(..));
             pass.set_vertex_buffer(1, self.instances.slice(..));
-            pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
-            pass.draw_indexed(0..self.index_count, 0, 0..frame.instances.len() as u32);
+            let mut first = 0u32;
+            for &(id, instances) in batches {
+                let end = first + instances.len() as u32;
+                if first != end {
+                    let mesh = &self.meshes[id as usize];
+                    pass.set_bind_group(1, &mesh.material_group, &[]);
+                    pass.set_vertex_buffer(0, mesh.vertices.slice(..));
+                    pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
+                    pass.draw_indexed(0..mesh.index_count, 0, first..end);
+                }
+                first = end;
+            }
         }
         self.gpu.queue.submit(Some(encoder.finish()));
         output.present();
