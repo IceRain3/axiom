@@ -90,7 +90,8 @@ impl Body3d {
                 .half_extents
                 .iter()
                 .any(|v| !(0.005..=500.0).contains(v))
-            || (self.shape == ColliderShape::Sphere && self.half_extents != [self.half_extents[0]; 3])
+            || (self.shape == ColliderShape::Sphere
+                && self.half_extents != [self.half_extents[0]; 3])
             || !(0.0..=1000.0).contains(&self.inverse_mass)
             || !(0.0..=1.0).contains(&self.restitution)
             || !(0.0..=1.0).contains(&self.friction)
@@ -339,7 +340,10 @@ mod tests {
     fn sphere_floor_and_checkpoint_replay() {
         let mut world = World::default();
         initialize(&mut world).unwrap();
-        spawn(&mut world, Body3d::fixed([0.0, -0.5, 0.0], [10.0, 0.5, 10.0]));
+        spawn(
+            &mut world,
+            Body3d::fixed([0.0, -0.5, 0.0], [10.0, 0.5, 10.0]),
+        );
         let id = spawn(&mut world, Body3d::dynamic_sphere([0.0, 3.0, 0.0], 0.5));
         let checkpoint = world.checkpoint().unwrap();
         world.step(120).unwrap();
@@ -413,6 +417,9 @@ mod tests {
         assert_eq!(result["boxes"], 1);
         assert_eq!(result["spheres"], 0);
         engine.invoke("world.set_component", json!({"id": id, "component": BODY_COMPONENT, "value": Body3d::dynamic_sphere([0.0, 3.0, 0.0], 0.5)})).unwrap();
-        assert_eq!(engine.invoke("physics.stats", json!({})).unwrap()["spheres"], 1);
+        assert_eq!(
+            engine.invoke("physics.stats", json!({})).unwrap()["spheres"],
+            1
+        );
     }
 }

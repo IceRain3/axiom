@@ -3,7 +3,9 @@ use axiom_core::{Engine, Error, Result};
 use axiom_physics::{initialize, Body3d, ColliderShape, PhysicsPlugin, BODY_COMPONENT};
 use axiom_render::{
     gpu3d::Renderer3d,
-    scene3d::{register_meshes, Camera3d, Frame3d, Instance3d, Mesh3d, Scene3dPlugin, MESH_COMPONENT},
+    scene3d::{
+        register_meshes, Camera3d, Frame3d, Instance3d, Mesh3d, Scene3dPlugin, MESH_COMPONENT,
+    },
 };
 use axiom_runtime::{RuntimePlugin, World, FIXED_DT};
 use std::path::Path;
@@ -139,11 +141,17 @@ impl Sandbox {
                     if body.shape == ColliderShape::Sphere {
                         // Bundled sphere has unit radius, cube has unit width.
                         mesh.scale = body.half_extents;
-                        self.spheres.push(Instance3d { model: mesh.matrix().to_cols_array_2d(), color: mesh.color });
+                        self.spheres.push(Instance3d {
+                            model: mesh.matrix().to_cols_array_2d(),
+                            color: mesh.color,
+                        });
                         continue;
                     }
                 }
-                self.frame.instances.push(Instance3d { model: mesh.matrix().to_cols_array_2d(), color: mesh.color });
+                self.frame.instances.push(Instance3d {
+                    model: mesh.matrix().to_cols_array_2d(),
+                    color: mesh.color,
+                });
             }
         } else {
             self.frame.extract_physics(world)?;
@@ -159,7 +167,10 @@ impl Sandbox {
         };
         *self.engine.services_mut().get_mut::<Camera3d>().unwrap() = camera;
         let presented = if let Some(handle) = self.sphere_handle {
-            renderer.render_batches(&[(0, &self.frame.instances), (handle, &self.spheres)], &camera)?
+            renderer.render_batches(
+                &[(0, &self.frame.instances), (handle, &self.spheres)],
+                &camera,
+            )?
         } else {
             renderer.render(&self.frame, &camera)?
         };

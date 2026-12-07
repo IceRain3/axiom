@@ -122,11 +122,17 @@ fn contact(a: &Body3d, b: &Body3d) -> Option<(Vec3, f32)> {
                 return None;
             }
             let distance = d2.sqrt();
-            let normal = if distance > 0.0 { delta / distance } else { Vec3::X };
+            let normal = if distance > 0.0 {
+                delta / distance
+            } else {
+                Vec3::X
+            };
             Some((normal, radius - distance))
         }
         (ColliderShape::Sphere, ColliderShape::Box) => sphere_box(pa - pb, ea.x, eb),
-        (ColliderShape::Box, ColliderShape::Sphere) => sphere_box(pb - pa, eb.x, ea).map(|(n, depth)| (-n, depth)),
+        (ColliderShape::Box, ColliderShape::Sphere) => {
+            sphere_box(pb - pa, eb.x, ea).map(|(n, depth)| (-n, depth))
+        }
     }
 }
 

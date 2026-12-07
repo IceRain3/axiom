@@ -489,7 +489,16 @@ mod tests {
         rules.bodies[0].shape = ColliderShape::Sphere;
         let game = Game::new(&scene, &rules).unwrap();
         let id = game.entity_for_node(1).unwrap();
-        assert_eq!(game.world().components().column::<Body3d>(BODY_COMPONENT).unwrap().get(id).unwrap().shape, ColliderShape::Sphere);
+        assert_eq!(
+            game.world()
+                .components()
+                .column::<Body3d>(BODY_COMPONENT)
+                .unwrap()
+                .get(id)
+                .unwrap()
+                .shape,
+            ColliderShape::Sphere
+        );
         rules.bodies[0].half_extents[0] = 0.25;
         assert!(Game::new(&scene, &rules).is_err());
     }
