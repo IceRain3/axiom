@@ -55,7 +55,9 @@ Milestones are goals, not release dates.
 - [x] Physics demo launched on Windows / NVIDIA RTX 5070
 - [x] Add repeatable headless collision benchmark
 - [x] Record initial collision workload measurements
-- [ ] Angular dynamics, general colliders, CCD and joints
+- [x] Sphere/sphere and sphere/box narrowphase, reflected collider shape and mixed demo
+- [ ] Verify mixed collider demo and benchmark box-only regression
+- [ ] Angular dynamics, oriented/general colliders, CCD and joints
 - [x] OBJ import, PNG/JPEG/PPM textures, material manifests and CPU asset cache
 - [x] Textured GPU instancing and asset metadata
 - [x] Bundled OBJ demo launched on Windows / NVIDIA RTX 5070
@@ -88,7 +90,8 @@ Milestones are goals, not release dates.
 - [x] Animation preview verified on Windows / RTX 5070; all 99 tests passed
 - [ ] Skeletal animation, blending and keyframe authoring
 - [x] Typed version-2 game rules, proximity/timer triggers, actions, event history and reset
-- [ ] Verify gate demo; repeatable events, native system extension and richer scripting
+- [x] Gate demo launched on RTX 5070 and all 103 tests passed; headless progression/reset verified
+- [ ] Repeatable events, native system extension and richer scripting
 - [ ] External OBJ compatibility testing, full glTF support and mipmaps
 - [ ] Render graph
 - [x] Conservative 3D frustum culling, reused packed instance buffer and render counters

@@ -5,7 +5,7 @@ pub mod script;
 use script::{Event, Program, Script};
 
 use axiom_core::{Error, Result};
-use axiom_physics::{initialize, Body3d, BODY_COMPONENT};
+use axiom_physics::{initialize, Body3d, ColliderShape, BODY_COMPONENT};
 use axiom_runtime::World;
 use axiom_scene::Scene;
 use glam::{Mat4, Vec2, Vec3, Vec4};
@@ -32,6 +32,8 @@ const MAX_RULE_BYTES: u64 = 1024 * 1024;
 pub struct BodySpec {
     pub node: u32,
     pub half_extents: [f32; 3],
+    #[serde(default, skip_serializing_if = "ColliderShape::is_box")]
+    pub shape: ColliderShape,
     #[serde(default)]
     pub dynamic: bool,
 }
@@ -169,6 +171,7 @@ impl Game {
                 } else {
                     Body3d::fixed(position, spec.half_extents)
                 };
+                body.shape = spec.shape;
                 body.restitution = 0.0;
                 world.insert_component(entity, BODY_COMPONENT, body)?;
             }
@@ -359,11 +362,13 @@ mod tests {
                 BodySpec {
                     node: 1,
                     half_extents: [0.5; 3],
+                    shape: ColliderShape::Box,
                     dynamic: true,
                 },
                 BodySpec {
                     node: 2,
                     half_extents: [8.0, 0.5, 8.0],
+                    shape: ColliderShape::Box,
                     dynamic: false,
                 },
             ],
@@ -479,6 +484,17 @@ mod tests {
     }
 
     #[test]
+    fn game_binds_sphere_body_and_rejects_unequal_extents() {
+        let (scene, mut rules) = fixture();
+        rules.bodies[0].shape = ColliderShape::Sphere;
+        let game = Game::new(&scene, &rules).unwrap();
+        let id = game.entity_for_node(1).unwrap();
+        assert_eq!(game.world().components().column::<Body3d>(BODY_COMPONENT).unwrap().get(id).unwrap().shape, ColliderShape::Sphere);
+        rules.bodies[0].half_extents[0] = 0.25;
+        assert!(Game::new(&scene, &rules).is_err());
+    }
+
+    #[test]
     fn static_wall_blocks_player() {
         let (scene, mut rules) = fixture();
         let mut doc = scene.document().clone();
@@ -495,6 +511,7 @@ mod tests {
         rules.bodies.push(BodySpec {
             node: 4,
             half_extents: [0.2, 0.5, 2.0],
+            shape: ColliderShape::Box,
             dynamic: false,
         });
         let mut game = Game::new(&Scene::new(doc).unwrap(), &rules).unwrap();

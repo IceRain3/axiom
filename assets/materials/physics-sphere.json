@@ -1,0 +1,10 @@
+{
+  "mesh": "models/sphere.obj",
+  "texture": "textures/white.ppm",
+  "tint": [
+    1,
+    1,
+    1,
+    1
+  ]
+}

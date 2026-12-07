@@ -31,3 +31,7 @@ This milestone provides a narrow playable collection game and reusable scene-to-
 ## v0.24 update
 
 Version-1 Collect remains supported. Version-2 rules use typed one-shot conditions and actions rather than hardcoded pickup victory. See [scripting.md](scripting.md).
+
+## v0.25 update
+
+Body specs accept optional shape (box by default or sphere with three equal half_extents). For sphere visuals assign a sphere mesh of matching authored radius. Meshless bodies still display box proxies. See [physics.md](physics.md).

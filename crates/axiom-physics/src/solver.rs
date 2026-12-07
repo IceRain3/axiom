@@ -1,5 +1,5 @@
 //! Discrete AABB sweep-and-prune and sequential linear contact impulses.
-use crate::{Body3d, GRAVITY, MAX_POSITION, MAX_SPEED};
+use crate::{Body3d, ColliderShape, GRAVITY, MAX_POSITION, MAX_SPEED};
 use glam::Vec3;
 
 const ITERATIONS: usize = 4;
@@ -63,23 +63,12 @@ fn resolve(a: &mut Body3d, b: &mut Body3d) {
     }
     let pa = Vec3::from_array(a.position);
     let pb = Vec3::from_array(b.position);
-    let delta = pb - pa;
-    let overlap = Vec3::from_array(a.half_extents) + Vec3::from_array(b.half_extents) - delta.abs();
-    if overlap.min_element() <= 0.0 {
+    let Some((normal, depth)) = contact(a, b) else {
         return;
-    }
-    let axis = if overlap.x <= overlap.y && overlap.x <= overlap.z {
-        0
-    } else if overlap.y <= overlap.z {
-        1
-    } else {
-        2
     };
-    let mut normal = Vec3::ZERO;
-    normal[axis] = if delta[axis] < 0.0 { -1.0 } else { 1.0 };
     let weight_a = a.inverse_mass / mass;
     let weight_b = b.inverse_mass / mass;
-    let correction = normal * overlap[axis];
+    let correction = normal * depth;
     a.position = (pa - correction * weight_a).to_array();
     b.position = (pb + correction * weight_b).to_array();
 
@@ -107,4 +96,110 @@ fn resolve(a: &mut Body3d, b: &mut Body3d) {
     let change = normal * speed_change + friction_change;
     a.velocity = clamp_velocity(va - change * weight_a).to_array();
     b.velocity = clamp_velocity(vb + change * weight_b).to_array();
+}
+
+// All normals point from A toward B, so the existing impulse/correction
+// convention remains identical for every shape pair.
+fn contact(a: &Body3d, b: &Body3d) -> Option<(Vec3, f32)> {
+    let pa = Vec3::from_array(a.position);
+    let pb = Vec3::from_array(b.position);
+    let delta = pb - pa;
+    let ea = Vec3::from_array(a.half_extents);
+    let eb = Vec3::from_array(b.half_extents);
+    let overlap = ea + eb - delta.abs();
+    if overlap.min_element() <= 0.0 {
+        return None;
+    }
+    match (a.shape, b.shape) {
+        (ColliderShape::Box, ColliderShape::Box) => {
+            let axis = smallest_axis(overlap);
+            Some((axis_normal(axis, delta[axis]), overlap[axis]))
+        }
+        (ColliderShape::Sphere, ColliderShape::Sphere) => {
+            let radius = ea.x + eb.x;
+            let d2 = delta.length_squared();
+            if d2 >= radius * radius {
+                return None;
+            }
+            let distance = d2.sqrt();
+            let normal = if distance > 0.0 { delta / distance } else { Vec3::X };
+            Some((normal, radius - distance))
+        }
+        (ColliderShape::Sphere, ColliderShape::Box) => sphere_box(pa - pb, ea.x, eb),
+        (ColliderShape::Box, ColliderShape::Sphere) => sphere_box(pb - pa, eb.x, ea).map(|(n, depth)| (-n, depth)),
+    }
+}
+
+fn smallest_axis(v: Vec3) -> usize {
+    if v.x <= v.y && v.x <= v.z {
+        0
+    } else if v.y <= v.z {
+        1
+    } else {
+        2
+    }
+}
+
+fn axis_normal(axis: usize, side: f32) -> Vec3 {
+    let mut normal = Vec3::ZERO;
+    normal[axis] = if side < 0.0 { -1.0 } else { 1.0 };
+    normal
+}
+
+/// Sphere center relative to box center. Outside: closest point on box.
+/// Inside/on boundary: choose nearest escape face with stable axis tie-break.
+fn sphere_box(center: Vec3, radius: f32, extents: Vec3) -> Option<(Vec3, f32)> {
+    let toward_box = center.clamp(-extents, extents) - center;
+    let d2 = toward_box.length_squared();
+    if d2 >= radius * radius {
+        return None;
+    }
+    if d2 > 0.0 {
+        let distance = d2.sqrt();
+        Some((toward_box / distance, radius - distance))
+    } else {
+        let faces = extents - center.abs();
+        let axis = smallest_axis(faces);
+        Some((-axis_normal(axis, center[axis]), radius + faces[axis]))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn spherical_narrowphase_rejects_aabb_false_positives() {
+        let a = Body3d::fixed_sphere([0.0; 3], 0.5);
+        let b = Body3d::dynamic_sphere([0.9, 0.9, 0.0], 0.5);
+        assert!(contact(&a, &b).is_none());
+        let box_body = Body3d::fixed([0.0; 3], [0.5; 3]);
+        assert!(contact(&box_body, &b).is_none());
+        assert!(contact(&b, &box_body).is_none());
+    }
+
+    #[test]
+    fn corner_normal_and_reversed_pair_agree() {
+        let box_body = Body3d::fixed([0.0; 3], [0.5; 3]);
+        let sphere = Body3d::dynamic_sphere([0.8, 0.8, 0.0], 0.5);
+        let (normal, depth) = contact(&box_body, &sphere).unwrap();
+        let (reverse, reversed_depth) = contact(&sphere, &box_body).unwrap();
+        assert!((normal - Vec3::new(1.0, 1.0, 0.0).normalize()).length() < 1e-6);
+        assert!((depth - (0.5 - 0.18f32.sqrt())).abs() < 1e-6);
+        assert_eq!(normal, -reverse);
+        assert_eq!(depth, reversed_depth);
+    }
+
+    #[test]
+    fn coincident_and_embedded_centers_separate_finitely() {
+        let mut a = Body3d::fixed_sphere([0.0; 3], 0.5);
+        let mut b = Body3d::dynamic_sphere([0.0; 3], 0.5);
+        resolve(&mut a, &mut b);
+        assert_eq!(b.position, [1.0, 0.0, 0.0]);
+        let mut box_body = Body3d::fixed([0.0; 3], [0.5, 1.0, 2.0]);
+        b.position = [0.0; 3];
+        resolve(&mut box_body, &mut b);
+        assert_eq!(b.position, [1.0, 0.0, 0.0]);
+        assert!(b.validate().is_ok());
+    }
 }

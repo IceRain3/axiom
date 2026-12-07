@@ -1,10 +1,12 @@
+use axiom_assets::AssetStore;
 use axiom_core::{Engine, Error, Result};
-use axiom_physics::{initialize, Body3d, PhysicsPlugin, BODY_COMPONENT};
+use axiom_physics::{initialize, Body3d, ColliderShape, PhysicsPlugin, BODY_COMPONENT};
 use axiom_render::{
     gpu3d::Renderer3d,
-    scene3d::{register_meshes, Camera3d, Frame3d, Mesh3d, Scene3dPlugin, MESH_COMPONENT},
+    scene3d::{register_meshes, Camera3d, Frame3d, Instance3d, Mesh3d, Scene3dPlugin, MESH_COMPONENT},
 };
 use axiom_runtime::{RuntimePlugin, World, FIXED_DT};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
 use winit::application::ApplicationHandler;
@@ -19,6 +21,9 @@ struct Sandbox {
     window: Option<Arc<Window>>,
     renderer: Option<Renderer3d>,
     frame: Frame3d,
+    spheres: Vec<Instance3d>,
+    sphere_handle: Option<u32>,
+    mixed: bool,
     angle: f32,
     distance: f32,
     paused: bool,
@@ -46,7 +51,7 @@ fn add_body(world: &mut World, body: Body3d, color: [f32; 4]) -> Result<()> {
 }
 
 impl Sandbox {
-    fn new() -> Result<Self> {
+    fn new(mixed: bool) -> Result<Self> {
         let mut engine = Engine::new();
         engine
             .add(RuntimePlugin)?
@@ -71,6 +76,9 @@ impl Sandbox {
                         ],
                         [0.5; 3],
                     );
+                    if mixed && (x + z + layer) % 2 == 0 {
+                        body.shape = ColliderShape::Sphere;
+                    }
                     body.restitution = 0.4;
                     body.velocity = [x as f32 * 0.09, 0.0, z as f32 * 0.09];
                     let color = match layer {
@@ -89,6 +97,9 @@ impl Sandbox {
             window: None,
             renderer: None,
             frame: Frame3d::default(),
+            spheres: Vec::new(),
+            sphere_handle: None,
+            mixed,
             angle: 0.7,
             distance: 19.0,
             paused: false,
@@ -116,7 +127,27 @@ impl Sandbox {
                 self.accumulator -= FIXED_DT;
             }
         }
-        self.frame.extract_physics(world)?;
+        if self.mixed {
+            self.frame.instances.clear();
+            self.spheres.clear();
+            let bodies = world.components().column::<Body3d>(BODY_COMPONENT)?;
+            let meshes = world.components().column::<Mesh3d>(MESH_COMPONENT)?;
+            for (id, mesh) in meshes.iter() {
+                let mut mesh = *mesh;
+                if let Some(body) = bodies.get(id) {
+                    mesh.translation = body.position;
+                    if body.shape == ColliderShape::Sphere {
+                        // Bundled sphere has unit radius, cube has unit width.
+                        mesh.scale = body.half_extents;
+                        self.spheres.push(Instance3d { model: mesh.matrix().to_cols_array_2d(), color: mesh.color });
+                        continue;
+                    }
+                }
+                self.frame.instances.push(Instance3d { model: mesh.matrix().to_cols_array_2d(), color: mesh.color });
+            }
+        } else {
+            self.frame.extract_physics(world)?;
+        }
         let tick = world.tick();
         let camera = Camera3d {
             eye: [
@@ -127,16 +158,22 @@ impl Sandbox {
             ..Camera3d::default()
         };
         *self.engine.services_mut().get_mut::<Camera3d>().unwrap() = camera;
-        if renderer.render(&self.frame, &camera)? {
+        let presented = if let Some(handle) = self.sphere_handle {
+            renderer.render_batches(&[(0, &self.frame.instances), (handle, &self.spheres)], &camera)?
+        } else {
+            renderer.render(&self.frame, &camera)?
+        };
+        if presented {
             self.frames += 1;
         }
         let interval = now.duration_since(self.stats_at).as_secs_f64();
         if interval >= 0.5 {
             if let Some(window) = &self.window {
                 window.set_title(&format!(
-                    "AXIOM PHYSICS | {:.0} FPS | {} meshes | tick {} | arrows: orbit, +/-: zoom, Space: pause, R: reset",
+                    "AXIOM PHYSICS | {:.0} FPS | {} boxes / {} spheres | tick {} | arrows: orbit, +/-: zoom, Space: pause, R: reset",
                     f64::from(self.frames) / interval,
                     self.frame.instances.len(),
+                    self.spheres.len(),
                     tick
                 ));
             }
@@ -191,7 +228,14 @@ impl ApplicationHandler for Sandbox {
             .map(Arc::new)
             .map_err(|error| Error(error.to_string()))
             .and_then(|window| {
-                let renderer = pollster::block_on(Renderer3d::new(window.clone()))?;
+                let mut renderer = pollster::block_on(Renderer3d::new(window.clone()))?;
+                if self.mixed {
+                    let mut store = AssetStore::default();
+                    let root = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets"));
+                    let id = store.load(root, Path::new("materials/physics-sphere.json"))?;
+                    let asset = store.get(id)?;
+                    self.sphere_handle = Some(renderer.upload_asset(&asset)?);
+                }
                 Ok((window, renderer))
             });
         match result {
@@ -249,7 +293,13 @@ impl ApplicationHandler for Sandbox {
 }
 
 fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
-    let mut sandbox = Sandbox::new()?;
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    let mixed = match args.as_slice() {
+        [] => false,
+        [flag] if flag == "--mixed" => true,
+        _ => return Err("usage: physics3d [--mixed]".into()),
+    };
+    let mut sandbox = Sandbox::new(mixed)?;
     EventLoop::new()?.run_app(&mut sandbox)?;
     if let Some(error) = sandbox.error {
         return Err(error.into());

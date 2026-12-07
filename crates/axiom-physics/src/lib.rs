@@ -1,4 +1,4 @@
-//! Translational 3D box physics, independent of graphics and agents.
+//! Translational 3D box and sphere physics, independent of graphics and agents.
 #![forbid(unsafe_code)]
 
 mod solver;
@@ -14,12 +14,29 @@ pub const GRAVITY: f32 = -9.81;
 pub(crate) const MAX_SPEED: f32 = 200.0;
 pub(crate) const MAX_POSITION: f32 = 1e6;
 
+/// Axis-aligned boxes and spheres. Sphere half_extents must all equal the radius.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ColliderShape {
+    #[default]
+    Box,
+    Sphere,
+}
+
+impl ColliderShape {
+    pub fn is_box(&self) -> bool {
+        *self == Self::Box
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Body3d {
     pub position: [f32; 3],
     pub velocity: [f32; 3],
     pub half_extents: [f32; 3],
+    #[serde(default, skip_serializing_if = "ColliderShape::is_box")]
+    pub shape: ColliderShape,
     /// Zero makes a body static; positive values are inverse mass.
     pub inverse_mass: f32,
     pub restitution: f32,
@@ -32,6 +49,7 @@ impl Body3d {
             position,
             velocity: [0.0; 3],
             half_extents,
+            shape: ColliderShape::Box,
             inverse_mass: 1.0,
             restitution: 0.15,
             friction: 0.6,
@@ -42,6 +60,20 @@ impl Body3d {
         Self {
             inverse_mass: 0.0,
             ..Self::dynamic(position, half_extents)
+        }
+    }
+
+    pub fn dynamic_sphere(position: [f32; 3], radius: f32) -> Self {
+        Self {
+            shape: ColliderShape::Sphere,
+            ..Self::dynamic(position, [radius; 3])
+        }
+    }
+
+    pub fn fixed_sphere(position: [f32; 3], radius: f32) -> Self {
+        Self {
+            inverse_mass: 0.0,
+            ..Self::dynamic_sphere(position, radius)
         }
     }
 
@@ -58,6 +90,7 @@ impl Body3d {
                 .half_extents
                 .iter()
                 .any(|v| !(0.005..=500.0).contains(v))
+            || (self.shape == ColliderShape::Sphere && self.half_extents != [self.half_extents[0]; 3])
             || !(0.0..=1000.0).contains(&self.inverse_mass)
             || !(0.0..=1.0).contains(&self.restitution)
             || !(0.0..=1.0).contains(&self.friction)
@@ -82,6 +115,7 @@ impl Body3d {
                 "position": vector(-MAX_POSITION, MAX_POSITION),
                 "velocity": vector(-MAX_SPEED, MAX_SPEED),
                 "half_extents": vector(0.005, 500.0),
+                "shape": {"type": "string", "enum": ["box", "sphere"], "default": "box", "description": "Sphere requires all half_extents equal to its radius."},
                 "inverse_mass": {"type": "number", "minimum": 0, "maximum": 1000},
                 "restitution": {"type": "number", "minimum": 0, "maximum": 1},
                 "friction": {"type": "number", "minimum": 0, "maximum": 1}
@@ -191,11 +225,11 @@ impl Plugin for PhysicsPlugin {
         )?;
         context.command(
             "stats",
-            "Count registered bodies and report the fixed gravity.",
+            "Count registered bodies by mass and shape and report the fixed gravity.",
             empty_schema,
-            json!({"type": "object", "required": ["dynamic", "static", "gravity"],
+            json!({"type": "object", "required": ["dynamic", "static", "gravity", "boxes", "spheres"],
                 "properties": {"dynamic": {"type": "integer"}, "static": {"type": "integer"},
-                    "gravity": {"type": "number"}}}),
+                    "gravity": {"type": "number"}, "boxes": {"type": "integer"}, "spheres": {"type": "integer"}}}),
             |services, input| {
                 empty(&input)?;
                 let world = services
@@ -204,14 +238,18 @@ impl Plugin for PhysicsPlugin {
                 let column = world.components().column::<Body3d>(BODY_COMPONENT)?;
                 let mut dynamic = 0;
                 let mut fixed = 0;
+                let mut spheres = 0;
                 for (_, body) in column.iter() {
+                    if body.shape == ColliderShape::Sphere {
+                        spheres += 1;
+                    }
                     if body.inverse_mass == 0.0 {
                         fixed += 1;
                     } else {
                         dynamic += 1;
                     }
                 }
-                Ok(json!({"dynamic": dynamic, "static": fixed, "gravity": GRAVITY}))
+                Ok(json!({"dynamic": dynamic, "static": fixed, "gravity": GRAVITY, "boxes": dynamic + fixed - spheres, "spheres": spheres}))
             },
         )
     }
@@ -284,6 +322,50 @@ mod tests {
     }
 
     #[test]
+    fn sphere_validation_and_legacy_json() {
+        let legacy = Body3d::dynamic([0.0; 3], [0.5; 3]);
+        let json = serde_json::to_value(legacy).unwrap();
+        assert!(json.get("shape").is_none());
+        assert_eq!(serde_json::from_value::<Body3d>(json).unwrap(), legacy);
+        let mut sphere = Body3d::dynamic_sphere([0.0; 3], 0.5);
+        assert!(sphere.validate().is_ok());
+        assert_eq!(serde_json::to_value(sphere).unwrap()["shape"], "sphere");
+        sphere.half_extents[2] = 0.75;
+        assert!(sphere.validate().is_err());
+        assert!(Body3d::fixed_sphere([0.0; 3], f32::NAN).validate().is_err());
+    }
+
+    #[test]
+    fn sphere_floor_and_checkpoint_replay() {
+        let mut world = World::default();
+        initialize(&mut world).unwrap();
+        spawn(&mut world, Body3d::fixed([0.0, -0.5, 0.0], [10.0, 0.5, 10.0]));
+        let id = spawn(&mut world, Body3d::dynamic_sphere([0.0, 3.0, 0.0], 0.5));
+        let checkpoint = world.checkpoint().unwrap();
+        world.step(120).unwrap();
+        let settled = body(&world, id);
+        assert!((settled.position[1] - 0.5).abs() < 0.01);
+        assert!(settled.velocity[1].abs() < 0.01);
+        world.rollback(checkpoint).unwrap();
+        assert_eq!(body(&world, id).shape, ColliderShape::Sphere);
+        world.step(120).unwrap();
+        assert_eq!(body(&world, id), settled);
+    }
+
+    #[test]
+    fn sphere_collision_transfers_momentum() {
+        let mut a = Body3d::dynamic_sphere([-0.45, 0.0, 0.0], 0.5);
+        let mut b = Body3d::dynamic_sphere([0.45, 0.0, 0.0], 0.5);
+        a.velocity[0] = 2.0;
+        a.restitution = 1.0;
+        b.restitution = 1.0;
+        let mut bodies = [a, b];
+        solver::step(&mut bodies, 1.0 / 60.0);
+        assert!(bodies[0].velocity[0].abs() < 0.001);
+        assert!((bodies[1].velocity[0] - 2.0).abs() < 0.001);
+    }
+
+    #[test]
     fn initialization_conflict_leaves_no_partial_system() {
         let mut world = World::default();
         world
@@ -328,5 +410,9 @@ mod tests {
         engine.invoke("world.step", json!({"steps": 1})).unwrap();
         let result = engine.invoke("physics.stats", json!({})).unwrap();
         assert_eq!(result["dynamic"], 1);
+        assert_eq!(result["boxes"], 1);
+        assert_eq!(result["spheres"], 0);
+        engine.invoke("world.set_component", json!({"id": id, "component": BODY_COMPONENT, "value": Body3d::dynamic_sphere([0.0, 3.0, 0.0], 0.5)})).unwrap();
+        assert_eq!(engine.invoke("physics.stats", json!({})).unwrap()["spheres"], 1);
     }
 }
