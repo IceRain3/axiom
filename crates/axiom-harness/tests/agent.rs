@@ -135,7 +135,12 @@ fn verifier_cannot_use_write_command_even_when_allowed() {
     config.checks[0].command = "world.spawn".into();
     config.checks[0].input = json!({"name":"must not spawn"});
     assert!(Session::new(&engine, config).is_err());
-    assert!(engine.services().get::<World>().unwrap().entities().is_empty());
+    assert!(engine
+        .services()
+        .get::<World>()
+        .unwrap()
+        .entities()
+        .is_empty());
 }
 
 #[test]

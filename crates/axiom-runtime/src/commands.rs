@@ -82,7 +82,9 @@ pub(crate) fn read_command<T: DeserializeOwned>(
 ) -> Result<()> {
     context.read_command(name, description, schema, output, move |services, input| {
         let input = decode(input)?;
-        let world = services.get::<World>().ok_or_else(|| Error("missing world service".into()))?;
+        let world = services
+            .get::<World>()
+            .ok_or_else(|| Error("missing world service".into()))?;
         handler(world, input)
     })
 }

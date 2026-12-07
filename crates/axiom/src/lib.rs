@@ -32,7 +32,7 @@ impl Plugin for CorePlugin {
 
 pub mod prelude {
     pub use crate::{
-        Column, CommandAccess, Component, ComponentKind, Components, CorePlugin, Engine, Entity, Error, Plugin,
-        PluginContext, Result, RuntimePlugin, Services, SystemFn, World, FIXED_DT,
+        Column, CommandAccess, Component, ComponentKind, Components, CorePlugin, Engine, Entity,
+        Error, Plugin, PluginContext, Result, RuntimePlugin, Services, SystemFn, World, FIXED_DT,
     };
 }

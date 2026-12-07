@@ -70,7 +70,9 @@ fn response(engine: &mut Engine, line: &str) -> Value {
         ),
         Request::Describe { id, command } => (
             id,
-            engine.describe(&command).and_then(|info| serde_json::to_value(info).map_err(|error| Error(error.to_string()))),
+            engine.describe(&command).and_then(|info| {
+                serde_json::to_value(info).map_err(|error| Error(error.to_string()))
+            }),
         ),
         Request::Observe { id, command, input } => (id, engine.observe(&command, input)),
         Request::Call { id, command, input } => (id, engine.invoke(&command, input)),
@@ -160,18 +162,37 @@ mod tests {
     #[test]
     fn reflection_and_read_only_protocol() {
         let mut engine = engine().unwrap();
-        let reply = response(&mut engine, r#"{"id":1,"method":"describe","command":"world.spawn"}"#);
+        let reply = response(
+            &mut engine,
+            r#"{"id":1,"method":"describe","command":"world.spawn"}"#,
+        );
         assert_eq!(reply["result"]["access"], "write");
-        let denied = response(&mut engine, r#"{"id":2,"method":"observe","command":"world.spawn","input":{"name":"denied"}}"#);
+        let denied = response(
+            &mut engine,
+            r#"{"id":2,"method":"observe","command":"world.spawn","input":{"name":"denied"}}"#,
+        );
         assert!(denied["error"].is_object());
-        let reply = response(&mut engine, r#"{"id":3,"method":"observe","command":"world.status","input":{}}"#);
+        let reply = response(
+            &mut engine,
+            r#"{"id":3,"method":"observe","command":"world.status","input":{}}"#,
+        );
         assert_eq!(reply["result"]["entities"], 0);
         let reply = response(&mut engine, r#"{"id":4,"method":"inspect"}"#);
-        assert!(reply["result"]["plugin_details"].as_array().unwrap().iter().any(|plugin| plugin["name"] == "world"));
+        assert!(reply["result"]["plugin_details"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|plugin| plugin["name"] == "world"));
         #[cfg(feature = "physics")]
         {
-            assert_eq!(engine.describe("physics.raycast").unwrap().access, CommandAccess::Read);
-            assert_eq!(engine.describe("physics.initialize").unwrap().access, CommandAccess::Write);
+            assert_eq!(
+                engine.describe("physics.raycast").unwrap().access,
+                CommandAccess::Read
+            );
+            assert_eq!(
+                engine.describe("physics.initialize").unwrap().access,
+                CommandAccess::Write
+            );
         }
     }
 
