@@ -69,7 +69,7 @@ impl Desktop {
             .open(&mut open)
             .default_width(345.0)
             .show(ctx, |ui| {
-                ui.add_enabled_ui(self.play.is_none(), |ui| {
+                ui.add_enabled_ui(self.play.is_none() && self.animation_pose.is_none(), |ui| {
                     egui::ScrollArea::vertical()
                         .max_height(560.0)
                         .show(ui, |ui| {

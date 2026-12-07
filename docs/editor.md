@@ -70,3 +70,8 @@ cargo run -p axiom-editor --features desktop --release
 Enable Asset Browser. The catalog scans the active asset root on open or explicit Refresh, not every frame. Search matches relative manifest paths case-insensitively. Select e.g. materials/pbr-0-0.json, then Load (cache only) or Add to scene (load if necessary and add a node under the selected parent, or root when no selection). The asset appears in the existing loaded asset list and can be assigned in Inspector or edited in Appearance. Node insertion uses the existing Undo/Redo transaction. Save new file records the scene references as before. Appearance saves now include only assets referenced by the committed scene, so unused loaded resources do not prevent reopening the sidecar with that saved scene.
 
 The host catalog is bounded to 4096 directory entries, 512 manifests and depth 8. It skips symbolic links, confines canonical paths to the active root and inspects only bounded JSON manifests with valid scalar properties and existing referenced files. It does not decode geometry or images until Load/Add; invalid binary payloads can still fail at load. Scanning is synchronous and explicit. Loading is synchronous and uploads once per editor asset path. The current 16-bundle cache limit remains, resources stay resident for Undo/Redo until closing, and Refresh does not hot-reload existing resources. There are no thumbnails, filesystem writes, external glTF conversion UI, drag-and-drop or eviction yet. No model or new dependency is required.
+
+
+## v0.23 animation preview
+
+Use the optional --animation clip.json argument before --hdr/--ibl. The Animation window supports playback, scrubbing, reverse, looping and restoring the original scene. See [animation.md](animation.md).

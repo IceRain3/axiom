@@ -1,0 +1,13 @@
+[package]
+name = "axiom-animation"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+axiom-core.workspace = true
+axiom-scene.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+glam = "0.29"

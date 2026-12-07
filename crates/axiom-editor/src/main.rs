@@ -1,6 +1,8 @@
 #![forbid(unsafe_code)]
 
+use axiom_animation::{Clip, Player};
 use axiom_assets::{catalog::Catalog, Asset, AssetStore, MaterialSettings, MAX_ASSETS};
+mod animation_ui;
 mod appearance_ui;
 mod browser_ui;
 use axiom_core::{Error, Result};
@@ -82,6 +84,10 @@ struct Desktop {
     mode: Mode,
     drag: Option<GizmoDrag>,
     preview: Option<Scene>,
+    animation: Option<Player>,
+    animation_pose: Option<Scene>,
+    animation_last: Instant,
+    show_animation: bool,
     assets: BTreeMap<String, Batch>,
     asset_root: PathBuf,
     asset_store: AssetStore,
@@ -166,6 +172,10 @@ impl Desktop {
             mode: Mode::Move,
             drag: None,
             preview: None,
+            animation: None,
+            animation_pose: None,
+            animation_last: Instant::now(),
+            show_animation: false,
             assets,
             asset_root: root
                 .canonicalize()
@@ -510,6 +520,20 @@ impl Desktop {
             );
             return;
         }
+        if self.animation_pose.is_some() {
+            if response.dragged() {
+                let delta = ui.input(|i| i.pointer.delta());
+                self.angle = (self.angle - delta.x * 0.008).rem_euclid(std::f32::consts::TAU);
+                self.elevation = (self.elevation + delta.y * 0.006).clamp(0.08, 1.45);
+            }
+            if response.hovered() {
+                let scroll = ui.input(|i| i.smooth_scroll_delta.y);
+                self.distance = (self.distance * (-scroll * 0.003).exp()).clamp(2.0, 100.0);
+            }
+            ui.painter().text(rect.left_top() + egui::vec2(12.0, 12.0), egui::Align2::LEFT_TOP,
+                "ANIMATION PREVIEW / Drag: orbit / Scroll: zoom", egui::FontId::proportional(14.0), Color32::LIGHT_GRAY);
+            return;
+        }
         let handles = self.handles(rect);
         if response.drag_started() {
             let start = ui
@@ -611,6 +635,9 @@ impl Desktop {
                 ui.separator();
                 ui.checkbox(&mut self.show_performance, "Stats");
                 ui.checkbox(&mut self.show_appearance, "Appearance");
+                if self.animation.is_some() {
+                    ui.checkbox(&mut self.show_animation, "Animation");
+                }
                 if ui
                     .checkbox(&mut self.show_browser, "Asset Browser")
                     .changed()
@@ -652,7 +679,7 @@ impl Desktop {
                 let playing = self.play.is_some();
                 if ui
                     .add_enabled(
-                        playing || self.rules.is_some(),
+                        self.animation_pose.is_none() && (playing || self.rules.is_some()),
                         egui::Button::new(if playing { "Stop" } else { "Play" }),
                     )
                     .clicked()
@@ -667,7 +694,7 @@ impl Desktop {
                         if game.won() { "YOU WIN!" } else { "WASD" }
                     ));
                 }
-                ui.add_enabled_ui(self.play.is_none(), |ui| {
+                ui.add_enabled_ui(self.play.is_none() && self.animation_pose.is_none(), |ui| {
                     ui.selectable_value(&mut self.mode, Mode::Move, "Move");
                     ui.selectable_value(&mut self.mode, Mode::Rotate, "Rotate");
                     ui.selectable_value(&mut self.mode, Mode::Scale, "Scale");
@@ -712,7 +739,7 @@ impl Desktop {
                 ui.label("Save as:");
                 ui.text_edit_singleline(&mut self.save_path);
                 if ui
-                    .add_enabled(self.play.is_none(), egui::Button::new("Save new file"))
+                    .add_enabled(self.play.is_none() && self.animation_pose.is_none(), egui::Button::new("Save new file"))
                     .clicked()
                 {
                     let result = self.editor.save_as(Path::new(&self.save_path));
@@ -725,7 +752,7 @@ impl Desktop {
             .default_width(220.0)
             .show(ctx, |ui| {
                 ui.heading("Hierarchy");
-                if self.play.is_some() {
+                if self.play.is_some() || self.animation_pose.is_some() {
                     ui.disable();
                 }
                 ui.label(format!(
@@ -839,7 +866,7 @@ impl Desktop {
                     ui.separator();
                 }
                 ui.heading("Inspector");
-                if self.play.is_some() {
+                if self.play.is_some() || self.animation_pose.is_some() {
                     ui.disable();
                 }
                 let Some(mut node) = self.draft.clone() else {
@@ -961,6 +988,7 @@ impl Desktop {
             .show(ctx, |ui| self.viewport_ui(ui));
         self.appearance_ui(ctx);
         self.browser_ui(ctx);
+        self.animation_ui(ctx);
         let simulation_start = Instant::now();
         self.tick_play(ctx);
         self.simulation_ms = simulation_start.elapsed().as_secs_f64() * 1000.0;
@@ -1048,7 +1076,7 @@ impl Desktop {
                 }
             }
         } else {
-            let scene = self.preview.as_ref().unwrap_or(self.editor.scene());
+            let scene = self.animation_pose.as_ref().or(self.preview.as_ref()).unwrap_or(self.editor.scene());
             for (node, matrix) in scene.iter() {
                 let selected = self.selected == Some(node.id);
                 if let Some(path) = &node.asset {
@@ -1056,7 +1084,7 @@ impl Desktop {
                         .assets
                         .get_mut(path)
                         .ok_or_else(|| Error("missing scene asset".into()))?;
-                    let color = if selected && !self.show_appearance {
+                    let color = if selected && !self.show_appearance && self.animation_pose.is_none() {
                         [1.0, 0.9, 0.35, 1.0]
                     } else {
                         batch.settings.tint
@@ -1240,6 +1268,13 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         }
         args.pop();
     }
+    let animation = if args.len() >= 2 && args[args.len() - 2] == "--animation" {
+        let path = args.pop().expect("animation path");
+        args.pop();
+        Some(Clip::load(Path::new(&path))?)
+    } else {
+        None
+    };
     let appearance = if args.len() >= 2 && args[args.len() - 2] == "--appearance" {
         let path = args.pop().expect("appearance path");
         args.pop();
@@ -1271,7 +1306,7 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
                 Some(Rules::load(Path::new(rules))?),
             ),
             _ => return Err(
-                "usage: axiom-editor [asset-root scene.json [rules.json]] [--lights lights.json] [--appearance appearance.json] [--hdr] [--ibl]"
+                "usage: axiom-editor [asset-root scene.json [rules.json]] [--lights lights.json] [--appearance appearance.json] [--animation clip.json] [--hdr] [--ibl]"
                     .into(),
             ),
         };
@@ -1279,6 +1314,10 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     desktop.light_rig = light_rig;
     if let Some(path) = appearance {
         desktop.load_appearance(Path::new(&path))?;
+    }
+    if let Some(clip) = animation {
+        desktop.animation = Some(Player::new(clip, desktop.editor.scene())?);
+        desktop.show_animation = true;
     }
     desktop.post.enabled = hdr;
     desktop.post.bloom = !ibl;

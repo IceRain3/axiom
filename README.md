@@ -45,7 +45,7 @@ The position will be approximately [60, 0]. See [the local protocol](docs/protoc
 
 ## Development status
 
-**Pre-alpha / v0.22 Audio Foundation.** The engine now has a model-independent agent session loop, exact command permissions, filtered context, event logs, independent finish checks and a replaceable model interface. An optional HTTP adapter supports compatible Chat Completions endpoints. The runtime and core have no model dependency.
+**Pre-alpha / v0.23 Transform Animation.** The engine now has a model-independent agent session loop, exact command permissions, filtered context, event logs, independent finish checks and a replaceable model interface. An optional HTTP adapter supports compatible Chat Completions endpoints. The runtime and core have no model dependency.
 
 Try the scripted agent offline (PowerShell):
 
@@ -162,6 +162,14 @@ cargo run -p axiom-audio --features output --release --example spatial_audio
 ```
 
 Four generated tones demonstrate left, center, right and distance attenuation. The headless mixer supports WAV clips, looping, bounded voices and reflected audio controls; the CPAL output adapter is optional. Linux output builds require ALSA development headers. See [audio](docs/audio.md).
+
+## Animation
+
+```sh
+cargo run -p axiom-editor --features desktop --release -- assets assets/scenes/animation.json --animation assets/animations/demo.json --ibl
+```
+
+Play or scrub a transform clip in the Animation window. The preview does not edit the source scene. See [animation](docs/animation.md).
 
 ## Desktop editor
 

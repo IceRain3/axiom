@@ -13,7 +13,7 @@ impl Desktop {
             .open(&mut open)
             .default_width(420.0)
             .show(ctx, |ui| {
-                ui.add_enabled_ui(self.play.is_none(), |ui| {
+                ui.add_enabled_ui(self.play.is_none() && self.animation_pose.is_none(), |ui| {
                     ui.label(format!("{} manifests | {}/{} loaded", self.catalog.entries.len(), self.assets.len(), MAX_ASSETS));
                     if self.catalog.truncated {
                         ui.label("Scan limit reached; results may be incomplete.");

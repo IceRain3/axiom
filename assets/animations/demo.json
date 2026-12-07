@@ -1,0 +1,230 @@
+{
+  "version": 1,
+  "name": "Orbit, bounce and scale",
+  "duration": 4,
+  "tracks": [
+    {
+      "node": 1,
+      "keys": [
+        {
+          "time": 0,
+          "transform": {
+            "translation": [
+              0,
+              0,
+              0
+            ],
+            "rotation": [
+              0,
+              0,
+              0
+            ],
+            "scale": 1
+          }
+        },
+        {
+          "time": 1,
+          "transform": {
+            "translation": [
+              0,
+              0,
+              0
+            ],
+            "rotation": [
+              0,
+              1.5707963267948966,
+              0
+            ],
+            "scale": 1
+          }
+        },
+        {
+          "time": 2,
+          "transform": {
+            "translation": [
+              0,
+              0,
+              0
+            ],
+            "rotation": [
+              0,
+              3.141592653589793,
+              0
+            ],
+            "scale": 1
+          }
+        },
+        {
+          "time": 3,
+          "transform": {
+            "translation": [
+              0,
+              0,
+              0
+            ],
+            "rotation": [
+              0,
+              4.71238898038469,
+              0
+            ],
+            "scale": 1
+          }
+        },
+        {
+          "time": 4,
+          "transform": {
+            "translation": [
+              0,
+              0,
+              0
+            ],
+            "rotation": [
+              0,
+              6.283185307179586,
+              0
+            ],
+            "scale": 1
+          }
+        }
+      ]
+    },
+    {
+      "node": 3,
+      "keys": [
+        {
+          "time": 0,
+          "transform": {
+            "translation": [
+              -3,
+              1,
+              0
+            ],
+            "rotation": [
+              0,
+              0,
+              0
+            ],
+            "scale": 1
+          }
+        },
+        {
+          "time": 1,
+          "transform": {
+            "translation": [
+              -3,
+              3,
+              0
+            ],
+            "rotation": [
+              0,
+              1.5707963267948966,
+              0
+            ],
+            "scale": 1
+          }
+        },
+        {
+          "time": 2,
+          "transform": {
+            "translation": [
+              -3,
+              1,
+              0
+            ],
+            "rotation": [
+              0,
+              3.141592653589793,
+              0
+            ],
+            "scale": 1
+          }
+        },
+        {
+          "time": 3,
+          "transform": {
+            "translation": [
+              -3,
+              3,
+              0
+            ],
+            "rotation": [
+              0,
+              4.71238898038469,
+              0
+            ],
+            "scale": 1
+          }
+        },
+        {
+          "time": 4,
+          "transform": {
+            "translation": [
+              -3,
+              1,
+              0
+            ],
+            "rotation": [
+              0,
+              6.283185307179586,
+              0
+            ],
+            "scale": 1
+          }
+        }
+      ]
+    },
+    {
+      "node": 4,
+      "keys": [
+        {
+          "time": 0,
+          "transform": {
+            "translation": [
+              0,
+              1,
+              0
+            ],
+            "rotation": [
+              0,
+              0,
+              0
+            ],
+            "scale": 0.5
+          }
+        },
+        {
+          "time": 2,
+          "transform": {
+            "translation": [
+              0,
+              1,
+              0
+            ],
+            "rotation": [
+              0,
+              0,
+              0
+            ],
+            "scale": 1.5
+          }
+        },
+        {
+          "time": 4,
+          "transform": {
+            "translation": [
+              0,
+              1,
+              0
+            ],
+            "rotation": [
+              0,
+              0,
+              0
+            ],
+            "scale": 0.5
+          }
+        }
+      ]
+    }
+  ]
+}

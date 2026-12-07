@@ -1,0 +1,77 @@
+{
+  "version": 1,
+  "nodes": [
+    {
+      "id": 1,
+      "name": "Animated parent",
+      "transform": {
+        "translation": [
+          0,
+          0,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": 1
+      }
+    },
+    {
+      "id": 2,
+      "name": "Orbiting blue sphere",
+      "parent": 1,
+      "asset": "materials/studio-0.json",
+      "transform": {
+        "translation": [
+          3,
+          1,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": 1
+      }
+    },
+    {
+      "id": 3,
+      "name": "Bouncing pyramid",
+      "asset": "demo.json",
+      "transform": {
+        "translation": [
+          -3,
+          1,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": 1
+      }
+    },
+    {
+      "id": 4,
+      "name": "Growing sphere",
+      "asset": "materials/bloom-2.json",
+      "transform": {
+        "translation": [
+          0,
+          1,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": 1
+      }
+    }
+  ]
+}

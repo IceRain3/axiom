@@ -82,7 +82,10 @@ Milestones are goals, not release dates.
 - [x] Asset Browser verified on Windows / RTX 5070; all 87 tests and three-platform CI passed
 - [ ] Unified appearance undo/redo and per-node overrides
 - [x] Headless audio mixer, bounded WAV clips and voices, positional stereo, reflected commands and optional CPAL output
-- [ ] Verify audio device playback and integrate live audio sources into editor/game
+- [x] Audio demo completed at 48 kHz stereo on Windows; all 94 tests and three-platform CI passed
+- [ ] Integrate live audio sources into editor/game
+- [x] Validated transform clips, quaternion interpolation, playback and editor timeline preview
+- [ ] Verify animation preview; skeletal animation, blending and keyframe authoring
 - [ ] External OBJ compatibility testing, full glTF support and mipmaps
 - [ ] Render graph
 - [x] Conservative 3D frustum culling, reused packed instance buffer and render counters
