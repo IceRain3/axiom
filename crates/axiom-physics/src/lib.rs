@@ -1,6 +1,7 @@
 //! Box and sphere physics with optional sphere angular dynamics, independent of graphics and agents.
 #![forbid(unsafe_code)]
 
+mod ccd;
 mod solver;
 
 use axiom_core::{Error, Plugin, PluginContext, Result};
@@ -74,10 +75,17 @@ pub struct Body3d {
     pub shape: ColliderShape,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub angular: Option<AngularMotion>,
+    /// Opt-in sweep against static axis-aligned boxes (dynamic spheres only).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub ccd: bool,
     /// Zero makes a body static; positive values are inverse mass.
     pub inverse_mass: f32,
     pub restitution: f32,
     pub friction: f32,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 impl Body3d {
@@ -88,6 +96,7 @@ impl Body3d {
             half_extents,
             shape: ColliderShape::Box,
             angular: None,
+            ccd: false,
             inverse_mass: 1.0,
             restitution: 0.15,
             friction: 0.6,
@@ -144,6 +153,9 @@ impl Body3d {
         {
             return Err(Error("invalid body3d parameters".into()));
         }
+        if self.ccd && (self.shape != ColliderShape::Sphere || self.inverse_mass == 0.0) {
+            return Err(Error("CCD requires a dynamic sphere".into()));
+        }
         if let Some(angular) = self.angular {
             if self.shape != ColliderShape::Sphere || self.inverse_mass == 0.0 {
                 return Err(Error("angular motion requires a dynamic sphere".into()));
@@ -197,6 +209,7 @@ impl Body3d {
                 "half_extents": vector(0.005, 500.0),
                 "shape": {"type": "string", "enum": ["box", "sphere"], "default": "box", "description": "Sphere requires all half_extents equal to its radius."},
                 "angular": {"anyOf": [{"type":"null"}, {"type":"object", "additionalProperties":false, "required":["orientation","velocity"], "properties":{"orientation":{"type":"array","minItems":4,"maxItems":4,"items":{"type":"number","minimum":-1.001,"maximum":1.001}}, "velocity":vector(-MAX_ANGULAR_SPEED, MAX_ANGULAR_SPEED)}}], "description":"Optional rotation for dynamic solid spheres; quaternion XYZW must be unit length."},
+                "ccd": {"type":"boolean","default":false,"description":"Sweep dynamic spheres against static axis-aligned boxes."},
                 "inverse_mass": {"type": "number", "minimum": 0, "maximum": 1000},
                 "restitution": {"type": "number", "minimum": 0, "maximum": 1},
                 "friction": {"type": "number", "minimum": 0, "maximum": 1}
@@ -487,6 +500,63 @@ mod tests {
         assert!((rolling.velocity[0] - 10.0 / 7.0).abs() < 0.02);
         assert!((rolling.velocity[0] + omega[2] * 0.5).abs() < 0.02);
         assert!(rolling.validate().is_ok());
+    }
+
+    #[test]
+    fn ccd_is_optional_and_validated() {
+        let mut sphere = Body3d::dynamic_sphere([0.0; 3], 0.2);
+        assert!(serde_json::to_value(sphere).unwrap().get("ccd").is_none());
+        sphere.ccd = true;
+        assert!(sphere.validate().is_ok());
+        assert_eq!(serde_json::to_value(sphere).unwrap()["ccd"], true);
+        let mut invalid = sphere;
+        invalid.shape = ColliderShape::Box;
+        assert!(invalid.validate().is_err());
+        invalid = sphere;
+        invalid.inverse_mass = 0.0;
+        assert!(invalid.validate().is_err());
+    }
+
+    #[test]
+    fn ccd_prevents_tunneling_and_replays() {
+        let mut world = World::default();
+        initialize(&mut world).unwrap();
+        spawn(&mut world, Body3d::fixed([0.0, 0.0, 0.0], [0.04, 5.0, 5.0]));
+        let mut fast = Body3d::dynamic_sphere([-1.5, 1.0, 0.0], 0.2);
+        fast.velocity = [180.0, 0.0, 0.0];
+        fast.restitution = 0.0;
+        fast.ccd = true;
+        let protected = spawn(&mut world, fast);
+        fast.ccd = false;
+        fast.position[2] = 2.0;
+        let discrete = spawn(&mut world, fast);
+        let checkpoint = world.checkpoint().unwrap();
+        world.step(1).unwrap();
+        let stopped = body(&world, protected);
+        assert!((stopped.position[0] + 0.24).abs() < 0.001);
+        assert!(stopped.velocity[0].abs() < 0.001);
+        assert!(body(&world, discrete).position[0] > 1.0);
+        world.rollback(checkpoint).unwrap();
+        world.step(1).unwrap();
+        assert_eq!(body(&world, protected), stopped);
+    }
+
+    #[test]
+    fn ccd_preserves_tangential_motion_on_floor() {
+        let mut world = World::default();
+        initialize(&mut world).unwrap();
+        let mut floor = Body3d::fixed([0.0, -0.5, 0.0], [10.0, 0.5, 10.0]);
+        floor.friction = 0.0;
+        spawn(&mut world, floor);
+        let mut sphere = Body3d::dynamic_sphere([0.0, 0.5, 0.0], 0.5);
+        sphere.ccd = true;
+        sphere.velocity = [3.0, 0.0, 0.0];
+        let id = spawn(&mut world, sphere);
+        world.step(60).unwrap();
+        let result = body(&world, id);
+        assert!((result.position[0] - 3.0).abs() < 0.001);
+        assert!((result.position[1] - 0.5).abs() < 0.001);
+        assert!(result.validate().is_ok());
     }
 
     #[test]

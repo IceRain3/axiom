@@ -28,6 +28,7 @@ struct Sandbox {
     sphere_handle: Option<u32>,
     mixed: bool,
     rolling: bool,
+    ccd_demo: bool,
     angle: f32,
     distance: f32,
     paused: bool,
@@ -55,7 +56,7 @@ fn add_body(world: &mut World, body: Body3d, color: [f32; 4]) -> Result<()> {
 }
 
 impl Sandbox {
-    fn new(mixed: bool, rolling: bool) -> Result<Self> {
+    fn new(mixed: bool, rolling: bool, ccd_demo: bool) -> Result<Self> {
         let mut engine = Engine::new();
         engine
             .add(RuntimePlugin)?
@@ -69,7 +70,17 @@ impl Sandbox {
             Body3d::fixed([0.0, -0.5, 0.0], [7.0, 0.5, 7.0]),
             [0.12, 0.16, 0.23, 1.0],
         )?;
-        if rolling {
+        if ccd_demo {
+            add_body(world, Body3d::fixed([0.0, 0.75, 0.0], [0.04, 0.75, 2.5]), [0.6, 0.65, 0.7, 1.0])?;
+            for enabled in [false, true] {
+                let mut body = Body3d::dynamic_sphere([-1.5, 0.75, if enabled { 1.2 } else { -1.2 }], 0.2);
+                body.velocity = [180.0, 0.0, 0.0];
+                body.restitution = 0.0;
+                body.ccd = enabled;
+                let color = if enabled { [0.15, 1.0, 0.25, 1.0] } else { [1.0, 0.15, 0.1, 1.0] };
+                add_body(world, body, color)?;
+            }
+        } else if rolling {
             for i in 0..6 {
                 let mut body = Body3d::rolling_sphere([-4.5, 0.75, i as f32 * 1.7 - 4.25], 0.75);
                 body.velocity = [3.0, 0.0, 0.0];
@@ -122,9 +133,10 @@ impl Sandbox {
             sphere_handle: None,
             mixed,
             rolling,
+            ccd_demo,
             angle: 0.7,
-            distance: 19.0,
-            paused: rolling,
+            distance: if ccd_demo { 9.0 } else { 19.0 },
+            paused: rolling || ccd_demo,
             last: now,
             accumulator: 0.0,
             stats_at: now,
@@ -225,6 +237,18 @@ impl Sandbox {
 
     fn key(&mut self, key: KeyCode) {
         match key {
+            KeyCode::KeyN if self.ccd_demo && self.paused => {
+                let world = self.engine.services_mut().get_mut::<World>().unwrap();
+                if let Err(error) = world.step(1) {
+                    self.error = Some(error);
+                    return;
+                }
+                if let Ok(bodies) = world.components().column::<Body3d>(BODY_COMPONENT) {
+                    for (_, body) in bodies.iter().filter(|(_, body)| body.shape == ColliderShape::Sphere) {
+                        println!("tick {} | CCD {} | x = {:.4} | vx = {:.4}", world.tick(), if body.ccd { "ON " } else { "OFF" }, body.position[0], body.velocity[0]);
+                    }
+                }
+            }
             KeyCode::Space => {
                 self.paused = !self.paused;
                 self.accumulator = 0.0;
@@ -243,11 +267,11 @@ impl Sandbox {
                     self.error = Some(error);
                 }
                 self.accumulator = 0.0;
-                self.paused = false;
+                self.paused = self.ccd_demo;
             }
             KeyCode::Home => {
                 self.angle = 0.7;
-                self.distance = 19.0;
+                self.distance = if self.ccd_demo { 9.0 } else { 19.0 };
             }
             _ => {}
         }
@@ -319,7 +343,7 @@ impl ApplicationHandler for Sandbox {
                 if let PhysicalKey::Code(key) = event.physical_key {
                     if key == KeyCode::Escape {
                         event_loop.exit();
-                    } else if key != KeyCode::Space || !event.repeat {
+                    } else if !matches!(key, KeyCode::Space | KeyCode::KeyN) || !event.repeat {
                         self.key(key);
                     }
                 }
@@ -339,13 +363,17 @@ impl ApplicationHandler for Sandbox {
 
 fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    let (mixed, rolling) = match args.as_slice() {
-        [] => (false, false),
-        [flag] if flag == "--mixed" => (true, false),
-        [flag] if flag == "--rolling" => (true, true),
-        _ => return Err("usage: physics3d [--mixed|--rolling]".into()),
+    let (mixed, rolling, ccd_demo) = match args.as_slice() {
+        [] => (false, false, false),
+        [flag] if flag == "--mixed" => (true, false, false),
+        [flag] if flag == "--rolling" => (true, true, false),
+        [flag] if flag == "--ccd" => (true, false, true),
+        _ => return Err("usage: physics3d [--mixed|--rolling|--ccd]".into()),
     };
-    let mut sandbox = Sandbox::new(mixed, rolling)?;
+    if ccd_demo {
+        println!("CCD comparison: red OFF, green ON. Press N for one tick, R to reset.");
+    }
+    let mut sandbox = Sandbox::new(mixed, rolling, ccd_demo)?;
     EventLoop::new()?.run_app(&mut sandbox)?;
     if let Some(error) = sandbox.error {
         return Err(error.into());

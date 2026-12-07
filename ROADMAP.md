@@ -58,8 +58,10 @@ Milestones are goals, not release dates.
 - [x] Sphere/sphere and sphere/box narrowphase, reflected collider shape and mixed demo
 - [x] Mixed collider demo launched on RTX 5070; all 110 tests passed; box-only benchmark recorded
 - [x] Opt-in sphere angular state, inertia, friction torque, angular impulse and rolling demo
-- [ ] Verify angular demo and benchmark box-only regression
-- [ ] Oriented/general colliders, box angular dynamics, CCD and joints
+- [x] Rolling demo launched on RTX 5070; all 115 tests passed and box-only benchmark recorded
+- [x] Opt-in swept sphere/static AABB CCD with earliest impact and bounded continuation
+- [ ] Verify CCD comparison and box-only performance
+- [ ] Oriented/general colliders, box angular dynamics, dynamic-body CCD and joints
 - [x] OBJ import, PNG/JPEG/PPM textures, material manifests and CPU asset cache
 - [x] Textured GPU instancing and asset metadata
 - [x] Bundled OBJ demo launched on Windows / NVIDIA RTX 5070

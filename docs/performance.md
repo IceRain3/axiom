@@ -77,3 +77,8 @@ All 110 tests passed and the mixed collider viewer launched on the contributor's
 | 2,500 | 1.090673 | 1.124968 | +3.1% |
 
 Single contributor runs; CPU and environment metadata not recorded. These measurements suggest a small time increase, not a controlled causal comparison. v0.26 preserves the old linear contact path for bodies without angular state; the larger body layout may still affect benchmark results. Re-measure rather than assuming no overhead.
+
+
+## Windows physics follow-up (v0.26)
+
+All 115 tests passed and the rolling demo launched on RTX 5070. Box-only physics_bench mean tick ms (100/1,000/2,500 bodies): 0.012589 / 0.304388 / 1.066197, compared with v0.25 0.012743 / 0.331327 / 1.124968 (-1.2%, -8.1%, -5.2%). Single runs, not evidence of causal speedup. No regression observed in this run. v0.27 CCD is opt-in; a scan for enabled bodies remains even when disabled. Re-measure box-only workload and separately evaluate CCD workloads.

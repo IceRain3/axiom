@@ -1,5 +1,5 @@
 //! Discrete AABB sweep-and-prune and sequential linear contact impulses.
-use crate::{Body3d, ColliderShape, GRAVITY, MAX_ANGULAR_SPEED, MAX_POSITION, MAX_SPEED};
+use crate::{ccd, Body3d, ColliderShape, GRAVITY, MAX_ANGULAR_SPEED, MAX_POSITION, MAX_SPEED};
 use glam::{Quat, Vec3};
 
 const ITERATIONS: usize = 4;
@@ -19,10 +19,19 @@ fn keep_in_bounds(body: &mut Body3d) {
 }
 
 pub(crate) fn step(bodies: &mut [Body3d], dt: f32) {
+    let fixed_boxes = if bodies.iter().any(|body| body.ccd) {
+        bodies.iter().filter(|body| body.inverse_mass == 0.0 && body.shape == ColliderShape::Box).copied().collect::<Vec<_>>()
+    } else {
+        Vec::new()
+    };
     for body in bodies.iter_mut().filter(|body| body.inverse_mass > 0.0) {
         let velocity = clamp_velocity(Vec3::from_array(body.velocity) + Vec3::Y * GRAVITY * dt);
         body.velocity = velocity.to_array();
-        body.position = (Vec3::from_array(body.position) + velocity * dt).to_array();
+        if body.ccd && !fixed_boxes.is_empty() {
+            sweep_body(body, &fixed_boxes, dt);
+        } else {
+            body.position = (Vec3::from_array(body.position) + velocity * dt).to_array();
+        }
         keep_in_bounds(body);
     }
 
@@ -78,6 +87,40 @@ fn resolve(a: &mut Body3d, b: &mut Body3d) {
     a.position = (pa - correction * weight_a).to_array();
     b.position = (pb + correction * weight_b).to_array();
 
+    resolve_velocity(a, b, normal, mass);
+}
+
+fn sweep_body(body: &mut Body3d, fixed_boxes: &[Body3d], dt: f32) {
+    let mut remaining = dt;
+    // Stop at the last safe position if too many impacts occur in one tick.
+    for _ in 0..4 {
+        let start = Vec3::from_array(body.position);
+        let displacement = Vec3::from_array(body.velocity) * remaining;
+        let mut closest = None;
+        for obstacle in fixed_boxes {
+            if let Some(hit) = ccd::sweep_sphere_box(start, displacement, body.half_extents[0], obstacle) {
+                if closest.as_ref().is_none_or(|(time, _, _)| hit.0 < *time) {
+                    closest = Some((hit.0, hit.1, obstacle));
+                }
+            }
+        }
+        let Some((time, outward, obstacle)) = closest else {
+            body.position = (start + displacement).to_array();
+            return;
+        };
+        body.position = (start + displacement * time + outward * 0.0001).to_array();
+        let mut fixed = *obstacle;
+        resolve_velocity(body, &mut fixed, -outward, body.inverse_mass);
+        remaining *= 1.0 - time;
+        if remaining <= 1e-7 {
+            return;
+        }
+    }
+}
+
+fn resolve_velocity(a: &mut Body3d, b: &mut Body3d, normal: Vec3, mass: f32) {
+    let weight_a = a.inverse_mass / mass;
+    let weight_b = b.inverse_mass / mass;
     let va = Vec3::from_array(a.velocity);
     let vb = Vec3::from_array(b.velocity);
     let relative = vb - va;
