@@ -230,42 +230,47 @@ impl GpuMesh {
         });
         let white = Texture::white();
         let texture = asset.map_or(&white, |asset| &asset.texture);
-        let upload = |texture: &Texture, format: wgpu::TextureFormat| -> Result<wgpu::TextureView> {
-            texture.validate()?;
-            let size = wgpu::Extent3d {
-                width: texture.width,
-                height: texture.height,
-                depth_or_array_layers: 1,
+        let upload =
+            |texture: &Texture, format: wgpu::TextureFormat| -> Result<wgpu::TextureView> {
+                texture.validate()?;
+                let size = wgpu::Extent3d {
+                    width: texture.width,
+                    height: texture.height,
+                    depth_or_array_layers: 1,
+                };
+                let gpu_texture = device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some("Axiom base color texture"),
+                    size,
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format,
+                    usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                    view_formats: &[],
+                });
+                gpu.queue.write_texture(
+                    wgpu::TexelCopyTextureInfo {
+                        texture: &gpu_texture,
+                        mip_level: 0,
+                        origin: wgpu::Origin3d::ZERO,
+                        aspect: wgpu::TextureAspect::All,
+                    },
+                    &texture.rgba,
+                    wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(texture.width * 4),
+                        rows_per_image: Some(texture.height),
+                    },
+                    size,
+                );
+                Ok(gpu_texture.create_view(&Default::default()))
             };
-            let gpu_texture = device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("Axiom base color texture"),
-                size,
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-                view_formats: &[],
-            });
-            gpu.queue.write_texture(
-                wgpu::TexelCopyTextureInfo {
-                    texture: &gpu_texture,
-                    mip_level: 0,
-                    origin: wgpu::Origin3d::ZERO,
-                    aspect: wgpu::TextureAspect::All,
-                },
-                &texture.rgba,
-                wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(texture.width * 4),
-                    rows_per_image: Some(texture.height),
-                },
-                size,
-            );
-            Ok(gpu_texture.create_view(&Default::default()))
-        };
         let texture_view = upload(texture, wgpu::TextureFormat::Rgba8UnormSrgb)?;
-        let neutral = Texture { width: 1, height: 1, rgba: vec![128, 128, 255, 255] };
+        let neutral = Texture {
+            width: 1,
+            height: 1,
+            rgba: vec![128, 128, 255, 255],
+        };
         let normal = asset.and_then(|asset| asset.normal_texture.as_ref());
         let normal_view = upload(normal.unwrap_or(&neutral), wgpu::TextureFormat::Rgba8Unorm)?;
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
@@ -812,7 +817,12 @@ impl Renderer3d {
                 sin,
                 cos,
             ],
-            environment_params: [RADIANCE_SCALE, (SPECULAR_LEVELS - 1) as f32, if self.normal_mapping { 1.0 } else { 0.0 }, 0.0],
+            environment_params: [
+                RADIANCE_SCALE,
+                (SPECULAR_LEVELS - 1) as f32,
+                if self.normal_mapping { 1.0 } else { 0.0 },
+                0.0,
+            ],
         };
         self.gpu
             .queue

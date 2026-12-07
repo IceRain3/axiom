@@ -313,7 +313,9 @@ mod tests {
     #[test]
     fn imports_normal_map_and_reports_metadata() {
         let mut store = AssetStore::default();
-        let id = store.load(Path::new(ROOT), Path::new("materials/normal-tile.json")).unwrap();
+        let id = store
+            .load(Path::new(ROOT), Path::new("materials/normal-tile.json"))
+            .unwrap();
         let asset = store.get(id).unwrap();
         let normal = asset.normal_texture.as_ref().unwrap();
         assert_eq!([normal.width, normal.height], [64, 64]);
@@ -325,11 +327,30 @@ mod tests {
 
     #[test]
     fn rejects_invalid_normal_map_parameters() {
-        let settings = NormalMap { texture: "textures/tile-normal.ppm".into(), strength: 1.0, flip_y: false };
+        let settings = NormalMap {
+            texture: "textures/tile-normal.ppm".into(),
+            strength: 1.0,
+            flip_y: false,
+        };
         assert!(settings.validate().is_ok());
-        assert!(NormalMap { strength: f32::NAN, ..settings.clone() }.validate().is_err());
-        assert!(NormalMap { strength: 2.1, ..settings.clone() }.validate().is_err());
-        assert!(NormalMap { texture: String::new(), ..settings }.validate().is_err());
+        assert!(NormalMap {
+            strength: f32::NAN,
+            ..settings.clone()
+        }
+        .validate()
+        .is_err());
+        assert!(NormalMap {
+            strength: 2.1,
+            ..settings.clone()
+        }
+        .validate()
+        .is_err());
+        assert!(NormalMap {
+            texture: String::new(),
+            ..settings
+        }
+        .validate()
+        .is_err());
     }
 
     #[test]
