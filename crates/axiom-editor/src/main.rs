@@ -1,8 +1,10 @@
 #![forbid(unsafe_code)]
 
-use axiom_assets::{Asset, AssetStore};
+use axiom_assets::{Asset, AssetStore, MaterialSettings};
+mod appearance_ui;
 use axiom_core::{Error, Result};
 use axiom_editor::{
+    appearance::Appearance,
     hierarchy_rows,
     viewport::{adjust, project, Bounds, Mode, Ray},
     Editor,
@@ -30,6 +32,7 @@ use winit::window::{Window, WindowId};
 
 struct Batch {
     asset: Arc<Asset>,
+    settings: MaterialSettings,
     handle: u32,
     bounds: Bounds,
     instances: Vec<Instance3d>,
@@ -62,6 +65,9 @@ struct Desktop {
     culling: bool,
     shadows: bool,
     light_rig: LightRig,
+    show_appearance: bool,
+    appearance_asset: Option<String>,
+    appearance_path: String,
     post: PostSettings,
     environment: EnvironmentSettings,
     normal_mapping: bool,
@@ -112,6 +118,7 @@ impl Desktop {
                     assets.insert(
                         path.clone(),
                         Batch {
+                            settings: MaterialSettings::from_manifest(&asset.material),
                             asset,
                             handle: 0,
                             bounds,
@@ -136,6 +143,9 @@ impl Desktop {
             culling: true,
             shadows: false,
             light_rig: LightRig::default(),
+            show_appearance: false,
+            appearance_asset: None,
+            appearance_path: "appearance.json".into(),
             post: PostSettings::default(),
             environment: EnvironmentSettings::default(),
             normal_mapping: true,
@@ -185,6 +195,9 @@ impl Desktop {
                 .cloned()
         });
         self.selected = self.draft.as_ref().map(|node| node.id);
+        if let Some(path) = self.draft.as_ref().and_then(|node| node.asset.as_ref()) {
+            self.appearance_asset = Some(path.clone());
+        }
         let mut parent = self.draft.as_ref().and_then(|node| node.parent);
         while let Some(id) = parent {
             self.collapsed.remove(&id);
@@ -197,6 +210,29 @@ impl Desktop {
                 .find(|node| node.id == id)
                 .and_then(|node| node.parent);
         }
+    }
+
+    fn appearance_assets(&self) -> BTreeMap<String, bool> {
+        self.assets.iter().map(|(path, batch)| (path.clone(), batch.asset.normal_texture.is_some())).collect()
+    }
+
+    fn appearance(&self) -> Appearance {
+        Appearance {
+            version: 1,
+            materials: self.assets.iter().map(|(path, batch)| (path.clone(), batch.settings)).collect(),
+            lighting: self.light_rig.clone(),
+        }
+    }
+
+    fn load_appearance(&mut self, path: &Path) -> Result<()> {
+        let appearance = Appearance::load(path, &self.appearance_assets())?;
+        for (path, settings) in appearance.materials {
+            if let Some(batch) = self.assets.get_mut(&path) {
+                batch.settings = settings;
+            }
+        }
+        self.light_rig = appearance.lighting;
+        Ok(())
     }
 
     fn report(&mut self, result: Result<()>, success: &str) {
@@ -508,6 +544,7 @@ impl Desktop {
                 ui.label(concat!("EDITOR  /  ", env!("CARGO_PKG_VERSION")));
                 ui.separator();
                 ui.checkbox(&mut self.show_performance, "Stats");
+                ui.checkbox(&mut self.show_appearance, "Appearance");
                 ui.checkbox(&mut self.shadows, "Shadows");
                 ui.checkbox(&mut self.normal_mapping, "Normal maps");
                 ui.checkbox(&mut self.environment.enabled, "IBL");
@@ -848,6 +885,7 @@ impl Desktop {
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
             .show(ctx, |ui| self.viewport_ui(ui));
+        self.appearance_ui(ctx);
         let simulation_start = Instant::now();
         self.tick_play(ctx);
         self.simulation_ms = simulation_start.elapsed().as_secs_f64() * 1000.0;
@@ -904,6 +942,7 @@ impl Desktop {
         }
         let extract_start = Instant::now();
         for batch in self.assets.values_mut() {
+            renderer.set_material(batch.handle, batch.settings)?;
             batch.instances.clear();
         }
         self.cube_instances.clear();
@@ -915,7 +954,7 @@ impl Desktop {
                         .assets
                         .get_mut(path)
                         .ok_or_else(|| Error("missing game asset".into()))?;
-                    for (value, tint) in color.iter_mut().zip(batch.asset.material.tint) {
+                    for (value, tint) in color.iter_mut().zip(batch.settings.tint) {
                         *value *= tint;
                     }
                     batch.instances.push(Instance3d {
@@ -942,10 +981,10 @@ impl Desktop {
                         .assets
                         .get_mut(path)
                         .ok_or_else(|| Error("missing scene asset".into()))?;
-                    let color = if selected {
+                    let color = if selected && !self.show_appearance {
                         [1.0, 0.9, 0.35, 1.0]
                     } else {
-                        batch.asset.material.tint
+                        batch.settings.tint
                     };
                     batch.instances.push(Instance3d {
                         model: matrix.to_cols_array_2d(),
@@ -1126,6 +1165,13 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         }
         args.pop();
     }
+    let appearance = if args.len() >= 2 && args[args.len() - 2] == "--appearance" {
+        let path = args.pop().expect("appearance path");
+        args.pop();
+        Some(path)
+    } else {
+        None
+    };
     let light_rig = if args.len() >= 2 && args[args.len() - 2] == "--lights" {
         let path = args.pop().expect("lighting path");
         args.pop();
@@ -1150,12 +1196,15 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
                 Some(Rules::load(Path::new(rules))?),
             ),
             _ => return Err(
-                "usage: axiom-editor [asset-root scene.json [rules.json]] [--lights lights.json] [--hdr] [--ibl]"
+                "usage: axiom-editor [asset-root scene.json [rules.json]] [--lights lights.json] [--appearance appearance.json] [--hdr] [--ibl]"
                     .into(),
             ),
         };
     let mut desktop = Desktop::new(root, path, rules)?;
     desktop.light_rig = light_rig;
+    if let Some(path) = appearance {
+        desktop.load_appearance(Path::new(&path))?;
+    }
     desktop.post.enabled = hdr;
     desktop.post.bloom = !ibl;
     desktop.environment.enabled = ibl;

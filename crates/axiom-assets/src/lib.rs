@@ -113,6 +113,51 @@ pub struct Manifest {
     pub normal_map: Option<NormalMap>,
 }
 
+/// Editable scalar material properties. Texture references remain immutable.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MaterialSettings {
+    pub tint: [f32; 4],
+    pub pbr: Option<PbrMaterial>,
+    pub normal_strength: f32,
+    pub normal_flip_y: bool,
+}
+
+impl Default for MaterialSettings {
+    fn default() -> Self {
+        Self {
+            tint: [1.0; 4],
+            pbr: None,
+            normal_strength: 0.0,
+            normal_flip_y: false,
+        }
+    }
+}
+
+impl MaterialSettings {
+    pub fn from_manifest(manifest: &Manifest) -> Self {
+        Self {
+            tint: manifest.tint,
+            pbr: manifest.pbr,
+            normal_strength: manifest.normal_map.as_ref().map_or(0.0, |m| m.strength),
+            normal_flip_y: manifest.normal_map.as_ref().is_some_and(|m| m.flip_y),
+        }
+    }
+
+    pub fn validate(&self, has_normal: bool) -> Result<()> {
+        if self.tint.iter().any(|v| !(0.0..=1.0).contains(v))
+            || !(0.0..=2.0).contains(&self.normal_strength)
+            || (!has_normal && (self.normal_strength != 0.0 || self.normal_flip_y))
+        {
+            return Err(Error("invalid material settings or missing normal texture".into()));
+        }
+        if let Some(pbr) = self.pbr {
+            pbr.validate()?;
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug)]
 pub struct Asset {
     pub mesh: Mesh,
@@ -354,6 +399,17 @@ mod tests {
         }
         .validate()
         .is_err());
+    }
+
+    #[test]
+    fn scalar_material_settings_validate_texture_availability() {
+        let settings = MaterialSettings::default();
+        assert!(settings.validate(false).is_ok());
+        let mapped = MaterialSettings { normal_strength: 1.0, ..settings };
+        assert!(mapped.validate(true).is_ok());
+        assert!(mapped.validate(false).is_err());
+        assert!(MaterialSettings { tint: [2.0; 4], ..settings }.validate(true).is_err());
+        assert!(MaterialSettings { pbr: Some(PbrMaterial { metallic: 0.5, roughness: 0.0, emissive: [0.0; 3] }), ..settings }.validate(true).is_err());
     }
 
     #[test]

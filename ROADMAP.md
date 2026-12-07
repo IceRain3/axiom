@@ -74,7 +74,10 @@ Milestones are goals, not release dates.
 - [ ] General game scripting, audio, exact triangle picking and advanced transform gizmos
 - [x] Normal-map viewer launched on RTX 5070 and all 78 tests passed
 - [x] Optional static glTF/GLB conversion, hierarchy, material factors and base/normal images
-- [ ] Verify imported native scenes on desktop and test external Blender exports
+- [x] Bundled glTF converted and opened in Windows editor; all 81 tests passed
+- [ ] Test external Blender exports (deferred)
+- [x] Live shared scalar material editing, light rig editing and explicit appearance sidecar
+- [ ] Verify appearance editing on desktop; unified undo/redo and per-node overrides
 - [ ] External OBJ compatibility testing, full glTF support and mipmaps
 - [ ] Render graph
 - [x] Conservative 3D frustum culling, reused packed instance buffer and render counters

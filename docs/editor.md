@@ -37,3 +37,23 @@ cargo run -p axiom-editor --features desktop --release -- assets assets/scenes/c
 ``
 
 Body nodes without assets show collider-sized cube proxies when rules are loaded. Click Play to instantiate a fresh Game from the applied document; WASD moves the player, score appears in the toolbar. Editing is disabled during play. Stop discards the runtime world and returns to the authoring scene. Play is unavailable without a rules file; arbitrary game rules and collider editing are not yet supported. All scene changes remain unsaved until Save new file. No model or networking is required.
+
+## v0.20 appearance editor
+
+Open the bundled material gallery (no external models needed):
+
+```sh
+cargo run -p axiom-editor --features desktop --release -- assets assets/scenes/materials.json --ibl
+```
+
+Enable Appearance in the toolbar. Select an asset in its list (selecting a renderable scene node also selects its asset). Change linear RGB tint, PBR enable, metallic, roughness, emission, and normal map strength/green-channel direction if the asset already has a normal texture. Changes are shared by all nodes referencing that asset. Reset material to source restores the loaded manifest values. While the Appearance window is open, selected meshes display their real tint rather than the selection highlight; gizmos still identify selected nodes. GPU material uniform updates happen only when values change; no mesh or texture reload.
+
+Expand Directional light to edit direction, color and intensity. Add point or spot lights (up to eight), edit world position, color, range, intensity and cone, or remove a light. All material and light candidates are validated before replacement. Invalid candidates leave the prior state unchanged. Local lights toggle is a preview-only control. Appearance edits are disabled in Play mode.
+
+Save new appearance writes a version-1 JSON sidecar containing scalar material settings and the light rig. It refuses to overwrite an existing file, and never modifies source manifests, scene files or textures. It is separate from scene Save As and scene Undo/Redo. Restore when opening the same asset root/scene:
+
+```sh
+cargo run -p axiom-editor --features desktop --release -- assets assets/scenes/materials.json --appearance appearance.json --ibl
+```
+
+When both --lights and --appearance are supplied (in that order), the sidecar light rig wins. Sidecar asset keys must already be loaded in the scene. The sidecar does not persist post-processing, environment, shadow or preview toggles. No per-node material overrides, material creation, texture replacement, live resource import, unified appearance history or dirty-state tracking yet. Save appearance explicitly before closing; a scene save is not an appearance save. No new external dependency families. Native APIs MaterialSettings and Renderer3d::set_material/material are available to hosts; tint remains per-instance input. Actual interaction and rendering require desktop validation.

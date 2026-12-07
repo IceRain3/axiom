@@ -15,7 +15,7 @@ use crate::postprocess::PostSettings;
 use crate::scene3d::{Camera3d, Frame3d, Instance3d};
 use crate::shadows::ShadowSettings;
 use crate::visibility::{Bounds, Frustum};
-use axiom_assets::{Asset, Texture};
+use axiom_assets::{Asset, MaterialSettings, Texture};
 use axiom_core::{Error, Result};
 use axiom_runtime::MAX_ENTITIES;
 use bytemuck::{Pod, Zeroable};
@@ -83,6 +83,20 @@ impl From<LocalLight> for LightUniform {
 struct MaterialUniform {
     parameters: [f32; 4],
     emissive: [f32; 4],
+}
+
+impl From<MaterialSettings> for MaterialUniform {
+    fn from(settings: MaterialSettings) -> Self {
+        let mut uniform = Self {
+            parameters: [0.0, 0.0, 0.0, settings.normal_strength],
+            emissive: [0.0, 0.0, 0.0, if settings.normal_flip_y { -1.0 } else { 1.0 }],
+        };
+        if let Some(pbr) = settings.pbr {
+            uniform.parameters[..3].copy_from_slice(&[1.0, pbr.metallic, pbr.roughness]);
+            uniform.emissive[..3].copy_from_slice(&pbr.emissive);
+        }
+        uniform
+    }
 }
 
 fn cube() -> (Vec<Vertex>, Vec<u16>) {
@@ -180,6 +194,9 @@ struct GpuMesh {
     vertices: wgpu::Buffer,
     indices: wgpu::Buffer,
     material_group: wgpu::BindGroup,
+    material_buffer: wgpu::Buffer,
+    settings: MaterialSettings,
+    has_normal: bool,
     index_count: u32,
     bounds: Bounds,
 }
@@ -280,27 +297,20 @@ impl GpuMesh {
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
-        let mut material = MaterialUniform {
-            parameters: [0.0; 4],
-            emissive: [0.0; 4],
-        };
-        if let Some(pbr) = asset.and_then(|asset| asset.material.pbr) {
-            pbr.validate()?;
-            material.parameters = [1.0, pbr.metallic, pbr.roughness, 0.0];
-            material.emissive[..3].copy_from_slice(&pbr.emissive);
-        }
-        if let Some(settings) = asset.and_then(|asset| asset.material.normal_map.as_ref()) {
-            settings.validate()?;
-            if normal.is_none() {
+        if let Some(normal) = asset.and_then(|asset| asset.material.normal_map.as_ref()) {
+            normal.validate()?;
+            if asset.is_some_and(|asset| asset.normal_texture.is_none()) {
                 return Err(Error("missing normal texture".into()));
             }
-            material.parameters[3] = settings.strength;
-            material.emissive[3] = if settings.flip_y { -1.0 } else { 1.0 };
         }
+        let settings = asset.map_or_else(MaterialSettings::default, |asset| MaterialSettings::from_manifest(&asset.material));
+        let has_normal = normal.is_some();
+        settings.validate(has_normal)?;
+        let material = MaterialUniform::from(settings);
         let material_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("Axiom material uniform"),
             contents: bytemuck::bytes_of(&material),
-            usage: wgpu::BufferUsages::UNIFORM,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
         let material_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Axiom material group"),
@@ -328,6 +338,9 @@ impl GpuMesh {
             vertices,
             indices,
             material_group,
+            material_buffer,
+            settings,
+            has_normal,
             index_count,
             bounds,
         })
@@ -683,6 +696,23 @@ impl Renderer3d {
     }
 
     /// Upload an immutable mesh/material once. Handles are local to this renderer.
+    /// Update the shared material uniform without replacing geometry or textures.
+    /// Tint remains a per-instance multiplier owned by the caller.
+    pub fn set_material(&mut self, handle: u32, settings: MaterialSettings) -> Result<()> {
+        let mesh = self.meshes.get_mut(handle as usize).ok_or_else(|| Error("unknown GPU mesh handle".into()))?;
+        settings.validate(mesh.has_normal)?;
+        if mesh.settings != settings {
+            let uniform = MaterialUniform::from(settings);
+            self.gpu.queue.write_buffer(&mesh.material_buffer, 0, bytemuck::bytes_of(&uniform));
+            mesh.settings = settings;
+        }
+        Ok(())
+    }
+
+    pub fn material(&self, handle: u32) -> Result<MaterialSettings> {
+        self.meshes.get(handle as usize).map(|mesh| mesh.settings).ok_or_else(|| Error("unknown GPU mesh handle".into()))
+    }
+
     pub fn upload_asset(&mut self, asset: &Asset) -> Result<u32> {
         if self.meshes.len() >= 17 {
             return Err(Error("GPU mesh cache limit reached".into()));
@@ -964,6 +994,21 @@ impl Renderer3d {
 mod tests {
     use super::*;
     use glam::Vec3;
+
+    #[test]
+    fn edited_material_uniform_preserves_channels() {
+        let settings = MaterialSettings {
+            pbr: Some(axiom_assets::PbrMaterial { metallic: 0.7, roughness: 0.2, emissive: [2.0, 0.5, 0.0] }),
+            normal_strength: 1.5,
+            normal_flip_y: true,
+            ..Default::default()
+        };
+        let uniform = MaterialUniform::from(settings);
+        assert_eq!(std::mem::size_of::<MaterialUniform>(), 32);
+        assert_eq!(uniform.parameters, [1.0, 0.7, 0.2, 1.5]);
+        assert_eq!(uniform.emissive, [2.0, 0.5, 0.0, -1.0]);
+        assert_eq!(MaterialUniform::from(MaterialSettings::default()).parameters[0], 0.0);
+    }
 
     #[test]
     fn light_uniform_matches_wgsl_layout() {

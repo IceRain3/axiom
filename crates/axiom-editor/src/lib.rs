@@ -3,6 +3,9 @@
 
 pub mod viewport;
 
+#[cfg(feature = "desktop")]
+pub mod appearance;
+
 use axiom_core::{Error, Result};
 use axiom_scene::{Document, Node, Scene, Transform};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};

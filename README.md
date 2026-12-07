@@ -45,7 +45,7 @@ The position will be approximately [60, 0]. See [the local protocol](docs/protoc
 
 ## Development status
 
-**Pre-alpha / v0.19 Static glTF / GLB Import.** The engine now has a model-independent agent session loop, exact command permissions, filtered context, event logs, independent finish checks and a replaceable model interface. An optional HTTP adapter supports compatible Chat Completions endpoints. The runtime and core have no model dependency.
+**Pre-alpha / v0.20 Material & Light Editor.** The engine now has a model-independent agent session loop, exact command permissions, filtered context, event logs, independent finish checks and a replaceable model interface. An optional HTTP adapter supports compatible Chat Completions endpoints. The runtime and core have no model dependency.
 
 Try the scripted agent offline (PowerShell):
 
@@ -160,6 +160,8 @@ The optional Rust importer converts a static glTF 2.0 scene to native assets and
 ```sh
 cargo run -p axiom-editor --features desktop --release
 ```
+
+The Appearance window provides live shared material editing, directional and local light controls, and a non-overwriting appearance sidecar. See [appearance editing](docs/editor.md#v020-appearance-editor).
 
 Open the bundled scene with a GPU viewport, hierarchy, inspector, loaded asset list, validated edit transactions, undo/redo and non-overwriting Save As. Use `-- assets edited-scene.json` to open a saved scene. See [editor](docs/editor.md). No model is required.
 
