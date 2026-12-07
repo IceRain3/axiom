@@ -403,7 +403,8 @@ impl Renderer3d {
         overlay: impl FnOnce(&wgpu::Device, &wgpu::Queue, &mut wgpu::CommandEncoder, &wgpu::TextureView),
     ) -> Result<bool> {
         let [x, y, width, height] = viewport;
-        if width == 0 || height == 0
+        if width == 0
+            || height == 0
             || x.saturating_add(width) > self.gpu.config.width
             || y.saturating_add(height) > self.gpu.config.height
         {

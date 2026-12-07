@@ -27,7 +27,13 @@ impl Editor {
     pub fn new(scene: Scene) -> Self {
         let saved = scene.document().clone();
         let high_id = saved.nodes.iter().map(|node| node.id).max().unwrap_or(0);
-        Self { scene, undo: VecDeque::new(), redo: VecDeque::new(), saved, high_id }
+        Self {
+            scene,
+            undo: VecDeque::new(),
+            redo: VecDeque::new(),
+            saved,
+            high_id,
+        }
     }
 
     pub fn scene(&self) -> &Scene {
@@ -59,14 +65,20 @@ impl Editor {
 
     pub fn edit(&mut self, node: Node) -> Result<()> {
         let mut document = self.scene.document().clone();
-        let target = document.nodes.iter_mut().find(|old| old.id == node.id)
+        let target = document
+            .nodes
+            .iter_mut()
+            .find(|old| old.id == node.id)
             .ok_or_else(|| Error("unknown node".into()))?;
         *target = node;
         self.commit(document)
     }
 
     pub fn add(&mut self, parent: Option<u32>, asset: Option<String>) -> Result<u32> {
-        let id = self.high_id.checked_add(1).ok_or_else(|| Error("node IDs exhausted".into()))?;
+        let id = self
+            .high_id
+            .checked_add(1)
+            .ok_or_else(|| Error("node IDs exhausted".into()))?;
         let mut document = self.scene.document().clone();
         document.nodes.push(Node {
             id,
@@ -85,14 +97,19 @@ impl Editor {
         if document.nodes.iter().any(|node| node.parent == Some(id)) {
             return Err(Error("detach or delete children first".into()));
         }
-        let index = document.nodes.iter().position(|node| node.id == id)
+        let index = document
+            .nodes
+            .iter()
+            .position(|node| node.id == id)
             .ok_or_else(|| Error("unknown node".into()))?;
         document.nodes.remove(index);
         self.commit(document)
     }
 
     pub fn undo(&mut self) -> Result<()> {
-        let Some(document) = self.undo.back().cloned() else { return Ok(()); };
+        let Some(document) = self.undo.back().cloned() else {
+            return Ok(());
+        };
         let previous = self.scene.document().clone();
         self.scene.replace(document)?;
         self.undo.pop_back();
@@ -101,7 +118,9 @@ impl Editor {
     }
 
     pub fn redo(&mut self) -> Result<()> {
-        let Some(document) = self.redo.back().cloned() else { return Ok(()); };
+        let Some(document) = self.redo.back().cloned() else {
+            return Ok(());
+        };
         let previous = self.scene.document().clone();
         self.scene.replace(document)?;
         self.redo.pop_back();
