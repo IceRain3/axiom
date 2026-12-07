@@ -1,9 +1,9 @@
 use axiom_core::{Engine, Error, Result};
+use axiom_physics::{initialize, Body3d, PhysicsPlugin, BODY_COMPONENT};
 use axiom_render::{
     gpu3d::Renderer3d,
     scene3d::{register_meshes, Camera3d, Frame3d, Mesh3d, Scene3dPlugin, MESH_COMPONENT},
 };
-
 use axiom_runtime::{RuntimePlugin, World, FIXED_DT};
 use std::sync::Arc;
 use std::time::Instant;
@@ -114,7 +114,6 @@ impl Sandbox {
             while self.accumulator >= FIXED_DT {
                 world.step(1)?;
                 self.accumulator -= FIXED_DT;
-
             }
         }
         let bodies = world.components().column::<Body3d>(BODY_COMPONENT)?;
