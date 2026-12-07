@@ -1,7 +1,8 @@
 #![forbid(unsafe_code)]
 
-use axiom_assets::{Asset, AssetStore, MaterialSettings};
+use axiom_assets::{catalog::Catalog, Asset, AssetStore, MaterialSettings, MAX_ASSETS};
 mod appearance_ui;
+mod browser_ui;
 use axiom_core::{Error, Result};
 use axiom_editor::{
     appearance::Appearance,
@@ -21,7 +22,7 @@ use axiom_scene::{Node, Scene};
 use egui::{Color32, Context, Pos2, Rect};
 use glam::{Mat4, Vec2, Vec3};
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 use winit::application::ApplicationHandler;
@@ -82,6 +83,12 @@ struct Desktop {
     drag: Option<GizmoDrag>,
     preview: Option<Scene>,
     assets: BTreeMap<String, Batch>,
+    asset_root: PathBuf,
+    asset_store: AssetStore,
+    catalog: Catalog,
+    show_browser: bool,
+    asset_search: String,
+    browser_selection: Option<String>,
     selected: Option<u32>,
     collapsed: BTreeSet<u32>,
     draft: Option<Node>,
@@ -128,7 +135,7 @@ impl Desktop {
                 }
             }
         }
-        if assets.len() > 16 {
+        if assets.len() > MAX_ASSETS {
             return Err(Error("too many scene assets".into()));
         }
         let context = Context::default();
@@ -160,6 +167,12 @@ impl Desktop {
             drag: None,
             preview: None,
             assets,
+            asset_root: root.canonicalize().map_err(|error| Error(error.to_string()))?,
+            asset_store: store,
+            catalog: Catalog::default(),
+            show_browser: false,
+            asset_search: String::new(),
+            browser_selection: None,
             selected: None,
             collapsed: BTreeSet::new(),
             draft: None,
@@ -212,6 +225,31 @@ impl Desktop {
         }
     }
 
+    fn refresh_catalog(&mut self) -> Result<()> {
+        self.catalog = Catalog::scan(&self.asset_root)?;
+        Ok(())
+    }
+
+    fn load_browser_asset(&mut self, path: &str) -> Result<()> {
+        if self.assets.contains_key(path) {
+            return Ok(());
+        }
+        if self.assets.len() >= MAX_ASSETS {
+            return Err(Error("asset limit reached; reopen a smaller scene".into()));
+        }
+        let renderer = self.renderer.as_mut().ok_or_else(|| Error("renderer not ready".into()))?;
+        let id = self.asset_store.load(&self.asset_root, Path::new(path))?;
+        let asset = self.asset_store.get(id)?;
+        let bounds = Bounds::from_positions(asset.mesh.vertices.iter().map(|vertex| vertex.position))
+            .ok_or_else(|| Error("asset has no valid bounds".into()))?;
+        let handle = renderer.upload_asset(&asset)?;
+        self.assets.insert(path.to_owned(), Batch {
+            settings: MaterialSettings::from_manifest(&asset.material),
+            asset, handle, bounds, instances: Vec::new(),
+        });
+        Ok(())
+    }
+
     fn appearance_assets(&self) -> BTreeMap<String, bool> {
         self.assets
             .iter()
@@ -220,11 +258,13 @@ impl Desktop {
     }
 
     fn appearance(&self) -> Appearance {
+        let referenced: BTreeSet<_> = self.editor.scene().document().nodes.iter().filter_map(|node| node.asset.as_deref()).collect();
         Appearance {
             version: 1,
             materials: self
                 .assets
                 .iter()
+                .filter(|(path, _)| referenced.contains(path.as_str()))
                 .map(|(path, batch)| (path.clone(), batch.settings))
                 .collect(),
             lighting: self.light_rig.clone(),
@@ -552,6 +592,10 @@ impl Desktop {
                 ui.separator();
                 ui.checkbox(&mut self.show_performance, "Stats");
                 ui.checkbox(&mut self.show_appearance, "Appearance");
+                if ui.checkbox(&mut self.show_browser, "Asset Browser").changed() && self.show_browser {
+                    let result = self.refresh_catalog();
+                    self.report(result, "Asset catalog refreshed");
+                }
                 ui.checkbox(&mut self.shadows, "Shadows");
                 ui.checkbox(&mut self.normal_mapping, "Normal maps");
                 ui.checkbox(&mut self.environment.enabled, "IBL");
@@ -893,6 +937,7 @@ impl Desktop {
             .frame(egui::Frame::NONE)
             .show(ctx, |ui| self.viewport_ui(ui));
         self.appearance_ui(ctx);
+        self.browser_ui(ctx);
         let simulation_start = Instant::now();
         self.tick_play(ctx);
         self.simulation_ms = simulation_start.elapsed().as_secs_f64() * 1000.0;

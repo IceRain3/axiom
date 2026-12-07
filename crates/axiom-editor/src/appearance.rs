@@ -107,8 +107,10 @@ mod tests {
     #[test]
     fn appearance_rejects_invalid_light_and_version() {
         let assets = BTreeMap::new();
-        let mut appearance = Appearance::default();
-        appearance.version = 2;
+        let mut appearance = Appearance {
+            version: 2,
+            ..Default::default()
+        };
         assert!(appearance.validate(&assets).is_err());
         appearance.version = 1;
         appearance.lighting.directional.direction = [0.0; 3];

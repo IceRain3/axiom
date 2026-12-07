@@ -1,6 +1,7 @@
 //! CPU-side asset import, validation and shared resource cache.
 #![forbid(unsafe_code)]
 
+pub mod catalog;
 mod import;
 
 #[cfg(feature = "gltf-import")]
@@ -18,7 +19,7 @@ pub use import::{decode_mesh, decode_texture};
 pub const MAX_TEXTURE_SIDE: u32 = 2048;
 pub const MAX_VERTICES: usize = 250_000;
 pub const MAX_INDICES: usize = 750_000;
-const MAX_ASSETS: usize = 16;
+pub const MAX_ASSETS: usize = 16;
 
 #[derive(Debug, Clone, Copy)]
 pub struct Vertex {

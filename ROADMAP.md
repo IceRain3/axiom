@@ -77,7 +77,9 @@ Milestones are goals, not release dates.
 - [x] Bundled glTF converted and opened in Windows editor; all 81 tests passed
 - [ ] Test external Blender exports (deferred)
 - [x] Live shared scalar material editing, light rig editing and explicit appearance sidecar
-- [ ] Verify appearance editing on desktop; unified undo/redo and per-node overrides
+- [x] Appearance editor launched on RTX 5070; all 85 tests passed; basic interaction reported working
+- [x] Bounded manifest catalog, search, on-demand GPU loading and asset insertion
+- [ ] Verify asset browser interaction; unified appearance undo/redo and per-node overrides
 - [ ] External OBJ compatibility testing, full glTF support and mipmaps
 - [ ] Render graph
 - [x] Conservative 3D frustum culling, reused packed instance buffer and render counters
