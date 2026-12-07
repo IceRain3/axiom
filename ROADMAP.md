@@ -49,8 +49,11 @@ Milestones are goals, not release dates.
 - [x] Bundled OBJ demo launched on Windows / NVIDIA RTX 5070
 - [x] Multiple mesh/material batches and versioned scene hierarchy
 - [x] Local/world transforms, scene validation and JSON roundtrip
-- [ ] Integrate authoring scene with live ECS, physics and editor
+- [x] Scene viewer, validation and file roundtrip verified on Windows / NVIDIA RTX 5070
+- [x] Desktop editor foundation with GPU viewport, hierarchy, inspector, asset list and undo/redo
+- [ ] Verify desktop editor interactively
+- [ ] Integrate authoring scene with live ECS and physics, play mode and transform gizmos
 - [ ] External OBJ compatibility testing, glTF and mipmaps
 - [ ] Render graph
 - [ ] Agent-accessible debugging and profiling
-- [ ] Editor, plugin ecosystem and optional dynamic extension loading
+- [ ] Advanced editor features, plugin ecosystem and optional dynamic extension loading

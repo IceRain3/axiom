@@ -68,6 +68,10 @@ The axiom-assets crate imports validated OBJ geometry and file-backed color text
 
 The axiom-scene crate owns versioned authoring documents, stable document-local node IDs, parent relationships, uniform local transforms and cached world matrices. Edits validate a complete candidate before replacing live state. The scene viewer resolves asset paths through a host-owned cache and submits distinct geometry/material batches to one GPU depth pass. Scene documents are separate from the simulation ECS and World checkpoints at this stage. See [scenes.md](scenes.md).
 
+## Editor foundation
+
+The optional axiom-editor application edits Scene documents through a bounded undo/redo transaction layer. It uses egui 0.31 and the existing wgpu 24 backend: the renderer draws to a clipped viewport and a trusted overlay callback encodes the UI into the same surface. Editor dependencies are outside the engine core. The editor does not run the gameplay simulation or a model. See [editor.md](editor.md).
+
 ## Current limitations
 
 No automatic schema validation, engine-wide permissions, parallel scheduler, general 3D asset pipeline or dynamic loading yet. Agent sessions have exact-command permissions but not fine-grained argument policies or an OS sandbox. Command handlers validate their own inputs. The stdio session is for a trusted local caller, not a network service; it has no input byte limit or timeouts. Single CLI calls start a fresh process. Plugin registration checks dependencies already loaded; it does not resolve them automatically. The ECS is a foundation, not an archetype-based general-purpose ECS; queries scan entity IDs and are intended for control-plane inspection.

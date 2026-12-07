@@ -373,6 +373,42 @@ impl Renderer3d {
         batches: &[(u32, &[Instance3d])],
         camera: &Camera3d,
     ) -> Result<bool> {
+        let size = self.size();
+        self.render_with_overlay(batches, camera, [0, 0, size[0], size[1]], |_, _, _, _| {})
+    }
+
+    pub fn size(&self) -> [u32; 2] {
+        [self.gpu.config.width, self.gpu.config.height]
+    }
+
+    pub fn device(&self) -> &wgpu::Device {
+        &self.gpu.device
+    }
+
+    pub fn queue(&self) -> &wgpu::Queue {
+        &self.gpu.queue
+    }
+
+    pub fn surface_format(&self) -> wgpu::TextureFormat {
+        self.gpu.config.format
+    }
+
+    /// Render a viewport, then let a trusted host encode an overlay into the same surface.
+    /// The overlay must load the existing color attachment and must not present the surface.
+    pub fn render_with_overlay(
+        &mut self,
+        batches: &[(u32, &[Instance3d])],
+        camera: &Camera3d,
+        viewport: [u32; 4],
+        overlay: impl FnOnce(&wgpu::Device, &wgpu::Queue, &mut wgpu::CommandEncoder, &wgpu::TextureView),
+    ) -> Result<bool> {
+        let [x, y, width, height] = viewport;
+        if width == 0 || height == 0
+            || x.saturating_add(width) > self.gpu.config.width
+            || y.saturating_add(height) > self.gpu.config.height
+        {
+            return Err(Error("invalid render viewport".into()));
+        }
         let mut total = 0usize;
         for &(id, instances) in batches {
             if self.meshes.get(id as usize).is_none() {
@@ -386,7 +422,7 @@ impl Renderer3d {
         let Some(output) = self.gpu.acquire()? else {
             return Ok(false);
         };
-        let aspect = self.gpu.config.width as f32 / self.gpu.config.height as f32;
+        let aspect = width as f32 / height as f32;
         let [x, y, z] = camera.eye;
         let uniform = CameraUniform {
             view_projection: camera.view_projection(aspect)?.to_cols_array_2d(),
@@ -440,6 +476,8 @@ impl Renderer3d {
                 timestamp_writes: None,
                 occlusion_query_set: None,
             });
+            pass.set_viewport(x as f32, y as f32, width as f32, height as f32, 0.0, 1.0);
+            pass.set_scissor_rect(x, y, width, height);
             pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, &self.camera_group, &[]);
             pass.set_vertex_buffer(1, self.instances.slice(..));
@@ -456,6 +494,7 @@ impl Renderer3d {
                 first = end;
             }
         }
+        overlay(&self.gpu.device, &self.gpu.queue, &mut encoder, &view);
         self.gpu.queue.submit(Some(encoder.finish()));
         output.present();
         Ok(true)

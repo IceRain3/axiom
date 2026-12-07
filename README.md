@@ -45,7 +45,7 @@ The position will be approximately [60, 0]. See [the local protocol](docs/protoc
 
 ## Development status
 
-**Pre-alpha / v0.9 Scene Foundation.** The engine now has a model-independent agent session loop, exact command permissions, filtered context, event logs, independent finish checks and a replaceable model interface. An optional HTTP adapter supports compatible Chat Completions endpoints. The runtime and core have no model dependency.
+**Pre-alpha / v0.10 Editor Foundation.** The engine now has a model-independent agent session loop, exact command permissions, filtered context, event logs, independent finish checks and a replaceable model interface. An optional HTTP adapter supports compatible Chat Completions endpoints. The runtime and core have no model dependency.
 
 Try the scripted agent offline (PowerShell):
 
@@ -71,7 +71,7 @@ cargo run -p axiom-render --features gpu --release --example sandbox3d
 
 The scene contains 218 instanced cubes (floor tiles and rotating columns), a perspective camera, depth testing and directional lighting. Left/right orbit, up/down or +/- zoom, Space pauses, Home resets and Esc exits.
 
-See [rendering](docs/rendering.md) for the graphics architecture, feature flags and current limits. glTF, PBR, shadows, general rigid-body physics, arbitrary runtime schemas, parallel scheduling, live asynchronous agent orchestration, dynamic native plugins and the editor remain planned.
+See [rendering](docs/rendering.md) for the graphics architecture, feature flags and current limits. glTF, PBR, shadows, general rigid-body physics, arbitrary runtime schemas, parallel scheduling, live asynchronous agent orchestration, dynamic native plugins and advanced editor features remain planned.
 
 ## Physics sandbox
 
@@ -97,6 +97,14 @@ cargo run -p axiom-cli --features scene -- scene validate assets/scenes/demo.jso
 ```
 
 A versioned scene document with two parent groups, 30 renderable child nodes, two distinct mesh/material batches and cached hierarchical transforms. See [scenes](docs/scenes.md) for editing and saving.
+
+## Desktop editor
+
+```sh
+cargo run -p axiom-editor --features desktop --release
+```
+
+Open the bundled scene with a GPU viewport, hierarchy, inspector, loaded asset list, validated edit transactions, undo/redo and non-overwriting Save As. Use `-- assets edited-scene.json` to open a saved scene. See [editor](docs/editor.md). No model is required.
 
 Try the [component and checkpoint workflow](docs/protocol.md#extend-and-restore-the-world). Run the CPU baseline with:
 

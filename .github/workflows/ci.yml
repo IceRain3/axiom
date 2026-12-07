@@ -23,3 +23,4 @@ jobs:
       - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
       - run: cargo test --workspace --all-features
       - run: cargo build --workspace --all-features --examples
+      - run: cargo build -p axiom-editor --features desktop
