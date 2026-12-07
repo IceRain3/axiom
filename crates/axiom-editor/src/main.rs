@@ -2,14 +2,14 @@
 
 use axiom_assets::{Asset, AssetStore};
 use axiom_core::{Error, Result};
-use axiom_editor::Editor;
+use axiom_editor::{hierarchy_rows, Editor};
 use axiom_render::{
     gpu3d::Renderer3d,
     scene3d::{Camera3d, Instance3d},
 };
 use axiom_scene::{Node, Scene};
 use egui::{Color32, Context, Rect};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
 use winit::application::ApplicationHandler;
@@ -28,6 +28,7 @@ struct Desktop {
     editor: Editor,
     assets: BTreeMap<String, Batch>,
     selected: Option<u32>,
+    collapsed: BTreeSet<u32>,
     draft: Option<Node>,
     parent_choices: bool,
     asset_choices: bool,
@@ -74,6 +75,7 @@ impl Desktop {
             editor: Editor::new(scene),
             assets,
             selected: None,
+            collapsed: BTreeSet::new(),
             draft: None,
             parent_choices: false,
             asset_choices: false,
@@ -105,6 +107,18 @@ impl Desktop {
                 .cloned()
         });
         self.selected = self.draft.as_ref().map(|node| node.id);
+        let mut parent = self.draft.as_ref().and_then(|node| node.parent);
+        while let Some(id) = parent {
+            self.collapsed.remove(&id);
+            parent = self
+                .editor
+                .scene()
+                .document()
+                .nodes
+                .iter()
+                .find(|node| node.id == id)
+                .and_then(|node| node.parent);
+        }
     }
 
     fn report(&mut self, result: Result<()>, success: &str) {
@@ -189,17 +203,26 @@ impl Desktop {
                     .id_salt("hierarchy_nodes")
                     .max_height(ui.available_height() * 0.67)
                     .show(ui, |ui| {
-                        let mut depths = BTreeMap::new();
-                        for node in &self.editor.scene().document().nodes {
-                            let depth = node
-                                .parent
-                                .and_then(|p| depths.get(&p).copied())
-                                .map_or(0usize, |d| d + 1);
-                            depths.insert(node.id, depth);
+                        let rows = hierarchy_rows(self.editor.scene(), &self.collapsed);
+                        let mut toggle = None;
+                        for row in rows {
+                            let node = row.node;
                             ui.push_id(node.id, |ui| {
                                 ui.horizontal(|ui| {
-                                    ui.add_space(depth as f32 * 13.0);
-                                    let marker = if node.asset.is_some() { "◇" } else { "▸" };
+                                    ui.add_space(row.depth as f32 * 13.0);
+                                    if row.has_children {
+                                        let arrow = if self.collapsed.contains(&node.id) {
+                                            "▶"
+                                        } else {
+                                            "▼"
+                                        };
+                                        if ui.small_button(arrow).clicked() {
+                                            toggle = Some(node.id);
+                                        }
+                                    } else {
+                                        ui.add_space(19.0);
+                                    }
+                                    let marker = if node.asset.is_some() { "◇" } else { "○" };
                                     if ui
                                         .selectable_label(
                                             selected == Some(node.id),
@@ -211,6 +234,11 @@ impl Desktop {
                                     }
                                 })
                             });
+                        }
+                        if let Some(id) = toggle {
+                            if !self.collapsed.remove(&id) {
+                                self.collapsed.insert(id);
+                            }
                         }
                     });
                 if selected != self.selected {

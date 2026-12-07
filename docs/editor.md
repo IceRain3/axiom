@@ -20,4 +20,8 @@ The editor crate's transaction layer builds without desktop dependencies. The de
 
 ## v0.11 selection fix
 
-Parent and asset choices are now persistent inline lists instead of transient combo popups. Click Parent or Asset to expand its list, choose an entry, and click Apply changes. Hierarchy rows and scroll areas have explicit widget IDs. Switching the selected node closes the choice lists. Manual confirmation on Windows is still required.
+Parent and asset choices are now persistent inline lists instead of transient combo popups. Click Parent or Asset to expand its list, choose an entry, and click Apply changes. Hierarchy rows and scroll areas have explicit widget IDs. Switching the selected node closes the choice lists. Selection confirmed on Windows / NVIDIA RTX 5070.
+
+## v0.11.1 hierarchy fix
+
+Hierarchy now traverses actual parent relationships in depth-first order, independent of JSON storage order. Each parent's descendants appear immediately below it. Arrow buttons expand/collapse subtrees without changing selection. Node IDs remain the widget identity. Selecting or adding a node expands its ancestors. Scene serialization, transforms and undo history are unchanged.

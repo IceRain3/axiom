@@ -3,10 +3,51 @@
 
 use axiom_core::{Error, Result};
 use axiom_scene::{Document, Node, Scene, Transform};
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::Path;
 
 const HISTORY_LIMIT: usize = 32;
+
+/// A visible row in a parent-first, depth-first hierarchy.
+pub struct HierarchyRow<'a> {
+    pub node: &'a Node,
+    pub depth: usize,
+    pub has_children: bool,
+}
+
+/// Presentation order is independent of the scene's serialization order.
+/// Scene validation guarantees existing parents and a bounded acyclic hierarchy.
+pub fn hierarchy_rows<'a>(scene: &'a Scene, collapsed: &BTreeSet<u32>) -> Vec<HierarchyRow<'a>> {
+    fn visit<'a>(
+        parent: Option<u32>,
+        depth: usize,
+        children: &BTreeMap<Option<u32>, Vec<&'a Node>>,
+        collapsed: &BTreeSet<u32>,
+        rows: &mut Vec<HierarchyRow<'a>>,
+    ) {
+        if let Some(nodes) = children.get(&parent) {
+            for &node in nodes {
+                let has_children = children.contains_key(&Some(node.id));
+                rows.push(HierarchyRow {
+                    node,
+                    depth,
+                    has_children,
+                });
+                if has_children && !collapsed.contains(&node.id) {
+                    visit(Some(node.id), depth + 1, children, collapsed, rows);
+                }
+            }
+        }
+    }
+
+    let mut children = BTreeMap::<Option<u32>, Vec<&Node>>::new();
+    for node in &scene.document().nodes {
+        children.entry(node.parent).or_default().push(node);
+    }
+    let mut rows = Vec::with_capacity(scene.document().nodes.len());
+    visit(None, 0, &children, collapsed, &mut rows);
+    rows
+}
 
 pub struct Editor {
     scene: Scene,
@@ -138,6 +179,53 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bundled_hierarchy_groups_children_under_their_actual_parent() {
+        let scene = Scene::from_json(include_bytes!("../../../assets/scenes/demo.json")).unwrap();
+        let rows = hierarchy_rows(&scene, &BTreeSet::new());
+        assert_eq!(rows.len(), 32);
+        assert_eq!(rows[0].node.id, 1);
+        assert!(rows[0].has_children);
+        assert_eq!(rows[0].depth, 0);
+        for row in &rows[1..16] {
+            assert_eq!(row.node.parent, Some(1));
+            assert_eq!(row.depth, 1);
+        }
+        assert_eq!(rows[16].node.id, 2);
+        for row in &rows[17..] {
+            assert_eq!(row.node.parent, Some(2));
+            assert_eq!(row.depth, 1);
+        }
+        let hidden = hierarchy_rows(&scene, &BTreeSet::from([1]));
+        assert_eq!(hidden.len(), 17);
+        assert_eq!(hidden[0].node.id, 1);
+        assert_eq!(hidden[1].node.id, 2);
+    }
+
+    #[test]
+    fn nested_hierarchy_updates_after_reparent_and_undo() {
+        let mut editor = Editor::new(Scene::default());
+        let a = editor.add(None, None).unwrap();
+        let b = editor.add(None, None).unwrap();
+        let c = editor.add(Some(a), None).unwrap();
+        let d = editor.add(Some(c), None).unwrap();
+        let order = |editor: &Editor, collapsed: &BTreeSet<u32>| {
+            hierarchy_rows(editor.scene(), collapsed)
+                .iter()
+                .map(|row| (row.node.id, row.depth))
+                .collect::<Vec<_>>()
+        };
+        let expanded = BTreeSet::new();
+        assert_eq!(order(&editor, &expanded), vec![(a, 0), (c, 1), (d, 2), (b, 0)]);
+        assert_eq!(order(&editor, &BTreeSet::from([c])), vec![(a, 0), (c, 1), (b, 0)]);
+        let mut node = editor.scene().document().nodes[2].clone();
+        node.parent = Some(b);
+        editor.edit(node).unwrap();
+        assert_eq!(order(&editor, &expanded), vec![(a, 0), (b, 0), (c, 1), (d, 2)]);
+        editor.undo().unwrap();
+        assert_eq!(order(&editor, &expanded), vec![(a, 0), (c, 1), (d, 2), (b, 0)]);
+    }
 
     #[test]
     fn undo_redo_and_branching() {

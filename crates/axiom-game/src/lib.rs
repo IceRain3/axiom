@@ -13,6 +13,14 @@ use std::path::Path;
 
 pub use axiom_runtime::FIXED_DT;
 
+/// Initialize the optional desktop renderer on the host's window.
+#[cfg(feature = "desktop")]
+pub fn create_renderer(
+    window: std::sync::Arc<winit::window::Window>,
+) -> Result<axiom_render::gpu3d::Renderer3d> {
+    pollster::block_on(axiom_render::gpu3d::Renderer3d::new(window))
+}
+
 const MAX_BODIES: usize = 256;
 const MAX_RULE_BYTES: u64 = 1024 * 1024;
 

@@ -1,6 +1,6 @@
 use axiom_assets::{Asset, AssetStore};
 use axiom_core::{Error, Result};
-use axiom_game::{Game, Input, Rules, FIXED_DT};
+use axiom_game::{create_renderer, Game, Input, Rules, FIXED_DT};
 use axiom_render::{
     gpu3d::Renderer3d,
     scene3d::{Camera3d, Instance3d},
@@ -174,7 +174,7 @@ impl ApplicationHandler for Desktop {
                     )
                     .map_err(|error| Error(error.to_string()))?,
             );
-            let mut renderer = pollster::block_on(Renderer3d::new(window.clone()))?;
+            let mut renderer = create_renderer(window.clone())?;
             for batch in self.batches.values_mut() {
                 if let Some(asset) = &batch.asset {
                     batch.handle = renderer.upload_asset(asset)?;

@@ -52,10 +52,11 @@ Milestones are goals, not release dates.
 - [x] Scene viewer, validation and file roundtrip verified on Windows / NVIDIA RTX 5070
 - [x] Desktop editor foundation with GPU viewport, hierarchy, inspector, asset list and undo/redo
 - [x] Desktop editor launched and object edits verified on Windows / NVIDIA RTX 5070
-- [x] Persistent inline parent/asset selection and stable hierarchy widget IDs (manual retest pending)
+- [x] Persistent inline parent/asset selection and stable hierarchy widget IDs
 - [x] Instantiate authoring scenes into independent play worlds with native physics
 - [x] First playable collect demo: WASD, pickups, score, victory and checkpoint reset
-- [ ] Verify playable demo and selection fix on real desktop hardware
+- [x] Playable demo launched and selection fix verified on Windows / NVIDIA RTX 5070
+- [x] Depth-first editor hierarchy and collapsible groups (manual retest pending)
 - [ ] Editor Play/Stop, general game scripting, audio and transform gizmos
 - [ ] External OBJ compatibility testing, glTF and mipmaps
 - [ ] Render graph
