@@ -45,7 +45,7 @@ The position will be approximately [60, 0]. See [the local protocol](docs/protoc
 
 ## Development status
 
-**Pre-alpha / v0.14 Directional Shadows.** The engine now has a model-independent agent session loop, exact command permissions, filtered context, event logs, independent finish checks and a replaceable model interface. An optional HTTP adapter supports compatible Chat Completions endpoints. The runtime and core have no model dependency.
+**Pre-alpha / v0.15 Advanced Lighting.** The engine now has a model-independent agent session loop, exact command permissions, filtered context, event logs, independent finish checks and a replaceable model interface. An optional HTTP adapter supports compatible Chat Completions endpoints. The runtime and core have no model dependency.
 
 Try the scripted agent offline (PowerShell):
 
@@ -113,6 +113,14 @@ cargo run -p axiom-render --features gpu --release --example scene3d -- assets a
 ```
 
 A receiver plane, four PBR spheres and a legacy pyramid demonstrate the optional 2048² directional shadow map and 3x3 PCF. T toggles shadows, J/K changes light direction. The editor has a Shadows toggle; other render examples leave shadows disabled. See [shadows](docs/shadows.md).
+
+## Point and spot lights
+
+```sh
+cargo run -p axiom-render --features gpu --release --example scene3d -- assets assets/scenes/shadows.json assets/lighting/gallery.json
+```
+
+Two colored point lights and a green spotlight illuminate the receiver scene. L toggles local lights; I/O adjusts the directional light. The editor accepts an optional trailing `--lights assets/lighting/gallery.json`. See [lighting](docs/lighting.md).
 
 ## Desktop editor
 

@@ -10,6 +10,7 @@ use axiom_editor::{
 use axiom_game::{Game, Input, Rules, FIXED_DT};
 use axiom_render::{
     gpu3d::Renderer3d,
+    lighting::LightRig,
     scene3d::{Camera3d, Instance3d},
 };
 use axiom_scene::{Node, Scene};
@@ -58,6 +59,8 @@ struct Desktop {
     show_performance: bool,
     culling: bool,
     shadows: bool,
+    light_rig: LightRig,
+    local_enabled: bool,
     frame_ms: f64,
     last_frame: Instant,
     ui_ms: f64,
@@ -127,6 +130,8 @@ impl Desktop {
             show_performance: false,
             culling: true,
             shadows: false,
+            light_rig: LightRig::default(),
+            local_enabled: true,
             frame_ms: 0.0,
             last_frame: Instant::now(),
             ui_ms: 0.0,
@@ -496,6 +501,9 @@ impl Desktop {
                 ui.separator();
                 ui.checkbox(&mut self.show_performance, "Stats");
                 ui.checkbox(&mut self.shadows, "Shadows");
+                if !self.light_rig.local.is_empty() {
+                    ui.checkbox(&mut self.local_enabled, "Local lights");
+                }
                 let playing = self.play.is_some();
                 if ui
                     .add_enabled(
@@ -832,6 +840,8 @@ impl Desktop {
         let camera = self.camera();
         let renderer = self.renderer.as_mut().unwrap();
         renderer.set_culling(self.culling);
+        renderer.set_lighting(self.light_rig.directional)?;
+        renderer.set_local_lights(if self.local_enabled { &self.light_rig.local } else { &[] })?;
         renderer.set_shadows(axiom_render::shadows::ShadowSettings {
             enabled: self.shadows,
             ..Default::default()
@@ -1061,7 +1071,14 @@ impl ApplicationHandler for Desktop {
 }
 
 fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
-    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    let mut args: Vec<_> = std::env::args_os().skip(1).collect();
+    let light_rig = if args.len() >= 2 && args[args.len() - 2] == "--lights" {
+        let path = args.pop().expect("lighting path");
+        args.pop();
+        LightRig::load(Path::new(&path))?
+    } else {
+        LightRig::default()
+    };
     let (root, path, rules) = match args.as_slice() {
         [] => (
             Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets")),
@@ -1077,9 +1094,10 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
             Path::new(path),
             Some(Rules::load(Path::new(rules))?),
         ),
-        _ => return Err("usage: axiom-editor [asset-root scene.json [rules.json]]".into()),
+        _ => return Err("usage: axiom-editor [asset-root scene.json [rules.json]] [--lights lights.json]".into()),
     };
     let mut desktop = Desktop::new(root, path, rules)?;
+    desktop.light_rig = light_rig;
     EventLoop::new()?.run_app(&mut desktop)?;
     if let Some(error) = desktop.error {
         return Err(error.into());

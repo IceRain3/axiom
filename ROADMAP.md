@@ -40,7 +40,9 @@ Milestones are goals, not release dates.
 - [x] 3D demo launched on Windows / NVIDIA RTX 5070
 - [x] Optional metallic/roughness PBR materials, directional light settings and material gallery
 - [x] Optional directional shadow depth pass, PCF, editor toggle and receiver gallery
-- [ ] Verify shadow quality and performance on desktop hardware
+- [x] Shadow viewer and editor launched on Windows / NVIDIA RTX 5070; toggling confirmed
+- [x] Bounded point and spot lights, validated lighting document and gallery
+- [ ] Verify local lighting visually and measure shadow and local light performance
 - [ ] Cascaded shadows, environment lighting, normal maps and HDR postprocessing
 - [x] Headless translational box physics, contact impulses and rollback
 - [x] Optional physics visualization and reflected commands

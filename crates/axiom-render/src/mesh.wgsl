@@ -1,3 +1,9 @@
+struct LocalLight {
+    position_range: vec4<f32>,
+    color_intensity: vec4<f32>,
+    direction_inner: vec4<f32>,
+    cone: vec4<f32>,
+}
 struct Camera {
     view_projection: mat4x4<f32>,
     eye: vec4<f32>,
@@ -5,6 +11,8 @@ struct Camera {
     light_color: vec4<f32>,
     shadow_projection: mat4x4<f32>,
     shadow_params: vec4<f32>,
+    local_count: vec4<u32>,
+    local_lights: array<LocalLight, 8>,
 }
 @group(0) @binding(0) var<uniform> camera: Camera;
 @group(0) @binding(1) var shadow_depth: texture_depth_2d;
@@ -83,7 +91,7 @@ fn shadow_visibility(world: vec3<f32>, nl: f32) -> f32 {
     return visibility / 9.0;
 }
 
-fn pbr_direct(albedo: vec3<f32>, n: vec3<f32>, l: vec3<f32>, v: vec3<f32>, visibility: f32) -> vec3<f32> {
+fn pbr_direct(albedo: vec3<f32>, n: vec3<f32>, l: vec3<f32>, v: vec3<f32>, radiance: vec3<f32>) -> vec3<f32> {
     let pi = 3.14159265;
     let metallic = material.parameters.y;
     let roughness = material.parameters.z;
@@ -102,12 +110,27 @@ fn pbr_direct(albedo: vec3<f32>, n: vec3<f32>, l: vec3<f32>, v: vec3<f32>, visib
     let geometry = geometry_schlick(nv, k) * geometry_schlick(nl, k);
     let specular = distribution * geometry * fresnel / max(4.0 * nv * nl, 1e-5);
     let diffuse = (vec3<f32>(1.0) - fresnel) * (1.0 - metallic) * albedo / pi;
-    let radiance = camera.light_color.rgb * camera.light_direction_intensity.w;
-    // Constant ambient approximation only; no environment reflection or IBL yet.
-    let ambient = albedo * (1.0 - metallic) * 0.15 + f0 * 0.06;
-    let linear = ambient + (diffuse + specular) * radiance * nl * visibility + material.emissive.rgb;
-    // Per-fragment Reinhard tone mapping to the existing LDR target.
-    return linear / (vec3<f32>(1.0) + linear);
+    return (diffuse + specular) * radiance * nl;
+}
+
+fn legacy_direct(albedo: vec3<f32>, n: vec3<f32>, l: vec3<f32>, v: vec3<f32>, radiance: vec3<f32>) -> vec3<f32> {
+    let halfway = safe_normalize(l + v);
+    let diffuse = max(dot(n, l), 0.0);
+    let specular = pow(max(dot(n, halfway), 0.0), 40.0) * 0.22 * diffuse;
+    return (albedo * diffuse + vec3<f32>(specular)) * radiance / 3.0;
+}
+
+fn local_radiance(source: LocalLight, l: vec3<f32>, distance_squared: f32) -> vec3<f32> {
+    let range = source.position_range.w;
+    let fraction = distance_squared / (range * range);
+    let cutoff = max(1.0 - fraction, 0.0);
+    var attenuation = cutoff * cutoff / max(distance_squared, 0.25);
+    if source.cone.x > 0.5 {
+        let angle_cos = dot(-l, source.direction_inner.xyz);
+        attenuation *= smoothstep(source.cone.y, source.direction_inner.w, angle_cos);
+    }
+    return source.color_intensity.rgb * source.color_intensity.w * attenuation;
+}
 }
 
 @fragment
@@ -117,10 +140,17 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     let view = safe_normalize(camera.eye.xyz - in.world);
     let albedo = textureSample(base_color, base_sampler, in.uv).rgb * in.color.rgb;
     let visibility = shadow_visibility(in.world, max(dot(n, light), 0.0));
+    let pbr = material.parameters.x > 0.5;
+    let directional = camera.light_color.rgb * camera.light_direction_intensity.w;
     var linear: vec3<f32>;
-    if material.parameters.x > 0.5 {
-        linear = pbr_direct(albedo, n, light, view, visibility);
+    if pbr {
+        let metallic = material.parameters.y;
+        let f0 = mix(vec3<f32>(0.04), albedo, metallic);
+        linear = albedo * (1.0 - metallic) * 0.15 + f0 * 0.06
+               + pbr_direct(albedo, n, light, view, directional) * visibility
+               + material.emissive.rgb;
     } else {
+        // Preserve the original untinted directional specular highlight.
         let halfway = safe_normalize(light + view);
         let diffuse = max(dot(n, light), 0.0);
         let intensity = camera.light_direction_intensity.w / 3.0;
@@ -128,6 +158,23 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         let ambient = vec3<f32>(0.19, 0.23, 0.33);
         linear = albedo * (ambient + diffuse * camera.light_color.rgb * intensity * visibility)
                + vec3<f32>(specular * visibility);
+    }
+    for (var i = 0u; i < min(camera.local_count.x, 8u); i += 1u) {
+        let source = camera.local_lights[i];
+        let delta = source.position_range.xyz - in.world;
+        let distance_squared = dot(delta, delta);
+        if distance_squared < source.position_range.w * source.position_range.w {
+            let l = safe_normalize(delta);
+            let radiance = local_radiance(source, l, distance_squared);
+            if pbr {
+                linear += pbr_direct(albedo, n, l, view, radiance);
+            } else {
+                linear += legacy_direct(albedo, n, l, view, radiance);
+            }
+        }
+    }
+    if pbr {
+        linear = linear / (vec3<f32>(1.0) + linear);
     }
     let fog = 1.0 - exp(-length(camera.eye.xyz - in.world) * 0.014);
     return vec4<f32>(mix(linear, vec3<f32>(0.012, 0.018, 0.032), fog), 1.0);

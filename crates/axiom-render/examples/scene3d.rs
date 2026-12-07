@@ -2,7 +2,7 @@ use axiom_assets::{Asset, AssetStore};
 use axiom_core::{Error, Result};
 use axiom_render::{
     gpu3d::Renderer3d,
-    lighting::Lighting,
+    lighting::{LightRig, Lighting},
     scene3d::{Camera3d, Instance3d},
     shadows::ShadowSettings,
 };
@@ -32,6 +32,8 @@ struct Sandbox {
     angle: f32,
     distance: f32,
     paused: bool,
+    rig: LightRig,
+    local_enabled: bool,
     light_angle: f32,
     light_intensity: f32,
     shadows: bool,
@@ -40,7 +42,7 @@ struct Sandbox {
 }
 
 impl Sandbox {
-    fn new(root: &Path, path: &Path) -> Result<Self> {
+    fn new(root: &Path, path: &Path, rig: LightRig) -> Result<Self> {
         let scene = Scene::load(path)?;
         let mut store = AssetStore::default();
         let mut batches = BTreeMap::new();
@@ -75,8 +77,10 @@ impl Sandbox {
             angle: 0.7,
             distance: 19.0,
             paused: false,
-            light_angle: 0.5880026,
-            light_intensity: 3.0,
+            light_angle: 0.0,
+            light_intensity: rig.directional.intensity,
+            rig,
+            local_enabled: true,
             shadows: true,
             last: Instant::now(),
             error: None,
@@ -121,15 +125,14 @@ impl Sandbox {
             ],
             ..Camera3d::default()
         };
+        let [x, y, z] = self.rig.directional.direction;
+        let (sin, cos) = self.light_angle.sin_cos();
         renderer.set_lighting(Lighting {
-            direction: [
-                0.7211103 * self.light_angle.cos(),
-                1.0,
-                0.7211103 * self.light_angle.sin(),
-            ],
+            direction: [x * cos - z * sin, y, x * sin + z * cos],
             intensity: self.light_intensity,
-            ..Lighting::default()
+            ..self.rig.directional
         })?;
+        renderer.set_local_lights(if self.local_enabled { &self.rig.local } else { &[] })?;
         renderer.set_shadows(ShadowSettings {
             enabled: self.shadows,
             ..ShadowSettings::default()
@@ -153,6 +156,10 @@ impl Sandbox {
                 self.shadows = !self.shadows;
                 eprintln!("Shadows: {}", self.shadows);
             }
+            KeyCode::KeyL => {
+                self.local_enabled = !self.local_enabled;
+                eprintln!("Local lights: {}", self.local_enabled);
+            }
             KeyCode::KeyJ => self.light_angle -= 0.15,
             KeyCode::KeyK => self.light_angle += 0.15,
             KeyCode::KeyI => self.light_intensity = (self.light_intensity + 0.5).min(32.0),
@@ -160,8 +167,9 @@ impl Sandbox {
             KeyCode::Home => {
                 self.angle = 0.7;
                 self.distance = 19.0;
-                self.light_angle = 0.5880026;
-                self.light_intensity = 3.0;
+                self.light_angle = 0.0;
+                self.light_intensity = self.rig.directional.intensity;
+                self.local_enabled = true;
             }
             _ => {}
         }
@@ -174,7 +182,7 @@ impl ApplicationHandler for Sandbox {
             return;
         }
         let attributes = Window::default_attributes()
-            .with_title("AXIOM | Scene Sandbox | T: shadows | J/K: light | I/O: intensity")
+            .with_title("AXIOM | Scene Sandbox | L: local lights | T: shadows | J/K: sun | I/O: intensity")
             .with_inner_size(LogicalSize::new(1280.0, 720.0));
         let result = event_loop
             .create_window(attributes)
@@ -222,7 +230,7 @@ impl ApplicationHandler for Sandbox {
                 if let PhysicalKey::Code(key) = event.physical_key {
                     if key == KeyCode::Escape {
                         event_loop.exit();
-                    } else if !matches!(key, KeyCode::Space | KeyCode::KeyT) || !event.repeat {
+                    } else if !matches!(key, KeyCode::Space | KeyCode::KeyT | KeyCode::KeyL) || !event.repeat {
                         self.key(key);
                     }
                 }
@@ -242,18 +250,20 @@ impl ApplicationHandler for Sandbox {
 
 fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    let (root, scene) = match args.as_slice() {
+    let (root, scene, rig) = match args.as_slice() {
         [] => (
             Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets")),
             Path::new(concat!(
                 env!("CARGO_MANIFEST_DIR"),
                 "/../../assets/scenes/demo.json"
             )),
+            LightRig::default(),
         ),
-        [root, scene] => (Path::new(root), Path::new(scene)),
-        _ => return Err("usage: scene3d [asset-root scene.json]".into()),
+        [root, scene] => (Path::new(root), Path::new(scene), LightRig::default()),
+        [root, scene, lights] => (Path::new(root), Path::new(scene), LightRig::load(Path::new(lights))?),
+        _ => return Err("usage: scene3d [asset-root scene.json [lights.json]]".into()),
     };
-    let mut sandbox = Sandbox::new(root, scene)?;
+    let mut sandbox = Sandbox::new(root, scene, rig)?;
     EventLoop::new()?.run_app(&mut sandbox)?;
     if let Some(error) = sandbox.error {
         return Err(error.into());

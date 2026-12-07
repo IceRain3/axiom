@@ -5,7 +5,7 @@ mod timing;
 
 use self::shadow::ShadowMap;
 use self::timing::GpuTimer;
-use crate::lighting::Lighting;
+use crate::lighting::{validate_local_lights, LightRig, Lighting, LocalLight, MAX_LOCAL_LIGHTS};
 use crate::scene3d::{Camera3d, Frame3d, Instance3d};
 use crate::shadows::ShadowSettings;
 use crate::visibility::{Bounds, Frustum};
@@ -13,7 +13,7 @@ use axiom_assets::{Asset, Texture};
 use axiom_core::{Error, Result};
 use axiom_runtime::MAX_ENTITIES;
 use bytemuck::{Pod, Zeroable};
-use glam::Mat4;
+use glam::{Mat4, Vec3};
 use std::sync::Arc;
 use std::time::Instant;
 use wgpu::util::DeviceExt;
@@ -38,6 +38,36 @@ struct CameraUniform {
     light_color: [f32; 4],
     shadow_projection: [[f32; 4]; 4],
     shadow_params: [f32; 4],
+    local_count: [u32; 4],
+    local_lights: [LightUniform; MAX_LOCAL_LIGHTS],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct LightUniform {
+    position_range: [f32; 4],
+    color_intensity: [f32; 4],
+    direction_inner: [f32; 4],
+    cone: [f32; 4],
+}
+
+impl From<LocalLight> for LightUniform {
+    fn from(light: LocalLight) -> Self {
+        let [x, y, z] = light.position;
+        let [r, g, b] = light.color;
+        let mut value = Self {
+            position_range: [x, y, z, light.range],
+            color_intensity: [r, g, b, light.intensity],
+            direction_inner: [0.0; 4],
+            cone: [0.0; 4],
+        };
+        if let Some(cone) = light.cone {
+            let [x, y, z] = Vec3::from_array(cone.direction).normalize().to_array();
+            value.direction_inner = [x, y, z, cone.inner_degrees.to_radians().cos()];
+            value.cone = [1.0, cone.outer_degrees.to_radians().cos(), 0.0, 0.0];
+        }
+        value
+    }
 }
 
 #[repr(C)]
@@ -301,6 +331,7 @@ pub struct Renderer3d {
     draws: Vec<(u32, u32, u32)>,
     culling: bool,
     lighting: Lighting,
+    local_lights: Vec<LocalLight>,
     shadows: ShadowSettings,
     shadow_map: ShadowMap,
     timer: Option<GpuTimer>,
@@ -421,6 +452,7 @@ impl Renderer3d {
             draws: Vec::new(),
             culling: true,
             lighting: Lighting::default(),
+            local_lights: Vec::new(),
             shadows: ShadowSettings::default(),
             shadow_map,
             timer,
@@ -445,6 +477,26 @@ impl Renderer3d {
     pub fn set_lighting(&mut self, lighting: Lighting) -> Result<()> {
         lighting.validate()?;
         self.lighting = lighting;
+        Ok(())
+    }
+
+    pub fn local_lights(&self) -> &[LocalLight] {
+        &self.local_lights
+    }
+
+    /// Reject the whole candidate before replacing the live light list.
+    pub fn set_local_lights(&mut self, lights: &[LocalLight]) -> Result<()> {
+        validate_local_lights(lights)?;
+        self.local_lights.clear();
+        self.local_lights.extend_from_slice(lights);
+        Ok(())
+    }
+
+    pub fn set_light_rig(&mut self, rig: &LightRig) -> Result<()> {
+        rig.validate()?;
+        self.lighting = rig.directional;
+        self.local_lights.clear();
+        self.local_lights.extend_from_slice(&rig.local);
         Ok(())
     }
 
@@ -591,6 +643,10 @@ impl Renderer3d {
         } else {
             Mat4::IDENTITY
         };
+        let mut local_lights = [LightUniform::zeroed(); MAX_LOCAL_LIGHTS];
+        for (target, &light) in local_lights.iter_mut().zip(&self.local_lights) {
+            *target = light.into();
+        }
         let uniform = CameraUniform {
             view_projection: view_projection.to_cols_array_2d(),
             eye: [eye_x, eye_y, eye_z, 1.0],
@@ -603,6 +659,8 @@ impl Renderer3d {
                 0.0,
                 0.0,
             ],
+            local_count: [self.local_lights.len() as u32, 0, 0, 0],
+            local_lights,
         };
         self.gpu
             .queue
@@ -723,6 +781,13 @@ impl Renderer3d {
 mod tests {
     use super::*;
     use glam::Vec3;
+
+    #[test]
+    fn light_uniform_matches_wgsl_layout() {
+        assert_eq!(std::mem::size_of::<LightUniform>(), 64);
+        assert_eq!(std::mem::size_of::<CameraUniform>(), 720);
+        assert_eq!(std::mem::offset_of!(CameraUniform, local_lights), 208);
+    }
 
     #[test]
     fn cube_has_outward_winding() {

@@ -1,7 +1,11 @@
-//! CPU-side validated directional light settings.
+//! CPU-side validated directional, point and spot light settings.
 use axiom_core::{Error, Result};
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
+use std::io::Read;
+use std::path::Path;
+
+pub const MAX_LOCAL_LIGHTS: usize = 8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -39,9 +43,132 @@ impl Lighting {
     }
 }
 
+/// Cone direction points away from the light toward the illuminated surface.
+/// Angles are half-angles in degrees.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SpotCone {
+    pub direction: [f32; 3],
+    pub inner_degrees: f32,
+    pub outer_degrees: f32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LocalLight {
+    pub position: [f32; 3],
+    pub color: [f32; 3],
+    pub intensity: f32,
+    pub range: f32,
+    /// None selects an omnidirectional point light.
+    #[serde(default)]
+    pub cone: Option<SpotCone>,
+}
+
+impl LocalLight {
+    pub fn validate(&self) -> Result<()> {
+        if self.position.iter().any(|v| !v.is_finite() || v.abs() > 1e5)
+            || self.color.iter().any(|v| !(0.0..=1.0).contains(v))
+            || !(0.0..=128.0).contains(&self.intensity)
+            || !(0.1..=1000.0).contains(&self.range)
+        {
+            return Err(Error("invalid local light".into()));
+        }
+        if let Some(cone) = self.cone {
+            let direction = Vec3::from_array(cone.direction);
+            if !direction.is_finite()
+                || direction.abs().max_element() > 1e6
+                || direction.length_squared() < 1e-6
+                || !(1.0..=85.0).contains(&cone.inner_degrees)
+                || !(2.0..=89.0).contains(&cone.outer_degrees)
+                || cone.outer_degrees - cone.inner_degrees < 1.0
+            {
+                return Err(Error("invalid spot cone".into()));
+            }
+        }
+        Ok(())
+    }
+}
+
+pub fn validate_local_lights(lights: &[LocalLight]) -> Result<()> {
+    if lights.len() > MAX_LOCAL_LIGHTS {
+        return Err(Error("local light limit exceeded".into()));
+    }
+    for light in lights {
+        light.validate()?;
+    }
+    Ok(())
+}
+
+/// Host-owned lighting document, separate from the version-1 scene format.
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LightRig {
+    #[serde(default)]
+    pub directional: Lighting,
+    #[serde(default)]
+    pub local: Vec<LocalLight>,
+}
+
+impl LightRig {
+    pub fn validate(&self) -> Result<()> {
+        self.directional.validate()?;
+        validate_local_lights(&self.local)
+    }
+
+    pub fn from_json(bytes: &[u8]) -> Result<Self> {
+        if bytes.len() > 65536 {
+            return Err(Error("lighting file exceeds byte limit".into()));
+        }
+        let rig: Self = serde_json::from_slice(bytes).map_err(|error| Error(error.to_string()))?;
+        rig.validate()?;
+        Ok(rig)
+    }
+
+    pub fn load(path: &Path) -> Result<Self> {
+        let mut bytes = Vec::new();
+        std::fs::File::open(path)
+            .map_err(|error| Error(error.to_string()))?
+            .take(65537)
+            .read_to_end(&mut bytes)
+            .map_err(|error| Error(error.to_string()))?;
+        Self::from_json(&bytes)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bundled_rig_has_point_and_spot_lights() {
+        let rig = LightRig::from_json(include_bytes!("../../../assets/lighting/gallery.json")).unwrap();
+        assert_eq!(rig.local.len(), 3);
+        assert!(rig.local.iter().any(|light| light.cone.is_none()));
+        assert!(rig.local.iter().any(|light| light.cone.is_some()));
+        assert_eq!(LightRig::from_json(&serde_json::to_vec(&rig).unwrap()).unwrap(), rig);
+        assert!(LightRig::from_json(b"{}").unwrap().local.is_empty());
+    }
+
+    #[test]
+    fn rejects_invalid_local_lights_and_limits() {
+        let light = LocalLight {
+            position: [0.0; 3],
+            color: [1.0; 3],
+            intensity: 10.0,
+            range: 8.0,
+            cone: None,
+        };
+        assert!(validate_local_lights(&[light; MAX_LOCAL_LIGHTS]).is_ok());
+        assert!(validate_local_lights(&[light; MAX_LOCAL_LIGHTS + 1]).is_err());
+        assert!(LocalLight { range: 0.0, ..light }.validate().is_err());
+        assert!(LocalLight { position: [f32::NAN; 3], ..light }.validate().is_err());
+        assert!(LocalLight { intensity: -1.0, ..light }.validate().is_err());
+        let cone = SpotCone { direction: [0.0, -1.0, 0.0], inner_degrees: 15.0, outer_degrees: 30.0 };
+        assert!(LocalLight { cone: Some(cone), ..light }.validate().is_ok());
+        assert!(LocalLight { cone: Some(SpotCone { outer_degrees: 15.0, ..cone }), ..light }.validate().is_err());
+        assert!(LocalLight { cone: Some(SpotCone { direction: [0.0; 3], ..cone }), ..light }.validate().is_err());
+    }
 
     #[test]
     fn rejects_invalid_lights() {
