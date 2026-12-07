@@ -424,10 +424,10 @@ impl Renderer3d {
             return Ok(false);
         };
         let aspect = width as f32 / height as f32;
-        let [x, y, z] = camera.eye;
+        let [eye_x, eye_y, eye_z] = camera.eye;
         let uniform = CameraUniform {
             view_projection: camera.view_projection(aspect)?.to_cols_array_2d(),
-            eye: [x, y, z, 1.0],
+            eye: [eye_x, eye_y, eye_z, 1.0],
         };
         self.gpu
             .queue
