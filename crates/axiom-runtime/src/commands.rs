@@ -55,7 +55,7 @@ fn decode<T: DeserializeOwned>(input: Value) -> Result<T> {
     serde_json::from_value(input).map_err(|error| Error(error.to_string()))
 }
 
-fn command<T: DeserializeOwned>(
+pub(crate) fn command<T: DeserializeOwned>(
     context: &mut PluginContext,
     name: &str,
     description: &str,
@@ -99,23 +99,11 @@ pub(crate) fn register(context: &mut PluginContext) -> Result<()> {
     command(
         context,
         "components",
-        "Discover the built-in mutable component fields and input schemas.",
+        "Discover built-in and registered component fields and input schemas.",
         empty.clone(),
         json!({"type": "array", "items": {"type": "object", "required": ["name", "schema"]}}),
-        move |_, _: Empty| {
-            Ok(json!([
-                {"name": "name", "schema": name},
-                {"name": "position", "schema": vector},
-                {"name": "velocity", "schema": vector}
-            ]))
-        },
+        |world, _: Empty| Ok(json!(world.component_descriptors())),
     )?;
-    // The metadata closure owns its schemas; use independent copies below.
-    let vector = json!({
-        "type": "array", "minItems": 2, "maxItems": 2,
-        "items": {"type": "number", "minimum": -1e9, "maximum": 1e9}
-    });
-    let name = json!({"type": "string", "minLength": 1, "maxLength": 128});
     command(
         context,
         "spawn",
@@ -153,7 +141,7 @@ pub(crate) fn register(context: &mut PluginContext) -> Result<()> {
         "Set a component field. See world.components for available fields.",
         json!({"type": "object", "required": ["id", "component", "value"],
         "additionalProperties": false,
-        "properties": {"id": id, "component": {"enum": ["name", "position", "velocity"]}, "value": {}},
+        "properties": {"id": id, "component": {"type": "string"}, "value": {}},
         "allOf": [
             {"if": {"properties": {"component": {"const": "name"}}}, "then": {"properties": {"value": name}}},
             {"if": {"properties": {"component": {"enum": ["position", "velocity"]}}}, "then": {"properties": {"value": vector}}}
@@ -164,7 +152,7 @@ pub(crate) fn register(context: &mut PluginContext) -> Result<()> {
                 "name" => world.set_name(input.id, decode(input.value)?)?,
                 "position" => world.set_position(input.id, decode(input.value)?)?,
                 "velocity" => world.set_velocity(input.id, decode(input.value)?)?,
-                _ => return Err(Error("unknown component".into())),
+                _ => world.set_custom(input.id, &input.component, input.value)?,
             }
             Ok(json!({"ok": true}))
         },

@@ -2,6 +2,12 @@
 #![forbid(unsafe_code)]
 
 mod commands;
+mod components;
+mod extensions;
+mod state;
+
+pub use components::{Column, Component, ComponentKind, Components};
+pub use state::SystemFn;
 
 use axiom_core::{Error, Plugin, PluginContext, Result};
 use serde::Serialize;
@@ -27,6 +33,10 @@ pub struct World {
     indices: HashMap<u32, usize>,
     next_id: u32,
     tick: u64,
+    components: Components,
+    systems: Vec<state::System>,
+    checkpoints: std::collections::BTreeMap<u32, state::Snapshot>,
+    next_checkpoint: u32,
 }
 
 impl World {
@@ -75,6 +85,7 @@ impl World {
     pub fn despawn(&mut self, id: u32) -> Result<()> {
         let index = self.index(id)?;
         self.indices.remove(&id);
+        self.components.remove_entity(id);
         self.entities.swap_remove(index);
         if let Some(moved) = self.entities.get(index) {
             self.indices.insert(moved.id, index);
@@ -117,6 +128,9 @@ impl World {
                 entity.position[0] += entity.velocity[0] * FIXED_DT;
                 entity.position[1] += entity.velocity[1] * FIXED_DT;
             }
+            for system in &self.systems {
+                (system.run)(&self.entities, &mut self.components, FIXED_DT);
+            }
         }
         self.tick = tick;
         Ok(())
@@ -153,7 +167,8 @@ impl Plugin for RuntimePlugin {
 
     fn build(&self, context: &mut PluginContext) -> Result<()> {
         context.service(World::default())?;
-        commands::register(context)
+        commands::register(context)?;
+        extensions::register(context)
     }
 }
 

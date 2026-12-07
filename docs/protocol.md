@@ -27,3 +27,20 @@ The result contains protocol_version, plugin names and command descriptors with 
 A successful response has `{"id":3,"result":{"id":1}}`; a failure has `{"id":8,"error":{"message":"..."}}`. IDs for entities are positive u32 values and never reused within a session. The world starts empty, so this example assumes a new session. Position and velocity are 2D numeric arrays. The built-in fields are name, position and velocity. Step accepts 1–120 ticks of 1/60 second, and list accepts pages of 1–1000 entities. The list is in dense storage order, not ID order; avoid concurrent mutations during pagination.
 
 This is a trusted local development interface. It does not expose a shell or arbitrary memory and does not implement authentication, authorization, frame-time guarantees, automatic schema validation or a sandbox. An agent should use inspect and the published schemas; the runtime independently validates the supported inputs.
+
+## Extend and restore the world
+
+The following example assumes a new session:
+
+```json
+{"id":1,"method":"call","command":"world.register_component","input":{"name":"health","kind":"i64"}}
+{"id":2,"method":"call","command":"world.spawn","input":{"name":"Player"}}
+{"id":3,"method":"call","command":"world.set_component","input":{"id":1,"component":"health","value":100}}
+{"id":4,"method":"call","command":"world.checkpoint","input":{}}
+{"id":5,"method":"call","command":"world.set_component","input":{"id":1,"component":"health","value":25}}
+{"id":6,"method":"call","command":"world.rollback","input":{"id":1}}
+{"id":7,"method":"call","command":"world.get_component","input":{"id":1,"component":"health"}}
+{"id":8,"method":"call","command":"world.query","input":{"all":["health"],"offset":0,"limit":100}}
+```
+
+Request 7 returns 100 and request 8 returns one matching ID. Checkpoint IDs have their own namespace. Built-in get/list output remains unchanged; read custom values through get_component. Discover all registered definitions through world.components. A declaration accepts kind bool, i64, f64, string or vec2 and starts empty. Setting a custom component attaches or replaces it. world.remove_component detaches it; world.query matches all requested fields. world.systems lists the native execution order. world.drop_checkpoint releases a snapshot. All definitions and snapshots are session-local. Rollback restores the world and component registry, not external services, and does not recycle IDs allocated after a checkpoint. Only trusted native Rust code can register executable systems.

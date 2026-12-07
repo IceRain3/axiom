@@ -13,9 +13,12 @@ Milestones are goals, not release dates.
 - [x] Fixed-layout world and deterministic test scenarios
 - [x] Explicit simulation steps and bounded entity inspection
 - [x] Commands for discovering and mutating built-in components
-- [ ] General ECS and extensible component reflection
-- [ ] State snapshots, rollback and scheduler
-- [ ] Baseline CPU and memory benchmarks
+- [x] Dense typed optional component columns and reflection
+- [x] Session-local primitive component registration and all-of queries
+- [x] In-memory checkpoints and sequential native system schedule
+- [x] CPU movement baseline benchmark example
+- [ ] Arbitrary runtime component schemas, joins and parallel scheduling
+- [ ] Memory benchmarks and reproducible performance results
 
 ## Agent harness
 - [x] Persistent stdio JSON Lines session and structured errors

@@ -1,0 +1,252 @@
+//! World-level component API, sequential native systems and in-memory checkpoints.
+use crate::components::{builtin, valid_name};
+use crate::{Component, ComponentKind, Components, Entity, World};
+use axiom_core::{Error, Result};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+
+const MAX_CHECKPOINTS: usize = 4;
+const MAX_SYSTEMS: usize = 64;
+
+/// Native systems run after movement, in registration order, once per tick.
+pub type SystemFn = fn(&[Entity], &mut Components, f64);
+
+#[derive(Clone)]
+pub(crate) struct System {
+    name: String,
+    pub(crate) run: SystemFn,
+}
+
+#[derive(Clone)]
+pub(crate) struct Snapshot {
+    entities: Vec<Entity>,
+    indices: HashMap<u32, usize>,
+    tick: u64,
+    components: Components,
+    systems: Vec<System>,
+}
+
+impl World {
+    pub fn components(&self) -> &Components {
+        &self.components
+    }
+
+    pub fn components_mut(&mut self) -> &mut Components {
+        &mut self.components
+    }
+
+    pub fn register_kind(&mut self, name: &str, kind: ComponentKind) -> Result<()> {
+        self.components.register_kind(name, kind)
+    }
+
+    pub fn insert_component<T: Component>(&mut self, id: u32, name: &str, value: T) -> Result<()> {
+        self.get(id)?;
+        self.components.insert(name, id, value)
+    }
+
+    pub fn set_custom(&mut self, id: u32, name: &str, value: Value) -> Result<()> {
+        self.get(id)?;
+        self.components.set_json(name, id, value)
+    }
+
+    pub fn get_component(&self, id: u32, name: &str) -> Result<Value> {
+        let entity = self.get(id)?;
+        match name {
+            "name" => Ok(json!(entity.name)),
+            "position" => Ok(json!(entity.position)),
+            "velocity" => Ok(json!(entity.velocity)),
+            _ => self.components.get_json(name, id),
+        }
+    }
+
+    pub fn remove_component(&mut self, id: u32, name: &str) -> Result<bool> {
+        self.get(id)?;
+        if builtin(name) {
+            return Err(Error("built-in fields cannot be removed".into()));
+        }
+        self.components.remove(name, id)
+    }
+
+    pub fn component_descriptors(&self) -> Vec<Value> {
+        let vector = json!({"type": "array", "minItems": 2, "maxItems": 2,
+            "items": {"type": "number", "minimum": -1e9, "maximum": 1e9}});
+        let mut result = vec![
+            json!({"name": "name", "schema": {"type": "string", "minLength": 1, "maxLength": 128}}),
+            json!({"name": "position", "schema": vector}),
+            json!({"name": "velocity", "schema": vector}),
+        ];
+        result.extend(self.components.descriptors());
+        result
+    }
+
+    /// Match all component names. Return total matches and a bounded page of IDs.
+    pub fn query(&self, all: &[String], offset: usize, limit: usize) -> Result<(usize, Vec<u32>)> {
+        if !(1..=1000).contains(&limit) || all.len() > 35 {
+            return Err(Error("query exceeds filter or page limits".into()));
+        }
+        for name in all {
+            if !builtin(name) && !self.components.registered(name) {
+                return Err(Error(format!("unknown component: {name}")));
+            }
+        }
+        let mut total = 0;
+        let mut page = Vec::new();
+        for entity in &self.entities {
+            if all
+                .iter()
+                .all(|name| builtin(name) || self.components.contains(name, entity.id))
+            {
+                if total >= offset && page.len() < limit {
+                    page.push(entity.id);
+                }
+                total += 1;
+            }
+        }
+        Ok((total, page))
+    }
+
+    pub fn register_system(&mut self, name: &str, run: SystemFn) -> Result<()> {
+        if !valid_name(name)
+            || name == "movement"
+            || self.systems.iter().any(|system| system.name == name)
+        {
+            return Err(Error(format!("invalid or duplicate system: {name}")));
+        }
+        if self.systems.len() >= MAX_SYSTEMS {
+            return Err(Error("system limit reached".into()));
+        }
+        self.systems.push(System {
+            name: name.into(),
+            run,
+        });
+        Ok(())
+    }
+
+    pub fn system_names(&self) -> Vec<&str> {
+        std::iter::once("movement")
+            .chain(self.systems.iter().map(|system| system.name.as_str()))
+            .collect()
+    }
+
+    /// Copy the native world state, including registered component types and systems.
+    pub fn checkpoint(&mut self) -> Result<u32> {
+        if self.checkpoints.len() >= MAX_CHECKPOINTS {
+            return Err(Error("checkpoint limit reached; drop one first".into()));
+        }
+        let id = self
+            .next_checkpoint
+            .checked_add(1)
+            .ok_or_else(|| Error("checkpoint IDs exhausted".into()))?;
+        self.checkpoints.insert(
+            id,
+            Snapshot {
+                entities: self.entities.clone(),
+                indices: self.indices.clone(),
+                tick: self.tick,
+                components: self.components.clone(),
+                systems: self.systems.clone(),
+            },
+        );
+        self.next_checkpoint = id;
+        Ok(id)
+    }
+
+    /// Restore a copy without recycling entity or checkpoint IDs.
+    pub fn rollback(&mut self, id: u32) -> Result<()> {
+        let snapshot = self
+            .checkpoints
+            .get(&id)
+            .ok_or_else(|| Error(format!("unknown checkpoint: {id}")))?
+            .clone();
+        self.entities = snapshot.entities;
+        self.indices = snapshot.indices;
+        self.tick = snapshot.tick;
+        self.components = snapshot.components;
+        self.systems = snapshot.systems;
+        Ok(())
+    }
+
+    pub fn drop_checkpoint(&mut self, id: u32) -> Result<()> {
+        self.checkpoints
+            .remove(&id)
+            .map(|_| ())
+            .ok_or_else(|| Error(format!("unknown checkpoint: {id}")))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::FIXED_DT;
+
+    #[test]
+    fn typed_columns_and_queries() {
+        let mut world = World::default();
+        let a = world.spawn("a".into(), [0.0; 2], [0.0; 2]).unwrap();
+        let b = world.spawn("b".into(), [0.0; 2], [0.0; 2]).unwrap();
+        world.register_kind("health", ComponentKind::I64).unwrap();
+        world.insert_component(a, "health", 100_i64).unwrap();
+        world.set_custom(b, "health", json!(70)).unwrap();
+        assert!(world.set_custom(b, "health", json!("bad")).is_err());
+        assert_eq!(world.get_component(b, "health").unwrap(), json!(70));
+        assert_eq!(
+            world.query(&["health".into()], 1, 1).unwrap(),
+            (2, vec![b])
+        );
+        world.despawn(a).unwrap();
+        assert_eq!(
+            world.components().column::<i64>("health").unwrap().get(b),
+            Some(&70)
+        );
+        assert!(world.components().column::<f64>("health").is_err());
+        assert!(world.insert_component(a, "health", 3_i64).is_err());
+        assert!(world.remove_component(b, "health").unwrap());
+        assert_eq!(world.query(&["health".into()], 0, 100).unwrap().0, 0);
+    }
+
+    fn decay(_: &[Entity], components: &mut Components, dt: f64) {
+        for (_, value) in components.column_mut::<f64>("energy").unwrap().iter_mut() {
+            *value -= dt;
+        }
+    }
+
+    #[test]
+    fn systems_and_rollback_restore_state() {
+        let mut world = World::default();
+        let a = world.spawn("a".into(), [0.0; 2], [60.0, 0.0]).unwrap();
+        world.register_kind("energy", ComponentKind::F64).unwrap();
+        world.insert_component(a, "energy", 10.0_f64).unwrap();
+        world.register_system("decay", decay).unwrap();
+        let checkpoint = world.checkpoint().unwrap();
+        world.step(1).unwrap();
+        let energy = world.get_component(a, "energy").unwrap().as_f64().unwrap();
+        assert!((energy - (10.0 - FIXED_DT)).abs() < 1e-10);
+        let b = world.spawn("b".into(), [0.0; 2], [0.0; 2]).unwrap();
+        world.despawn(a).unwrap();
+        world.register_kind("extra", ComponentKind::Bool).unwrap();
+        world.rollback(checkpoint).unwrap();
+        assert_eq!(world.tick(), 0);
+        assert_eq!(world.get(a).unwrap().position, [0.0; 2]);
+        assert_eq!(world.get_component(a, "energy").unwrap(), json!(10.0));
+        assert!(world.get(b).is_err());
+        assert!(world.query(&["extra".into()], 0, 10).is_err());
+        assert_eq!(world.system_names(), vec!["movement", "decay"]);
+        let c = world.spawn("c".into(), [0.0; 2], [0.0; 2]).unwrap();
+        assert!(c > b);
+        world.drop_checkpoint(checkpoint).unwrap();
+        assert!(world.rollback(checkpoint).is_err());
+    }
+
+    #[test]
+    fn invalid_registration_and_checkpoint_limits() {
+        let mut world = World::default();
+        assert!(world.register_kind("position", ComponentKind::Bool).is_err());
+        assert!(world.register_kind("bad name", ComponentKind::Bool).is_err());
+        world.register_kind("tag", ComponentKind::Bool).unwrap();
+        assert!(world.register_kind("tag", ComponentKind::I64).is_err());
+        for _ in 0..MAX_CHECKPOINTS {
+            world.checkpoint().unwrap();
+        }
+        assert!(world.checkpoint().is_err());
+    }
+}

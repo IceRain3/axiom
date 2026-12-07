@@ -45,7 +45,15 @@ The position will be approximately [60, 0]. See [the local protocol](docs/protoc
 
 ## Development status
 
-**Pre-alpha / v0.2 headless runtime.** The code includes a plugin registry, typed services, discoverable commands, a fixed-layout world with a 60 Hz simulation, and a persistent JSON Lines CLI session. A general ECS, rendering, physics, model adapters, permission policies and editor are planned.
+**Pre-alpha / v0.3 ECS foundation.** The runtime adds dense typed component columns, session-local component definitions, component queries, a sequential native system schedule and in-memory checkpoints. The built-in movement storage and v0.2 API remain compatible. Arbitrary runtime schemas, parallel scheduling, rendering, physics, model adapters, permission policies and the editor remain planned.
+
+Try the [component and checkpoint workflow](docs/protocol.md#extend-and-restore-the-world). Run the CPU baseline with:
+
+```sh
+cargo run -p axiom-runtime --release --example benchmark
+```
+
+This measures only the built-in movement loop, not a complete game or a comparison with other engines.
 
 Read the [architecture](docs/architecture.md), [roadmap](ROADMAP.md) and [contributing guide](CONTRIBUTING.md).
 

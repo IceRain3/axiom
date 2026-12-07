@@ -31,10 +31,18 @@ Static Rust plugins are the initial extension mechanism. Dynamic ABI and hot rel
 
 ## Headless runtime
 
-The runtime owns a dense vector of fixed-layout entities and a hash index from monotonic IDs to storage indices. Deletion swaps the last entity into the vacant slot. It is not a general ECS. Fixed 60 Hz steps run synchronously on typed Rust data; there is no JSON work inside the update loop. The initial storage is array-of-structs, not an archetype or SoA layout; future changes should be driven by benchmarks. Identical inputs produce the same step sequence within a build; bitwise reproducibility across architectures is not promised.
+The runtime owns a dense vector of fixed-layout entities and a hash index from monotonic IDs to storage indices. Deletion swaps the last entity into the vacant slot. Built-in fields remain in this compatibility layout; optional components use typed dense columns. Fixed 60 Hz steps run synchronously on typed Rust data; there is no JSON work inside the update loop. The initial storage is array-of-structs, not an archetype or SoA layout; future changes should be driven by benchmarks. Identical inputs produce the same step sequence within a build; bitwise reproducibility across architectures is not promised.
 
-The local CLI session holds one engine until EOF. It accepts a request, applies a command at a step boundary, and returns a response. Built-in component reflection exposes schemas, not arbitrary Rust memory. The transport is documented in [protocol.md](protocol.md).
+The local CLI session holds one engine until EOF. It accepts a request, applies a command at a step boundary, and returns a response. Component reflection exposes schemas, not arbitrary Rust memory. The transport is documented in [protocol.md](protocol.md).
+
+## ECS foundation
+
+Each optional component has a separate dense vector of native Rust values, an entity ID vector and a hash index. A type-erased registry is used at registration, query and access boundaries; native systems downcast once and iterate typed values. Runtime declarations support bool, i64, f64, string and vec2, with a maximum of 32 custom columns. Native Rust callers can register other cloneable, serializable types with explicit schemas and validation functions. Schemas describe the contract; automatic JSON Schema validation is not implemented. Direct typed mutable access is trusted and can bypass validators.
+
+The built-in movement system runs first, followed by native function-pointer systems in registration order. Systems read built-in entities and mutate typed custom columns. No parallel access analysis, arbitrary runtime code execution or dependency graph is implemented.
+
+Checkpoints copy the world, registry, typed values, tick and system schedule. Rollback restores a copy without consuming the checkpoint, and preserves the high-water marks for entity and checkpoint IDs. A checkpoint does not restore other engine services, files, external effects or shared interior-mutable data in native custom types. Custom component authors must implement Clone with independent value semantics for rollback. Maximum four checkpoints; copies can be expensive in memory and time. No disk persistence or incremental snapshotting yet.
 
 ## Current limitations
 
-No automatic schema validation, permissions, engine scheduler, graphics, dynamic loading or model integration yet. Command handlers validate their own inputs. The stdio session is for a trusted local caller, not a network service; it has no input byte limit or timeouts. Single CLI calls start a fresh process. Plugin registration checks dependencies already loaded; it does not resolve them automatically. No snapshots, rollback or dynamic component types yet.
+No automatic schema validation, permissions, parallel scheduler, graphics, dynamic loading or model integration yet. Command handlers validate their own inputs. The stdio session is for a trusted local caller, not a network service; it has no input byte limit or timeouts. Single CLI calls start a fresh process. Plugin registration checks dependencies already loaded; it does not resolve them automatically. The ECS is a foundation, not an archetype-based general-purpose ECS; queries scan entity IDs and are intended for control-plane inspection.
