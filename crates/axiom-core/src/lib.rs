@@ -173,7 +173,11 @@ impl Engine {
         EngineInfo {
             protocol_version: 1,
             plugins: self.plugins.keys().copied().collect(),
-            commands: self.commands.values().map(|command| &command.info).collect(),
+            commands: self
+                .commands
+                .values()
+                .map(|command| &command.info)
+                .collect(),
         }
     }
 
@@ -261,8 +265,14 @@ mod tests {
         let mut engine = Engine::new();
         engine.add(CounterPlugin).unwrap();
         assert_eq!(engine.inspect().commands[0].name, "counter.increment");
-        assert_eq!(engine.invoke("counter.increment", json!(2)).unwrap(), json!(2));
-        assert_eq!(engine.invoke("counter.increment", json!(3)).unwrap(), json!(5));
+        assert_eq!(
+            engine.invoke("counter.increment", json!(2)).unwrap(),
+            json!(2)
+        );
+        assert_eq!(
+            engine.invoke("counter.increment", json!(3)).unwrap(),
+            json!(5)
+        );
         assert!(engine.invoke("counter.increment", json!("bad")).is_err());
         assert_eq!(engine.services().get::<Counter>().unwrap().0, 5);
     }
@@ -287,6 +297,8 @@ mod tests {
 
     #[test]
     fn unknown_command_is_an_error() {
-        assert!(Engine::new().invoke("missing.command", Value::Null).is_err());
+        assert!(Engine::new()
+            .invoke("missing.command", Value::Null)
+            .is_err());
     }
 }
