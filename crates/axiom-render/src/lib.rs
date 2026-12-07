@@ -1,8 +1,11 @@
-//! Inspectable 2D render state and native frame extraction.
+//! Inspectable 2D and 3D rendering with native frame extraction.
 #![forbid(unsafe_code)]
 
 #[cfg(feature = "gpu")]
 pub mod gpu;
+#[cfg(feature = "gpu")]
+pub mod gpu3d;
+pub mod scene3d;
 
 use axiom_core::{Error, Plugin, PluginContext, Result};
 use axiom_runtime::World;

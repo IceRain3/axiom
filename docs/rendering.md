@@ -40,3 +40,24 @@ The settings command returns the camera center, vertical world span, shared spri
 ## Limitations
 
 No textures, meshes, depth buffer, materials, lighting, render graph, GPU profiling, GPU capture or real-time external command transport yet. No GPU hardware is required for the CPU tests; desktop presentation needs a manual hardware smoke test. The sandbox is not a game editor. The fixed buffer supports the current runtime maximum of 100,000 entities; the full ECS and GPU performance have not yet been benchmarked together.
+
+## 3D foundation (v0.6)
+
+```sh
+cargo run -p axiom-render --features gpu --release --example sandbox3d
+```
+
+Both backends share surface/device initialization and resize/acquisition handling. The 3D path uses glam for right-handed perspective and transform math, a persistent indexed cube mesh (24 vertices, 36 indices), one native instance buffer, a camera uniform and a depth attachment. Each instance contains a model matrix and a color. Directional diffuse/specular lighting and distance fog are implemented in WGSL; there is no PBR, shadow pass or transparency yet.
+
+Mesh3d is an optional typed ECS component named mesh3d. Its fields are translation (XYZ), rotation_y (radians), scale (positive XYZ) and color (linear RGBA; alpha currently ignored by the opaque pipeline). It is included in world checkpoints. Camera3d is an independent service. The existing 2D position and velocity remain unchanged and do not drive 3D transforms. The 3D demo animates its native mesh column at fixed simulation ticks; no general 3D physics or transform hierarchy is provided.
+
+The CLI render feature registers both render plugins. In a fresh serve session:
+
+```json
+{"id":1,"method":"call","command":"render3d.initialize","input":{}}
+{"id":2,"method":"call","command":"world.spawn","input":{"name":"cube"}}
+{"id":3,"method":"call","command":"world.set_component","input":{"id":1,"component":"mesh3d","value":{"translation":[0,1,0],"rotation_y":0,"scale":[1,1,1],"color":[0.1,0.6,0.8,1]}}}
+{"id":4,"method":"call","command":"render3d.count","input":{}}
+```
+
+Initialization registers the component once per world. The command-based scene and graphical example run in separate processes. Native callers can use register_meshes, Mesh3d, Frame3d and Renderer3d directly without a model or network. All currently registered meshes use the same cube geometry; extraction has no 3D frustum culling yet. The 218-mesh demo is a visual smoke test, not a performance benchmark.

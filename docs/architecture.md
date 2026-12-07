@@ -11,7 +11,7 @@ Axiom is a native Rust game engine whose capabilities are discoverable and exten
 - `axiom-cli`: JSON-capable local command interface and persistent stdio session.
 - `axiom-runtime`: optional headless world plugin and fixed-step simulation.
 - `axiom-harness`: optional external agent orchestration; depends on core, never the reverse.
-- `axiom-render`: optional 2D render state, extraction and feature-gated desktop GPU backend.
+- `axiom-render`: optional 2D/3D render state, extraction and feature-gated desktop GPU backends.
 
 The engine core depends on neither the CLI nor an agent harness. Service registration is staged before commit; a failed registration does not modify the registry. This is not a general transaction system: command execution can mutate state and is not automatically rolled back.
 
@@ -57,4 +57,4 @@ The renderer is independent of the model harness. A RenderPlugin owns camera set
 
 ## Current limitations
 
-No automatic schema validation, engine-wide permissions, parallel scheduler, 3D graphics or dynamic loading yet. Agent sessions have exact-command permissions but not fine-grained argument policies or an OS sandbox. Command handlers validate their own inputs. The stdio session is for a trusted local caller, not a network service; it has no input byte limit or timeouts. Single CLI calls start a fresh process. Plugin registration checks dependencies already loaded; it does not resolve them automatically. The ECS is a foundation, not an archetype-based general-purpose ECS; queries scan entity IDs and are intended for control-plane inspection.
+No automatic schema validation, engine-wide permissions, parallel scheduler, general 3D asset pipeline or dynamic loading yet. Agent sessions have exact-command permissions but not fine-grained argument policies or an OS sandbox. Command handlers validate their own inputs. The stdio session is for a trusted local caller, not a network service; it has no input byte limit or timeouts. Single CLI calls start a fresh process. Plugin registration checks dependencies already loaded; it does not resolve them automatically. The ECS is a foundation, not an archetype-based general-purpose ECS; queries scan entity IDs and are intended for control-plane inspection.

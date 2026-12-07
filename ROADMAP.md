@@ -34,7 +34,11 @@ Milestones are goals, not release dates.
 ## Graphics and beyond (current)
 - [x] Optional desktop GPU backend, 2D instancing, camera and keyboard input
 - [x] Inspectable render settings and CPU visibility extraction
-- [ ] Validate GPU demo on real desktop hardware
+- [x] 2D demo launched on Windows / NVIDIA RTX 5070
+- [x] Perspective 3D camera, typed mesh components, indexed cube instancing and depth buffer
+- [x] Basic directional lighting and interactive 3D sandbox
+- [ ] Validate 3D demo on real desktop hardware
+- [ ] General mesh assets, full rotations, PBR and shadow passes
 - [ ] Render graph, assets and physics
 - [ ] Agent-accessible debugging and profiling
 - [ ] Editor, plugin ecosystem and optional dynamic extension loading

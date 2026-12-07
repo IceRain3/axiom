@@ -10,6 +10,7 @@ default = []
 gpu = ["dep:wgpu", "dep:winit", "dep:pollster", "dep:bytemuck"]
 
 [dependencies]
+glam = "0.29"
 axiom-core.workspace = true
 axiom-runtime.workspace = true
 serde.workspace = true
@@ -21,4 +22,8 @@ bytemuck = { version = "1", features = ["derive"], optional = true }
 
 [[example]]
 name = "sandbox"
+required-features = ["gpu"]
+
+[[example]]
+name = "sandbox3d"
 required-features = ["gpu"]

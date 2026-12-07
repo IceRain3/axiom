@@ -1,4 +1,7 @@
 //! Desktop GPU backend. The surface and device are owned by the window host.
+pub(crate) mod surface;
+
+use self::surface::GpuSurface;
 use crate::{Frame, Instance};
 use axiom_core::{Error, Result};
 use axiom_runtime::MAX_ENTITIES;
@@ -6,40 +9,16 @@ use std::sync::Arc;
 use winit::window::Window;
 
 pub struct Renderer {
-    surface: wgpu::Surface<'static>,
-    device: wgpu::Device,
-    queue: wgpu::Queue,
-    config: wgpu::SurfaceConfiguration,
+    gpu: GpuSurface,
     pipeline: wgpu::RenderPipeline,
     instances: wgpu::Buffer,
-    suspended: bool,
-    adapter_name: String,
 }
 
 impl Renderer {
     pub async fn new(window: Arc<Window>) -> Result<Self> {
-        let size = window.inner_size();
-        let instance = wgpu::Instance::default();
-        let surface = instance
-            .create_surface(window)
-            .map_err(|error| Error(error.to_string()))?;
-        let adapter = instance
-            .request_adapter(&wgpu::RequestAdapterOptions {
-                power_preference: wgpu::PowerPreference::HighPerformance,
-                compatible_surface: Some(&surface),
-                force_fallback_adapter: false,
-            })
-            .await
-            .ok_or_else(|| Error("no compatible GPU adapter".into()))?;
-        let adapter_name = adapter.get_info().name;
-        let (device, queue) = adapter
-            .request_device(&wgpu::DeviceDescriptor::default(), None)
-            .await
-            .map_err(|error| Error(error.to_string()))?;
-        let config = surface
-            .get_default_config(&adapter, size.width.max(1), size.height.max(1))
-            .ok_or_else(|| Error("surface has no compatible configuration".into()))?;
-        surface.configure(&device, &config);
+        let gpu = GpuSurface::new(window).await?;
+        let device = &gpu.device;
+        let config = &gpu.config;
 
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Axiom sprite shader"),
@@ -83,57 +62,39 @@ impl Renderer {
             mapped_at_creation: false,
         });
         Ok(Self {
-            surface,
-            device,
-            queue,
-            config,
+            gpu,
             pipeline,
             instances,
-            suspended: size.width == 0 || size.height == 0,
-            adapter_name,
         })
     }
 
     pub fn adapter_name(&self) -> &str {
-        &self.adapter_name
+        &self.gpu.adapter_name
     }
 
     pub fn size(&self) -> [u32; 2] {
-        [self.config.width, self.config.height]
+        [self.gpu.config.width, self.gpu.config.height]
     }
 
     pub fn resize(&mut self, width: u32, height: u32) {
-        self.suspended = width == 0 || height == 0;
-        if !self.suspended {
-            self.config.width = width;
-            self.config.height = height;
-            self.surface.configure(&self.device, &self.config);
-        }
+        self.gpu.resize(width, height);
     }
 
     /// Return true if a frame was presented, false if the surface was unavailable.
     pub fn render(&mut self, frame: &Frame) -> Result<bool> {
-        if self.suspended {
-            return Ok(false);
-        }
         if frame.instances.len() > MAX_ENTITIES {
             return Err(Error("render instance limit exceeded".into()));
         }
-        let output = match self.surface.get_current_texture() {
-            Ok(output) => output,
-            Err(wgpu::SurfaceError::Lost | wgpu::SurfaceError::Outdated) => {
-                self.surface.configure(&self.device, &self.config);
-                return Ok(false);
-            }
-            Err(wgpu::SurfaceError::Timeout) => return Ok(false),
-            Err(error) => return Err(Error(error.to_string())),
+        let Some(output) = self.gpu.acquire()? else {
+            return Ok(false);
         };
         let view = output.texture.create_view(&Default::default());
         if !frame.instances.is_empty() {
-            self.queue
+            self.gpu.queue
                 .write_buffer(&self.instances, 0, bytemuck::cast_slice(&frame.instances));
         }
         let mut encoder = self
+            .gpu
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("Axiom frame"),
@@ -160,7 +121,7 @@ impl Renderer {
                 pass.draw(0..6, 0..frame.instances.len() as u32);
             }
         }
-        self.queue.submit(Some(encoder.finish()));
+        self.gpu.queue.submit(Some(encoder.finish()));
         output.present();
         Ok(true)
     }

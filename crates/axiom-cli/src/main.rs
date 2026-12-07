@@ -25,7 +25,9 @@ fn engine() -> Result<Engine> {
     let mut engine = Engine::new();
     engine.add(CorePlugin)?.add(RuntimePlugin)?;
     #[cfg(feature = "render")]
-    engine.add(axiom_render::RenderPlugin)?;
+    engine
+        .add(axiom_render::RenderPlugin)?
+        .add(axiom_render::scene3d::Scene3dPlugin)?;
     Ok(engine)
 }
 
