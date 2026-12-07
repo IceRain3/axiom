@@ -1,0 +1,10 @@
+[package]
+name = "axiom"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+axiom-core.workspace = true
+serde_json.workspace = true
