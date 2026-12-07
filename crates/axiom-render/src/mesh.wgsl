@@ -131,7 +131,6 @@ fn local_radiance(source: LocalLight, l: vec3<f32>, distance_squared: f32) -> ve
     }
     return source.color_intensity.rgb * source.color_intensity.w * attenuation;
 }
-}
 
 @fragment
 fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
