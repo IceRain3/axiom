@@ -250,7 +250,11 @@ impl DesktopGame {
     /// Attach explicit audio content before starting the desktop loop.
     /// The CPAL stream owns its mixer; it is dropped with the desktop host.
     #[cfg(feature = "device-audio")]
-    pub fn with_audio(mut self, root: &Path, definition: &crate::audio::AudioDefinition) -> Result<Self> {
+    pub fn with_audio(
+        mut self,
+        root: &Path,
+        definition: &crate::audio::AudioDefinition,
+    ) -> Result<Self> {
         match definition.open_device(root, self.runtime.game()) {
             Ok(audio) => {
                 self.audio = Some(audio);

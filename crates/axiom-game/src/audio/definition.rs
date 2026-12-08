@@ -83,13 +83,18 @@ impl AudioDefinition {
     /// Decode clips and verify bindings against the same authoritative game.
     pub fn prepare(&self, root: &Path, game: &Game) -> Result<Mixer> {
         self.validate()?;
-        let root = root.canonicalize().map_err(|error| Error(error.to_string()))?;
+        let root = root
+            .canonicalize()
+            .map_err(|error| Error(error.to_string()))?;
         let mut mixer = Mixer::default();
         mixer.apply(Command::Master(self.master))?;
         for clip in &self.clips {
             let decoded = match clip {
                 ClipDefinition::Wav { path } => {
-                    let path = root.join(path).canonicalize().map_err(|error| Error(error.to_string()))?;
+                    let path = root
+                        .join(path)
+                        .canonicalize()
+                        .map_err(|error| Error(error.to_string()))?;
                     if !path.starts_with(&root) || !path.is_file() {
                         return Err(Error("audio clip is outside the root or not a file".into()));
                     }
@@ -142,12 +147,18 @@ mod tests {
         audio.render(&mut frames);
         assert!(frames.iter().flatten().any(|sample| sample.abs() > 0.001));
         for _ in 0..13 {
-            game.step(Input { right: true, ..Default::default() }).unwrap();
+            game.step(Input {
+                right: true,
+                ..Default::default()
+            })
+            .unwrap();
         }
         let report = audio.sync(&game).unwrap();
         assert_eq!(report.played_cues, 1);
         assert_eq!(report.stopped_emitters, 1);
-        definition.clips[0] = ClipDefinition::Wav { path: "../outside.wav".into() };
+        definition.clips[0] = ClipDefinition::Wav {
+            path: "../outside.wav".into(),
+        };
         assert!(definition.prepare(&root, &game).is_err());
     }
 }

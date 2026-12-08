@@ -86,7 +86,9 @@ impl Output {
         match self.commands.try_send(batch.clone()) {
             Ok(()) => Ok(true),
             Err(TrySendError::Full(_)) => Ok(false),
-            Err(TrySendError::Disconnected(_)) => Err(Error("audio command queue disconnected".into())),
+            Err(TrySendError::Disconnected(_)) => {
+                Err(Error("audio command queue disconnected".into()))
+            }
         }
     }
 
