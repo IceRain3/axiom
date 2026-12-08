@@ -331,3 +331,7 @@ Hierarchy is a required replaceable system role. Its resizable left panel lists 
 Right-click in Scene View or Hierarchy to open the shared Add Object menu. The separate native catalog offers Empty Object, 3D, 2D and Canvas categories. Native primitives and explicit empty nodes are saved in the project; Canvas is unavailable until a UI renderer exists.
 
 Inspector and Project Explorer are separate required replaceable roles. Inspector edits the selected object's name and local transform (rotation displayed in degrees, uniform scale) or shows selected resource metadata. Project Explorer browses actual resource folders and files in a resizable bottom panel. Folder double-click navigates; single-click on a file selects it. No import or destructive filesystem actions.
+
+## Orb Run sample game
+
+Open `assets/projects/orb-run.axiom.json` with the `assets` root in the editor. Collect three orbs and reach the green exit. Build the standalone desktop executable with `cargo build --locked -p axiom-project --features desktop --release --example orb_run`. See [standalone-game.md](docs/standalone-game.md) for verification and packaging.

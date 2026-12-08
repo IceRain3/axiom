@@ -32,6 +32,30 @@ jobs:
       - run: cargo run --locked -p axiom-project --features verification --release --example verify_core
       - run: cargo run --locked -p axiom-project --release --example native_arena
       - run: cargo run --locked -p axiom-project --release --example core_bench
+      - name: Build and verify Orb Run Windows executable
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          cargo build --locked -p axiom-project --features desktop --release --example orb_run
+          if ($LASTEXITCODE -ne 0) { throw "Orb Run build failed" }
+          $package = Join-Path $env:RUNNER_TEMP "axiom-orb-run"
+          New-Item -ItemType Directory -Force $package | Out-Null
+          Copy-Item target/release/examples/orb_run.exe (Join-Path $package "orb_run.exe")
+          Copy-Item LICENSE-MIT, LICENSE-APACHE $package
+          Push-Location $package
+          try {
+            .\orb_run.exe --verify
+            if ($LASTEXITCODE -ne 0) { throw "Orb Run standalone verification failed" }
+          } finally {
+            Pop-Location
+          }
+      - name: Upload Orb Run Windows executable
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@v4
+        with:
+          name: orb-run-Windows
+          path: ${{ runner.temp }}/axiom-orb-run
+          if-no-files-found: error
       - name: Audit standalone game dependencies
         shell: pwsh
         run: |
