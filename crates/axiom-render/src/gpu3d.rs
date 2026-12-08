@@ -254,7 +254,9 @@ impl GpuMesh {
         let payload_bytes = vertex_count * std::mem::size_of::<Vertex>()
             + indices.len() * std::mem::size_of::<u32>()
             + asset.map_or(4, |asset| asset.texture.rgba.len())
-            + asset.and_then(|asset| asset.normal_texture.as_ref()).map_or(4, |texture| texture.rgba.len())
+            + asset
+                .and_then(|asset| asset.normal_texture.as_ref())
+                .map_or(4, |texture| texture.rgba.len())
             + std::mem::size_of::<MaterialUniform>();
         let vertices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("Axiom mesh vertices"),
@@ -989,7 +991,9 @@ impl Renderer3d {
     /// Excludes render targets, instance buffers, driver padding and old
     /// resources still referenced by submitted GPU work.
     pub fn mesh_payload_bytes(&self) -> usize {
-        self.meshes.entries.values().fold(0usize, |total, mesh| total.saturating_add(mesh.payload_bytes))
+        self.meshes.entries.values().fold(0usize, |total, mesh| {
+            total.saturating_add(mesh.payload_bytes)
+        })
     }
 
     pub fn loaded_mesh_count(&self) -> usize {

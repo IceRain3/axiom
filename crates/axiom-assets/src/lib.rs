@@ -30,7 +30,11 @@ pub struct Vertex {
 
 impl Vertex {
     pub fn validate(&self) -> Result<()> {
-        if self.position.iter().chain(&self.normal).chain(&self.uv)
+        if self
+            .position
+            .iter()
+            .chain(&self.normal)
+            .chain(&self.uv)
             .any(|value| !value.is_finite() || value.abs() > 1e6)
             || self.normal.iter().map(|value| value * value).sum::<f32>() <= 1e-8
         {
@@ -49,10 +53,15 @@ pub struct Mesh {
 impl Mesh {
     /// Validate native geometry before transferring it to a renderer.
     pub fn validate(&self) -> Result<()> {
-        if self.vertices.is_empty() || self.vertices.len() > MAX_VERTICES
-            || self.indices.is_empty() || self.indices.len() > MAX_INDICES
+        if self.vertices.is_empty()
+            || self.vertices.len() > MAX_VERTICES
+            || self.indices.is_empty()
+            || self.indices.len() > MAX_INDICES
             || !self.indices.len().is_multiple_of(3)
-            || self.indices.iter().any(|&index| index as usize >= self.vertices.len())
+            || self
+                .indices
+                .iter()
+                .any(|&index| index as usize >= self.vertices.len())
         {
             return Err(Error("invalid triangle mesh topology or limits".into()));
         }
@@ -64,8 +73,14 @@ impl Mesh {
 
     /// Logical vertex and index bytes, excluding allocation overhead.
     pub fn payload_bytes(&self) -> usize {
-        self.vertices.len().saturating_mul(std::mem::size_of::<Vertex>())
-            .saturating_add(self.indices.len().saturating_mul(std::mem::size_of::<u32>()))
+        self.vertices
+            .len()
+            .saturating_mul(std::mem::size_of::<Vertex>())
+            .saturating_add(
+                self.indices
+                    .len()
+                    .saturating_mul(std::mem::size_of::<u32>()),
+            )
     }
 }
 
@@ -236,8 +251,14 @@ impl Asset {
 
     /// Logical decoded payload; excludes paths, metadata and allocator overhead.
     pub fn payload_bytes(&self) -> usize {
-        self.mesh.payload_bytes().saturating_add(self.texture.rgba.len())
-            .saturating_add(self.normal_texture.as_ref().map_or(0, |texture| texture.rgba.len()))
+        self.mesh
+            .payload_bytes()
+            .saturating_add(self.texture.rgba.len())
+            .saturating_add(
+                self.normal_texture
+                    .as_ref()
+                    .map_or(0, |texture| texture.rgba.len()),
+            )
     }
 
     fn info(&self, id: u32) -> AssetInfo {
@@ -324,7 +345,9 @@ impl AssetStore {
     /// Payload of current cache-owned bundles only; outstanding old Arc
     /// readers are not tracked and may keep additional allocations alive.
     pub fn resident_payload_bytes(&self) -> usize {
-        self.entries.values().fold(0usize, |total, asset| total.saturating_add(asset.payload_bytes()))
+        self.entries.values().fold(0usize, |total, asset| {
+            total.saturating_add(asset.payload_bytes())
+        })
     }
 
     fn decode(root: &Path, path: &Path) -> Result<Arc<Asset>> {
@@ -347,7 +370,12 @@ impl AssetStore {
         } else {
             None
         };
-        let asset = Asset { mesh, texture, normal_texture, material };
+        let asset = Asset {
+            mesh,
+            texture,
+            normal_texture,
+            material,
+        };
         asset.validate()?;
         Ok(Arc::new(asset))
     }
@@ -431,12 +459,25 @@ mod tests {
     fn native_bundle_validation_rejects_bad_geometry_and_textures() {
         let mut asset = Asset {
             mesh: Mesh {
-                vertices: vec![Vertex { position: [0.0; 3], normal: [0.0, 1.0, 0.0], uv: [0.0; 2] }; 3],
+                vertices: vec![
+                    Vertex {
+                        position: [0.0; 3],
+                        normal: [0.0, 1.0, 0.0],
+                        uv: [0.0; 2]
+                    };
+                    3
+                ],
                 indices: vec![0, 1, 2],
             },
             texture: Texture::white(),
             normal_texture: None,
-            material: Manifest { mesh: "native".into(), texture: "native".into(), tint: [1.0; 4], pbr: None, normal_map: None },
+            material: Manifest {
+                mesh: "native".into(),
+                texture: "native".into(),
+                tint: [1.0; 4],
+                pbr: None,
+                normal_map: None,
+            },
         };
         assert!(asset.validate().is_ok());
         assert_eq!(asset.payload_bytes(), 3 * 32 + 3 * 4 + 4);
@@ -452,7 +493,11 @@ mod tests {
         asset.texture.rgba.pop();
         assert!(asset.validate().is_err());
         asset.texture = Texture::white();
-        asset.material.normal_map = Some(NormalMap { texture: "normal".into(), strength: 0.0, flip_y: false });
+        asset.material.normal_map = Some(NormalMap {
+            texture: "normal".into(),
+            strength: 0.0,
+            flip_y: false,
+        });
         assert!(asset.validate().is_err());
         asset.normal_texture = Some(Texture::white());
         assert!(asset.validate().is_ok());
