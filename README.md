@@ -47,7 +47,7 @@ The position will be approximately [60, 0]. See [the local protocol](docs/protoc
 
 ## Development status
 
-**Pre-alpha / v0.77 Builder and Runtime.** The engine now has a model-independent agent session loop, exact command permissions, filtered context, event logs, independent finish checks and a replaceable model interface. An optional HTTP adapter supports compatible Chat Completions endpoints. The runtime and core have no model dependency.
+**Pre-alpha / v0.77.1 Native project dialogs.** The engine now has a model-independent agent session loop, exact command permissions, filtered context, event logs, independent finish checks and a replaceable model interface. An optional HTTP adapter supports compatible Chat Completions endpoints. The runtime and core have no model dependency.
 
 Try the scripted agent offline (PowerShell):
 
@@ -187,6 +187,8 @@ cargo run -p axiom-physics --release --example physics_queries
 Read-only raycast, sphere overlap and sphere cast queries are exposed to native Rust and reflected commands. See [physics queries](docs/physics.md#v028-physics-queries).
 
 ## Project snapshots
+
+The default editor uses native Open and Save dialogs and the `.ascene` filename extension. The JSON snapshot contents remain unchanged; existing `.axiom.json` files can still be opened.
 
 Save new project in the desktop editor writes one versioned authoring snapshot, including scene, visual settings, game rules, animation and camera. Reopen with `cargo run -p axiom-editor --bin axiom-editor-legacy --features desktop --release -- assets --project edited.axiom.json`. Asset files remain in the explicitly supplied root. The native `axiom-project` crate also validates and roundtrips snapshots without desktop, GPU, audio output or a model:
 
@@ -334,6 +336,6 @@ Inspector and Project Explorer are separate required replaceable roles. Inspecto
 
 ## Orb Run sample game
 
-Open `assets/projects/orb-run.axiom.json` with the `assets` root in the editor. Collect three orbs and reach the green exit. Build the standalone desktop executable with `cargo build --locked -p axiom-project --features desktop --release --example orb_run`. See [standalone-game.md](docs/standalone-game.md) for verification and packaging.
+Open `assets/projects/orb-run.ascene` with the `assets` root in the editor. Collect three orbs and reach the green exit. Build the standalone desktop executable with `cargo build --locked -p axiom-project --features desktop --release --example orb_run`. See [standalone-game.md](docs/standalone-game.md) for verification and packaging.
 
 File > Build Project packages the current authoring snapshot as a standalone generic player, with only its referenced assets. Scene View Play/Stop runs the same serialized game rules inside the viewport. See [standalone-game.md](docs/standalone-game.md).

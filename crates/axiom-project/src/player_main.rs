@@ -9,7 +9,13 @@ fn main() -> Result<()> {
         .parent()
         .ok_or_else(|| Error("missing executable directory".into()))?;
     let root = directory.join("assets");
-    let project = Project::load(&directory.join("project.axiom.json"))?;
+    let path = directory.join("project.ascene");
+    let path = if path.exists() {
+        path
+    } else {
+        directory.join("project.axiom.json")
+    };
+    let project = Project::load(&path)?;
     let mut runtime = project.start_portable_game(&root)?;
     match std::env::args_os().skip(1).collect::<Vec<_>>().as_slice() {
         [] => DesktopGame::new(&root, runtime, project.desktop_settings())?

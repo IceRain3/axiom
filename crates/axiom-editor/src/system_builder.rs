@@ -105,7 +105,7 @@ fn stage(project: &Project, root: &Path, directory: &Path) -> Result<()> {
         std::fs::copy(source, output).map_err(io)?;
     }
     let validated = project.validate_assets(&dest)?;
-    project.save_new(&directory.join("project.axiom.json"), &validated)
+    project.save_new(&directory.join("project.ascene"), &validated)
 }
 
 fn run_command(command: &mut Command, label: &str) -> Result<()> {
@@ -194,13 +194,13 @@ mod tests {
     #[test]
     fn package_preserves_edited_snapshot_and_builtin_assets() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
-        let mut project = Project::load(&root.join("projects/orb-run.axiom.json")).unwrap();
+        let mut project = Project::load(&root.join("projects/orb-run.ascene")).unwrap();
         project.scene.nodes[0].name = "Unsaved player edit".into();
         let directory =
             std::env::temp_dir().join(format!("axiom-builder-test-{}", std::process::id()));
         std::fs::create_dir(&directory).unwrap();
         let result = stage(&project, &root, &directory);
-        let loaded = Project::load(&directory.join("project.axiom.json"));
+        let loaded = Project::load(&directory.join("project.ascene"));
         let _ = std::fs::remove_dir_all(&directory);
         result.unwrap();
         assert_eq!(loaded.unwrap().scene, project.scene);

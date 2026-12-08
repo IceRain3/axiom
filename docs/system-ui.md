@@ -6,7 +6,7 @@ Launch the default authoring application:
 cargo run --locked -p axiom-editor --features desktop --release
 ```
 
-The window is intentionally empty except for a menu and status bar. File contains Open Project, Save Project and Settings (Russian labels). About contains the AXIOM version and a clickable repository link. The in-app bounded file picker lists directories and JSON files and permits direct absolute or relative paths. Open asks for the explicit resource root (defaults to the repository assets directory when available). A project is loaded and its assets validated before the active session is replaced. Save writes a new .axiom.json snapshot through Project::save_new; it refuses to overwrite an existing file. An empty initial project can be saved and reopened. Settings applies a light/dark theme and UI zoom for the current process only; no settings file is written. The browser link uses the fixed repository URL and the OS application association.
+The window is intentionally empty except for a menu and status bar. File contains Open Project, Save Project and Settings (Russian labels). About contains the AXIOM version and a clickable repository link. Open and Save use the operating system file dialogs (revised in v0.77.1). Open uses the current resource root, and offers a native folder picker if a readable snapshot fails validation. The default filter accepts .ascene and legacy .axiom.json files. A project is loaded and its assets validated before the active session is replaced. Save writes a new .ascene snapshot through Project::save_new; it refuses to overwrite an existing file. An empty initial project can be saved and reopened. Settings applies a light/dark theme and UI zoom for the current process only; no settings file is written. The browser link uses the fixed repository URL and the OS application association.
 
 ## Native role contract
 
@@ -53,3 +53,7 @@ Select a node in Hierarchy or Scene View to edit its name (Enter or focus loss),
 ## Builder and Runtime (v0.77)
 
 File > Build Project (Russian menu) builds the current session, including unsaved committed Inspector edits, into a new builds/game-* folder in the trusted engine checkout. The editor remains responsive while Cargo runs locally. Status reports the verified executable path or an error. Builder is required and replaceable. Play in Scene View starts the current project in the viewport; click the viewport for WASD, R resets, Escape or Stop exits. Score/victory appear only during play. Grid and authoring selection overlays are hidden during play. Changing the authored scene or opening another project stops the preview; simulation never changes the authored snapshot. Rules v1/v2 are supported; no custom native-code linking, rule authoring UI or new game HUD.
+
+## Native project dialogs (v0.77.1)
+
+Open and Save invoke native platform dialogs through the desktop-only tinyfiledialogs binding. Save adds `.ascene` when needed and retains the existing no-overwrite contract; cancel does not change the session. The version-1 JSON content and validation are unchanged, and legacy `.axiom.json` snapshots still open. Linux requires an available graphical dialog helper (such as Zenity or KDialog); physical dialog behavior must be checked on the target OS. The standalone player also accepts older packages containing `project.axiom.json`.

@@ -36,7 +36,7 @@ impl Plugin for SystemUi {
 }
 
 pub fn provider() -> Result<Provider<'static>> {
-    Provider::new(SystemUi, UI_REVISION, "system_ui", 8, UI_REQUIREMENTS)
+    Provider::new(SystemUi, UI_REVISION, "system_ui", 9, UI_REQUIREMENTS)
 }
 
 fn run(app: &mut Application) -> Result<()> {
@@ -85,76 +85,51 @@ enum FileMode {
     Save,
 }
 
-struct FileDialog {
-    mode: FileMode,
-    path: String,
-    root: String,
-    directory: PathBuf,
-    entries: Vec<(PathBuf, bool)>,
-    warning: String,
+const SCENE_FILTER: &[&str] = &["*.ascene"];
+const OPEN_FILTER: &[&str] = &["*.ascene", "*.axiom.json"];
+
+/// Only the filename changes; Project's existing JSON serializer is untouched.
+fn scene_save_path(path: &Path) -> PathBuf {
+    if path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("ascene"))
+    {
+        return path.to_path_buf();
+    }
+    let Some(name) = path.file_name() else {
+        return path.to_path_buf();
+    };
+    let mut name = name.to_os_string();
+    if path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
+        && Path::new(path.file_stem().unwrap_or_default())
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("axiom"))
+    {
+        return path.with_extension("").with_extension("ascene");
+    }
+    name.push(".ascene");
+    path.with_file_name(name)
 }
 
-impl FileDialog {
-    fn new(mode: FileMode, session: &ProjectSession) -> Self {
-        let directory = session
-            .path()
-            .and_then(Path::parent)
-            .map(Path::to_path_buf)
-            .or_else(|| std::env::current_dir().ok())
-            .unwrap_or_else(|| session.root().to_path_buf());
-        let path = if mode == FileMode::Save {
-            directory.join("project.axiom.json").display().to_string()
-        } else {
-            String::new()
-        };
-        let mut dialog = Self {
-            mode,
-            path,
-            root: session.root().display().to_string(),
-            directory,
-            entries: Vec::new(),
-            warning: String::new(),
-        };
-        dialog.refresh();
-        dialog
+/// Native dialogs are synchronous and called only on the UI thread.
+/// Fixed initial names avoid passing project-controlled text to OS helpers.
+fn choose_project(mode: FileMode) -> Option<PathBuf> {
+    match mode {
+        FileMode::Open => tinyfiledialogs::open_file_dialog(
+            "Открыть проект",
+            "",
+            Some((OPEN_FILTER, "AXIOM scenes (*.ascene; *.axiom.json)")),
+        ),
+        FileMode::Save => tinyfiledialogs::save_file_dialog_with_filter(
+            "Сохранить проект",
+            "project.ascene",
+            SCENE_FILTER,
+            "AXIOM scene (*.ascene)",
+        ),
     }
-
-    fn refresh(&mut self) {
-        self.entries.clear();
-        self.warning.clear();
-        match std::fs::read_dir(&self.directory) {
-            Ok(entries) => {
-                for (index, entry) in entries.enumerate() {
-                    if index >= 512 {
-                        self.warning =
-                            "Показаны первые 512 записей. Можно ввести путь вручную.".into();
-                        break;
-                    }
-                    if let Ok(entry) = entry {
-                        let path = entry.path();
-                        if let Ok(kind) = entry.file_type() {
-                            if kind.is_dir()
-                                || (kind.is_file()
-                                    && path
-                                        .extension()
-                                        .is_some_and(|ext| ext.eq_ignore_ascii_case("json")))
-                            {
-                                self.entries.push((path, kind.is_dir()));
-                            }
-                        }
-                    }
-                }
-                self.entries
-                    .sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-            }
-            Err(error) => self.warning = error.to_string(),
-        }
-    }
-
-    fn navigate(&mut self, path: PathBuf) {
-        self.directory = path;
-        self.refresh();
-    }
+    .map(PathBuf::from)
 }
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
@@ -166,7 +141,6 @@ enum SettingsPage {
 
 struct Menu {
     build_job: Option<BuildJob>,
-    file: Option<FileDialog>,
     settings: bool,
     settings_page: SettingsPage,
     plugin_error: String,
@@ -179,7 +153,6 @@ impl Default for Menu {
     fn default() -> Self {
         Self {
             build_job: None,
-            file: None,
             settings: false,
             settings_page: SettingsPage::General,
             plugin_error: String::new(),
@@ -237,12 +210,12 @@ impl Menu {
             egui::menu::bar(ui, |ui| {
                 ui.menu_button("Файл", |ui| {
                     if ui.button("Открыть проект").clicked() {
-                        self.file = Some(FileDialog::new(FileMode::Open, session));
                         ui.close_menu();
+                        self.project_dialog(FileMode::Open, session);
                     }
                     if ui.button("Сохранить проект").clicked() {
-                        self.file = Some(FileDialog::new(FileMode::Save, session));
                         ui.close_menu();
+                        self.project_dialog(FileMode::Save, session);
                     }
                     if ui
                         .add_enabled(
@@ -312,7 +285,6 @@ impl Menu {
                 ui.label("Scene View недоступен. Настройки и проекты остаются доступны.");
             }
         });
-        self.file_dialog(ctx, session);
     }
 
     /// The settings window has its own native surface and egui context.
@@ -438,104 +410,42 @@ impl Menu {
         }
     }
 
-    fn file_dialog(&mut self, ctx: &egui::Context, session: &mut ProjectSession) {
-        let Some(dialog) = &mut self.file else {
+    fn project_dialog(&mut self, mode: FileMode, session: &mut ProjectSession) {
+        let Some(path) = choose_project(mode) else {
             return;
         };
-        let mut open = true;
-        let mut done = false;
-        let mut navigate = None;
-        let title = if dialog.mode == FileMode::Open {
-            "Открыть проект"
-        } else {
-            "Сохранить проект"
-        };
-        egui::Window::new(title)
-            .id(egui::Id::new("project_file_dialog"))
-            .open(&mut open)
-            .collapsible(false)
-            .default_width(540.0)
-            .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    if ui.button("Вверх").clicked() {
-                        navigate = dialog.directory.parent().map(Path::to_path_buf);
-                    }
-                    if ui.button("Обновить").clicked() {
-                        dialog.refresh();
-                    }
-                    ui.label(dialog.directory.display().to_string());
-                });
-                egui::ScrollArea::vertical()
-                    .max_height(240.0)
-                    .show(ui, |ui| {
-                        for (path, directory) in &dialog.entries {
-                            let name = path.file_name().unwrap_or_default().to_string_lossy();
-                            let label = if *directory {
-                                format!("[{name}]")
+        let result = match mode {
+            FileMode::Open => {
+                let root = session.root().to_path_buf();
+                match session.open(&path, &root) {
+                    Ok(()) => Ok(()),
+                    Err(error) => {
+                        // A valid document may refer to a different resource root.
+                        // Invalid JSON never prompts for a resource directory.
+                        if axiom_project::Project::load(&path).is_ok() {
+                            if let Some(root) = tinyfiledialogs::select_folder_dialog(
+                                "Выберите корневую папку ресурсов",
+                                "",
+                            ) {
+                                session.open(&path, Path::new(&root))
                             } else {
-                                name.into_owned()
-                            };
-                            if ui.selectable_label(false, label).clicked() {
-                                if *directory {
-                                    navigate = Some(path.clone());
-                                } else {
-                                    dialog.path = path.display().to_string();
-                                }
+                                Err(error)
                             }
-                        }
-                    });
-                if !dialog.warning.is_empty() {
-                    ui.label(&dialog.warning);
-                }
-                ui.label("Путь к проекту (.axiom.json)");
-                ui.add(egui::TextEdit::singleline(&mut dialog.path).desired_width(f32::INFINITY));
-                if dialog.mode == FileMode::Open {
-                    ui.label("Корневая папка ресурсов");
-                    ui.add(
-                        egui::TextEdit::singleline(&mut dialog.root).desired_width(f32::INFINITY),
-                    );
-                } else {
-                    ui.label("Сохранение в новый файл. Существующие файлы не перезаписываются.");
-                }
-                ui.horizontal(|ui| {
-                    if ui
-                        .add_enabled(!dialog.path.trim().is_empty(), egui::Button::new(title))
-                        .clicked()
-                    {
-                        let path = PathBuf::from(dialog.path.trim());
-                        let path = if path.is_absolute() {
-                            path
                         } else {
-                            dialog.directory.join(path)
-                        };
-                        let result = if dialog.mode == FileMode::Open {
-                            session.open(&path, Path::new(dialog.root.trim()))
-                        } else {
-                            session.save_new(&path)
-                        };
-                        match result {
-                            Ok(()) => {
-                                self.status = if dialog.mode == FileMode::Open {
-                                    "Проект открыт".into()
-                                } else {
-                                    "Проект сохранён".into()
-                                };
-                                done = true;
-                            }
-                            Err(error) => dialog.warning = format!("Ошибка: {error}"),
+                            Err(error)
                         }
                     }
-                    if ui.button("Отмена").clicked() {
-                        done = true;
-                    }
-                });
-            });
-        if let Some(path) = navigate {
-            dialog.navigate(path);
-        }
-        if done || !open {
-            self.file = None;
-        }
+                }
+            }
+            FileMode::Save => session.save_new(&scene_save_path(&path)),
+        };
+        self.status = match result {
+            Ok(()) => match mode {
+                FileMode::Open => "Проект открыт".into(),
+                FileMode::Save => "Проект сохранён".into(),
+            },
+            Err(error) => format!("Ошибка: {error}"),
+        };
     }
 }
 
@@ -1037,6 +947,20 @@ impl ApplicationHandler for Desktop<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scene_extension_is_normalized_without_losing_filename() {
+        for (input, expected) in [
+            ("project", "project.ascene"),
+            ("project.ascene", "project.ascene"),
+            ("project.ASCENE", "project.ASCENE"),
+            ("project.axiom.json", "project.ascene"),
+            ("project.v2", "project.v2.ascene"),
+            ("folder/Моя сцена", "folder/Моя сцена.ascene"),
+        ] {
+            assert_eq!(scene_save_path(Path::new(input)), PathBuf::from(expected));
+        }
+    }
 
     #[test]
     fn selected_ui_has_the_expected_role_and_requirements() {

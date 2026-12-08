@@ -209,7 +209,7 @@ impl Desktop {
             asset_choices: false,
             status: "Scene loaded".into(),
             save_path: "edited-scene.json".into(),
-            project_path: "edited.axiom.json".into(),
+            project_path: "edited.ascene".into(),
             angle: 0.7,
             elevation: 0.48,
             distance: 19.0,

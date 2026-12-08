@@ -4,7 +4,7 @@ use axiom_game::{runtime::GameRuntime, FIXED_DT};
 use axiom_project::Project;
 use std::path::{Path, PathBuf};
 
-const PROJECT: &[u8] = include_bytes!("../../../assets/projects/orb-run.axiom.json");
+const PROJECT: &[u8] = include_bytes!("../../../assets/projects/orb-run.ascene");
 
 fn check(condition: bool, message: &str) -> Result<()> {
     if !condition {

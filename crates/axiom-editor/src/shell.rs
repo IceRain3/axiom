@@ -642,11 +642,13 @@ mod tests {
         let mut fresh = ProjectSession::new(&root.0).unwrap();
         fresh.open(&path, &root.0).unwrap();
         assert_eq!(fresh.project().version, 1);
-        fresh.save_new(&root.0.join("copy.axiom.json")).unwrap();
+        fresh.save_new(&root.0.join("copy.ascene")).unwrap();
         assert_eq!(
-            std::fs::read(root.0.join("copy.axiom.json")).unwrap(),
+            std::fs::read(root.0.join("copy.ascene")).unwrap(),
             bytes
         );
+        fresh.open(&root.0.join("copy.ascene"), &root.0).unwrap();
+        assert_eq!(fresh.project().version, 1);
     }
 
     struct CustomUi;

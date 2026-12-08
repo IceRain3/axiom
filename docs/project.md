@@ -4,17 +4,17 @@ The version-1 JSON project is a portable authoring document, not a packaged exec
 
 ## Save and reopen
 
-Open the editor normally, edit the scene or visual settings, then use Save new project in the bottom status panel. The default destination is edited.axiom.json. Choose a new filename if one already exists. Standalone scene Save new file and appearance saves still work independently; project saving does not update the standalone scene's saved baseline or clear undo history.
+Open the editor normally, edit the scene or visual settings, then use Save new project in the bottom status panel. The default destination is edited.ascene. Choose a new filename if one already exists. Standalone scene Save new file and appearance saves still work independently; project saving does not update the standalone scene's saved baseline or clear undo history.
 
 ```powershell
-cargo run -p axiom-editor --features desktop --release -- assets --project edited.axiom.json
+cargo run -p axiom-editor --features desktop --release -- assets --project edited.ascene
 ```
 
 Project reopen restores authored values, not the history or current play state. Revision resets to zero; allocated node IDs remain reserved using the saved watermark. Animation starts stopped. For noninteractive authoring tests, specify a new output file on the host command line. The final committed authoring state is written after normal window exit (not after a renderer error):
 
 ```powershell
-'{"id":1,"method":"call","command":"live.edit_scene","input":{"expected_revision":0,"edits":[{"type":"add","name":"Saved sphere","asset":"materials/pbr-0-0.json","transform":{"translation":[4,2,0],"rotation":[0,0,0],"scale":1.5}}]}}' | cargo run -p axiom-editor --features desktop --release -- assets assets/scenes/materials.json --project-output demo-project.axiom.json --control-stdio
-cargo run -p axiom-editor --features desktop --release -- assets --project demo-project.axiom.json
+'{"id":1,"method":"call","command":"live.edit_scene","input":{"expected_revision":0,"edits":[{"type":"add","name":"Saved sphere","asset":"materials/pbr-0-0.json","transform":{"translation":[4,2,0],"rotation":[0,0,0],"scale":1.5}}]}}' | cargo run -p axiom-editor --features desktop --release -- assets assets/scenes/materials.json --project-output demo-project.ascene --control-stdio
+cargo run -p axiom-editor --features desktop --release -- assets --project demo-project.ascene
 ```
 
 Place --project-output after scene/rules/lighting/appearance/animation arguments and before trailing boolean flags. The project input form accepts its saved settings, not --hdr/--ibl overrides. A host-selected output is also supported on reopen. No remote file command, automatic overwrite, autosave or in-place project reload. Saving is explicit synchronous host I/O (at button click or after the event loop); ordinary frames do not save or serialize the project. A failed write may leave a partial new file. Check the console/status for success. Save-on-exit is opt-in and persists only committed state, even if a preview is active; a successful individual command is not disk persistence.
@@ -29,8 +29,8 @@ The existing version-1 format is unchanged. `axiom_project::{Project, View, Visu
 
 ```powershell
 cargo test -p axiom-project
-cargo run -p axiom-cli --features project -- project validate assets edited.axiom.json
-cargo run -p axiom-cli --features project -- project roundtrip assets edited.axiom.json copy.axiom.json
+cargo run -p axiom-cli --features project -- project validate assets edited.ascene
+cargo run -p axiom-cli --features project -- project roundtrip assets edited.ascene copy.ascene
 ```
 
 Validation reports node and material counts as JSON. Roundtrip refuses an existing output, checks asset data before writing and keeps the original file unchanged. These are explicit local host CLI operations, not agent-exposed file commands. Missing or invalid assets, incompatible normal-map settings and invalid scene, rules or animation fail with a nonzero exit code. This does not save runtime entities, mixer voices, input maps or arbitrary plugin state.
@@ -41,7 +41,7 @@ Project::from_scene creates an authoring snapshot with the scene, high-water mar
 
 ```powershell
 cargo run -p axiom-project --features desktop --release --example play_project
-cargo run -p axiom-project --features desktop --release --example play_project -- assets edited.axiom.json
+cargo run -p axiom-project --features desktop --release --example play_project -- assets edited.ascene
 ```
 
 With no arguments the example constructs the bundled Gate project in memory. WASD moves, Space pauses, R resets, Escape exits. With a saved project, game rules must be present. The saved authoring camera is used as the current static game view; a gameplay camera controller is future work. Audio-device output is not yet attached to this window. Startup currently validates assets, then loads the used bundles again into the desktop host; this is bounded setup I/O, not frame-loop work. Tests verify manifest defaults and mapping of visual settings without GPU. Hardware verification remains necessary.
@@ -51,3 +51,5 @@ The optional desktop-audio feature supports an explicit AudioDefinition sidecar 
 ## Runtime preflight (v0.66)
 
 A project with game rules validates its animation through GameSetup, rejecting a clip that affects a physics body or its ancestors at save/open rather than only when play begins. Animation-only authoring documents retain ordinary clip validation. Additional native spawn assets selected by a setup callback are decoded under the explicit root before GameRuntime plugin composition and lifecycle Start. Project-stored assets retain their existing material validation.
+
+The default System UI uses native file dialogs and `.ascene` filenames (v0.77.1). This is only an extension change; the versioned JSON schema and support for legacy filenames are unchanged.

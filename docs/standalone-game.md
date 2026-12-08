@@ -36,7 +36,7 @@ On each OS CI stages only the minimal assets, copies the headless release binary
 
 ## Orb Run sample (v0.76)
 
-Open assets/projects/orb-run.axiom.json in the current editor, with assets as the resource root. The scene uses only native built-in mesh assets and declarative Rust runtime rules. Collect all three golden orbs and then reach the green exit. WASD moves, Space pauses, R resets, Esc exits. Score and victory appear in the native game window title; there is no HUD or editor UI dependency.
+Open assets/projects/orb-run.ascene in the current editor, with assets as the resource root. The scene uses only native built-in mesh assets and declarative Rust runtime rules. Collect all three golden orbs and then reach the green exit. WASD moves, Space pauses, R resets, Esc exits. Score and victory appear in the native game window title; there is no HUD or editor UI dependency.
 
 From the repository root:
 
@@ -50,4 +50,4 @@ The desktop executable embeds the checked-in project and all its meshes are gene
 
 ## Generic project Builder (v0.77)
 
-File > Build Project takes an immutable snapshot of the current editor project, not the Orb Run example. The local Builder invokes the trusted checkout's Cargo with --locked --offline and builds the axiom-player binary, copies validated manifest dependencies into assets (built-in resources require no files), saves project.axiom.json and executes Game.exe --verify before reporting success. Copy the entire builds/game-* directory to distribute; Game.exe resolves its data relative to itself, regardless of working directory. The authoring machine needs the pinned Rust/Cargo toolchain, engine checkout and cached dependencies; the recipient does not. Portable serialized rules v1/v2 are supported; custom native v3 games need their own linked executable. Physical GPU play and OS libraries/drivers remain necessary. The builder does not mutate or overwrite the open project. No installer or signing.
+File > Build Project takes an immutable snapshot of the current editor project, not the Orb Run example. The local Builder invokes the trusted checkout's Cargo with --locked --offline and builds the axiom-player binary, copies validated manifest dependencies into assets (built-in resources require no files), saves project.ascene and executes Game.exe --verify before reporting success. Copy the entire builds/game-* directory to distribute; Game.exe resolves its data relative to itself, regardless of working directory. The authoring machine needs the pinned Rust/Cargo toolchain, engine checkout and cached dependencies; the recipient does not. Portable serialized rules v1/v2 are supported; custom native v3 games need their own linked executable. Physical GPU play and OS libraries/drivers remain necessary. The builder does not mutate or overwrite the open project. No installer or signing.
