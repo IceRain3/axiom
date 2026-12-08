@@ -273,3 +273,5 @@ See [core-closeout.md](docs/core-closeout.md) for the finite v0.65–v0.70 plan,
 - [x] v0.72 implementation: categorized Settings window, real authoring plugin inventory, locked system roles, persisted optional provider selection with dependency validation and restart semantics. CI required. No optional providers shipped yet.
 
 - [x] v0.72.1 implementation: separate native settings window and full available-area plugin list. Direct main publication requested; CI/hardware checks not performed before publication.
+
+- [x] v0.73 implementation: required Scene View role, perspective renderer, grid/axes, navigation, native project cube creation and mesh/material display. Direct main publication requested; CI and physical acceptance pending.

@@ -47,7 +47,7 @@ The position will be approximately [60, 0]. See [the local protocol](docs/protoc
 
 ## Development status
 
-**Pre-alpha / v0.72.1 Native Settings Window.** The engine now has a model-independent agent session loop, exact command permissions, filtered context, event logs, independent finish checks and a replaceable model interface. An optional HTTP adapter supports compatible Chat Completions endpoints. The runtime and core have no model dependency.
+**Pre-alpha / v0.73 Scene View.** The engine now has a model-independent agent session loop, exact command permissions, filtered context, event logs, independent finish checks and a replaceable model interface. An optional HTTP adapter supports compatible Chat Completions endpoints. The runtime and core have no model dependency.
 
 Try the scripted agent offline (PowerShell):
 
@@ -323,3 +323,5 @@ The default editor opens an empty native window with File and About menus (Russi
 Settings now has General and Plugins sections. The inventory includes only host-declared providers; required system roles are always enabled and locked, optional native providers use saved restart-time selection. See [system-ui.md](docs/system-ui.md).
 
 Settings opens in a separate native, resizable top-level window. Its plugin list fills the remaining client area and scrolls only when necessary. Closing Settings does not close the editor.
+
+Scene View is the required replaceable native scene_view role. The default editor shows a perspective 3D scene, world grid and axes, orbit/pan/zoom, Home and + Cube. Project objects and asset materials are rendered through Renderer3d; cubes are saved in the actual Project snapshot. Settings remains a separate native window. Only main is used for new development; the old branch can be deleted after its identical head is confirmed.

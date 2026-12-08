@@ -22,6 +22,6 @@ Complete and verify the native engine foundation before expanding the authoring 
 
 ## Git workflow
 
-Maintain at most two persistent project branches: `main` and one shared development branch. Reuse the existing development branch across milestones; do not create a branch per version or small change. Publish verified changes to main without force pushes. Prefer a working end-to-end game runtime over version-count targets or speculative feature expansion.
+Maintain only the persistent `main` branch. The maintainer explicitly requests direct publication of authoring plugin increments to main. Do not create additional branches or force push. CI remains enabled and failures must be reported and repaired. Native static Rust plugins are not process-isolated; direct publication is not proof of safe loading. Prefer a working end-to-end game runtime over version-count targets or speculative feature expansion.
 
 The maintainer explicitly authorized the first authoring system plugin before physical core acceptance was recorded. Keep the v0.70 hardware gate open; do not claim it passed. v0.71 is the System UI preview. Preserve the legacy validation host as a separate binary and use the native role contract for the new host. Implement only the agreed UI/menu scope; additional tools require their own contracts.

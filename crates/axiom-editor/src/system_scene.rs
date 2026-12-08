@@ -1,0 +1,276 @@
+//! Replaceable Scene View provider. Native rendering and camera navigation.
+use crate::shell::{ProjectSession, PROJECT_REVISION, PROJECT_ROLE};
+use axiom_assets::AssetStore;
+use axiom_core::{Error, Plugin, PluginContext, Provider, Requirement, Result};
+use axiom_render::{
+    gpu3d::Renderer3d,
+    scene3d::{Camera3d, Instance3d},
+    shadows::ShadowSettings,
+};
+use glam::{Mat4, Vec3};
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::sync::Arc;
+use winit::window::Window;
+
+pub const SCENE_ROLE: &str = "scene_view";
+pub const SCENE_REVISION: u32 = 1;
+pub static SCENE_REQUIREMENTS: [Requirement; 1] = [Requirement::new(PROJECT_ROLE, PROJECT_REVISION)];
+
+pub type Overlay<'a> = dyn FnMut(
+    &wgpu::Device,
+    &wgpu::Queue,
+    &mut wgpu::CommandEncoder,
+    &wgpu::TextureView,
+) + 'a;
+
+/// The native UI hosts a replaceable scene surface. A provider owns its GPU
+/// resources and view state; project objects live only in ProjectSession.
+pub trait SceneView {
+    fn ui(&mut self, ui: &mut egui::Ui, session: &mut ProjectSession);
+    fn device(&self) -> &wgpu::Device;
+    fn queue(&self) -> &wgpu::Queue;
+    fn format(&self) -> wgpu::TextureFormat;
+    fn size(&self) -> [u32; 2];
+    fn resize(&mut self, width: u32, height: u32);
+    fn render(&mut self, pixels_per_point: f32, overlay: &mut Overlay<'_>) -> Result<bool>;
+}
+
+#[derive(Clone, Copy)]
+pub struct SceneDriver {
+    pub create: fn(Arc<Window>) -> Result<Box<dyn SceneView>>,
+}
+
+pub struct SystemScene;
+impl Plugin for SystemScene {
+    fn name(&self) -> &'static str { SCENE_ROLE }
+    fn dependencies(&self) -> &'static [&'static str] { &[PROJECT_ROLE] }
+    fn build(&self, context: &mut PluginContext) -> Result<()> {
+        context.service(SceneDriver { create: |window| Ok(Box::new(Viewport::new(window)?)) })
+    }
+}
+
+pub fn provider() -> Result<Provider<'static>> {
+    Provider::new(SystemScene, SCENE_REVISION, "system_scene", 1, &SCENE_REQUIREMENTS)
+}
+
+#[derive(Clone, Copy)]
+struct Orbit {
+    target: Vec3,
+    yaw: f32,
+    pitch: f32,
+    distance: f32,
+}
+
+impl Default for Orbit {
+    fn default() -> Self {
+        Self { target: Vec3::ZERO, yaw: 0.7, pitch: 0.45, distance: 18.0 }
+    }
+}
+
+impl Orbit {
+    fn camera(self) -> Camera3d {
+        let direction = Vec3::new(self.yaw.sin() * self.pitch.cos(), self.pitch.sin(), self.yaw.cos() * self.pitch.cos());
+        Camera3d { eye: (self.target + direction * self.distance).to_array(), target: self.target.to_array(), fov_degrees: 50.0 }
+    }
+
+    fn rotate(&mut self, dx: f32, dy: f32) {
+        self.yaw = (self.yaw - dx * 0.008).rem_euclid(std::f32::consts::TAU);
+        self.pitch = (self.pitch + dy * 0.008).clamp(-1.54, 1.54);
+    }
+
+    fn zoom(&mut self, delta: f32) {
+        self.distance = (self.distance * (-delta * 0.004).exp()).clamp(0.5, 500.0);
+    }
+
+    fn pan(&mut self, dx: f32, dy: f32, height: f32) {
+        let camera = self.camera();
+        let forward = (self.target - Vec3::from_array(camera.eye)).normalize();
+        let right = forward.cross(Vec3::Y).normalize();
+        let up = right.cross(forward);
+        let scale = 2.0 * self.distance * (25.0_f32.to_radians()).tan() / height.max(1.0);
+        self.target = (self.target + (-right * dx + up * dy) * scale).clamp(Vec3::splat(-100000.0), Vec3::splat(100000.0));
+    }
+}
+
+struct Viewport {
+    renderer: Renderer3d,
+    orbit: Orbit,
+    grid: bool,
+    grid_instances: Vec<Instance3d>,
+    batches: BTreeMap<u32, Vec<Instance3d>>,
+    handles: Vec<u32>,
+    revision: Option<u64>,
+    rect: egui::Rect,
+    error: String,
+}
+
+fn instance(position: Vec3, scale: Vec3, color: [f32; 4]) -> Instance3d {
+    Instance3d { model: Mat4::from_scale_rotation_translation(scale, glam::Quat::IDENTITY, position).to_cols_array_2d(), color }
+}
+
+fn grid_instances() -> Vec<Instance3d> {
+    let mut grid = Vec::new();
+    for i in -20..=20 {
+        let value = i as f32;
+        let width = if i % 5 == 0 { 0.025 } else { 0.012 };
+        let gray = if i % 5 == 0 { [0.35, 0.37, 0.40, 1.0] } else { [0.19, 0.21, 0.24, 1.0] };
+        grid.push(instance(Vec3::new(value, -0.02, 0.0), Vec3::new(width, 0.012, 40.0),
+            if i == 0 { [0.12, 0.35, 0.95, 1.0] } else { gray }));
+        grid.push(instance(Vec3::new(0.0, -0.02, value), Vec3::new(40.0, 0.012, width),
+            if i == 0 { [0.9, 0.15, 0.12, 1.0] } else { gray }));
+    }
+    grid
+}
+
+impl Viewport {
+    fn new(window: Arc<Window>) -> Result<Self> {
+        let renderer = pollster::block_on(Renderer3d::new(window))?;
+        Ok(Self {
+            renderer, orbit: Orbit::default(), grid: true, grid_instances: grid_instances(),
+            batches: BTreeMap::new(), handles: Vec::new(), revision: None,
+            rect: egui::Rect::NOTHING, error: String::new(),
+        })
+    }
+
+    fn clear_assets(&mut self) {
+        self.batches.clear();
+        for handle in self.handles.drain(..) {
+            let _ = self.renderer.unload_asset(handle);
+        }
+    }
+
+    fn refresh(&mut self, session: &ProjectSession) -> Result<()> {
+        let project = session.project();
+        let scene = project.validated_scene()?;
+        self.clear_assets();
+        self.renderer.set_lighting(project.visual.lighting.directional)?;
+        self.renderer.set_local_lights(if project.visual.local_enabled { &project.visual.lighting.local } else { &[] })?;
+        self.renderer.set_post_settings(project.visual.post)?;
+        self.renderer.set_environment(project.visual.environment)?;
+        self.renderer.set_normal_mapping(project.visual.normal_mapping);
+        self.renderer.set_culling(project.view.culling);
+        self.renderer.set_shadows(ShadowSettings { enabled: project.visual.shadows, ..Default::default() })?;
+        let mut assets = AssetStore::default();
+        let mut loaded = BTreeMap::new();
+        for (path, settings) in &project.visual.materials {
+            let id = assets.load(session.root(), Path::new(path))?;
+            let asset = assets.get(id)?;
+            let handle = self.renderer.upload_asset(&asset)?;
+            self.handles.push(handle);
+            self.renderer.set_material(handle, *settings)?;
+            loaded.insert(path.as_str(), (handle, settings.tint));
+        }
+        for (node, matrix) in scene.iter() {
+            let (handle, color) = match node.asset.as_deref() {
+                Some(path) => *loaded.get(path).ok_or_else(|| Error("missing scene mesh".into()))?,
+                None => (0, [0.76, 0.79, 0.84, 1.0]),
+            };
+            self.batches.entry(handle).or_default().push(Instance3d { model: matrix.to_cols_array_2d(), color });
+        }
+        Ok(())
+    }
+
+    fn sync(&mut self, session: &ProjectSession) {
+        if self.revision == Some(session.revision()) { return; }
+        self.revision = Some(session.revision());
+        match self.refresh(session) {
+            Ok(()) => self.error.clear(),
+            Err(error) => {
+                self.clear_assets();
+                self.error = error.to_string();
+            }
+        }
+    }
+}
+
+impl SceneView for Viewport {
+    fn ui(&mut self, ui: &mut egui::Ui, session: &mut ProjectSession) {
+        self.sync(session);
+        ui.horizontal(|ui| {
+            ui.strong("Scene");
+            ui.separator();
+            if ui.button("+ Cube").clicked() {
+                if let Err(error) = session.add_cube() {
+                    self.error = error.to_string();
+                } else {
+                    self.sync(session);
+                }
+            }
+            ui.checkbox(&mut self.grid, "Grid");
+            if ui.button("Home").clicked() { self.orbit = Orbit::default(); }
+            ui.separator();
+            ui.label(format!("{} объектов", session.project().scene.nodes.len()));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.small("Perspective");
+            });
+        });
+        if !self.error.is_empty() {
+            ui.colored_label(ui.visuals().error_fg_color, &self.error);
+        }
+        ui.separator();
+        let (rect, response) = ui.allocate_exact_size(ui.available_size().max(egui::vec2(1.0, 1.0)), egui::Sense::click_and_drag());
+        self.rect = rect;
+        let delta = ui.input(|input| input.pointer.delta());
+        if response.dragged_by(egui::PointerButton::Secondary) ||
+            (response.dragged_by(egui::PointerButton::Primary) && ui.input(|input| input.modifiers.alt)) {
+            self.orbit.rotate(delta.x, delta.y);
+        }
+        if response.dragged_by(egui::PointerButton::Middle) {
+            self.orbit.pan(delta.x, delta.y, rect.height());
+        }
+        if response.hovered() {
+            let scroll = ui.input(|input| input.smooth_scroll_delta.y);
+            if scroll != 0.0 { self.orbit.zoom(scroll); }
+            if ui.input(|input| input.key_pressed(egui::Key::Home)) { self.orbit = Orbit::default(); }
+        }
+        let painter = ui.painter_at(rect);
+        painter.text(rect.left_bottom() + egui::vec2(10.0, -10.0), egui::Align2::LEFT_BOTTOM,
+            "ПКМ / Alt+ЛКМ — вращение   СКМ — перемещение   Колесо — масштаб",
+            egui::FontId::proportional(12.0), egui::Color32::LIGHT_GRAY);
+        // Orientation marker, projected from the same world camera.
+        let camera = self.orbit.camera();
+        let forward = (Vec3::from_array(camera.target) - Vec3::from_array(camera.eye)).normalize();
+        let right = forward.cross(Vec3::Y).normalize();
+        let up = right.cross(forward);
+        let origin = rect.right_top() + egui::vec2(-47.0, 47.0);
+        for (axis, label, color) in [(Vec3::X, "X", egui::Color32::LIGHT_RED), (Vec3::Y, "Y", egui::Color32::LIGHT_GREEN), (Vec3::Z, "Z", egui::Color32::LIGHT_BLUE)] {
+            let end = origin + egui::vec2(axis.dot(right), -axis.dot(up)) * 29.0;
+            painter.line_segment([origin, end], egui::Stroke::new(2.0, color));
+            painter.text(end, egui::Align2::CENTER_CENTER, label, egui::FontId::proportional(12.0), color);
+        }
+    }
+
+    fn device(&self) -> &wgpu::Device { self.renderer.device() }
+    fn queue(&self) -> &wgpu::Queue { self.renderer.queue() }
+    fn format(&self) -> wgpu::TextureFormat { self.renderer.surface_format() }
+    fn size(&self) -> [u32; 2] { self.renderer.size() }
+    fn resize(&mut self, width: u32, height: u32) { self.renderer.resize(width, height); }
+
+    fn render(&mut self, pixels_per_point: f32, overlay: &mut Overlay<'_>) -> Result<bool> {
+        let [width, height] = self.renderer.size();
+        let pixel = |value: f32, max: u32| (value * pixels_per_point).round().clamp(0.0, max as f32) as u32;
+        let x = pixel(self.rect.min.x, width).min(width - 1);
+        let y = pixel(self.rect.min.y, height).min(height - 1);
+        let right = pixel(self.rect.max.x, width).max(x + 1);
+        let bottom = pixel(self.rect.max.y, height).max(y + 1);
+        let mut batches: Vec<_> = self.batches.iter().map(|(&id, instances)| (id, instances.as_slice())).collect();
+        if self.grid { batches.push((0, self.grid_instances.as_slice())); }
+        self.renderer.render_with_overlay(&batches, &self.orbit.camera(), [x, y, right - x, bottom - y], overlay)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn orbit_and_grid_are_bounded_and_valid() {
+        let mut orbit = Orbit::default();
+        orbit.rotate(1e5, 1e5);
+        orbit.zoom(1e5);
+        orbit.pan(500.0, 100.0, 400.0);
+        assert!(orbit.camera().view_projection(1.7).is_ok());
+        assert_eq!(grid_instances().len(), 82);
+        assert_eq!(provider().unwrap().info().role, SCENE_ROLE);
+    }
+}

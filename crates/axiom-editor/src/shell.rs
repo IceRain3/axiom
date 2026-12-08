@@ -4,7 +4,8 @@ use axiom_core::{
     Application, Composition, Error, Plugin, PluginContext, Provider, Requirement, Result, RoleInfo,
 };
 use axiom_project::Project;
-use axiom_scene::{Document, Scene};
+use axiom_scene::{Document, Node, Scene, Transform};
+use crate::system_scene::{SceneDriver, SCENE_ROLE, SCENE_REVISION};
 use std::path::{Path, PathBuf};
 
 pub const UI_ROLE: &str = "ui";
@@ -19,6 +20,7 @@ pub struct ProjectSession {
     project: Project,
     root: PathBuf,
     path: Option<PathBuf>,
+    revision: u64,
 }
 
 fn asset_root(root: &Path) -> Result<PathBuf> {
@@ -39,6 +41,7 @@ impl ProjectSession {
             project,
             root,
             path: None,
+            revision: 0,
         })
     }
 
@@ -52,6 +55,30 @@ impl ProjectSession {
         self.path.as_deref()
     }
 
+    /// Monotonic document change counter for authoring view caches.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// Add a native cube to the authoritative project, not a viewport-only object.
+    pub fn add_cube(&mut self) -> Result<u32> {
+        let id = self.project.high_id.checked_add(1).ok_or_else(|| Error("node IDs exhausted".into()))?;
+        let revision = self.revision.checked_add(1).ok_or_else(|| Error("project revision exhausted".into()))?;
+        let mut candidate = self.project.clone();
+        candidate.high_id = id;
+        candidate.scene.nodes.push(Node {
+            id,
+            name: format!("Cube {id}"),
+            parent: None,
+            transform: Transform { translation: [0.0, 0.5, 0.0], ..Default::default() },
+            asset: None,
+        });
+        candidate.validated_scene()?;
+        self.project = candidate;
+        self.revision = revision;
+        Ok(id)
+    }
+
     /// Validate the complete candidate and its real assets before publication.
     pub fn open(&mut self, path: &Path, root: &Path) -> Result<()> {
         let root = asset_root(root)?;
@@ -60,10 +87,12 @@ impl ProjectSession {
             .map_err(|error| Error(error.to_string()))?;
         let project = Project::load(&path)?;
         project.validate_assets(&root)?;
+        let revision = self.revision.checked_add(1).ok_or_else(|| Error("project revision exhausted".into()))?;
         *self = Self {
             project,
             root,
             path: Some(path),
+            revision,
         };
         Ok(())
     }
@@ -135,6 +164,17 @@ pub fn build_with_plugins(
     optional: Vec<OptionalProvider<'_>>,
     preferences: Option<&Path>,
 ) -> Result<Application> {
+    build_with_system_plugins(root, replacement, None, optional, preferences)
+}
+
+/// The host selects compatible replacements independently before startup.
+pub fn build_with_system_plugins(
+    root: &Path,
+    replacement: Option<Provider<'_>>,
+    replacement_scene: Option<Provider<'_>>,
+    optional: Vec<OptionalProvider<'_>>,
+    preferences: Option<&Path>,
+) -> Result<Application> {
     let default = crate::system_ui::provider()?;
     let ui = if let Some(replacement) = replacement {
         if replacement.info().role != UI_ROLE || replacement.info().revision != UI_REVISION {
@@ -144,11 +184,17 @@ pub fn build_with_plugins(
     } else {
         default
     };
-    let settings = PluginSettings::new(&[PROJECT_INFO, ui.info()], &optional, preferences)?;
+    let scene = match replacement_scene {
+        Some(provider) if provider.info().role == SCENE_ROLE && provider.info().revision == SCENE_REVISION => provider,
+        Some(_) => return Err(Error("incompatible scene view role".into())),
+        None => crate::system_scene::provider()?,
+    };
+    let settings = PluginSettings::new(&[PROJECT_INFO, ui.info(), scene.info()], &optional, preferences)?;
     let mut composition = Composition::new();
     composition
         .require(Requirement::new(PROJECT_ROLE, PROJECT_REVISION))?
-        .require(Requirement::new(UI_ROLE, UI_REVISION))?;
+        .require(Requirement::new(UI_ROLE, UI_REVISION))?
+        .require(Requirement::new(SCENE_ROLE, SCENE_REVISION))?;
     for entry in optional {
         if settings.enabled(entry.provider.info().role) {
             composition.select(entry.provider)?;
@@ -164,10 +210,13 @@ pub fn build_with_plugins(
         PROJECT_INFO.implementation_version,
         PROJECT_INFO.requires,
     )?;
-    composition.select(project)?.select(ui)?;
+    composition.select(project)?.select(ui)?.select(scene)?;
     let engine = composition.build()?;
     if engine.services().get::<UiDriver>().is_none() {
         return Err(Error("UI provider did not register UiDriver".into()));
+    }
+    if engine.services().get::<SceneDriver>().is_none() {
+        return Err(Error("scene provider did not register SceneDriver".into()));
     }
     Ok(Application::new(engine))
 }
@@ -225,6 +274,23 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn scene_cube_is_authoritative_and_survives_project_save() {
+        let root = Temp::new();
+        let mut session = ProjectSession::new(&root.0).unwrap();
+        assert_eq!(session.revision(), 0);
+        let id = session.add_cube().unwrap();
+        assert_eq!(session.revision(), 1);
+        let path = root.0.join("cube.axiom.json");
+        session.save_new(&path).unwrap();
+        let loaded = Project::load(&path).unwrap();
+        assert_eq!(loaded.scene.nodes.len(), 1);
+        assert_eq!(loaded.scene.nodes[0].id, id);
+        let app = build(&root.0, None).unwrap();
+        assert_eq!(app.engine().role(SCENE_ROLE).unwrap().implementation, "system_scene");
+        assert!(app.engine().services().get::<SceneDriver>().is_some());
     }
 
     #[test]
@@ -349,7 +415,8 @@ mod tests {
             .services_mut()
             .get_mut::<PluginSettings>()
             .unwrap();
-        assert_eq!(settings.entries().len(), 4);
+        assert_eq!(settings.entries().len(), 5);
+        assert!(settings.set_enabled(SCENE_ROLE, false).is_err());
         assert!(settings
             .entries()
             .iter()
