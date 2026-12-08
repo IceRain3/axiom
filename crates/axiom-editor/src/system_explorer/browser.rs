@@ -625,7 +625,7 @@ fn paint_icon(ui: &Ui, rect: Rect, kind: Kind) {
         let body = Rect::from_min_max(r.min + Vec2::new(0.0, r.height() * 0.22), r.max);
         painter.rect_filled(body, 3.0, color);
     } else {
-        let stroke = egui::Stroke::new(1.4, color);
+        let stroke = egui::Stroke::new(1.4_f32, color);
         painter.rect_stroke(r, 2.0, stroke, egui::StrokeKind::Inside);
         painter.text(
             r.center(),

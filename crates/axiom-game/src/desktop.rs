@@ -18,7 +18,7 @@ use axiom_render::{
 };
 #[cfg(feature = "gamepad")]
 pub use gamepad::GamepadControls;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
@@ -116,6 +116,8 @@ fn reserve(used: &mut [bool], slot: u16) -> bool {
 #[derive(Clone)]
 pub struct DesktopSettings {
     pub camera: Camera3d,
+    /// Authored editor-only nodes that must never produce a render batch.
+    pub hidden_nodes: BTreeSet<u32>,
     pub culling: bool,
     pub materials: BTreeMap<String, MaterialSettings>,
     pub lighting: LightRig,
@@ -135,6 +137,7 @@ impl Default for DesktopSettings {
                 target: [0.0; 3],
                 fov_degrees: 44.0,
             },
+            hidden_nodes: BTreeSet::new(),
             culling: true,
             materials: BTreeMap::new(),
             lighting: LightRig::default(),
@@ -439,6 +442,9 @@ impl DesktopGame {
             }
         }
         for object in game.render_objects() {
+            if self.settings.hidden_nodes.contains(&object.node) {
+                continue;
+            }
             let batch = self
                 .batches
                 .get_mut(object.asset.unwrap_or(""))

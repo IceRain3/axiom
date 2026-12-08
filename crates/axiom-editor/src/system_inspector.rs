@@ -1,5 +1,6 @@
 //! Replaceable Inspector panel backed by the authoritative project selection.
 use crate::shell::{ProjectSession, PROJECT_REVISION, PROJECT_ROLE};
+use crate::system_camera::CameraDriver;
 use axiom_core::{Plugin, PluginContext, Provider, Requirement, Result};
 
 pub const INSPECTOR_ROLE: &str = "inspector";
@@ -9,6 +10,7 @@ pub static INSPECTOR_REQUIREMENTS: [Requirement; 1] =
 
 pub trait InspectorView {
     fn ui(&mut self, ui: &mut egui::Ui, session: &mut ProjectSession);
+    fn set_camera_driver(&mut self, _driver: CameraDriver) {}
 }
 
 #[derive(Clone, Copy)]
@@ -49,6 +51,7 @@ struct Inspector {
     name: String,
     committed_name: String,
     error: String,
+    camera: Option<CameraDriver>,
 }
 
 fn vector(ui: &mut egui::Ui, label: &str, values: &mut [f32; 3], speed: f64) -> bool {
@@ -69,6 +72,10 @@ fn vector(ui: &mut egui::Ui, label: &str, values: &mut [f32; 3], speed: f64) -> 
 }
 
 impl InspectorView for Inspector {
+    fn set_camera_driver(&mut self, driver: CameraDriver) {
+        self.camera = Some(driver);
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, session: &mut ProjectSession) {
         let node = session
             .selected()
@@ -153,6 +160,11 @@ impl InspectorView for Inspector {
                                 self.name = node.name.clone();
                             }
                         }
+                    }
+                }
+                if let Some(driver) = self.camera {
+                    if let Err(error) = (driver.inspect)(ui, session, node.id) {
+                        self.error = error.to_string();
                     }
                 }
                 if let Some(asset) = &node.asset {

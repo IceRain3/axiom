@@ -3,6 +3,7 @@ use crate::object_catalog::ObjectCatalog;
 use crate::plugins::PluginSettings;
 use crate::shell::{ProjectSession, UiDriver, PROJECT_ROLE, UI_REQUIREMENTS, UI_REVISION, UI_ROLE};
 use crate::system_builder::{BuildJob, BuilderDriver, BUILDER_ROLE};
+use crate::system_camera::{CameraDriver, CAMERA_ROLE};
 use crate::system_explorer::{ExplorerDriver, ExplorerView, EXPLORER_ROLE};
 use crate::system_hierarchy::{HierarchyDriver, HierarchyView, HIERARCHY_ROLE};
 use crate::system_inspector::{InspectorDriver, InspectorView, INSPECTOR_ROLE};
@@ -40,7 +41,7 @@ impl Plugin for SystemUi {
 }
 
 pub fn provider() -> Result<Provider<'static>> {
-    Provider::new(SystemUi, UI_REVISION, "system_ui", 12, UI_REQUIREMENTS)
+    Provider::new(SystemUi, UI_REVISION, "system_ui", 13, UI_REQUIREMENTS)
 }
 
 enum UiEvent {
@@ -59,11 +60,17 @@ fn run(app: &mut Application) -> Result<()> {
         .services()
         .get::<HierarchyDriver>()
         .map(|driver| (driver.create)());
-    let inspector = app
+    let mut inspector = app
         .engine()
         .services()
         .get::<InspectorDriver>()
         .map(|driver| (driver.create)());
+    if let (Some(inspector), Some(camera)) = (
+        &mut inspector,
+        app.engine().services().get::<CameraDriver>().copied(),
+    ) {
+        inspector.set_camera_driver(camera);
+    }
     let explorer = app
         .engine()
         .services()
@@ -376,6 +383,7 @@ impl Menu {
                                         INSPECTOR_ROLE => "Inspector",
                                         EXPLORER_ROLE => "Project Explorer",
                                         BUILDER_ROLE => "Builder",
+                                        CAMERA_ROLE => "Camera",
                                         role => role,
                                     };
                                     ui.strong(name);
@@ -785,6 +793,18 @@ fn local_point(window: &NativeUiWindow, point: PhysicalPosition<i32>) -> Option<
     rect.contains(point).then_some(point)
 }
 
+fn apply_delete_request(session: &mut ProjectSession, status: &mut String) -> bool {
+    if let Some(request) = session.take_delete_request() {
+        *status = match session.delete_object(request) {
+            Ok(()) => "Объект удалён".into(),
+            Err(error) => format!("Ошибка удаления: {error}"),
+        };
+        true
+    } else {
+        false
+    }
+}
+
 fn session_stamp(session: &ProjectSession) -> (u64, Option<u32>, Option<PathBuf>) {
     (
         session.revision(),
@@ -910,7 +930,8 @@ impl Desktop<'_> {
                 drop_at = None;
             }
         }
-        let changed = previous != session_stamp(session);
+        let deleted = apply_delete_request(session, &mut self.ui.status);
+        let changed = deleted || previous != session_stamp(session);
         if let Some(request) = session.take_add_request() {
             self.object_catalog = Some(ObjectCatalog::new(request));
             if let Some(window) = &self.object_window {
@@ -1035,7 +1056,8 @@ impl Desktop<'_> {
                 }
             }
         }
-        if previous != session_stamp(session) {
+        let deleted = apply_delete_request(session, &mut self.ui.status);
+        if deleted || previous != session_stamp(session) {
             self.redraw_authoring();
         }
         if appearance != (self.ui.dark, self.ui.zoom) {

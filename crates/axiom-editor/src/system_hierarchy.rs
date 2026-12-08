@@ -132,12 +132,21 @@ impl HierarchyView for Hierarchy {
                             } else {
                                 ui.add_space(19.0);
                             }
-                            let response = ui
-                                .selectable_label(session.selected() == Some(node.id), &node.name);
+                            let label = if session.project().cameras.components.contains_key(&node.id) {
+                                format!("Camera · {}", node.name)
+                            } else {
+                                node.name.clone()
+                            };
+                            let response =
+                                ui.selectable_label(session.selected() == Some(node.id), label);
                             if response.clicked() {
+                                response.request_focus();
                                 selection = Some(node.id);
                             }
                             crate::object_catalog::context_menu(&response, session, Some(node.id));
+                            if session.selected() == Some(node.id) {
+                                crate::object_catalog::delete_key(&response, session);
+                            }
                         });
                     });
                 }

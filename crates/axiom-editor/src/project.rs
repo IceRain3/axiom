@@ -28,6 +28,7 @@ mod tests {
             scene: scene.document().clone(),
             high_id,
             empty_nodes: Default::default(),
+            cameras: Default::default(),
             visual: Visual {
                 materials,
                 ..Default::default()

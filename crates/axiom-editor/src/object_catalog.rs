@@ -9,8 +9,15 @@ pub struct AddRequest {
 }
 
 #[derive(Clone, Copy, Debug)]
+pub struct DeleteRequest {
+    pub id: u32,
+    pub generation: u64,
+}
+
+#[derive(Clone, Copy, Debug)]
 pub enum ObjectType {
     Empty,
+    Camera,
     Mesh(Primitive),
 }
 
@@ -18,6 +25,7 @@ impl ObjectType {
     pub fn name(self) -> &'static str {
         match self {
             Self::Empty => "Empty Object",
+            Self::Camera => "Camera",
             Self::Mesh(primitive) => primitive.name(),
         }
     }
@@ -26,12 +34,38 @@ impl ObjectType {
 /// Both surfaces use the exact same menu and enqueue the same typed action.
 /// egui opens a context menu on a secondary click, not a camera drag.
 pub fn context_menu(response: &egui::Response, session: &mut ProjectSession, parent: Option<u32>) {
+    if response.secondary_clicked() {
+        let _ = session.select(parent);
+        response.request_focus();
+        response.ctx.request_repaint();
+    }
     response.context_menu(|ui| {
         if ui.button("Добавить объект").clicked() {
             session.request_add_object(parent);
             ui.close_menu();
         }
+        if let Some(id) = parent {
+            if ui.button("Удалить объект     Delete").clicked() {
+                session.request_delete(id);
+                ui.close_menu();
+                ui.ctx().request_repaint();
+            }
+        }
     });
+}
+
+/// Delete is accepted only by a focused scene/hierarchy object, never text fields.
+pub fn delete_key(response: &egui::Response, session: &mut ProjectSession) {
+    if response.has_focus()
+        && response.ctx.input_mut(|input| {
+            input.consume_key(egui::Modifiers::NONE, egui::Key::Delete)
+        })
+    {
+        if let Some(id) = session.selected() {
+            session.request_delete(id);
+            response.ctx.request_repaint();
+        }
+    }
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -40,16 +74,18 @@ enum Category {
     Empty,
     ThreeD,
     TwoD,
+    Camera,
     Canvas,
 }
 
 impl Category {
-    const ALL: [Self; 4] = [Self::Empty, Self::ThreeD, Self::TwoD, Self::Canvas];
+    const ALL: [Self; 5] = [Self::Empty, Self::ThreeD, Self::TwoD, Self::Camera, Self::Canvas];
     fn name(self) -> &'static str {
         match self {
             Self::Empty => "Empty Object",
             Self::ThreeD => "3D",
             Self::TwoD => "2D",
+            Self::Camera => "Camera",
             Self::Canvas => "Canvas",
         }
     }
@@ -68,6 +104,7 @@ impl Category {
                 ObjectType::Mesh(Primitive::Quad),
                 ObjectType::Mesh(Primitive::Circle),
             ],
+            Self::Camera => &[ObjectType::Camera],
             Self::Canvas => &[],
         }
     }
@@ -170,6 +207,17 @@ fn category_icon(ui: &mut egui::Ui, category: Category) {
                 s,
                 egui::StrokeKind::Inside,
             );
+        }
+        Category::Camera => {
+            p.rect_stroke(
+                egui::Rect::from_center_size(c, egui::vec2(13., 11.)),
+                2.,
+                s,
+                egui::StrokeKind::Inside,
+            );
+            p.line_segment([at(6., -3.), at(10., -6.)], s);
+            p.line_segment([at(10., -6.), at(10., 6.)], s);
+            p.line_segment([at(10., 6.), at(6., 3.)], s);
         }
         Category::Canvas => {
             p.rect_stroke(

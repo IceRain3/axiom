@@ -1,0 +1,66 @@
+//! Persisted perspective camera components attached to ordinary scene nodes.
+use axiom_core::{Error, Result};
+use axiom_render::scene3d::Camera3d;
+use axiom_scene::Scene;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CameraSettings {
+    pub fov_degrees: f32,
+}
+
+impl Default for CameraSettings {
+    fn default() -> Self {
+        Self { fov_degrees: 50.0 }
+    }
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CameraRig {
+    pub components: BTreeMap<u32, CameraSettings>,
+    pub main: Option<u32>,
+}
+
+impl CameraRig {
+    pub fn is_empty(&self) -> bool {
+        self.components.is_empty() && self.main.is_none()
+    }
+
+    /// Camera looks down local -Z; inherited world transform determines its pose.
+    /// The existing perspective renderer uses a fixed world-up vector.
+    pub fn resolve(&self, scene: &Scene, id: u32) -> Result<Camera3d> {
+        let settings = self
+            .components
+            .get(&id)
+            .ok_or_else(|| Error("unknown camera".into()))?;
+        let matrix = scene.world_matrix(id)?;
+        let eye = matrix.w_axis.truncate();
+        let direction = -matrix.z_axis.truncate().normalize();
+        let camera = Camera3d {
+            eye: eye.to_array(),
+            target: (eye + direction).to_array(),
+            fov_degrees: settings.fov_degrees,
+        };
+        camera.view_projection(1.0)?;
+        Ok(camera)
+    }
+
+    pub(crate) fn validate(&self, scene: &Scene, empty_nodes: &BTreeSet<u32>) -> Result<()> {
+        if self
+            .main
+            .is_some_and(|id| !self.components.contains_key(&id))
+        {
+            return Err(Error("main camera must reference a camera node".into()));
+        }
+        for &id in self.components.keys() {
+            if !empty_nodes.contains(&id) {
+                return Err(Error("camera must be a non-mesh scene node".into()));
+            }
+            self.resolve(scene, id)?;
+        }
+        Ok(())
+    }
+}

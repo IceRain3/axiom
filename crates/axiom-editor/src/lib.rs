@@ -12,6 +12,8 @@ pub mod shell;
 #[cfg(feature = "desktop")]
 pub mod system_builder;
 #[cfg(feature = "desktop")]
+pub mod system_camera;
+#[cfg(feature = "desktop")]
 pub mod system_explorer;
 #[cfg(feature = "desktop")]
 pub mod system_hierarchy;

@@ -140,6 +140,10 @@ struct Viewport {
     grid_instances: Vec<Instance3d>,
     batches: BTreeMap<u32, Vec<Instance3d>>,
     objects: Vec<(u32, Mat4, Bounds)>,
+    cameras: Vec<(u32, Camera3d)>,
+    main_camera: Option<Camera3d>,
+    camera_view: bool,
+    context_target: Option<u32>,
     handles: Vec<u32>,
     asset_handles: BTreeMap<String, (u32, [f32; 4])>,
     preview: Option<Preview>,
@@ -195,6 +199,10 @@ impl Viewport {
             grid_instances: grid_instances(),
             batches: BTreeMap::new(),
             objects: Vec::new(),
+            cameras: Vec::new(),
+            main_camera: None,
+            camera_view: false,
+            context_target: None,
             handles: Vec::new(),
             asset_handles: BTreeMap::new(),
             preview: None,
@@ -208,6 +216,8 @@ impl Viewport {
     fn clear_assets(&mut self) {
         self.batches.clear();
         self.objects.clear();
+        self.cameras.clear();
+        self.main_camera = None;
         self.asset_handles.clear();
         for handle in self.handles.drain(..) {
             let _ = self.renderer.unload_asset(handle);
@@ -251,6 +261,15 @@ impl Viewport {
                 .insert(path.clone(), (handle, settings.tint));
         }
         for (node, matrix) in scene.iter() {
+            if project.cameras.components.contains_key(&node.id) {
+                let camera = project.cameras.resolve(&scene, node.id)?;
+                if project.cameras.main == Some(node.id) {
+                    self.main_camera = Some(camera);
+                }
+                self.cameras.push((node.id, camera));
+                self.objects.push((node.id, *matrix, Bounds::CUBE));
+                continue;
+            }
             if project.empty_nodes.contains(&node.id) {
                 continue;
             }
@@ -272,15 +291,7 @@ impl Viewport {
     fn begin_preview(&mut self, session: &ProjectSession) -> Result<()> {
         // Start from the current snapshot, not the last saved file.
         let runtime = session.project().start_portable_game(session.root())?;
-        let view = session.project().view;
-        let camera = Camera3d {
-            eye: [
-                view.angle.cos() * view.elevation.cos() * view.distance,
-                view.elevation.sin() * view.distance,
-                view.angle.sin() * view.elevation.cos() * view.distance,
-            ],
-            ..Default::default()
-        };
+        let camera = session.project().game_camera()?;
         self.preview = Some(Preview {
             runtime,
             last: Instant::now(),
@@ -296,7 +307,12 @@ impl Viewport {
         self.sync(session);
     }
 
-    fn advance_preview(&mut self, ui: &egui::Ui, response: &egui::Response) -> Result<()> {
+    fn advance_preview(
+        &mut self,
+        ui: &egui::Ui,
+        response: &egui::Response,
+        session: &ProjectSession,
+    ) -> Result<()> {
         let preview = self
             .preview
             .as_mut()
@@ -322,6 +338,9 @@ impl Viewport {
             batch.clear();
         }
         for object in preview.runtime.game().render_objects() {
+            if session.project().cameras.components.contains_key(&object.node) {
+                continue;
+            }
             let (handle, tint) = match object.asset {
                 Some(path) => *self
                     .asset_handles
@@ -380,6 +399,13 @@ impl SceneView for Viewport {
                 }
             } else {
                 ui.checkbox(&mut self.grid, "Grid");
+                if self.main_camera.is_none() {
+                    self.camera_view = false;
+                }
+                ui.add_enabled(
+                    self.main_camera.is_some(),
+                    egui::Checkbox::new(&mut self.camera_view, "Camera View"),
+                );
                 if ui.button("Play").clicked() {
                     match self.begin_preview(session) {
                         Ok(()) => {
@@ -406,13 +432,15 @@ impl SceneView for Viewport {
             }
             if response.has_focus() && ui.input(|input| input.key_pressed(egui::Key::Escape)) {
                 self.stop_preview(session);
-            } else if let Err(error) = self.advance_preview(ui, &response) {
+            } else if let Err(error) = self.advance_preview(ui, &response, session) {
                 self.stop_preview(session);
                 self.error = error.to_string();
             }
             return;
         }
-        crate::object_catalog::context_menu(&response, session, None);
+        if self.camera_view && self.main_camera.is_some() {
+            return;
+        }
         let delta = ui.input(|input| input.pointer.delta());
         if response.dragged_by(egui::PointerButton::Secondary)
             || (response.dragged_by(egui::PointerButton::Primary)
@@ -438,20 +466,26 @@ impl SceneView for Viewport {
             .camera()
             .view_projection(rect.width() / rect.height())
         {
-            if response.clicked_by(egui::PointerButton::Primary)
-                && !ui.input(|input| input.modifiers.alt)
-            {
-                if let Some(point) = response.interact_pointer_pos() {
+            let primary = response.clicked_by(egui::PointerButton::Primary)
+                && !ui.input(|input| input.modifiers.alt);
+            let secondary = response.secondary_clicked();
+            if primary || secondary {
+                let selected = response.interact_pointer_pos().and_then(|point| {
                     let uv = Vec2::new(
                         (point.x - rect.min.x) / rect.width(),
                         (point.y - rect.min.y) / rect.height(),
                     );
-                    if let Some(ray) = Ray::from_viewport(vp, uv) {
-                        let selected = ray.pick(self.objects.iter().copied());
-                        let _ = session.select(selected);
-                        ui.ctx().request_repaint();
-                    }
+                    Ray::from_viewport(vp, uv).and_then(|ray| ray.pick(self.objects.iter().copied()))
+                });
+                let _ = session.select(selected);
+                if secondary {
+                    self.context_target = selected;
                 }
+                response.request_focus();
+                ui.ctx().request_repaint();
+            }
+            for &(id, camera) in &self.cameras {
+                draw_camera_marker(&painter, rect, vp, camera, session.selected() == Some(id));
             }
             if let Some((_, model, bounds)) = self
                 .objects
@@ -461,6 +495,8 @@ impl SceneView for Viewport {
                 draw_selection(&painter, rect, vp, *model, *bounds);
             }
         }
+        crate::object_catalog::context_menu(&response, session, self.context_target);
+        crate::object_catalog::delete_key(&response, session);
         // Orientation marker, projected from the same world camera.
         let camera = self.orbit.camera();
         let forward = (Vec3::from_array(camera.target) - Vec3::from_array(camera.eye)).normalize();
@@ -527,15 +563,72 @@ impl SceneView for Viewport {
             .iter()
             .map(|(&id, instances)| (id, instances.as_slice()))
             .collect();
-        if self.grid && self.preview.is_none() {
+        if self.grid && self.preview.is_none() && !self.camera_view {
             batches.push((0, self.grid_instances.as_slice()));
         }
         let camera = self
             .preview
             .as_ref()
-            .map_or_else(|| self.orbit.camera(), |preview| preview.camera);
+            .map_or_else(
+                || {
+                    if self.camera_view {
+                        self.main_camera.unwrap_or_else(|| self.orbit.camera())
+                    } else {
+                        self.orbit.camera()
+                    }
+                },
+                |preview| preview.camera,
+            );
         self.renderer
             .render_with_overlay(&batches, &camera, [x, y, right - x, bottom - y], overlay)
+    }
+}
+
+/// A camera is an editor-only icon and frustum, never a mesh.
+fn draw_camera_marker(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    vp: Mat4,
+    camera: Camera3d,
+    selected: bool,
+) {
+    let eye = Vec3::from_array(camera.eye);
+    let Some(uv) = project(vp, eye) else {
+        return;
+    };
+    let screen = |uv: Vec2| rect.min + egui::vec2(uv.x * rect.width(), uv.y * rect.height());
+    let center = screen(uv);
+    let color = if selected { egui::Color32::YELLOW } else { egui::Color32::LIGHT_BLUE };
+    let stroke = egui::Stroke::new(1.5_f32, color);
+    painter.rect_stroke(
+        egui::Rect::from_center_size(center, egui::vec2(17.0, 12.0)),
+        2.0,
+        stroke,
+        egui::StrokeKind::Inside,
+    );
+    painter.line_segment([center + egui::vec2(8.0, -4.0), center + egui::vec2(14.0, -7.0)], stroke);
+    painter.line_segment([center + egui::vec2(14.0, -7.0), center + egui::vec2(14.0, 7.0)], stroke);
+    painter.line_segment([center + egui::vec2(14.0, 7.0), center + egui::vec2(8.0, 4.0)], stroke);
+    if selected {
+        let forward = (Vec3::from_array(camera.target) - eye).normalize();
+        let right = forward.cross(Vec3::Y).normalize();
+        let up = right.cross(forward);
+        let height = (camera.fov_degrees.to_radians() * 0.5).tan() * 2.0;
+        let target = eye + forward * 2.0;
+        let corners = [
+            target + up * height - right * height * 1.6,
+            target + up * height + right * height * 1.6,
+            target - up * height + right * height * 1.6,
+            target - up * height - right * height * 1.6,
+        ];
+        for i in 0..4 {
+            if let Some(a) = project(vp, corners[i]) {
+                painter.line_segment([center, screen(a)], stroke);
+                if let Some(b) = project(vp, corners[(i + 1) % 4]) {
+                    painter.line_segment([screen(a), screen(b)], stroke);
+                }
+            }
+        }
     }
 }
 

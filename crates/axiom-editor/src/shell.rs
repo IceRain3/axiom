@@ -1,7 +1,8 @@
 //! Authoring host contracts. Project data is independent of its UI provider.
-use crate::object_catalog::{AddRequest, ObjectType};
+use crate::object_catalog::{AddRequest, DeleteRequest, ObjectType};
 use crate::plugins::{OptionalProvider, PluginSettings};
 use crate::system_builder::BuilderDriver;
+use crate::system_camera::CameraDriver;
 use crate::system_explorer::ExplorerDriver;
 use crate::system_hierarchy::HierarchyDriver;
 use crate::system_inspector::InspectorDriver;
@@ -9,8 +10,9 @@ use crate::system_scene::SceneDriver;
 use axiom_core::{
     Application, Composition, Error, Plugin, PluginContext, Provider, Requirement, Result, RoleInfo,
 };
-use axiom_project::Project;
+use axiom_project::{CameraSettings, Project};
 use axiom_scene::{Document, Node, Scene, Transform};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 pub const UI_ROLE: &str = "ui";
@@ -30,6 +32,7 @@ pub struct ProjectSession {
     selected: Option<u32>,
     selected_file: Option<FileSelection>,
     add_request: Option<AddRequest>,
+    delete_request: Option<DeleteRequest>,
 }
 
 /// Read-only metadata from a file in the project's resource root.
@@ -62,6 +65,7 @@ impl ProjectSession {
             selected: None,
             selected_file: None,
             add_request: None,
+            delete_request: None,
         })
     }
 
@@ -199,7 +203,17 @@ impl ProjectSession {
             .checked_add(1)
             .ok_or_else(|| Error("project revision exhausted".into()))?;
         let mut candidate = self.project.clone();
+        let mut transform = Transform::default();
         let asset = match kind {
+            ObjectType::Camera => {
+                transform.translation = [0.0, 2.0, 8.0];
+                candidate.empty_nodes.insert(id);
+                candidate.cameras.components.insert(id, CameraSettings::default());
+                if candidate.cameras.main.is_none() {
+                    candidate.cameras.main = Some(id);
+                }
+                None
+            }
             ObjectType::Empty => {
                 candidate.empty_nodes.insert(id);
                 None
@@ -215,7 +229,7 @@ impl ProjectSession {
             id,
             name: format!("{} {}", kind.name(), id),
             parent: request.parent,
-            transform: Transform::default(),
+            transform,
             asset,
         });
         candidate.validate_assets(&self.root)?;
@@ -224,6 +238,91 @@ impl ProjectSession {
         self.selected = Some(id);
         self.selected_file = None;
         Ok(id)
+    }
+
+    /// Edit camera settings through the same validated document transaction.
+    pub fn edit_camera(&mut self, id: u32, settings: CameraSettings, main: bool) -> Result<()> {
+        let mut candidate = self.project.clone();
+        let current = candidate
+            .cameras
+            .components
+            .get_mut(&id)
+            .ok_or_else(|| Error("unknown camera".into()))?;
+        *current = settings;
+        if main {
+            candidate.cameras.main = Some(id);
+        } else if candidate.cameras.main == Some(id) {
+            candidate.cameras.main = None;
+        }
+        if candidate.cameras == self.project.cameras {
+            return Ok(());
+        }
+        candidate.validated_scene()?;
+        let revision = self
+            .revision
+            .checked_add(1)
+            .ok_or_else(|| Error("project revision exhausted".into()))?;
+        self.project = candidate;
+        self.revision = revision;
+        Ok(())
+    }
+
+    pub fn request_delete(&mut self, id: u32) {
+        self.delete_request = Some(DeleteRequest {
+            id,
+            generation: self.document_generation,
+        });
+    }
+
+    pub fn take_delete_request(&mut self) -> Option<DeleteRequest> {
+        self.delete_request.take()
+    }
+
+    pub fn delete_object(&mut self, request: DeleteRequest) -> Result<()> {
+        if request.generation != self.document_generation {
+            return Err(Error("the project changed; select the object again".into()));
+        }
+        if !self.project.scene.nodes.iter().any(|node| node.id == request.id) {
+            return Err(Error("unknown object".into()));
+        }
+        // Collect the entire subtree before staging a new validated document.
+        let mut removed = BTreeSet::from([request.id]);
+        loop {
+            let previous = removed.len();
+            for node in &self.project.scene.nodes {
+                if node.parent.is_some_and(|parent| removed.contains(&parent)) {
+                    removed.insert(node.id);
+                }
+            }
+            if previous == removed.len() {
+                break;
+            }
+        }
+        let mut candidate = self.project.clone();
+        candidate.scene.nodes.retain(|node| !removed.contains(&node.id));
+        candidate.empty_nodes.retain(|id| !removed.contains(id));
+        candidate.cameras.components.retain(|id, _| !removed.contains(id));
+        if candidate.cameras.main.is_some_and(|id| removed.contains(&id)) {
+            candidate.cameras.main = candidate.cameras.components.keys().next().copied();
+        }
+        // Rules and animation references must remain valid. No asset files are
+        // deleted, and the node ID high-water mark is never reduced.
+        candidate.validated_scene()?;
+        let revision = self
+            .revision
+            .checked_add(1)
+            .ok_or_else(|| Error("project revision exhausted".into()))?;
+        self.project = candidate;
+        self.revision = revision;
+        if self.selected.is_some_and(|id| removed.contains(&id)) {
+            self.selected = None;
+        }
+        if self.add_request.is_some_and(|request| {
+            request.parent.is_some_and(|id| removed.contains(&id))
+        }) {
+            self.add_request = None;
+        }
+        Ok(())
     }
 
     /// Add a native cube to the authoritative project, not a viewport-only object.
@@ -280,6 +379,7 @@ impl ProjectSession {
             selected: None,
             selected_file: None,
             add_request: None,
+            delete_request: None,
         };
         Ok(())
     }
@@ -384,6 +484,7 @@ pub fn build_with_authoring_plugins(
         crate::system_inspector::provider()?,
         crate::system_explorer::provider()?,
         crate::system_builder::provider()?,
+        crate::system_camera::provider()?,
     ];
     let mut seen = std::collections::BTreeSet::new();
     for replacement in replacements {
@@ -451,6 +552,9 @@ pub fn build_with_authoring_plugins(
         return Err(Error(
             "builder provider did not register BuilderDriver".into(),
         ));
+    }
+    if engine.services().get::<CameraDriver>().is_none() {
+        return Err(Error("camera provider did not register CameraDriver".into()));
     }
     Ok(Application::new(engine))
 }
@@ -579,6 +683,40 @@ mod tests {
         );
         assert!(session.add_object(request, ObjectType::Empty).is_err());
         assert_eq!(session.project().scene.nodes.len(), 2);
+    }
+
+    #[test]
+    fn camera_components_persist_and_deletion_cleans_the_subtree() {
+        let root = Temp::new();
+        let mut session = ProjectSession::new(&root.0).unwrap();
+        session.request_add_object(None);
+        let request = session.take_add_request().unwrap();
+        let parent = session.add_object(request, ObjectType::Empty).unwrap();
+        session.request_add_object(Some(parent));
+        let request = session.take_add_request().unwrap();
+        let camera = session.add_object(request, ObjectType::Camera).unwrap();
+        assert_eq!(session.project().cameras.main, Some(camera));
+        assert_eq!(session.project().game_camera().unwrap().eye, [0.0, 2.0, 8.0]);
+        session.edit_camera(camera, CameraSettings { fov_degrees: 75.0 }, true).unwrap();
+        let revision = session.revision();
+        assert!(session.edit_camera(camera, CameraSettings { fov_degrees: 1.0 }, true).is_err());
+        assert_eq!(session.revision(), revision);
+        let path = root.0.join("camera.ascene");
+        session.save_new(&path).unwrap();
+        session.open(&path, &root.0).unwrap();
+        assert_eq!(session.project().game_camera().unwrap().fov_degrees, 75.0);
+        session.select(Some(camera)).unwrap();
+        session.request_delete(parent);
+        let request = session.take_delete_request().unwrap();
+        session.delete_object(request).unwrap();
+        assert!(session.project().scene.nodes.is_empty());
+        assert!(session.project().empty_nodes.is_empty());
+        assert!(session.project().cameras.is_empty());
+        assert!(session.selected().is_none());
+        assert!(session.add_cube().unwrap() > camera);
+        assert!(session.delete_object(request).is_err());
+        let app = build(&root.0, None).unwrap();
+        assert!(app.engine().services().get::<CameraDriver>().is_some());
     }
 
     #[test]

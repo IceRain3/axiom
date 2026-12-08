@@ -1,6 +1,9 @@
 //! Versioned authoring snapshot. Asset bytes remain in an explicit host root.
 #![forbid(unsafe_code)]
 
+mod cameras;
+pub use cameras::{CameraRig, CameraSettings};
+
 use axiom_animation::{Clip, Player};
 use axiom_assets::{AssetStore, MaterialSettings};
 use axiom_core::{Error, Result};
@@ -91,6 +94,8 @@ pub struct Project {
     /// Explicit non-mesh authoring nodes, absent in legacy snapshots.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub empty_nodes: BTreeSet<u32>,
+    #[serde(default, skip_serializing_if = "CameraRig::is_empty")]
+    pub cameras: CameraRig,
     pub visual: Visual,
     pub view: View,
     #[serde(default)]
@@ -134,6 +139,7 @@ impl Project {
             scene: scene.document().clone(),
             high_id,
             empty_nodes: BTreeSet::new(),
+            cameras: CameraRig::default(),
             visual: Visual {
                 materials,
                 ..Default::default()
@@ -196,6 +202,7 @@ impl Project {
                 return Err(Error("empty node must exist and have no mesh asset".into()));
             }
         }
+        self.cameras.validate(&scene, &self.empty_nodes)?;
         if let Some(rules) = &self.rules {
             Game::with_setup(&scene, rules, |setup| {
                 if let Some(clip) = &self.animation {
@@ -295,18 +302,32 @@ impl Project {
         )
     }
 
+    /// Resolve the saved main camera, retaining the legacy view when none is set.
+    pub fn game_camera(&self) -> Result<axiom_render::scene3d::Camera3d> {
+        if let Some(id) = self.cameras.main {
+            self.cameras.resolve(&Scene::new(self.scene.clone())?, id)
+        } else {
+            Ok(self.legacy_camera())
+        }
+    }
+
+    fn legacy_camera(&self) -> axiom_render::scene3d::Camera3d {
+        axiom_render::scene3d::Camera3d {
+            eye: [
+                self.view.angle.cos() * self.view.elevation.cos() * self.view.distance,
+                self.view.elevation.sin() * self.view.distance,
+                self.view.angle.sin() * self.view.elevation.cos() * self.view.distance,
+            ],
+            ..Default::default()
+        }
+    }
+
     #[cfg(feature = "desktop")]
     pub fn desktop_settings(&self) -> axiom_game::desktop::DesktopSettings {
-        use axiom_render::{scene3d::Camera3d, shadows::ShadowSettings};
+        use axiom_render::shadows::ShadowSettings;
         axiom_game::desktop::DesktopSettings {
-            camera: Camera3d {
-                eye: [
-                    self.view.angle.cos() * self.view.elevation.cos() * self.view.distance,
-                    self.view.elevation.sin() * self.view.distance,
-                    self.view.angle.sin() * self.view.elevation.cos() * self.view.distance,
-                ],
-                ..Default::default()
-            },
+            camera: self.game_camera().unwrap_or_else(|_| self.legacy_camera()),
+            hidden_nodes: self.cameras.components.keys().copied().collect(),
             culling: self.view.culling,
             materials: self.visual.materials.clone(),
             lighting: self.visual.lighting.clone(),
@@ -406,6 +427,7 @@ mod tests {
             scene: scene.document().clone(),
             high_id,
             empty_nodes: BTreeSet::new(),
+            cameras: CameraRig::default(),
             visual: Visual {
                 materials,
                 ..Default::default()
