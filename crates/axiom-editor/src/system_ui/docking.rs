@@ -203,9 +203,7 @@ impl Workspace {
         let floating: Vec<_> = self
             .dock
             .iter_all_tabs()
-            .filter_map(|((surface, _), tab)| {
-                (surface != SurfaceIndex::main()).then_some(*tab)
-            })
+            .filter_map(|((surface, _), tab)| (surface != SurfaceIndex::main()).then_some(*tab))
             .collect();
         for tab in floating {
             self.detach(tab, pointer);

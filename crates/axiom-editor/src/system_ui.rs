@@ -892,7 +892,8 @@ impl Desktop<'_> {
                         }
                     });
                     if response.drag_stopped() {
-                        drop_at = cursor.or_else(|| ctx.input(|input| input.pointer.interact_pos()));
+                        drop_at =
+                            cursor.or_else(|| ctx.input(|input| input.pointer.interact_pos()));
                     }
                 });
                 egui::CentralPanel::default().show(ctx, |ui| {
