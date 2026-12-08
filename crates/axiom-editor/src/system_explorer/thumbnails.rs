@@ -35,9 +35,11 @@ impl Thumbnails {
 
     pub(super) fn poll(&mut self, ctx: &Context) {
         // Detached tools have their own egui texture managers.
-        if self.context.as_ref().is_none_or(|old| {
-            !Arc::ptr_eq(&old.tex_manager(), &ctx.tex_manager())
-        }) {
+        if self
+            .context
+            .as_ref()
+            .is_none_or(|old| !Arc::ptr_eq(&old.tex_manager(), &ctx.tex_manager()))
+        {
             self.invalidate();
             self.context = Some(ctx.clone());
         }
@@ -109,7 +111,12 @@ impl Thumbnails {
 }
 
 fn decode(root: &Path, relative: &Path) -> Option<ColorImage> {
-    let format = match relative.extension()?.to_str()?.to_ascii_lowercase().as_str() {
+    let format = match relative
+        .extension()?
+        .to_str()?
+        .to_ascii_lowercase()
+        .as_str()
+    {
         "png" => image::ImageFormat::Png,
         "jpg" | "jpeg" => image::ImageFormat::Jpeg,
         "ppm" => image::ImageFormat::Pnm,
@@ -131,7 +138,11 @@ fn decode(root: &Path, relative: &Path) -> Option<ColorImage> {
     limits.max_image_height = Some(4096);
     limits.max_alloc = Some(64 * 1024 * 1024);
     reader.limits(limits);
-    let rgba = reader.decode().ok()?.thumbnail(PREVIEW_SIZE, PREVIEW_SIZE).to_rgba8();
+    let rgba = reader
+        .decode()
+        .ok()?
+        .thumbnail(PREVIEW_SIZE, PREVIEW_SIZE)
+        .to_rgba8();
     Some(ColorImage::from_rgba_unmultiplied(
         [rgba.width() as usize, rgba.height() as usize],
         rgba.as_raw(),

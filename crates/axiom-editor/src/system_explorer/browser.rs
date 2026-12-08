@@ -100,12 +100,7 @@ impl Kind {
     }
 }
 
-fn filtered<'a>(
-    listing: &'a Listing,
-    directory: &Path,
-    query: &str,
-    kind: Kind,
-) -> Vec<&'a Entry> {
+fn filtered<'a>(listing: &'a Listing, directory: &Path, query: &str, kind: Kind) -> Vec<&'a Entry> {
     let query = query.trim().to_lowercase();
     let matches = |entry: &&Entry| {
         (kind == Kind::All || Kind::of(entry) == kind)
@@ -138,6 +133,9 @@ struct Navigation {
 impl Navigation {
     fn go(&mut self, path: PathBuf) {
         if path != self.directory {
+            if self.back.len() >= 128 {
+                self.back.remove(0);
+            }
             self.back.push(std::mem::replace(&mut self.directory, path));
             self.forward.clear();
         }
@@ -158,7 +156,8 @@ impl Navigation {
 
     fn reconcile(&mut self, listing: &Listing) {
         while !listing.directories.contains_key(&self.directory) && self.directory.pop() {}
-        self.back.retain(|path| listing.directories.contains_key(path));
+        self.back
+            .retain(|path| listing.directories.contains_key(path));
         self.forward
             .retain(|path| listing.directories.contains_key(path));
     }
@@ -317,7 +316,8 @@ impl Explorer {
             ui.horizontal_wrapped(|ui| {
                 ui.label("Folder:");
                 let response = ui.text_edit_singleline(name);
-                create |= response.has_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
+                create |= (response.has_focus() || response.lost_focus())
+                    && ui.input(|input| input.key_pressed(egui::Key::Enter));
                 create |= ui.button("Create").clicked();
                 cancel |= ui.button("Cancel").clicked();
             });
@@ -355,7 +355,10 @@ impl Explorer {
             for part in self.navigation.directory.components() {
                 path.push(part.as_os_str());
                 ui.label("›");
-                if ui.small_button(part.as_os_str().to_string_lossy()).clicked() {
+                if ui
+                    .small_button(part.as_os_str().to_string_lossy())
+                    .clicked()
+                {
                     target = Some(path.clone());
                 }
             }
@@ -367,13 +370,7 @@ impl Explorer {
 
     fn tree(&mut self, ui: &mut Ui, session: &mut ProjectSession) {
         let mut rows = Vec::new();
-        folder_rows(
-            &self.listing,
-            Path::new(""),
-            0,
-            &self.collapsed,
-            &mut rows,
-        );
+        folder_rows(&self.listing, Path::new(""), 0, &self.collapsed, &mut rows);
         let mut target = None;
         let mut toggle = None;
         egui::ScrollArea::both()
@@ -385,19 +382,23 @@ impl Explorer {
                         ui.horizontal(|ui| {
                             ui.add_space(*depth as f32 * 12.0);
                             if *children {
-                                let glyph = if self.collapsed.contains(path) { "▶" } else { "▼" };
+                                let glyph = if self.collapsed.contains(path) {
+                                    "▶"
+                                } else {
+                                    "▼"
+                                };
                                 if ui.small_button(glyph).clicked() {
                                     toggle = Some(path.clone());
                                 }
                             } else {
                                 ui.add_space(19.0);
                             }
-                            let (rect, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+                            let (rect, _) =
+                                ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
                             paint_icon(ui, rect, Kind::Folder);
-                            let name = path.file_name().map_or_else(
-                                || "Assets".into(),
-                                |name| name.to_string_lossy(),
-                            );
+                            let name = path
+                                .file_name()
+                                .map_or_else(|| "Assets".into(), |name| name.to_string_lossy());
                             if ui
                                 .selectable_label(self.navigation.directory == *path, name)
                                 .clicked()
@@ -412,24 +413,37 @@ impl Explorer {
             if !self.collapsed.remove(&path) {
                 self.collapsed.insert(path);
             }
+            ui.ctx().request_repaint();
         }
         if let Some(path) = target {
             self.navigate(path, session);
+            ui.ctx().request_repaint();
         }
     }
 
     fn contents(&mut self, ui: &mut Ui, session: &mut ProjectSession) -> Option<Action> {
-        let entries = filtered(&self.listing, &self.navigation.directory, &self.query, self.kind);
+        let entries = filtered(
+            &self.listing,
+            &self.navigation.directory,
+            &self.query,
+            self.kind,
+        );
         let searching = !self.query.trim().is_empty() || self.kind != Kind::All;
         if searching {
             ui.small(format!("All Assets — {} results", entries.len()));
         }
         if entries.is_empty() {
-            ui.weak(if searching { "No matching assets" } else { "Empty folder" });
+            ui.weak(if searching {
+                "No matching assets"
+            } else {
+                "Empty folder"
+            });
             return None;
         }
         let mut action = None;
-        let selected_file = session.selected_file().map(|file| file.relative_path.as_path());
+        let selected_file = session
+            .selected_file()
+            .map(|file| file.relative_path.as_path());
         let selected_folder = self.folder_selection.as_deref();
         let selected = |entry: &Entry| {
             selected_file == Some(entry.path.as_path())
@@ -443,7 +457,11 @@ impl Explorer {
         let tile = self.tile.min(width);
         let spacing = ui.spacing().item_spacing.x;
         let columns = ((width + spacing) / (tile + spacing)).floor().max(1.0) as usize;
-        let rows = if self.list { entries.len() } else { entries.len().div_ceil(columns) };
+        let rows = if self.list {
+            entries.len()
+        } else {
+            entries.len().div_ceil(columns)
+        };
         let row_height = if self.list { 24.0 } else { tile + 20.0 };
         let list = self.list;
         egui::ScrollArea::vertical()
@@ -453,13 +471,26 @@ impl Explorer {
                 for row in range {
                     if list {
                         let entry = entries[row];
-                        let response = asset_row(ui, entry, selected(entry), searching);
-                        asset_action(response, entry, &mut action);
+                        ui.push_id(&entry.path, |ui| {
+                            let response = asset_row(ui, entry, selected(entry), searching);
+                            asset_action(response, entry, &mut action);
+                        });
                     } else {
                         ui.horizontal(|ui| {
-                            for entry in &entries[row * columns..((row + 1) * columns).min(entries.len())] {
-                                let response = asset_tile(ui, entry, selected(entry), tile, root, thumbnails);
-                                asset_action(response, entry, &mut action);
+                            for entry in
+                                &entries[row * columns..((row + 1) * columns).min(entries.len())]
+                            {
+                                ui.push_id(&entry.path, |ui| {
+                                    let response = asset_tile(
+                                        ui,
+                                        entry,
+                                        selected(entry),
+                                        tile,
+                                        root,
+                                        thumbnails,
+                                    );
+                                    asset_action(response, entry, &mut action);
+                                });
                             }
                         });
                     }
@@ -488,7 +519,9 @@ impl Explorer {
             }
             Action::Reveal(path) => reveal_folder(session.root(), &path),
         };
-        self.error = result.err().map_or_else(String::new, |error| error.to_string());
+        self.error = result
+            .err()
+            .map_or_else(String::new, |error| error.to_string());
     }
 }
 
@@ -539,10 +572,8 @@ impl ExplorerView for Explorer {
                         self.tree(ui, session);
                     },
                 );
-                let (rect, response) = ui.allocate_exact_size(
-                    Vec2::new(7.0, available.y),
-                    Sense::drag(),
-                );
+                let (rect, response) =
+                    ui.allocate_exact_size(Vec2::new(7.0, available.y), Sense::drag());
                 ui.painter().vline(
                     rect.center().x,
                     rect.y_range(),
@@ -614,16 +645,25 @@ fn paint_selection(ui: &Ui, response: &Response, selected: bool) {
     } else {
         Color32::TRANSPARENT
     };
-    ui.painter_at(response.rect).rect_filled(response.rect, 3.0, color);
+    ui.painter_at(response.rect)
+        .rect_filled(response.rect, 3.0, color);
 }
 
 fn asset_row(ui: &mut Ui, entry: &Entry, selected: bool, searching: bool) -> Response {
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 24.0), Sense::click());
+    let (rect, response) =
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), 24.0), Sense::click());
     paint_selection(ui, &response, selected);
     let kind = Kind::of(entry);
-    let icon = Rect::from_center_size(Pos2::new(rect.left() + 14.0, rect.center().y), Vec2::splat(20.0));
+    let icon = Rect::from_center_size(
+        Pos2::new(rect.left() + 14.0, rect.center().y),
+        Vec2::splat(20.0),
+    );
     paint_icon(ui, icon, kind);
-    let name = if searching { entry.path.display().to_string() } else { entry.name() };
+    let name = if searching {
+        entry.path.display().to_string()
+    } else {
+        entry.name()
+    };
     let painter = ui.painter_at(rect);
     painter.text(
         Pos2::new(rect.left() + 29.0, rect.center().y),
@@ -726,12 +766,19 @@ fn asset_action(response: Response, entry: &Entry, action: &mut Option<Action>) 
 
 /// Only operate on real paths under the existing canonical resource root.
 pub(super) fn checked_path(root: &Path, relative: &Path, directory: bool) -> Result<PathBuf> {
-    if relative.components().any(|part| !matches!(part, Component::Normal(_))) {
+    if relative
+        .components()
+        .any(|part| !matches!(part, Component::Normal(_)))
+    {
         return Err(Error("expected a relative resource path".into()));
     }
-    let root = root.canonicalize().map_err(|error| Error(error.to_string()))?;
+    let root = root
+        .canonicalize()
+        .map_err(|error| Error(error.to_string()))?;
     let joined = root.join(relative);
-    let path = joined.canonicalize().map_err(|error| Error(error.to_string()))?;
+    let path = joined
+        .canonicalize()
+        .map_err(|error| Error(error.to_string()))?;
     if path != joined || !path.starts_with(&root) {
         return Err(Error("resource is outside project root or an alias".into()));
     }
@@ -745,8 +792,13 @@ fn create_folder(root: &Path, parent: &Path, name: &str) -> Result<PathBuf> {
     let name = name.trim();
     if name.is_empty()
         || name.ends_with('.')
-        || name.chars().any(|c| c.is_control() || "/\\:*?\"<>|".contains(c))
-        || !matches!(Path::new(name).components().collect::<Vec<_>>().as_slice(), [Component::Normal(_)])
+        || name
+            .chars()
+            .any(|c| c.is_control() || "/\\:*?\"<>|".contains(c))
+        || !matches!(
+            Path::new(name).components().collect::<Vec<_>>().as_slice(),
+            [Component::Normal(_)]
+        )
     {
         return Err(Error("invalid folder name".into()));
     }
@@ -763,7 +815,11 @@ fn reveal_folder(root: &Path, relative: &Path) -> Result<()> {
     let mut command = std::process::Command::new("open");
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     let mut command = std::process::Command::new("xdg-open");
-    command.arg(path).spawn().map(|_| ()).map_err(|error| Error(error.to_string()))
+    command
+        .arg(path)
+        .spawn()
+        .map(|_| ())
+        .map_err(|error| Error(error.to_string()))
 }
 
 #[cfg(test)]
@@ -772,9 +828,12 @@ mod tests {
 
     #[test]
     fn search_includes_nested_assets_and_filters_types() {
-        let listing = Listing::scan(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets")).unwrap();
+        let listing =
+            Listing::scan(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets")).unwrap();
         let results = filtered(&listing, Path::new(""), "orb-run", Kind::Scene);
-        assert!(results.iter().any(|entry| entry.path.ends_with("orb-run.ascene")));
+        assert!(results
+            .iter()
+            .any(|entry| entry.path.ends_with("orb-run.ascene")));
         assert!(results.iter().all(|entry| Kind::of(entry) == Kind::Scene));
         assert!(filtered(&listing, Path::new(""), "not_a_real_asset_zz", Kind::All).is_empty());
     }
