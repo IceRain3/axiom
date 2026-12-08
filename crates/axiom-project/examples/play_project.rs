@@ -18,6 +18,8 @@ fn main() -> Result<()> {
             project.play_desktop(root)
         }
         [root, project] => Project::load(Path::new(project))?.play_desktop(Path::new(root)),
-        _ => Err(Error("usage: play_project [asset-root project.axiom.json]".into())),
+        _ => Err(Error(
+            "usage: play_project [asset-root project.axiom.json]".into(),
+        )),
     }
 }

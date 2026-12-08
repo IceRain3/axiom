@@ -111,11 +111,20 @@ impl Project {
                 if !materials.contains_key(path) {
                     let id = store.load(root, Path::new(path))?;
                     let asset = store.get(id)?;
-                    materials.insert(path.clone(), MaterialSettings::from_manifest(&asset.material));
+                    materials.insert(
+                        path.clone(),
+                        MaterialSettings::from_manifest(&asset.material),
+                    );
                 }
             }
         }
-        let high_id = scene.document().nodes.iter().map(|node| node.id).max().unwrap_or(0);
+        let high_id = scene
+            .document()
+            .nodes
+            .iter()
+            .map(|node| node.id)
+            .max()
+            .unwrap_or(0);
         let project = Self {
             version: 1,
             scene: scene.document().clone(),

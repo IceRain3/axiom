@@ -352,7 +352,6 @@ impl ApplicationHandler for DesktopGame {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -362,7 +361,8 @@ mod tests {
     #[test]
     fn desktop_preparation_uses_project_materials_without_opening_gpu() {
         let scene = Scene::from_json(include_bytes!("../../../assets/scenes/gate.json")).unwrap();
-        let rules = serde_json::from_str::<Rules>(include_str!("../../../assets/games/gate.json")).unwrap();
+        let rules =
+            serde_json::from_str::<Rules>(include_str!("../../../assets/games/gate.json")).unwrap();
         let mut runtime = GameRuntime::new(&scene, &rules, movement_map()).unwrap();
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
         let mut settings = DesktopSettings::default();

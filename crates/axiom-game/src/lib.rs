@@ -292,7 +292,9 @@ impl Game {
 
     /// All authored asset references, including currently removed objects.
     pub fn asset_paths(&self) -> impl Iterator<Item = &str> {
-        self.objects.iter().filter_map(|object| object.asset.as_deref())
+        self.objects
+            .iter()
+            .filter_map(|object| object.asset.as_deref())
     }
 
     pub fn world(&self) -> &World {
