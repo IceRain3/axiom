@@ -209,9 +209,13 @@ impl Sandbox {
 
     fn reload_shader(&mut self) {
         if let (Some(renderer), Some(path)) = (&mut self.renderer, &self.shader_path) {
-            match CustomShader::load(path).and_then(|shader| pollster::block_on(renderer.set_custom_shader(&shader))) {
+            match CustomShader::load(path)
+                .and_then(|shader| pollster::block_on(renderer.set_custom_shader(&shader)))
+            {
                 Ok(()) => eprintln!("Custom shader active: {}", path.display()),
-                Err(error) => eprintln!("Custom shader rejected; previous pipeline retained: {error}"),
+                Err(error) => {
+                    eprintln!("Custom shader rejected; previous pipeline retained: {error}")
+                }
             }
         }
     }

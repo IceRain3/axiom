@@ -35,10 +35,17 @@ impl CustomShader {
             .map_err(|error| Error(error.emit_to_string(&source)))?;
         // The fixed ABI has six camera and four material bindings. Extra
         // resources and entry points are outside this extension contract.
-        if module.global_variables.iter().filter(|(_, variable)| variable.binding.is_some()).count() != 10
+        if module
+            .global_variables
+            .iter()
+            .filter(|(_, variable)| variable.binding.is_some())
+            .count()
+            != 10
             || module.entry_points.len() != 5
         {
-            return Err(Error("custom shader cannot declare additional resource bindings or entry points".into()));
+            return Err(Error(
+                "custom shader cannot declare additional resource bindings or entry points".into(),
+            ));
         }
         naga::valid::Validator::new(
             naga::valid::ValidationFlags::all(),
@@ -73,7 +80,8 @@ impl CustomShader {
 mod tests {
     use super::*;
 
-    const VALID: &str = "fn custom_shade(in: VertexOut, hdr: bool) -> vec4<f32> { return shade(in, hdr); }";
+    const VALID: &str =
+        "fn custom_shade(in: VertexOut, hdr: bool) -> vec4<f32> { return shade(in, hdr); }";
 
     #[test]
     fn validates_builtin_compatible_extension_and_demo() {
@@ -85,7 +93,12 @@ mod tests {
 
     #[test]
     fn rejects_missing_function_type_errors_and_oversize() {
-        for source in ["", "fn not_a_shader() {}", "fn custom_shade(in: VertexOut, hdr: bool) -> f32 { return 1.0; }", "fn custom_shade("] {
+        for source in [
+            "",
+            "fn not_a_shader() {}",
+            "fn custom_shade(in: VertexOut, hdr: bool) -> f32 { return 1.0; }",
+            "fn custom_shade(",
+        ] {
             assert!(CustomShader::new(source).is_err());
         }
         assert!(CustomShader::new(&" ".repeat(MAX_SHADER_BYTES + 1)).is_err());

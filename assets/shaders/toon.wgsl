@@ -8,7 +8,7 @@ fn custom_shade(in: VertexOut, hdr: bool) -> vec4<f32> {
     let cool = vec3<f32>(0.04, 0.18, 0.45);
     let warm = vec3<f32>(1.0, 0.48, 0.12);
     let albedo = textureSample(base_color, base_sampler, in.uv).rgb * in.color.rgb;
-    let lit = mix(cool, warm, band) * (0.45 + 0.55 * albedo);
+    let lit = mix(cool, warm, band) * (vec3<f32>(0.45) + 0.55 * albedo);
     let rim = pow(1.0 - max(dot(n, safe_normalize(camera.eye.xyz - in.world)), 0.0), 3.0);
     let color = lit + vec3<f32>(0.10, 0.5, 0.75) * rim * 0.55;
     if hdr {
