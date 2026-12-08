@@ -1,7 +1,7 @@
 //! First replaceable system plugin: native window, menu and dialogs.
 use crate::plugins::PluginSettings;
-use crate::system_scene::{Overlay, SceneDriver, SceneView, SCENE_ROLE};
 use crate::shell::{ProjectSession, UiDriver, PROJECT_ROLE, UI_REQUIREMENTS, UI_REVISION, UI_ROLE};
+use crate::system_scene::{Overlay, SceneDriver, SceneView, SCENE_ROLE};
 use axiom_core::{Application, Error, Plugin, PluginContext, Provider, Result};
 use axiom_render::gpu::WindowSurface;
 use std::path::{Path, PathBuf};
@@ -490,19 +490,34 @@ enum Canvas {
 
 impl Canvas {
     fn device(&self) -> &wgpu::Device {
-        match self { Self::Plain(surface) => surface.device(), Self::Scene(view) => view.device() }
+        match self {
+            Self::Plain(surface) => surface.device(),
+            Self::Scene(view) => view.device(),
+        }
     }
     fn queue(&self) -> &wgpu::Queue {
-        match self { Self::Plain(surface) => surface.queue(), Self::Scene(view) => view.queue() }
+        match self {
+            Self::Plain(surface) => surface.queue(),
+            Self::Scene(view) => view.queue(),
+        }
     }
     fn format(&self) -> wgpu::TextureFormat {
-        match self { Self::Plain(surface) => surface.format(), Self::Scene(view) => view.format() }
+        match self {
+            Self::Plain(surface) => surface.format(),
+            Self::Scene(view) => view.format(),
+        }
     }
     fn size(&self) -> [u32; 2] {
-        match self { Self::Plain(surface) => surface.size(), Self::Scene(view) => view.size() }
+        match self {
+            Self::Plain(surface) => surface.size(),
+            Self::Scene(view) => view.size(),
+        }
     }
     fn resize(&mut self, width: u32, height: u32) {
-        match self { Self::Plain(surface) => surface.resize(width, height), Self::Scene(view) => view.resize(width, height) }
+        match self {
+            Self::Plain(surface) => surface.resize(width, height),
+            Self::Scene(view) => view.resize(width, height),
+        }
     }
     fn render(&mut self, pixels_per_point: f32, overlay: &mut Overlay<'_>) -> Result<bool> {
         match self {
@@ -565,8 +580,7 @@ impl NativeUiWindow {
             window.theme(),
             None,
         );
-        let painter =
-            egui_wgpu::Renderer::new(canvas.device(), canvas.format(), None, 1, false);
+        let painter = egui_wgpu::Renderer::new(canvas.device(), canvas.format(), None, 1, false);
         window.request_redraw();
         Ok(Self {
             painter,
@@ -600,7 +614,9 @@ impl NativeUiWindow {
         let context = &self.context;
         let output = context.run(input.take_egui_input(window), |ctx| ui(ctx, canvas));
         input.handle_platform_output(window, output.platform_output);
-        let repaint = output.viewport_output.get(&egui::ViewportId::ROOT)
+        let repaint = output
+            .viewport_output
+            .get(&egui::ViewportId::ROOT)
             .and_then(|viewport| Instant::now().checked_add(viewport.repaint_delay));
         let jobs = context.tessellate(output.shapes, output.pixels_per_point);
         let screen = egui_wgpu::ScreenDescriptor {
@@ -613,35 +629,49 @@ impl NativeUiWindow {
             painter.update_texture(canvas.device(), canvas.queue(), *id, delta);
         }
         let scene = matches!(canvas, Canvas::Scene(_));
-        let presented = canvas.render(output.pixels_per_point, &mut |device, queue, encoder, view| {
-            let extra = painter.update_buffers(device, queue, encoder, &jobs, &screen);
-            queue.submit(extra);
-            let pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("AXIOM system UI"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: if scene { wgpu::LoadOp::Load } else { wgpu::LoadOp::Clear(wgpu::Color::BLACK) },
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-            });
-            painter.render(&mut pass.forget_lifetime(), &jobs, &screen);
-        })?;
+        let presented = canvas.render(
+            output.pixels_per_point,
+            &mut |device, queue, encoder, view| {
+                let extra = painter.update_buffers(device, queue, encoder, &jobs, &screen);
+                queue.submit(extra);
+                let pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("AXIOM system UI"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: if scene {
+                                wgpu::LoadOp::Load
+                            } else {
+                                wgpu::LoadOp::Clear(wgpu::Color::BLACK)
+                            },
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                });
+                painter.render(&mut pass.forget_lifetime(), &jobs, &screen);
+            },
+        )?;
         for id in &output.textures_delta.free {
             painter.free_texture(id);
         }
-        self.repaint = if presented { repaint } else { Some(Instant::now() + Duration::from_millis(32)) };
+        self.repaint = if presented {
+            repaint
+        } else {
+            Some(Instant::now() + Duration::from_millis(32))
+        };
         Ok(())
     }
 
     fn process_event(&mut self, event: &WindowEvent) {
         let response = self.input.on_window_event(&self.window, event);
-        if matches!(event, WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. }) {
+        if matches!(
+            event,
+            WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. }
+        ) {
             let size = self.window.inner_size();
             self.canvas.resize(size.width, size.height);
             self.window.request_redraw();
@@ -720,7 +750,10 @@ impl Desktop<'_> {
             window.draw(|ctx, canvas| ui.ui(ctx, session, canvas))?;
         }
         if appearance != (self.ui.dark, self.ui.zoom) {
-            for window in [&self.main_window, &self.settings_window].into_iter().flatten() {
+            for window in [&self.main_window, &self.settings_window]
+                .into_iter()
+                .flatten()
+            {
                 window.apply_appearance(self.ui.dark, self.ui.zoom);
             }
         }

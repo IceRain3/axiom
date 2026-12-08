@@ -1,11 +1,11 @@
 //! Authoring host contracts. Project data is independent of its UI provider.
 use crate::plugins::{OptionalProvider, PluginSettings};
+use crate::system_scene::{SceneDriver, SCENE_REVISION, SCENE_ROLE};
 use axiom_core::{
     Application, Composition, Error, Plugin, PluginContext, Provider, Requirement, Result, RoleInfo,
 };
 use axiom_project::Project;
 use axiom_scene::{Document, Node, Scene, Transform};
-use crate::system_scene::{SceneDriver, SCENE_ROLE, SCENE_REVISION};
 use std::path::{Path, PathBuf};
 
 pub const UI_ROLE: &str = "ui";
@@ -62,15 +62,25 @@ impl ProjectSession {
 
     /// Add a native cube to the authoritative project, not a viewport-only object.
     pub fn add_cube(&mut self) -> Result<u32> {
-        let id = self.project.high_id.checked_add(1).ok_or_else(|| Error("node IDs exhausted".into()))?;
-        let revision = self.revision.checked_add(1).ok_or_else(|| Error("project revision exhausted".into()))?;
+        let id = self
+            .project
+            .high_id
+            .checked_add(1)
+            .ok_or_else(|| Error("node IDs exhausted".into()))?;
+        let revision = self
+            .revision
+            .checked_add(1)
+            .ok_or_else(|| Error("project revision exhausted".into()))?;
         let mut candidate = self.project.clone();
         candidate.high_id = id;
         candidate.scene.nodes.push(Node {
             id,
             name: format!("Cube {id}"),
             parent: None,
-            transform: Transform { translation: [0.0, 0.5, 0.0], ..Default::default() },
+            transform: Transform {
+                translation: [0.0, 0.5, 0.0],
+                ..Default::default()
+            },
             asset: None,
         });
         candidate.validated_scene()?;
@@ -87,7 +97,10 @@ impl ProjectSession {
             .map_err(|error| Error(error.to_string()))?;
         let project = Project::load(&path)?;
         project.validate_assets(&root)?;
-        let revision = self.revision.checked_add(1).ok_or_else(|| Error("project revision exhausted".into()))?;
+        let revision = self
+            .revision
+            .checked_add(1)
+            .ok_or_else(|| Error("project revision exhausted".into()))?;
         *self = Self {
             project,
             root,
@@ -185,11 +198,19 @@ pub fn build_with_system_plugins(
         default
     };
     let scene = match replacement_scene {
-        Some(provider) if provider.info().role == SCENE_ROLE && provider.info().revision == SCENE_REVISION => provider,
+        Some(provider)
+            if provider.info().role == SCENE_ROLE && provider.info().revision == SCENE_REVISION =>
+        {
+            provider
+        }
         Some(_) => return Err(Error("incompatible scene view role".into())),
         None => crate::system_scene::provider()?,
     };
-    let settings = PluginSettings::new(&[PROJECT_INFO, ui.info(), scene.info()], &optional, preferences)?;
+    let settings = PluginSettings::new(
+        &[PROJECT_INFO, ui.info(), scene.info()],
+        &optional,
+        preferences,
+    )?;
     let mut composition = Composition::new();
     composition
         .require(Requirement::new(PROJECT_ROLE, PROJECT_REVISION))?
@@ -289,7 +310,10 @@ mod tests {
         assert_eq!(loaded.scene.nodes.len(), 1);
         assert_eq!(loaded.scene.nodes[0].id, id);
         let app = build(&root.0, None).unwrap();
-        assert_eq!(app.engine().role(SCENE_ROLE).unwrap().implementation, "system_scene");
+        assert_eq!(
+            app.engine().role(SCENE_ROLE).unwrap().implementation,
+            "system_scene"
+        );
         assert!(app.engine().services().get::<SceneDriver>().is_some());
     }
 
