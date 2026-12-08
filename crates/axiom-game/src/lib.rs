@@ -219,11 +219,17 @@ impl Game {
     pub fn node_position(&self, node: u32) -> Option<[f32; 3]> {
         let entity = self.entity_for_node(node)?;
         self.world.get(entity).ok()?;
-        let bodies = self.world.components().column::<Body3d>(BODY_COMPONENT).ok()?;
+        let bodies = self
+            .world
+            .components()
+            .column::<Body3d>(BODY_COMPONENT)
+            .ok()?;
         if let Some(body) = bodies.get(entity) {
             return Some(body.position);
         }
-        self.objects.iter().find(|object| object.node == node)
+        self.objects
+            .iter()
+            .find(|object| object.node == node)
             .map(|object| object.matrix.w_axis.truncate().to_array())
     }
 
@@ -268,7 +274,10 @@ impl Game {
     }
 
     pub fn reset(&mut self) -> Result<()> {
-        let next_epoch = self.reset_epoch.checked_add(1).ok_or_else(|| Error("game reset epoch exhausted".into()))?;
+        let next_epoch = self
+            .reset_epoch
+            .checked_add(1)
+            .ok_or_else(|| Error("game reset epoch exhausted".into()))?;
         self.world.rollback(self.checkpoint)?;
         self.reset_epoch = next_epoch;
         if let Some(script) = &mut self.script {

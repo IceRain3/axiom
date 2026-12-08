@@ -78,7 +78,9 @@ impl GameAudio {
         let mut used = [false; MAX_VOICES];
         for emitter in &emitters {
             reserve(&mut used, emitter.slot, emitter.clip, mixer.clip_count())?;
-            let position = game.node_position(emitter.node).ok_or_else(|| Error("missing emitter node".into()))?;
+            let position = game
+                .node_position(emitter.node)
+                .ok_or_else(|| Error("missing emitter node".into()))?;
             emitter.source(position).validate()?;
         }
         for cue in &cues {
@@ -113,13 +115,27 @@ impl GameAudio {
     pub fn sync(&mut self, game: &Game) -> Result<SyncReport> {
         let reset = self.epoch != game.reset_epoch();
         let cursor = if reset { 0 } else { self.cursor };
-        let events = game.events().get(cursor..).ok_or_else(|| Error("game audio requires the original game instance".into()))?;
-        let listener = Listener { position: game.player_position(), ..Default::default() };
+        let events = game
+            .events()
+            .get(cursor..)
+            .ok_or_else(|| Error("game audio requires the original game instance".into()))?;
+        let listener = Listener {
+            position: game.player_position(),
+            ..Default::default()
+        };
         listener.validate()?;
 
-        let mut report = SyncReport { tick: game.world().tick(), reset, ..Default::default() };
+        let mut report = SyncReport {
+            tick: game.world().tick(),
+            reset,
+            ..Default::default()
+        };
         let mut pending = [None; MAX_VOICES];
-        let mut active = if reset { [false; MAX_VOICES] } else { self.active };
+        let mut active = if reset {
+            [false; MAX_VOICES]
+        } else {
+            self.active
+        };
         for emitter in &self.emitters {
             let slot = emitter.slot;
             if let Some(position) = game.node_position(emitter.node) {
@@ -130,7 +146,11 @@ impl GameAudio {
                 } else {
                     active[slot] = true;
                     report.started_emitters += 1;
-                    Command::Play { slot, clip: emitter.clip, source }
+                    Command::Play {
+                        slot,
+                        clip: emitter.clip,
+                        source,
+                    }
                 });
             } else if active[slot] {
                 active[slot] = false;
@@ -141,7 +161,11 @@ impl GameAudio {
         for cue in &self.cues {
             if events.iter().any(|event| event.rule == cue.rule) {
                 report.played_cues += 1;
-                pending[cue.slot] = Some(Command::Play { slot: cue.slot, clip: cue.clip, source: cue.source() });
+                pending[cue.slot] = Some(Command::Play {
+                    slot: cue.slot,
+                    clip: cue.clip,
+                    source: cue.source(),
+                });
             }
         }
         // All commands refer to exclusive, prevalidated slots and clips.
@@ -179,79 +203,142 @@ mod tests {
 
     fn game() -> Game {
         let scene = Scene::from_json(include_bytes!("../../../assets/scenes/gate.json")).unwrap();
-        let rules: Rules = serde_json::from_str(include_str!("../../../assets/games/gate.json")).unwrap();
+        let rules: Rules =
+            serde_json::from_str(include_str!("../../../assets/games/gate.json")).unwrap();
         Game::new(&scene, &rules).unwrap()
     }
 
     fn mixer() -> Mixer {
         let mut mixer = Mixer::new(48000).unwrap();
-        mixer.add_clip(Clip::new(48000, vec![0.5; 800]).unwrap()).unwrap();
+        mixer
+            .add_clip(Clip::new(48000, vec![0.5; 800]).unwrap())
+            .unwrap();
         mixer
     }
 
     fn emitter() -> Emitter {
-        Emitter {slot:0, clip:0, node:8, gain:0.5, range:10.0}
+        Emitter {
+            slot: 0,
+            clip: 0,
+            node: 8,
+            gain: 0.5,
+            range: 10.0,
+        }
     }
 
     fn cue() -> Cue {
-        Cue {slot:1, clip:0, rule:"key_collected".into(),gain:0.5}
+        Cue {
+            slot: 1,
+            clip: 0,
+            rule: "key_collected".into(),
+            gain: 0.5,
+        }
     }
 
     #[test]
     fn follows_listener_stops_removed_emitter_and_plays_event_once() {
         let mut game = game();
-        let mut audio = GameAudio::new(mixer(),&game,vec![emitter()],vec![cue()]).unwrap();
-        assert_eq!(audio.sync(&game).unwrap().started_emitters,1);
-        let mut frames = [[0.0;2];800];
+        let mut audio = GameAudio::new(mixer(), &game, vec![emitter()], vec![cue()]).unwrap();
+        assert_eq!(audio.sync(&game).unwrap().started_emitters, 1);
+        let mut frames = [[0.0; 2]; 800];
         audio.render(&mut frames);
         assert!(frames[0][1] > frames[0][0]);
         for _ in 0..13 {
-            game.step(Input {right:true,..Default::default()}).unwrap();
+            game.step(Input {
+                right: true,
+                ..Default::default()
+            })
+            .unwrap();
         }
         let report = audio.sync(&game).unwrap();
-        assert_eq!(report.tick,13);
-        assert_eq!(report.stopped_emitters,1);
-        assert_eq!(report.played_cues,1);
-        assert_eq!(audio.mixer().listener().position,game.player_position());
-        assert_eq!(game.node_position(8),None);
-        assert_eq!(audio.sync(&game).unwrap().played_cues,0);
+        assert_eq!(report.tick, 13);
+        assert_eq!(report.stopped_emitters, 1);
+        assert_eq!(report.played_cues, 1);
+        assert_eq!(audio.mixer().listener().position, game.player_position());
+        assert_eq!(game.node_position(8), None);
+        assert_eq!(audio.sync(&game).unwrap().played_cues, 0);
         audio.render(&mut frames);
         assert!(frames[0][0] > 0.0);
-        assert_eq!(frames[0][0],frames[0][1]);
-        assert_eq!(audio.mixer().active_voices(),0);
+        assert_eq!(frames[0][0], frames[0][1]);
+        assert_eq!(audio.mixer().active_voices(), 0);
     }
 
     #[test]
     fn reset_restarts_emitters_and_rearms_event_cues() {
         let mut game = game();
-        let mut audio = GameAudio::new(mixer(),&game,vec![emitter()],vec![cue()]).unwrap();
+        let mut audio = GameAudio::new(mixer(), &game, vec![emitter()], vec![cue()]).unwrap();
         audio.sync(&game).unwrap();
         for _ in 0..13 {
-            game.step(Input {right:true,..Default::default()}).unwrap();
+            game.step(Input {
+                right: true,
+                ..Default::default()
+            })
+            .unwrap();
         }
-        assert_eq!(audio.sync(&game).unwrap().played_cues,1);
+        assert_eq!(audio.sync(&game).unwrap().played_cues, 1);
         game.reset().unwrap();
         let reset = audio.sync(&game).unwrap();
         assert!(reset.reset);
-        assert_eq!(reset.started_emitters,1);
-        assert_eq!(audio.mixer().active_voices(),1);
-        assert_eq!(game.reset_epoch(),1);
+        assert_eq!(reset.started_emitters, 1);
+        assert_eq!(audio.mixer().active_voices(), 1);
+        assert_eq!(game.reset_epoch(), 1);
         for _ in 0..13 {
-            game.step(Input {right:true,..Default::default()}).unwrap();
+            game.step(Input {
+                right: true,
+                ..Default::default()
+            })
+            .unwrap();
         }
-        assert_eq!(audio.sync(&game).unwrap().played_cues,1);
+        assert_eq!(audio.sync(&game).unwrap().played_cues, 1);
     }
 
     #[test]
     fn validates_bindings_and_tracks_live_body_positions() {
         let mut game = game();
-        assert!(GameAudio::new(mixer(),&game,vec![emitter()],vec![Cue {slot:0,..cue()}]).is_err());
-        assert!(GameAudio::new(mixer(),&game,vec![Emitter {node:999,..emitter()}],vec![]).is_err());
-        assert!(GameAudio::new(mixer(),&game,vec![Emitter {clip:99,..emitter()}],vec![]).is_err());
-        assert!(GameAudio::new(mixer(),&game,vec![],vec![Cue {gain:f32::NAN,..cue()}]).is_err());
+        assert!(GameAudio::new(
+            mixer(),
+            &game,
+            vec![emitter()],
+            vec![Cue { slot: 0, ..cue() }]
+        )
+        .is_err());
+        assert!(GameAudio::new(
+            mixer(),
+            &game,
+            vec![Emitter {
+                node: 999,
+                ..emitter()
+            }],
+            vec![]
+        )
+        .is_err());
+        assert!(GameAudio::new(
+            mixer(),
+            &game,
+            vec![Emitter {
+                clip: 99,
+                ..emitter()
+            }],
+            vec![]
+        )
+        .is_err());
+        assert!(GameAudio::new(
+            mixer(),
+            &game,
+            vec![],
+            vec![Cue {
+                gain: f32::NAN,
+                ..cue()
+            }]
+        )
+        .is_err());
         let initial = game.node_position(1).unwrap();
-        game.step(Input {right:true,..Default::default()}).unwrap();
-        assert_ne!(game.node_position(1).unwrap(),initial);
-        assert_eq!(game.node_position(1),Some(game.player_position()));
+        game.step(Input {
+            right: true,
+            ..Default::default()
+        })
+        .unwrap();
+        assert_ne!(game.node_position(1).unwrap(), initial);
+        assert_eq!(game.node_position(1), Some(game.player_position()));
     }
 }
