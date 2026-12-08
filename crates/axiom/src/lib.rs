@@ -2,7 +2,9 @@
 #![forbid(unsafe_code)]
 
 pub use axiom_core::*;
-pub use axiom_input::{Action, ActionMap, ActionValue, Binding, ControlValue, InputPlugin, InputState};
+pub use axiom_input::{
+    Action, ActionMap, ActionValue, Binding, ControlValue, InputPlugin, InputState,
+};
 pub use axiom_runtime::{
     Column, Component, ComponentKind, Components, Entity, RuntimePlugin, SystemFn, World, FIXED_DT,
 };
@@ -33,8 +35,8 @@ impl Plugin for CorePlugin {
 
 pub mod prelude {
     pub use crate::{
-        Action, ActionMap, ActionValue, Binding, ControlValue, InputPlugin, InputState,
-        Column, CommandAccess, Component, ComponentKind, Components, CorePlugin, Engine, Entity,
-        Error, Plugin, PluginContext, Result, RuntimePlugin, Services, SystemFn, World, FIXED_DT,
+        Action, ActionMap, ActionValue, Binding, Column, CommandAccess, Component, ComponentKind,
+        Components, ControlValue, CorePlugin, Engine, Entity, Error, InputPlugin, InputState,
+        Plugin, PluginContext, Result, RuntimePlugin, Services, SystemFn, World, FIXED_DT,
     };
 }

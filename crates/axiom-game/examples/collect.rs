@@ -73,8 +73,32 @@ impl Desktop {
             input: InputState::new(ActionMap {
                 version: 1,
                 actions: vec![
-                    Action { name:"move_x".into(), bindings:vec![Binding {control:0,scale:-1.0},Binding {control:1,scale:1.0}] },
-                    Action { name:"move_z".into(), bindings:vec![Binding {control:2,scale:-1.0},Binding {control:3,scale:1.0}] },
+                    Action {
+                        name: "move_x".into(),
+                        bindings: vec![
+                            Binding {
+                                control: 0,
+                                scale: -1.0,
+                            },
+                            Binding {
+                                control: 1,
+                                scale: 1.0,
+                            },
+                        ],
+                    },
+                    Action {
+                        name: "move_z".into(),
+                        bindings: vec![
+                            Binding {
+                                control: 2,
+                                scale: -1.0,
+                            },
+                            Binding {
+                                control: 3,
+                                scale: 1.0,
+                            },
+                        ],
+                    },
                 ],
             })?,
             last: Instant::now(),

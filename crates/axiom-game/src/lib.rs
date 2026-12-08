@@ -265,7 +265,11 @@ impl Game {
             return Err(Error("invalid movement axes".into()));
         }
         let direction = Vec2::from_array(axes);
-        self.step_direction(if direction.length_squared() > 1.0 { direction.normalize() } else { direction })
+        self.step_direction(if direction.length_squared() > 1.0 {
+            direction.normalize()
+        } else {
+            direction
+        })
     }
 
     fn step_direction(&mut self, direction: Vec2) -> Result<()> {
@@ -422,15 +426,19 @@ mod tests {
         let (scene, rules) = fixture();
         let mut full = Game::new(&scene, &rules).unwrap();
         let mut half = Game::new(&scene, &rules).unwrap();
-        full.step(Input {right:true,..Default::default()}).unwrap();
-        half.step_axes([0.5,0.0]).unwrap();
+        full.step(Input {
+            right: true,
+            ..Default::default()
+        })
+        .unwrap();
+        half.step_axes([0.5, 0.0]).unwrap();
         assert!((half.player_position()[0] * 2.0 - full.player_position()[0]).abs() < 1e-6);
         let tick = half.world().tick();
         let position = half.player_position();
-        assert!(half.step_axes([f32::NAN,0.0]).is_err());
-        assert!(half.step_axes([2.0,0.0]).is_err());
-        assert_eq!(half.world().tick(),tick);
-        assert_eq!(half.player_position(),position);
+        assert!(half.step_axes([f32::NAN, 0.0]).is_err());
+        assert!(half.step_axes([2.0, 0.0]).is_err());
+        assert_eq!(half.world().tick(), tick);
+        assert_eq!(half.player_position(), position);
     }
 
     #[test]
