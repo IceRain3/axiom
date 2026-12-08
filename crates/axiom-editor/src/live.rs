@@ -212,6 +212,7 @@ impl Plugin for LivePlugin {
     fn build(&self, context: &mut PluginContext) -> Result<()> {
         context.service(LiveState::default())?;
         crate::live_scene::register(context)?;
+        crate::live_game::register(context)?;
         let output = object(
             json!({"visual":visual_schema(false),"assets":{"type":"object","additionalProperties":{"type":"boolean"}},"editable":{"type":"boolean"},"can_undo":{"type":"boolean"}}),
             &["visual", "assets", "editable", "can_undo"],

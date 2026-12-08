@@ -49,3 +49,18 @@ live.scene reads paginated authored nodes (offset default 0, limit default/max 6
 ## v0.32 project persistence
 
 External scene and visual edits can be persisted together using the editor's Save new project control or an explicit host-selected --project-output path (saved after successful normal window exit). The external stdio protocol cannot choose arbitrary file paths. Reopen with the same asset root and --project. See [project.md](project.md).
+
+
+## v0.33 live game authoring
+
+The desktop's actual optional Rules definition is transferred at a request boundary just like the Editor. live.game_rules observes full authored rules, scene_revision and independent rules_revision (starts at zero). live.set_game_rules takes expected_scene_revision, expected_rules_revision and complete rules (or explicit null to disable). Game::new validates the candidate against the actual authored scene before replacement. live.undo_game_rules restores the previous definition once, validating it against the current scene. Both edits increment rules_revision, even for identical replacements. Rules are saved by project snapshots; history/revisions are session-local. No rule-specific human editing UI yet; normal Play uses the new definition on its next start.
+
+live.test_game is a read handler that instantiates a fresh Game and runs up to 120 fixed ticks total across 1..16 segments (ticks and optional boolean left/right/forward/backward). Stops at victory. Reports actual tick, player position, score, target, won, event history and removed scene node IDs. Requires both revisions, at most 64 bodies and 512 scene nodes. It does not modify the authored scene, rules, live Play world or disk. Probes and writes are blocked during Play, animation preview and gizmo drag. The synchronous bounded probe executes at the window event boundary; it can delay a frame, so it is for authoring checks, not per-frame automation. No external language runtime, arbitrary code execution or new dependencies. Larger tests should use a separate headless Rust process.
+
+Example (PowerShell; keep each request on one line):
+
+```powershell
+'{"id":1,"method":"observe","command":"live.test_game","input":{"expected_scene_revision":0,"expected_rules_revision":0,"segments":[{"ticks":120,"right":true}]}}' | cargo run -p axiom-editor --features desktop --release -- assets assets/scenes/gate.json assets/games/gate.json --control-stdio
+```
+
+The original gate test should return won=true, score=2, removed_nodes=[7,8]. For an edit, inspect live.game_rules, replace the full definition with the key rule's remove-gate action removed, then probe with rules_revision=1: the key is collected but the player cannot pass the gate. Undo with the current revisions restores victory on the same probe. Tests exercise both outcomes, rejection, undo and repeatability.
