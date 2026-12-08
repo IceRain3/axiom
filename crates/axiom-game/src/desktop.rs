@@ -55,14 +55,20 @@ impl DesktopControls {
         let mut used = [false; axiom_input::MAX_CONTROLS];
         for (index, &(key, slot)) in self.keyboard.iter().enumerate() {
             if matches!(key, KeyCode::Escape | KeyCode::Space | KeyCode::KeyR)
-                || self.keyboard[..index].iter().any(|&(other, _)| other == key)
+                || self.keyboard[..index]
+                    .iter()
+                    .any(|&(other, _)| other == key)
                 || !reserve(&mut used, slot)
             {
-                return Err(Error("invalid or duplicate desktop keyboard binding".into()));
+                return Err(Error(
+                    "invalid or duplicate desktop keyboard binding".into(),
+                ));
             }
         }
         for (index, &(button, slot)) in self.mouse.iter().enumerate() {
-            if self.mouse[..index].iter().any(|&(other, _)| other == button)
+            if self.mouse[..index]
+                .iter()
+                .any(|&(other, _)| other == button)
                 || !reserve(&mut used, slot)
             {
                 return Err(Error("invalid or duplicate desktop mouse binding".into()));
@@ -317,7 +323,8 @@ impl DesktopGame {
             }
             _ => {
                 if let Some(slot) = self.settings.controls.key(key) {
-                    self.runtime.set_control(slot, f32::from(u8::from(pressed)))?;
+                    self.runtime
+                        .set_control(slot, f32::from(u8::from(pressed)))?;
                 }
             }
         }
