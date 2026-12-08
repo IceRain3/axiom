@@ -88,7 +88,10 @@ impl ProjectSession {
 
     /// One transient action queue shared by the scene and hierarchy.
     pub fn request_add_object(&mut self, parent: Option<u32>) {
-        self.add_request = Some(AddRequest { parent, generation: self.document_generation });
+        self.add_request = Some(AddRequest {
+            parent,
+            generation: self.document_generation,
+        });
     }
 
     pub fn take_add_request(&mut self) -> Option<AddRequest> {
@@ -99,12 +102,20 @@ impl ProjectSession {
         if request.generation != self.document_generation {
             return Err(Error("the project changed; reopen Add Object".into()));
         }
-        if request.parent.is_some_and(|id| !self.project.scene.nodes.iter().any(|node| node.id == id)) {
+        if request
+            .parent
+            .is_some_and(|id| !self.project.scene.nodes.iter().any(|node| node.id == id))
+        {
             return Err(Error("unknown object parent".into()));
         }
-        let id = self.project.high_id.checked_add(1)
+        let id = self
+            .project
+            .high_id
+            .checked_add(1)
             .ok_or_else(|| Error("node IDs exhausted".into()))?;
-        let revision = self.revision.checked_add(1)
+        let revision = self
+            .revision
+            .checked_add(1)
             .ok_or_else(|| Error("project revision exhausted".into()))?;
         let mut candidate = self.project.clone();
         let asset = match kind {
@@ -410,14 +421,19 @@ mod tests {
         let empty = session.add_object(request, ObjectType::Empty).unwrap();
         session.request_add_object(Some(empty));
         let child = session.take_add_request().unwrap();
-        let sphere = session.add_object(child, ObjectType::Mesh(Primitive::Sphere)).unwrap();
+        let sphere = session
+            .add_object(child, ObjectType::Mesh(Primitive::Sphere))
+            .unwrap();
         assert_eq!(session.selected(), Some(sphere));
         assert!(session.project().empty_nodes.contains(&empty));
         assert_eq!(session.project().scene.nodes[1].parent, Some(empty));
         let path = root.0.join("objects.axiom.json");
         session.save_new(&path).unwrap();
         session.open(&path, &root.0).unwrap();
-        assert_eq!(session.project().scene.nodes[1].asset.as_deref(), Some(Primitive::Sphere.path()));
+        assert_eq!(
+            session.project().scene.nodes[1].asset.as_deref(),
+            Some(Primitive::Sphere.path())
+        );
         assert!(session.add_object(request, ObjectType::Empty).is_err());
         assert_eq!(session.project().scene.nodes.len(), 2);
     }

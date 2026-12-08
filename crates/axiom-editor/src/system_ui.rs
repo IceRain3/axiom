@@ -798,8 +798,12 @@ impl Desktop<'_> {
         let ui = &mut self.ui;
         if object {
             let mut close = false;
-            if let (Some(window), Some(catalog)) = (&mut self.object_window, &mut self.object_catalog) {
-                window.draw(|ctx, _| { close |= catalog.ui(ctx, session); })?;
+            if let (Some(window), Some(catalog)) =
+                (&mut self.object_window, &mut self.object_catalog)
+            {
+                window.draw(|ctx, _| {
+                    close |= catalog.ui(ctx, session);
+                })?;
             }
             if close {
                 self.object_catalog = None;
@@ -822,9 +826,13 @@ impl Desktop<'_> {
             }
         }
         if appearance != (self.ui.dark, self.ui.zoom) {
-            for window in [&self.main_window, &self.settings_window, &self.object_window]
-                .into_iter()
-                .flatten()
+            for window in [
+                &self.main_window,
+                &self.settings_window,
+                &self.object_window,
+            ]
+            .into_iter()
+            .flatten()
             {
                 window.apply_appearance(self.ui.dark, self.ui.zoom);
             }
@@ -876,7 +884,10 @@ impl ApplicationHandler for Desktop<'_> {
             .main_window
             .as_ref()
             .is_some_and(|window| window.window.id() == id);
-        let object = self.object_window.as_ref().is_some_and(|window| window.window.id() == id);
+        let object = self
+            .object_window
+            .as_ref()
+            .is_some_and(|window| window.window.id() == id);
         if !settings && !main && !object {
             return;
         }
@@ -934,11 +945,15 @@ impl ApplicationHandler for Desktop<'_> {
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         let now = Instant::now();
-        let next = [&mut self.main_window, &mut self.settings_window, &mut self.object_window]
-            .into_iter()
-            .flatten()
-            .filter_map(|window| window.repaint_deadline(now))
-            .min();
+        let next = [
+            &mut self.main_window,
+            &mut self.settings_window,
+            &mut self.object_window,
+        ]
+        .into_iter()
+        .flatten()
+        .filter_map(|window| window.repaint_deadline(now))
+        .min();
         event_loop.set_control_flow(next.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
     }
 }

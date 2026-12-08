@@ -187,7 +187,12 @@ impl Project {
             }
         }
         for id in &self.empty_nodes {
-            if !self.scene.nodes.iter().any(|node| node.id == *id && node.asset.is_none()) {
+            if !self
+                .scene
+                .nodes
+                .iter()
+                .any(|node| node.id == *id && node.asset.is_none())
+            {
                 return Err(Error("empty node must exist and have no mesh asset".into()));
             }
         }

@@ -44,19 +44,30 @@ enum Category {
 }
 
 impl Category {
-    const ALL: [Self;4] = [Self::Empty,Self::ThreeD,Self::TwoD,Self::Canvas];
+    const ALL: [Self; 4] = [Self::Empty, Self::ThreeD, Self::TwoD, Self::Canvas];
     fn name(self) -> &'static str {
-        match self { Self::Empty => "Empty Object", Self::ThreeD => "3D", Self::TwoD => "2D", Self::Canvas => "Canvas" }
+        match self {
+            Self::Empty => "Empty Object",
+            Self::ThreeD => "3D",
+            Self::TwoD => "2D",
+            Self::Canvas => "Canvas",
+        }
     }
     fn items(self) -> &'static [ObjectType] {
         match self {
             Self::Empty => &[ObjectType::Empty],
             Self::ThreeD => &[
-                ObjectType::Mesh(Primitive::Cube), ObjectType::Mesh(Primitive::Sphere),
-                ObjectType::Mesh(Primitive::Cylinder), ObjectType::Mesh(Primitive::Capsule),
-                ObjectType::Mesh(Primitive::Plane), ObjectType::Mesh(Primitive::Quad),
+                ObjectType::Mesh(Primitive::Cube),
+                ObjectType::Mesh(Primitive::Sphere),
+                ObjectType::Mesh(Primitive::Cylinder),
+                ObjectType::Mesh(Primitive::Capsule),
+                ObjectType::Mesh(Primitive::Plane),
+                ObjectType::Mesh(Primitive::Quad),
             ],
-            Self::TwoD => &[ObjectType::Mesh(Primitive::Quad), ObjectType::Mesh(Primitive::Circle)],
+            Self::TwoD => &[
+                ObjectType::Mesh(Primitive::Quad),
+                ObjectType::Mesh(Primitive::Circle),
+            ],
             Self::Canvas => &[],
         }
     }
@@ -70,7 +81,11 @@ pub struct ObjectCatalog {
 
 impl ObjectCatalog {
     pub fn new(request: AddRequest) -> Self {
-        Self { request, category: Category::default(), error: String::new() }
+        Self {
+            request,
+            category: Category::default(),
+            error: String::new(),
+        }
     }
 
     /// Return true after creation or if the originating project was replaced.
@@ -84,7 +99,7 @@ impl ObjectCatalog {
             .show(ctx, |ui| {
                 for category in Category::ALL {
                     ui.horizontal(|ui| {
-                        category_icon(ui,category);
+                        category_icon(ui, category);
                         ui.selectable_value(&mut self.category, category, category.name());
                     });
                 }
@@ -99,17 +114,22 @@ impl ObjectCatalog {
             if !self.error.is_empty() {
                 ui.colored_label(ui.visuals().error_fg_color, &self.error);
             }
-            egui::ScrollArea::vertical().auto_shrink([false,false]).show(ui, |ui| {
-                for &kind in self.category.items() {
-                    if ui.add_sized([ui.available_width(), 30.0], egui::Button::new(kind.name())).clicked() {
-                        match session.add_object(self.request,kind) {
-                            Ok(_) => close = true,
-                            Err(error) => self.error = error.to_string(),
+            egui::ScrollArea::vertical()
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    for &kind in self.category.items() {
+                        if ui
+                            .add_sized([ui.available_width(), 30.0], egui::Button::new(kind.name()))
+                            .clicked()
+                        {
+                            match session.add_object(self.request, kind) {
+                                Ok(_) => close = true,
+                                Err(error) => self.error = error.to_string(),
+                            }
+                            break;
                         }
-                        break;
                     }
-                }
-            });
+                });
         });
         close
     }
@@ -117,30 +137,49 @@ impl ObjectCatalog {
 
 // Vector icons use egui painting instead of relying on platform emoji fonts.
 fn category_icon(ui: &mut egui::Ui, category: Category) {
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(23.,23.),egui::Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(23., 23.), egui::Sense::hover());
     let p = ui.painter_at(rect);
     let s = egui::Stroke::new(1.5, ui.visuals().text_color());
     let c = rect.center();
-    let at = |x,y| c+egui::vec2(x,y);
+    let at = |x, y| c + egui::vec2(x, y);
     match category {
         Category::Empty => {
-            p.line_segment([at(-7.,0.),at(7.,0.)],s);
-            p.line_segment([at(0.,-7.),at(0.,7.)],s);
-            p.circle_stroke(c,4.,s);
+            p.line_segment([at(-7., 0.), at(7., 0.)], s);
+            p.line_segment([at(0., -7.), at(0., 7.)], s);
+            p.circle_stroke(c, 4., s);
         }
         Category::ThreeD => {
-            for (a,b) in [((-8.,-4.),(0.,-9.)),((0.,-9.),(8.,-4.)),((8.,-4.),(0.,1.)),((0.,1.),(-8.,-4.)),
-                ((-8.,-4.),(-8.,5.)),((8.,-4.),(8.,5.)),((0.,1.),(0.,10.)),((-8.,5.),(0.,10.)),((0.,10.),(8.,5.))] {
-                p.line_segment([at(a.0,a.1),at(b.0,b.1)],s);
+            for (a, b) in [
+                ((-8., -4.), (0., -9.)),
+                ((0., -9.), (8., -4.)),
+                ((8., -4.), (0., 1.)),
+                ((0., 1.), (-8., -4.)),
+                ((-8., -4.), (-8., 5.)),
+                ((8., -4.), (8., 5.)),
+                ((0., 1.), (0., 10.)),
+                ((-8., 5.), (0., 10.)),
+                ((0., 10.), (8., 5.)),
+            ] {
+                p.line_segment([at(a.0, a.1), at(b.0, b.1)], s);
             }
         }
         Category::TwoD => {
-            p.rect_stroke(egui::Rect::from_center_size(c,egui::vec2(15.,15.)),1.,s,egui::StrokeKind::Inside);
+            p.rect_stroke(
+                egui::Rect::from_center_size(c, egui::vec2(15., 15.)),
+                1.,
+                s,
+                egui::StrokeKind::Inside,
+            );
         }
         Category::Canvas => {
-            p.rect_stroke(egui::Rect::from_center_size(c,egui::vec2(18.,13.)),1.,s,egui::StrokeKind::Inside);
-            p.line_segment([at(-4.,9.),at(4.,9.)],s);
-            p.line_segment([at(0.,6.),at(0.,9.)],s);
+            p.rect_stroke(
+                egui::Rect::from_center_size(c, egui::vec2(18., 13.)),
+                1.,
+                s,
+                egui::StrokeKind::Inside,
+            );
+            p.line_segment([at(-4., 9.), at(4., 9.)], s);
+            p.line_segment([at(0., 6.), at(0., 9.)], s);
         }
     }
 }

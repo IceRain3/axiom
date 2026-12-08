@@ -108,7 +108,11 @@ impl HierarchyView for Hierarchy {
             .show(ctx, |ui| {
                 ui.strong("Hierarchy");
                 ui.separator();
-                let background = ui.interact(ui.max_rect(), ui.id().with("hierarchy_context"), egui::Sense::click());
+                let background = ui.interact(
+                    ui.max_rect(),
+                    ui.id().with("hierarchy_context"),
+                    egui::Sense::click(),
+                );
                 let Some(scene) = &self.scene else {
                     return;
                 };
@@ -142,7 +146,11 @@ impl HierarchyView for Hierarchy {
                                     if response.clicked() {
                                         selection = Some(node.id);
                                     }
-                                    crate::object_catalog::context_menu(&response, session, Some(node.id));
+                                    crate::object_catalog::context_menu(
+                                        &response,
+                                        session,
+                                        Some(node.id),
+                                    );
                                 });
                             });
                         }

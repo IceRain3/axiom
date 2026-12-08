@@ -344,7 +344,9 @@ impl Desktop {
 
     fn open_project(root: &Path, project: Project) -> Result<Self> {
         if !project.empty_nodes.is_empty() {
-            return Err(Error("explicit empty objects require the current authoring editor".into()));
+            return Err(Error(
+                "explicit empty objects require the current authoring editor".into(),
+            ));
         }
         let scene = project.validated_scene()?;
         let paths: Vec<_> = project.visual.materials.keys().cloned().collect();

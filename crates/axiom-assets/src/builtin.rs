@@ -18,8 +18,13 @@ pub enum Primitive {
 
 impl Primitive {
     pub const ALL: [Self; 7] = [
-        Self::Cube, Self::Sphere, Self::Cylinder, Self::Capsule,
-        Self::Plane, Self::Quad, Self::Circle,
+        Self::Cube,
+        Self::Sphere,
+        Self::Cylinder,
+        Self::Capsule,
+        Self::Plane,
+        Self::Quad,
+        Self::Circle,
     ];
 
     pub const fn name(self) -> &'static str {
@@ -47,7 +52,9 @@ impl Primitive {
     }
 
     pub fn from_path(path: &Path) -> Option<Self> {
-        Self::ALL.into_iter().find(|item| Path::new(item.path()) == path)
+        Self::ALL
+            .into_iter()
+            .find(|item| Path::new(item.path()) == path)
     }
 
     pub fn asset(self) -> Result<Asset> {
@@ -55,20 +62,20 @@ impl Primitive {
         match self {
             Self::Cube => {
                 for (normal, u, v) in [
-                    ([1.,0.,0.], [0.,0.,-1.], [0.,1.,0.]),
-                    ([-1.,0.,0.], [0.,0.,1.], [0.,1.,0.]),
-                    ([0.,1.,0.], [1.,0.,0.], [0.,0.,-1.]),
-                    ([0.,-1.,0.], [1.,0.,0.], [0.,0.,1.]),
-                    ([0.,0.,1.], [1.,0.,0.], [0.,1.,0.]),
-                    ([0.,0.,-1.], [-1.,0.,0.], [0.,1.,0.]),
+                    ([1., 0., 0.], [0., 0., -1.], [0., 1., 0.]),
+                    ([-1., 0., 0.], [0., 0., 1.], [0., 1., 0.]),
+                    ([0., 1., 0.], [1., 0., 0.], [0., 0., -1.]),
+                    ([0., -1., 0.], [1., 0., 0.], [0., 0., 1.]),
+                    ([0., 0., 1.], [1., 0., 0.], [0., 1., 0.]),
+                    ([0., 0., -1.], [-1., 0., 0.], [0., 1., 0.]),
                 ] {
                     mesh.face(normal, u, v, 0.5, 0.5);
                 }
             }
-            Self::Plane => mesh.face([0.,1.,0.], [1.,0.,0.], [0.,0.,-1.], 0., 5.),
+            Self::Plane => mesh.face([0., 1., 0.], [1., 0., 0.], [0., 0., -1.], 0., 5.),
             Self::Quad => {
-                mesh.face([0.,0.,1.], [1.,0.,0.], [0.,1.,0.], 0., 0.5);
-                mesh.face([0.,0.,-1.], [-1.,0.,0.], [0.,1.,0.], 0., 0.5);
+                mesh.face([0., 0., 1.], [1., 0., 0.], [0., 1., 0.], 0., 0.5);
+                mesh.face([0., 0., -1.], [-1., 0., 0.], [0., 1., 0.], 0., 0.5);
             }
             Self::Circle => {
                 mesh.disk(0., false, true);
@@ -80,7 +87,8 @@ impl Primitive {
                 // for capsules to insert the straight middle section.
                 let mut rings = Vec::new();
                 for i in 0..=16 {
-                    let latitude = -std::f32::consts::FRAC_PI_2 + i as f32 * std::f32::consts::PI / 16.;
+                    let latitude =
+                        -std::f32::consts::FRAC_PI_2 + i as f32 * std::f32::consts::PI / 16.;
                     let (sin, cos) = latitude.sin_cos();
                     let radial = if i == 0 || i == 16 { 0. } else { cos * 0.5 };
                     let y = sin * 0.5;
@@ -94,18 +102,24 @@ impl Primitive {
                 mesh.lathe(&rings);
             }
             Self::Cylinder => {
-                mesh.lathe(&[(0.5,-1.,1.,0.), (0.5,1.,1.,0.)]);
+                mesh.lathe(&[(0.5, -1., 1., 0.), (0.5, 1., 1., 0.)]);
                 mesh.disk(-1., true, false);
                 mesh.disk(1., true, true);
             }
         }
         let asset = Asset {
-            mesh: Mesh { vertices: mesh.vertices, indices: mesh.indices },
+            mesh: Mesh {
+                vertices: mesh.vertices,
+                indices: mesh.indices,
+            },
             texture: Texture::white(),
             normal_texture: None,
             material: Manifest {
-                mesh: self.path().into(), texture: "builtin-white".into(),
-                tint: [1.; 4], pbr: None, normal_map: None,
+                mesh: self.path().into(),
+                texture: "builtin-white".into(),
+                tint: [1.; 4],
+                pbr: None,
+                normal_map: None,
             },
         };
         asset.validate()?;
@@ -122,40 +136,44 @@ struct Builder {
 }
 
 impl Builder {
-    fn face(&mut self, normal: [f32;3], u: [f32;3], v: [f32;3], distance: f32, radius: f32) {
+    fn face(&mut self, normal: [f32; 3], u: [f32; 3], v: [f32; 3], distance: f32, radius: f32) {
         let base = self.vertices.len() as u32;
-        for (x,y) in [(-1.,-1.),(1.,-1.),(1.,1.),(-1.,1.)] {
+        for (x, y) in [(-1., -1.), (1., -1.), (1., 1.), (-1., 1.)] {
             self.vertices.push(Vertex {
-                position: std::array::from_fn(|i| normal[i]*distance + (u[i]*x+v[i]*y)*radius),
-                normal, uv: [(x+1.)*0.5,(y+1.)*0.5],
+                position: std::array::from_fn(|i| {
+                    normal[i] * distance + (u[i] * x + v[i] * y) * radius
+                }),
+                normal,
+                uv: [(x + 1.) * 0.5, (y + 1.) * 0.5],
             });
         }
-        self.indices.extend([base,base+1,base+2,base,base+2,base+3]);
+        self.indices
+            .extend([base, base + 1, base + 2, base, base + 2, base + 3]);
     }
 
-    fn lathe(&mut self, rings: &[(f32,f32,f32,f32)]) {
+    fn lathe(&mut self, rings: &[(f32, f32, f32, f32)]) {
         let base = self.vertices.len() as u32;
-        for (i,&(radius,y,nr,ny)) in rings.iter().enumerate() {
+        for (i, &(radius, y, nr, ny)) in rings.iter().enumerate() {
             for j in 0..=SEGMENTS {
                 let u = j as f32 / SEGMENTS as f32;
-                let (sin,cos) = (u*std::f32::consts::TAU).sin_cos();
+                let (sin, cos) = (u * std::f32::consts::TAU).sin_cos();
                 self.vertices.push(Vertex {
-                    position: [radius*cos,y,radius*sin],
-                    normal: [nr*cos,ny,nr*sin],
-                    uv: [u,i as f32/(rings.len()-1) as f32],
+                    position: [radius * cos, y, radius * sin],
+                    normal: [nr * cos, ny, nr * sin],
+                    uv: [u, i as f32 / (rings.len() - 1) as f32],
                 });
             }
         }
-        for i in 0..(rings.len()-1) as u32 {
+        for i in 0..(rings.len() - 1) as u32 {
             for j in 0..SEGMENTS {
-                let a = base + i*(SEGMENTS+1)+j;
-                let b = a+SEGMENTS+1;
+                let a = base + i * (SEGMENTS + 1) + j;
+                let b = a + SEGMENTS + 1;
                 // Avoid degenerate pole triangles.
                 if rings[i as usize].0 > 0. {
-                    self.indices.extend([a,b,a+1]);
+                    self.indices.extend([a, b, a + 1]);
                 }
-                if rings[(i+1) as usize].0 > 0. {
-                    self.indices.extend([a+1,b,b+1]);
+                if rings[(i + 1) as usize].0 > 0. {
+                    self.indices.extend([a + 1, b, b + 1]);
                 }
             }
         }
@@ -164,17 +182,36 @@ impl Builder {
     fn disk(&mut self, height: f32, horizontal: bool, positive: bool) {
         let base = self.vertices.len() as u32;
         let sign = if positive { 1. } else { -1. };
-        let normal = if horizontal { [0.,sign,0.] } else { [0.,0.,sign] };
-        let point = |x,y| if horizontal { [x,height,-y] } else { [x,y,height] };
-        self.vertices.push(Vertex { position: point(0.,0.), normal, uv:[0.5,0.5] });
+        let normal = if horizontal {
+            [0., sign, 0.]
+        } else {
+            [0., 0., sign]
+        };
+        let point = |x, y| {
+            if horizontal {
+                [x, height, -y]
+            } else {
+                [x, y, height]
+            }
+        };
+        self.vertices.push(Vertex {
+            position: point(0., 0.),
+            normal,
+            uv: [0.5, 0.5],
+        });
         for i in 0..SEGMENTS {
-            let (sin,cos) = (i as f32/SEGMENTS as f32*std::f32::consts::TAU).sin_cos();
-            self.vertices.push(Vertex { position: point(cos*0.5,sin*0.5), normal, uv:[0.5+cos*0.5,0.5+sin*0.5] });
+            let (sin, cos) = (i as f32 / SEGMENTS as f32 * std::f32::consts::TAU).sin_cos();
+            self.vertices.push(Vertex {
+                position: point(cos * 0.5, sin * 0.5),
+                normal,
+                uv: [0.5 + cos * 0.5, 0.5 + sin * 0.5],
+            });
         }
         for i in 0..SEGMENTS {
-            let a = base+1+i;
-            let b = base+1+(i+1)%SEGMENTS;
-            self.indices.extend(if positive { [base,a,b] } else { [base,b,a] });
+            let a = base + 1 + i;
+            let b = base + 1 + (i + 1) % SEGMENTS;
+            self.indices
+                .extend(if positive { [base, a, b] } else { [base, b, a] });
         }
     }
 }
@@ -190,14 +227,16 @@ mod tests {
         let mut store = AssetStore::default();
         for primitive in Primitive::ALL {
             let path = Path::new(primitive.path());
-            let id = store.load(root,path).unwrap();
-            assert_eq!(store.load(root,path).unwrap(),id);
+            let id = store.load(root, path).unwrap();
+            assert_eq!(store.load(root, path).unwrap(), id);
             let asset = store.get(id).unwrap();
             assert!(!asset.mesh.indices.is_empty());
             asset.validate().unwrap();
-            assert_eq!(store.reload(root,path).unwrap(),id);
+            assert_eq!(store.reload(root, path).unwrap(), id);
         }
-        assert_eq!(store.len(),Primitive::ALL.len());
-        assert!(store.load(root,Path::new("__axiom_builtin__/unknown.json")).is_err());
+        assert_eq!(store.len(), Primitive::ALL.len());
+        assert!(store
+            .load(root, Path::new("__axiom_builtin__/unknown.json"))
+            .is_err());
     }
 }
