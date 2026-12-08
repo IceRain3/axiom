@@ -138,20 +138,37 @@ fn saved_runtime_visual_asset_must_be_declared() {
     runtime.shutdown().unwrap();
 }
 
-
 #[test]
 fn export_refuses_cross_contract_invalid_visual_data() {
     fn invalid_visual(tick: &mut NativeTick<'_>) -> Result<()> {
-        let id = tick.spawn(SpawnSpec { name: "Object".into(), visual: visual(), body: None })?;
-        tick.components_mut().column_mut::<RuntimeVisual>(RUNTIME_VISUAL)?
-            .get_mut(id).unwrap().asset = Some("undeclared.json".into());
+        let id = tick.spawn(SpawnSpec {
+            name: "Object".into(),
+            visual: visual(),
+            body: None,
+        })?;
+        tick.components_mut()
+            .column_mut::<RuntimeVisual>(RUNTIME_VISUAL)?
+            .get_mut(id)
+            .unwrap()
+            .asset = Some("undeclared.json".into());
         Ok(())
     }
     let scene = Scene::new(Document::default()).unwrap();
-    let mut runtime = GameRuntime::with_setup(&scene, &Rules::native(vec![]), ActionMap::default(), |setup| {
-        setup.allow_spawn_asset("demo-alt.json")?;
-        setup.set_native_logic(NativeLogic { id: "invalid_visual", version: 1, before: Some(invalid_visual), after: None })
-    }).unwrap();
+    let mut runtime = GameRuntime::with_setup(
+        &scene,
+        &Rules::native(vec![]),
+        ActionMap::default(),
+        |setup| {
+            setup.allow_spawn_asset("demo-alt.json")?;
+            setup.set_native_logic(NativeLogic {
+                id: "invalid_visual",
+                version: 1,
+                before: Some(invalid_visual),
+                after: None,
+            })
+        },
+    )
+    .unwrap();
     runtime.advance(FIXED_DT).unwrap();
     assert!(runtime.encode_session().is_err());
     runtime.reset().unwrap();

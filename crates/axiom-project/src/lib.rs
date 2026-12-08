@@ -512,14 +512,33 @@ mod tests {
         use axiom_animation::{Interpolation, Keyframe, Track};
         let scene = Scene::from_json(include_bytes!("../../../assets/scenes/gate.json")).unwrap();
         let mut project = fixture(scene);
-        let rules: Rules = serde_json::from_str(include_str!("../../../assets/games/gate.json")).unwrap();
-        let node = project.scene.nodes.iter().find(|node| node.id == rules.player).unwrap();
+        let rules: Rules =
+            serde_json::from_str(include_str!("../../../assets/games/gate.json")).unwrap();
+        let node = project
+            .scene
+            .nodes
+            .iter()
+            .find(|node| node.id == rules.player)
+            .unwrap();
         let transform = node.transform;
         project.animation = Some(Clip {
-            version: 1, name: "Invalid body animation".into(), duration: 1.0,
-            tracks: vec![Track { node: rules.player, interpolation: Interpolation::Linear, keys: vec![
-                Keyframe { time: 0.0, transform }, Keyframe { time: 1.0, transform },
-            ] }],
+            version: 1,
+            name: "Invalid body animation".into(),
+            duration: 1.0,
+            tracks: vec![Track {
+                node: rules.player,
+                interpolation: Interpolation::Linear,
+                keys: vec![
+                    Keyframe {
+                        time: 0.0,
+                        transform,
+                    },
+                    Keyframe {
+                        time: 1.0,
+                        transform,
+                    },
+                ],
+            }],
         });
         assert!(project.validated_scene().is_ok());
         project.rules = Some(rules);
@@ -533,14 +552,22 @@ mod tests {
         let mut project = fixture(scene);
         project.rules = Some(Rules::native(vec![]));
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
-        let result = project.start_game_with_plugins(&root, ActionMap::default(), |setup| {
-            setup.allow_spawn_asset("missing.json")
-        }, |_| panic!("invalid asset must fail before plugin composition"));
+        let result = project.start_game_with_plugins(
+            &root,
+            ActionMap::default(),
+            |setup| setup.allow_spawn_asset("missing.json"),
+            |_| panic!("invalid asset must fail before plugin composition"),
+        );
         assert!(result.is_err());
-        let mut runtime = project.start_game_with(&root, ActionMap::default(), |setup| {
-            setup.allow_spawn_asset("demo-alt.json")
-        }).unwrap();
-        assert_eq!(runtime.game().asset_paths().collect::<Vec<_>>(), ["demo-alt.json"]);
+        let mut runtime = project
+            .start_game_with(&root, ActionMap::default(), |setup| {
+                setup.allow_spawn_asset("demo-alt.json")
+            })
+            .unwrap();
+        assert_eq!(
+            runtime.game().asset_paths().collect::<Vec<_>>(),
+            ["demo-alt.json"]
+        );
         runtime.shutdown().unwrap();
     }
 

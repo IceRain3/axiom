@@ -295,9 +295,7 @@ mod tests {
         let mut plan = Composition::new();
         plan.require(Requirement::new("value", 1))
             .unwrap()
-            .select(
-                Provider::new(Consumer, 1, "consumer", 1, &VALUE_REQUIREMENT).unwrap(),
-            )
+            .select(Provider::new(Consumer, 1, "consumer", 1, &VALUE_REQUIREMENT).unwrap())
             .unwrap()
             .select(Provider::new(DefaultValue, 1, "default_value", 1, &[]).unwrap())
             .unwrap();
