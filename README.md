@@ -8,6 +8,8 @@ Axiom is an experimental open-source Rust game engine designed to be inspected, 
 
 AI is a development interface, not a gameplay requirement.
 
+The planned authoring environment composes default system plugins (viewport, inspector, explorer, animator and other tools) over a shared native engine. Users may replace a default tool with a compatible custom plugin. The authoring plugin manager and replacement contracts are future work; the current priority is a working native game engine.
+
 ## Principles
 
 - Performance first — no model calls on the frame-critical path.

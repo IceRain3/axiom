@@ -97,14 +97,14 @@ The actual Editor instance is transferred temporarily into the reflected scene s
 
 The native engine foundation comes first: runtime and components, graphics and lighting, assets, physics, audio, animation, game behavior, state persistence and discoverable interfaces. The present desktop editor is a validation host. Headless native capabilities must remain independent of it and of LLMs. After the foundation is reviewed for readiness, the maintainer will revise the task plan for the authoring host.
 
-The future authoring host will compose essential tools (UI shell, code editor, inspector, animator and other agreed tools) as **system plugins**. A system plugin is mandatory for its host and cannot be disabled or removed through ordinary plugin management. Optional extensions remain separately configurable. Host-specific mandatory tools do not imply editor dependencies in headless or shipping game builds. The exact mandatory roster and lifecycle enforcement are design work for the later tool phase, not features implemented in v0.34.
+The future authoring host will compose essential tools (viewport, inspector, explorer, animator, code editor and other agreed tools) as default **system plugins**. Required tool roles need a compatible provider, not a particular implementation. A user plugin may replace the default implementation of a role or extend an existing tool through its published contract. Optional extensions remain separately configurable. All providers use the same authoritative native engine services; tools do not own separate ECS, rendering, animation or asset subsystems. Headless and shipping builds do not require authoring tools. Role identity, provider selection, dependency and compatibility checks, activation, failure recovery and lifecycle enforcement are design work for the later tool phase, not implemented features. This clarification supersedes the earlier non-replaceable system-plugin policy.
 
 Game verification now lives in axiom-game::probe, a typed, headless function returning a structured report. The optional CLI game feature registers GameProbePlugin, which reads the Scene service and supplied rules, and the desktop adapter calls the same native function with its current revision guards. This is the intended dependency direction for future system plugins: tools consume engine services rather than own the underlying simulation algorithms.
 
 
 ## Native animation control (v0.35)
 
-The animation subsystem now provides a Scene-dependent headless plugin and explicit playback commands, with read-only pose observations. Native sampling is independent of UI and retains the authored scene. This is a reusable foundation for the future mandatory Animator system plugin, not the Animator UI itself.
+The animation subsystem now provides a Scene-dependent headless plugin and explicit playback commands, with read-only pose observations. Native sampling is independent of UI and retains the authored scene. This is a reusable foundation for the future default Animator system plugin, not the Animator UI itself.
 
 
 ## Native input (v0.36)

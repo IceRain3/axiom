@@ -6,10 +6,10 @@ Milestones are goals, not release dates.
 
 - [ ] Complete and review the native engine foundation (runtime, graphics, lighting, assets, physics, audio, animation, game behavior, persistence and discoverable APIs). Existing desktop work is a verification host.
 - [ ] Agree on the revised authoring-tool task plan after core readiness.
-- [ ] Compose essential UI, code editor, inspector, animator and other agreed authoring tools as mandatory **system plugins**; ordinary plugin controls cannot disable or remove them. Keep these out of headless/shipping game builds where not needed.
-- [ ] Implement optional extension management separately.
+- [ ] Compose the viewport, inspector, explorer, animator, code editor and other agreed authoring tools as default **system plugins**. Required tool roles must have a compatible provider; user plugins may replace default providers. Keep authoring tools out of headless/shipping builds.
+- [ ] Support optional extensions and explicit selection of compatible replacement providers without changing core services.
 
-The roster and lifecycle policy are planned, not implemented. Further UI feature expansion is deferred until the core review.
+The roster, replacement contracts and lifecycle policy are planned, not implemented. Prioritize a working end-to-end game runtime before expanding the authoring tool suite. Advanced features should be driven by demonstrated engine needs rather than version targets. Further UI feature expansion is deferred until the core review.
 
 ## Foundation
 - [x] Cargo workspace and public engine facade
