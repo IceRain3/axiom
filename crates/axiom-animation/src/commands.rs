@@ -281,16 +281,29 @@ mod tests {
     #[test]
     fn reflected_blend_is_read_only_and_matches_native_pose() {
         let engine = fixture();
-        let before = engine.observe("animation.status",json!({})).unwrap();
-        let scene = engine.observe("scene.export",json!({})).unwrap();
-        let clip = engine.observe("animation.clip",json!({})).unwrap();
-        let page = engine.observe("animation.blend_pose",json!({"clip":clip,"time_b":1,"weight":0.5,"offset":1,"limit":1})).unwrap();
-        assert_eq!(page["nodes"][0]["id"],2);
+        let before = engine.observe("animation.status", json!({})).unwrap();
+        let scene = engine.observe("scene.export", json!({})).unwrap();
+        let clip = engine.observe("animation.clip", json!({})).unwrap();
+        let page = engine
+            .observe(
+                "animation.blend_pose",
+                json!({"clip":clip,"time_b":1,"weight":0.5,"offset":1,"limit":1}),
+            )
+            .unwrap();
+        assert_eq!(page["nodes"][0]["id"], 2);
         let x = page["nodes"][0]["world_matrix"][3][0].as_f64().unwrap();
-        assert!((x-3.0*std::f64::consts::FRAC_1_SQRT_2).abs()<1e-5);
-        assert!(engine.observe("animation.blend_pose",json!({"clip":clip,"time_b":1,"weight":2})).is_err());
-        assert_eq!(engine.observe("animation.status",json!({})).unwrap(),before);
-        assert_eq!(engine.observe("scene.export",json!({})).unwrap(),scene);
+        assert!((x - 3.0 * std::f64::consts::FRAC_1_SQRT_2).abs() < 1e-5);
+        assert!(engine
+            .observe(
+                "animation.blend_pose",
+                json!({"clip":clip,"time_b":1,"weight":2})
+            )
+            .is_err());
+        assert_eq!(
+            engine.observe("animation.status", json!({})).unwrap(),
+            before
+        );
+        assert_eq!(engine.observe("scene.export", json!({})).unwrap(), scene);
     }
 
     #[test]

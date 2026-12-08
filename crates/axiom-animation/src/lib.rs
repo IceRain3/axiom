@@ -264,16 +264,13 @@ fn interpolate(a: Transform, b: Transform, t: f32) -> Transform {
         let [x, y, z] = value.rotation;
         Quat::from_euler(EulerRot::XYZ, x, y, z)
     };
-    let (x, y, z) = quat(a)
-        .slerp(quat(b), t)
-        .to_euler(EulerRot::XYZ);
+    let (x, y, z) = quat(a).slerp(quat(b), t).to_euler(EulerRot::XYZ);
     Transform {
         translation: Vec3::from_array(a.translation)
             .lerp(Vec3::from_array(b.translation), t)
             .to_array(),
         rotation: [x, y, z],
-        scale: (a.scale + (b.scale - a.scale) * t)
-            .clamp(0.001, 1000.0),
+        scale: (a.scale + (b.scale - a.scale) * t).clamp(0.001, 1000.0),
     }
 }
 
