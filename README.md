@@ -47,7 +47,7 @@ The position will be approximately [60, 0]. See [the local protocol](docs/protoc
 
 ## Development status
 
-**Pre-alpha / v0.72 Plugin Settings.** The engine now has a model-independent agent session loop, exact command permissions, filtered context, event logs, independent finish checks and a replaceable model interface. An optional HTTP adapter supports compatible Chat Completions endpoints. The runtime and core have no model dependency.
+**Pre-alpha / v0.72.1 Native Settings Window.** The engine now has a model-independent agent session loop, exact command permissions, filtered context, event logs, independent finish checks and a replaceable model interface. An optional HTTP adapter supports compatible Chat Completions endpoints. The runtime and core have no model dependency.
 
 Try the scripted agent offline (PowerShell):
 
@@ -321,3 +321,5 @@ cargo run --locked -p axiom-editor --features desktop --release
 The default editor opens an empty native window with File and About menus (Russian labels), a project picker, non-overwriting Save Project and live theme/scale settings. The About menu opens the repository in the system browser. The previous all-in-one validation editor remains available as `--bin axiom-editor-legacy`. See [system-ui.md](docs/system-ui.md). The maintainer explicitly started authoring while physical core acceptance remains open; this version is not a Core Ready certification.
 
 Settings now has General and Plugins sections. The inventory includes only host-declared providers; required system roles are always enabled and locked, optional native providers use saved restart-time selection. See [system-ui.md](docs/system-ui.md).
+
+Settings opens in a separate native, resizable top-level window. Its plugin list fills the remaining client area and scrolls only when necessary. Closing Settings does not close the editor.

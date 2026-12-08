@@ -11,7 +11,7 @@ use winit::{
     dpi::LogicalSize,
     event::WindowEvent,
     event_loop::{ActiveEventLoop, ControlFlow, EventLoop},
-    window::{Window, WindowId},
+    window::{Window, WindowAttributes, WindowId},
 };
 
 const GITHUB: &str = "https://github.com/IceRain3/axiom";
@@ -30,21 +30,17 @@ impl Plugin for SystemUi {
 }
 
 pub fn provider() -> Result<Provider<'static>> {
-    Provider::new(SystemUi, UI_REVISION, "system_ui", 2, UI_REQUIREMENTS)
+    Provider::new(SystemUi, UI_REVISION, "system_ui", 3, UI_REQUIREMENTS)
 }
 
 fn run(app: &mut Application) -> Result<()> {
     let event_loop = EventLoop::new().map_err(|error| Error(error.to_string()))?;
     let mut desktop = Desktop {
         app,
-        context: egui::Context::default(),
         ui: Menu::default(),
-        window: None,
-        input: None,
-        surface: None,
-        painter: None,
+        main_window: None,
+        settings_window: None,
         last: Instant::now(),
-        repaint: None,
         error: None,
     };
     event_loop
@@ -179,12 +175,7 @@ fn open_github() -> Result<()> {
 }
 
 impl Menu {
-    fn ui(
-        &mut self,
-        ctx: &egui::Context,
-        session: &mut ProjectSession,
-        plugins: &mut PluginSettings,
-    ) {
+    fn ui(&mut self, ctx: &egui::Context, session: &mut ProjectSession) {
         egui::TopBottomPanel::top("main_menu").show(ctx, |ui| {
             egui::menu::bar(ui, |ui| {
                 ui.menu_button("Файл", |ui| {
@@ -226,128 +217,115 @@ impl Menu {
         });
         egui::CentralPanel::default().show(ctx, |_| {});
         self.file_dialog(ctx, session);
-        self.settings_window(ctx, plugins);
     }
 
-    fn settings_window(&mut self, ctx: &egui::Context, plugins: &mut PluginSettings) {
-        if !self.settings {
-            return;
-        }
-        let mut open = self.settings;
-        let mut close = false;
-        egui::Window::new("Настройки")
-            .id(egui::Id::new("application_settings"))
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(true)
-            .default_size([680.0, 390.0])
-            .min_width(480.0)
-            .show(ctx, |ui| {
-                ui.horizontal_top(|ui| {
-                    ui.allocate_ui_with_layout(
-                        egui::vec2(138.0, 300.0),
-                        egui::Layout::top_down(egui::Align::Min),
-                        |ui| {
-                            ui.selectable_value(
-                                &mut self.settings_page,
-                                SettingsPage::General,
-                                "Общие",
-                            );
-                            ui.selectable_value(
-                                &mut self.settings_page,
-                                SettingsPage::Plugins,
-                                "Плагины",
-                            );
-                        },
-                    );
-                    ui.separator();
-                    ui.vertical(|ui| {
-                        ui.set_min_width(ui.available_width());
-                        match self.settings_page {
-                            SettingsPage::General => {
-                                ui.heading("Общие");
-                                ui.add_space(8.0);
-                                if ui.checkbox(&mut self.dark, "Тёмная тема").changed() {
-                                    ctx.set_visuals(if self.dark {
-                                        egui::Visuals::dark()
-                                    } else {
-                                        egui::Visuals::light()
-                                    });
-                                }
-                                if ui
-                                    .add(
-                                        egui::Slider::new(&mut self.zoom, 0.8..=1.5)
-                                            .text("Масштаб интерфейса"),
-                                    )
-                                    .changed()
-                                {
-                                    ctx.set_zoom_factor(self.zoom);
-                                }
-                                ui.label("Тема и масштаб действуют до закрытия приложения.");
-                            }
-                            SettingsPage::Plugins => self.plugin_page(ui, plugins),
-                        }
-                    });
-                });
-                ui.separator();
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    close = ui.button("Закрыть").clicked();
-                });
+    /// The settings window has its own native surface and egui context.
+    /// Panels use the available client area rather than a fixed inner dialog.
+    fn settings_ui(&mut self, ctx: &egui::Context, plugins: &mut PluginSettings) {
+        egui::TopBottomPanel::bottom("settings_footer").show(ctx, |ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button("Закрыть").clicked() {
+                    self.settings = false;
+                }
             });
-        self.settings = open && !close;
+        });
+        egui::SidePanel::left("settings_navigation")
+            .resizable(false)
+            .exact_width(164.0)
+            .show(ctx, |ui| {
+                ui.heading("Настройки");
+                ui.add_space(12.0);
+                ui.selectable_value(&mut self.settings_page, SettingsPage::General, "Общие");
+                ui.selectable_value(&mut self.settings_page, SettingsPage::Plugins, "Плагины");
+            });
+        egui::CentralPanel::default().show(ctx, |ui| match self.settings_page {
+            SettingsPage::General => {
+                ui.heading("Общие");
+                ui.add_space(8.0);
+                if ui.checkbox(&mut self.dark, "Тёмная тема").changed() {
+                    ctx.set_visuals(if self.dark {
+                        egui::Visuals::dark()
+                    } else {
+                        egui::Visuals::light()
+                    });
+                }
+                if ui
+                    .add(egui::Slider::new(&mut self.zoom, 0.8..=1.5).text("Масштаб интерфейса"))
+                    .changed()
+                {
+                    ctx.set_zoom_factor(self.zoom);
+                }
+                ui.label("Тема и масштаб действуют до закрытия приложения.");
+            }
+            SettingsPage::Plugins => self.plugin_page(ui, plugins),
+        });
     }
 
     fn plugin_page(&mut self, ui: &mut egui::Ui, plugins: &mut PluginSettings) {
         ui.heading("Плагины");
         ui.label("Системные плагины обязательны и всегда включены.");
+        if plugins.restart_required() {
+            ui.label("Перезапустите AXIOM, чтобы применить изменения.");
+        }
+        if !self.plugin_error.is_empty() {
+            ui.colored_label(ui.visuals().error_fg_color, &self.plugin_error);
+        }
         ui.add_space(8.0);
+        ui.separator();
         let mut change = None;
         egui::ScrollArea::vertical()
-            .max_height(280.0)
+            .auto_shrink([false, false])
             .show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
                 for entry in plugins.entries() {
                     ui.push_id(entry.info.role, |ui| {
                         ui.horizontal_top(|ui| {
-                            ui.vertical(|ui| {
-                                let name = match entry.info.role {
-                                    UI_ROLE => "UI",
-                                    PROJECT_ROLE => "Служба проекта",
-                                    role => role,
-                                };
-                                ui.strong(name);
-                                ui.small(format!(
-                                    "{} · v{} · API {}",
-                                    entry.info.implementation,
-                                    entry.info.implementation_version,
-                                    entry.info.revision
-                                ));
-                                ui.small(if entry.system {
-                                    "Системный · всегда включён"
-                                } else if entry.active != entry.enabled {
-                                    "Изменение после перезапуска"
-                                } else if entry.active {
-                                    "Пользовательский · активен"
-                                } else {
-                                    "Пользовательский · отключён"
-                                });
-                            });
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
+                            // Reserve the switch column; names take the remaining
+                            // width on every resize, not the full horizontal row.
+                            let details_width = (ui.available_width() - 112.0).max(0.0);
+                            ui.allocate_ui_with_layout(
+                                egui::vec2(details_width, 0.0),
+                                egui::Layout::top_down(egui::Align::Min),
                                 |ui| {
-                                    let mut enabled = entry.enabled;
-                                    let response = ui
-                                        .add_enabled(!entry.system, |ui: &mut egui::Ui| {
-                                            toggle(ui, &mut enabled)
-                                        });
-                                    if response.changed() {
-                                        change = Some((entry.info.role, enabled));
-                                    }
-                                    ui.small(if enabled { "Вкл" } else { "Выкл" });
+                                    ui.set_width(details_width);
+                                    let name = match entry.info.role {
+                                        UI_ROLE => "UI",
+                                        PROJECT_ROLE => "Служба проекта",
+                                        role => role,
+                                    };
+                                    ui.strong(name);
+                                    ui.small(format!(
+                                        "{} · v{} · API {}",
+                                        entry.info.implementation,
+                                        entry.info.implementation_version,
+                                        entry.info.revision
+                                    ));
+                                    ui.small(if entry.system {
+                                        "Системный · всегда включён"
+                                    } else if entry.active != entry.enabled {
+                                        "Изменение после перезапуска"
+                                    } else if entry.active {
+                                        "Пользовательский · активен"
+                                    } else {
+                                        "Пользовательский · отключён"
+                                    });
                                 },
                             );
+                            let mut enabled = entry.enabled;
+                            let response = ui
+                                .add_enabled_ui(!entry.system, |ui| toggle(ui, &mut enabled))
+                                .inner;
+                            if response.changed() {
+                                change = Some((entry.info.role, enabled));
+                            }
+                            ui.small(if enabled { "Вкл" } else { "Выкл" });
                         });
+                        ui.add_space(4.0);
                         ui.separator();
                     });
+                }
+                if plugins.entries().iter().all(|entry| entry.system) {
+                    ui.small("Дополнительные плагины не подключены.");
                 }
             });
         if let Some((role, enabled)) = change {
@@ -355,15 +333,7 @@ impl Menu {
                 Ok(()) => String::new(),
                 Err(error) => format!("Не удалось изменить состояние: {error}"),
             };
-        }
-        if plugins.restart_required() {
-            ui.label("Перезапустите AXIOM, чтобы применить изменения.");
-        }
-        if !self.plugin_error.is_empty() {
-            ui.colored_label(ui.visuals().error_fg_color, &self.plugin_error);
-        }
-        if plugins.entries().iter().all(|entry| entry.system) {
-            ui.small("Дополнительные плагины не подключены.");
+            ui.ctx().request_repaint();
         }
     }
 
@@ -500,50 +470,83 @@ fn toggle(ui: &mut egui::Ui, enabled: &mut bool) -> egui::Response {
     response
 }
 
-struct Desktop<'a> {
-    app: &'a mut Application,
+/// Independent top-level OS window. Each surface has its own painter, input
+/// and repaint deadline. The authoring services remain shared by the host.
+struct NativeUiWindow {
+    painter: egui_wgpu::Renderer,
+    surface: WindowSurface,
+    input: egui_winit::State,
     context: egui::Context,
-    ui: Menu,
-    window: Option<Arc<Window>>,
-    input: Option<egui_winit::State>,
-    surface: Option<WindowSurface>,
-    painter: Option<egui_wgpu::Renderer>,
-    last: Instant,
+    window: Arc<Window>,
     repaint: Option<Instant>,
-    error: Option<Error>,
 }
 
-impl Desktop<'_> {
-    fn draw(&mut self) -> Result<()> {
-        let Some(window) = self.window.as_ref() else {
-            return Ok(());
-        };
+impl NativeUiWindow {
+    fn new(
+        event_loop: &ActiveEventLoop,
+        attributes: WindowAttributes,
+        dark: bool,
+        zoom: f32,
+    ) -> Result<Self> {
+        let window = Arc::new(
+            event_loop
+                .create_window(attributes)
+                .map_err(|error| Error(error.to_string()))?,
+        );
+        let surface = pollster::block_on(WindowSurface::new(window.clone()))?;
+        let context = egui::Context::default();
+        context.set_visuals(if dark {
+            egui::Visuals::dark()
+        } else {
+            egui::Visuals::light()
+        });
+        context.set_zoom_factor(zoom);
+        let input = egui_winit::State::new(
+            context.clone(),
+            egui::ViewportId::ROOT,
+            window.as_ref(),
+            Some(window.scale_factor() as f32),
+            window.theme(),
+            None,
+        );
+        let painter =
+            egui_wgpu::Renderer::new(surface.device(), surface.format(), None, 1, false);
+        window.request_redraw();
+        Ok(Self {
+            painter,
+            surface,
+            input,
+            context,
+            window,
+            repaint: None,
+        })
+    }
+
+    fn apply_appearance(&self, dark: bool, zoom: f32) {
+        self.context.set_visuals(if dark {
+            egui::Visuals::dark()
+        } else {
+            egui::Visuals::light()
+        });
+        self.context.set_zoom_factor(zoom);
+        self.window.request_redraw();
+    }
+
+    fn draw(&mut self, mut ui: impl FnMut(&egui::Context)) -> Result<()> {
+        let window = &self.window;
         if window.inner_size().width == 0 || window.inner_size().height == 0 {
             self.repaint = None;
             return Ok(());
         }
-        let now = Instant::now();
-        self.app
-            .advance(now.duration_since(self.last).as_secs_f64())?;
-        self.last = now;
-        let (session, plugins) = self
-            .app
-            .engine_mut()
-            .services_mut()
-            .get_pair_mut::<ProjectSession, PluginSettings>()
-            .ok_or_else(|| Error("missing authoring services".into()))?;
-        let input = self.input.as_mut().expect("window input");
-        let painter = self.painter.as_mut().expect("window painter");
-        let surface = self.surface.as_mut().expect("window surface");
+        let input = &mut self.input;
+        let painter = &mut self.painter;
+        let surface = &mut self.surface;
         let size = surface.size();
         let context = &self.context;
-        let ui = &mut self.ui;
         let mut repaint = None;
         let mut freed = Vec::new();
         let presented = surface.paint(|device, queue, encoder, view| {
-            let output = context.run(input.take_egui_input(window), |ctx| {
-                ui.ui(ctx, session, plugins)
-            });
+            let output = context.run(input.take_egui_input(window), &mut ui);
             input.handle_platform_output(window, output.platform_output);
             repaint = output
                 .viewport_output
@@ -588,59 +591,112 @@ impl Desktop<'_> {
         Ok(())
     }
 
-    fn release_window(&mut self) {
-        self.painter = None;
-        self.surface = None;
-        self.input = None;
-        self.window = None;
-        self.repaint = None;
-        self.context = egui::Context::default();
+    fn process_event(&mut self, event: &WindowEvent) {
+        let response = self.input.on_window_event(&self.window, event);
+        if matches!(event, WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. }) {
+            let size = self.window.inner_size();
+            self.surface.resize(size.width, size.height);
+            self.window.request_redraw();
+        } else if response.repaint {
+            self.window.request_redraw();
+        }
+    }
+
+    fn repaint_deadline(&mut self, now: Instant) -> Option<Instant> {
+        if self.repaint.is_some_and(|time| time <= now) {
+            self.repaint = None;
+            self.window.request_redraw();
+        }
+        self.repaint
+    }
+}
+
+struct Desktop<'a> {
+    app: &'a mut Application,
+    ui: Menu,
+    main_window: Option<NativeUiWindow>,
+    settings_window: Option<NativeUiWindow>,
+    last: Instant,
+    error: Option<Error>,
+}
+
+impl Desktop<'_> {
+    fn sync_settings_window(&mut self, event_loop: &ActiveEventLoop) {
+        if !self.ui.settings {
+            self.settings_window = None;
+            return;
+        }
+        if self.settings_window.is_none() {
+            let result = NativeUiWindow::new(
+                event_loop,
+                Window::default_attributes()
+                    .with_title("AXIOM Engine — Настройки")
+                    .with_inner_size(LogicalSize::new(900.0, 620.0))
+                    .with_min_inner_size(LogicalSize::new(560.0, 360.0))
+                    .with_resizable(true),
+                self.ui.dark,
+                self.ui.zoom,
+            );
+            match result {
+                Ok(window) => self.settings_window = Some(window),
+                Err(error) => {
+                    self.ui.settings = false;
+                    self.ui.status = format!("Ошибка открытия настроек: {error}");
+                    if let Some(main) = &self.main_window {
+                        main.window.request_redraw();
+                    }
+                }
+            }
+        }
+    }
+
+    fn draw(&mut self, settings: bool) -> Result<()> {
+        let now = Instant::now();
+        self.app
+            .advance(now.duration_since(self.last).as_secs_f64())?;
+        self.last = now;
+        let (session, plugins) = self
+            .app
+            .engine_mut()
+            .services_mut()
+            .get_pair_mut::<ProjectSession, PluginSettings>()
+            .ok_or_else(|| Error("missing authoring services".into()))?;
+        let appearance = (self.ui.dark, self.ui.zoom);
+        let ui = &mut self.ui;
+        if settings {
+            if let Some(window) = &mut self.settings_window {
+                window.draw(|ctx| ui.settings_ui(ctx, plugins))?;
+            }
+        } else if let Some(window) = &mut self.main_window {
+            window.draw(|ctx| ui.ui(ctx, session))?;
+        }
+        if appearance != (self.ui.dark, self.ui.zoom) {
+            for window in [&self.main_window, &self.settings_window].into_iter().flatten() {
+                window.apply_appearance(self.ui.dark, self.ui.zoom);
+            }
+        }
+        Ok(())
     }
 }
 
 impl ApplicationHandler for Desktop<'_> {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        if self.window.is_some() {
+        if self.main_window.is_some() {
             return;
         }
-        let result = (|| -> Result<_> {
-            let window = Arc::new(
-                event_loop
-                    .create_window(
-                        Window::default_attributes()
-                            .with_title("AXIOM Engine")
-                            .with_inner_size(LogicalSize::new(1200.0, 800.0))
-                            .with_min_inner_size(LogicalSize::new(640.0, 400.0)),
-                    )
-                    .map_err(|error| Error(error.to_string()))?,
-            );
-            let surface = pollster::block_on(WindowSurface::new(window.clone()))?;
-            self.context.set_visuals(if self.ui.dark {
-                egui::Visuals::dark()
-            } else {
-                egui::Visuals::light()
-            });
-            self.context.set_zoom_factor(self.ui.zoom);
-            let input = egui_winit::State::new(
-                self.context.clone(),
-                egui::ViewportId::ROOT,
-                window.as_ref(),
-                Some(window.scale_factor() as f32),
-                window.theme(),
-                None,
-            );
-            let painter =
-                egui_wgpu::Renderer::new(surface.device(), surface.format(), None, 1, false);
-            Ok((window, surface, input, painter))
-        })();
-        match result {
-            Ok((window, surface, input, painter)) => {
-                self.surface = Some(surface);
-                self.input = Some(input);
-                self.painter = Some(painter);
+        match NativeUiWindow::new(
+            event_loop,
+            Window::default_attributes()
+                .with_title("AXIOM Engine")
+                .with_inner_size(LogicalSize::new(1200.0, 800.0))
+                .with_min_inner_size(LogicalSize::new(640.0, 400.0)),
+            self.ui.dark,
+            self.ui.zoom,
+        ) {
+            Ok(window) => {
+                self.main_window = Some(window);
                 self.last = Instant::now();
-                window.request_redraw();
-                self.window = Some(window);
+                self.sync_settings_window(event_loop);
             }
             Err(error) => {
                 self.error = Some(error);
@@ -650,60 +706,66 @@ impl ApplicationHandler for Desktop<'_> {
     }
 
     fn suspended(&mut self, _: &ActiveEventLoop) {
-        self.release_window();
+        self.settings_window = None;
+        self.main_window = None;
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
-        let Some(window) = self
-            .window
+        let settings = self
+            .settings_window
             .as_ref()
-            .filter(|window| window.id() == id)
-            .cloned()
-        else {
+            .is_some_and(|window| window.window.id() == id);
+        let main = self
+            .main_window
+            .as_ref()
+            .is_some_and(|window| window.window.id() == id);
+        if !settings && !main {
             return;
-        };
-        let response = self
-            .input
-            .as_mut()
-            .expect("window input")
-            .on_window_event(&window, &event);
-        match event {
-            WindowEvent::CloseRequested => event_loop.exit(),
-            WindowEvent::Resized(size) => {
-                self.surface
-                    .as_mut()
-                    .expect("window surface")
-                    .resize(size.width, size.height);
-                window.request_redraw();
+        }
+        if matches!(event, WindowEvent::CloseRequested) {
+            if settings {
+                self.ui.settings = false;
+                self.settings_window = None;
+            } else {
+                self.settings_window = None;
+                event_loop.exit();
             }
-            WindowEvent::RedrawRequested => {
-                if let Err(error) = self.draw() {
+            return;
+        }
+        let window = if settings {
+            self.settings_window.as_mut()
+        } else {
+            self.main_window.as_mut()
+        };
+        if let Some(window) = window {
+            window.process_event(&event);
+        }
+        if matches!(event, WindowEvent::RedrawRequested) {
+            if let Err(error) = self.draw(settings) {
+                if settings {
+                    self.ui.settings = false;
+                    self.ui.status = format!("Ошибка окна настроек: {error}");
+                    if let Some(main) = &self.main_window {
+                        main.window.request_redraw();
+                    }
+                } else {
                     self.error = Some(error);
                     event_loop.exit();
+                    return;
                 }
             }
-            _ => {
-                if response.repaint {
-                    window.request_redraw();
-                }
-            }
+            self.sync_settings_window(event_loop);
         }
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
-        if let Some(time) = self.repaint {
-            if time <= Instant::now() {
-                self.repaint = None;
-                if let Some(window) = &self.window {
-                    window.request_redraw();
-                }
-                event_loop.set_control_flow(ControlFlow::Wait);
-            } else {
-                event_loop.set_control_flow(ControlFlow::WaitUntil(time));
-            }
-        } else {
-            event_loop.set_control_flow(ControlFlow::Wait);
-        }
+        let now = Instant::now();
+        let next = [&mut self.main_window, &mut self.settings_window]
+            .into_iter()
+            .flatten()
+            .filter_map(|window| window.repaint_deadline(now))
+            .min();
+        event_loop.set_control_flow(next.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
     }
 }
 

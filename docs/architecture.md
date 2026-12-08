@@ -231,3 +231,5 @@ The new default axiom-editor composes the required project_session and ui roles 
 ## Authoring plugin inventory (v0.72)
 
 The authoring host exposes typed PluginSettings containing selected required roles and explicitly supplied optional native providers. UI is a consumer, not an independent registry. Required roles stay enabled regardless of implementation identity. Optional provider selection persists at the host boundary, is dependency-validated and applied by fresh Composition on relaunch; no live service removal or plugin package loading. Shipping dependencies are unchanged.
+
+The v0.72.1 UI provider owns separate native main and settings windows in one event loop, with independent window surfaces and egui input/render state. Both use the same authoring services; settings content uses the full client area rather than an embedded fixed-height dialog.
