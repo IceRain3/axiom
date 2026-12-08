@@ -105,7 +105,10 @@ fn run(args: &[String]) -> CliResult<()> {
             let scene = axiom_scene::Scene::load(Path::new(scene))?;
             let rules = axiom_game::Rules::load(Path::new(rules))?;
             let segments: Vec<axiom_game::probe::Segment> = serde_json::from_str(segments)?;
-            println!("{}", json!(axiom_game::probe::run(&scene, &rules, &segments)?));
+            println!(
+                "{}",
+                json!(axiom_game::probe::run(&scene, &rules, &segments)?)
+            );
             return Ok(());
         }
     }

@@ -1,7 +1,10 @@
 //! Authoring rule replacement and bounded, isolated simulation probes.
 use crate::live_scene::SceneState;
 use axiom_core::{Error, PluginContext, Result, Services};
-use axiom_game::{probe::{self, Segment}, Game, Rules};
+use axiom_game::{
+    probe::{self, Segment},
+    Game, Rules,
+};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -185,7 +188,10 @@ pub(crate) fn register(context: &mut PluginContext) -> Result<()> {
     let mut report = probe::report_schema();
     report["properties"]["scene_revision"] = revision.clone();
     report["properties"]["rules_revision"] = revision.clone();
-    report["required"].as_array_mut().expect("required fields").extend([json!("scene_revision"),json!("rules_revision")]);
+    report["required"]
+        .as_array_mut()
+        .expect("required fields")
+        .extend([json!("scene_revision"), json!("rules_revision")]);
     context.read_command("test_game", "Run a fresh isolated game from the authored scene/rules, up to 120 ticks total, 16 input segments, 64 bodies and 512 nodes. Stops at victory. Does not mutate editor or Play state.",
         object(json!({"expected_scene_revision":revision,"expected_rules_revision":revision,"segments":probe::segments_schema()}),&["expected_scene_revision","expected_rules_revision","segments"]),
         report,

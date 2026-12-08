@@ -40,12 +40,16 @@ pub struct Report {
 pub fn run(scene: &Scene, rules: &Rules, segments: &[Segment]) -> Result<Report> {
     if segments.is_empty()
         || segments.len() > MAX_SEGMENTS
-        || segments.iter().any(|segment| !(1..=MAX_TICKS).contains(&segment.ticks))
+        || segments
+            .iter()
+            .any(|segment| !(1..=MAX_TICKS).contains(&segment.ticks))
         || segments.iter().map(|segment| segment.ticks).sum::<usize>() > MAX_TICKS
         || rules.bodies.len() > MAX_PROBE_BODIES
         || scene.document().nodes.len() > MAX_PROBE_NODES
     {
-        return Err(Error("probe exceeds segment, tick, body or node limit".into()));
+        return Err(Error(
+            "probe exceeds segment, tick, body or node limit".into(),
+        ));
     }
     let mut simulation = Game::new(scene, rules)?;
     'segments: for segment in segments {
@@ -61,9 +65,17 @@ pub fn run(scene: &Scene, rules: &Rules, segments: &[Segment]) -> Result<Report>
             }
         }
     }
-    let removed_nodes = scene.document().nodes.iter().filter(|node| {
-        simulation.entity_for_node(node.id).is_some_and(|id| simulation.world().get(id).is_err())
-    }).map(|node| node.id).collect();
+    let removed_nodes = scene
+        .document()
+        .nodes
+        .iter()
+        .filter(|node| {
+            simulation
+                .entity_for_node(node.id)
+                .is_some_and(|id| simulation.world().get(id).is_err())
+        })
+        .map(|node| node.id)
+        .collect();
     Ok(Report {
         tick: simulation.world().tick(),
         player_position: simulation.player_position(),
@@ -86,7 +98,6 @@ fn id() -> Value {
 fn integer(min: u64, max: u64) -> Value {
     json!({"type":"integer","minimum":min,"maximum":max})
 }
-
 
 pub fn rules_schema() -> Value {
     let trigger = json!({"oneOf":[
@@ -120,20 +131,34 @@ pub fn rules_schema() -> Value {
 }
 
 pub fn segments_schema() -> Value {
-    let segment = object(json!({"ticks":integer(1,MAX_TICKS as u64),"left":{"type":"boolean"},"right":{"type":"boolean"},"forward":{"type":"boolean"},"backward":{"type":"boolean"}}),&["ticks"]);
+    let segment = object(
+        json!({"ticks":integer(1,MAX_TICKS as u64),"left":{"type":"boolean"},"right":{"type":"boolean"},"forward":{"type":"boolean"},"backward":{"type":"boolean"}}),
+        &["ticks"],
+    );
     json!({"type":"array","minItems":1,"maxItems":MAX_SEGMENTS,"items":segment})
 }
 
 pub fn report_schema() -> Value {
-    object(json!({
-        "tick":integer(0,MAX_TICKS as u64),
-        "player_position":{"type":"array","minItems":3,"maxItems":3,"items":{"type":"number"}},
-        "score":{"type":"integer","minimum":0},
-        "target":{"type":"integer","minimum":1},
-        "won":{"type":"boolean"},
-        "events":{"type":"array","maxItems":128,"items":object(json!({"tick":integer(1,MAX_TICKS as u64),"rule":{"type":"string"},"score":{"type":"integer","minimum":0},"won":{"type":"boolean"}}),&["tick","rule","score","won"])},
-        "removed_nodes":{"type":"array","maxItems":MAX_PROBE_NODES,"items":id()}
-    }),&["tick","player_position","score","target","won","events","removed_nodes"])
+    object(
+        json!({
+            "tick":integer(0,MAX_TICKS as u64),
+            "player_position":{"type":"array","minItems":3,"maxItems":3,"items":{"type":"number"}},
+            "score":{"type":"integer","minimum":0},
+            "target":{"type":"integer","minimum":1},
+            "won":{"type":"boolean"},
+            "events":{"type":"array","maxItems":128,"items":object(json!({"tick":integer(1,MAX_TICKS as u64),"rule":{"type":"string"},"score":{"type":"integer","minimum":0},"won":{"type":"boolean"}}),&["tick","rule","score","won"])},
+            "removed_nodes":{"type":"array","maxItems":MAX_PROBE_NODES,"items":id()}
+        }),
+        &[
+            "tick",
+            "player_position",
+            "score",
+            "target",
+            "won",
+            "events",
+            "removed_nodes",
+        ],
+    )
 }
 
 #[derive(Deserialize)]
@@ -148,8 +173,12 @@ struct Request {
 pub struct GameProbePlugin;
 
 impl Plugin for GameProbePlugin {
-    fn name(&self) -> &'static str { "game" }
-    fn dependencies(&self) -> &'static [&'static str] { &["scene"] }
+    fn name(&self) -> &'static str {
+        "game"
+    }
+    fn dependencies(&self) -> &'static [&'static str] {
+        &["scene"]
+    }
     fn build(&self, context: &mut PluginContext) -> Result<()> {
         context.read_command(
             "probe",
@@ -172,48 +201,82 @@ mod tests {
     use axiom_scene::ScenePlugin;
 
     fn fixture() -> (Scene, Rules) {
-        (Scene::from_json(include_bytes!("../../../assets/scenes/gate.json")).unwrap(),
-         serde_json::from_str(include_str!("../../../assets/games/gate.json")).unwrap())
+        (
+            Scene::from_json(include_bytes!("../../../assets/scenes/gate.json")).unwrap(),
+            serde_json::from_str(include_str!("../../../assets/games/gate.json")).unwrap(),
+        )
     }
 
     fn right() -> Segment {
-        Segment { ticks:120, left:false, right:true, forward:false, backward:false }
+        Segment {
+            ticks: 120,
+            left: false,
+            right: true,
+            forward: false,
+            backward: false,
+        }
     }
 
     #[test]
     fn native_probe_matches_gate_and_preserves_input() {
         let (scene, rules) = fixture();
         let initial = scene.document().clone();
-        let result = run(&scene,&rules,&[right()]).unwrap();
-        assert_eq!(result.tick,83);
+        let result = run(&scene, &rules, &[right()]).unwrap();
+        assert_eq!(result.tick, 83);
         assert!(result.won);
-        assert_eq!(result.score,2);
-        assert_eq!(result.removed_nodes,vec![7,8]);
-        assert_eq!(result.events.len(),3);
-        assert_eq!(result,run(&scene,&rules,&[right()]).unwrap());
-        assert_eq!(scene.document(),&initial);
+        assert_eq!(result.score, 2);
+        assert_eq!(result.removed_nodes, vec![7, 8]);
+        assert_eq!(result.events.len(), 3);
+        assert_eq!(result, run(&scene, &rules, &[right()]).unwrap());
+        assert_eq!(scene.document(), &initial);
     }
 
     #[test]
     fn native_probe_rejects_excessive_or_empty_work() {
         let (scene, rules) = fixture();
-        assert!(run(&scene,&rules,&[]).is_err());
-        assert!(run(&scene,&rules,&[right(),right()]).is_err());
-        assert!(run(&scene,&rules,&[Segment {ticks:usize::MAX,..right()}]).is_err());
-        assert!(run(&scene,&rules,&[Segment {ticks:0,..right()}]).is_err());
+        assert!(run(&scene, &rules, &[]).is_err());
+        assert!(run(&scene, &rules, &[right(), right()]).is_err());
+        assert!(run(
+            &scene,
+            &rules,
+            &[Segment {
+                ticks: usize::MAX,
+                ..right()
+            }]
+        )
+        .is_err());
+        assert!(run(
+            &scene,
+            &rules,
+            &[Segment {
+                ticks: 0,
+                ..right()
+            }]
+        )
+        .is_err());
     }
 
     #[test]
     fn plugin_requires_scene_and_matches_native_result() {
-        let (scene,rules) = fixture();
+        let (scene, rules) = fixture();
         let mut engine = Engine::new();
         assert!(engine.add(GameProbePlugin).is_err());
-        engine.add(ScenePlugin).unwrap().add(GameProbePlugin).unwrap();
-        engine.invoke("scene.replace",json!(scene.document())).unwrap();
-        let before = engine.observe("scene.export",json!({})).unwrap();
-        let result = engine.observe("game.probe",json!({"rules":rules,"segments":[right()]})).unwrap();
-        assert_eq!(result,json!(run(&scene,&rules,&[right()]).unwrap()));
-        assert_eq!(before,engine.observe("scene.export",json!({})).unwrap());
-        assert!(engine.observe("game.probe",json!({"rules":null,"segments":[right()]})).is_err());
+        engine
+            .add(ScenePlugin)
+            .unwrap()
+            .add(GameProbePlugin)
+            .unwrap();
+        engine
+            .invoke("scene.replace", json!(scene.document()))
+            .unwrap();
+        let before = engine.observe("scene.export", json!({})).unwrap();
+        let result = engine
+            .observe("game.probe", json!({"rules":rules,"segments":[right()]}))
+            .unwrap();
+        assert_eq!(result, json!(run(&scene, &rules, &[right()]).unwrap()));
+        assert_eq!(before, engine.observe("scene.export", json!({})).unwrap());
+        assert!(engine
+            .observe("game.probe", json!({"rules":null,"segments":[right()]}))
+            .is_err());
     }
 }
