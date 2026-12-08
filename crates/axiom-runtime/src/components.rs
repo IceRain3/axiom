@@ -68,6 +68,76 @@ impl<T> Column<T> {
         &mut self.values
     }
 
+    pub fn len(&self) -> usize {
+        self.values.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.values.is_empty()
+    }
+
+    /// Visit the intersection in the smaller column's dense order (left on ties).
+    /// Resolve entity IDs rather than assuming the two dense arrays align.
+    pub fn for_each_join<U>(&self, other: &Column<U>, mut visit: impl FnMut(u32, &T, &U)) {
+        if self.len() <= other.len() {
+            for (id, left) in self.iter() {
+                if let Some(right) = other.get(id) {
+                    visit(id, left, right);
+                }
+            }
+        } else {
+            for (id, right) in other.iter() {
+                if let Some(left) = self.get(id) {
+                    visit(id, left, right);
+                }
+            }
+        }
+    }
+
+    /// Read left, write right. Only matching IDs are visited, with one lookup
+    /// per candidate. Trusted callers must preserve component invariants.
+    pub fn for_each_join_mut<U>(
+        &self,
+        other: &mut Column<U>,
+        mut visit: impl FnMut(u32, &T, &mut U),
+    ) {
+        if self.len() <= other.len() {
+            for (id, left) in self.iter() {
+                if let Some(right) = other.get_mut(id) {
+                    visit(id, left, right);
+                }
+            }
+        } else {
+            for (id, right) in other.iter_mut() {
+                if let Some(left) = self.get(id) {
+                    visit(id, left, right);
+                }
+            }
+        }
+    }
+
+    /// Write both distinct columns. No allocation, serialization or type
+    /// erasure occurs during traversal. Values must retain their invariants.
+    pub fn for_each_join_both_mut<U>(
+        &mut self,
+        other: &mut Column<U>,
+        mut visit: impl FnMut(u32, &mut T, &mut U),
+    ) {
+        if self.len() <= other.len() {
+            for (id, left) in self.iter_mut() {
+                if let Some(right) = other.get_mut(id) {
+                    visit(id, left, right);
+                }
+            }
+        } else {
+            for (id, right) in other.iter_mut() {
+                if let Some(left) = self.get_mut(id) {
+                    visit(id, left, right);
+                }
+            }
+        }
+    }
+
     pub fn iter(&self) -> impl Iterator<Item = (u32, &T)> {
         self.ids.iter().copied().zip(&self.values)
     }
@@ -233,6 +303,46 @@ impl Components {
             .get_mut(name)
             .and_then(|entry| entry.storage.as_any_mut().downcast_mut())
             .ok_or_else(|| Error(format!("unknown component or type mismatch: {name}")))
+    }
+
+    /// Borrow two distinct registered columns in caller-specified order.
+    /// The bounded registry is traversed once, before any entity iteration.
+    /// No registry mutation or allocation occurs on success.
+    pub fn columns_mut<A: Component, B: Component>(
+        &mut self,
+        left: &str,
+        right: &str,
+    ) -> Result<(&mut Column<A>, &mut Column<B>)> {
+        if left == right {
+            return Err(Error(
+                "mutable component access requires distinct columns".into(),
+            ));
+        }
+        let mut a = None;
+        let mut b = None;
+        for (name, entry) in &mut self.entries {
+            if name == left {
+                a = entry.storage.as_any_mut().downcast_mut::<Column<A>>();
+            } else if name == right {
+                b = entry.storage.as_any_mut().downcast_mut::<Column<B>>();
+            }
+            if a.is_some() && b.is_some() {
+                break;
+            }
+        }
+        let a = a.ok_or_else(|| Error(format!("unknown component or type mismatch: {left}")))?;
+        let b = b.ok_or_else(|| Error(format!("unknown component or type mismatch: {right}")))?;
+        Ok((a, b))
+    }
+
+    /// Borrow one read-only and one writable column without aliasing.
+    pub fn columns_read_write<A: Component, B: Component>(
+        &mut self,
+        read: &str,
+        write: &str,
+    ) -> Result<(&Column<A>, &mut Column<B>)> {
+        let (a, b) = self.columns_mut::<A, B>(read, write)?;
+        Ok((a, b))
     }
 
     pub(crate) fn insert<T: Component>(&mut self, name: &str, id: u32, value: T) -> Result<()> {

@@ -47,7 +47,7 @@ The position will be approximately [60, 0]. See [the local protocol](docs/protoc
 
 ## Development status
 
-**Pre-alpha / v0.42 Native Project State.** The engine now has a model-independent agent session loop, exact command permissions, filtered context, event logs, independent finish checks and a replaceable model interface. An optional HTTP adapter supports compatible Chat Completions endpoints. The runtime and core have no model dependency.
+**Pre-alpha / v0.43 Native ECS Queries.** The engine now has a model-independent agent session loop, exact command permissions, filtered context, event logs, independent finish checks and a replaceable model interface. An optional HTTP adapter supports compatible Chat Completions endpoints. The runtime and core have no model dependency.
 
 Try the scripted agent offline (PowerShell):
 
@@ -238,6 +238,16 @@ The 3D stress viewer supports 1k/10k/100k instances (keys 1/2/3) culling compari
 
 Read the [architecture](docs/architecture.md), [roadmap](ROADMAP.md) and [contributing guide](CONTRIBUTING.md).
 
+## Native ECS queries
+
+Native systems can borrow distinct typed component columns and visit their
+intersection without allocating or serializing data. See [runtime queries](docs/runtime-queries.md).
+
+```sh
+cargo run -p axiom-runtime --release --example query_bench
+```
+
 ## License
 
 Dual-licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option.
+

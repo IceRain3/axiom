@@ -87,3 +87,11 @@ All 115 tests passed and the rolling demo launched on RTX 5070. Box-only physics
 ## Windows physics follow-up (v0.27)
 
 All 121 tests passed. The CCD comparison printed red X=1.5, vx=180 and green X=-0.2401, vx=0 after one tick, with green stationary through tick four. Box-only mean tick ms for 100/1,000/2,500 bodies: 0.013214 / 0.299146 / 1.062668 (v0.26: 0.012589 / 0.304388 / 1.066197). Single runs; not a controlled comparison or CCD-enabled benchmark. v0.28 queries run only when explicitly requested and add no per-tick solver work.
+
+## Native query benchmark (v0.43)
+
+```powershell
+cargo run -p axiom-runtime --release --example query_bench
+```
+
+Compares a full health-column scan against a typed intersection at 1k, 10k and 100k entities with 100%, 10% and 1% damage-component coverage. Setup is outside timing, both paths compute the same sum, and results are consumed. Reports mean microseconds per traversal after warmup. This is a microbenchmark, not a game-frame or scheduler benchmark; record hardware/toolchain and repeat runs. No measured speedup is claimed before execution.

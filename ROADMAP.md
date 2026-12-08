@@ -30,7 +30,9 @@ The roster, replacement contracts and lifecycle policy are planned, not implemen
 - [x] Session-local primitive component registration and all-of queries
 - [x] In-memory checkpoints and sequential native system schedule
 - [x] CPU movement baseline benchmark example
-- [ ] Arbitrary runtime component schemas, joins and parallel scheduling
+- [x] Native two-column typed intersections and disjoint read/write access (v0.43 implementation)
+- [ ] Verify native queries and measure dense/sparse workloads
+- [ ] Arbitrary runtime component schemas, wider joins and parallel scheduling as needed
 - [ ] Memory benchmarks and reproducible performance results
 
 ## Agent harness
