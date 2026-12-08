@@ -168,7 +168,10 @@ impl Plugin for RuntimePlugin {
     fn build(&self, context: &mut PluginContext) -> Result<()> {
         context.service(World::default())?;
         context.on_phase(axiom_core::Phase::Fixed, |services, _| {
-            services.get_mut::<World>().ok_or_else(|| Error("missing world".into()))?.step(1)
+            services
+                .get_mut::<World>()
+                .ok_or_else(|| Error("missing world".into()))?
+                .step(1)
         })?;
         commands::register(context)?;
         extensions::register(context)

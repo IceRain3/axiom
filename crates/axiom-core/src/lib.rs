@@ -2,7 +2,9 @@
 #![forbid(unsafe_code)]
 
 mod lifecycle;
-pub use lifecycle::{Application, ApplicationState, FrameReport, Phase, PhaseContext, FIXED_STEP_SECONDS};
+pub use lifecycle::{
+    Application, ApplicationState, FrameReport, Phase, PhaseContext, FIXED_STEP_SECONDS,
+};
 use lifecycle::{Hook, PluginHooks};
 
 use serde::Serialize;
@@ -99,7 +101,10 @@ impl PluginContext {
         if self.hooks.iter().any(|hook| hook.phase == phase) {
             return Err(Error("duplicate lifecycle phase in plugin".into()));
         }
-        self.hooks.push(Hook { phase, handler: Box::new(handler) });
+        self.hooks.push(Hook {
+            phase,
+            handler: Box::new(handler),
+        });
         Ok(())
     }
 
@@ -250,7 +255,10 @@ impl Engine {
         self.services.entries.extend(context.services.entries);
         self.commands.extend(context.commands);
         self.plugins.insert(name, dependencies);
-        self.lifecycle.push(PluginHooks { name, hooks: context.hooks });
+        self.lifecycle.push(PluginHooks {
+            name,
+            hooks: context.hooks,
+        });
         Ok(self)
     }
 

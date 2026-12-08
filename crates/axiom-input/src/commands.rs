@@ -81,7 +81,9 @@ impl Plugin for InputPlugin {
     }
     fn build(&self, context: &mut PluginContext) -> Result<()> {
         context.service(InputState::default())?;
-        context.on_phase(axiom_core::Phase::Input, |services, _| write(services)?.sample())?;
+        context.on_phase(axiom_core::Phase::Input, |services, _| {
+            write(services)?.sample()
+        })?;
         context.read_command(
             "map",
             "Read current action bindings.",
