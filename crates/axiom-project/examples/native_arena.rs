@@ -52,7 +52,10 @@ fn project(root: &Path) -> Result<Project> {
     let mut project = Project::from_scene(root, &scene, Some(rules), None)?;
     let mut store = AssetStore::default();
     let id = store.load(root, Path::new(PROJECTILE_ASSET))?;
-    project.visual.materials.insert(PROJECTILE_ASSET.into(), MaterialSettings::from_manifest(&store.get(id)?.material));
+    project.visual.materials.insert(
+        PROJECTILE_ASSET.into(),
+        MaterialSettings::from_manifest(&store.get(id)?.material),
+    );
     project.view.distance = 14.0;
     project.view.elevation = 0.5;
     Ok(project)
@@ -73,7 +76,10 @@ fn before(tick: &mut NativeTick<'_>) -> Result<()> {
             name: "Projectile".into(),
             visual: RuntimeVisual {
                 asset: Some(PROJECTILE_ASSET.into()),
-                transform: Transform { scale: 0.3, ..Default::default() },
+                transform: Transform {
+                    scale: 0.3,
+                    ..Default::default()
+                },
                 tint: [0.9, 0.25, 0.08, 1.0],
             },
             body: Some(body),
@@ -138,18 +144,30 @@ fn after(tick: &mut NativeTick<'_>) -> Result<()> {
 struct ArenaStatus;
 
 impl Plugin for ArenaStatus {
-    fn name(&self) -> &'static str { "arena_status" }
+    fn name(&self) -> &'static str {
+        "arena_status"
+    }
 
-    fn dependencies(&self) -> &'static [&'static str] { &["game_runtime"] }
+    fn dependencies(&self) -> &'static [&'static str] {
+        &["game_runtime"]
+    }
 
     fn build(&self, context: &mut PluginContext) -> Result<()> {
-        context.read_command("score", "Read the native arena score", json!({"type":"object","additionalProperties":false}), json!({"type":"integer"}), |services, input| {
-            if !input.as_object().is_some_and(|object| object.is_empty()) {
-                return Err(Error("expected empty input".into()));
-            }
-            let game = services.get::<Game>().ok_or_else(|| Error("missing native game".into()))?;
-            Ok(json!(score(game)))
-        })
+        context.read_command(
+            "score",
+            "Read the native arena score",
+            json!({"type":"object","additionalProperties":false}),
+            json!({"type":"integer"}),
+            |services, input| {
+                if !input.as_object().is_some_and(|object| object.is_empty()) {
+                    return Err(Error("expected empty input".into()));
+                }
+                let game = services
+                    .get::<Game>()
+                    .ok_or_else(|| Error("missing native game".into()))?;
+                Ok(json!(score(game)))
+            },
+        )
     }
 }
 
@@ -164,23 +182,31 @@ fn start(root: &Path, project: &Project) -> Result<GameRuntime> {
             }],
         }],
     };
-    project.start_game_with_plugins(root, map, |setup| {
-        setup.allow_spawn_asset(PROJECTILE_ASSET)?;
-        setup.register_component(SCORE, json!({"type":"integer"}), |value: &i64| {
-            if *value < 0 {
-                return Err(Error("negative score".into()));
-            }
+    project.start_game_with_plugins(
+        root,
+        map,
+        |setup| {
+            setup.allow_spawn_asset(PROJECTILE_ASSET)?;
+            setup.register_component(SCORE, json!({"type":"integer"}), |value: &i64| {
+                if *value < 0 {
+                    return Err(Error("negative score".into()));
+                }
+                Ok(())
+            })?;
+            setup.insert_component(TARGET, SCORE, 0_i64)?;
+            setup.enable_contacts(ContactConfig::default())?;
+            setup.set_native_logic(NativeLogic {
+                id: "native_arena",
+                version: 2,
+                before: Some(before),
+                after: Some(after),
+            })
+        },
+        |engine| {
+            engine.add(ArenaStatus)?;
             Ok(())
-        })?;
-        setup.insert_component(TARGET, SCORE, 0_i64)?;
-        setup.enable_contacts(ContactConfig::default())?;
-        setup.set_native_logic(NativeLogic {
-            id: "native_arena",
-            version: 2,
-            before: Some(before),
-            after: Some(after),
-        })
-    }, |engine| { engine.add(ArenaStatus)?; Ok(()) })
+        },
+    )
 }
 
 fn score(game: &Game) -> i64 {
@@ -246,7 +272,10 @@ fn verify(root: &Path, project: &Project) -> Result<()> {
         )?;
         fire(&mut game)?;
         run_to_hit(&mut game, 2)?;
-        check(game.engine().observe("arena_status.score", json!({}))? == json!(2), "native status plugin did not observe authoritative score")?;
+        check(
+            game.engine().observe("arena_status.score", json!({}))? == json!(2),
+            "native status plugin did not observe authoritative score",
+        )?;
         game.reset()?;
         check(
             score(game.game()) == 0 && game.game().world().tick() == 0,
@@ -296,7 +325,9 @@ impl Launch {
             }
         }
         if result.write_project.is_some() && (result.project.is_some() || result.desktop) {
-            return Err(Error("write-project cannot be combined with project or desktop".into()));
+            return Err(Error(
+                "write-project cannot be combined with project or desktop".into(),
+            ));
         }
         Ok(result)
     }
@@ -350,7 +381,6 @@ fn independent_native_game_acceptance() {
     let project = Project::from_json(&bytes).unwrap();
     verify(root, &project).unwrap();
 }
-
 
 #[test]
 fn explicit_package_arguments_are_validated() {
