@@ -34,8 +34,14 @@ impl RuntimeVisual {
 
     pub(crate) fn validate_assets(&self, assets: &BTreeSet<String>) -> Result<()> {
         self.validate()?;
-        if self.asset.as_ref().is_some_and(|asset| !assets.contains(asset)) {
-            return Err(Error("runtime visual asset was not declared by host".into()));
+        if self
+            .asset
+            .as_ref()
+            .is_some_and(|asset| !assets.contains(asset))
+        {
+            return Err(Error(
+                "runtime visual asset was not declared by host".into(),
+            ));
         }
         Ok(())
     }
@@ -50,8 +56,12 @@ pub struct SpawnSpec {
 }
 
 fn validate_asset_path(path: &str) -> Result<()> {
-    if path.is_empty() || path.len() > 256 || path.contains(['\\', ':', '\0'])
-        || Path::new(path).components().any(|part| !matches!(part, PathComponent::Normal(_)))
+    if path.is_empty()
+        || path.len() > 256
+        || path.contains(['\\', ':', '\0'])
+        || Path::new(path)
+            .components()
+            .any(|part| !matches!(part, PathComponent::Normal(_)))
     {
         return Err(Error("invalid runtime asset path".into()));
     }
@@ -146,18 +156,31 @@ impl<'a> NativeTick<'a> {
     /// No asset I/O, scene editing or handle reuse occurs in this operation.
     pub fn spawn(&mut self, spec: SpawnSpec) -> Result<u32> {
         spec.visual.validate_assets(self.spawn_assets)?;
-        if self.world.components().column::<RuntimeVisual>(RUNTIME_VISUAL)?.len() >= MAX_RUNTIME_OBJECTS {
+        if self
+            .world
+            .components()
+            .column::<RuntimeVisual>(RUNTIME_VISUAL)?
+            .len()
+            >= MAX_RUNTIME_OBJECTS
+        {
             return Err(Error("runtime object capacity exceeded".into()));
         }
         if let Some(body) = &spec.body {
             body.validate()?;
-            if self.world.components().column::<Body3d>(BODY_COMPONENT)?.len() >= crate::MAX_BODIES {
+            if self
+                .world
+                .components()
+                .column::<Body3d>(BODY_COMPONENT)?
+                .len()
+                >= crate::MAX_BODIES
+            {
                 return Err(Error("game body capacity exceeded".into()));
             }
         }
         let entity = self.world.spawn(spec.name, [0.0; 2], [0.0; 2])?;
         let result = (|| {
-            self.world.insert_component(entity, RUNTIME_VISUAL, spec.visual)?;
+            self.world
+                .insert_component(entity, RUNTIME_VISUAL, spec.visual)?;
             if let Some(body) = spec.body {
                 self.world.insert_component(entity, BODY_COMPONENT, body)?;
             }
@@ -171,14 +194,25 @@ impl<'a> NativeTick<'a> {
 
     /// Remove only a runtime-spawned entity. Authored topology is immutable.
     pub fn despawn(&mut self, entity: u32) -> Result<()> {
-        if self.world.components().column::<RuntimeVisual>(RUNTIME_VISUAL)?.get(entity).is_none() {
+        if self
+            .world
+            .components()
+            .column::<RuntimeVisual>(RUNTIME_VISUAL)?
+            .get(entity)
+            .is_none()
+        {
             return Err(Error("not a live runtime object".into()));
         }
         self.world.despawn(entity)
     }
 
     /// Attach trusted typed gameplay data to a live entity.
-    pub fn insert_component<T: Component>(&mut self, entity: u32, name: &str, value: T) -> Result<()> {
+    pub fn insert_component<T: Component>(
+        &mut self,
+        entity: u32,
+        name: &str,
+        value: T,
+    ) -> Result<()> {
         if matches!(name, RUNTIME_VISUAL | BODY_COMPONENT) {
             return Err(Error("use native visual/body APIs".into()));
         }
@@ -187,7 +221,13 @@ impl<'a> NativeTick<'a> {
 
     pub fn set_visual(&mut self, entity: u32, visual: RuntimeVisual) -> Result<()> {
         visual.validate_assets(self.spawn_assets)?;
-        if self.world.components().column::<RuntimeVisual>(RUNTIME_VISUAL)?.get(entity).is_none() {
+        if self
+            .world
+            .components()
+            .column::<RuntimeVisual>(RUNTIME_VISUAL)?
+            .get(entity)
+            .is_none()
+        {
             return Err(Error("not a live runtime object".into()));
         }
         self.world.insert_component(entity, RUNTIME_VISUAL, visual)

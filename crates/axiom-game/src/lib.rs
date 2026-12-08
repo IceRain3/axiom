@@ -685,7 +685,8 @@ impl Game {
             .components()
             .column::<Body3d>(BODY_COMPONENT)
             .expect("initialized physics");
-        let authored = self.objects
+        let authored = self
+            .objects
             .iter()
             .enumerate()
             .filter_map(move |(index, object)| {
@@ -739,19 +740,26 @@ impl Game {
                     tint,
                 })
             });
-        let spawned = self.world.components().column::<RuntimeVisual>(RUNTIME_VISUAL).ok()
-            .into_iter().flat_map(|column| column.iter())
+        let spawned = self
+            .world
+            .components()
+            .column::<RuntimeVisual>(RUNTIME_VISUAL)
+            .ok()
+            .into_iter()
+            .flat_map(|column| column.iter())
             .filter_map(move |(entity, visual)| {
                 let mut matrix = visual.transform.matrix().ok()?;
                 if let Some(body) = bodies.get(entity) {
                     if visual.asset.is_none() {
                         matrix = Mat4::from_scale_rotation_translation(
-                            Vec3::from_array(body.half_extents) * 2.0, body.orientation(),
+                            Vec3::from_array(body.half_extents) * 2.0,
+                            body.orientation(),
                             Vec3::from_array(body.position),
                         );
                     } else if body.angular.is_some() {
                         matrix = Mat4::from_scale_rotation_translation(
-                            Vec3::splat(visual.transform.scale), body.orientation(),
+                            Vec3::splat(visual.transform.scale),
+                            body.orientation(),
                             Vec3::from_array(body.position),
                         );
                     } else {
@@ -759,7 +767,13 @@ impl Game {
                         matrix.w_axis = Vec4::new(x, y, z, 1.0);
                     }
                 }
-                Some(RenderObject { node: 0, entity, asset: visual.asset.as_deref(), matrix, tint: visual.tint })
+                Some(RenderObject {
+                    node: 0,
+                    entity,
+                    asset: visual.asset.as_deref(),
+                    matrix,
+                    tint: visual.tint,
+                })
             });
         authored.chain(spawned)
     }

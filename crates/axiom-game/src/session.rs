@@ -1,5 +1,8 @@
 //! Saved game-session data; native code and authored content remain host-owned.
-use crate::{native::{RuntimeVisual, RUNTIME_VISUAL, MAX_RUNTIME_OBJECTS}, Body3d, Event, Game, BODY_COMPONENT};
+use crate::{
+    native::{RuntimeVisual, MAX_RUNTIME_OBJECTS, RUNTIME_VISUAL},
+    Body3d, Event, Game, BODY_COMPONENT,
+};
 use axiom_core::{Error, Result};
 use axiom_physics::contacts::ContactTracker;
 use serde::{Deserialize, Serialize};
@@ -87,7 +90,9 @@ impl Game {
         let bodies = candidate.components().column::<Body3d>(BODY_COMPONENT)?;
         let allowed: BTreeSet<_> = self.entities.values().copied().collect();
         if self.native_mode {
-            let visuals = candidate.components().column::<RuntimeVisual>(RUNTIME_VISUAL)?;
+            let visuals = candidate
+                .components()
+                .column::<RuntimeVisual>(RUNTIME_VISUAL)?;
             if visuals.len() > MAX_RUNTIME_OBJECTS || bodies.len() > crate::MAX_BODIES {
                 return Err(Error("saved runtime object/body capacity exceeded".into()));
             }
@@ -97,12 +102,18 @@ impl Game {
                 }
                 visual.validate_assets(&self.spawn_assets)?;
             }
-            if candidate.entities().iter().any(|entity| {
-                !allowed.contains(&entity.id) && visuals.get(entity.id).is_none()
-            }) {
+            if candidate
+                .entities()
+                .iter()
+                .any(|entity| !allowed.contains(&entity.id) && visuals.get(entity.id).is_none())
+            {
                 return Err(Error("saved runtime entity is missing its visual".into()));
             }
-        } else if candidate.entities().iter().any(|entity| !allowed.contains(&entity.id)) {
+        } else if candidate
+            .entities()
+            .iter()
+            .any(|entity| !allowed.contains(&entity.id))
+        {
             return Err(Error("unknown saved game entity".into()));
         }
         for object in &self.objects {
