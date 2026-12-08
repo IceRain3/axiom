@@ -69,3 +69,35 @@ cargo run -p axiom-game --features desktop --release --example collect -- assets
 ```
 
 Tests verify actual Gate progression through lifecycle, bounded ticks, pause, reset, invalid configuration and starting a project without desktop. Hardware smoke tests remain required.
+
+## Native gameplay extensions (v0.47)
+
+`Game::with_setup` and `GameRuntime::with_setup` accept a setup callback before the reset checkpoint is captured. `GameSetup` registers typed components, inserts data by authored node ID, and installs native systems. It does not expose destructive world operations or allow replacing authored physics bodies during setup. Custom systems use the existing trusted typed Components API and must preserve invariants. Reset restores their initial data and schedule along with physics and script state.
+
+```rust
+use axiom_core::Result;
+use axiom_game::GameSetup;
+use axiom_runtime::{Components, Entity, SystemSpec};
+use serde_json::json;
+
+fn update(_: &[Entity], components: &mut Components, _: f64) {
+    for health in components.column_mut::<i64>("health").unwrap().values_mut() {
+        *health = (*health - 1).max(0);
+    }
+}
+
+fn configure(setup: &mut GameSetup<'_>, player_node: u32) -> Result<()> {
+    setup.register_component("health", json!({"type":"integer"}), |_: &i64| Ok(()))?;
+    setup.insert_component(player_node, "health", 100_i64)?;
+    setup.register_systems(&[SystemSpec {
+        name: "update_health",
+        after: &["physics3d"],
+        before: &[],
+        run: update,
+    }])
+}
+```
+
+A batch may reference any existing system or another declaration in that batch. The compiler rejects unknown names, duplicates and cycles. Movement always runs first; ties follow prior execution order then new declaration order. The compiled schedule is checkpointed. No per-tick sorting, allocations from the scheduler, parallel execution or dynamic native code loading. Direct native systems are trusted; user code may allocate or fail independently. Custom host plugins can use GamePlugin::with_setup before sealing Application.
+
+Tests cover ordering, actual mutations, invalid graph atomicity and restoring custom game state on reset.

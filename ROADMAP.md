@@ -168,3 +168,8 @@ The roster, replacement contracts and lifecycle policy are planned, not implemen
 ## Native game audio output (v0.46)
 - [x] Reuse native game audio bindings for CPAL output without a second mixer; bounded command packets and retry-safe event cursors.
 - [ ] Verify actual device playback and recovery on hardware; persistent audio authoring and broader game integration remain planned.
+
+## Native game extensions (v0.47)
+- [x] Atomic native system ordering with before/after constraints and deterministic registration-time compilation.
+- [x] Trusted game setup for custom typed components and systems in the playable world, included in reset checkpoint.
+- [ ] Measure workloads before implementing parallel execution; generalize gameplay, persistence and device integrations.

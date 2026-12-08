@@ -155,3 +155,7 @@ AssetStore keys include the canonical asset root and manifest path. Explicit rel
 ## Native game audio output (v0.46)
 
 GameAudio and DeviceGameAudio share binding preparation and commit logic. The optional device adapter moves the prepared mixer into CPAL's callback and sends bounded fixed-size packets from the host; no second PCM mixer or per-frame serialization. A queue rejection does not consume rule events or advance binding state. Device callback errors are observable; automatic reconnection is not implemented. See [audio.md](audio.md).
+
+## Native game extensions (v0.47)
+
+World::register_systems compiles a bounded batch of explicit before/after constraints before publishing the native execution order. Built-in movement remains first. Missing dependencies, cycles and invalid names fail without changing the existing schedule. Sequential frame execution remains a simple iteration of function pointers. Game::with_setup and GameRuntime::with_setup expose additive typed component and native system setup against the actual game world before its reset checkpoint. Plugins use authored node IDs to bind their data; no duplicate game world or editor dependency. Custom systems are trusted Rust code, not isolated or parallel. See [game.md](game.md).

@@ -6,7 +6,8 @@ pub use axiom_input::{
     Action, ActionMap, ActionValue, Binding, ControlValue, InputPlugin, InputState,
 };
 pub use axiom_runtime::{
-    Column, Component, ComponentKind, Components, Entity, RuntimePlugin, SystemFn, World, FIXED_DT,
+    Column, Component, ComponentKind, Components, Entity, RuntimePlugin, SystemFn, SystemSpec, World,
+    FIXED_DT,
 };
 use serde_json::json;
 
@@ -38,7 +39,7 @@ pub mod prelude {
         Action, ActionMap, ActionValue, Application, ApplicationState, Binding, Column,
         CommandAccess, Component, ComponentKind, Components, ControlValue, CorePlugin, Engine,
         Entity, Error, FrameReport, InputPlugin, InputState, Phase, PhaseContext, Plugin,
-        PluginContext, Result, RuntimePlugin, Services, SystemFn, World, FIXED_DT,
+        PluginContext, Result, RuntimePlugin, Services, SystemFn, SystemSpec, World, FIXED_DT,
     };
 }
 

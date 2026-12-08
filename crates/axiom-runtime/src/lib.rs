@@ -7,7 +7,7 @@ mod extensions;
 mod state;
 
 pub use components::{Column, Component, ComponentKind, Components};
-pub use state::SystemFn;
+pub use state::{SystemFn, SystemSpec};
 
 use axiom_core::{Error, Plugin, PluginContext, Result};
 use serde::Serialize;

@@ -1,5 +1,5 @@
 //! One native lifecycle for game simulation and sampled input.
-use crate::{Game, Rules};
+use crate::{Game, GameSetup, Rules};
 use axiom_core::{
     Application, ApplicationState, Engine, Error, FrameReport, Phase, Plugin, PluginContext,
     Result, Services,
@@ -52,9 +52,34 @@ pub fn movement_map() -> ActionMap {
 
 /// Registers the actual playable Game, driven by Application after Input.
 /// Compose with InputPlugin; do not install a second World for this game.
+pub type SetupFn<'a> = dyn for<'w> Fn(&mut GameSetup<'w>) -> Result<()> + 'a;
+
 pub struct GamePlugin<'a> {
-    pub scene: &'a Scene,
-    pub rules: &'a Rules,
+    scene: &'a Scene,
+    rules: &'a Rules,
+    configure: Option<&'a SetupFn<'a>>,
+}
+
+impl<'a> GamePlugin<'a> {
+    pub fn new(scene: &'a Scene, rules: &'a Rules) -> Self {
+        Self {
+            scene,
+            rules,
+            configure: None,
+        }
+    }
+
+    pub fn with_setup(
+        scene: &'a Scene,
+        rules: &'a Rules,
+        configure: &'a SetupFn<'a>,
+    ) -> Self {
+        Self {
+            scene,
+            rules,
+            configure: Some(configure),
+        }
+    }
 }
 
 impl Plugin for GamePlugin<'_> {
@@ -67,7 +92,13 @@ impl Plugin for GamePlugin<'_> {
     }
 
     fn build(&self, context: &mut PluginContext) -> Result<()> {
-        context.service(Game::new(self.scene, self.rules)?)?;
+        let game = Game::with_setup(self.scene, self.rules, |setup| {
+            if let Some(configure) = self.configure {
+                configure(setup)?;
+            }
+            Ok(())
+        })?;
+        context.service(game)?;
         context.on_phase(Phase::Start, |services, _| {
             axes(services)?;
             Ok(())
@@ -119,8 +150,19 @@ pub struct GameRuntime {
 
 impl GameRuntime {
     pub fn new(scene: &Scene, rules: &Rules, map: ActionMap) -> Result<Self> {
+        Self::with_setup(scene, rules, map, |_| Ok(()))
+    }
+
+    pub fn with_setup(
+        scene: &Scene,
+        rules: &Rules,
+        map: ActionMap,
+        configure: impl for<'w> Fn(&mut GameSetup<'w>) -> Result<()>,
+    ) -> Result<Self> {
         let mut engine = Engine::new();
-        engine.add(InputPlugin)?.add(GamePlugin { scene, rules })?;
+        engine
+            .add(InputPlugin)?
+            .add(GamePlugin::with_setup(scene, rules, &configure))?;
         engine
             .services_mut()
             .get_mut::<InputState>()
@@ -258,16 +300,49 @@ mod tests {
         assert!(runtime.advance(0.0).is_err());
     }
 
+    fn drain(_: &[axiom_runtime::Entity], components: &mut axiom_runtime::Components, _: f64) {
+        for value in components.column_mut::<i64>("health").unwrap().values_mut() {
+            *value -= 1;
+        }
+    }
+
+    #[test]
+    fn native_game_extension_is_part_of_reset_state() {
+        let (scene, rules) = gate();
+        let mut runtime = GameRuntime::with_setup(&scene, &rules, movement_map(), |setup| {
+            setup.register_component("health", json!({"type":"integer"}), |_: &i64| Ok(()))?;
+            setup.insert_component(rules.player, "health", 100_i64)?;
+            setup.register_systems(&[axiom_runtime::SystemSpec {
+                name: "drain",
+                after: &["physics3d"],
+                before: &[],
+                run: drain,
+            }])
+        })
+        .unwrap();
+        let id = runtime.game().entity_for_node(rules.player).unwrap();
+        let read = |runtime: &GameRuntime| {
+            runtime.game().world().get_component(id, "health").unwrap()
+        };
+        assert_eq!(read(&runtime), json!(100));
+        runtime.advance(FIXED_DT).unwrap();
+        assert_eq!(read(&runtime), json!(99));
+        runtime.reset().unwrap();
+        assert_eq!(read(&runtime), json!(100));
+        runtime.advance(FIXED_DT).unwrap();
+        assert_eq!(read(&runtime), json!(99));
+        runtime.shutdown().unwrap();
+        assert!(GameRuntime::with_setup(&scene, &rules, movement_map(), |setup| {
+            setup.insert_component(999_999, "health", 10_i64)
+        })
+        .is_err());
+    }
+
     #[test]
     fn invalid_map_and_missing_dependency_fail() {
         let (scene, rules) = gate();
         assert!(GameRuntime::new(&scene, &rules, ActionMap::default()).is_err());
         let mut engine = Engine::new();
-        assert!(engine
-            .add(GamePlugin {
-                scene: &scene,
-                rules: &rules,
-            })
-            .is_err());
+        assert!(engine.add(GamePlugin::new(&scene, &rules)).is_err());
     }
 }

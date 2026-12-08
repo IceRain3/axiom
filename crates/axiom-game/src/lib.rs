@@ -10,7 +10,7 @@ use script::{Event, Program, Script};
 
 use axiom_core::{Error, Result};
 use axiom_physics::{initialize, Body3d, ColliderShape, BODY_COMPONENT};
-use axiom_runtime::World;
+use axiom_runtime::{Component, SystemFn, SystemSpec, World};
 use axiom_scene::Scene;
 use glam::{Mat4, Vec2, Vec3, Vec4};
 use serde::{Deserialize, Serialize};
@@ -102,6 +102,53 @@ pub struct RenderObject<'a> {
     pub tint: [f32; 4],
 }
 
+/// Trusted additive setup for the actual playable world, before its reset
+/// checkpoint is created. Node IDs are translated to runtime entity IDs.
+pub struct GameSetup<'a> {
+    world: &'a mut World,
+    entities: &'a BTreeMap<u32, u32>,
+}
+
+impl GameSetup<'_> {
+    pub fn entity_for_node(&self, node: u32) -> Option<u32> {
+        self.entities.get(&node).copied()
+    }
+
+    pub fn register_component<T: Component>(
+        &mut self,
+        name: &str,
+        schema: serde_json::Value,
+        validate: fn(&T) -> Result<()>,
+    ) -> Result<()> {
+        self.world.components_mut().register(name, schema, validate)
+    }
+
+    pub fn insert_component<T: Component>(
+        &mut self,
+        node: u32,
+        name: &str,
+        value: T,
+    ) -> Result<()> {
+        if name == BODY_COMPONENT {
+            return Err(Error(
+                "game setup cannot replace authored physics bodies".into(),
+            ));
+        }
+        let id = self
+            .entity_for_node(node)
+            .ok_or_else(|| Error("unknown authored game node".into()))?;
+        self.world.insert_component(id, name, value)
+    }
+
+    pub fn register_system(&mut self, name: &str, run: SystemFn) -> Result<()> {
+        self.world.register_system(name, run)
+    }
+
+    pub fn register_systems(&mut self, specs: &[SystemSpec<'_>]) -> Result<()> {
+        self.world.register_systems(specs)
+    }
+}
+
 /// Play state is separate from the authoring scene. Reset restores a native checkpoint.
 pub struct Game {
     world: World,
@@ -116,6 +163,15 @@ pub struct Game {
 
 impl Game {
     pub fn new(scene: &Scene, rules: &Rules) -> Result<Self> {
+        Self::with_setup(scene, rules, |_| Ok(()))
+    }
+
+    /// Configure native component data and systems before capturing reset state.
+    pub fn with_setup(
+        scene: &Scene,
+        rules: &Rules,
+        configure: impl FnOnce(&mut GameSetup<'_>) -> Result<()>,
+    ) -> Result<Self> {
         let valid_mode = match rules.version {
             1 => rules.script.is_none() && !rules.pickups.is_empty(),
             2 => rules.script.is_some() && rules.pickups.is_empty(),
@@ -189,6 +245,10 @@ impl Game {
             });
         }
         let player = entities[&rules.player];
+        configure(&mut GameSetup {
+            world: &mut world,
+            entities: &entities,
+        })?;
         let checkpoint = world.checkpoint()?;
         Ok(Self {
             world,

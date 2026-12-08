@@ -8,13 +8,70 @@ use std::collections::HashMap;
 const MAX_CHECKPOINTS: usize = 4;
 const MAX_SYSTEMS: usize = 64;
 
-/// Native systems run after movement, in registration order, once per tick.
+/// Native systems run once per tick after the built-in movement system.
 pub type SystemFn = fn(&[Entity], &mut Components, f64);
+
+/// Registration-time ordering constraints for a native system. All referenced
+/// names must exist in the current schedule or the same registration batch.
+pub struct SystemSpec<'a> {
+    pub name: &'a str,
+    pub after: &'a [&'a str],
+    pub before: &'a [&'a str],
+    pub run: SystemFn,
+}
 
 #[derive(Clone)]
 pub(crate) struct System {
     name: String,
+    after: Vec<String>,
+    before: Vec<String>,
     pub(crate) run: SystemFn,
+}
+
+fn compile_systems(systems: &[System]) -> Result<Vec<System>> {
+    let count = systems.len();
+    let mut edges = vec![vec![false; count]; count];
+    let mut incoming = vec![0; count];
+    let mut add_edge = |from: usize, to: usize| {
+        if !edges[from][to] {
+            edges[from][to] = true;
+            incoming[to] += 1;
+        }
+    };
+    let resolve = |name: &str| {
+        systems
+            .iter()
+            .position(|system| system.name == name)
+            .ok_or_else(|| Error(format!("unknown system dependency: {name}")))
+    };
+    for (index, system) in systems.iter().enumerate() {
+        for name in &system.after {
+            if name != "movement" {
+                add_edge(resolve(name)?, index);
+            }
+        }
+        for name in &system.before {
+            if name == "movement" {
+                return Err(Error("native systems cannot precede movement".into()));
+            }
+            add_edge(index, resolve(name)?);
+        }
+    }
+    let mut emitted = vec![false; count];
+    let mut ordered = Vec::with_capacity(count);
+    for _ in 0..count {
+        let index = (0..count)
+            .find(|&index| !emitted[index] && incoming[index] == 0)
+            .ok_or_else(|| Error("cycle in native system dependencies".into()))?;
+        emitted[index] = true;
+        ordered.push(systems[index].clone());
+        for (next, &edge) in edges[index].iter().enumerate() {
+            if edge {
+                incoming[next] -= 1;
+            }
+        }
+    }
+    Ok(ordered)
 }
 
 #[derive(Clone)]
@@ -119,11 +176,39 @@ impl World {
     }
 
     pub fn register_system(&mut self, name: &str, run: SystemFn) -> Result<()> {
-        self.validate_system(name)?;
-        self.systems.push(System {
-            name: name.into(),
+        self.register_systems(&[SystemSpec {
+            name,
+            after: &[],
+            before: &[],
             run,
-        });
+        }])
+    }
+
+    /// Atomically register and compile a batch. Existing and newly declared
+    /// systems may be referenced in either direction. Ties use the previous
+    /// schedule followed by new declaration order. The tick loop is unchanged.
+    pub fn register_systems(&mut self, specs: &[SystemSpec<'_>]) -> Result<()> {
+        if specs.len() > MAX_SYSTEMS - self.systems.len() {
+            return Err(Error("system limit reached".into()));
+        }
+        let mut candidate = self.systems.clone();
+        for spec in specs {
+            self.validate_system(spec.name)?;
+            if candidate.iter().any(|system| system.name == spec.name)
+                || spec.after.len().saturating_add(spec.before.len()) > MAX_SYSTEMS
+            {
+                return Err(Error(
+                    "duplicate system or dependency limit reached".into(),
+                ));
+            }
+            candidate.push(System {
+                name: spec.name.into(),
+                after: spec.after.iter().map(|name| (*name).into()).collect(),
+                before: spec.before.iter().map(|name| (*name).into()).collect(),
+                run: spec.run,
+            });
+        }
+        self.systems = compile_systems(&candidate)?;
         Ok(())
     }
 
@@ -140,6 +225,8 @@ impl World {
         self.components.register(name, schema, validate)?;
         self.systems.push(System {
             name: system.into(),
+            after: Vec::new(),
+            before: Vec::new(),
             run,
         });
         Ok(())
