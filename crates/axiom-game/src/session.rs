@@ -1,5 +1,5 @@
 //! Saved game-session data; native code and authored content remain host-owned.
-use crate::{Game, Event, Body3d, BODY_COMPONENT};
+use crate::{Body3d, Event, Game, BODY_COMPONENT};
 use axiom_core::{Error, Result};
 use axiom_physics::contacts::ContactTracker;
 use serde::{Deserialize, Serialize};
@@ -45,7 +45,10 @@ impl Game {
             world: serde_json::from_slice(&self.world.encode_state()?)
                 .map_err(|error| Error(error.to_string()))?,
             events: self.events().to_vec(),
-            animation_time: self.animation.as_ref().map(axiom_animation::RuntimePose::time),
+            animation_time: self
+                .animation
+                .as_ref()
+                .map(axiom_animation::RuntimePose::time),
         };
         let mut output = Bounded(Vec::new());
         serde_json::to_writer(&mut output, &session).map_err(|error| Error(error.to_string()))?;
@@ -63,10 +66,15 @@ impl Game {
         if session.version != 1 || session.definition != self.session_definition {
             return Err(Error("incompatible authored game session".into()));
         }
-        let next_epoch = self.reset_epoch.checked_add(1)
+        let next_epoch = self
+            .reset_epoch
+            .checked_add(1)
             .ok_or_else(|| Error("game reset epoch exhausted".into()))?;
-        let world_bytes = serde_json::to_vec(&session.world).map_err(|error| Error(error.to_string()))?;
-        let candidate = self.world.restored_with_checkpoint(&world_bytes, self.checkpoint)?;
+        let world_bytes =
+            serde_json::to_vec(&session.world).map_err(|error| Error(error.to_string()))?;
+        let candidate = self
+            .world
+            .restored_with_checkpoint(&world_bytes, self.checkpoint)?;
         let mut script = self.script.clone();
         let removed = if let Some(script) = &mut script {
             script.restore_events(session.events, candidate.tick())?
@@ -78,7 +86,11 @@ impl Game {
         };
         let bodies = candidate.components().column::<Body3d>(BODY_COMPONENT)?;
         let allowed: BTreeSet<_> = self.entities.values().copied().collect();
-        if candidate.entities().iter().any(|entity| !allowed.contains(&entity.id)) {
+        if candidate
+            .entities()
+            .iter()
+            .any(|entity| !allowed.contains(&entity.id))
+        {
             return Err(Error("unknown saved game entity".into()));
         }
         for object in &self.objects {
@@ -90,11 +102,16 @@ impl Game {
             } {
                 return Err(Error("saved game node removal mismatch".into()));
             }
-            if bodies.get(object.entity).is_some() != (exists && self.body_entities.contains(&object.entity)) {
+            if bodies.get(object.entity).is_some()
+                != (exists && self.body_entities.contains(&object.entity))
+            {
                 return Err(Error("saved game body membership mismatch".into()));
             }
         }
-        if !bodies.get(self.player).is_some_and(|body| body.inverse_mass > 0.0) {
+        if !bodies
+            .get(self.player)
+            .is_some_and(|body| body.inverse_mass > 0.0)
+        {
             return Err(Error("saved session has no dynamic player".into()));
         }
         let mut animation = self.animation.clone();
@@ -103,11 +120,15 @@ impl Game {
             (None, None) => {}
             _ => return Err(Error("saved animation presence mismatch".into())),
         }
-        let contacts = self.contacts.as_ref().map(|tracker| -> Result<ContactTracker> {
-            let mut next = ContactTracker::new(tracker.config())?;
-            next.rebase(&candidate)?;
-            Ok(next)
-        }).transpose()?;
+        let contacts = self
+            .contacts
+            .as_ref()
+            .map(|tracker| -> Result<ContactTracker> {
+                let mut next = ContactTracker::new(tracker.config())?;
+                next.rebase(&candidate)?;
+                Ok(next)
+            })
+            .transpose()?;
         self.world = candidate;
         self.script = script;
         self.animation = animation;
@@ -119,9 +140,13 @@ impl Game {
 
     pub fn save_session_new(&self, path: &Path) -> Result<()> {
         let bytes = self.encode_session()?;
-        let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(path)
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)
             .map_err(|error| Error(error.to_string()))?;
-        file.write_all(&bytes).map_err(|error| Error(error.to_string()))
+        file.write_all(&bytes)
+            .map_err(|error| Error(error.to_string()))
     }
 
     pub fn load_session(&mut self, path: &Path) -> Result<()> {

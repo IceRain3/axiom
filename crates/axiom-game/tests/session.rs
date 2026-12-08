@@ -1,5 +1,8 @@
 use axiom_animation::{Clip, Interpolation, Keyframe, Track};
-use axiom_game::{runtime::{movement_map, GameRuntime}, Rules, FIXED_DT};
+use axiom_game::{
+    runtime::{movement_map, GameRuntime},
+    Rules, FIXED_DT,
+};
 use axiom_physics::contacts::ContactConfig;
 use axiom_scene::Scene;
 use serde_json::{json, Value};
@@ -11,19 +14,38 @@ fn fixture() -> (Scene, Rules) {
 }
 
 fn runtime(scene: &Scene, rules: &Rules) -> GameRuntime {
-    let transform = scene.document().nodes.iter().find(|node| node.id == 8).unwrap().transform;
+    let transform = scene
+        .document()
+        .nodes
+        .iter()
+        .find(|node| node.id == 8)
+        .unwrap()
+        .transform;
     GameRuntime::with_setup(scene, rules, movement_map(), |setup| {
         setup.enable_contacts(ContactConfig::default())?;
         setup.register_component("health", json!({"type":"integer"}), |_: &i64| Ok(()))?;
         setup.insert_component(rules.player, "health", 100_i64)?;
         setup.set_animation(Clip {
-            version: 1, name: "Key".into(), duration: 2.0,
+            version: 1,
+            name: "Key".into(),
+            duration: 2.0,
             tracks: vec![Track {
-                node: 8, interpolation: Interpolation::Linear,
-                keys: vec![Keyframe {time: 0.0, transform}, Keyframe {time: 2.0, transform}],
+                node: 8,
+                interpolation: Interpolation::Linear,
+                keys: vec![
+                    Keyframe {
+                        time: 0.0,
+                        transform,
+                    },
+                    Keyframe {
+                        time: 2.0,
+                        transform,
+                    },
+                ],
             }],
         })
-    }).unwrap()
+    })
+    .unwrap()
 }
 
 fn advance(runtime: &mut GameRuntime, ticks: usize) {
@@ -53,7 +75,10 @@ fn loaded_session_continues_and_retains_authored_reset() {
     advance(&mut source, 100);
     advance(&mut restored, 100);
     assert!(restored.game().won());
-    assert_eq!(source.encode_session().unwrap(), restored.encode_session().unwrap());
+    assert_eq!(
+        source.encode_session().unwrap(),
+        restored.encode_session().unwrap()
+    );
     restored.reset().unwrap();
     assert_eq!(restored.game().world().tick(), 0);
     assert_eq!(restored.game().score(), 0);
@@ -82,7 +107,9 @@ fn invalid_session_preserves_live_state_and_pause() {
             "entity" => bad["world"]["entities"][0]["id"] = json!(999),
             _ => unreachable!(),
         }
-        assert!(runtime.restore_session(&serde_json::to_vec(&bad).unwrap()).is_err());
+        assert!(runtime
+            .restore_session(&serde_json::to_vec(&bad).unwrap())
+            .is_err());
         assert_eq!(runtime.encode_session().unwrap(), bytes);
         assert_eq!(runtime.game().reset_epoch(), 0);
     }
