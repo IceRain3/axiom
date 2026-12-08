@@ -132,18 +132,12 @@ impl HierarchyView for Hierarchy {
                             } else {
                                 ui.add_space(19.0);
                             }
-                            let response = ui.selectable_label(
-                                session.selected() == Some(node.id),
-                                &node.name,
-                            );
+                            let response = ui
+                                .selectable_label(session.selected() == Some(node.id), &node.name);
                             if response.clicked() {
                                 selection = Some(node.id);
                             }
-                            crate::object_catalog::context_menu(
-                                &response,
-                                session,
-                                Some(node.id),
-                            );
+                            crate::object_catalog::context_menu(&response, session, Some(node.id));
                         });
                     });
                 }

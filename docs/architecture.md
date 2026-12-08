@@ -257,3 +257,5 @@ The required builder revision 1 role registers a typed BuilderDriver. Its start 
 ## Dockable workspace (v0.78)
 
 System UI owns one editor-local DockState keyed by tool role, not project data. Hierarchy, Inspector and Explorer revision 2 views render into a host-provided egui::Ui; they still use the same ProjectSession and remain independently replaceable. Docking moves the presentation slots, never provider instances or authoritative project state. The Scene view uses the existing renderer and a transparent dock body, remains on the main GPU surface, and exposes a default hidden hook for tab visibility. No shipping runtime dependency, scene serialization or project format changes.
+
+The v0.78.1 UI host promotes detached tool tabs into native winit windows with independent egui contexts and GPU surfaces. A single provider instance is rendered by either the main workspace or its native tool window, never both. The host routes input, repaint deadlines and authoring selection changes across all windows. Closing a tool window returns its tab to the main dock.

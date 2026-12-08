@@ -261,13 +261,7 @@ impl ExplorerView for Explorer {
                 |ui| {
                     ui.set_width(tree_width);
                     let mut rows = Vec::new();
-                    folder_rows(
-                        &self.listing,
-                        Path::new(""),
-                        0,
-                        &self.collapsed,
-                        &mut rows,
-                    );
+                    folder_rows(&self.listing, Path::new(""), 0, &self.collapsed, &mut rows);
                     let mut toggle = None;
                     let mut navigate = None;
                     egui::ScrollArea::both()
@@ -334,10 +328,9 @@ impl ExplorerView for Explorer {
                         ui.horizontal_wrapped(|ui| {
                             for entry in self.listing.entries(&self.directory) {
                                 ui.push_id(&entry.path, |ui| {
-                                    let selected =
-                                        session.selected_file().is_some_and(|file| {
-                                            file.relative_path == entry.path
-                                        });
+                                    let selected = session
+                                        .selected_file()
+                                        .is_some_and(|file| file.relative_path == entry.path);
                                     let (rect, response) = ui.allocate_exact_size(
                                         egui::vec2(96.0, 72.0),
                                         egui::Sense::click(),
@@ -355,9 +348,9 @@ impl ExplorerView for Explorer {
                                         egui::vec2(32.0, 32.0),
                                     );
                                     let mut child = ui.new_child(
-                                        egui::UiBuilder::new().max_rect(icon_rect).layout(
-                                            egui::Layout::top_down(egui::Align::Center),
-                                        ),
+                                        egui::UiBuilder::new()
+                                            .max_rect(icon_rect)
+                                            .layout(egui::Layout::top_down(egui::Align::Center)),
                                     );
                                     file_icon(&mut child, entry.directory, 32.0);
                                     let name = entry.name();

@@ -9,18 +9,20 @@ use crate::system_inspector::{InspectorDriver, InspectorView, INSPECTOR_ROLE};
 use crate::system_scene::{Overlay, SceneDriver, SceneView, SCENE_ROLE};
 use axiom_core::{Application, Error, Plugin, PluginContext, Provider, Result};
 use axiom_render::gpu::WindowSurface;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use winit::{
     application::ApplicationHandler,
-    dpi::LogicalSize,
+    dpi::{LogicalSize, PhysicalPosition},
     event::WindowEvent,
     event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy},
     window::{Window, WindowAttributes, WindowId},
 };
 
 mod docking;
+use docking::EditorTab;
 
 const GITHUB: &str = "https://github.com/IceRain3/axiom";
 
@@ -38,7 +40,7 @@ impl Plugin for SystemUi {
 }
 
 pub fn provider() -> Result<Provider<'static>> {
-    Provider::new(SystemUi, UI_REVISION, "system_ui", 11, UI_REQUIREMENTS)
+    Provider::new(SystemUi, UI_REVISION, "system_ui", 12, UI_REQUIREMENTS)
 }
 
 enum UiEvent {
@@ -82,6 +84,7 @@ fn run(app: &mut Application) -> Result<()> {
         main_window: None,
         settings_window: None,
         object_window: None,
+        tool_windows: BTreeMap::new(),
         object_catalog: None,
         last: Instant::now(),
         error: None,
@@ -725,6 +728,62 @@ struct Panels {
     explorer: Option<Box<dyn ExplorerView>>,
 }
 
+impl Panels {
+    fn tool_ui(&mut self, tab: EditorTab, ui: &mut egui::Ui, session: &mut ProjectSession) {
+        match tab {
+            EditorTab::Hierarchy => {
+                if let Some(view) = &mut self.hierarchy {
+                    view.ui(ui, session);
+                }
+            }
+            EditorTab::Inspector => {
+                if let Some(view) = &mut self.inspector {
+                    view.ui(ui, session);
+                }
+            }
+            EditorTab::Explorer => {
+                if let Some(view) = &mut self.explorer {
+                    view.ui(ui, session);
+                }
+            }
+            EditorTab::Scene => {}
+        }
+    }
+}
+
+fn desktop_point(window: &NativeUiWindow, point: egui::Pos2) -> Option<PhysicalPosition<i32>> {
+    let origin = window.window.inner_position().ok()?;
+    let scale = window.context.pixels_per_point();
+    Some(PhysicalPosition::new(
+        origin.x.saturating_add((point.x * scale).round() as i32),
+        origin.y.saturating_add((point.y * scale).round() as i32),
+    ))
+}
+
+fn local_point(window: &NativeUiWindow, point: PhysicalPosition<i32>) -> Option<egui::Pos2> {
+    let origin = window.window.inner_position().ok()?;
+    let scale = window.context.pixels_per_point();
+    let x = (point.x as f32 - origin.x as f32) / scale;
+    let y = (point.y as f32 - origin.y as f32) / scale;
+    let size = window.window.inner_size();
+    let rect = egui::Rect::from_min_size(
+        egui::Pos2::ZERO,
+        egui::vec2(size.width as f32 / scale, size.height as f32 / scale),
+    );
+    let point = egui::pos2(x, y);
+    rect.contains(point).then_some(point)
+}
+
+fn session_stamp(session: &ProjectSession) -> (u64, Option<u32>, Option<PathBuf>) {
+    (
+        session.revision(),
+        session.selected(),
+        session
+            .selected_file()
+            .map(|file| file.relative_path.clone()),
+    )
+}
+
 struct Desktop<'a> {
     app: &'a mut Application,
     proxy: EventLoopProxy<UiEvent>,
@@ -734,12 +793,126 @@ struct Desktop<'a> {
     main_window: Option<NativeUiWindow>,
     settings_window: Option<NativeUiWindow>,
     object_window: Option<NativeUiWindow>,
+    tool_windows: BTreeMap<EditorTab, NativeUiWindow>,
     object_catalog: Option<ObjectCatalog>,
     last: Instant,
     error: Option<Error>,
 }
 
 impl Desktop<'_> {
+    fn redraw_authoring(&self) {
+        if let Some(main) = &self.main_window {
+            main.window.request_redraw();
+        }
+        for window in self.tool_windows.values() {
+            window.window.request_redraw();
+        }
+    }
+
+    fn sync_tool_windows(&mut self, event_loop: &ActiveEventLoop) {
+        for (tab, position) in self.panels.workspace.take_pending() {
+            if self.tool_windows.contains_key(&tab) {
+                continue;
+            }
+            let mut attributes = Window::default_attributes()
+                .with_title(format!("AXIOM — {}", tab.title()))
+                .with_inner_size(LogicalSize::new(560.0, 480.0))
+                .with_min_inner_size(LogicalSize::new(180.0, 120.0))
+                .with_resizable(true);
+            if let Some(point) = position.and_then(|point| {
+                desktop_point(self.main_window.as_ref()?, point)
+            }) {
+                attributes = attributes.with_position(PhysicalPosition::new(
+                    point.x.saturating_sub(40),
+                    point.y.saturating_sub(24),
+                ));
+            }
+            match NativeUiWindow::new(
+                event_loop,
+                &self.proxy,
+                attributes,
+                self.ui.dark,
+                self.ui.zoom,
+                None,
+            ) {
+                Ok(window) => {
+                    self.tool_windows.insert(tab, window);
+                }
+                Err(error) => {
+                    self.panels.workspace.attach(tab, None);
+                    self.ui.status = format!("Ошибка окна {}: {error}", tab.title());
+                }
+            }
+            self.redraw_authoring();
+        }
+    }
+
+    fn dock_tool(&mut self, tab: EditorTab, point: Option<egui::Pos2>) {
+        self.tool_windows.remove(&tab);
+        self.panels.workspace.attach(tab, point);
+        self.redraw_authoring();
+    }
+
+    fn draw_tool(&mut self, tab: EditorTab) -> Result<()> {
+        let now = Instant::now();
+        self.app
+            .advance(now.duration_since(self.last).as_secs_f64())?;
+        self.last = now;
+        let session = self
+            .app
+            .engine_mut()
+            .services_mut()
+            .get_mut::<ProjectSession>()
+            .ok_or_else(|| Error("missing authoring service".into()))?;
+        let previous = session_stamp(session);
+        let mut dock_back = false;
+        let mut drop_at = None;
+        if let Some(window) = self.tool_windows.get_mut(&tab) {
+            let panels = &mut self.panels;
+            window.draw(|ctx, _| {
+                egui::TopBottomPanel::top("native_tool_tab").show(ctx, |ui| {
+                    let response = ui.add(
+                        egui::Label::new(tab.title()).sense(egui::Sense::click_and_drag()),
+                    );
+                    response.context_menu(|ui| {
+                        if ui.button("Закрепить в редакторе").clicked() {
+                            dock_back = true;
+                            ui.close_menu();
+                        }
+                    });
+                    if response.drag_stopped() {
+                        drop_at = ctx.input(|input| input.pointer.interact_pos());
+                    }
+                });
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    panels.tool_ui(tab, ui, session);
+                });
+            })?;
+            let point = drop_at.and_then(|point| desktop_point(window, point));
+            if let Some(point) = point.and_then(|point| {
+                local_point(self.main_window.as_ref()?, point)
+            }) {
+                dock_back = true;
+                drop_at = Some(point);
+            } else {
+                drop_at = None;
+            }
+        }
+        let changed = previous != session_stamp(session);
+        if let Some(request) = session.take_add_request() {
+            self.object_catalog = Some(ObjectCatalog::new(request));
+            if let Some(window) = &self.object_window {
+                window.window.focus_window();
+            }
+        }
+        if dock_back {
+            self.dock_tool(tab, drop_at);
+        } else if changed {
+            self.redraw_authoring();
+        }
+        Ok(())
+    }
+
     fn sync_settings_window(&mut self, event_loop: &ActiveEventLoop) {
         if !self.ui.settings {
             self.settings_window = None;
@@ -814,6 +987,7 @@ impl Desktop<'_> {
             .services_mut()
             .get_pair_mut::<ProjectSession, PluginSettings>()
             .ok_or_else(|| Error("missing authoring services".into()))?;
+        let previous = session_stamp(session);
         let appearance = (self.ui.dark, self.ui.zoom);
         let ui = &mut self.ui;
         if object {
@@ -838,24 +1012,7 @@ impl Desktop<'_> {
         } else if let Some(window) = &mut self.main_window {
             let panels = &mut self.panels;
             let builder = self.builder;
-            let previous = (
-                session.revision(),
-                session.selected(),
-                session
-                    .selected_file()
-                    .map(|file| file.relative_path.clone()),
-            );
             window.draw(|ctx, canvas| ui.ui(ctx, session, canvas, panels, builder))?;
-            let current = (
-                session.revision(),
-                session.selected(),
-                session
-                    .selected_file()
-                    .map(|file| file.relative_path.clone()),
-            );
-            if previous != current {
-                window.schedule_repaint(Instant::now());
-            }
             if let Some(mode) = ui.pending_dialog.take() {
                 let _ = self.proxy.send_event(UiEvent::ProjectDialog(mode));
             }
@@ -866,6 +1023,9 @@ impl Desktop<'_> {
                 }
             }
         }
+        if previous != session_stamp(session) {
+            self.redraw_authoring();
+        }
         if appearance != (self.ui.dark, self.ui.zoom) {
             for window in [
                 &self.main_window,
@@ -875,6 +1035,9 @@ impl Desktop<'_> {
             .into_iter()
             .flatten()
             {
+                window.apply_appearance(self.ui.dark, self.ui.zoom);
+            }
+            for window in self.tool_windows.values() {
                 window.apply_appearance(self.ui.dark, self.ui.zoom);
             }
         }
@@ -894,11 +1057,17 @@ impl ApplicationHandler<UiEvent> for Desktop<'_> {
                 {
                     self.ui.project_dialog(mode, session);
                 }
-                if let Some(window) = &self.main_window {
-                    window.window.request_redraw();
-                }
+                self.redraw_authoring();
             }
             UiEvent::Repaint(id, when) => {
+                if let Some(window) = self
+                    .tool_windows
+                    .values_mut()
+                    .find(|window| window.window.id() == id)
+                {
+                    window.schedule_repaint(when);
+                    return;
+                }
                 for window in [
                     &mut self.main_window,
                     &mut self.settings_window,
@@ -914,6 +1083,14 @@ impl ApplicationHandler<UiEvent> for Desktop<'_> {
                 }
             }
             UiEvent::Wake(id) => {
+                if let Some(window) = self
+                    .tool_windows
+                    .values()
+                    .find(|window| window.window.id() == id)
+                {
+                    window.window.request_redraw();
+                    return;
+                }
                 for window in [
                     &self.main_window,
                     &self.settings_window,
@@ -960,12 +1137,39 @@ impl ApplicationHandler<UiEvent> for Desktop<'_> {
     }
 
     fn suspended(&mut self, _: &ActiveEventLoop) {
+        for (tab, _) in std::mem::take(&mut self.tool_windows) {
+            self.panels.workspace.attach(tab, None);
+        }
+        for (tab, _) in self.panels.workspace.take_pending() {
+            self.panels.workspace.attach(tab, None);
+        }
         self.object_window = None;
         self.settings_window = None;
         self.main_window = None;
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        let tool = self
+            .tool_windows
+            .iter()
+            .find_map(|(tab, window)| (window.window.id() == id).then_some(*tab));
+        if let Some(tab) = tool {
+            if matches!(event, WindowEvent::CloseRequested) {
+                self.dock_tool(tab, None);
+                return;
+            }
+            if let Some(window) = self.tool_windows.get_mut(&tab) {
+                window.process_event(&event);
+            }
+            if matches!(event, WindowEvent::RedrawRequested) {
+                if let Err(error) = self.draw_tool(tab) {
+                    self.dock_tool(tab, None);
+                    self.ui.status = format!("Ошибка окна {}: {error}", tab.title());
+                }
+                self.sync_object_window(event_loop);
+            }
+            return;
+        }
         let settings = self
             .settings_window
             .as_ref()
@@ -991,6 +1195,7 @@ impl ApplicationHandler<UiEvent> for Desktop<'_> {
             } else {
                 self.object_window = None;
                 self.settings_window = None;
+                self.tool_windows.clear();
                 event_loop.exit();
             }
             return;
@@ -1026,6 +1231,7 @@ impl ApplicationHandler<UiEvent> for Desktop<'_> {
                 }
             }
             self.sync_settings_window(event_loop);
+            self.sync_tool_windows(event_loop);
             // Do not request perpetual redraws of the catalog on its own frames.
             if !object || self.object_catalog.is_none() {
                 self.sync_object_window(event_loop);
@@ -1042,6 +1248,7 @@ impl ApplicationHandler<UiEvent> for Desktop<'_> {
         ]
         .into_iter()
         .flatten()
+        .chain(self.tool_windows.values_mut())
         .filter_map(|window| window.repaint_deadline(now, &self.proxy))
         .min();
         event_loop.set_control_flow(next.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
