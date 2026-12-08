@@ -46,3 +46,10 @@ cargo run -p axiom-cli --features game --release -- game probe assets/scenes/gat
 ```
 
 The gate fixture should return tick 83, score 2, won true, removed_nodes [7,8]. The persistent CLI also exposes game.probe after scene.replace. GameProbePlugin does not store a live game instance or rule definition; callers supply rules. Schemas describe structural constraints, while native validation checks cross-references and total budgets. No new external dependencies. No final system-plugin manager or authoring tool suite is introduced in this milestone.
+
+
+In v0.35, pass `-` instead of inline segments JSON to read bounded JSON from stdin (up to 65536 bytes). This avoids shell argument quoting:
+
+```powershell
+'[{"ticks":120,"right":true}]' | cargo run -p axiom-cli --features game --release -- game probe assets/scenes/gate.json assets/games/gate.json -
+```

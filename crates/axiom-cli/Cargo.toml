@@ -16,6 +16,7 @@ render = ["dep:axiom-render"]
 physics = ["dep:axiom-physics"]
 scene = ["dep:axiom-scene"]
 game = ["scene", "dep:axiom-game"]
+animation = ["scene", "dep:axiom-animation"]
 audio = ["dep:axiom-audio"]
 
 [dependencies]
@@ -28,3 +29,4 @@ axiom-physics = { workspace = true, optional = true }
 axiom-scene = { workspace = true, optional = true }
 axiom-audio = { workspace = true, optional = true }
 axiom-game = { workspace = true, optional = true }
+axiom-animation = { workspace = true, optional = true }

@@ -50,7 +50,9 @@ The roster and lifecycle policy are planned, not implemented. Further UI feature
 - [x] Live game rule replacement, revision guards, single rule undo and isolated deterministic simulation probes
 - [x] Live game verification reached victory at tick 83 on Windows; all 145 tests passed
 - [x] Shared typed headless game probe, reflected game.probe and CLI file-based probe; editor delegates to native API
-- [ ] Verify headless probe and continue core readiness work
+- [x] Headless gate verification matched editor on Windows; v0.34 three-platform CI passed
+- [x] Headless animation clip registration, explicit playback control, read-only pose sampling and CLI adapter
+- [ ] Verify animation control and continue core readiness work
 - [ ] Multi-session lifecycle, durable history and asynchronous frame-safe transport
 - [ ] Fine-grained capability permissions, OS sandbox and extensible verification
 - [ ] Dynamic plugin creation and build/test integration

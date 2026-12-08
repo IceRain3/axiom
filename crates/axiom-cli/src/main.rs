@@ -43,6 +43,8 @@ fn engine() -> Result<Engine> {
     engine.add(axiom_scene::ScenePlugin)?;
     #[cfg(feature = "game")]
     engine.add(axiom_game::probe::GameProbePlugin)?;
+    #[cfg(feature = "animation")]
+    engine.add(axiom_animation::AnimationPlugin)?;
     #[cfg(feature = "audio")]
     {
         engine.add(axiom_audio::AudioPlugin)?;
@@ -98,13 +100,37 @@ fn serve(engine: &mut Engine, input: impl BufRead, mut output: impl Write) -> Cl
 }
 
 fn run(args: &[String]) -> CliResult<()> {
+    #[cfg(feature = "animation")]
+    if let [command, mode, scene, clip, time] = args {
+        if command == "animation" && mode == "sample" {
+            use std::path::Path;
+            let scene = axiom_scene::Scene::load(Path::new(scene))?;
+            let clip = axiom_animation::Clip::load(Path::new(clip))?;
+            let player = axiom_animation::Player::new(clip, &scene)?;
+            let time: f32 = time.parse()?;
+            let pose = player.sample_at(&scene, time)?;
+            let nodes: Vec<_> = pose.iter().map(|(node, matrix)| json!({"id":node.id,"transform":node.transform,"world_matrix":matrix.to_cols_array_2d()})).collect();
+            println!("{}", json!({"time":time,"nodes":nodes}));
+            return Ok(());
+        }
+    }
     #[cfg(feature = "game")]
     if let [command, mode, scene, rules, segments] = args {
         if command == "game" && mode == "probe" {
             use std::path::Path;
             let scene = axiom_scene::Scene::load(Path::new(scene))?;
             let rules = axiom_game::Rules::load(Path::new(rules))?;
-            let segments: Vec<axiom_game::probe::Segment> = serde_json::from_str(segments)?;
+            let segments: Vec<axiom_game::probe::Segment> = if segments == "-" {
+                use std::io::Read;
+                let mut bytes = Vec::new();
+                io::stdin().lock().take(65537).read_to_end(&mut bytes)?;
+                if bytes.len() > 65536 {
+                    return Err("game probe input exceeds 65536 bytes".into());
+                }
+                serde_json::from_slice(&bytes)?
+            } else {
+                serde_json::from_str(segments)?
+            };
             println!(
                 "{}",
                 json!(axiom_game::probe::run(&scene, &rules, &segments)?)

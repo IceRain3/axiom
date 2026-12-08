@@ -1,6 +1,9 @@
 //! Bounded transform clips and deterministic, device-independent playback.
 #![forbid(unsafe_code)]
 
+mod commands;
+pub use commands::AnimationPlugin;
+
 use axiom_core::{Error, Result};
 use axiom_scene::{Scene, Transform};
 use glam::{EulerRot, Quat, Vec3};
@@ -104,6 +107,7 @@ impl Clip {
 
 /// A player owns a validated clip and playback state. The original scene stays
 /// unchanged; sampling returns a separately validated pose.
+#[derive(Clone)]
 pub struct Player {
     clip: Clip,
     time: f32,
@@ -208,7 +212,18 @@ impl Player {
         Ok(())
     }
 
+    pub fn sample_at(&self, scene: &Scene, time: f32) -> Result<Scene> {
+        if !(0.0..=self.clip.duration).contains(&time) {
+            return Err(Error("invalid animation time".into()));
+        }
+        self.pose_at(scene, time)
+    }
+
     pub fn pose(&self, scene: &Scene) -> Result<Scene> {
+        self.pose_at(scene, self.time)
+    }
+
+    fn pose_at(&self, scene: &Scene, time: f32) -> Result<Scene> {
         let mut document = scene.document().clone();
         for track in &self.clip.tracks {
             let node = document
@@ -216,7 +231,7 @@ impl Player {
                 .iter_mut()
                 .find(|node| node.id == track.node)
                 .ok_or_else(|| Error(format!("missing animated node: {}", track.node)))?;
-            node.transform = sample(track, self.time);
+            node.transform = sample(track, time);
         }
         Scene::new(document)
     }
