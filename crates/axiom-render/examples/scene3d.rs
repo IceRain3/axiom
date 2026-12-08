@@ -61,20 +61,22 @@ fn register_marker(renderer: &mut Renderer3d) -> Result<()> {
             stage: ExtensionStage::SurfaceColor,
         },
         move |context: RenderExtensionContext<'_>| {
-            let mut pass = context.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("Native extension marker"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: context.target,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Load,
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-            });
+            let mut pass = context
+                .encoder
+                .begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("Native extension marker"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: context.target,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Load,
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                });
             let [x, y, width, height] = context.viewport;
             pass.set_viewport(x as f32, y as f32, width as f32, height as f32, 0.0, 1.0);
             pass.set_scissor_rect(x, y, width, height);
@@ -305,7 +307,10 @@ impl Sandbox {
             }
             KeyCode::F7 => {
                 if let Some(renderer) = &mut self.renderer {
-                    let enabled = renderer.extension_specs().iter().any(|spec| spec.name == "ext_marker");
+                    let enabled = renderer
+                        .extension_specs()
+                        .iter()
+                        .any(|spec| spec.name == "ext_marker");
                     let result = if enabled {
                         renderer.remove_extension("ext_marker")
                     } else {

@@ -490,11 +490,19 @@ mod tests {
                 .unwrap();
             assert_eq!(final_color.last, expected.len() - 1);
             assert_eq!(final_color.first, expected.len() - 2);
-            assert!(FramePlan::with_extensions(config, &[extensions[0].clone(), extensions[0].clone()]).is_err());
-            assert!(FramePlan::with_extensions(config, &[ExtensionSpec {
-                name: "opaque".into(),
-                stage: ExtensionStage::SceneColor,
-            }]).is_err());
+            assert!(FramePlan::with_extensions(
+                config,
+                &[extensions[0].clone(), extensions[0].clone()]
+            )
+            .is_err());
+            assert!(FramePlan::with_extensions(
+                config,
+                &[ExtensionSpec {
+                    name: "opaque".into(),
+                    stage: ExtensionStage::SceneColor,
+                }]
+            )
+            .is_err());
         }
     }
 
