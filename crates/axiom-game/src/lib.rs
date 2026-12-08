@@ -3,6 +3,8 @@
 
 #[cfg(feature = "audio")]
 pub mod audio;
+#[cfg(feature = "desktop")]
+pub mod desktop;
 pub mod probe;
 pub mod runtime;
 pub mod script;
@@ -286,6 +288,11 @@ impl Game {
             script,
             animation,
         })
+    }
+
+    /// All authored asset references, including currently removed objects.
+    pub fn asset_paths(&self) -> impl Iterator<Item = &str> {
+        self.objects.iter().filter_map(|object| object.asset.as_deref())
     }
 
     pub fn world(&self) -> &World {

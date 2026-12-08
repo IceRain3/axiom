@@ -96,6 +96,42 @@ pub struct Project {
 }
 
 impl Project {
+    /// Construct a project from a scene and native rules, using decoded
+    /// asset manifests as the initial material settings.
+    pub fn from_scene(
+        root: &Path,
+        scene: &Scene,
+        rules: Option<Rules>,
+        animation: Option<Clip>,
+    ) -> Result<Self> {
+        let mut store = AssetStore::default();
+        let mut materials = BTreeMap::new();
+        for (node, _) in scene.iter() {
+            if let Some(path) = &node.asset {
+                if !materials.contains_key(path) {
+                    let id = store.load(root, Path::new(path))?;
+                    let asset = store.get(id)?;
+                    materials.insert(path.clone(), MaterialSettings::from_manifest(&asset.material));
+                }
+            }
+        }
+        let high_id = scene.document().nodes.iter().map(|node| node.id).max().unwrap_or(0);
+        let project = Self {
+            version: 1,
+            scene: scene.document().clone(),
+            high_id,
+            visual: Visual {
+                materials,
+                ..Default::default()
+            },
+            view: View::default(),
+            rules,
+            animation,
+        };
+        project.validated_scene()?;
+        Ok(project)
+    }
+
     /// Validate structural references before any asset loading. Game and
     /// animation definitions must instantiate against the authored scene.
     pub fn validated_scene(&self) -> Result<Scene> {
@@ -177,6 +213,40 @@ impl Project {
         })
     }
 
+    #[cfg(feature = "desktop")]
+    pub fn desktop_settings(&self) -> axiom_game::desktop::DesktopSettings {
+        use axiom_render::{scene3d::Camera3d, shadows::ShadowSettings};
+        axiom_game::desktop::DesktopSettings {
+            camera: Camera3d {
+                eye: [
+                    self.view.angle.cos() * self.view.elevation.cos() * self.view.distance,
+                    self.view.elevation.sin() * self.view.distance,
+                    self.view.angle.sin() * self.view.elevation.cos() * self.view.distance,
+                ],
+                ..Default::default()
+            },
+            culling: self.view.culling,
+            materials: self.visual.materials.clone(),
+            lighting: self.visual.lighting.clone(),
+            local_enabled: self.visual.local_enabled,
+            post: self.visual.post,
+            environment: self.visual.environment,
+            shadows: ShadowSettings {
+                enabled: self.visual.shadows,
+                ..Default::default()
+            },
+            normal_mapping: self.visual.normal_mapping,
+        }
+    }
+
+    /// Open a saved project in a standalone desktop player. The game,
+    /// animation, input and rendering use the existing native subsystems.
+    #[cfg(feature = "desktop")]
+    pub fn play_desktop(&self, root: &Path) -> Result<()> {
+        let runtime = self.start_game(root)?;
+        axiom_game::desktop::DesktopGame::new(root, runtime, self.desktop_settings())?.run()
+    }
+
     pub fn from_json(bytes: &[u8]) -> Result<Self> {
         if bytes.len() as u64 > MAX_BYTES {
             return Err(Error("project exceeds byte limit".into()));
@@ -247,6 +317,41 @@ mod tests {
             rules: None,
             animation: None,
         }
+    }
+
+    #[test]
+    fn constructs_project_with_manifest_defaults() {
+        let scene = Scene::from_json(include_bytes!("../../../assets/scenes/gate.json")).unwrap();
+        let rules = serde_json::from_str(include_str!("../../../assets/games/gate.json")).unwrap();
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+        let project = Project::from_scene(&root, &scene, Some(rules), None).unwrap();
+        assert_eq!(project.scene, *scene.document());
+        assert_eq!(project.visual.materials.len(), 2);
+        assert!(project.validate_assets(&root).is_ok());
+        let mut game = project.start_game(&root).unwrap();
+        assert_eq!(game.game().target(), 2);
+        game.shutdown().unwrap();
+    }
+
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn standalone_settings_preserve_authored_visual_state() {
+        let scene = Scene::from_json(include_bytes!("../../../assets/scenes/gate.json")).unwrap();
+        let mut project = fixture(scene);
+        project.visual.post.enabled = true;
+        project.visual.environment.enabled = true;
+        project.visual.shadows = true;
+        project.visual.local_enabled = true;
+        project.visual.normal_mapping = false;
+        project.view.culling = false;
+        let settings = project.desktop_settings();
+        assert_eq!(settings.materials, project.visual.materials);
+        assert_eq!(settings.lighting, project.visual.lighting);
+        assert_eq!(settings.post, project.visual.post);
+        assert_eq!(settings.environment, project.visual.environment);
+        assert!(settings.shadows.enabled && settings.local_enabled);
+        assert!(!settings.normal_mapping && !settings.culling);
+        settings.validate().unwrap();
     }
 
     #[test]

@@ -34,3 +34,14 @@ cargo run -p axiom-cli --features project -- project roundtrip assets edited.axi
 ```
 
 Validation reports node and material counts as JSON. Roundtrip refuses an existing output, checks asset data before writing and keeps the original file unchanged. These are explicit local host CLI operations, not agent-exposed file commands. Missing or invalid assets, incompatible normal-map settings and invalid scene, rules or animation fail with a nonzero exit code. This does not save runtime entities, mixer voices, input maps or arbitrary plugin state.
+
+## Standalone project player (v0.51)
+
+Project::from_scene creates an authoring snapshot with the scene, high-water mark, native rules/animation and material settings decoded from real manifests. Project::play_desktop (optional desktop feature) starts the same validated GameRuntime and opens the reusable axiom-game::desktop::DesktopGame host. The host resolves all authored asset paths (including objects restored by reset), validates material overrides before opening the window, and applies the saved camera, culling, lighting, local-light enable flag, environment, HDR/bloom, shadow enable and normal-mapping settings to Renderer3d. Render objects come from the authoritative simulation and compiled transform pose. The standalone player does not require the editor, LLM or network.
+
+```powershell
+cargo run -p axiom-project --features desktop --release --example play_project
+cargo run -p axiom-project --features desktop --release --example play_project -- assets edited.axiom.json
+```
+
+With no arguments the example constructs the bundled Gate project in memory. WASD moves, Space pauses, R resets, Escape exits. With a saved project, game rules must be present. The saved authoring camera is used as the current static game view; a gameplay camera controller is future work. Audio-device output is not yet attached to this window. Startup currently validates assets, then loads the used bundles again into the desktop host; this is bounded setup I/O, not frame-loop work. Tests verify manifest defaults and mapping of visual settings without GPU. Hardware verification remains necessary.

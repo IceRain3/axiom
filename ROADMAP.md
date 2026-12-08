@@ -187,3 +187,8 @@ The roster, replacement contracts and lifecycle policy are planned, not implemen
 - [x] Symmetric contact/CCD masks and independent layer-filtered native spatial queries.
 - [x] Authorable collision memberships and masks in game rules; default behavior preserved for old JSON.
 - [ ] General oriented rigid bodies, joints and contact events remain future work.
+
+## Standalone project player (v0.51)
+- [x] Reusable optional native desktop host; direct launch of saved game projects with authored camera and appearance.
+- [x] Construct projects using actual manifest defaults, no GUI required.
+- [ ] Physical GPU/gameplay and audio-device integration acceptance, packaging and user-facing player controls remain to verify.

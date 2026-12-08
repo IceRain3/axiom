@@ -171,3 +171,7 @@ Trusted hosts may register bounded native color pass callbacks at SceneColor or 
 ## Physics collision layers (v0.50)
 
 The authoritative Body3d collider carries membership and response masks, used consistently by discrete contact and CCD. Native and reflected spatial queries independently select membership bits. Game body definitions persist the same filter with compatible JSON defaults. Query-only colliders use a zero response mask; no separate sensor solver or event pipeline is introduced.
+
+## Standalone project player (v0.51)
+
+The optional axiom-game desktop module owns the existing winit window and Renderer3d around a supplied GameRuntime. Collect and axiom-project's standalone player use this same host. Project maps persisted appearance and camera fields into DesktopSettings; default project construction uses decoded manifest materials. No editor dependency is introduced. Device audio is still a separate optional host adapter. See [project.md](project.md).
