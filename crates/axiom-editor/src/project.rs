@@ -27,6 +27,7 @@ mod tests {
             version: 1,
             scene: scene.document().clone(),
             high_id,
+            empty_nodes: Default::default(),
             visual: Visual {
                 materials,
                 ..Default::default()

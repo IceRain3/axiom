@@ -41,3 +41,7 @@ The viewport shows the scene, Grid toggle, and XYZ orientation indicator only. T
 ## Hierarchy system plugin (v0.74)
 
 A resizable left Hierarchy panel displays only real project nodes in parent-child order. Parents can expand/collapse, clicking a row selects the node, and clicking a mesh in Scene View selects the corresponding row (bounds-based picking). Selection is shared typed session state; it is not saved. A selected object has an orange bounds outline. No extra creation, rename, delete, reparent or inspector controls in this increment. An empty project has an empty tree. The hierarchy role is listed as required and locked in Settings. Compatible Rust replacements can be selected through build_with_authoring_plugins. Direct main publication requested; CI and physical window checks pending.
+
+## Add Object (v0.75)
+
+Both scene and hierarchy share the one-item context menu, Add Object (Russian label). The catalog opens in a separate native resizable window with drawn icons and Empty Object, 3D, 2D, Canvas categories on the left. Click an available object on the right to create and select it. Hierarchy row context creates a child; empty area and Scene View create a root. Right-button dragging keeps camera navigation. Empty Object has no mesh; Cube, Sphere, Cylinder, Capsule, Plane, Quad and Circle are real native mesh assets, with Quad/Circle usable as world-space 2D shapes. No screen-space UI or sprite renderer yet; Canvas is disabled. Save Project includes the created objects; no new dependencies. Direct main publication, CI not yet verified.

@@ -325,6 +325,7 @@ impl Desktop {
             version: 1,
             scene: self.editor.scene().document().clone(),
             high_id: self.editor.high_id(),
+            empty_nodes: Default::default(),
             visual: self.visual(),
             view: View {
                 angle: self.angle,
@@ -342,6 +343,9 @@ impl Desktop {
     }
 
     fn open_project(root: &Path, project: Project) -> Result<Self> {
+        if !project.empty_nodes.is_empty() {
+            return Err(Error("explicit empty objects require the current authoring editor".into()));
+        }
         let scene = project.validated_scene()?;
         let paths: Vec<_> = project.visual.materials.keys().cloned().collect();
         let mut desktop = Self::from_scene(root, scene, project.rules, &paths)?;

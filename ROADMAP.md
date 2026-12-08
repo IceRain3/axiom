@@ -277,3 +277,5 @@ See [core-closeout.md](docs/core-closeout.md) for the finite v0.65–v0.70 plan,
 - [x] v0.73 implementation: required Scene View role, perspective renderer, grid/axes, navigation, native project cube creation and mesh/material display. Direct main publication requested; CI and physical acceptance pending.
 
 - [x] v0.74 implementation: required Hierarchy role, resizable parent-child tree, shared validated selection and scene bounds feedback. Direct main publication; CI/hardware checks pending.
+
+- [x] v0.75 implementation: shared scene/hierarchy context action, independent native object catalog, real built-in mesh assets and persisted empty nodes. Canvas category reserved (UI renderer not implemented). Direct main publication; CI pending.

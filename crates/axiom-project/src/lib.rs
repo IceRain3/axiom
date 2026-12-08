@@ -14,7 +14,7 @@ use axiom_render::{
 };
 use axiom_scene::{Document, Scene};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Write};
 use std::path::{Component, Path};
 
@@ -88,6 +88,9 @@ pub struct Project {
     pub version: u32,
     pub scene: Document,
     pub high_id: u32,
+    /// Explicit non-mesh authoring nodes, absent in legacy snapshots.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub empty_nodes: BTreeSet<u32>,
     pub visual: Visual,
     pub view: View,
     #[serde(default)]
@@ -130,6 +133,7 @@ impl Project {
             version: 1,
             scene: scene.document().clone(),
             high_id,
+            empty_nodes: BTreeSet::new(),
             visual: Visual {
                 materials,
                 ..Default::default()
@@ -180,6 +184,11 @@ impl Project {
                 return Err(Error(
                     "project scene references missing material settings".into(),
                 ));
+            }
+        }
+        for id in &self.empty_nodes {
+            if !self.scene.nodes.iter().any(|node| node.id == *id && node.asset.is_none()) {
+                return Err(Error("empty node must exist and have no mesh asset".into()));
             }
         }
         if let Some(rules) = &self.rules {
@@ -379,6 +388,7 @@ mod tests {
             version: 1,
             scene: scene.document().clone(),
             high_id,
+            empty_nodes: BTreeSet::new(),
             visual: Visual {
                 materials,
                 ..Default::default()

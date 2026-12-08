@@ -59,7 +59,7 @@ pub fn provider() -> Result<Provider<'static>> {
         SystemScene,
         SCENE_REVISION,
         "system_scene",
-        3,
+        4,
         &SCENE_REQUIREMENTS,
     )
 }
@@ -226,6 +226,9 @@ impl Viewport {
             loaded.insert(path.as_str(), (handle, settings.tint, bounds));
         }
         for (node, matrix) in scene.iter() {
+            if project.empty_nodes.contains(&node.id) {
+                continue;
+            }
             let (handle, color, bounds) = match node.asset.as_deref() {
                 Some(path) => *loaded
                     .get(path)
@@ -269,6 +272,7 @@ impl SceneView for Viewport {
             egui::Sense::click_and_drag(),
         );
         self.rect = rect;
+        crate::object_catalog::context_menu(&response, session, None);
         let delta = ui.input(|input| input.pointer.delta());
         if response.dragged_by(egui::PointerButton::Secondary)
             || (response.dragged_by(egui::PointerButton::Primary)

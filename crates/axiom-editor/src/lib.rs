@@ -4,6 +4,8 @@
 pub mod viewport;
 
 #[cfg(feature = "desktop")]
+pub mod object_catalog;
+#[cfg(feature = "desktop")]
 pub mod plugins;
 #[cfg(feature = "desktop")]
 pub mod shell;

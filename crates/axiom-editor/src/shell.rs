@@ -1,4 +1,5 @@
 //! Authoring host contracts. Project data is independent of its UI provider.
+use crate::object_catalog::{AddRequest, ObjectType};
 use crate::plugins::{OptionalProvider, PluginSettings};
 use crate::system_hierarchy::HierarchyDriver;
 use crate::system_scene::SceneDriver;
@@ -24,6 +25,7 @@ pub struct ProjectSession {
     revision: u64,
     document_generation: u64,
     selected: Option<u32>,
+    add_request: Option<AddRequest>,
 }
 
 fn asset_root(root: &Path) -> Result<PathBuf> {
@@ -47,6 +49,7 @@ impl ProjectSession {
             revision: 0,
             document_generation: 0,
             selected: None,
+            add_request: None,
         })
     }
 
@@ -81,6 +84,53 @@ impl ProjectSession {
         }
         self.selected = selected;
         Ok(())
+    }
+
+    /// One transient action queue shared by the scene and hierarchy.
+    pub fn request_add_object(&mut self, parent: Option<u32>) {
+        self.add_request = Some(AddRequest { parent, generation: self.document_generation });
+    }
+
+    pub fn take_add_request(&mut self) -> Option<AddRequest> {
+        self.add_request.take()
+    }
+
+    pub fn add_object(&mut self, request: AddRequest, kind: ObjectType) -> Result<u32> {
+        if request.generation != self.document_generation {
+            return Err(Error("the project changed; reopen Add Object".into()));
+        }
+        if request.parent.is_some_and(|id| !self.project.scene.nodes.iter().any(|node| node.id == id)) {
+            return Err(Error("unknown object parent".into()));
+        }
+        let id = self.project.high_id.checked_add(1)
+            .ok_or_else(|| Error("node IDs exhausted".into()))?;
+        let revision = self.revision.checked_add(1)
+            .ok_or_else(|| Error("project revision exhausted".into()))?;
+        let mut candidate = self.project.clone();
+        let asset = match kind {
+            ObjectType::Empty => {
+                candidate.empty_nodes.insert(id);
+                None
+            }
+            ObjectType::Mesh(primitive) => {
+                let path = primitive.path().to_owned();
+                candidate.visual.materials.entry(path.clone()).or_default();
+                Some(path)
+            }
+        };
+        candidate.high_id = id;
+        candidate.scene.nodes.push(Node {
+            id,
+            name: format!("{} {}", kind.name(), id),
+            parent: request.parent,
+            transform: Transform::default(),
+            asset,
+        });
+        candidate.validate_assets(&self.root)?;
+        self.project = candidate;
+        self.revision = revision;
+        self.selected = Some(id);
+        Ok(id)
     }
 
     /// Add a native cube to the authoritative project, not a viewport-only object.
@@ -135,6 +185,7 @@ impl ProjectSession {
             revision,
             document_generation,
             selected: None,
+            add_request: None,
         };
         Ok(())
     }
@@ -347,6 +398,28 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn catalog_creates_real_saved_objects_and_rejects_stale_requests() {
+        use axiom_assets::builtin::Primitive;
+        let root = Temp::new();
+        let mut session = ProjectSession::new(&root.0).unwrap();
+        session.request_add_object(None);
+        let request = session.take_add_request().unwrap();
+        let empty = session.add_object(request, ObjectType::Empty).unwrap();
+        session.request_add_object(Some(empty));
+        let child = session.take_add_request().unwrap();
+        let sphere = session.add_object(child, ObjectType::Mesh(Primitive::Sphere)).unwrap();
+        assert_eq!(session.selected(), Some(sphere));
+        assert!(session.project().empty_nodes.contains(&empty));
+        assert_eq!(session.project().scene.nodes[1].parent, Some(empty));
+        let path = root.0.join("objects.axiom.json");
+        session.save_new(&path).unwrap();
+        session.open(&path, &root.0).unwrap();
+        assert_eq!(session.project().scene.nodes[1].asset.as_deref(), Some(Primitive::Sphere.path()));
+        assert!(session.add_object(request, ObjectType::Empty).is_err());
+        assert_eq!(session.project().scene.nodes.len(), 2);
     }
 
     #[test]

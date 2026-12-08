@@ -1,6 +1,7 @@
 //! CPU-side asset import, validation and shared resource cache.
 #![forbid(unsafe_code)]
 
+pub mod builtin;
 pub mod catalog;
 mod import;
 
@@ -289,7 +290,14 @@ impl AssetStore {
     /// No filesystem commands are exposed to the engine's external agent interface.
     pub fn load(&mut self, root: &Path, manifest: &Path) -> Result<u32> {
         let root = root.canonicalize().map_err(import::io_error)?;
-        let path = import::resolve(&root, manifest)?;
+        let path = if manifest.starts_with(builtin::PREFIX) {
+            if builtin::Primitive::from_path(manifest).is_none() {
+                return Err(Error("unknown built-in asset".into()));
+            }
+            root.join(manifest)
+        } else {
+            import::resolve(&root, manifest)?
+        };
         let key = (root, path);
         if let Some(id) = self.paths.get(&key) {
             return Ok(*id);
@@ -312,7 +320,14 @@ impl AssetStore {
     /// readers retain their immutable old bundle. Uncached paths load normally.
     pub fn reload(&mut self, root: &Path, manifest: &Path) -> Result<u32> {
         let root = root.canonicalize().map_err(import::io_error)?;
-        let path = import::resolve(&root, manifest)?;
+        let path = if manifest.starts_with(builtin::PREFIX) {
+            if builtin::Primitive::from_path(manifest).is_none() {
+                return Err(Error("unknown built-in asset".into()));
+            }
+            root.join(manifest)
+        } else {
+            import::resolve(&root, manifest)?
+        };
         let key = (root, path);
         if let Some(&id) = self.paths.get(&key) {
             let asset = Self::decode(&key.0, &key.1)?;
@@ -351,6 +366,13 @@ impl AssetStore {
     }
 
     fn decode(root: &Path, path: &Path) -> Result<Arc<Asset>> {
+        if let Ok(relative) = path.strip_prefix(root) {
+            if relative.starts_with(builtin::PREFIX) {
+                let primitive = builtin::Primitive::from_path(relative)
+                    .ok_or_else(|| Error("unknown built-in asset".into()))?;
+                return Ok(Arc::new(primitive.asset()?));
+            }
+        }
         let material: Manifest = serde_json::from_slice(&import::read(path, 16_384)?)
             .map_err(|error| Error(error.to_string()))?;
         if material.tint.iter().any(|v| !(0.0..=1.0).contains(v)) {

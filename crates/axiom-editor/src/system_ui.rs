@@ -1,4 +1,5 @@
 //! First replaceable system plugin: native window, menu and dialogs.
+use crate::object_catalog::ObjectCatalog;
 use crate::plugins::PluginSettings;
 use crate::shell::{ProjectSession, UiDriver, PROJECT_ROLE, UI_REQUIREMENTS, UI_REVISION, UI_ROLE};
 use crate::system_hierarchy::{HierarchyDriver, HierarchyView, HIERARCHY_ROLE};
@@ -32,7 +33,7 @@ impl Plugin for SystemUi {
 }
 
 pub fn provider() -> Result<Provider<'static>> {
-    Provider::new(SystemUi, UI_REVISION, "system_ui", 5, UI_REQUIREMENTS)
+    Provider::new(SystemUi, UI_REVISION, "system_ui", 6, UI_REQUIREMENTS)
 }
 
 fn run(app: &mut Application) -> Result<()> {
@@ -48,6 +49,8 @@ fn run(app: &mut Application) -> Result<()> {
         hierarchy,
         main_window: None,
         settings_window: None,
+        object_window: None,
+        object_catalog: None,
         last: Instant::now(),
         error: None,
     };
@@ -712,6 +715,8 @@ struct Desktop<'a> {
     hierarchy: Option<Box<dyn HierarchyView>>,
     main_window: Option<NativeUiWindow>,
     settings_window: Option<NativeUiWindow>,
+    object_window: Option<NativeUiWindow>,
+    object_catalog: Option<ObjectCatalog>,
     last: Instant,
     error: Option<Error>,
 }
@@ -747,7 +752,38 @@ impl Desktop<'_> {
         }
     }
 
-    fn draw(&mut self, settings: bool) -> Result<()> {
+    fn sync_object_window(&mut self, event_loop: &ActiveEventLoop) {
+        if self.object_catalog.is_none() {
+            self.object_window = None;
+            return;
+        }
+        if let Some(window) = &self.object_window {
+            window.window.request_redraw();
+            return;
+        }
+        match NativeUiWindow::new(
+            event_loop,
+            Window::default_attributes()
+                .with_title("AXIOM Engine — Добавить объект")
+                .with_inner_size(LogicalSize::new(760.0, 520.0))
+                .with_min_inner_size(LogicalSize::new(420.0, 300.0))
+                .with_resizable(true),
+            self.ui.dark,
+            self.ui.zoom,
+            None,
+        ) {
+            Ok(window) => self.object_window = Some(window),
+            Err(error) => {
+                self.object_catalog = None;
+                self.ui.status = format!("Ошибка открытия каталога: {error}");
+                if let Some(main) = &self.main_window {
+                    main.window.request_redraw();
+                }
+            }
+        }
+    }
+
+    fn draw(&mut self, settings: bool, object: bool) -> Result<()> {
         let now = Instant::now();
         self.app
             .advance(now.duration_since(self.last).as_secs_f64())?;
@@ -760,16 +796,33 @@ impl Desktop<'_> {
             .ok_or_else(|| Error("missing authoring services".into()))?;
         let appearance = (self.ui.dark, self.ui.zoom);
         let ui = &mut self.ui;
-        if settings {
+        if object {
+            let mut close = false;
+            if let (Some(window), Some(catalog)) = (&mut self.object_window, &mut self.object_catalog) {
+                window.draw(|ctx, _| { close |= catalog.ui(ctx, session); })?;
+            }
+            if close {
+                self.object_catalog = None;
+                if let Some(main) = &self.main_window {
+                    main.window.request_redraw();
+                }
+            }
+        } else if settings {
             if let Some(window) = &mut self.settings_window {
                 window.draw(|ctx, _| ui.settings_ui(ctx, plugins))?;
             }
         } else if let Some(window) = &mut self.main_window {
             let hierarchy = &mut self.hierarchy;
             window.draw(|ctx, canvas| ui.ui(ctx, session, canvas, hierarchy))?;
+            if let Some(request) = session.take_add_request() {
+                self.object_catalog = Some(ObjectCatalog::new(request));
+                if let Some(window) = &self.object_window {
+                    window.window.focus_window();
+                }
+            }
         }
         if appearance != (self.ui.dark, self.ui.zoom) {
-            for window in [&self.main_window, &self.settings_window]
+            for window in [&self.main_window, &self.settings_window, &self.object_window]
                 .into_iter()
                 .flatten()
             {
@@ -799,6 +852,7 @@ impl ApplicationHandler for Desktop<'_> {
                 self.main_window = Some(window);
                 self.last = Instant::now();
                 self.sync_settings_window(event_loop);
+                self.sync_object_window(event_loop);
             }
             Err(error) => {
                 self.error = Some(error);
@@ -808,6 +862,7 @@ impl ApplicationHandler for Desktop<'_> {
     }
 
     fn suspended(&mut self, _: &ActiveEventLoop) {
+        self.object_window = None;
         self.settings_window = None;
         self.main_window = None;
     }
@@ -821,20 +876,27 @@ impl ApplicationHandler for Desktop<'_> {
             .main_window
             .as_ref()
             .is_some_and(|window| window.window.id() == id);
-        if !settings && !main {
+        let object = self.object_window.as_ref().is_some_and(|window| window.window.id() == id);
+        if !settings && !main && !object {
             return;
         }
         if matches!(event, WindowEvent::CloseRequested) {
-            if settings {
+            if object {
+                self.object_catalog = None;
+                self.object_window = None;
+            } else if settings {
                 self.ui.settings = false;
                 self.settings_window = None;
             } else {
+                self.object_window = None;
                 self.settings_window = None;
                 event_loop.exit();
             }
             return;
         }
-        let window = if settings {
+        let window = if object {
+            self.object_window.as_mut()
+        } else if settings {
             self.settings_window.as_mut()
         } else {
             self.main_window.as_mut()
@@ -843,8 +905,14 @@ impl ApplicationHandler for Desktop<'_> {
             window.process_event(&event);
         }
         if matches!(event, WindowEvent::RedrawRequested) {
-            if let Err(error) = self.draw(settings) {
-                if settings {
+            if let Err(error) = self.draw(settings, object) {
+                if object {
+                    self.object_catalog = None;
+                    self.ui.status = format!("Ошибка каталога объектов: {error}");
+                    if let Some(main) = &self.main_window {
+                        main.window.request_redraw();
+                    }
+                } else if settings {
                     self.ui.settings = false;
                     self.ui.status = format!("Ошибка окна настроек: {error}");
                     if let Some(main) = &self.main_window {
@@ -857,12 +925,16 @@ impl ApplicationHandler for Desktop<'_> {
                 }
             }
             self.sync_settings_window(event_loop);
+            // Do not request perpetual redraws of the catalog on its own frames.
+            if !object || self.object_catalog.is_none() {
+                self.sync_object_window(event_loop);
+            }
         }
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         let now = Instant::now();
-        let next = [&mut self.main_window, &mut self.settings_window]
+        let next = [&mut self.main_window, &mut self.settings_window, &mut self.object_window]
             .into_iter()
             .flatten()
             .filter_map(|window| window.repaint_deadline(now))
