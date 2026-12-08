@@ -253,3 +253,14 @@ The roster, replacement contracts and lifecycle policy are planned, not implemen
 - [ ] Runtime hierarchy changes, prefab serialization, per-object skeletal playback and dynamic audio emitters.
 
 - [x] Independent Native Arena example: a custom fire action spawns a projectile, physics contacts score a hit and remove the projectile; load/resume and reset tested. Optional native desktop title/camera providers.
+
+## Core closeout (agreed after v0.64)
+
+See [core-closeout.md](docs/core-closeout.md) for the finite v0.65–v0.70 plan, evidence gates and deferred features. Version numbers are targets, not proof of acceptance.
+
+- [x] v0.65 implementation: native role selection/replacement, exact revisions, dependency ordering and preflight; CI still required.
+- [ ] v0.66 Runtime Hardening.
+- [ ] v0.67 Rendering & Resources.
+- [ ] v0.68 Performance.
+- [ ] v0.69 Standalone Game.
+- [ ] v0.70 Core Ready audit and hardware acceptance.

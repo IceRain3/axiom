@@ -1,0 +1,18 @@
+# Core closeout: v0.65–v0.70
+
+Agreed after v0.64. Finish a usable native game engine foundation, then build the authoring host as replaceable system plugins. Do not chase complete feature parity or use version counts as readiness evidence. Keep only main and the existing shared development branch. Merge only verified commits.
+
+| Target | Scope | Exit evidence |
+| --- | --- | --- |
+| v0.65 Native Plugin Contracts | Stable role namespace, explicit provider identity and exact contract revision, required/optional selection, deterministic dependency order, lifecycle compatibility | Tests for replacement, missing/incompatible roles, cycles, optional disable and shared service use |
+| v0.66 Runtime Hardening | Validate game/session invariants, lifecycle errors, native object/resource budgets and fixed-step behavior; fix reproducible physics/animation defects | Regression tests on existing Gate and Native Arena plus targeted invalid-input and lifecycle cases |
+| v0.67 Rendering & Resources | Audit upload/resource lifetimes, renderer settings and native extension contracts; fix measured or reproducible defects | CPU resource/error tests, all-feature desktop builds, documented GPU acceptance commands |
+| v0.68 Performance | Release workloads for ECS joins, physics, runtime objects and integrated games; record timing distributions, allocations/memory where measurable | Reproducible benchmark reports, workload definitions and hardware-specific baselines; no fabricated GPU metrics |
+| v0.69 Standalone Game | Standalone shipping-style native player, asset root, custom plugin and release build with no editor/harness/model dependencies | Dependency audit, headless execution and desktop release packaging check |
+| v0.70 Core Ready | Consolidated API/docs audit, CI and physical acceptance | All automated gates green on Windows/Linux/macOS; maintainer hardware acceptance on available equipment; unresolved limits explicitly recorded |
+
+Core Ready means ready to develop authoring plugins, not production maturity or a stable dynamic ABI. A failed gate blocks readiness regardless of version. Physical GPU/audio/controller checks cannot be replaced by CI compilation. Record any unavailable hardware/platform as unverified, not passed.
+
+Deferred unless a concrete acceptance blocker demands otherwise: arbitrary dynamic native loading/hot reload, arbitrary plugin state serialization, advanced rendering pipelines, full glTF feature coverage, GPU palette skinning, general joint constraints, contact manifolds, parallel ECS, streaming worlds and multi-controller profiles. These can evolve in response to real games and tools. Do not implement editor tools or require AI during the closeout.
+
+After acceptance, agree the authoring host details: default viewport, inspector, hierarchy, explorer, animator and other tools implement published role contracts; compatible user providers replace defaults at host composition. All share native engine services. Optional extensions are independently selectable. Shipping/headless builds exclude the tools.

@@ -219,3 +219,7 @@ A native rules mode runs without a required player or demo objective. The truste
 ## Runtime objects (v0.64)
 
 Native game hooks may spawn and despawn bounded independent entities with typed visuals, optional physics and custom components. The same renderer extraction and ECS persistence handle these objects; the host declares asset paths before GPU loading. Authored nodes and runtime entity IDs remain separate. No runtime asset I/O or scene-file mutation.
+
+## Native plugin contracts (v0.65)
+
+Composition selects trusted static Rust providers by stable role name and exact contract revision before creating a fresh Engine. Provider identity is distinct from the role namespace; required roles and versioned dependencies are preflighted in deterministic order. A compatible user provider can replace a default before Application sealing. Existing typed services, staged registration and lifecycle contracts remain authoritative. See [plugin-contracts.md](plugin-contracts.md) and [core-closeout.md](core-closeout.md). Tool-specific contracts and editor plugin manager are not implemented.

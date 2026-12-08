@@ -8,7 +8,7 @@ Axiom is an experimental open-source Rust game engine designed to be inspected, 
 
 AI is a development interface, not a gameplay requirement.
 
-The planned authoring environment composes default system plugins (viewport, inspector, explorer, animator and other tools) over a shared native engine. Users may replace a default tool with a compatible custom plugin. The authoring plugin manager and replacement contracts are future work; the current priority is a working native game engine.
+The planned authoring environment composes default system plugins (viewport, inspector, explorer, animator and other tools) over a shared native engine. Users may replace a default tool with a compatible custom plugin. Native role selection and exact contract revisions are available in axiom-core. The authoring plugin manager and tool-specific contracts remain future work; see the [core closeout plan](docs/core-closeout.md).
 
 ## Principles
 
@@ -47,7 +47,7 @@ The position will be approximately [60, 0]. See [the local protocol](docs/protoc
 
 ## Development status
 
-**Pre-alpha / v0.64 Runtime Objects.** The engine now has a model-independent agent session loop, exact command permissions, filtered context, event logs, independent finish checks and a replaceable model interface. An optional HTTP adapter supports compatible Chat Completions endpoints. The runtime and core have no model dependency.
+**Pre-alpha / v0.65 Native Plugin Contracts.** The engine now has a model-independent agent session loop, exact command permissions, filtered context, event logs, independent finish checks and a replaceable model interface. An optional HTTP adapter supports compatible Chat Completions endpoints. The runtime and core have no model dependency.
 
 Try the scripted agent offline (PowerShell):
 

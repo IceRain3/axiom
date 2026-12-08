@@ -44,3 +44,7 @@ Native world state persistence (v0.57) now exports and restores ECS data against
 ## v0.64 independent native gameplay acceptance
 
 The existing GameRuntime now supports playerless native rules, host-selected versioned gameplay hooks, typed sampled input, additional lifecycle plugins, and runtime-spawned visual/physics entities in the actual game world. The native_arena example exercises a different game mechanic (projectiles, hit contacts and native score) with in-flight save/load, reset and continued play; it has optional desktop presentation and an independent headless test. Gate remains the broad subsystem integration fixture. These fixtures are bounded vertical slices, not proofs of all game genres or production solver scalability. Hardware acceptance and workload-specific CPU/GPU/memory budgets remain open.
+
+## Agreed closeout
+
+The maintainer approved the finite v0.65–v0.70 core closeout. See [core-closeout.md](core-closeout.md) for current scope, exit gates and explicit deferrals. This baseline review is historical; later implementation sections supersede its missing-feature notes.

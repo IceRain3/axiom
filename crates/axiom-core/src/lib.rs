@@ -1,7 +1,9 @@
 //! Minimal, model-independent engine composition and command discovery.
 #![forbid(unsafe_code)]
 
+mod composition;
 mod lifecycle;
+pub use composition::{Composition, Provider, Requirement, RoleInfo};
 pub use lifecycle::{
     Application, ApplicationState, FrameReport, Phase, PhaseContext, FIXED_STEP_SECONDS,
 };
@@ -227,6 +229,7 @@ pub struct Engine {
     commands: BTreeMap<String, Command>,
     lifecycle: Vec<PluginHooks>,
     sealed: bool,
+    roles: BTreeMap<&'static str, RoleInfo>,
 }
 
 impl Engine {
@@ -235,6 +238,10 @@ impl Engine {
     }
 
     pub fn add<P: Plugin>(&mut self, plugin: P) -> Result<&mut Self> {
+        self.add_ref(&plugin)
+    }
+
+    fn add_ref(&mut self, plugin: &dyn Plugin) -> Result<&mut Self> {
         if self.sealed {
             return Err(Error("application composition is sealed".into()));
         }
@@ -274,6 +281,15 @@ impl Engine {
             hooks: context.hooks,
         });
         Ok(self)
+    }
+
+    /// Selected native provider metadata, separate from legacy command discovery.
+    pub fn roles(&self) -> impl Iterator<Item = &RoleInfo> {
+        self.roles.values()
+    }
+
+    pub fn role(&self, role: &str) -> Option<&RoleInfo> {
+        self.roles.get(role)
     }
 
     pub fn inspect(&self) -> EngineInfo<'_> {
