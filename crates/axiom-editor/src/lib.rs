@@ -102,7 +102,9 @@ impl Editor {
     pub fn with_high_id(scene: Scene, high_id: u32) -> Result<Self> {
         let mut editor = Self::new(scene);
         if high_id < editor.high_id {
-            return Err(Error("project ID high-water mark is below existing node IDs".into()));
+            return Err(Error(
+                "project ID high-water mark is below existing node IDs".into(),
+            ));
         }
         editor.high_id = high_id;
         Ok(editor)

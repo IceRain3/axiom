@@ -124,9 +124,20 @@ impl Desktop {
         Self::from_scene(root, Scene::load(path)?, rules, &[])
     }
 
-    fn from_scene(root: &Path, scene: Scene, rules: Option<Rules>, extra_assets: &[String]) -> Result<Self> {
-        let paths: BTreeSet<_> = scene.document().nodes.iter().filter_map(|node| node.asset.as_ref())
-            .chain(extra_assets.iter()).cloned().collect();
+    fn from_scene(
+        root: &Path,
+        scene: Scene,
+        rules: Option<Rules>,
+        extra_assets: &[String],
+    ) -> Result<Self> {
+        let paths: BTreeSet<_> = scene
+            .document()
+            .nodes
+            .iter()
+            .filter_map(|node| node.asset.as_ref())
+            .chain(extra_assets.iter())
+            .cloned()
+            .collect();
         if paths.len() > MAX_ASSETS {
             return Err(Error("too many scene assets".into()));
         }
@@ -135,15 +146,19 @@ impl Desktop {
         for path in paths {
             let id = store.load(root, Path::new(&path))?;
             let asset = store.get(id)?;
-            let bounds = Bounds::from_positions(asset.mesh.vertices.iter().map(|vertex| vertex.position))
-                .ok_or_else(|| Error("asset has no valid bounds".into()))?;
-            assets.insert(path, Batch {
-                settings: MaterialSettings::from_manifest(&asset.material),
-                asset,
-                handle: 0,
-                bounds,
-                instances: Vec::new(),
-            });
+            let bounds =
+                Bounds::from_positions(asset.mesh.vertices.iter().map(|vertex| vertex.position))
+                    .ok_or_else(|| Error("asset has no valid bounds".into()))?;
+            assets.insert(
+                path,
+                Batch {
+                    settings: MaterialSettings::from_manifest(&asset.material),
+                    asset,
+                    handle: 0,
+                    bounds,
+                    instances: Vec::new(),
+                },
+            );
         }
         let context = Context::default();
         context.set_visuals(egui::Visuals::dark());
@@ -277,7 +292,11 @@ impl Desktop {
 
     fn visual(&self) -> Visual {
         Visual {
-            materials: self.assets.iter().map(|(path,batch)| (path.clone(), batch.settings)).collect(),
+            materials: self
+                .assets
+                .iter()
+                .map(|(path, batch)| (path.clone(), batch.settings))
+                .collect(),
             lighting: self.light_rig.clone(),
             post: self.post,
             environment: self.environment,
@@ -307,7 +326,12 @@ impl Desktop {
             scene: self.editor.scene().document().clone(),
             high_id: self.editor.high_id(),
             visual: self.visual(),
-            view: View { angle: self.angle, elevation: self.elevation, distance: self.distance, culling: self.culling },
+            view: View {
+                angle: self.angle,
+                elevation: self.elevation,
+                distance: self.distance,
+                culling: self.culling,
+            },
             rules: self.rules.clone(),
             animation: self.animation.as_ref().map(|player| player.clip().clone()),
         }
@@ -826,7 +850,13 @@ impl Desktop {
                 ui.separator();
                 ui.label("Project:");
                 ui.text_edit_singleline(&mut self.project_path);
-                if ui.add_enabled(self.play.is_none() && self.animation_pose.is_none() && self.drag.is_none(), egui::Button::new("Save new project")).clicked() {
+                if ui
+                    .add_enabled(
+                        self.play.is_none() && self.animation_pose.is_none() && self.drag.is_none(),
+                        egui::Button::new("Save new project"),
+                    )
+                    .clicked()
+                {
                     let result = self.save_project(Path::new(&self.project_path));
                     self.report(result, "Project snapshot saved");
                 }
@@ -1370,43 +1400,46 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     } else {
         None
     };
-    let mut desktop = if let [root, flag, path] = args.as_slice() {
+    let project_desktop = if let [root, flag, path] = args.as_slice() {
         if flag == "--project" {
             if hdr || ibl {
                 return Err("project already contains HDR and IBL settings".into());
             }
-            Some(Desktop::open_project(Path::new(root), Project::load(Path::new(path))?)?)
+            Some(Desktop::open_project(
+                Path::new(root),
+                Project::load(Path::new(path))?,
+            )?)
         } else {
             None
         }
     } else {
         None
     };
-    let mut desktop = if let Some(desktop) = desktop.take() {
+    let mut desktop = if let Some(desktop) = project_desktop {
         desktop
     } else {
-    let animation = if args.len() >= 2 && args[args.len() - 2] == "--animation" {
-        let path = args.pop().expect("animation path");
-        args.pop();
-        Some(Clip::load(Path::new(&path))?)
-    } else {
-        None
-    };
-    let appearance = if args.len() >= 2 && args[args.len() - 2] == "--appearance" {
-        let path = args.pop().expect("appearance path");
-        args.pop();
-        Some(path)
-    } else {
-        None
-    };
-    let light_rig = if args.len() >= 2 && args[args.len() - 2] == "--lights" {
-        let path = args.pop().expect("lighting path");
-        args.pop();
-        LightRig::load(Path::new(&path))?
-    } else {
-        LightRig::default()
-    };
-    let (root, path, rules) =
+        let animation = if args.len() >= 2 && args[args.len() - 2] == "--animation" {
+            let path = args.pop().expect("animation path");
+            args.pop();
+            Some(Clip::load(Path::new(&path))?)
+        } else {
+            None
+        };
+        let appearance = if args.len() >= 2 && args[args.len() - 2] == "--appearance" {
+            let path = args.pop().expect("appearance path");
+            args.pop();
+            Some(path)
+        } else {
+            None
+        };
+        let light_rig = if args.len() >= 2 && args[args.len() - 2] == "--lights" {
+            let path = args.pop().expect("lighting path");
+            args.pop();
+            LightRig::load(Path::new(&path))?
+        } else {
+            LightRig::default()
+        };
+        let (root, path, rules) =
         match args.as_slice() {
             [] => (
                 Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets")),
@@ -1427,19 +1460,19 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
                     .into(),
             ),
         };
-    let mut desktop = Desktop::new(root, path, rules)?;
-    desktop.light_rig = light_rig;
-    if let Some(path) = appearance {
-        desktop.load_appearance(Path::new(&path))?;
-    }
-    if let Some(clip) = animation {
-        desktop.animation = Some(Player::new(clip, desktop.editor.scene())?);
-        desktop.show_animation = true;
-    }
-    desktop.post.enabled = hdr;
-    desktop.post.bloom = !ibl;
-    desktop.environment.enabled = ibl;
-    desktop
+        let mut desktop = Desktop::new(root, path, rules)?;
+        desktop.light_rig = light_rig;
+        if let Some(path) = appearance {
+            desktop.load_appearance(Path::new(&path))?;
+        }
+        if let Some(clip) = animation {
+            desktop.animation = Some(Player::new(clip, desktop.editor.scene())?);
+            desktop.show_animation = true;
+        }
+        desktop.post.enabled = hdr;
+        desktop.post.bloom = !ibl;
+        desktop.environment.enabled = ibl;
+        desktop
     };
     let event_loop = EventLoop::new()?;
     if control_stdio {
