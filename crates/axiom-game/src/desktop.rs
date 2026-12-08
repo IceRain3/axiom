@@ -1,8 +1,6 @@
 //! Optional desktop player for the shared native game runtime.
 #[cfg(feature = "gamepad")]
 mod gamepad;
-#[cfg(feature = "gamepad")]
-pub use gamepad::GamepadControls;
 use crate::{create_renderer, runtime::GameRuntime};
 use axiom_animation::{
     skin::{SkinDefinition, SkinPlayer},
@@ -18,6 +16,8 @@ use axiom_render::{
     scene3d::{Camera3d, Instance3d},
     shadows::ShadowSettings,
 };
+#[cfg(feature = "gamepad")]
+pub use gamepad::GamepadControls;
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;

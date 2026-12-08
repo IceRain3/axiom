@@ -50,7 +50,9 @@ impl GamepadControls {
             }
         }
         for (index, &(button, slot)) in self.buttons.iter().enumerate() {
-            if self.buttons[..index].iter().any(|&(other, _)| other == button)
+            if self.buttons[..index]
+                .iter()
+                .any(|&(other, _)| other == button)
                 || !reserve(&mut used, slot)
             {
                 return Err(Error("invalid or duplicate gamepad button binding".into()));
@@ -86,7 +88,10 @@ impl GamepadInput {
     }
 
     fn clear(&self, runtime: &mut GameRuntime) -> Result<()> {
-        let mut updates = [ControlValue { control: 0, value: 0.0 }; MAX_CONTROLS];
+        let mut updates = [ControlValue {
+            control: 0,
+            value: 0.0,
+        }; MAX_CONTROLS];
         let mut count = 0;
         for &(_, control) in &self.controls.axes {
             updates[count].control = control;
@@ -104,7 +109,9 @@ impl GamepadInput {
             self.active = self.gilrs.gamepads().next().map(|(id, _)| id);
         }
         for _ in 0..MAX_EVENTS_PER_FRAME {
-            let Some(event) = self.gilrs.next_event() else { break };
+            let Some(event) = self.gilrs.next_event() else {
+                break;
+            };
             if Some(event.id) == self.active && matches!(event.event, EventType::Disconnected) {
                 self.clear(runtime)?;
                 self.active = None;
@@ -122,14 +129,22 @@ impl GamepadInput {
                 EventType::ButtonReleased(button, _) => (button, 0.0),
                 _ => continue,
             };
-            if let Some(&(_, slot)) = self.controls.buttons.iter().find(|&&(mapped, _)| mapped == button) {
+            if let Some(&(_, slot)) = self
+                .controls
+                .buttons
+                .iter()
+                .find(|&&(mapped, _)| mapped == button)
+            {
                 runtime.set_control(slot, value)?;
             }
         }
         if !focused {
             return self.clear(runtime);
         }
-        if self.active.is_some_and(|id| self.gilrs.connected_gamepad(id).is_none()) {
+        if self
+            .active
+            .is_some_and(|id| self.gilrs.connected_gamepad(id).is_none())
+        {
             self.clear(runtime)?;
             self.active = None;
         }
@@ -139,7 +154,10 @@ impl GamepadInput {
         let Some(gamepad) = self.active.and_then(|id| self.gilrs.connected_gamepad(id)) else {
             return self.clear(runtime);
         };
-        let mut updates = [ControlValue { control: 0, value: 0.0 }; MAX_CONTROLS];
+        let mut updates = [ControlValue {
+            control: 0,
+            value: 0.0,
+        }; MAX_CONTROLS];
         let mut count = 0;
         for &(axis, control) in &self.controls.axes {
             updates[count] = ControlValue {
