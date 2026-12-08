@@ -52,7 +52,9 @@ The roster and lifecycle policy are planned, not implemented. Further UI feature
 - [x] Shared typed headless game probe, reflected game.probe and CLI file-based probe; editor delegates to native API
 - [x] Headless gate verification matched editor on Windows; v0.34 three-platform CI passed
 - [x] Headless animation clip registration, explicit playback control, read-only pose sampling and CLI adapter
-- [ ] Verify animation control and continue core readiness work
+- [x] Animation sampling matched expected world poses on Windows; all 151 tests passed
+- [x] Native action input with signed analog values, tick edges, validated remapping and reflected commands
+- [ ] Verify action input and desktop game adapter; continue core readiness work
 - [ ] Multi-session lifecycle, durable history and asynchronous frame-safe transport
 - [ ] Fine-grained capability permissions, OS sandbox and extensible verification
 - [ ] Dynamic plugin creation and build/test integration

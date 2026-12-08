@@ -1,6 +1,7 @@
 use axiom_assets::{Asset, AssetStore};
 use axiom_core::{Error, Result};
-use axiom_game::{create_renderer, Game, Input, Rules, FIXED_DT};
+use axiom_game::{create_renderer, Game, Rules, FIXED_DT};
+use axiom_input::{Action, ActionMap, Binding, InputState};
 use axiom_render::{
     gpu3d::Renderer3d,
     scene3d::{Camera3d, Instance3d},
@@ -28,7 +29,7 @@ struct Desktop {
     batches: BTreeMap<String, Batch>,
     window: Option<Arc<Window>>,
     renderer: Option<Renderer3d>,
-    input: Input,
+    input: InputState,
     last: Instant,
     accumulator: f64,
     paused: bool,
@@ -69,7 +70,13 @@ impl Desktop {
             batches,
             window: None,
             renderer: None,
-            input: Input::default(),
+            input: InputState::new(ActionMap {
+                version: 1,
+                actions: vec![
+                    Action { name:"move_x".into(), bindings:vec![Binding {control:0,scale:-1.0},Binding {control:1,scale:1.0}] },
+                    Action { name:"move_z".into(), bindings:vec![Binding {control:2,scale:-1.0},Binding {control:3,scale:1.0}] },
+                ],
+            })?,
             last: Instant::now(),
             accumulator: 0.0,
             paused: false,
@@ -87,7 +94,11 @@ impl Desktop {
         if !self.paused && !self.game.won() {
             self.accumulator += elapsed;
             while self.accumulator >= FIXED_DT {
-                self.game.step(self.input)?;
+                self.input.sample()?;
+                self.game.step_axes([
+                    self.input.action("move_x")?.value,
+                    self.input.action("move_z")?.value,
+                ])?;
                 self.accumulator -= FIXED_DT;
             }
         }
@@ -147,10 +158,10 @@ impl Desktop {
 
     fn key(&mut self, key: KeyCode, pressed: bool, repeat: bool) -> Result<()> {
         match key {
-            KeyCode::KeyW => self.input.forward = pressed,
-            KeyCode::KeyS => self.input.backward = pressed,
-            KeyCode::KeyA => self.input.left = pressed,
-            KeyCode::KeyD => self.input.right = pressed,
+            KeyCode::KeyW => self.input.set_control(2, f32::from(u8::from(pressed)))?,
+            KeyCode::KeyS => self.input.set_control(3, f32::from(u8::from(pressed)))?,
+            KeyCode::KeyA => self.input.set_control(0, f32::from(u8::from(pressed)))?,
+            KeyCode::KeyD => self.input.set_control(1, f32::from(u8::from(pressed)))?,
             KeyCode::Space if pressed && !repeat => {
                 self.paused = !self.paused;
                 self.accumulator = 0.0;
@@ -219,7 +230,7 @@ impl ApplicationHandler for Desktop {
                 return;
             }
             WindowEvent::Focused(false) => {
-                self.input = Input::default();
+                self.input.clear_controls();
                 Ok(())
             }
             WindowEvent::Resized(size) => {

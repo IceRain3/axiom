@@ -105,3 +105,8 @@ Game verification now lives in axiom-game::probe, a typed, headless function ret
 ## Native animation control (v0.35)
 
 The animation subsystem now provides a Scene-dependent headless plugin and explicit playback commands, with read-only pose observations. Native sampling is independent of UI and retains the authored scene. This is a reusable foundation for the future mandatory Animator system plugin, not the Animator UI itself.
+
+
+## Native input (v0.36)
+
+axiom-input maps host-defined normalized control slots into named actions. Raw events stage values; explicit sample computes one input tick and edge flags without allocations or serialization. Game logic consumes signed axes independently of physical keys. The desktop collect example adapts WASD into this API; editor preview and older hosts can still use the legacy digital Game::step interface. The reflected InputPlugin provides the same typed state through commands. No OS-level input injection or global input hook. See [input.md](input.md).

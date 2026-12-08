@@ -32,7 +32,7 @@ enum Request {
 
 fn engine() -> Result<Engine> {
     let mut engine = Engine::new();
-    engine.add(CorePlugin)?.add(RuntimePlugin)?;
+    engine.add(CorePlugin)?.add(RuntimePlugin)?.add(InputPlugin)?;
     #[cfg(feature = "render")]
     engine
         .add(axiom_render::RenderPlugin)?

@@ -11,6 +11,7 @@ desktop = ["dep:axiom-assets", "dep:axiom-render", "dep:winit", "dep:pollster"]
 
 [dependencies]
 axiom-core.workspace = true
+axiom-input.workspace = true
 axiom-runtime.workspace = true
 axiom-physics.workspace = true
 axiom-scene.workspace = true

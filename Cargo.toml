@@ -13,11 +13,12 @@ members = [
     "crates/axiom-game",
     "crates/axiom-audio",
     "crates/axiom-animation",
+    "crates/axiom-input",
 ]
 resolver = "2"
 
 [workspace.package]
-version = "0.35.0"
+version = "0.36.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/IceRain3/axiom"
@@ -34,5 +35,6 @@ axiom-scene = { path = "crates/axiom-scene" }
 axiom-game = { path = "crates/axiom-game" }
 axiom-audio = { path = "crates/axiom-audio" }
 axiom-animation = { path = "crates/axiom-animation" }
+axiom-input = { path = "crates/axiom-input" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

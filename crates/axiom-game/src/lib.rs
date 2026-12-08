@@ -255,10 +255,24 @@ impl Game {
 
     /// One simulation tick. The desktop host samples input and schedules ticks.
     pub fn step(&mut self, input: Input) -> Result<()> {
+        self.step_direction(input.direction())
+    }
+
+    /// Normalized analog X/Z input. Magnitudes below one retain their speed;
+    /// diagonal inputs above unit length are clamped to unit length.
+    pub fn step_axes(&mut self, axes: [f32; 2]) -> Result<()> {
+        if axes.iter().any(|value| !(-1.0..=1.0).contains(value)) {
+            return Err(Error("invalid movement axes".into()));
+        }
+        let direction = Vec2::from_array(axes);
+        self.step_direction(if direction.length_squared() > 1.0 { direction.normalize() } else { direction })
+    }
+
+    fn step_direction(&mut self, direction: Vec2) -> Result<()> {
         if self.won() {
             return Ok(());
         }
-        let direction = input.direction() * 5.0;
+        let direction = direction * 5.0;
         let body = self
             .world
             .components_mut()
@@ -401,6 +415,22 @@ mod tests {
         assert_eq!(game.world().tick(), 0);
         assert_eq!(game.score(), 0);
         assert!(game.render_objects().any(|object| object.node == 3));
+    }
+
+    #[test]
+    fn analog_movement_preserves_magnitude_and_rejects_bad_input() {
+        let (scene, rules) = fixture();
+        let mut full = Game::new(&scene, &rules).unwrap();
+        let mut half = Game::new(&scene, &rules).unwrap();
+        full.step(Input {right:true,..Default::default()}).unwrap();
+        half.step_axes([0.5,0.0]).unwrap();
+        assert!((half.player_position()[0] * 2.0 - full.player_position()[0]).abs() < 1e-6);
+        let tick = half.world().tick();
+        let position = half.player_position();
+        assert!(half.step_axes([f32::NAN,0.0]).is_err());
+        assert!(half.step_axes([2.0,0.0]).is_err());
+        assert_eq!(half.world().tick(),tick);
+        assert_eq!(half.player_position(),position);
     }
 
     #[test]
