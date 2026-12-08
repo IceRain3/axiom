@@ -124,7 +124,8 @@ impl Desktop {
             } else {
                 "Collect all gems"
             };
-            let event = game.events()
+            let event = game
+                .events()
                 .last()
                 .map_or("-", |event| event.rule.as_str());
             window.set_title(&format!(

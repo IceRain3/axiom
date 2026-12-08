@@ -1,8 +1,8 @@
 //! One native lifecycle for game simulation and sampled input.
 use crate::{Game, Rules};
 use axiom_core::{
-    Application, ApplicationState, Engine, Error, FrameReport, Phase, Plugin, PluginContext, Result,
-    Services,
+    Application, ApplicationState, Engine, Error, FrameReport, Phase, Plugin, PluginContext,
+    Result, Services,
 };
 use axiom_input::{Action, ActionMap, Binding, InputPlugin, InputState};
 use axiom_scene::Scene;
@@ -215,8 +215,7 @@ mod tests {
 
     fn gate() -> (Scene, Rules) {
         let scene = Scene::from_json(include_bytes!("../../../assets/scenes/gate.json")).unwrap();
-        let rules =
-            serde_json::from_str(include_str!("../../../assets/games/gate.json")).unwrap();
+        let rules = serde_json::from_str(include_str!("../../../assets/games/gate.json")).unwrap();
         (scene, rules)
     }
 
@@ -264,9 +263,11 @@ mod tests {
         let (scene, rules) = gate();
         assert!(GameRuntime::new(&scene, &rules, ActionMap::default()).is_err());
         let mut engine = Engine::new();
-        assert!(engine.add(GamePlugin {
-            scene: &scene,
-            rules: &rules,
-        }).is_err());
+        assert!(engine
+            .add(GamePlugin {
+                scene: &scene,
+                rules: &rules,
+            })
+            .is_err());
     }
 }
