@@ -70,9 +70,16 @@ impl World {
         let state: WorldState =
             serde_json::from_slice(bytes).map_err(|error| Error(error.to_string()))?;
         if state.version != 1 || state.entities.len() > MAX_ENTITIES {
-            return Err(Error("unsupported world state version or entity limit".into()));
+            return Err(Error(
+                "unsupported world state version or entity limit".into(),
+            ));
         }
-        if !state.systems.iter().map(String::as_str).eq(self.system_names()) {
+        if !state
+            .systems
+            .iter()
+            .map(String::as_str)
+            .eq(self.system_names())
+        {
             return Err(Error("world state native system order mismatch".into()));
         }
         let mut indices = HashMap::with_capacity(state.entities.len());
@@ -101,7 +108,8 @@ impl World {
             .create_new(true)
             .open(path)
             .map_err(|error| Error(error.to_string()))?;
-        file.write_all(&bytes).map_err(|error| Error(error.to_string()))
+        file.write_all(&bytes)
+            .map_err(|error| Error(error.to_string()))
     }
 
     pub fn load_state(&mut self, path: &Path) -> Result<()> {
@@ -152,14 +160,21 @@ mod tests {
     }
 
     fn increment(_: &[Entity], components: &mut Components, _: f64) {
-        for counter in components.column_mut::<Counter>("counter").unwrap().values_mut() {
+        for counter in components
+            .column_mut::<Counter>("counter")
+            .unwrap()
+            .values_mut()
+        {
             counter.value += 1;
         }
     }
 
     fn configured() -> World {
         let mut world = World::default();
-        world.components_mut().register("counter", json!({"type":"object"}), validate).unwrap();
+        world
+            .components_mut()
+            .register("counter", json!({"type":"object"}), validate)
+            .unwrap();
         world.register_system("increment", increment).unwrap();
         world
     }
@@ -176,7 +191,15 @@ mod tests {
         let c = add(&mut source, "c");
         let d = add(&mut source, "d");
         for id in [c, a, b] {
-            source.insert_component(id, "counter", Counter { value: i64::from(id) }).unwrap();
+            source
+                .insert_component(
+                    id,
+                    "counter",
+                    Counter {
+                        value: i64::from(id),
+                    },
+                )
+                .unwrap();
         }
         source.despawn(b).unwrap();
         source.despawn(d).unwrap();
@@ -188,10 +211,25 @@ mod tests {
         assert_eq!(restored.encode_state().unwrap(), bytes);
         assert!(restored.rollback(checkpoint).is_err());
         assert_eq!(restored.tick(), 2);
-        let ids: Vec<_> = restored.components().column::<Counter>("counter").unwrap().iter().map(|(id, _)| id).collect();
+        let ids: Vec<_> = restored
+            .components()
+            .column::<Counter>("counter")
+            .unwrap()
+            .iter()
+            .map(|(id, _)| id)
+            .collect();
         assert_eq!(ids, [c, a]);
         restored.step(1).unwrap();
-        assert_eq!(restored.components().column::<Counter>("counter").unwrap().get(a).unwrap().value, i64::from(a) + 3);
+        assert_eq!(
+            restored
+                .components()
+                .column::<Counter>("counter")
+                .unwrap()
+                .get(a)
+                .unwrap()
+                .value,
+            i64::from(a) + 3
+        );
         assert!(add(&mut restored, "fresh") > d);
     }
 
@@ -199,7 +237,9 @@ mod tests {
     fn invalid_restore_is_atomic_and_schema_is_host_owned() {
         let mut world = configured();
         let id = add(&mut world, "a");
-        world.insert_component(id, "counter", Counter { value: 7 }).unwrap();
+        world
+            .insert_component(id, "counter", Counter { value: 7 })
+            .unwrap();
         let checkpoint = world.checkpoint().unwrap();
         let bytes = world.encode_state().unwrap();
         let state: Value = serde_json::from_slice(&bytes).unwrap();
@@ -213,11 +253,16 @@ mod tests {
                 "value" => bad["columns"][0]["values"][0][1] = json!({"value":-1}),
                 "duplicate" => {
                     let entry = bad["columns"][0]["values"][0].clone();
-                    bad["columns"][0]["values"].as_array_mut().unwrap().push(entry);
+                    bad["columns"][0]["values"]
+                        .as_array_mut()
+                        .unwrap()
+                        .push(entry);
                 }
                 _ => unreachable!(),
             }
-            assert!(world.restore_state(&serde_json::to_vec(&bad).unwrap()).is_err());
+            assert!(world
+                .restore_state(&serde_json::to_vec(&bad).unwrap())
+                .is_err());
             assert_eq!(world.encode_state().unwrap(), bytes);
         }
         assert!(World::default().restore_state(&bytes).is_err());
@@ -230,7 +275,9 @@ mod tests {
         let source = configured();
         let mut receiver = configured();
         let old = add(&mut receiver, "old");
-        receiver.restore_state(&source.encode_state().unwrap()).unwrap();
+        receiver
+            .restore_state(&source.encode_state().unwrap())
+            .unwrap();
         assert!(receiver.get(old).is_err());
         assert!(add(&mut receiver, "new") > old);
     }

@@ -178,7 +178,8 @@ impl<T: Component> Storage for Column<T> {
         self.iter()
             .map(|(id, value)| {
                 (self.validate)(value)?;
-                let encoded = serde_json::to_value(value).map_err(|error| Error(error.to_string()))?;
+                let encoded =
+                    serde_json::to_value(value).map_err(|error| Error(error.to_string()))?;
                 // Ensure the representation can be read by the registered
                 // native type before a save is published.
                 let decoded: T = serde_json::from_value(encoded.clone())
