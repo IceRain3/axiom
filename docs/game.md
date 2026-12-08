@@ -123,3 +123,7 @@ The native_arena example is a second playable slice independent of Gate/Collect.
 ## Runtime hardening (v0.66)
 
 Session export now checks the same world membership, runtime visual asset and body invariants as import, in addition to typed ECS serialization checks. Trusted low-level native mutations can violate cross-component contracts; an invalid state is refused at save rather than producing an unreadable session. Input staging through GameRuntime rejects calls after stop/fault. Native code still owns its typed data invariants during ticks, and failures are not automatic simulation rollback.
+
+## Standalone native game package (v0.69)
+
+Native Arena version 2 uses a decoded projectile asset and a native ArenaStatus plugin to expose the authoritative score without maintaining a second state. The same executable accepts --assets, --project and --write-project. Native code remains compiled into the game, not selected or executed from JSON. A minimal portable package contains only the executable, project and three asset files. The source-tree fallback is for development; packages pass explicit paths. See [standalone-game.md](standalone-game.md).

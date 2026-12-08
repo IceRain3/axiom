@@ -30,3 +30,51 @@ jobs:
       - run: cargo run -p axiom-project --features verification --release --example verify_core
       - run: cargo run -p axiom-project --release --example native_arena
       - run: cargo run -p axiom-project --release --example core_bench
+      - name: Audit standalone game dependencies
+        shell: pwsh
+        run: |
+          $headless = cargo tree -p axiom-project --no-default-features -e normal,dev --prefix none --format "{p}"
+          if ($LASTEXITCODE -ne 0) { throw "headless dependency audit failed" }
+          $headless | Write-Output
+          if ($headless -match '^(axiom-editor|axiom-harness|axiom-cli|wgpu|winit|egui|cpal|gilrs|reqwest|ureq)( |$)') { throw "unexpected headless game dependency" }
+          $desktop = cargo tree -p axiom-project --features desktop -e normal,dev --prefix none --format "{p}"
+          if ($LASTEXITCODE -ne 0) { throw "desktop dependency audit failed" }
+          $desktop | Write-Output
+          if ($desktop -match '^(axiom-editor|axiom-harness|axiom-cli|egui|reqwest|ureq)( |$)') { throw "unexpected desktop game dependency" }
+      - name: Verify standalone release package outside checkout
+        shell: pwsh
+        run: |
+          $source = (Get-Location).Path
+          $package = Join-Path $env:RUNNER_TEMP "axiom-native-arena"
+          $binary = if ($IsWindows) { "native_arena.exe" } else { "native_arena" }
+          New-Item -ItemType Directory -Force (Join-Path $package "assets/models"), (Join-Path $package "assets/textures") | Out-Null
+          foreach ($file in @("demo-alt.json", "models/octahedron.obj", "textures/checker.ppm")) {
+            Copy-Item (Join-Path $source "assets/$file") (Join-Path $package "assets/$file")
+          }
+          cargo build -p axiom-project --release --example native_arena
+          if ($LASTEXITCODE -ne 0) { throw "headless build failed" }
+          Copy-Item (Join-Path $source "target/release/examples/$binary") (Join-Path $package $binary)
+          Push-Location $package
+          try {
+            & (Join-Path $package $binary) --assets assets --write-project arena.axiom.json
+            if ($LASTEXITCODE -ne 0) { throw "project creation failed" }
+            & (Join-Path $package $binary) --assets assets --project arena.axiom.json
+            if ($LASTEXITCODE -ne 0) { throw "headless standalone smoke failed" }
+          } finally {
+            Pop-Location
+          }
+          cargo build -p axiom-project --features desktop --release --example native_arena
+          if ($LASTEXITCODE -ne 0) { throw "desktop build failed" }
+          Copy-Item -Force (Join-Path $source "target/release/examples/$binary") (Join-Path $package $binary)
+          Push-Location $package
+          try {
+            & (Join-Path $package $binary) --assets assets --project arena.axiom.json
+            if ($LASTEXITCODE -ne 0) { throw "desktop-enabled standalone smoke failed" }
+          } finally {
+            Pop-Location
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-arena-${{ runner.os }}
+          path: ${{ runner.temp }}/axiom-native-arena
+          if-no-files-found: error

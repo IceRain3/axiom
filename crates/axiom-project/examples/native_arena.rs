@@ -1,5 +1,6 @@
 //! A game with its own native rules, no Gate/Collect mechanics or editor.
-use axiom_core::{Error, Result};
+use axiom_assets::{AssetStore, MaterialSettings};
+use axiom_core::{Error, Plugin, PluginContext, Result};
 use axiom_game::{
     native::{NativeLogic, NativeTick, RuntimeVisual, SpawnSpec, RUNTIME_VISUAL},
     runtime::GameRuntime,
@@ -13,10 +14,11 @@ use axiom_physics::{
 use axiom_project::Project;
 use axiom_scene::{Document, Node, Scene, Transform};
 use serde_json::json;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 const TARGET: u32 = 1;
 const SCORE: &str = "arena_score";
+const PROJECTILE_ASSET: &str = "demo-alt.json";
 
 fn project(root: &Path) -> Result<Project> {
     let node = |id, name: &str, translation| Node {
@@ -48,6 +50,9 @@ fn project(root: &Path) -> Result<Project> {
         body(2, [6.0, 0.5, 4.0]),
     ]);
     let mut project = Project::from_scene(root, &scene, Some(rules), None)?;
+    let mut store = AssetStore::default();
+    let id = store.load(root, Path::new(PROJECTILE_ASSET))?;
+    project.visual.materials.insert(PROJECTILE_ASSET.into(), MaterialSettings::from_manifest(&store.get(id)?.material));
     project.view.distance = 14.0;
     project.view.elevation = 0.5;
     Ok(project)
@@ -67,8 +72,8 @@ fn before(tick: &mut NativeTick<'_>) -> Result<()> {
         tick.spawn(SpawnSpec {
             name: "Projectile".into(),
             visual: RuntimeVisual {
-                asset: None,
-                transform: Transform::default(),
+                asset: Some(PROJECTILE_ASSET.into()),
+                transform: Transform { scale: 0.3, ..Default::default() },
                 tint: [0.9, 0.25, 0.08, 1.0],
             },
             body: Some(body),
@@ -130,6 +135,24 @@ fn after(tick: &mut NativeTick<'_>) -> Result<()> {
     Ok(())
 }
 
+struct ArenaStatus;
+
+impl Plugin for ArenaStatus {
+    fn name(&self) -> &'static str { "arena_status" }
+
+    fn dependencies(&self) -> &'static [&'static str] { &["game_runtime"] }
+
+    fn build(&self, context: &mut PluginContext) -> Result<()> {
+        context.read_command("score", "Read the native arena score", json!({"type":"object","additionalProperties":false}), json!({"type":"integer"}), |services, input| {
+            if !input.as_object().is_some_and(|object| object.is_empty()) {
+                return Err(Error("expected empty input".into()));
+            }
+            let game = services.get::<Game>().ok_or_else(|| Error("missing native game".into()))?;
+            Ok(json!(score(game)))
+        })
+    }
+}
+
 fn start(root: &Path, project: &Project) -> Result<GameRuntime> {
     let map = ActionMap {
         version: 1,
@@ -141,7 +164,8 @@ fn start(root: &Path, project: &Project) -> Result<GameRuntime> {
             }],
         }],
     };
-    project.start_game_with(root, map, |setup| {
+    project.start_game_with_plugins(root, map, |setup| {
+        setup.allow_spawn_asset(PROJECTILE_ASSET)?;
         setup.register_component(SCORE, json!({"type":"integer"}), |value: &i64| {
             if *value < 0 {
                 return Err(Error("negative score".into()));
@@ -152,11 +176,11 @@ fn start(root: &Path, project: &Project) -> Result<GameRuntime> {
         setup.enable_contacts(ContactConfig::default())?;
         setup.set_native_logic(NativeLogic {
             id: "native_arena",
-            version: 1,
+            version: 2,
             before: Some(before),
             after: Some(after),
         })
-    })
+    }, |engine| { engine.add(ArenaStatus)?; Ok(()) })
 }
 
 fn score(game: &Game) -> i64 {
@@ -222,6 +246,7 @@ fn verify(root: &Path, project: &Project) -> Result<()> {
         )?;
         fire(&mut game)?;
         run_to_hit(&mut game, 2)?;
+        check(game.engine().observe("arena_status.score", json!({}))? == json!(2), "native status plugin did not observe authoritative score")?;
         game.reset()?;
         check(
             score(game.game()) == 0 && game.game().world().tick() == 0,
@@ -237,11 +262,62 @@ fn verify(root: &Path, project: &Project) -> Result<()> {
     shutdown
 }
 
+struct Launch {
+    assets: PathBuf,
+    project: Option<PathBuf>,
+    write_project: Option<PathBuf>,
+    desktop: bool,
+}
+
+impl Launch {
+    fn parse(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<Self> {
+        let mut result = Self {
+            assets: PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets")),
+            project: None,
+            write_project: None,
+            desktop: false,
+        };
+        let mut root_set = false;
+        let mut args = args.into_iter();
+        while let Some(flag) = args.next() {
+            match flag.to_str() {
+                Some("--assets") if !root_set => {
+                    result.assets = args.next().ok_or_else(|| Error("missing asset root".into()))?.into();
+                    root_set = true;
+                }
+                Some("--project") if result.project.is_none() => {
+                    result.project = Some(args.next().ok_or_else(|| Error("missing project path".into()))?.into());
+                }
+                Some("--write-project") if result.write_project.is_none() => {
+                    result.write_project = Some(args.next().ok_or_else(|| Error("missing output project path".into()))?.into());
+                }
+                Some("--desktop") if !result.desktop => result.desktop = true,
+                _ => return Err(Error("usage: native_arena [--assets root] [--project file | --write-project file] [--desktop]".into())),
+            }
+        }
+        if result.write_project.is_some() && (result.project.is_some() || result.desktop) {
+            return Err(Error("write-project cannot be combined with project or desktop".into()));
+        }
+        Ok(result)
+    }
+}
+
 fn main() -> Result<()> {
-    let root = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets"));
-    let project = project(root)?;
+    let launch = Launch::parse(std::env::args_os().skip(1))?;
+    let root = launch.assets.as_path();
+    let project = match &launch.project {
+        Some(path) => Project::load(path)?,
+        None => project(root)?,
+    };
+    if let Some(path) = launch.write_project {
+        return project.save_new(&path, &project.validate_assets(root)?);
+    }
+    #[cfg(not(feature = "desktop"))]
+    if launch.desktop {
+        return Err(Error("build with the desktop feature for a window".into()));
+    }
     #[cfg(feature = "desktop")]
-    if std::env::args().nth(1).as_deref() == Some("--desktop") {
+    if launch.desktop {
         use axiom_game::desktop::DesktopControls;
         use axiom_game::desktop::{DesktopGame, Presentation};
         let runtime = start(root, &project)?;
@@ -273,4 +349,16 @@ fn independent_native_game_acceptance() {
     let bytes = serde_json::to_vec(&project).unwrap();
     let project = Project::from_json(&bytes).unwrap();
     verify(root, &project).unwrap();
+}
+
+
+#[test]
+fn explicit_package_arguments_are_validated() {
+    let parse = |args: &[&str]| Launch::parse(args.iter().map(std::ffi::OsString::from));
+    let launch = parse(&["--assets", "asset folder", "--project", "arena.json"]).unwrap();
+    assert_eq!(launch.assets, PathBuf::from("asset folder"));
+    assert_eq!(launch.project, Some(PathBuf::from("arena.json")));
+    assert!(parse(&["--assets"]).is_err());
+    assert!(parse(&["--desktop", "--write-project", "arena.json"]).is_err());
+    assert!(parse(&["--unknown"]).is_err());
 }

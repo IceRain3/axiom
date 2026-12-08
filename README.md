@@ -47,7 +47,7 @@ The position will be approximately [60, 0]. See [the local protocol](docs/protoc
 
 ## Development status
 
-**Pre-alpha / v0.68 Core Performance Baseline.** The engine now has a model-independent agent session loop, exact command permissions, filtered context, event logs, independent finish checks and a replaceable model interface. An optional HTTP adapter supports compatible Chat Completions endpoints. The runtime and core have no model dependency.
+**Pre-alpha / v0.69 Standalone Game Package.** The engine now has a model-independent agent session loop, exact command permissions, filtered context, event logs, independent finish checks and a replaceable model interface. An optional HTTP adapter supports compatible Chat Completions endpoints. The runtime and core have no model dependency.
 
 Try the scripted agent offline (PowerShell):
 
@@ -307,3 +307,5 @@ Reproducible CPU workload and logical resource payload report:
 ```powershell
 cargo run -p axiom-project --release --example core_bench
 ```
+
+For a shipping-style native arena package and dependency audit, see [standalone-game.md](docs/standalone-game.md). CI packages a native executable, explicit project and its minimal asset tree and runs it outside the checkout.

@@ -24,3 +24,5 @@ v0.66 addresses concrete boundary defects: project animation validation previous
 v0.67 consolidates bundle validation for file/native/imported resources before GPU allocation and adds explicit logical payload counters for cache and live mesh handles. Actual driver memory and GPU execution remain hardware checks, not inferred from byte counts.
 
 v0.68 adds core_bench with distribution and logical payload reporting for bounded CPU workloads, plus optional Linux process memory telemetry. It runs in release in CI. The integrated Gate and independent Native Arena acceptance executables also remain in CI. Hardware GPU/driver memory and allocation measurement are not certified by these workloads; record physical observations separately.
+
+v0.69 adds a shipping-style package with the same native arena logic, real asset data and additional score observation plugin. CI audits the resolved package dependency trees, runs a headless release executable outside the checkout, then builds and exercises a desktop-enabled release executable without opening hardware. The resulting CI artifact is a smoke-test package, not a signed installer or proof of physical desktop operation.
