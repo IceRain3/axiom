@@ -159,3 +159,8 @@ The roster, replacement contracts and lifecycle policy are planned, not implemen
 - [x] GamePlugin drives the actual playable world through Application and sampled InputPlugin; desktop Collect/Gate uses the same runtime.
 - [x] Start a validated project as a headless game, with pause/reset and read-only live status.
 - [ ] Verify desktop runtime on physical GPU; integrate animation and device audio, and generalize game rules and extensions.
+
+## Resource lifetime (v0.45)
+- [x] Explicit CPU asset reload and unload, root-scoped cache keys, retained immutable Arc snapshots.
+- [x] Bounded GPU mesh pool with nonrecycled handles, explicit unload and replacement.
+- [ ] Verify device resource replacement on hardware; add memory budgets, mipmaps, async streaming and richer import as needed.

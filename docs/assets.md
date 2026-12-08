@@ -43,3 +43,11 @@ An optional `pbr` manifest block selects the metallic/roughness path; legacy man
 ## v0.19 update
 
 The optional host-side glTF/GLB converter exports native OBJ/material bundles and a scene document without changing the existing runtime loader. See [gltf-import.md](gltf-import.md).
+
+## Resource lifetime (v0.45)
+
+Native hosts can call `AssetStore::reload(root, manifest)` to decode a candidate and replace the cached bundle under its original ID, or load a previously uncached manifest. Cache identity includes canonical root and manifest path. A failed decode leaves existing data unchanged. `unload(id)` removes cache ownership and the path mapping; existing Arc readers remain valid, and a later load receives a new monotonic ID. The 16-bundle cap applies to current cache entries, not bytes retained by external Arc readers.
+
+Renderer3d supports `unload_asset(handle)`, `replace_asset(handle, &asset)` and `loaded_mesh_count()`. Handle zero is permanent (the default mesh or the initial supplied asset). Other handles are monotonic and never recycled; there are at most 16 additional live meshes. Replacing a mesh constructs the candidate before replacing the old value and restores its manifest material settings; hosts may reapply authoring overrides. Invalid handles, including unloaded handles, return errors even for empty draw batches. wgpu retains submitted resources as necessary. This does not guarantee recovery from device loss or driver failures, and physical GPU memory may be released later.
+
+Reloading CPU data does not automatically replace GPU resources. The trusted host coordinates these two steps, updates bindings, and stops submitting unloaded handles. No file watcher, frame-loop file I/O, automatic eviction or third-party dependency is introduced. Tests cover failed reload, retained readers, ID nonreuse and bounded mesh handle behavior without opening a device; visual replacement requires hardware testing.

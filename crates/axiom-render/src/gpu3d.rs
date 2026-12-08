@@ -22,6 +22,7 @@ use axiom_core::{Error, Result};
 use axiom_runtime::MAX_ENTITIES;
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Instant;
 use wgpu::util::DeviceExt;
@@ -437,6 +438,54 @@ fn mesh_pipeline(
     })
 }
 
+// A bounded map avoids tombstones growing with repeated unloads. Handles
+// are monotonic within a renderer and zero remains the default mesh.
+struct MeshPool<T> {
+    entries: BTreeMap<u32, T>,
+    next_id: u32,
+}
+
+impl<T> MeshPool<T> {
+    fn new(default: T) -> Self {
+        Self {
+            entries: BTreeMap::from([(0, default)]),
+            next_id: 0,
+        }
+    }
+
+    fn get(&self, id: u32) -> Option<&T> {
+        self.entries.get(&id)
+    }
+
+    fn get_mut(&mut self, id: u32) -> Option<&mut T> {
+        self.entries.get_mut(&id)
+    }
+
+    fn insert_with(&mut self, create: impl FnOnce() -> Result<T>) -> Result<u32> {
+        if self.entries.len() > axiom_assets::MAX_ASSETS {
+            return Err(Error("GPU mesh cache limit reached".into()));
+        }
+        let id = self
+            .next_id
+            .checked_add(1)
+            .ok_or_else(|| Error("GPU mesh handles exhausted".into()))?;
+        let mesh = create()?;
+        self.entries.insert(id, mesh);
+        self.next_id = id;
+        Ok(id)
+    }
+
+    fn remove(&mut self, id: u32) -> Result<()> {
+        if id == 0 {
+            return Err(Error("cannot unload the default GPU mesh".into()));
+        }
+        self.entries
+            .remove(&id)
+            .ok_or_else(|| Error("unknown GPU mesh handle".into()))?;
+        Ok(())
+    }
+}
+
 pub struct Renderer3d {
     gpu: GpuSurface,
     depth: wgpu::TextureView,
@@ -446,7 +495,7 @@ pub struct Renderer3d {
     custom_pipelines: Option<(wgpu::RenderPipeline, wgpu::RenderPipeline)>,
     post: Option<PostProcess>,
     post_settings: PostSettings,
-    meshes: Vec<GpuMesh>,
+    meshes: MeshPool<GpuMesh>,
     instances: wgpu::Buffer,
     camera: wgpu::Buffer,
     camera_group: wgpu::BindGroup,
@@ -607,7 +656,7 @@ impl Renderer3d {
             custom_pipelines: None,
             post: None,
             post_settings: PostSettings::default(),
-            meshes: vec![mesh],
+            meshes: MeshPool::new(mesh),
             instances,
             camera,
             camera_group,
@@ -780,7 +829,7 @@ impl Renderer3d {
     pub fn set_material(&mut self, handle: u32, settings: MaterialSettings) -> Result<()> {
         let mesh = self
             .meshes
-            .get_mut(handle as usize)
+            .get_mut(handle)
             .ok_or_else(|| Error("unknown GPU mesh handle".into()))?;
         settings.validate(mesh.has_normal)?;
         if mesh.settings != settings {
@@ -795,19 +844,38 @@ impl Renderer3d {
 
     pub fn material(&self, handle: u32) -> Result<MaterialSettings> {
         self.meshes
-            .get(handle as usize)
+            .get(handle)
             .map(|mesh| mesh.settings)
             .ok_or_else(|| Error("unknown GPU mesh handle".into()))
     }
 
     pub fn upload_asset(&mut self, asset: &Asset) -> Result<u32> {
-        if self.meshes.len() >= 17 {
-            return Err(Error("GPU mesh cache limit reached".into()));
-        }
-        let mesh = GpuMesh::new(&self.gpu, &self.pipeline, Some(asset))?;
-        let id = self.meshes.len() as u32;
-        self.meshes.push(mesh);
-        Ok(id)
+        let gpu = &self.gpu;
+        let pipeline = &self.pipeline;
+        self.meshes
+            .insert_with(|| GpuMesh::new(gpu, pipeline, Some(asset)))
+    }
+
+    /// Drop renderer ownership of a nondefault mesh. Previously submitted
+    /// GPU work retains its resources through wgpu. Stale handles are rejected.
+    pub fn unload_asset(&mut self, handle: u32) -> Result<()> {
+        self.meshes.remove(handle)
+    }
+
+    /// Prepare a replacement before publishing it under the same handle.
+    /// This restores manifest material defaults; hosts may reapply overrides.
+    pub fn replace_asset(&mut self, handle: u32, asset: &Asset) -> Result<()> {
+        let mesh = self
+            .meshes
+            .get_mut(handle)
+            .ok_or_else(|| Error("unknown GPU mesh handle".into()))?;
+        let replacement = GpuMesh::new(&self.gpu, &self.pipeline, Some(asset))?;
+        *mesh = replacement;
+        Ok(())
+    }
+
+    pub fn loaded_mesh_count(&self) -> usize {
+        self.meshes.entries.len()
     }
 
     pub fn render(&mut self, frame: &Frame3d, camera: &Camera3d) -> Result<bool> {
@@ -863,7 +931,7 @@ impl Renderer3d {
         }
         let mut total = 0usize;
         for &(id, instances) in batches {
-            if self.meshes.get(id as usize).is_none() {
+            if self.meshes.get(id).is_none() {
                 return Err(Error("unknown GPU mesh handle".into()));
             }
             total = total.saturating_add(instances.len());
@@ -889,7 +957,7 @@ impl Renderer3d {
         for &(id, instances) in batches {
             let first = visible_count as u32;
             if self.culling {
-                let bounds = self.meshes[id as usize].bounds;
+                let bounds = self.meshes.get(id).expect("validated mesh handle").bounds;
                 self.visible
                     .extend(instances.iter().copied().filter(|instance| {
                         frustum.visible(Mat4::from_cols_array_2d(&instance.model), bounds)
@@ -1056,7 +1124,7 @@ impl Renderer3d {
                         pass.set_bind_group(0, &self.camera_group, &[]);
                         pass.set_vertex_buffer(1, self.instances.slice(..));
                         for &(id, first, end) in &self.draws {
-                            let mesh = &self.meshes[id as usize];
+                            let mesh = self.meshes.get(id).expect("validated mesh handle");
                             pass.set_bind_group(1, &mesh.material_group, &[]);
                             pass.set_vertex_buffer(0, mesh.vertices.slice(..));
                             pass.set_index_buffer(
@@ -1122,6 +1190,29 @@ impl Renderer3d {
 mod tests {
     use super::*;
     use glam::Vec3;
+
+    #[test]
+    fn mesh_handles_are_bounded_and_never_reused() {
+        let mut meshes = MeshPool::new(0);
+        let mut handles = Vec::new();
+        for i in 0..axiom_assets::MAX_ASSETS {
+            handles.push(meshes.insert_with(|| Ok(i + 1)).unwrap());
+        }
+        assert!(meshes.insert_with(|| panic!("full pool")).is_err());
+        let stale = handles[0];
+        meshes.remove(stale).unwrap();
+        assert!(meshes.get(stale).is_none());
+        assert!(meshes.remove(stale).is_err());
+        assert!(meshes.remove(0).is_err());
+        assert!(meshes.insert_with(|| Err(Error("failed upload".into()))).is_err());
+        let fresh = meshes.insert_with(|| Ok(99)).unwrap();
+        assert!(fresh > *handles.last().unwrap());
+        assert_eq!(meshes.get(fresh), Some(&99));
+        assert_eq!(meshes.get(0), Some(&0));
+        *meshes.get_mut(fresh).unwrap() = 100;
+        assert_eq!(meshes.get(fresh), Some(&100));
+        assert!(meshes.get(stale).is_none());
+    }
 
     #[test]
     fn edited_material_uniform_preserves_channels() {

@@ -1,5 +1,5 @@
 //! Depth-only directional shadow pass with independent caster instances.
-use super::{GpuMesh, Instance3d, DEPTH_FORMAT};
+use super::{GpuMesh, Instance3d, MeshPool, DEPTH_FORMAT};
 use crate::shadows::SHADOW_RESOLUTION;
 use axiom_runtime::MAX_ENTITIES;
 use glam::Mat4;
@@ -125,7 +125,7 @@ impl ShadowMap {
     pub(super) fn encode(
         &self,
         encoder: &mut wgpu::CommandEncoder,
-        meshes: &[GpuMesh],
+        meshes: &MeshPool<GpuMesh>,
         batches: &[(u32, &[Instance3d])],
     ) -> usize {
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -156,7 +156,7 @@ impl ShadowMap {
         for &(id, instances) in batches {
             let end = first + instances.len() as u32;
             if end != first {
-                let mesh = &meshes[id as usize];
+                let mesh = meshes.get(id).expect("validated mesh handle");
                 pass.set_vertex_buffer(0, mesh.vertices.slice(..));
                 pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
                 pass.draw_indexed(0..mesh.index_count, 0, first..end);

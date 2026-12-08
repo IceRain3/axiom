@@ -201,7 +201,7 @@ impl Asset {
 /// Host-owned cache. IDs are local to this cache and never recycled.
 #[derive(Default)]
 pub struct AssetStore {
-    paths: BTreeMap<PathBuf, u32>,
+    paths: BTreeMap<(PathBuf, PathBuf), u32>,
     entries: BTreeMap<u32, Arc<Asset>>,
     next_id: u32,
 }
@@ -212,13 +212,60 @@ impl AssetStore {
     pub fn load(&mut self, root: &Path, manifest: &Path) -> Result<u32> {
         let root = root.canonicalize().map_err(import::io_error)?;
         let path = import::resolve(&root, manifest)?;
-        if let Some(id) = self.paths.get(&path) {
+        let key = (root, path);
+        if let Some(id) = self.paths.get(&key) {
             return Ok(*id);
         }
         if self.entries.len() >= MAX_ASSETS {
             return Err(Error("asset cache limit reached".into()));
         }
-        let material: Manifest = serde_json::from_slice(&import::read(&path, 16_384)?)
+        let asset = Self::decode(&key.0, &key.1)?;
+        let id = self
+            .next_id
+            .checked_add(1)
+            .ok_or_else(|| Error("asset IDs exhausted".into()))?;
+        self.entries.insert(id, asset);
+        self.paths.insert(key, id);
+        self.next_id = id;
+        Ok(id)
+    }
+
+    /// Replace a cached bundle only after successful decoding. Existing Arc
+    /// readers retain their immutable old bundle. Uncached paths load normally.
+    pub fn reload(&mut self, root: &Path, manifest: &Path) -> Result<u32> {
+        let root = root.canonicalize().map_err(import::io_error)?;
+        let path = import::resolve(&root, manifest)?;
+        let key = (root, path);
+        if let Some(&id) = self.paths.get(&key) {
+            let asset = Self::decode(&key.0, &key.1)?;
+            self.entries.insert(id, asset);
+            Ok(id)
+        } else {
+            // The original relative path is still resolved against this root.
+            self.load(&key.0, manifest)
+        }
+    }
+
+    /// Remove cache ownership and its path mapping. Outstanding Arc readers
+    /// remain valid; a later load gets a new ID, never the removed one.
+    pub fn unload(&mut self, id: u32) -> Result<()> {
+        self.entries
+            .remove(&id)
+            .ok_or_else(|| Error("unknown asset ID".into()))?;
+        self.paths.retain(|_, cached| *cached != id);
+        Ok(())
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    fn decode(root: &Path, path: &Path) -> Result<Arc<Asset>> {
+        let material: Manifest = serde_json::from_slice(&import::read(path, 16_384)?)
             .map_err(|error| Error(error.to_string()))?;
         if material.tint.iter().any(|v| !(0.0..=1.0).contains(v)) {
             return Err(Error("invalid material tint".into()));
@@ -226,33 +273,23 @@ impl AssetStore {
         if let Some(pbr) = material.pbr {
             pbr.validate()?;
         }
-        let mesh_path = import::resolve(&root, Path::new(&material.mesh))?;
-        let texture_path = import::resolve(&root, Path::new(&material.texture))?;
+        let mesh_path = import::resolve(root, Path::new(&material.mesh))?;
+        let texture_path = import::resolve(root, Path::new(&material.texture))?;
         let mesh = decode_mesh(&import::read(&mesh_path, 8 * 1024 * 1024)?)?;
         let texture = decode_texture(&import::read(&texture_path, 16 * 1024 * 1024)?)?;
         let normal_texture = if let Some(normal) = &material.normal_map {
             normal.validate()?;
-            let path = import::resolve(&root, Path::new(&normal.texture))?;
+            let path = import::resolve(root, Path::new(&normal.texture))?;
             Some(decode_texture(&import::read(&path, 16 * 1024 * 1024)?)?)
         } else {
             None
         };
-        let id = self
-            .next_id
-            .checked_add(1)
-            .ok_or_else(|| Error("asset IDs exhausted".into()))?;
-        self.entries.insert(
-            id,
-            Arc::new(Asset {
-                mesh,
-                texture,
-                normal_texture,
-                material,
-            }),
-        );
-        self.paths.insert(path, id);
-        self.next_id = id;
-        Ok(id)
+        Ok(Arc::new(Asset {
+            mesh,
+            texture,
+            normal_texture,
+            material,
+        }))
     }
 
     pub fn get(&self, id: u32) -> Result<Arc<Asset>> {
@@ -328,6 +365,58 @@ mod tests {
             .load(Path::new(ROOT), Path::new("../Cargo.toml"))
             .is_err());
         assert_eq!(store.list().len(), 1);
+    }
+
+    #[test]
+    fn unload_releases_cache_slot_without_reusing_ids() {
+        let mut store = AssetStore::default();
+        let root = Path::new(ROOT);
+        let path = Path::new("demo.json");
+        let id = store.load(root, path).unwrap();
+        let held = store.get(id).unwrap();
+        store.unload(id).unwrap();
+        assert!(store.is_empty());
+        assert!(store.get(id).is_err());
+        assert!(store.unload(id).is_err());
+        assert!(!held.mesh.indices.is_empty());
+        for _ in 0..MAX_ASSETS * 2 {
+            let fresh = store.load(root, path).unwrap();
+            assert!(fresh > id);
+            assert_eq!(store.len(), 1);
+            store.unload(fresh).unwrap();
+        }
+        let fresh = store.load(root, path).unwrap();
+        assert!(!Arc::ptr_eq(&held, &store.get(fresh).unwrap()));
+    }
+
+    #[test]
+    fn reload_publishes_only_valid_assets_and_keeps_id() {
+        let root = std::env::temp_dir().join(format!(
+            "axiom-asset-reload-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir(&root).unwrap();
+        std::fs::create_dir(root.join("models")).unwrap();
+        std::fs::create_dir(root.join("textures")).unwrap();
+        for path in ["demo.json", "models/pyramid.obj", "textures/checker.ppm"] {
+            std::fs::copy(Path::new(ROOT).join(path), root.join(path)).unwrap();
+        }
+        let path = Path::new("demo.json");
+        let mut store = AssetStore::default();
+        let id = store.load(&root, path).unwrap();
+        let old = store.get(id).unwrap();
+        std::fs::write(root.join(path), b"invalid").unwrap();
+        assert!(store.reload(&root, path).is_err());
+        assert!(Arc::ptr_eq(&old, &store.get(id).unwrap()));
+        let mut manifest = old.material.clone();
+        manifest.tint = [0.2, 0.3, 0.4, 1.0];
+        std::fs::write(root.join(path), serde_json::to_vec(&manifest).unwrap()).unwrap();
+        assert_eq!(store.reload(&root, path).unwrap(), id);
+        assert_eq!(store.load(&root, path).unwrap(), id);
+        assert_eq!(store.get(id).unwrap().material.tint, manifest.tint);
+        assert_ne!(old.material.tint, manifest.tint);
+        assert_eq!(store.len(), 1);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
