@@ -250,6 +250,7 @@ impl ExplorerView for Explorer {
                     && ui.input(|input| input.key_pressed(egui::Key::F5))
                 {
                     self.refresh(session.root());
+                    ui.ctx().request_repaint();
                 }
                 if self.listing.truncated || self.listing.inaccessible {
                     ui.small("Неполный список ресурсов");
@@ -318,6 +319,7 @@ impl ExplorerView for Explorer {
                             }
                             if let Some(path) = navigate {
                                 self.directory = path;
+                                ui.ctx().request_repaint();
                             }
                         },
                     );

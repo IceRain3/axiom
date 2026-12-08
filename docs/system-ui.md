@@ -57,3 +57,7 @@ File > Build Project (Russian menu) builds the current session, including unsave
 ## Native project dialogs (v0.77.1)
 
 Open and Save invoke native platform dialogs through the desktop-only tinyfiledialogs binding. Save adds `.ascene` when needed and retains the existing no-overwrite contract; cancel does not change the session. The version-1 JSON content and validation are unchanged, and legacy `.axiom.json` snapshots still open. Linux requires an available graphical dialog helper (such as Zenity or KDialog); physical dialog behavior must be checked on the target OS. The standalone player also accepts older packages containing `project.axiom.json`.
+
+## Editor repaint scheduling (v0.77.2)
+
+Every native window forwards egui repaint requests to the winit event loop. Expired deadlines wake the loop explicitly; idle windows remain event-driven. Changes to shared project state schedule a follow-up frame so earlier panels reflect later edits in the same frame. Folder navigation requests a repaint. Native file dialogs run outside egui's frame/render callback. No scene format or persistence changes.

@@ -16,7 +16,7 @@ use winit::{
     application::ApplicationHandler,
     dpi::LogicalSize,
     event::WindowEvent,
-    event_loop::{ActiveEventLoop, ControlFlow, EventLoop},
+    event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy},
     window::{Window, WindowAttributes, WindowId},
 };
 
@@ -36,11 +36,20 @@ impl Plugin for SystemUi {
 }
 
 pub fn provider() -> Result<Provider<'static>> {
-    Provider::new(SystemUi, UI_REVISION, "system_ui", 9, UI_REQUIREMENTS)
+    Provider::new(SystemUi, UI_REVISION, "system_ui", 10, UI_REQUIREMENTS)
+}
+
+enum UiEvent {
+    Repaint(WindowId, Instant),
+    Wake(WindowId),
+    ProjectDialog(FileMode),
 }
 
 fn run(app: &mut Application) -> Result<()> {
-    let event_loop = EventLoop::new().map_err(|error| Error(error.to_string()))?;
+    let event_loop = EventLoop::<UiEvent>::with_user_event()
+        .build()
+        .map_err(|error| Error(error.to_string()))?;
+    let proxy = event_loop.create_proxy();
     let hierarchy = app
         .engine()
         .services()
@@ -59,6 +68,7 @@ fn run(app: &mut Application) -> Result<()> {
     let builder = app.engine().services().get::<BuilderDriver>().copied();
     let mut desktop = Desktop {
         app,
+        proxy,
         builder,
         ui: Menu::default(),
         panels: Panels {
@@ -141,6 +151,7 @@ enum SettingsPage {
 
 struct Menu {
     build_job: Option<BuildJob>,
+    pending_dialog: Option<FileMode>,
     settings: bool,
     settings_page: SettingsPage,
     plugin_error: String,
@@ -153,6 +164,7 @@ impl Default for Menu {
     fn default() -> Self {
         Self {
             build_job: None,
+            pending_dialog: None,
             settings: false,
             settings_page: SettingsPage::General,
             plugin_error: String::new(),
@@ -211,11 +223,11 @@ impl Menu {
                 ui.menu_button("Файл", |ui| {
                     if ui.button("Открыть проект").clicked() {
                         ui.close_menu();
-                        self.project_dialog(FileMode::Open, session);
+                        self.pending_dialog = Some(FileMode::Open);
                     }
                     if ui.button("Сохранить проект").clicked() {
                         ui.close_menu();
-                        self.project_dialog(FileMode::Save, session);
+                        self.pending_dialog = Some(FileMode::Save);
                     }
                     if ui
                         .add_enabled(
@@ -542,6 +554,7 @@ struct NativeUiWindow {
 impl NativeUiWindow {
     fn new(
         event_loop: &ActiveEventLoop,
+        proxy: &EventLoopProxy<UiEvent>,
         attributes: WindowAttributes,
         dark: bool,
         zoom: f32,
@@ -564,6 +577,13 @@ impl NativeUiWindow {
             Canvas::Plain(pollster::block_on(WindowSurface::new(window.clone()))?)
         };
         let context = egui::Context::default();
+        let id = window.id();
+        let repaint_proxy = proxy.clone();
+        context.set_request_repaint_callback(move |info| {
+            if let Some(when) = Instant::now().checked_add(info.delay) {
+                let _ = repaint_proxy.send_event(UiEvent::Repaint(id, when));
+            }
+        });
         context.set_visuals(if dark {
             egui::Visuals::dark()
         } else {
@@ -678,10 +698,20 @@ impl NativeUiWindow {
         }
     }
 
-    fn repaint_deadline(&mut self, now: Instant) -> Option<Instant> {
+    fn schedule_repaint(&mut self, when: Instant) {
+        self.repaint = Some(self.repaint.map_or(when, |previous| previous.min(when)));
+    }
+
+    fn repaint_deadline(
+        &mut self,
+        now: Instant,
+        proxy: &EventLoopProxy<UiEvent>,
+    ) -> Option<Instant> {
         if self.repaint.is_some_and(|time| time <= now) {
             self.repaint = None;
-            self.window.request_redraw();
+            // A user event wakes winit even when a redraw request made just
+            // before sleeping would otherwise wait for another OS event.
+            let _ = proxy.send_event(UiEvent::Wake(self.window.id()));
         }
         self.repaint
     }
@@ -695,6 +725,7 @@ struct Panels {
 
 struct Desktop<'a> {
     app: &'a mut Application,
+    proxy: EventLoopProxy<UiEvent>,
     builder: Option<BuilderDriver>,
     ui: Menu,
     panels: Panels,
@@ -715,6 +746,7 @@ impl Desktop<'_> {
         if self.settings_window.is_none() {
             let result = NativeUiWindow::new(
                 event_loop,
+                &self.proxy,
                 Window::default_attributes()
                     .with_title("AXIOM Engine — Настройки")
                     .with_inner_size(LogicalSize::new(900.0, 620.0))
@@ -748,6 +780,7 @@ impl Desktop<'_> {
         }
         match NativeUiWindow::new(
             event_loop,
+            &self.proxy,
             Window::default_attributes()
                 .with_title("AXIOM Engine — Добавить объект")
                 .with_inner_size(LogicalSize::new(760.0, 520.0))
@@ -803,7 +836,23 @@ impl Desktop<'_> {
         } else if let Some(window) = &mut self.main_window {
             let panels = &mut self.panels;
             let builder = self.builder;
+            let previous = (
+                session.revision(),
+                session.selected(),
+                session.selected_file().map(|file| file.relative_path.clone()),
+            );
             window.draw(|ctx, canvas| ui.ui(ctx, session, canvas, panels, builder))?;
+            let current = (
+                session.revision(),
+                session.selected(),
+                session.selected_file().map(|file| file.relative_path.clone()),
+            );
+            if previous != current {
+                window.schedule_repaint(Instant::now());
+            }
+            if let Some(mode) = ui.pending_dialog.take() {
+                let _ = self.proxy.send_event(UiEvent::ProjectDialog(mode));
+            }
             if let Some(request) = session.take_add_request() {
                 self.object_catalog = Some(ObjectCatalog::new(request));
                 if let Some(window) = &self.object_window {
@@ -827,13 +876,62 @@ impl Desktop<'_> {
     }
 }
 
-impl ApplicationHandler for Desktop<'_> {
+impl ApplicationHandler<UiEvent> for Desktop<'_> {
+    fn user_event(&mut self, _: &ActiveEventLoop, event: UiEvent) {
+        match event {
+            UiEvent::ProjectDialog(mode) => {
+                if let Some(session) = self
+                    .app
+                    .engine_mut()
+                    .services_mut()
+                    .get_mut::<ProjectSession>()
+                {
+                    self.ui.project_dialog(mode, session);
+                }
+                if let Some(window) = &self.main_window {
+                    window.window.request_redraw();
+                }
+            }
+            UiEvent::Repaint(id, when) => {
+                for window in [
+                    &mut self.main_window,
+                    &mut self.settings_window,
+                    &mut self.object_window,
+                ]
+                .into_iter()
+                .flatten()
+                {
+                    if window.window.id() == id {
+                        window.schedule_repaint(when);
+                        break;
+                    }
+                }
+            }
+            UiEvent::Wake(id) => {
+                for window in [
+                    &self.main_window,
+                    &self.settings_window,
+                    &self.object_window,
+                ]
+                .into_iter()
+                .flatten()
+                {
+                    if window.window.id() == id {
+                        window.window.request_redraw();
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.main_window.is_some() {
             return;
         }
         match NativeUiWindow::new(
             event_loop,
+            &self.proxy,
             Window::default_attributes()
                 .with_title("AXIOM Engine")
                 .with_inner_size(LogicalSize::new(1200.0, 800.0))
@@ -938,7 +1036,7 @@ impl ApplicationHandler for Desktop<'_> {
         ]
         .into_iter()
         .flatten()
-        .filter_map(|window| window.repaint_deadline(now))
+        .filter_map(|window| window.repaint_deadline(now, &self.proxy))
         .min();
         event_loop.set_control_flow(next.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
     }
