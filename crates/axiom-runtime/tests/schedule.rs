@@ -1,19 +1,31 @@
 use axiom_runtime::{ComponentKind, Components, Entity, SystemSpec, World};
 
 fn set(_: &[Entity], components: &mut Components, _: f64) {
-    for value in components.column_mut::<i64>("counter").unwrap().values_mut() {
+    for value in components
+        .column_mut::<i64>("counter")
+        .unwrap()
+        .values_mut()
+    {
         *value = 2;
     }
 }
 
 fn double(_: &[Entity], components: &mut Components, _: f64) {
-    for value in components.column_mut::<i64>("counter").unwrap().values_mut() {
+    for value in components
+        .column_mut::<i64>("counter")
+        .unwrap()
+        .values_mut()
+    {
         *value *= 2;
     }
 }
 
 fn add(_: &[Entity], components: &mut Components, _: f64) {
-    for value in components.column_mut::<i64>("counter").unwrap().values_mut() {
+    for value in components
+        .column_mut::<i64>("counter")
+        .unwrap()
+        .values_mut()
+    {
         *value += 1;
     }
 }

@@ -6,8 +6,8 @@ pub use axiom_input::{
     Action, ActionMap, ActionValue, Binding, ControlValue, InputPlugin, InputState,
 };
 pub use axiom_runtime::{
-    Column, Component, ComponentKind, Components, Entity, RuntimePlugin, SystemFn, SystemSpec, World,
-    FIXED_DT,
+    Column, Component, ComponentKind, Components, Entity, RuntimePlugin, SystemFn, SystemSpec,
+    World, FIXED_DT,
 };
 use serde_json::json;
 

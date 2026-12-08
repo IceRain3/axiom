@@ -197,9 +197,7 @@ impl World {
             if candidate.iter().any(|system| system.name == spec.name)
                 || spec.after.len().saturating_add(spec.before.len()) > MAX_SYSTEMS
             {
-                return Err(Error(
-                    "duplicate system or dependency limit reached".into(),
-                ));
+                return Err(Error("duplicate system or dependency limit reached".into()));
             }
             candidate.push(System {
                 name: spec.name.into(),

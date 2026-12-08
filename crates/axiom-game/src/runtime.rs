@@ -69,11 +69,7 @@ impl<'a> GamePlugin<'a> {
         }
     }
 
-    pub fn with_setup(
-        scene: &'a Scene,
-        rules: &'a Rules,
-        configure: &'a SetupFn<'a>,
-    ) -> Self {
+    pub fn with_setup(scene: &'a Scene, rules: &'a Rules, configure: &'a SetupFn<'a>) -> Self {
         Self {
             scene,
             rules,
@@ -321,9 +317,8 @@ mod tests {
         })
         .unwrap();
         let id = runtime.game().entity_for_node(rules.player).unwrap();
-        let read = |runtime: &GameRuntime| {
-            runtime.game().world().get_component(id, "health").unwrap()
-        };
+        let read =
+            |runtime: &GameRuntime| runtime.game().world().get_component(id, "health").unwrap();
         assert_eq!(read(&runtime), json!(100));
         runtime.advance(FIXED_DT).unwrap();
         assert_eq!(read(&runtime), json!(99));
@@ -332,10 +327,12 @@ mod tests {
         runtime.advance(FIXED_DT).unwrap();
         assert_eq!(read(&runtime), json!(99));
         runtime.shutdown().unwrap();
-        assert!(GameRuntime::with_setup(&scene, &rules, movement_map(), |setup| {
-            setup.insert_component(999_999, "health", 10_i64)
-        })
-        .is_err());
+        assert!(
+            GameRuntime::with_setup(&scene, &rules, movement_map(), |setup| {
+                setup.insert_component(999_999, "health", 10_i64)
+            })
+            .is_err()
+        );
     }
 
     #[test]
