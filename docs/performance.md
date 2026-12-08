@@ -103,3 +103,11 @@ cargo run -p axiom-project --features verification --release --example verify_co
 ```
 
 This executable measures each fixed tick of the bundled Gate project across two deterministic replay rounds. CPU samples include Application advancement, input, physics, native systems, sampled contacts, game rules, object animation, game audio sync plus 800 stereo PCM frames, CPU mesh skinning and render extraction. Project/asset loading, file I/O, GPU uploads, actual GPU rendering, audio output, and post-sample hash verification are outside the timed interval. Reports p50/p95/p99/max in microseconds. The example is also a Cargo test with the verification feature. CI executes the release variant on its three platforms; runner timings are not local hardware budgets or general performance guarantees.
+
+## Core workload suite (v0.68)
+
+```powershell
+cargo run -p axiom-project --release --example core_bench
+```
+
+CSV output: workload, count, logical_payload_bytes, samples, p50_us, p95_us, p99_us, max_us. Each case warms up for 10 operations then measures 80 samples, without a timing threshold. Nearest lower rank is used for percentiles. ECS join uses 10% coverage at 1k/10k/100k entities. Physics covers 100/256/1000 resting spheres on one static floor, including sampled contact tracking; the larger workload is a raw World, not the 256-body Game cap. Native visual extraction advances a playerless GameRuntime, updates typed rotations and extracts all 100/1000/4096 spawned meshes without GPU. Asset case repeatedly decodes and unloads one bundled manifest, with OS file cache effects. Each workload checks actual result counts or cache ownership and fails on mismatch. Setup is outside the timing; asset I/O is intentionally included only in asset decode. The logical byte column estimates dense value and ID storage or decoded payload, excluding strings, maps, spare capacity, checkpoints, scratch, allocator/driver overhead and GPU resources. Linux additionally prints process VmRSS and VmHWM from procfs when available, after all workloads; not a per-case allocation trace. No allocation counts or physical GPU times are inferred. CI runner timing is diagnostic only; compare repeat runs on the same local build, CPU, GPU and settings before establishing regression budgets.

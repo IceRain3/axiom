@@ -29,3 +29,4 @@ jobs:
       - run: cargo build -p axiom-editor --features desktop
       - run: cargo run -p axiom-project --features verification --release --example verify_core
       - run: cargo run -p axiom-project --release --example native_arena
+      - run: cargo run -p axiom-project --release --example core_bench
