@@ -1,5 +1,7 @@
 //! Authoring host contracts. Project data is independent of its UI provider.
-use axiom_core::{Application, Composition, Error, Plugin, PluginContext, Provider, Requirement, Result};
+use axiom_core::{
+    Application, Composition, Error, Plugin, PluginContext, Provider, Requirement, Result,
+};
 use axiom_project::Project;
 use axiom_scene::{Document, Scene};
 use std::path::{Path, PathBuf};
@@ -19,7 +21,9 @@ pub struct ProjectSession {
 }
 
 fn asset_root(root: &Path) -> Result<PathBuf> {
-    let root = root.canonicalize().map_err(|error| Error(error.to_string()))?;
+    let root = root
+        .canonicalize()
+        .map_err(|error| Error(error.to_string()))?;
     if !root.is_dir() {
         return Err(Error("asset root must be a directory".into()));
     }
@@ -30,30 +34,52 @@ impl ProjectSession {
     pub fn new(root: &Path) -> Result<Self> {
         let root = asset_root(root)?;
         let project = Project::from_scene(&root, &Scene::new(Document::default())?, None, None)?;
-        Ok(Self { project, root, path: None })
+        Ok(Self {
+            project,
+            root,
+            path: None,
+        })
     }
 
-    pub fn project(&self) -> &Project { &self.project }
-    pub fn root(&self) -> &Path { &self.root }
-    pub fn path(&self) -> Option<&Path> { self.path.as_deref() }
+    pub fn project(&self) -> &Project {
+        &self.project
+    }
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+    pub fn path(&self) -> Option<&Path> {
+        self.path.as_deref()
+    }
 
     /// Validate the complete candidate and its real assets before publication.
     pub fn open(&mut self, path: &Path, root: &Path) -> Result<()> {
         let root = asset_root(root)?;
-        let path = path.canonicalize().map_err(|error| Error(error.to_string()))?;
+        let path = path
+            .canonicalize()
+            .map_err(|error| Error(error.to_string()))?;
         let project = Project::load(&path)?;
         project.validate_assets(&root)?;
-        *self = Self { project, root, path: Some(path) };
+        *self = Self {
+            project,
+            root,
+            path: Some(path),
+        };
         Ok(())
     }
 
     /// First-shell save uses the engine's non-overwriting snapshot contract.
     /// The active path changes only after a successful new-file save.
     pub fn save_new(&mut self, path: &Path) -> Result<()> {
-        let parent = path.parent().filter(|parent| !parent.as_os_str().is_empty())
+        let parent = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
             .unwrap_or_else(|| Path::new("."));
-        let parent = parent.canonicalize().map_err(|error| Error(error.to_string()))?;
-        let name = path.file_name().ok_or_else(|| Error("missing project filename".into()))?;
+        let parent = parent
+            .canonicalize()
+            .map_err(|error| Error(error.to_string()))?;
+        let name = path
+            .file_name()
+            .ok_or_else(|| Error("missing project filename".into()))?;
         let path = parent.join(name);
         let assets = self.project.validate_assets(&self.root)?;
         self.project.save_new(&path, &assets)?;
@@ -64,7 +90,9 @@ impl ProjectSession {
 
 struct ProjectProvider<'a>(&'a Path);
 impl Plugin for ProjectProvider<'_> {
-    fn name(&self) -> &'static str { PROJECT_ROLE }
+    fn name(&self) -> &'static str {
+        PROJECT_ROLE
+    }
     fn build(&self, context: &mut PluginContext) -> Result<()> {
         context.service(ProjectSession::new(self.0)?)
     }
@@ -79,9 +107,16 @@ pub struct UiDriver {
 
 pub fn build(root: &Path, replacement: Option<Provider<'_>>) -> Result<Application> {
     let mut composition = Composition::new();
-    composition.require(Requirement::new(PROJECT_ROLE, PROJECT_REVISION))?
+    composition
+        .require(Requirement::new(PROJECT_ROLE, PROJECT_REVISION))?
         .require(Requirement::new(UI_ROLE, UI_REVISION))?
-        .select(Provider::new(ProjectProvider(root), PROJECT_REVISION, "native_project", 1, &[])?)?
+        .select(Provider::new(
+            ProjectProvider(root),
+            PROJECT_REVISION,
+            "native_project",
+            1,
+            &[],
+        )?)?
         .select(crate::system_ui::provider()?)?;
     if let Some(replacement) = replacement {
         if replacement.info().role != UI_ROLE {
@@ -98,7 +133,10 @@ pub fn build(root: &Path, replacement: Option<Provider<'_>>) -> Result<Applicati
 
 pub fn run(root: PathBuf, replacement: Option<Provider<'_>>) -> Result<()> {
     let mut app = build(&root, replacement)?;
-    let driver = *app.engine().services().get::<UiDriver>()
+    let driver = *app
+        .engine()
+        .services()
+        .get::<UiDriver>()
         .ok_or_else(|| Error("missing UI driver".into()))?;
     app.start()?;
     let result = (driver.run)(&mut app);
@@ -116,13 +154,19 @@ mod tests {
     struct Temp(PathBuf);
     impl Temp {
         fn new() -> Self {
-            let path = std::env::temp_dir().join(format!("axiom-shell-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+            let path = std::env::temp_dir().join(format!(
+                "axiom-shell-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
             std::fs::create_dir(&path).unwrap();
             Self(path)
         }
     }
     impl Drop for Temp {
-        fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
     }
 
     #[test]
@@ -143,19 +187,31 @@ mod tests {
         fresh.open(&path, &root.0).unwrap();
         assert_eq!(fresh.project().version, 1);
         fresh.save_new(&root.0.join("copy.axiom.json")).unwrap();
-        assert_eq!(std::fs::read(root.0.join("copy.axiom.json")).unwrap(), bytes);
+        assert_eq!(
+            std::fs::read(root.0.join("copy.axiom.json")).unwrap(),
+            bytes
+        );
     }
 
     struct CustomUi;
     impl Plugin for CustomUi {
-        fn name(&self) -> &'static str { UI_ROLE }
-        fn dependencies(&self) -> &'static [&'static str] { &[PROJECT_ROLE] }
+        fn name(&self) -> &'static str {
+            UI_ROLE
+        }
+        fn dependencies(&self) -> &'static [&'static str] {
+            &[PROJECT_ROLE]
+        }
         fn build(&self, context: &mut PluginContext) -> Result<()> {
-            context.service(UiDriver { run: |app| {
-                assert!(app.engine().services().get::<ProjectSession>().is_some());
-                assert_eq!(app.engine().role(UI_ROLE).unwrap().implementation, "test_ui");
-                Ok(())
-            }})
+            context.service(UiDriver {
+                run: |app| {
+                    assert!(app.engine().services().get::<ProjectSession>().is_some());
+                    assert_eq!(
+                        app.engine().role(UI_ROLE).unwrap().implementation,
+                        "test_ui"
+                    );
+                    Ok(())
+                },
+            })
         }
     }
 
@@ -163,10 +219,15 @@ mod tests {
     fn native_ui_provider_is_replaceable_without_changing_project_service() {
         let root = Temp::new();
         let app = build(&root.0, None).unwrap();
-        assert_eq!(app.engine().role(UI_ROLE).unwrap().implementation, "system_ui");
-        let replacement = Provider::new(CustomUi, UI_REVISION, "test_ui", 1, UI_REQUIREMENTS).unwrap();
+        assert_eq!(
+            app.engine().role(UI_ROLE).unwrap().implementation,
+            "system_ui"
+        );
+        let replacement =
+            Provider::new(CustomUi, UI_REVISION, "test_ui", 1, UI_REQUIREMENTS).unwrap();
         run(root.0.clone(), Some(replacement)).unwrap();
-        let incompatible = Provider::new(CustomUi, UI_REVISION + 1, "test_ui", 1, UI_REQUIREMENTS).unwrap();
+        let incompatible =
+            Provider::new(CustomUi, UI_REVISION + 1, "test_ui", 1, UI_REQUIREMENTS).unwrap();
         assert!(build(&root.0, Some(incompatible)).is_err());
     }
 }
