@@ -47,7 +47,7 @@ The position will be approximately [60, 0]. See [the local protocol](docs/protoc
 
 ## Development status
 
-**Pre-alpha / v0.59 Desktop Gamepad Input.** The engine now has a model-independent agent session loop, exact command permissions, filtered context, event logs, independent finish checks and a replaceable model interface. An optional HTTP adapter supports compatible Chat Completions endpoints. The runtime and core have no model dependency.
+**Pre-alpha / v0.60 Native glTF Skin Import.** The engine now has a model-independent agent session loop, exact command permissions, filtered context, event logs, independent finish checks and a replaceable model interface. An optional HTTP adapter supports compatible Chat Completions endpoints. The runtime and core have no model dependency.
 
 Try the scripted agent offline (PowerShell):
 
@@ -287,4 +287,10 @@ Optional physical controller support:
 
 ```powershell
 cargo run -p axiom-project --features desktop-gamepad --release --example play_project -- --gamepad
+```
+
+Import and display the bundled skinned glTF fixture in the standalone Gate host:
+
+```powershell
+cargo run -p axiom-project --features desktop-gltf-skin --release --example play_project -- --gltf-skin assets/gltf/skin.gltf 2 0
 ```

@@ -1,7 +1,7 @@
 //! Bounded host-side static glTF/GLB conversion to native Axiom scene bundles.
 use crate::{
-    decode_mesh, decode_texture, import, Manifest, NormalMap, PbrMaterial, MAX_ASSETS, MAX_INDICES,
-    MAX_VERTICES,
+    decode_mesh, decode_texture, import, Asset, Manifest, Mesh, NormalMap, PbrMaterial, Texture,
+    Vertex, MAX_ASSETS, MAX_INDICES, MAX_VERTICES,
 };
 use axiom_core::{Error, Result};
 use axiom_scene::{Document, Node, Scene, Transform, MAX_NODES};
@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::fs;
 use std::io::Write as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 const MAX_INPUT: u64 = 64 * 1024 * 1024;
 const MAX_OUTPUT: usize = 64 * 1024 * 1024;
@@ -134,7 +134,8 @@ fn image_bytes(root: &Path, buffers: &[Vec<u8>], image: gltf::Image<'_>) -> Resu
     }
 }
 
-fn native_transform(node: &gltf::Node<'_>) -> Result<Transform> {
+/// Convert a glTF local transform without silently discarding scale or shear.
+pub fn native_transform(node: &gltf::Node<'_>) -> Result<Transform> {
     let source = Mat4::from_cols_array_2d(&node.transform().matrix());
     if !source.is_finite() || source.determinant() <= 0.0 {
         return Err(error(format!(
@@ -162,6 +163,128 @@ fn native_transform(node: &gltf::Node<'_>) -> Result<Transform> {
         )));
     }
     Ok(native)
+}
+
+/// Bounded, root-confined source for native importers. Preserves vertex
+/// indices rather than passing through OBJ's vertex remapping.
+pub struct GltfSource {
+    root: PathBuf,
+    document: gltf::Document,
+    buffers: Vec<Vec<u8>>,
+}
+
+impl GltfSource {
+    pub fn open(path: &Path) -> Result<Self> {
+        let path = path.canonicalize().map_err(import::io_error)?;
+        let root = path.parent().ok_or_else(|| error("missing source directory"))?.to_path_buf();
+        let mut gltf = gltf::Gltf::from_slice(&import::read(&path, MAX_INPUT)?)
+            .map_err(|error| Error(error.to_string()))?;
+        if gltf.extensions_required().next().is_some() {
+            return Err(error("required glTF extensions are not supported"));
+        }
+        let buffers = load_buffers(&root, &gltf.document, gltf.blob.take())?;
+        for accessor in gltf.accessors() {
+            if accessor.sparse().is_some() {
+                return Err(error("sparse glTF accessors are not supported"));
+            }
+            let view = accessor.view().ok_or_else(|| error("missing glTF accessor view"))?;
+            let stride = view.stride().unwrap_or(accessor.size());
+            let end = accessor.count().checked_sub(1)
+                .and_then(|count| count.checked_mul(stride))
+                .and_then(|length| length.checked_add(accessor.size()))
+                .and_then(|length| length.checked_add(accessor.offset()));
+            if stride < accessor.size() || end.is_none_or(|end| end > view.length()) {
+                return Err(error("glTF accessor exceeds buffer view"));
+            }
+        }
+        Ok(Self { root, document: gltf.document, buffers })
+    }
+
+    pub fn document(&self) -> &gltf::Document {
+        &self.document
+    }
+
+    pub fn buffers(&self) -> &[Vec<u8>] {
+        &self.buffers
+    }
+
+    /// Decode one opaque triangle primitive directly into native buffers.
+    /// The caller imports its skin data separately using the same indices.
+    pub fn primitive_asset(&self, primitive: gltf::Primitive<'_>) -> Result<Asset> {
+        if primitive.mode() != gltf::mesh::Mode::Triangles
+            || primitive.morph_targets().next().is_some()
+            || primitive.attributes().any(|(_, accessor)| accessor.count() > MAX_VERTICES)
+            || primitive.indices().is_some_and(|accessor| accessor.count() > MAX_INDICES)
+        {
+            return Err(error("unsupported glTF primitive or geometry limit"));
+        }
+        let material = primitive.material();
+        let pbr = material.pbr_metallic_roughness();
+        if material.alpha_mode() != gltf::material::AlphaMode::Opaque
+            || material.double_sided()
+            || pbr.metallic_roughness_texture().is_some()
+            || material.occlusion_texture().is_some()
+            || material.emissive_texture().is_some()
+        {
+            return Err(error("unsupported glTF material for native skin"));
+        }
+        let base = pbr.base_color_texture();
+        let normal = material.normal_texture();
+        if base.as_ref().is_some_and(|info| info.tex_coord() != 0)
+            || normal.as_ref().is_some_and(|info| info.tex_coord() != 0)
+        {
+            return Err(error("only TEXCOORD_0 textures are supported"));
+        }
+        let reader = primitive.reader(|buffer| self.buffers.get(buffer.index()).map(Vec::as_slice));
+        let positions: Vec<_> = reader.read_positions().ok_or_else(|| error("missing POSITION"))?.collect();
+        let normals: Vec<_> = reader.read_normals().ok_or_else(|| error("missing NORMAL"))?.collect();
+        let uv: Vec<_> = if let Some(uv) = reader.read_tex_coords(0) {
+            uv.into_f32().collect()
+        } else if base.is_some() || normal.is_some() {
+            return Err(error("textured primitive requires TEXCOORD_0"));
+        } else {
+            vec![[0.0; 2]; positions.len()]
+        };
+        let indices: Vec<_> = reader.read_indices().map_or_else(
+            || (0..positions.len() as u32).collect(), |indices| indices.into_u32().collect()
+        );
+        if positions.is_empty() || normals.len() != positions.len() || uv.len() != positions.len()
+            || indices.is_empty() || indices.len() > MAX_INDICES || !indices.len().is_multiple_of(3)
+            || indices.iter().any(|&index| index as usize >= positions.len())
+            || positions.iter().flatten().chain(normals.iter().flatten()).chain(uv.iter().flatten())
+                .any(|value| !value.is_finite() || value.abs() > 1e6)
+            || normals.iter().any(|normal| Vec3::from_array(*normal).length_squared() < 1e-8)
+        {
+            return Err(error("invalid glTF geometry"));
+        }
+        let mesh = Mesh {
+            vertices: positions.into_iter().zip(normals).zip(uv).map(|((position, normal), uv)| Vertex { position, normal, uv }).collect(),
+            indices,
+        };
+        let texture = if let Some(base) = base {
+            decode_texture(&image_bytes(&self.root, &self.buffers, base.texture().source())?)?
+        } else {
+            Texture::white()
+        };
+        let (normal_texture, normal_map) = if let Some(normal) = normal {
+            let texture = decode_texture(&image_bytes(&self.root, &self.buffers, normal.texture().source())?)?;
+            let settings = NormalMap { texture: "<imported>".into(), strength: normal.scale(), flip_y: false };
+            settings.validate()?;
+            (Some(texture), Some(settings))
+        } else {
+            (None, None)
+        };
+        let pbr = PbrMaterial { metallic: pbr.metallic_factor(), roughness: pbr.roughness_factor().max(0.045), emissive: material.emissive_factor() };
+        pbr.validate()?;
+        let tint = material.pbr_metallic_roughness().base_color_factor();
+        if tint.iter().any(|value| !(0.0..=1.0).contains(value)) {
+            return Err(error("invalid glTF base color factor"));
+        }
+        Ok(Asset {
+            mesh, texture, normal_texture,
+            material: Manifest { mesh: "<imported>".into(), texture: "<imported>".into(), tint, pbr: Some(pbr), normal_map },
+        })
+    }
 }
 
 struct Builder<'a> {

@@ -38,6 +38,7 @@ pub struct SkinPlayer {
     pose: RuntimePose,
     duration: f32,
     joints: Vec<Joint>,
+    mesh_inverse: Mat4,
     influences: Vec<Influence>,
     bind: Vec<Vertex>,
     vertices: Vec<Vertex>,
@@ -45,7 +46,34 @@ pub struct SkinPlayer {
 }
 
 impl SkinPlayer {
-    pub fn new(mesh: &Mesh, rig: &Scene, clip: Clip, mut skin: SkinDefinition) -> Result<Self> {
+    pub fn new(mesh: &Mesh, rig: &Scene, clip: Clip, skin: SkinDefinition) -> Result<Self> {
+        Self::build(mesh, rig, clip, skin, Mat4::IDENTITY, None)
+    }
+
+    /// Source inverse binds map mesh-local vertices into joint space.
+    /// mesh_inverse maps the sampled rig world into the static mesh space.
+    pub fn with_inverse_binds(
+        mesh: &Mesh,
+        rig: &Scene,
+        clip: Clip,
+        skin: SkinDefinition,
+        mesh_inverse: Mat4,
+        inverse_binds: &[Mat4],
+    ) -> Result<Self> {
+        if inverse_binds.len() != skin.joints.len() {
+            return Err(Error("inverse bind count mismatch".into()));
+        }
+        Self::build(mesh, rig, clip, skin, mesh_inverse, Some(inverse_binds))
+    }
+
+    fn build(
+        mesh: &Mesh,
+        rig: &Scene,
+        clip: Clip,
+        mut skin: SkinDefinition,
+        mesh_inverse: Mat4,
+        inverse_binds: Option<&[Mat4]>,
+    ) -> Result<Self> {
         if mesh.vertices.is_empty()
             || mesh.vertices.len() > MAX_VERTICES
             || mesh.vertices.len() != skin.influences.len()
@@ -54,14 +82,18 @@ impl SkinPlayer {
         {
             return Err(Error("invalid skin dimensions".into()));
         }
+        if !valid_matrix(mesh_inverse) {
+            return Err(Error("invalid mesh inverse transform".into()));
+        }
         let mut unique = BTreeSet::new();
         let mut joints = Vec::with_capacity(skin.joints.len());
-        for node in skin.joints {
+        for (index, node) in skin.joints.into_iter().enumerate() {
             if !unique.insert(node) {
                 return Err(Error("duplicate skin joint".into()));
             }
-            let inverse_bind = rig.world_matrix(node)?.inverse();
-            if !inverse_bind.is_finite() {
+            let bind = rig.world_matrix(node)?;
+            let inverse_bind = inverse_binds.map_or_else(|| bind.inverse(), |values| values[index]);
+            if !valid_matrix(inverse_bind) {
                 return Err(Error("invalid inverse bind matrix".into()));
             }
             joints.push(Joint {
@@ -98,6 +130,7 @@ impl SkinPlayer {
             pose,
             duration,
             joints,
+            mesh_inverse,
             influences: skin.influences,
             bind: mesh.vertices.clone(),
             vertices: mesh.vertices.clone(),
@@ -145,7 +178,7 @@ impl SkinPlayer {
 
     fn evaluate(&mut self) -> Result<()> {
         for joint in &mut self.joints {
-            joint.matrix = self
+            joint.matrix = self.mesh_inverse * self
                 .pose
                 .world_matrix(joint.node)
                 .ok_or_else(|| Error("missing skin joint pose".into()))?
@@ -190,6 +223,15 @@ impl SkinPlayer {
         std::mem::swap(&mut self.vertices, &mut self.scratch);
         Ok(())
     }
+}
+
+fn valid_matrix(matrix: Mat4) -> bool {
+    matrix.is_finite()
+        && matrix.inverse().is_finite()
+        && matrix.x_axis.w.abs() < 1e-5
+        && matrix.y_axis.w.abs() < 1e-5
+        && matrix.z_axis.w.abs() < 1e-5
+        && (matrix.w_axis.w - 1.0).abs() < 1e-5
 }
 
 fn valid_vertex(vertex: &Vertex) -> bool {

@@ -348,6 +348,34 @@ impl DesktopGame {
         }
     }
 
+    /// Replace an authored asset batch with a directly imported skinned
+    /// glTF primitive, retaining game node placement and independent physics.
+    #[cfg(feature = "gltf-skin")]
+    pub fn with_imported_skin(
+        mut self,
+        asset_path: &str,
+        imported: axiom_animation::gltf_skin::ImportedSkin,
+    ) -> Result<Self> {
+        let result = (|| {
+            let batch = self.batches.get_mut(asset_path)
+                .filter(|batch| batch.asset.is_some())
+                .ok_or_else(|| Error("unknown authored skin asset".into()))?;
+            let player = imported.player()?;
+            let settings = MaterialSettings::from_manifest(&imported.asset.material);
+            settings.validate(imported.asset.normal_texture.is_some())?;
+            batch.asset = Some(Arc::new(imported.asset));
+            batch.settings = settings;
+            batch.skin = Some(player);
+            batch.skin_stamp = None;
+            Ok(())
+        })();
+        if let Err(error) = result {
+            let _ = self.runtime.shutdown();
+            return Err(error);
+        }
+        Ok(self)
+    }
+
     /// Run the native desktop event loop on the calling thread.
     pub fn run(mut self) -> Result<()> {
         let result = EventLoop::new()

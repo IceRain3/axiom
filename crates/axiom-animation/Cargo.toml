@@ -8,6 +8,7 @@ repository.workspace = true
 [features]
 default = []
 skin = ["dep:axiom-assets"]
+gltf-skin = ["skin", "axiom-assets/gltf-import", "dep:gltf"]
 
 [dependencies]
 axiom-assets = { workspace = true, optional = true }
@@ -16,3 +17,4 @@ axiom-scene.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 glam = "0.29"
+gltf = { version = "1.4", default-features = false, features = ["utils", "names"], optional = true }

@@ -59,3 +59,16 @@ cargo run -p axiom-project --features desktop-audio --release --example play_pro
 ```
 
 The integrated Gate fixture deforms the key mesh until collection and restores it at reset. Tests cover inverse-bind and weighted rotation, normal transformation, UV preservation, buffer reuse, validation and bounds. Actual GPU upload and visible deformation are hardware acceptance checks.
+
+## Native glTF skin import (v0.60)
+
+Enable axiom-animation/gltf-skin. gltf_skin::load takes a host-selected glTF/GLB path, zero-based mesh node index and animation index. The bounded source reader confines external files to the source directory, checks buffer/accessor bounds and rejects sparse accessors and required extensions. Geometry is decoded directly into native indexed buffers without OBJ conversion, preserving the vertex-to-weight mapping. The skin uses explicit source inverse bind matrices (identity when omitted) and the static inverse mesh-node world transform. SkinPlayer evaluates the imported joint pose in mesh-local space. One opaque, single-sided triangle primitive, four influences, uniform positive local scale, selected LINEAR or STEP animation are supported. Channels targeting the same node must share times and interpolation; animated mesh ancestry, morphs, cubic channels and unsupported material texture channels are rejected explicitly. Optional base/normal textures and scalar PBR are supported. Vertex colors/tangents are not imported.
+
+The optional DesktopGame::with_imported_skin replaces one authored asset batch and its material with imported in-memory data. Node placement and physics remain those of the authored game. Every instance of the batch shares a pose. The original static converter is unchanged; this is not yet a persisted multi-primitive glTF project package.
+
+```powershell
+cargo test -p axiom-animation --features gltf-skin
+cargo run -p axiom-project --features desktop-gltf-skin --release --example play_project -- --gltf-skin assets/gltf/skin.gltf 2 0
+```
+
+The original bundled fixture verifies joint index/weight preservation, inverse bind and rotation deformation. Real GPU rendering and larger Blender-exported assets require hardware acceptance.

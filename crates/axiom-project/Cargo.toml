@@ -10,6 +10,7 @@ default = []
 desktop = ["axiom-game/desktop", "axiom-render/gpu"]
 desktop-audio = ["desktop", "axiom-game/device-audio"]
 desktop-gamepad = ["desktop", "axiom-game/gamepad"]
+desktop-gltf-skin = ["desktop", "axiom-game/gltf-skin", "axiom-animation/gltf-skin"]
 verification = ["axiom-game/audio", "axiom-animation/skin"]
 
 [dependencies]

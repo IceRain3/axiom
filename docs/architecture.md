@@ -199,3 +199,7 @@ The native host validates saved ECS, rule progression and pose against the same 
 ## Desktop gamepad adapter (v0.59)
 
 The optional gilrs adapter runs only at the desktop host boundary, stages normalized controls into existing InputState and leaves the fixed game lifecycle unchanged. The host selects one connected controller and validates exclusive slot mappings; device initialization is explicit. No physical input backend is required by headless builds.
+
+## Native glTF skin import (v0.60)
+
+Optional native source import preserves indexed geometry, source joint weights and inverse binds, compiling a selected supported glTF animation into the existing typed clip and pose pipeline. Desktop host replacement is explicit and preserves authored gameplay transforms and colliders. No editor or model dependency. Import restrictions are documented in animation.md.

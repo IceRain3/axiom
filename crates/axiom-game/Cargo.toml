@@ -12,6 +12,7 @@ device-audio = ["audio", "axiom-audio/output"]
 desktop = ["dep:axiom-assets", "dep:axiom-render", "dep:winit", "dep:pollster", "axiom-animation/skin"]
 
 gamepad = ["desktop", "dep:gilrs"]
+gltf-skin = ["desktop", "axiom-animation/gltf-skin"]
 
 [dependencies]
 axiom-core.workspace = true

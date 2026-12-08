@@ -228,3 +228,7 @@ The roster, replacement contracts and lifecycle policy are planned, not implemen
 ## Desktop gamepad input (v0.59)
 - [x] Optional native gilrs adapter, hotplug selection, validated keyboard/mouse/controller slot isolation, signed axes and button edges.
 - [ ] Physical controller acceptance, multiple simultaneous players and persisted device profiles.
+
+## Native glTF skin import (v0.60)
+- [x] Root-confined glTF/GLB source reader, direct indexed native skinned geometry/materials, explicit inverse binds, selected LINEAR/STEP transform animation and desktop batch binding.
+- [ ] Multi-primitive skin assets, independent channel timelines/mixed interpolation, cubic channels, GPU palette skinning, persistent imported project packages.

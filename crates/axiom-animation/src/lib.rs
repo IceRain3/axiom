@@ -3,6 +3,8 @@
 
 mod blend;
 mod commands;
+#[cfg(feature = "gltf-skin")]
+pub mod gltf_skin;
 mod runtime;
 #[cfg(feature = "skin")]
 pub mod skin;
