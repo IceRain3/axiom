@@ -187,7 +187,7 @@ impl Builder {
         } else {
             [0., 0., sign]
         };
-        let point = |x, y| {
+        let point = |x: f32, y: f32| {
             if horizontal {
                 [x, height, -y]
             } else {
