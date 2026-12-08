@@ -61,7 +61,11 @@ fn run(app: &mut Application) -> Result<()> {
         app,
         builder,
         ui: Menu::default(),
-        panels: Panels { hierarchy, inspector, explorer },
+        panels: Panels {
+            hierarchy,
+            inspector,
+            explorer,
+        },
         main_window: None,
         settings_window: None,
         object_window: None,
@@ -220,7 +224,9 @@ impl Menu {
                     };
                     self.build_job = None;
                 }
-                Err(std::sync::mpsc::TryRecvError::Empty) => ctx.request_repaint_after(Duration::from_millis(100)),
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    ctx.request_repaint_after(Duration::from_millis(100))
+                }
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                     self.status = "Сборка прервана".into();
                     self.build_job = None;
@@ -238,7 +244,13 @@ impl Menu {
                         self.file = Some(FileDialog::new(FileMode::Save, session));
                         ui.close_menu();
                     }
-                    if ui.add_enabled(builder.is_some() && self.build_job.is_none(), egui::Button::new("Собрать проект")).clicked() {
+                    if ui
+                        .add_enabled(
+                            builder.is_some() && self.build_job.is_none(),
+                            egui::Button::new("Собрать проект"),
+                        )
+                        .clicked()
+                    {
                         if let Some(driver) = builder {
                             match (driver.start)(session) {
                                 Ok(job) => {

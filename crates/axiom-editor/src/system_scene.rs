@@ -4,7 +4,6 @@ use crate::viewport::{project, Bounds, Ray};
 use axiom_assets::AssetStore;
 use axiom_core::{Error, Plugin, PluginContext, Provider, Requirement, Result};
 use axiom_game::runtime::GameRuntime;
-use std::time::{Duration, Instant};
 use axiom_render::{
     gpu3d::Renderer3d,
     scene3d::{Camera3d, Instance3d},
@@ -14,6 +13,7 @@ use glam::{Mat4, Vec2, Vec3};
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use winit::window::Window;
 
 pub const SCENE_ROLE: &str = "scene_view";
@@ -243,7 +243,8 @@ impl Viewport {
                 Bounds::from_positions(asset.mesh.vertices.iter().map(|vertex| vertex.position))
                     .ok_or_else(|| Error("invalid scene mesh bounds".into()))?;
             loaded.insert(path.as_str(), (handle, settings.tint, bounds));
-            self.asset_handles.insert(path.clone(), (handle, settings.tint));
+            self.asset_handles
+                .insert(path.clone(), (handle, settings.tint));
         }
         for (node, matrix) in scene.iter() {
             if project.empty_nodes.contains(&node.id) {
@@ -276,7 +277,11 @@ impl Viewport {
             ],
             ..Default::default()
         };
-        self.preview = Some(Preview { runtime, last: Instant::now(), camera });
+        self.preview = Some(Preview {
+            runtime,
+            last: Instant::now(),
+            camera,
+        });
         Ok(())
     }
 
@@ -288,7 +293,10 @@ impl Viewport {
     }
 
     fn advance_preview(&mut self, ui: &egui::Ui, response: &egui::Response) -> Result<()> {
-        let preview = self.preview.as_mut().ok_or_else(|| Error("preview not active".into()))?;
+        let preview = self
+            .preview
+            .as_mut()
+            .ok_or_else(|| Error("preview not active".into()))?;
         let now = Instant::now();
         let dt = now.duration_since(preview.last).as_secs_f64();
         preview.last = now;
@@ -296,9 +304,14 @@ impl Viewport {
         if active && ui.input(|input| input.key_pressed(egui::Key::R)) {
             preview.runtime.reset()?;
         }
-        for (slot, key) in [egui::Key::A, egui::Key::D, egui::Key::W, egui::Key::S].into_iter().enumerate() {
+        for (slot, key) in [egui::Key::A, egui::Key::D, egui::Key::W, egui::Key::S]
+            .into_iter()
+            .enumerate()
+        {
             let down = active && ui.input(|input| input.key_down(key));
-            preview.runtime.set_control(slot as u16, if down { 1.0 } else { 0.0 })?;
+            preview
+                .runtime
+                .set_control(slot as u16, if down { 1.0 } else { 0.0 })?;
         }
         preview.runtime.advance(dt)?;
         for batch in self.batches.values_mut() {
@@ -306,7 +319,10 @@ impl Viewport {
         }
         for object in preview.runtime.game().render_objects() {
             let (handle, tint) = match object.asset {
-                Some(path) => *self.asset_handles.get(path).ok_or_else(|| Error("missing preview asset".into()))?,
+                Some(path) => *self
+                    .asset_handles
+                    .get(path)
+                    .ok_or_else(|| Error("missing preview asset".into()))?,
                 None => (0, [1.0; 4]),
             };
             let color = std::array::from_fn(|i| object.tint[i] * tint[i]);
@@ -346,13 +362,21 @@ impl SceneView for Viewport {
                 }
                 if let Some(preview) = &self.preview {
                     let game = preview.runtime.game();
-                    ui.label(format!("{}/{}{}", game.score(), game.target(), if game.won() { " — Victory" } else { "" }));
+                    ui.label(format!(
+                        "{}/{}{}",
+                        game.score(),
+                        game.target(),
+                        if game.won() { " — Victory" } else { "" }
+                    ));
                 }
             } else {
                 ui.checkbox(&mut self.grid, "Grid");
                 if ui.button("Play").clicked() {
                     match self.begin_preview(session) {
-                        Ok(()) => { self.error.clear(); started = true; }
+                        Ok(()) => {
+                            self.error.clear();
+                            started = true;
+                        }
                         Err(error) => self.error = error.to_string(),
                     }
                 }
@@ -483,13 +507,12 @@ impl SceneView for Viewport {
         if self.grid && self.preview.is_none() {
             batches.push((0, self.grid_instances.as_slice()));
         }
-        let camera = self.preview.as_ref().map_or_else(|| self.orbit.camera(), |preview| preview.camera);
-        self.renderer.render_with_overlay(
-            &batches,
-            &camera,
-            [x, y, right - x, bottom - y],
-            overlay,
-        )
+        let camera = self
+            .preview
+            .as_ref()
+            .map_or_else(|| self.orbit.camera(), |preview| preview.camera);
+        self.renderer
+            .render_with_overlay(&batches, &camera, [x, y, right - x, bottom - y], overlay)
     }
 }
 

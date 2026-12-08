@@ -230,7 +230,9 @@ impl Project {
     pub fn start_portable_game(&self, root: &Path) -> Result<GameRuntime> {
         match self.rules.as_ref().map(|rules| rules.version) {
             Some(1 | 2) => self.start_game(root),
-            Some(_) => Err(Error("native game rules require a custom linked player".into())),
+            Some(_) => Err(Error(
+                "native game rules require a custom linked player".into(),
+            )),
             None => Err(Error("project has no game rules".into())),
         }
     }

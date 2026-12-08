@@ -5,7 +5,9 @@ use axiom_project::Project;
 
 fn main() -> Result<()> {
     let exe = std::env::current_exe().map_err(|error| Error(error.to_string()))?;
-    let directory = exe.parent().ok_or_else(|| Error("missing executable directory".into()))?;
+    let directory = exe
+        .parent()
+        .ok_or_else(|| Error("missing executable directory".into()))?;
     let root = directory.join("assets");
     let project = Project::load(&directory.join("project.axiom.json"))?;
     let mut runtime = project.start_portable_game(&root)?;

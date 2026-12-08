@@ -448,7 +448,9 @@ pub fn build_with_authoring_plugins(
         ));
     }
     if engine.services().get::<BuilderDriver>().is_none() {
-        return Err(Error("builder provider did not register BuilderDriver".into()));
+        return Err(Error(
+            "builder provider did not register BuilderDriver".into(),
+        ));
     }
     Ok(Application::new(engine))
 }
@@ -746,7 +748,9 @@ mod tests {
             .get_mut::<PluginSettings>()
             .unwrap();
         assert_eq!(settings.entries().len(), 9);
-        assert!(settings.set_enabled(crate::system_builder::BUILDER_ROLE, false).is_err());
+        assert!(settings
+            .set_enabled(crate::system_builder::BUILDER_ROLE, false)
+            .is_err());
         assert!(settings
             .set_enabled(crate::system_inspector::INSPECTOR_ROLE, false)
             .is_err());

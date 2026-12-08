@@ -11,7 +11,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const BUILDER_ROLE: &str = "builder";
 pub const BUILDER_REVISION: u32 = 1;
-pub static BUILDER_REQUIREMENTS: [Requirement; 1] = [Requirement::new(PROJECT_ROLE, PROJECT_REVISION)];
+pub static BUILDER_REQUIREMENTS: [Requirement; 1] =
+    [Requirement::new(PROJECT_ROLE, PROJECT_REVISION)];
 
 #[derive(Clone, Copy)]
 pub struct BuilderDriver {
@@ -24,26 +25,41 @@ pub struct BuildJob {
 
 pub struct SystemBuilder;
 impl Plugin for SystemBuilder {
-    fn name(&self) -> &'static str { BUILDER_ROLE }
-    fn dependencies(&self) -> &'static [&'static str] { &[PROJECT_ROLE] }
+    fn name(&self) -> &'static str {
+        BUILDER_ROLE
+    }
+    fn dependencies(&self) -> &'static [&'static str] {
+        &[PROJECT_ROLE]
+    }
     fn build(&self, context: &mut PluginContext) -> Result<()> {
         context.service(BuilderDriver { start })
     }
 }
 
 pub fn provider() -> Result<Provider<'static>> {
-    Provider::new(SystemBuilder, BUILDER_REVISION, "system_builder", 1, &BUILDER_REQUIREMENTS)
+    Provider::new(
+        SystemBuilder,
+        BUILDER_REVISION,
+        "system_builder",
+        1,
+        &BUILDER_REQUIREMENTS,
+    )
 }
 
-fn io(error: std::io::Error) -> Error { Error(error.to_string()) }
+fn io(error: std::io::Error) -> Error {
+    Error(error.to_string())
+}
 
 fn start(session: &ProjectSession) -> Result<BuildJob> {
     let project = session.project().clone();
     let root = session.root().to_path_buf();
     let (sender, result) = mpsc::channel();
-    std::thread::Builder::new().name("axiom-build".into()).spawn(move || {
-        let _ = sender.send(build(&project, &root));
-    }).map_err(io)?;
+    std::thread::Builder::new()
+        .name("axiom-build".into())
+        .spawn(move || {
+            let _ = sender.send(build(&project, &root));
+        })
+        .map_err(io)?;
     Ok(BuildJob { result })
 }
 
@@ -71,7 +87,11 @@ fn stage(project: &Project, root: &Path, directory: &Path) -> Result<()> {
         }
     }
     for path in paths {
-        if path.as_os_str().is_empty() || path.components().any(|part| !matches!(part, Component::Normal(_))) {
+        if path.as_os_str().is_empty()
+            || path
+                .components()
+                .any(|part| !matches!(part, Component::Normal(_)))
+        {
             return Err(Error("invalid package resource path".into()));
         }
         let source = root.join(&path).canonicalize().map_err(io)?;
@@ -94,7 +114,14 @@ fn run_command(command: &mut Command, label: &str) -> Result<()> {
         let stderr = String::from_utf8_lossy(&output.stderr);
         let stdout = String::from_utf8_lossy(&output.stdout);
         let log = format!("{stderr}\n{stdout}");
-        let tail: String = log.chars().rev().take(4000).collect::<Vec<_>>().into_iter().rev().collect();
+        let tail: String = log
+            .chars()
+            .rev()
+            .take(4000)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect();
         return Err(Error(format!("{label}: {}\n{tail}", output.status)));
     }
     Ok(())
@@ -102,10 +129,16 @@ fn run_command(command: &mut Command, label: &str) -> Result<()> {
 
 fn build(project: &Project, root: &Path) -> Result<PathBuf> {
     // Trusted engine source tree, never a command or manifest chosen by the project.
-    let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().map_err(io)?;
+    let workspace = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .map_err(io)?;
     let builds = workspace.join("builds");
     std::fs::create_dir_all(&builds).map_err(io)?;
-    let stamp = SystemTime::now().duration_since(UNIX_EPOCH).map_err(|error| Error(error.to_string()))?.as_nanos();
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|error| Error(error.to_string()))?
+        .as_nanos();
     let directory = builds.join(format!("game-{}-{stamp}", std::process::id()));
     std::fs::create_dir(&directory).map_err(io)?;
     let result = (|| {
@@ -113,18 +146,40 @@ fn build(project: &Project, root: &Path) -> Result<PathBuf> {
         let target = workspace.join("target");
         let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
         run_command(
-            Command::new(cargo).current_dir(&workspace)
-                .args(["build", "--locked", "--offline", "-p", "axiom-project", "--features", "desktop", "--release", "--bin", "axiom-player", "--target-dir"])
+            Command::new(cargo)
+                .current_dir(&workspace)
+                .args([
+                    "build",
+                    "--locked",
+                    "--offline",
+                    "-p",
+                    "axiom-project",
+                    "--features",
+                    "desktop",
+                    "--release",
+                    "--bin",
+                    "axiom-player",
+                    "--target-dir",
+                ])
                 .arg(&target),
             "player build failed",
         )?;
-        let binary = if cfg!(windows) { "axiom-player.exe" } else { "axiom-player" };
+        let binary = if cfg!(windows) {
+            "axiom-player.exe"
+        } else {
+            "axiom-player"
+        };
         let executable = directory.join(if cfg!(windows) { "Game.exe" } else { "Game" });
         std::fs::copy(target.join("release").join(binary), &executable).map_err(io)?;
         for license in ["LICENSE-MIT", "LICENSE-APACHE"] {
             std::fs::copy(workspace.join(license), directory.join(license)).map_err(io)?;
         }
-        run_command(Command::new(&executable).current_dir(&directory).arg("--verify"), "package verification failed")?;
+        run_command(
+            Command::new(&executable)
+                .current_dir(&directory)
+                .arg("--verify"),
+            "package verification failed",
+        )?;
         Ok(executable)
     })();
     if result.is_err() {
@@ -141,7 +196,8 @@ mod tests {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
         let mut project = Project::load(&root.join("projects/orb-run.axiom.json")).unwrap();
         project.scene.nodes[0].name = "Unsaved player edit".into();
-        let directory = std::env::temp_dir().join(format!("axiom-builder-test-{}", std::process::id()));
+        let directory =
+            std::env::temp_dir().join(format!("axiom-builder-test-{}", std::process::id()));
         std::fs::create_dir(&directory).unwrap();
         let result = stage(&project, &root, &directory);
         let loaded = Project::load(&directory.join("project.axiom.json"));
