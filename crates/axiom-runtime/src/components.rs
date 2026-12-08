@@ -54,6 +54,12 @@ impl<T> Column<T> {
         true
     }
 
+    /// Resolve a live entity to its current dense index. The index is valid
+    /// only until structural mutation of this column.
+    pub fn dense_index(&self, id: u32) -> Option<usize> {
+        self.indices.get(&id).copied()
+    }
+
     pub fn get(&self, id: u32) -> Option<&T> {
         self.values.get(*self.indices.get(&id)?)
     }

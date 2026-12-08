@@ -141,6 +141,25 @@ impl GameSetup<'_> {
         Ok(())
     }
 
+    /// Add a native center-distance constraint using authored node IDs.
+    /// A joint is owned by an existing node and survives reset/session load.
+    pub fn add_distance_joint(
+        &mut self,
+        owner: u32,
+        a: u32,
+        b: u32,
+        settings: axiom_physics::joints::DistanceSettings,
+    ) -> Result<()> {
+        use axiom_physics::joints::{self, DistanceJoint, DISTANCE_COMPONENT};
+        let entity = |node| self.entity_for_node(node).ok_or_else(|| Error("unknown joint node".into()));
+        let owner = entity(owner)?;
+        let joint = DistanceJoint { a: entity(a)?, b: entity(b)?, settings };
+        if self.world.components().column::<DistanceJoint>(DISTANCE_COMPONENT).is_err() {
+            joints::initialize(self.world)?;
+        }
+        joints::attach(self.world, owner, joint)
+    }
+
     /// Opt in to post-step native collider contact transitions.
     pub fn enable_contacts(&mut self, config: ContactConfig) -> Result<()> {
         *self.contacts = Some(ContactTracker::new(config)?);

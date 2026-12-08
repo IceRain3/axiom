@@ -232,3 +232,7 @@ The roster, replacement contracts and lifecycle policy are planned, not implemen
 ## Native glTF skin import (v0.60)
 - [x] Root-confined glTF/GLB source reader, direct indexed native skinned geometry/materials, explicit inverse binds, selected LINEAR/STEP transform animation and desktop batch binding.
 - [ ] Multi-primitive skin assets, independent channel timelines/mixed interpolation, cubic channels, GPU palette skinning, persistent imported project packages.
+
+## Native distance joints (v0.61)
+- [x] Opt-in bounded typed center-distance joints solved alongside contact iterations; authored-node setup, checkpoint and session persistence.
+- [ ] General oriented bodies, joint anchors/hinges, continuous constraint collision and production-scale solver convergence.

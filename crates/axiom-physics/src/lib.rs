@@ -3,6 +3,7 @@
 
 mod ccd;
 pub mod contacts;
+pub mod joints;
 pub mod queries;
 mod solver;
 
@@ -283,7 +284,12 @@ impl Body3d {
 }
 
 fn physics_system(_: &[Entity], components: &mut Components, dt: f64) {
-    if let Ok(column) = components.column_mut::<Body3d>(BODY_COMPONENT) {
+    if let Ok((joints, bodies)) =
+        components.columns_read_write::<joints::DistanceJoint, Body3d>(joints::DISTANCE_COMPONENT, BODY_COMPONENT)
+    {
+        let constraints = joints::compile(joints, bodies);
+        solver::step_with_joints(bodies.values_mut(), dt as f32, &constraints);
+    } else if let Ok(column) = components.column_mut::<Body3d>(BODY_COMPONENT) {
         solver::step(column.values_mut(), dt as f32);
     }
 }

@@ -203,3 +203,7 @@ The optional gilrs adapter runs only at the desktop host boundary, stages normal
 ## Native glTF skin import (v0.60)
 
 Optional native source import preserves indexed geometry, source joint weights and inverse binds, compiling a selected supported glTF animation into the existing typed clip and pose pipeline. Desktop host replacement is explicit and preserves authored gameplay transforms and colliders. No editor or model dependency. Import restrictions are documented in animation.md.
+
+## Native distance joints (v0.61)
+
+Optional distance constraints are typed ECS data; the existing physics system resolves live endpoint IDs and projects center-distance and radial velocity alongside the contact iterations. No replacement physics runtime or required dependency. GameSetup exposes authored-node attachment; checkpoints and session state use the same component contract.

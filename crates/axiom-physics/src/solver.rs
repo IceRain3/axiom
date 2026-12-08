@@ -1,5 +1,6 @@
 //! Discrete AABB sweep-and-prune and sequential linear contact impulses.
 use crate::{ccd, Body3d, ColliderShape, GRAVITY, MAX_ANGULAR_SPEED, MAX_POSITION, MAX_SPEED};
+use crate::joints::Constraint;
 use glam::{Quat, Vec3};
 
 const ITERATIONS: usize = 4;
@@ -19,6 +20,10 @@ fn keep_in_bounds(body: &mut Body3d) {
 }
 
 pub(crate) fn step(bodies: &mut [Body3d], dt: f32) {
+    step_with_joints(bodies, dt, &[]);
+}
+
+pub(crate) fn step_with_joints(bodies: &mut [Body3d], dt: f32, joints: &[Constraint]) {
     let fixed_boxes = if bodies.iter().any(|body| body.ccd) {
         bodies
             .iter()
@@ -43,6 +48,9 @@ pub(crate) fn step(bodies: &mut [Body3d], dt: f32) {
     // positional correction can change the candidate intervals.
     let mut order = Vec::with_capacity(bodies.len());
     for _ in 0..ITERATIONS {
+        for joint in joints {
+            joint.solve(bodies);
+        }
         order.clear();
         order.extend(bodies.iter().enumerate().map(|(i, body)| {
             (
