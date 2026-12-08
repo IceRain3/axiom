@@ -167,3 +167,7 @@ A compiled RuntimePose owns the fixed authored hierarchy and two reusable matrix
 ## Native render extensions (v0.49)
 
 Trusted hosts may register bounded native color pass callbacks at SceneColor or SurfaceColor. FramePlan compiles logical color versions and dispatch indices; Renderer3d executes the registered encoder at the compiled stage with actual attachment format and viewport. Removal recompiles the plan. This is a practical extension boundary, not a fully general physical resource graph. The original host overlay remains available. See [render-graph.md](render-graph.md).
+
+## Physics collision layers (v0.50)
+
+The authoritative Body3d collider carries membership and response masks, used consistently by discrete contact and CCD. Native and reflected spatial queries independently select membership bits. Game body definitions persist the same filter with compatible JSON defaults. Query-only colliders use a zero response mask; no separate sensor solver or event pipeline is introduced.

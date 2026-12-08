@@ -19,16 +19,29 @@ pub enum BodyKind {
     Dynamic,
 }
 
-#[derive(Debug, Default, Clone, Copy, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Filter {
     pub kind: BodyKind,
     pub exclude: Option<u32>,
+    /// Query membership mask; independent of physical response masks.
+    pub layers: u32,
+}
+
+impl Default for Filter {
+    fn default() -> Self {
+        Self {
+            kind: BodyKind::All,
+            exclude: None,
+            layers: u32::MAX,
+        }
+    }
 }
 
 impl Filter {
     fn accepts(self, id: u32, body: &Body3d) -> bool {
         self.exclude != Some(id)
+            && self.layers & body.collision.layers != 0
             && match self.kind {
                 BodyKind::All => true,
                 BodyKind::Static => body.inverse_mass == 0.0,
@@ -295,7 +308,8 @@ pub(crate) fn register(context: &mut PluginContext) -> Result<()> {
     let vector = json!({"type":"array","minItems":3,"maxItems":3,"items":{"type":"number","minimum":-MAX_POSITION,"maximum":MAX_POSITION}});
     let filter = json!({"type":"object","additionalProperties":false,"properties":{
         "kind":{"type":"string","enum":["all","static","dynamic"],"default":"all"},
-        "exclude":{"anyOf":[{"type":"null"},{"type":"integer","minimum":0,"maximum":u32::MAX}]}
+        "exclude":{"anyOf":[{"type":"null"},{"type":"integer","minimum":0,"maximum":u32::MAX}]},
+        "layers":{"type":"integer","minimum":0,"maximum":u32::MAX,"default":u32::MAX}
     }});
     let radius = json!({"type":"number","minimum":0.005,"maximum":500});
     let mut ray = json!({"type":"object","additionalProperties":false,"required":["origin","direction","distance"],
@@ -386,6 +400,36 @@ mod tests {
                 .position,
             [3.0, 0.0, 0.0]
         );
+    }
+
+    #[test]
+    fn query_layers_include_nonresponding_colliders() {
+        let mut world = World::default();
+        initialize(&mut world).unwrap();
+        let mut sensor = Body3d::fixed_sphere([3.0, 0.0, 0.0], 0.5);
+        sensor.collision = crate::CollisionFilter { layers: 2, mask: 0 };
+        let sensor_id = add(&mut world, sensor);
+        let solid = add(&mut world, Body3d::fixed([6.0, 0.0, 0.0], [0.5; 3]));
+        let mut query = ray();
+        query.filter.layers = 1;
+        assert_eq!(raycast(&world, query).unwrap().unwrap().id, solid);
+        query.filter.layers = 2;
+        assert_eq!(raycast(&world, query).unwrap().unwrap().id, sensor_id);
+        let overlap = overlap_sphere(
+            &world,
+            SphereOverlap {
+                center: [3.0, 0.0, 0.0],
+                radius: 1.0,
+                limit: 64,
+                filter: query.filter,
+            },
+        )
+        .unwrap();
+        assert_eq!(overlap.ids, [sensor_id]);
+        query.filter.layers = 0;
+        assert!(raycast(&world, query).unwrap().is_none());
+        let old: Filter = serde_json::from_str("{}").unwrap();
+        assert_eq!(old.layers, u32::MAX);
     }
 
     #[test]

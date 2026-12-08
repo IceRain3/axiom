@@ -10,7 +10,7 @@ use script::{Event, Program, Script};
 
 use axiom_animation::{Clip, RuntimePose};
 use axiom_core::{Error, Result};
-use axiom_physics::{initialize, Body3d, ColliderShape, BODY_COMPONENT};
+use axiom_physics::{initialize, Body3d, ColliderShape, CollisionFilter, BODY_COMPONENT};
 use axiom_runtime::{Component, SystemFn, SystemSpec, World};
 use axiom_scene::Scene;
 use glam::{Mat4, Vec2, Vec3, Vec4};
@@ -39,6 +39,8 @@ pub struct BodySpec {
     pub half_extents: [f32; 3],
     #[serde(default, skip_serializing_if = "ColliderShape::is_box")]
     pub shape: ColliderShape,
+    #[serde(default, skip_serializing_if = "CollisionFilter::is_default")]
+    pub collision: CollisionFilter,
     #[serde(default)]
     pub dynamic: bool,
 }
@@ -252,6 +254,7 @@ impl Game {
                     Body3d::fixed(position, spec.half_extents)
                 };
                 body.shape = spec.shape;
+                body.collision = spec.collision;
                 body.restitution = 0.0;
                 world.insert_component(entity, BODY_COMPONENT, body)?;
             }
@@ -528,12 +531,14 @@ mod tests {
                     node: 1,
                     half_extents: [0.5; 3],
                     shape: ColliderShape::Box,
+                    collision: CollisionFilter::default(),
                     dynamic: true,
                 },
                 BodySpec {
                     node: 2,
                     half_extents: [8.0, 0.5, 8.0],
                     shape: ColliderShape::Box,
+                    collision: CollisionFilter::default(),
                     dynamic: false,
                 },
             ],
@@ -706,6 +711,7 @@ mod tests {
             node: 4,
             half_extents: [0.2, 0.5, 2.0],
             shape: ColliderShape::Box,
+            collision: CollisionFilter::default(),
             dynamic: false,
         });
         let mut game = Game::new(&Scene::new(doc).unwrap(), &rules).unwrap();

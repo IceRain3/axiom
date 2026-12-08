@@ -77,7 +77,7 @@ pub(crate) fn step(bodies: &mut [Body3d], dt: f32) {
 
 fn resolve(a: &mut Body3d, b: &mut Body3d) {
     let mass = a.inverse_mass + b.inverse_mass;
-    if mass == 0.0 {
+    if mass == 0.0 || !a.collision.allows(b.collision) {
         return;
     }
     let pa = Vec3::from_array(a.position);
@@ -102,6 +102,9 @@ fn sweep_body(body: &mut Body3d, fixed_boxes: &[Body3d], dt: f32) {
         let displacement = Vec3::from_array(body.velocity) * remaining;
         let mut closest = None;
         for obstacle in fixed_boxes {
+            if !body.collision.allows(obstacle.collision) {
+                continue;
+            }
             if let Some(hit) =
                 ccd::sweep_sphere_box(start, displacement, body.half_extents[0], obstacle)
             {
@@ -298,6 +301,37 @@ fn sphere_box(center: Vec3, radius: f32, extents: Vec3) -> Option<(Vec3, f32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn contact_masks_require_both_bodies_to_opt_in() {
+        let mut a = Body3d::fixed([0.0; 3], [0.5; 3]);
+        let mut b = Body3d::dynamic([0.75, 0.0, 0.0], [0.5; 3]);
+        a.collision = crate::CollisionFilter { layers: 1, mask: 2 };
+        b.collision = crate::CollisionFilter { layers: 2, mask: 0 };
+        let original = b;
+        resolve(&mut a, &mut b);
+        assert_eq!(b, original);
+        b.collision.mask = 1;
+        resolve(&mut a, &mut b);
+        assert_eq!(b.position[0], 1.0);
+    }
+
+    #[test]
+    fn ccd_ignores_masked_static_boxes() {
+        let mut wall = Body3d::fixed([0.0; 3], [0.05, 2.0, 2.0]);
+        wall.collision.layers = 2;
+        let mut sphere = Body3d::dynamic_sphere([-1.0, 0.0, 0.0], 0.2);
+        sphere.ccd = true;
+        sphere.velocity = [120.0, 0.0, 0.0];
+        sphere.collision.mask = 1;
+        let mut pass = [wall, sphere];
+        step(&mut pass, 1.0 / 60.0);
+        assert!(pass[1].position[0] > 0.5);
+        sphere.collision.mask = 2;
+        let mut collide = [wall, sphere];
+        step(&mut collide, 1.0 / 60.0);
+        assert!(collide[1].position[0] < -0.2);
+    }
 
     #[test]
     fn spherical_narrowphase_rejects_aabb_false_positives() {

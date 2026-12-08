@@ -182,3 +182,8 @@ The roster, replacement contracts and lifecycle policy are planned, not implemen
 ## Native render extensions (v0.49)
 - [x] Register/remove bounded native color attachment passes in the compiled frame graph before postprocessing or before UI.
 - [ ] Verify custom GPU passes on hardware and expand resource descriptors/physical scheduling only as needed.
+
+## Physics collision layers (v0.50)
+- [x] Symmetric contact/CCD masks and independent layer-filtered native spatial queries.
+- [x] Authorable collision memberships and masks in game rules; default behavior preserved for old JSON.
+- [ ] General oriented rigid bodies, joints and contact events remain future work.

@@ -66,6 +66,47 @@ impl AngularMotion {
     }
 }
 
+/// Collider membership and symmetric contact response mask.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct CollisionFilter {
+    pub layers: u32,
+    pub mask: u32,
+}
+
+impl Default for CollisionFilter {
+    fn default() -> Self {
+        Self {
+            layers: 1,
+            mask: u32::MAX,
+        }
+    }
+}
+
+impl CollisionFilter {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        if self.layers == 0 {
+            return Err(Error("collider must belong to at least one layer".into()));
+        }
+        Ok(())
+    }
+
+    pub fn allows(self, other: Self) -> bool {
+        self.mask & other.layers != 0 && other.mask & self.layers != 0
+    }
+
+    pub fn schema() -> Value {
+        json!({"type":"object","additionalProperties":false,"properties":{
+            "layers":{"type":"integer","minimum":1,"maximum":u32::MAX,"default":1},
+            "mask":{"type":"integer","minimum":0,"maximum":u32::MAX,"default":u32::MAX}
+        }})
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Body3d {
@@ -79,6 +120,8 @@ pub struct Body3d {
     /// Opt-in sweep against static axis-aligned boxes (dynamic spheres only).
     #[serde(default, skip_serializing_if = "is_false")]
     pub ccd: bool,
+    #[serde(default, skip_serializing_if = "CollisionFilter::is_default")]
+    pub collision: CollisionFilter,
     /// Zero makes a body static; positive values are inverse mass.
     pub inverse_mass: f32,
     pub restitution: f32,
@@ -98,6 +141,7 @@ impl Body3d {
             shape: ColliderShape::Box,
             angular: None,
             ccd: false,
+            collision: CollisionFilter::default(),
             inverse_mass: 1.0,
             restitution: 0.15,
             friction: 0.6,
@@ -133,6 +177,7 @@ impl Body3d {
     }
 
     pub fn validate(&self) -> Result<()> {
+        self.collision.validate()?;
         if self
             .position
             .iter()
@@ -211,6 +256,7 @@ impl Body3d {
                 "shape": {"type": "string", "enum": ["box", "sphere"], "default": "box", "description": "Sphere requires all half_extents equal to its radius."},
                 "angular": {"anyOf": [{"type":"null"}, {"type":"object", "additionalProperties":false, "required":["orientation","velocity"], "properties":{"orientation":{"type":"array","minItems":4,"maxItems":4,"items":{"type":"number","minimum":-1.001,"maximum":1.001}}, "velocity":vector(-MAX_ANGULAR_SPEED, MAX_ANGULAR_SPEED)}}], "description":"Optional rotation for dynamic solid spheres; quaternion XYZW must be unit length."},
                 "ccd": {"type":"boolean","default":false,"description":"Sweep dynamic spheres against static axis-aligned boxes."},
+                "collision": CollisionFilter::schema(),
                 "inverse_mass": {"type": "number", "minimum": 0, "maximum": 1000},
                 "restitution": {"type": "number", "minimum": 0, "maximum": 1},
                 "friction": {"type": "number", "minimum": 0, "maximum": 1}

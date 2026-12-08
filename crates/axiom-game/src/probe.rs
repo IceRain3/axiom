@@ -120,7 +120,7 @@ pub fn rules_schema() -> Value {
     );
     let body = object(
         json!({"node":id(),"half_extents":{"type":"array","minItems":3,"maxItems":3,"items":{"type":"number","minimum":0.005,"maximum":500}},
-        "shape":{"enum":["box","sphere"]},"dynamic":{"type":"boolean"}}),
+        "shape":{"enum":["box","sphere"]},"collision":axiom_physics::CollisionFilter::schema(),"dynamic":{"type":"boolean"}}),
         &["node", "half_extents"],
     );
     object(
