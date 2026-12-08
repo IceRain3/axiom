@@ -2,6 +2,15 @@
 
 Milestones are goals, not release dates.
 
+## Development order (maintainer direction)
+
+- [ ] Complete and review the native engine foundation (runtime, graphics, lighting, assets, physics, audio, animation, game behavior, persistence and discoverable APIs). Existing desktop work is a verification host.
+- [ ] Agree on the revised authoring-tool task plan after core readiness.
+- [ ] Compose essential UI, code editor, inspector, animator and other agreed authoring tools as mandatory **system plugins**; ordinary plugin controls cannot disable or remove them. Keep these out of headless/shipping game builds where not needed.
+- [ ] Implement optional extension management separately.
+
+The roster and lifecycle policy are planned, not implemented. Further UI feature expansion is deferred until the core review.
+
 ## Foundation
 - [x] Cargo workspace and public engine facade
 - [x] Static plugin registration and dependency checks
@@ -39,7 +48,9 @@ Milestones are goals, not release dates.
 - [x] Versioned project snapshots with scene, full visual state, rules, animation, camera and node ID watermark
 - [x] Project snapshot saved and reopened on Windows / RTX 5070; all 141 tests passed
 - [x] Live game rule replacement, revision guards, single rule undo and isolated deterministic simulation probes
-- [ ] Verify live game editing; audio editing, screenshots and richer transactions
+- [x] Live game verification reached victory at tick 83 on Windows; all 145 tests passed
+- [x] Shared typed headless game probe, reflected game.probe and CLI file-based probe; editor delegates to native API
+- [ ] Verify headless probe and continue core readiness work
 - [ ] Multi-session lifecycle, durable history and asynchronous frame-safe transport
 - [ ] Fine-grained capability permissions, OS sandbox and extensible verification
 - [ ] Dynamic plugin creation and build/test integration

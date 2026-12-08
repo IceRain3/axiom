@@ -91,3 +91,12 @@ The first live editor control slice is opt-in stdio, using the core command regi
 ## Live scene authoring (v0.31)
 
 The actual Editor instance is transferred temporarily into the reflected scene service at the window request boundary, then returned before replying. Native human and external changes share a 32-entry scene history and a monotonic session revision. Batch edits stage a candidate document and commit once after validation. External writes require the observed revision and can reference only already loaded assets. No model or I/O wait on the window thread; validation and JSON result construction are bounded control work, not a frame-time guarantee. See [live-control.md](live-control.md).
+
+
+## Core-first boundary (maintainer direction, v0.34)
+
+The native engine foundation comes first: runtime and components, graphics and lighting, assets, physics, audio, animation, game behavior, state persistence and discoverable interfaces. The present desktop editor is a validation host. Headless native capabilities must remain independent of it and of LLMs. After the foundation is reviewed for readiness, the maintainer will revise the task plan for the authoring host.
+
+The future authoring host will compose essential tools (UI shell, code editor, inspector, animator and other agreed tools) as **system plugins**. A system plugin is mandatory for its host and cannot be disabled or removed through ordinary plugin management. Optional extensions remain separately configurable. Host-specific mandatory tools do not imply editor dependencies in headless or shipping game builds. The exact mandatory roster and lifecycle enforcement are design work for the later tool phase, not features implemented in v0.34.
+
+Game verification now lives in axiom-game::probe, a typed, headless function returning a structured report. The optional CLI game feature registers GameProbePlugin, which reads the Scene service and supplied rules, and the desktop adapter calls the same native function with its current revision guards. This is the intended dependency direction for future system plugins: tools consume engine services rather than own the underlying simulation algorithms.

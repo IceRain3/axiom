@@ -1,14 +1,9 @@
 //! Authoring rule replacement and bounded, isolated simulation probes.
 use crate::live_scene::SceneState;
 use axiom_core::{Error, PluginContext, Result, Services};
-use axiom_game::{Game, Input, Rules};
+use axiom_game::{probe::{self, Segment}, Game, Rules};
 use serde::Deserialize;
 use serde_json::{json, Value};
-
-const MAX_TICKS: usize = 120;
-const MAX_SEGMENTS: usize = 16;
-const MAX_PROBE_BODIES: usize = 64;
-const MAX_PROBE_NODES: usize = 512;
 
 #[derive(Default)]
 pub struct GameState {
@@ -31,20 +26,6 @@ struct Replace {
     expected_scene_revision: u64,
     expected_rules_revision: u64,
     rules: Value,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Segment {
-    ticks: usize,
-    #[serde(default)]
-    left: bool,
-    #[serde(default)]
-    right: bool,
-    #[serde(default)]
-    forward: bool,
-    #[serde(default)]
-    backward: bool,
 }
 
 #[derive(Deserialize)]
@@ -164,111 +145,21 @@ fn probe(services: &Services, request: Probe) -> Result<Value> {
         .rules
         .as_ref()
         .ok_or_else(|| Error("no authored game rules".into()))?;
-    if request.segments.is_empty()
-        || request.segments.len() > MAX_SEGMENTS
-        || request
-            .segments
-            .iter()
-            .any(|segment| !(1..=MAX_TICKS).contains(&segment.ticks))
-        || request
-            .segments
-            .iter()
-            .map(|segment| segment.ticks)
-            .sum::<usize>()
-            > MAX_TICKS
-        || rules.bodies.len() > MAX_PROBE_BODIES
-        || scene.document().nodes.len() > MAX_PROBE_NODES
-    {
-        return Err(Error(
-            "probe exceeds segment, tick, body or node limit".into(),
-        ));
-    }
-    let mut simulation = Game::new(scene, rules)?;
-    'segments: for segment in request.segments {
-        for _ in 0..segment.ticks {
-            simulation.step(Input {
-                left: segment.left,
-                right: segment.right,
-                forward: segment.forward,
-                backward: segment.backward,
-            })?;
-            if simulation.won() {
-                break 'segments;
-            }
-        }
-    }
-    let removed: Vec<_> = scene
-        .document()
-        .nodes
-        .iter()
-        .filter(|node| {
-            simulation
-                .entity_for_node(node.id)
-                .is_some_and(|id| simulation.world().get(id).is_err())
-        })
-        .map(|node| node.id)
-        .collect();
-    Ok(json!({
-        "scene_revision":request.expected_scene_revision,
-        "rules_revision":request.expected_rules_revision,
-        "tick":simulation.world().tick(),
-        "player_position":simulation.player_position(),
-        "score":simulation.score(),
-        "target":simulation.target(),
-        "won":simulation.won(),
-        "events":simulation.events(),
-        "removed_nodes":removed
-    }))
+    let report = probe::run(scene, rules, &request.segments)?;
+    let mut value = serde_json::to_value(report).map_err(|error| Error(error.to_string()))?;
+    value["scene_revision"] = json!(request.expected_scene_revision);
+    value["rules_revision"] = json!(request.expected_rules_revision);
+    Ok(value)
 }
 
 fn object(properties: Value, required: &[&str]) -> Value {
     json!({"type":"object","additionalProperties":false,"properties":properties,"required":required})
 }
 
-fn id() -> Value {
-    json!({"type":"integer","minimum":1,"maximum":u32::MAX})
-}
-
-fn integer(min: u64, max: u64) -> Value {
-    json!({"type":"integer","minimum":min,"maximum":max})
-}
-
-fn rules_schema() -> Value {
-    let trigger = json!({"oneOf":[
-        object(json!({"type":{"const":"near"},"a":id(),"b":id(),"radius":{"type":"number","minimum":0.05,"maximum":100}}),&["type","a","b","radius"]),
-        object(json!({"type":{"const":"after_ticks"},"ticks":integer(1,216000)}),&["type","ticks"])
-    ]});
-    let action = json!({"oneOf":[
-        object(json!({"type":{"const":"remove"},"node":id()}),&["type","node"]),
-        object(json!({"type":{"const":"add_score"},"amount":integer(1,100000)}),&["type","amount"]),
-        object(json!({"type":{"const":"win"}}),&["type"])
-    ]});
-    let rule = object(
-        json!({"name":{"type":"string","minLength":1,"maxLength":64},"when":trigger,
-        "min_score":integer(0,100000),"actions":{"type":"array","maxItems":16,"items":action}}),
-        &["name", "when", "actions"],
-    );
-    let program = object(
-        json!({"target":integer(1,100000),"rules":{"type":"array","minItems":1,"maxItems":128,"items":rule}}),
-        &["target", "rules"],
-    );
-    let body = object(
-        json!({"node":id(),"half_extents":{"type":"array","minItems":3,"maxItems":3,"items":{"type":"number","minimum":0.005,"maximum":500}},
-        "shape":{"enum":["box","sphere"]},"dynamic":{"type":"boolean"}}),
-        &["node", "half_extents"],
-    );
-    let rules = object(
-        json!({"version":{"enum":[1,2]},"player":id(),"bodies":{"type":"array","maxItems":256,"items":body},
-        "pickups":{"type":"array","maxItems":4096,"items":id()},"script":{"anyOf":[program,{"type":"null"}]}}),
-        &["version", "player", "bodies"],
-    );
-    json!({"anyOf":[rules,{"type":"null"}]})
-}
-
 pub(crate) fn register(context: &mut PluginContext) -> Result<()> {
     context.service(GameState::default())?;
     let revision = json!({"type":"integer","minimum":0});
-    let rules = rules_schema();
+    let rules = json!({"anyOf":[probe::rules_schema(),{"type":"null"}]});
     let status = object(
         json!({"scene_revision":revision,"rules_revision":revision,"editable":{"type":"boolean"},"can_undo":{"type":"boolean"},"rules":rules}),
         &[
@@ -291,13 +182,13 @@ pub(crate) fn register(context: &mut PluginContext) -> Result<()> {
     context.command("undo_game_rules", "Restore previous rule definition if still valid against the current scene. Both revisions required.",
         object(json!({"expected_scene_revision":revision,"expected_rules_revision":revision}),&["expected_scene_revision","expected_rules_revision"]),status,
         |services,input| undo(services,decode(input)?))?;
-    let segment = object(
-        json!({"ticks":integer(1,MAX_TICKS as u64),"left":{"type":"boolean"},"right":{"type":"boolean"},"forward":{"type":"boolean"},"backward":{"type":"boolean"}}),
-        &["ticks"],
-    );
+    let mut report = probe::report_schema();
+    report["properties"]["scene_revision"] = revision.clone();
+    report["properties"]["rules_revision"] = revision.clone();
+    report["required"].as_array_mut().expect("required fields").extend([json!("scene_revision"),json!("rules_revision")]);
     context.read_command("test_game", "Run a fresh isolated game from the authored scene/rules, up to 120 ticks total, 16 input segments, 64 bodies and 512 nodes. Stops at victory. Does not mutate editor or Play state.",
-        object(json!({"expected_scene_revision":revision,"expected_rules_revision":revision,"segments":{"type":"array","minItems":1,"maxItems":MAX_SEGMENTS,"items":segment}}),&["expected_scene_revision","expected_rules_revision","segments"]),
-        json!({"type":"object","required":["scene_revision","rules_revision","tick","player_position","score","target","won","events","removed_nodes"]}),
+        object(json!({"expected_scene_revision":revision,"expected_rules_revision":revision,"segments":probe::segments_schema()}),&["expected_scene_revision","expected_rules_revision","segments"]),
+        report,
         |services,input| probe(services,decode(input)?))?;
     Ok(())
 }

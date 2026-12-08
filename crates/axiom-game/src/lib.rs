@@ -1,6 +1,7 @@
 //! Instantiate an authoring scene into a headless, fixed-step game world.
 #![forbid(unsafe_code)]
 
+pub mod probe;
 pub mod script;
 use script::{Event, Program, Script};
 

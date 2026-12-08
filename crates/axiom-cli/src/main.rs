@@ -41,6 +41,8 @@ fn engine() -> Result<Engine> {
     engine.add(axiom_physics::PhysicsPlugin)?;
     #[cfg(feature = "scene")]
     engine.add(axiom_scene::ScenePlugin)?;
+    #[cfg(feature = "game")]
+    engine.add(axiom_game::probe::GameProbePlugin)?;
     #[cfg(feature = "audio")]
     {
         engine.add(axiom_audio::AudioPlugin)?;
@@ -96,6 +98,17 @@ fn serve(engine: &mut Engine, input: impl BufRead, mut output: impl Write) -> Cl
 }
 
 fn run(args: &[String]) -> CliResult<()> {
+    #[cfg(feature = "game")]
+    if let [command, mode, scene, rules, segments] = args {
+        if command == "game" && mode == "probe" {
+            use std::path::Path;
+            let scene = axiom_scene::Scene::load(Path::new(scene))?;
+            let rules = axiom_game::Rules::load(Path::new(rules))?;
+            let segments: Vec<axiom_game::probe::Segment> = serde_json::from_str(segments)?;
+            println!("{}", json!(axiom_game::probe::run(&scene, &rules, &segments)?));
+            return Ok(());
+        }
+    }
     #[cfg(feature = "scene")]
     if let [command, mode, rest @ ..] = args {
         if command == "scene" {

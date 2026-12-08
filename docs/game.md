@@ -35,3 +35,14 @@ Version-1 Collect remains supported. Version-2 rules use typed one-shot conditio
 ## v0.25 update
 
 Body specs accept optional shape (box by default or sphere with three equal half_extents). For sphere visuals assign a sphere mesh of matching authored radius. Meshless bodies still display box proxies. See [physics.md](physics.md).
+
+
+## v0.34 native verification API
+
+`axiom_game::probe::run(&scene, &rules, &segments)` returns a typed Report containing tick, player position, score, target, victory, rule events and removed node IDs. The probe creates a temporary Game, never mutates its inputs, stops on victory and enforces the same 120-tick / 16-segment / 64-body / 512-node budget as v0.33. The editor delegates to this API and preserves its existing revision guards and JSON response. A reflected GameProbePlugin depends only on ScenePlugin and accepts supplied rules and input segments; it requires neither GPU, editor nor LLM. The CLI optional game feature includes scene support. For a trusted host file-based check:
+
+```powershell
+cargo run -p axiom-cli --features game --release -- game probe assets/scenes/gate.json assets/games/gate.json '[{"ticks":120,"right":true}]'
+```
+
+The gate fixture should return tick 83, score 2, won true, removed_nodes [7,8]. The persistent CLI also exposes game.probe after scene.replace. GameProbePlugin does not store a live game instance or rule definition; callers supply rules. Schemas describe structural constraints, while native validation checks cross-references and total budgets. No new external dependencies. No final system-plugin manager or authoring tool suite is introduced in this milestone.
