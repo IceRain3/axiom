@@ -1,7 +1,9 @@
 //! Bounded transform clips and deterministic, device-independent playback.
 #![forbid(unsafe_code)]
 
+mod blend;
 mod commands;
+pub use blend::blend_pose;
 pub use commands::AnimationPlugin;
 
 use axiom_core::{Error, Result};
@@ -248,19 +250,29 @@ fn sample(track: &Track, time: f32) -> Transform {
     }
     let b = track.keys[end];
     let t = (time - a.time) / (b.time - a.time);
+    interpolate(a.transform, b.transform, t)
+}
+
+fn interpolate(a: Transform, b: Transform, t: f32) -> Transform {
+    if t == 0.0 || a == b {
+        return a;
+    }
+    if t == 1.0 {
+        return b;
+    }
     let quat = |value: Transform| {
         let [x, y, z] = value.rotation;
         Quat::from_euler(EulerRot::XYZ, x, y, z)
     };
-    let (x, y, z) = quat(a.transform)
-        .slerp(quat(b.transform), t)
+    let (x, y, z) = quat(a)
+        .slerp(quat(b), t)
         .to_euler(EulerRot::XYZ);
     Transform {
-        translation: Vec3::from_array(a.transform.translation)
-            .lerp(Vec3::from_array(b.transform.translation), t)
+        translation: Vec3::from_array(a.translation)
+            .lerp(Vec3::from_array(b.translation), t)
             .to_array(),
         rotation: [x, y, z],
-        scale: (a.transform.scale + (b.transform.scale - a.transform.scale) * t)
+        scale: (a.scale + (b.scale - a.scale) * t)
             .clamp(0.001, 1000.0),
     }
 }

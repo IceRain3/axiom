@@ -104,6 +104,22 @@ fn serve(engine: &mut Engine, input: impl BufRead, mut output: impl Write) -> Cl
 
 fn run(args: &[String]) -> CliResult<()> {
     #[cfg(feature = "animation")]
+    if let [command, mode, scene, clip_a, time_a, clip_b, time_b, weight] = args {
+        if command == "animation" && mode == "blend" {
+            use std::path::Path;
+            let scene = axiom_scene::Scene::load(Path::new(scene))?;
+            let a = axiom_animation::Player::new(axiom_animation::Clip::load(Path::new(clip_a))?, &scene)?;
+            let b = axiom_animation::Player::new(axiom_animation::Clip::load(Path::new(clip_b))?, &scene)?;
+            let time_a: f32 = time_a.parse()?;
+            let time_b: f32 = time_b.parse()?;
+            let weight: f32 = weight.parse()?;
+            let pose = axiom_animation::blend_pose(&scene, &a, time_a, &b, time_b, weight)?;
+            let nodes: Vec<_> = pose.iter().map(|(node,matrix)|json!({"id":node.id,"transform":node.transform,"world_matrix":matrix.to_cols_array_2d()})).collect();
+            println!("{}", json!({"time_a":time_a,"time_b":time_b,"weight":weight,"nodes":nodes}));
+            return Ok(());
+        }
+    }
+    #[cfg(feature = "animation")]
     if let [command, mode, scene, clip, time] = args {
         if command == "animation" && mode == "sample" {
             use std::path::Path;

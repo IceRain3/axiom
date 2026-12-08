@@ -24,3 +24,16 @@ cargo run -p axiom-cli --features animation --release -- animation sample assets
 ```
 
 At one second, node 2 is near world (0,1,-3), node 3 is at (-3,3,0), node 4 has local scale 1.0. Float roundoff is expected. The file-based sample uses a numeric time argument, no JSON quoting needed.
+
+
+## v0.38 native two-clip blending
+
+`blend_pose(scene, a, time_a, b, time_b, weight)` takes two validated Players, independent sample times in each clip's duration, and a finite weight in [0,1]. It samples the union of tracks, blending a missing track against that node's authored transform. Translation and uniform scale interpolate linearly, rotation uses shortest-arc quaternion SLERP. Weight zero and one preserve the corresponding local sample exactly. Untouched nodes remain authored. Both clips' targets must exist even at endpoint weights. The final local transforms are propagated through the hierarchy and validated as one Scene; two valid endpoint poses can still produce an invalid intermediate composed scale or position, which returns an error. No mutation of the base scene or playback clocks, no JSON in the native blend function. It allocates a bounded track lookup and a separate validated scene, not an allocation-free runtime skeletal mixer. The caller supplies progression of the weight over time. No automatic transitions, additive layers, bone skinning or animation state machine yet.
+
+The reflected read command animation.blend_pose blends the active clip with a supplied second clip, requiring clip, time_b and weight, with optional time_a (defaults to current playback time), offset and limit (default/max 64). The second Player is temporary and validates its initial pose. The command does not advance playback. CLI supports two files or the same file at different times:
+
+```powershell
+cargo run -p axiom-cli --features animation --release -- animation blend assets/scenes/animation.json assets/animations/demo.json 0 assets/animations/demo.json 1 0.5
+```
+
+Expected node 2 world position approximately (2.12132,1,-2.12132), node 3 local position (-3,2,0), node 4 scale 0.75. No new dependencies or editor UI changes. Tests cover endpoints, hierarchy, disjoint tracks, shortest rotation, invalid inputs and composed poses, and immutable reflected observation.

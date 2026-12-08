@@ -1,5 +1,5 @@
 //! Headless animation control. The Scene service remains the authored base.
-use crate::{Clip, Player, MAX_KEYS, MAX_TRACKS};
+use crate::{blend_pose, Clip, Player, MAX_KEYS, MAX_TRACKS};
 use axiom_core::{Error, Plugin, PluginContext, Result, Services};
 use axiom_scene::{Scene, MAX_NODES};
 use serde::Deserialize;
@@ -19,6 +19,20 @@ struct Page {
     limit: usize,
     #[serde(default)]
     time: Option<f32>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BlendRequest {
+    clip: Clip,
+    #[serde(default)]
+    time_a: Option<f32>,
+    time_b: f32,
+    weight: f32,
+    #[serde(default)]
+    offset: usize,
+    #[serde(default = "page_size")]
+    limit: usize,
 }
 
 fn page_size() -> usize {
@@ -220,6 +234,22 @@ impl Plugin for AnimationPlugin {
             let nodes: Vec<_> = pose.iter().skip(page.offset).take(page.limit).map(|(node,matrix)|json!({"id":node.id,"transform":node.transform,"world_matrix":matrix.to_cols_array_2d()})).collect();
             Ok(json!({"time":time,"offset":page.offset,"total":pose.document().nodes.len(),"nodes":nodes}))
         })?;
+        context.read_command("blend_pose","Blend the active clip with a supplied second clip, using independent sample times and a weight from zero to one. Read-only, returns a page of the validated pose.",
+            object(json!({"clip":clip_schema(),"time_a":number(0.0,600.0),"time_b":number(0.0,600.0),"weight":number(0.0,1.0),"offset":{"type":"integer","minimum":0,"maximum":MAX_NODES},"limit":{"type":"integer","minimum":1,"maximum":PAGE_SIZE}}),&["clip","time_b","weight"]),
+            object(json!({"time_a":{"type":"number"},"time_b":{"type":"number"},"weight":number(0.0,1.0),"offset":{"type":"integer"},"total":{"type":"integer"},"nodes":{"type":"array","maxItems":PAGE_SIZE,"items":{"type":"object","required":["id","transform","world_matrix"]}}}),&["time_a","time_b","weight","offset","total","nodes"]),
+            |services,input| {
+                let request: BlendRequest = decode(input)?;
+                if request.offset > MAX_NODES || !(1..=PAGE_SIZE).contains(&request.limit) {
+                    return Err(Error("invalid animation pose page".into()));
+                }
+                let scene = scene(services)?;
+                let a = player(services)?;
+                let b = Player::new(request.clip, scene)?;
+                let time_a = request.time_a.unwrap_or_else(|| a.time());
+                let pose = blend_pose(scene,a,time_a,&b,request.time_b,request.weight)?;
+                let nodes: Vec<_> = pose.iter().skip(request.offset).take(request.limit).map(|(node,matrix)|json!({"id":node.id,"transform":node.transform,"world_matrix":matrix.to_cols_array_2d()})).collect();
+                Ok(json!({"time_a":time_a,"time_b":request.time_b,"weight":request.weight,"offset":request.offset,"total":pose.document().nodes.len(),"nodes":nodes}))
+            })?;
         Ok(())
     }
 }
@@ -246,6 +276,21 @@ mod tests {
         let clip = Clip::from_json(include_bytes!("../../../assets/animations/demo.json")).unwrap();
         engine.invoke("animation.set_clip", json!(clip)).unwrap();
         engine
+    }
+
+    #[test]
+    fn reflected_blend_is_read_only_and_matches_native_pose() {
+        let engine = fixture();
+        let before = engine.observe("animation.status",json!({})).unwrap();
+        let scene = engine.observe("scene.export",json!({})).unwrap();
+        let clip = engine.observe("animation.clip",json!({})).unwrap();
+        let page = engine.observe("animation.blend_pose",json!({"clip":clip,"time_b":1,"weight":0.5,"offset":1,"limit":1})).unwrap();
+        assert_eq!(page["nodes"][0]["id"],2);
+        let x = page["nodes"][0]["world_matrix"][3][0].as_f64().unwrap();
+        assert!((x-3.0*std::f64::consts::FRAC_1_SQRT_2).abs()<1e-5);
+        assert!(engine.observe("animation.blend_pose",json!({"clip":clip,"time_b":1,"weight":2})).is_err());
+        assert_eq!(engine.observe("animation.status",json!({})).unwrap(),before);
+        assert_eq!(engine.observe("scene.export",json!({})).unwrap(),scene);
     }
 
     #[test]

@@ -115,3 +115,8 @@ axiom-input maps host-defined normalized control slots into named actions. Raw e
 ## Native game audio binding (v0.37)
 
 The optional game audio module connects typed simulation observations to a prepared mixer. Live node coordinates and script events drive exclusive looping emitters and one-shot cues, and reset epochs rearm the bindings. The adapter runs independently of rendering, GUI and devices, with no serialization or allocation in valid sync or mixing. Hardware integration and persistent authoring data remain future work. See [audio.md](audio.md).
+
+
+## Native animation blending (v0.38)
+
+The animation crate provides a typed two-clip local-space blend with independent clocks and a caller-controlled weight. Missing tracks use authored transforms. The result is a separate validated hierarchical scene, and reflected sampling does not change authoring or playback state. The API is a foundation for transitions, not a skeletal mixer or a frame scheduler. See [animation.md](animation.md).
