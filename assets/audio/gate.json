@@ -1,0 +1,44 @@
+{
+  "version": 1,
+  "master": 0.3,
+  "clips": [
+    {
+      "type": "tone",
+      "hz": 220,
+      "seconds": 0.5
+    },
+    {
+      "type": "tone",
+      "hz": 660,
+      "seconds": 0.15
+    },
+    {
+      "type": "tone",
+      "hz": 880,
+      "seconds": 0.3
+    }
+  ],
+  "emitters": [
+    {
+      "slot": 0,
+      "clip": 0,
+      "node": 8,
+      "gain": 0.3,
+      "range": 10
+    }
+  ],
+  "cues": [
+    {
+      "slot": 1,
+      "clip": 1,
+      "rule": "key_collected",
+      "gain": 0.5
+    },
+    {
+      "slot": 2,
+      "clip": 2,
+      "rule": "exit_reached",
+      "gain": 0.5
+    }
+  ]
+}

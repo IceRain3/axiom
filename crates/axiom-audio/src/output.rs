@@ -5,7 +5,7 @@ use axiom_core::{Error, Result};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SampleFormat, SizedSample};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
+use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TrySendError};
 use std::sync::Arc;
 
 const QUEUE_CAPACITY: usize = 64;
@@ -71,12 +71,23 @@ impl Output {
     /// individual commands in order before producing PCM; invalid commands
     /// are counted, not rolled back. Enqueue success is not playback proof.
     pub fn send_batch(&self, batch: &CommandBatch) -> Result<()> {
-        if batch.as_slice().is_empty() {
-            return Ok(());
+        if !self.try_send_batch(batch)? {
+            return Err(Error("audio command queue full".into()));
         }
-        self.commands
-            .try_send(batch.clone())
-            .map_err(|e| Error(e.to_string()))
+        Ok(())
+    }
+
+    /// False means temporary backpressure, not a failed device. No packet
+    /// was enqueued. A disconnected consumer is an error.
+    pub fn try_send_batch(&self, batch: &CommandBatch) -> Result<bool> {
+        if batch.as_slice().is_empty() {
+            return Ok(true);
+        }
+        match self.commands.try_send(batch.clone()) {
+            Ok(()) => Ok(true),
+            Err(TrySendError::Full(_)) => Ok(false),
+            Err(TrySendError::Disconnected(_)) => Err(Error("audio command queue disconnected".into())),
+        }
     }
 
     pub fn failed(&self) -> bool {

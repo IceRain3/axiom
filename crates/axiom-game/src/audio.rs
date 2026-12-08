@@ -1,4 +1,7 @@
 //! Native game-to-audio binding. No device or renderer is required.
+mod definition;
+pub use definition::{AudioDefinition, ClipDefinition};
+
 use crate::Game;
 use axiom_audio::{Command, CommandBatch, Listener, Mixer, Source, MAX_VOICES};
 use axiom_core::{Error, Result};
@@ -239,14 +242,27 @@ impl DeviceGameAudio {
     /// On queue failure no binding progress is committed. A later sync can
     /// retry pending cues and use current emitter/listener positions.
     pub fn sync(&mut self, game: &Game) -> Result<SyncReport> {
+        self.try_sync(game)?
+            .ok_or_else(|| Error("audio command queue full".into()))
+    }
+
+    /// None means the device queue was full; retry at the next host boundary.
+    pub fn try_sync(&mut self, game: &Game) -> Result<Option<SyncReport>> {
+        self.check_device()?;
+        let prepared = self.bindings.prepare(game)?;
+        if !self.output.try_send_batch(&prepared.batch)? {
+            return Ok(None);
+        }
+        Ok(Some(self.bindings.commit(prepared)))
+    }
+
+    pub fn check_device(&self) -> Result<()> {
         if self.output.failed() || self.output.rejected_commands() != 0 {
             return Err(Error(
                 "game audio device failed or rejected commands".into(),
             ));
         }
-        let prepared = self.bindings.prepare(game)?;
-        self.output.send_batch(&prepared.batch)?;
-        Ok(self.bindings.commit(prepared))
+        Ok(())
     }
 
     pub fn sample_rate(&self) -> u32 {

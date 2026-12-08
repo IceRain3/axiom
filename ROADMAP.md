@@ -197,3 +197,7 @@ The roster, replacement contracts and lifecycle policy are planned, not implemen
 - [x] Preserve short activation/release transitions between simulation samples and clear them on reset.
 - [x] Configurable keyboard and mouse button mappings in the reusable native desktop host.
 - [ ] Gamepad discovery, relative pointer/scroll axes, text input and persisted device profiles remain future work.
+
+## Standalone game audio (v0.53)
+- [x] Explicit bounded audio definition, WAV/tone preparation, shared headless/device binding path and optional standalone player audio.
+- [ ] Physical audio output and device-loss recovery; persistent editor integration remains deferred.

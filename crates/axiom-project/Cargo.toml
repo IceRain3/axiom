@@ -8,6 +8,7 @@ repository.workspace = true
 [features]
 default = []
 desktop = ["axiom-game/desktop", "axiom-render/gpu"]
+desktop-audio = ["desktop", "axiom-game/device-audio"]
 
 [dependencies]
 axiom-core.workspace = true

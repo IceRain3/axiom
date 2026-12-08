@@ -61,3 +61,14 @@ cargo run -p axiom-game --features device-audio --release --example game_audio_d
 ```
 
 The example advances the real Gate game at 60 Hz with staged input and plays a spatial tone near the key, a collection cue and an exit cue using the default output device. Use comfortable volume. The headless tests exercise the same binding logic, including a rejected-packet retry, and fixed-size batch capacity. Device output and audible behavior require physical hardware verification. No new third-party dependencies beyond the already optional CPAL.
+
+## Standalone game audio (v0.53)
+
+AudioDefinition is a bounded version-1 JSON sidecar: master, ordered clips (WAV paths relative to the supplied asset root or generated tones), emitter bindings and cue bindings. File paths are canonicalized and confined to the root; the existing WAV and mixer budgets apply. Both headless PCM and real device adapters use the same preparation and binding validation. The project format is unchanged; the sidecar is selected explicitly by the host. A silent player does not open a device even if compiled with audio support.
+
+```powershell
+cargo run -p axiom-project --features desktop-audio --release --example play_project -- --audio
+cargo run -p axiom-project --features desktop-audio --release --example play_project -- assets edited.axiom.json assets/audio/gate.json
+```
+
+DesktopGame::with_audio owns one optional device adapter, synchronizing against the authoritative game after fixed ticks and reset. Duplicate frame stamps do not enqueue redundant commands. A full command queue is retryable without consuming event state; a disconnected or failing device returns an error instead of silently reporting success. Pause freezes game state, not the device clock; existing voices continue playing until removed or reset. No editor, model or network dependency. Tests verify the sidecar's headless PCM path; actual output and latency remain hardware checks.

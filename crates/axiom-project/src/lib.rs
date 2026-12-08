@@ -257,6 +257,19 @@ impl Project {
         axiom_game::desktop::DesktopGame::new(root, runtime, self.desktop_settings())?.run()
     }
 
+    /// Launch with an explicitly selected audio definition, using the same game.
+    #[cfg(feature = "desktop-audio")]
+    pub fn play_desktop_with_audio(
+        &self,
+        root: &Path,
+        definition: &axiom_game::audio::AudioDefinition,
+    ) -> Result<()> {
+        let runtime = self.start_game(root)?;
+        axiom_game::desktop::DesktopGame::new(root, runtime, self.desktop_settings())?
+            .with_audio(root, definition)?
+            .run()
+    }
+
     pub fn from_json(bytes: &[u8]) -> Result<Self> {
         if bytes.len() as u64 > MAX_BYTES {
             return Err(Error("project exceeds byte limit".into()));

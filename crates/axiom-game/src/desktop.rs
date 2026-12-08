@@ -174,6 +174,10 @@ pub struct DesktopGame {
     renderer: Option<Renderer3d>,
     last: Instant,
     error: Option<Error>,
+    #[cfg(feature = "device-audio")]
+    audio: Option<crate::audio::DeviceGameAudio>,
+    #[cfg(feature = "device-audio")]
+    audio_synced: Option<(u64, u64)>,
 }
 
 impl DesktopGame {
@@ -195,6 +199,10 @@ impl DesktopGame {
             renderer: None,
             last: Instant::now(),
             error: None,
+            #[cfg(feature = "device-audio")]
+            audio: None,
+            #[cfg(feature = "device-audio")]
+            audio_synced: None,
         })
     }
 
@@ -239,6 +247,36 @@ impl DesktopGame {
         Ok(batches)
     }
 
+    /// Attach explicit audio content before starting the desktop loop.
+    /// The CPAL stream owns its mixer; it is dropped with the desktop host.
+    #[cfg(feature = "device-audio")]
+    pub fn with_audio(mut self, root: &Path, definition: &crate::audio::AudioDefinition) -> Result<Self> {
+        match definition.open_device(root, self.runtime.game()) {
+            Ok(audio) => {
+                self.audio = Some(audio);
+                self.audio_synced = None;
+                Ok(self)
+            }
+            Err(error) => {
+                let _ = self.runtime.shutdown();
+                Err(error)
+            }
+        }
+    }
+
+    #[cfg(feature = "device-audio")]
+    fn sync_audio(&mut self) -> Result<()> {
+        if let Some(audio) = &mut self.audio {
+            audio.check_device()?;
+            let game = self.runtime.game();
+            let stamp = (game.reset_epoch(), game.world().tick());
+            if self.audio_synced != Some(stamp) && audio.try_sync(game)?.is_some() {
+                self.audio_synced = Some(stamp);
+            }
+        }
+        Ok(())
+    }
+
     /// Run the native desktop event loop on the calling thread.
     pub fn run(mut self) -> Result<()> {
         let result = EventLoop::new()
@@ -253,13 +291,16 @@ impl DesktopGame {
     }
 
     fn draw(&mut self) -> Result<()> {
-        let Some(renderer) = &mut self.renderer else {
+        if self.renderer.is_none() {
             return Ok(());
-        };
+        }
         let now = Instant::now();
         let elapsed = now.duration_since(self.last).as_secs_f64();
         self.last = now;
         self.runtime.advance(elapsed)?;
+        #[cfg(feature = "device-audio")]
+        self.sync_audio()?;
+        let renderer = self.renderer.as_mut().expect("checked renderer");
         let game = self.runtime.game();
         for batch in self.batches.values_mut() {
             batch.instances.clear();
