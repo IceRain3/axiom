@@ -6,11 +6,12 @@ use axiom_render::{
     lighting::{LightRig, Lighting},
     postprocess::PostSettings,
     scene3d::{Camera3d, Instance3d},
+    shader::CustomShader,
     shadows::ShadowSettings,
 };
 use axiom_scene::Scene;
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 use winit::application::ApplicationHandler;
@@ -31,6 +32,7 @@ struct Sandbox {
     batches: BTreeMap<String, Batch>,
     window: Option<Arc<Window>>,
     renderer: Option<Renderer3d>,
+    shader_path: Option<PathBuf>,
     angle: f32,
     distance: f32,
     paused: bool,
@@ -82,6 +84,7 @@ impl Sandbox {
             batches,
             window: None,
             renderer: None,
+            shader_path: None,
             angle: if hdr {
                 std::f32::consts::FRAC_PI_2
             } else {
@@ -204,9 +207,25 @@ impl Sandbox {
         }
     }
 
+    fn reload_shader(&mut self) {
+        if let (Some(renderer), Some(path)) = (&mut self.renderer, &self.shader_path) {
+            match CustomShader::load(path).and_then(|shader| pollster::block_on(renderer.set_custom_shader(&shader))) {
+                Ok(()) => eprintln!("Custom shader active: {}", path.display()),
+                Err(error) => eprintln!("Custom shader rejected; previous pipeline retained: {error}"),
+            }
+        }
+    }
+
     fn key(&mut self, key: KeyCode) {
         match key {
             KeyCode::Space => self.paused = !self.paused,
+            KeyCode::F5 => self.reload_shader(),
+            KeyCode::F6 => {
+                if let Some(renderer) = &mut self.renderer {
+                    renderer.reset_custom_shader();
+                    eprintln!("Built-in shader active");
+                }
+            }
             KeyCode::ArrowLeft => self.angle -= 0.12,
             KeyCode::ArrowRight => self.angle += 0.12,
             KeyCode::Equal | KeyCode::NumpadAdd | KeyCode::ArrowUp => {
@@ -311,6 +330,7 @@ impl ApplicationHandler for Sandbox {
             Ok((window, renderer)) => {
                 eprintln!("GPU: {}", renderer.adapter_name());
                 self.renderer = Some(renderer);
+                self.reload_shader();
                 self.last = Instant::now();
                 window.request_redraw();
                 self.window = Some(window);
@@ -352,6 +372,8 @@ impl ApplicationHandler for Sandbox {
                             | KeyCode::KeyB
                             | KeyCode::KeyE
                             | KeyCode::KeyG
+                            | KeyCode::F5
+                            | KeyCode::F6
                     ) || !event.repeat
                     {
                         self.key(key);
@@ -386,6 +408,13 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         }
         args.pop();
     }
+    let shader_path = if args.len() >= 2 && args[args.len() - 2] == "--shader" {
+        let path = PathBuf::from(args.pop().expect("shader path"));
+        args.pop();
+        Some(path)
+    } else {
+        None
+    };
     let (root, scene, rig) = match args.as_slice() {
         [] => (
             Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets")),
@@ -403,11 +432,12 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         ),
         _ => {
             return Err(
-                "usage: scene3d [asset-root scene.json [lights.json]] [--hdr] [--ibl]".into(),
+                "usage: scene3d [asset-root scene.json [lights.json]] [--shader path.wgsl] [--hdr] [--ibl]".into(),
             )
         }
     };
     let mut sandbox = Sandbox::new(root, scene, rig, hdr, ibl)?;
+    sandbox.shader_path = shader_path;
     EventLoop::new()?.run_app(&mut sandbox)?;
     if let Some(error) = sandbox.error {
         return Err(error.into());

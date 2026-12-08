@@ -38,6 +38,7 @@ mod shader_tests {
     }
 }
 pub mod scene3d;
+pub mod shader;
 pub mod visibility;
 
 use axiom_core::{Error, Plugin, PluginContext, Result};

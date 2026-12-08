@@ -13,6 +13,7 @@ use crate::environment::{EnvironmentSettings, RADIANCE_SCALE, SPECULAR_LEVELS};
 use crate::lighting::{validate_local_lights, LightRig, Lighting, LocalLight, MAX_LOCAL_LIGHTS};
 use crate::postprocess::PostSettings;
 use crate::scene3d::{Camera3d, Frame3d, Instance3d};
+use crate::shader::{CustomShader, BUILTIN};
 use crate::shadows::ShadowSettings;
 use crate::visibility::{Bounds, Frustum};
 use axiom_assets::{Asset, MaterialSettings, Texture};
@@ -371,11 +372,77 @@ pub struct RenderStats {
     pub gpu_pass_ms: Option<f64>,
 }
 
+fn mesh_layouts() -> [wgpu::VertexBufferLayout<'static>; 2] {
+    const VERTEX: [wgpu::VertexAttribute; 3] =
+        wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 7 => Float32x2];
+    const INSTANCE: [wgpu::VertexAttribute; 5] = wgpu::vertex_attr_array![
+        2 => Float32x4, 3 => Float32x4, 4 => Float32x4, 5 => Float32x4, 6 => Float32x4
+    ];
+    [
+        wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<Vertex>() as u64,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &VERTEX,
+        },
+        wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<Instance3d>() as u64,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: &INSTANCE,
+        },
+    ]
+}
+
+fn mesh_pipeline(
+    device: &wgpu::Device,
+    layout: &wgpu::PipelineLayout,
+    shader: &wgpu::ShaderModule,
+    format: wgpu::TextureFormat,
+    entry_point: &str,
+) -> wgpu::RenderPipeline {
+    let layouts = mesh_layouts();
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("Axiom 3D pipeline"),
+                layout: Some(layout),
+                vertex: wgpu::VertexState {
+                    module: shader,
+                    entry_point: Some("vs_main"),
+                    compilation_options: Default::default(),
+                    buffers: &layouts,
+                },
+                primitive: wgpu::PrimitiveState {
+                    cull_mode: Some(wgpu::Face::Back),
+                    ..Default::default()
+                },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: DEPTH_FORMAT,
+                    depth_write_enabled: true,
+                    depth_compare: wgpu::CompareFunction::Less,
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: wgpu::MultisampleState::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: shader,
+                    entry_point: Some(entry_point),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format,
+                        blend: None,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                multiview: None,
+                cache: None,
+            })
+}
+
 pub struct Renderer3d {
     gpu: GpuSurface,
     depth: wgpu::TextureView,
     pipeline: wgpu::RenderPipeline,
     hdr_pipeline: wgpu::RenderPipeline,
+    pipeline_layout: wgpu::PipelineLayout,
+    custom_pipelines: Option<(wgpu::RenderPipeline, wgpu::RenderPipeline)>,
     post: Option<PostProcess>,
     post_settings: PostSettings,
     meshes: Vec<GpuMesh>,
@@ -409,26 +476,9 @@ impl Renderer3d {
         let device = &gpu.device;
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Axiom 3D shader"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("mesh.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(BUILTIN.into()),
         });
-        let vertex_attributes =
-            wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 7 => Float32x2];
-        let instance_attributes = wgpu::vertex_attr_array![
-            2 => Float32x4, 3 => Float32x4, 4 => Float32x4,
-            5 => Float32x4, 6 => Float32x4
-        ];
-        let layouts = [
-            wgpu::VertexBufferLayout {
-                array_stride: std::mem::size_of::<Vertex>() as u64,
-                step_mode: wgpu::VertexStepMode::Vertex,
-                attributes: &vertex_attributes,
-            },
-            wgpu::VertexBufferLayout {
-                array_stride: std::mem::size_of::<Instance3d>() as u64,
-                step_mode: wgpu::VertexStepMode::Instance,
-                attributes: &instance_attributes,
-            },
-        ];
+        let layouts = mesh_layouts();
         // Explicit shared layouts keep mesh bind groups compatible with both paths.
         let uniform = |binding, visibility| wgpu::BindGroupLayoutEntry {
             binding,
@@ -491,44 +541,8 @@ impl Renderer3d {
             bind_group_layouts: &[&camera_layout, &material_layout],
             push_constant_ranges: &[],
         });
-        let make_pipeline = |format, entry_point| {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("Axiom 3D pipeline"),
-                layout: Some(&pipeline_layout),
-                vertex: wgpu::VertexState {
-                    module: &shader,
-                    entry_point: Some("vs_main"),
-                    compilation_options: Default::default(),
-                    buffers: &layouts,
-                },
-                primitive: wgpu::PrimitiveState {
-                    cull_mode: Some(wgpu::Face::Back),
-                    ..Default::default()
-                },
-                depth_stencil: Some(wgpu::DepthStencilState {
-                    format: DEPTH_FORMAT,
-                    depth_write_enabled: true,
-                    depth_compare: wgpu::CompareFunction::Less,
-                    stencil: Default::default(),
-                    bias: Default::default(),
-                }),
-                multisample: wgpu::MultisampleState::default(),
-                fragment: Some(wgpu::FragmentState {
-                    module: &shader,
-                    entry_point: Some(entry_point),
-                    compilation_options: Default::default(),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format,
-                        blend: None,
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                }),
-                multiview: None,
-                cache: None,
-            })
-        };
-        let pipeline = make_pipeline(gpu.config.format, "fs_main");
-        let hdr_pipeline = make_pipeline(HDR_FORMAT, "fs_hdr");
+        let pipeline = mesh_pipeline(device, &pipeline_layout, &shader, gpu.config.format, "fs_main");
+        let hdr_pipeline = mesh_pipeline(device, &pipeline_layout, &shader, HDR_FORMAT, "fs_hdr");
         let instances = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Axiom mesh instances"),
             size: (MAX_ENTITIES * std::mem::size_of::<Instance3d>()) as u64,
@@ -581,6 +595,8 @@ impl Renderer3d {
             depth,
             pipeline,
             hdr_pipeline,
+            pipeline_layout,
+            custom_pipelines: None,
             post: None,
             post_settings: PostSettings::default(),
             meshes: vec![mesh],
@@ -599,6 +615,34 @@ impl Renderer3d {
             timer,
             stats: RenderStats::default(),
         })
+    }
+
+    /// Compile both opaque variants before publishing either one. Validation
+    /// failures leave the previous custom or built-in pair active. Call from
+    /// an explicit host-controlled compilation boundary, not the frame loop.
+    pub async fn set_custom_shader(&mut self, shader: &CustomShader) -> Result<()> {
+        let device = &self.gpu.device;
+        device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("Axiom custom mesh shader"),
+            source: wgpu::ShaderSource::Wgsl(shader.source().into()),
+        });
+        let direct = mesh_pipeline(device, &self.pipeline_layout, &module, self.gpu.config.format, "fs_custom_main");
+        let hdr = mesh_pipeline(device, &self.pipeline_layout, &module, HDR_FORMAT, "fs_custom_hdr");
+        if let Some(error) = device.pop_error_scope().await {
+            return Err(Error(format!("custom mesh pipeline validation failed: {error}")));
+        }
+        self.custom_pipelines = Some((direct, hdr));
+        Ok(())
+    }
+
+    pub fn has_custom_shader(&self) -> bool {
+        self.custom_pipelines.is_some()
+    }
+
+    /// Built-in pipelines remain resident, so reset does not compile shaders.
+    pub fn reset_custom_shader(&mut self) {
+        self.custom_pipelines = None;
     }
 
     pub fn set_normal_mapping(&mut self, enabled: bool) {
@@ -957,11 +1001,11 @@ impl Renderer3d {
             });
             pass.set_viewport(x as f32, y as f32, width as f32, height as f32, 0.0, 1.0);
             pass.set_scissor_rect(x, y, width, height);
-            pass.set_pipeline(if post.is_some() {
-                &self.hdr_pipeline
-            } else {
-                &self.pipeline
-            });
+            let (direct, hdr) = self.custom_pipelines.as_ref().map_or(
+                (&self.pipeline, &self.hdr_pipeline),
+                |(direct, hdr)| (direct, hdr),
+            );
+            pass.set_pipeline(if post.is_some() { hdr } else { direct });
             pass.set_bind_group(0, &self.camera_group, &[]);
             pass.set_vertex_buffer(1, self.instances.slice(..));
             for &(id, first, end) in &self.draws {

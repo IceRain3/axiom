@@ -120,3 +120,8 @@ The optional game audio module connects typed simulation observations to a prepa
 ## Native animation blending (v0.38)
 
 The animation crate provides a typed two-clip local-space blend with independent clocks and a caller-controlled weight. Missing tracks use authored transforms. The result is a separate validated hierarchical scene, and reflected sampling does not change authoring or playback state. The API is a foundation for transitions, not a skeletal mixer or a frame scheduler. See [animation.md](animation.md).
+
+
+## Custom mesh shading (v0.39)
+
+The native render crate accepts a bounded, CPU-validated WGSL shading extension. It preserves the built-in vertex transform, explicit camera/material bind group ABI and shadow geometry. GPU compilation prepares direct and HDR variants before publishing the pair; validation failure retains the previous pair. The built-in pair stays resident for immediate reset. Shader compilation is explicit host work, not per-frame work or a remote file command. This is a trusted fragment shading extension, not a sandbox or arbitrary render graph. See [shaders.md](shaders.md).

@@ -58,7 +58,9 @@ The roster and lifecycle policy are planned, not implemented. Further UI feature
 - [x] Native game audio bindings for live positions, removed emitters, script event cues and reset epochs
 - [x] Native audio integration matched event ticks and nonzero PCM peaks; all 160 tests and three-platform CI passed
 - [x] Two-clip local transform blending with independent sample times, shortest-arc rotation and headless reflection
-- [ ] Verify animation blending; connect audio device output and continue core readiness work
+- [x] Blended animation pose matched expected transforms on Windows; all 165 tests and three-platform CI passed
+- [x] CPU-validated WGSL shading extension with transactional direct/HDR pipeline replacement and built-in reset
+- [ ] Verify custom mesh shading on GPU; connect audio device output and continue core readiness work
 - [ ] Multi-session lifecycle, durable history and asynchronous frame-safe transport
 - [ ] Fine-grained capability permissions, OS sandbox and extensible verification
 - [ ] Dynamic plugin creation and build/test integration
