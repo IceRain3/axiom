@@ -132,7 +132,8 @@ impl ContactTracker {
             let extent = f64::from(body.half_extents[0]);
             self.order.push((id, x - extent, x + extent));
         }
-        self.order.sort_unstable_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
+        self.order
+            .sort_unstable_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
         for (index, &(a, _, max_x)) in self.order.iter().enumerate() {
             let left = bodies.get(a).expect("current body column");
             for &(b, min_x, _) in &self.order[index + 1..] {
@@ -167,7 +168,7 @@ impl ContactTracker {
                         phase: ContactPhase::End,
                     },
                     Ordering::Equal => {
-                        old.next();
+                        let _ = old.next();
                         ContactEvent {
                             pair: *next.next().expect("peeked pair"),
                             phase: ContactPhase::Stay,
@@ -197,13 +198,15 @@ impl ContactTracker {
 }
 
 fn touching(a: &Body3d, b: &Body3d, tolerance: f64) -> bool {
-    let relative = Vec3::from_array(a.position).as_dvec3()
-        - Vec3::from_array(b.position).as_dvec3();
+    let relative =
+        Vec3::from_array(a.position).as_dvec3() - Vec3::from_array(b.position).as_dvec3();
     let ea = Vec3::from_array(a.half_extents).as_dvec3();
     let eb = Vec3::from_array(b.half_extents).as_dvec3();
     match (a.shape, b.shape) {
         (ColliderShape::Box, ColliderShape::Box) => {
-            (relative.abs() - ea - eb).max(glam::DVec3::ZERO).length_squared()
+            (relative.abs() - ea - eb)
+                .max(glam::DVec3::ZERO)
+                .length_squared()
                 <= tolerance * tolerance
         }
         (ColliderShape::Sphere, ColliderShape::Sphere) => {
@@ -240,14 +243,32 @@ mod tests {
         world.step(1).unwrap();
         tracker.sample(&world).unwrap();
         assert_eq!(tracker.pairs(), &[pair]);
-        assert_eq!(tracker.events(), &[ContactEvent { pair, phase: ContactPhase::Begin }]);
+        assert_eq!(
+            tracker.events(),
+            &[ContactEvent {
+                pair,
+                phase: ContactPhase::Begin
+            }]
+        );
         world.step(1).unwrap();
         tracker.sample(&world).unwrap();
-        assert_eq!(tracker.events(), &[ContactEvent { pair, phase: ContactPhase::Stay }]);
+        assert_eq!(
+            tracker.events(),
+            &[ContactEvent {
+                pair,
+                phase: ContactPhase::Stay
+            }]
+        );
         world.despawn(body).unwrap();
         tracker.sample(&world).unwrap();
         assert!(tracker.pairs().is_empty());
-        assert_eq!(tracker.events(), &[ContactEvent { pair, phase: ContactPhase::End }]);
+        assert_eq!(
+            tracker.events(),
+            &[ContactEvent {
+                pair,
+                phase: ContactPhase::End
+            }]
+        );
         tracker.clear();
         assert_eq!(tracker.tick(), None);
         assert!(tracker.events().is_empty());
@@ -265,11 +286,17 @@ mod tests {
             max_pairs: 1,
             include_nonresponding: true,
             ..Default::default()
-        }).unwrap();
+        })
+        .unwrap();
         tracker.sample(&world).unwrap();
         assert!(tracker.pairs().is_empty());
-        world.components_mut().column_mut::<Body3d>(BODY_COMPONENT).unwrap()
-            .get_mut(first).unwrap().position = [0.9, 0.0, 0.0];
+        world
+            .components_mut()
+            .column_mut::<Body3d>(BODY_COMPONENT)
+            .unwrap()
+            .get_mut(first)
+            .unwrap()
+            .position = [0.9, 0.0, 0.0];
         tracker.sample(&world).unwrap();
         let previous = tracker.events().to_vec();
         assert_eq!(tracker.pairs(), &[ContactPair::new(sensor_id, first)]);

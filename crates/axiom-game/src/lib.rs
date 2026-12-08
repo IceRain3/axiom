@@ -12,7 +12,10 @@ use script::{Event, Program, Script};
 
 use axiom_animation::{Clip, RuntimePose};
 use axiom_core::{Error, Result};
-use axiom_physics::{contacts::{ContactConfig, ContactTracker}, initialize, Body3d, ColliderShape, CollisionFilter, BODY_COMPONENT};
+use axiom_physics::{
+    contacts::{ContactConfig, ContactTracker},
+    initialize, Body3d, ColliderShape, CollisionFilter, BODY_COMPONENT,
+};
 use axiom_runtime::{Component, SystemFn, SystemSpec, World};
 use axiom_scene::Scene;
 use glam::{Mat4, Vec2, Vec3, Vec4};
