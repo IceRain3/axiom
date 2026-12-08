@@ -1004,67 +1004,91 @@ impl Renderer3d {
                     shadow_draw_calls = self.shadow_map.encode(&mut encoder, &self.meshes, batches);
                 }
                 FramePass::Opaque => {
-        {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("Axiom opaque pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: color_view,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color {
-                            r: 0.012,
-                            g: 0.018,
-                            b: 0.032,
-                            a: 1.0,
-                        }),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &self.depth,
-                    depth_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(1.0),
-                        store: wgpu::StoreOp::Discard,
-                    }),
-                    stencil_ops: None,
-                }),
-                timestamp_writes: self
-                    .timer
-                    .as_ref()
-                    .filter(|_| measure)
-                    .map(GpuTimer::writes),
-                occlusion_query_set: None,
-            });
-            pass.set_viewport(x as f32, y as f32, width as f32, height as f32, 0.0, 1.0);
-            pass.set_scissor_rect(x, y, width, height);
-            let (direct, hdr) = self
-                .custom_pipelines
-                .as_ref()
-                .map_or((&self.pipeline, &self.hdr_pipeline), |(direct, hdr)| {
-                    (direct, hdr)
-                });
-            pass.set_pipeline(if post.is_some() { hdr } else { direct });
-            pass.set_bind_group(0, &self.camera_group, &[]);
-            pass.set_vertex_buffer(1, self.instances.slice(..));
-            for &(id, first, end) in &self.draws {
-                let mesh = &self.meshes[id as usize];
-                pass.set_bind_group(1, &mesh.material_group, &[]);
-                pass.set_vertex_buffer(0, mesh.vertices.slice(..));
-                pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
-                pass.draw_indexed(0..mesh.index_count, 0, first..end);
-            }
-        }
-        if let Some(timer) = self.timer.as_ref().filter(|_| measure) {
-            timer.resolve(&mut encoder);
-        }
-
+                    {
+                        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                            label: Some("Axiom opaque pass"),
+                            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                                view: color_view,
+                                resolve_target: None,
+                                ops: wgpu::Operations {
+                                    load: wgpu::LoadOp::Clear(wgpu::Color {
+                                        r: 0.012,
+                                        g: 0.018,
+                                        b: 0.032,
+                                        a: 1.0,
+                                    }),
+                                    store: wgpu::StoreOp::Store,
+                                },
+                            })],
+                            depth_stencil_attachment: Some(
+                                wgpu::RenderPassDepthStencilAttachment {
+                                    view: &self.depth,
+                                    depth_ops: Some(wgpu::Operations {
+                                        load: wgpu::LoadOp::Clear(1.0),
+                                        store: wgpu::StoreOp::Discard,
+                                    }),
+                                    stencil_ops: None,
+                                },
+                            ),
+                            timestamp_writes: self
+                                .timer
+                                .as_ref()
+                                .filter(|_| measure)
+                                .map(GpuTimer::writes),
+                            occlusion_query_set: None,
+                        });
+                        pass.set_viewport(
+                            x as f32,
+                            y as f32,
+                            width as f32,
+                            height as f32,
+                            0.0,
+                            1.0,
+                        );
+                        pass.set_scissor_rect(x, y, width, height);
+                        let (direct, hdr) = self
+                            .custom_pipelines
+                            .as_ref()
+                            .map_or((&self.pipeline, &self.hdr_pipeline), |(direct, hdr)| {
+                                (direct, hdr)
+                            });
+                        pass.set_pipeline(if post.is_some() { hdr } else { direct });
+                        pass.set_bind_group(0, &self.camera_group, &[]);
+                        pass.set_vertex_buffer(1, self.instances.slice(..));
+                        for &(id, first, end) in &self.draws {
+                            let mesh = &self.meshes[id as usize];
+                            pass.set_bind_group(1, &mesh.material_group, &[]);
+                            pass.set_vertex_buffer(0, mesh.vertices.slice(..));
+                            pass.set_index_buffer(
+                                mesh.indices.slice(..),
+                                wgpu::IndexFormat::Uint32,
+                            );
+                            pass.draw_indexed(0..mesh.index_count, 0, first..end);
+                        }
+                    }
+                    if let Some(timer) = self.timer.as_ref().filter(|_| measure) {
+                        timer.resolve(&mut encoder);
+                    }
                 }
-                FramePass::BloomExtract | FramePass::BloomHorizontal | FramePass::BloomVertical | FramePass::Composite => {
-                    post.expect("compiled HDR pass").encode_pass(&mut encoder, &view, kind, config.bloom);
+                FramePass::BloomExtract
+                | FramePass::BloomHorizontal
+                | FramePass::BloomVertical
+                | FramePass::Composite => {
+                    post.expect("compiled HDR pass").encode_pass(
+                        &mut encoder,
+                        &view,
+                        kind,
+                        config.bloom,
+                    );
                     post_draw_calls += 1;
                 }
                 FramePass::Overlay => {
-                    overlay.take().expect("single overlay boundary")(&self.gpu.device, &self.gpu.queue, &mut encoder, &view);
+                    overlay.take().expect("single overlay boundary")(
+                        &self.gpu.device,
+                        &self.gpu.queue,
+                        &mut encoder,
+                        &view,
+                    );
                 }
             }
         }

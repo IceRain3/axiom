@@ -36,7 +36,11 @@ pub struct Compiled {
 }
 
 fn valid_name(name: &str) -> bool {
-    !name.is_empty() && name.len() <= 64 && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+    !name.is_empty()
+        && name.len() <= 64
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
 }
 
 impl Graph {
@@ -54,14 +58,18 @@ impl Graph {
         }
         let mut names = BTreeSet::new();
         for (index, pass) in self.passes.iter().enumerate() {
-            if !valid_name(&pass.name) || !names.insert(&pass.name)
-                || pass.reads.len() > MAX_RESOURCES || pass.writes.len() > MAX_RESOURCES
+            if !valid_name(&pass.name)
+                || !names.insert(&pass.name)
+                || pass.reads.len() > MAX_RESOURCES
+                || pass.writes.len() > MAX_RESOURCES
                 || pass.writes.is_empty()
             {
                 return Err(Error("invalid render pass".into()));
             }
             for resource in &pass.writes {
-                if !valid_name(resource) || producers.insert(resource.as_str(), Some(index)).is_some() {
+                if !valid_name(resource)
+                    || producers.insert(resource.as_str(), Some(index)).is_some()
+                {
                     return Err(Error(format!("invalid or multiple producers: {resource}")));
                 }
             }
@@ -81,7 +89,11 @@ impl Graph {
                         dependencies[index].insert(*producer);
                     }
                     Some(None) => {}
-                    _ => return Err(Error(format!("unknown or self-dependent resource: {resource}"))),
+                    _ => {
+                        return Err(Error(format!(
+                            "unknown or self-dependent resource: {resource}"
+                        )))
+                    }
                 }
             }
         }
@@ -89,21 +101,34 @@ impl Graph {
         let mut order = Vec::with_capacity(self.passes.len());
         let mut lifetimes = BTreeMap::<&str, (usize, usize)>::new();
         for step in 0..self.passes.len() {
-            let index = (0..self.passes.len()).find(|&index| {
-                !done[index] && dependencies[index].iter().all(|&dependency| done[dependency])
-            }).ok_or_else(|| Error("render graph dependency cycle".into()))?;
+            let index = (0..self.passes.len())
+                .find(|&index| {
+                    !done[index]
+                        && dependencies[index]
+                            .iter()
+                            .all(|&dependency| done[dependency])
+                })
+                .ok_or_else(|| Error("render graph dependency cycle".into()))?;
             done[index] = true;
             let pass = &self.passes[index];
             order.push(pass.name.clone());
             for resource in pass.reads.iter().chain(&pass.writes) {
-                lifetimes.entry(resource.as_str()).and_modify(|range| range.1 = step).or_insert((step, step));
+                lifetimes
+                    .entry(resource.as_str())
+                    .and_modify(|range| range.1 = step)
+                    .or_insert((step, step));
             }
         }
         Ok(Compiled {
             order,
-            lifetimes: lifetimes.into_iter().map(|(resource, (first, last))| Lifetime {
-                resource: resource.into(), first, last,
-            }).collect(),
+            lifetimes: lifetimes
+                .into_iter()
+                .map(|(resource, (first, last))| Lifetime {
+                    resource: resource.into(),
+                    first,
+                    last,
+                })
+                .collect(),
         })
     }
 }
@@ -131,7 +156,11 @@ pub struct FrameConfig {
 
 impl FrameConfig {
     pub fn new(shadows: bool, post: PostSettings) -> Self {
-        Self { shadows, hdr: post.enabled, bloom: post.bloom_active() }
+        Self {
+            shadows,
+            hdr: post.enabled,
+            bloom: post.bloom_active(),
+        }
     }
 }
 
@@ -162,27 +191,70 @@ impl FramePlan {
         };
         let mut opaque_reads = vec!["geometry", "camera", "materials"];
         if config.shadows {
-            add(FramePass::Shadow, "shadow", &["geometry","camera"], &["shadow_depth"]);
+            add(
+                FramePass::Shadow,
+                "shadow",
+                &["geometry", "camera"],
+                &["shadow_depth"],
+            );
             opaque_reads.push("shadow_depth");
         }
-        let color = if config.hdr { "hdr_scene" } else { "surface_color" };
-        add(FramePass::Opaque, "opaque", &opaque_reads, &[color,"scene_depth"]);
+        let color = if config.hdr {
+            "hdr_scene"
+        } else {
+            "surface_color"
+        };
+        add(
+            FramePass::Opaque,
+            "opaque",
+            &opaque_reads,
+            &[color, "scene_depth"],
+        );
         if config.bloom {
-            add(FramePass::BloomExtract, "bloom_extract", &["hdr_scene"], &["bright"]);
-            add(FramePass::BloomHorizontal, "bloom_horizontal", &["bright"], &["scratch"]);
-            add(FramePass::BloomVertical, "bloom_vertical", &["scratch"], &["blurred"]);
+            add(
+                FramePass::BloomExtract,
+                "bloom_extract",
+                &["hdr_scene"],
+                &["bright"],
+            );
+            add(
+                FramePass::BloomHorizontal,
+                "bloom_horizontal",
+                &["bright"],
+                &["scratch"],
+            );
+            add(
+                FramePass::BloomVertical,
+                "bloom_vertical",
+                &["scratch"],
+                &["blurred"],
+            );
         }
         if config.hdr {
             let mut reads = vec!["hdr_scene"];
             if config.bloom {
                 reads.push("blurred");
             }
-            add(FramePass::Composite, "composite", &reads, &["surface_color"]);
+            add(
+                FramePass::Composite,
+                "composite",
+                &reads,
+                &["surface_color"],
+            );
         }
-        add(FramePass::Overlay, "overlay", &["surface_color"], &["final_color"]);
+        add(
+            FramePass::Overlay,
+            "overlay",
+            &["surface_color"],
+            &["final_color"],
+        );
         let compiled = graph.compile()?;
         let passes = compiled.order.iter().map(|name| kinds[name]).collect();
-        Ok(Self { config, passes, graph: compiled })
+        Ok(Self {
+            config,
+            passes,
+            graph: compiled,
+        })
     }
 
     pub fn config(&self) -> FrameConfig {
@@ -204,62 +276,128 @@ mod tests {
     use FramePass::*;
 
     fn pass(name: &str, reads: &[&str], writes: &[&str]) -> Pass {
-        Pass { name:name.into(), reads:reads.iter().map(|s|(*s).into()).collect(), writes:writes.iter().map(|s|(*s).into()).collect() }
+        Pass {
+            name: name.into(),
+            reads: reads.iter().map(|s| (*s).into()).collect(),
+            writes: writes.iter().map(|s| (*s).into()).collect(),
+        }
     }
 
     #[test]
     fn resolves_out_of_order_dependencies_and_lifetimes() {
-        let graph = Graph { imported:vec!["input".into()], passes:vec![
-            pass("finish",&["intermediate"],&["output"]),
-            pass("start",&["input"],&["intermediate"]),
-            pass("independent",&[],&["other"]),
-        ] };
+        let graph = Graph {
+            imported: vec!["input".into()],
+            passes: vec![
+                pass("finish", &["intermediate"], &["output"]),
+                pass("start", &["input"], &["intermediate"]),
+                pass("independent", &[], &["other"]),
+            ],
+        };
         let compiled = graph.compile().unwrap();
-        assert_eq!(compiled.order,["start","finish","independent"]);
-        assert_eq!(compiled.lifetimes.iter().find(|r|r.resource=="intermediate").unwrap(), &Lifetime { resource:"intermediate".into(),first:0,last:1 });
+        assert_eq!(compiled.order, ["start", "finish", "independent"]);
+        assert_eq!(
+            compiled
+                .lifetimes
+                .iter()
+                .find(|r| r.resource == "intermediate")
+                .unwrap(),
+            &Lifetime {
+                resource: "intermediate".into(),
+                first: 0,
+                last: 1
+            }
+        );
     }
 
     #[test]
     fn rejects_missing_self_and_duplicate_writers() {
         for passes in [
-            vec![pass("a",&["missing"],&["x"])],
-            vec![pass("a",&["x"],&["x"])],
-            vec![pass("a",&[],&["x"]),pass("b",&[],&["x"])],
-            vec![pass("a",&[],&["input"])],
-            vec![pass("a",&["input","input"],&["x"])],
-            vec![pass("a",&[],&["x"]),pass("a",&[],&["y"])],
+            vec![pass("a", &["missing"], &["x"])],
+            vec![pass("a", &["x"], &["x"])],
+            vec![pass("a", &[], &["x"]), pass("b", &[], &["x"])],
+            vec![pass("a", &[], &["input"])],
+            vec![pass("a", &["input", "input"], &["x"])],
+            vec![pass("a", &[], &["x"]), pass("a", &[], &["y"])],
         ] {
-            assert!(Graph { imported:vec!["input".into()],passes }.compile().is_err());
+            assert!(Graph {
+                imported: vec!["input".into()],
+                passes
+            }
+            .compile()
+            .is_err());
         }
     }
 
     #[test]
     fn rejects_cycles_and_limits() {
-        assert!(Graph { imported:vec![],passes:vec![pass("a",&["y"],&["x"]),pass("b",&["x"],&["y"])] }.compile().is_err());
-        assert!(Graph { imported:vec![],passes:vec![pass("a",&[],&["x"]);MAX_PASSES+1] }.compile().is_err());
+        assert!(Graph {
+            imported: vec![],
+            passes: vec![pass("a", &["y"], &["x"]), pass("b", &["x"], &["y"])]
+        }
+        .compile()
+        .is_err());
+        assert!(Graph {
+            imported: vec![],
+            passes: vec![pass("a", &[], &["x"]); MAX_PASSES + 1]
+        }
+        .compile()
+        .is_err());
     }
 
     #[test]
     fn frame_variants_match_native_pipeline() {
-        for shadows in [false,true] {
-            for (hdr,bloom,expected) in [
-                (false,false,vec![Opaque,Overlay]),
-                (true,false,vec![Opaque,Composite,Overlay]),
-                (true,true,vec![Opaque,BloomExtract,BloomHorizontal,BloomVertical,Composite,Overlay]),
+        for shadows in [false, true] {
+            for (hdr, bloom, expected) in [
+                (false, false, vec![Opaque, Overlay]),
+                (true, false, vec![Opaque, Composite, Overlay]),
+                (
+                    true,
+                    true,
+                    vec![
+                        Opaque,
+                        BloomExtract,
+                        BloomHorizontal,
+                        BloomVertical,
+                        Composite,
+                        Overlay,
+                    ],
+                ),
             ] {
-                let plan = FramePlan::new(FrameConfig {shadows,hdr,bloom}).unwrap();
+                let plan = FramePlan::new(FrameConfig {
+                    shadows,
+                    hdr,
+                    bloom,
+                })
+                .unwrap();
                 let mut passes = expected;
-                if shadows { passes.insert(0,Shadow); }
-                assert_eq!(plan.passes(),passes);
-                assert_eq!(plan.graph().order.len(),passes.len());
+                if shadows {
+                    passes.insert(0, Shadow);
+                }
+                assert_eq!(plan.passes(), passes);
+                assert_eq!(plan.graph().order.len(), passes.len());
             }
         }
-        assert!(FramePlan::new(FrameConfig {shadows:false,hdr:false,bloom:true}).is_err());
+        assert!(FramePlan::new(FrameConfig {
+            shadows: false,
+            hdr: false,
+            bloom: true
+        })
+        .is_err());
     }
 
     #[test]
     fn zero_bloom_strength_disables_bloom_passes() {
-        let config = FrameConfig::new(true,PostSettings {enabled:true,strength:0.0,..Default::default()});
-        assert_eq!(FramePlan::new(config).unwrap().passes(),[Shadow,Opaque,Composite,Overlay]);
+        let config = FrameConfig::new(
+            true,
+            PostSettings {
+                enabled: true,
+                strength: 0.0,
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            FramePlan::new(config).unwrap().passes(),
+            [Shadow, Opaque, Composite, Overlay]
+        );
     }
 }

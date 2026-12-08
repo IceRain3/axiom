@@ -230,17 +230,35 @@ impl PostProcess {
         use crate::graph::FramePass;
         let targets = self.targets.as_ref().expect("prepared HDR targets");
         match kind {
-            FramePass::BloomExtract => draw(encoder, &targets.bright, &self.extract, &targets.extract_group),
-            FramePass::BloomHorizontal => draw(encoder, &targets.scratch, &self.blur_x, &targets.blur_x_group),
-            FramePass::BloomVertical => draw(encoder, &targets.bright, &self.blur_y, &targets.blur_y_group),
+            FramePass::BloomExtract => draw(
+                encoder,
+                &targets.bright,
+                &self.extract,
+                &targets.extract_group,
+            ),
+            FramePass::BloomHorizontal => draw(
+                encoder,
+                &targets.scratch,
+                &self.blur_x,
+                &targets.blur_x_group,
+            ),
+            FramePass::BloomVertical => draw(
+                encoder,
+                &targets.bright,
+                &self.blur_y,
+                &targets.blur_y_group,
+            ),
             FramePass::Composite => {
-                let group = if bloom { &targets.composite_group } else { &targets.plain_group };
+                let group = if bloom {
+                    &targets.composite_group
+                } else {
+                    &targets.plain_group
+                };
                 draw(encoder, output, &self.composite, group);
             }
             _ => unreachable!("not a post-processing pass"),
         }
     }
-
 }
 
 fn draw(
