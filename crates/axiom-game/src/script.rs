@@ -188,9 +188,11 @@ impl Script {
                         let authored = pose
                             .and_then(|pose| pose.world_matrix(node))
                             .map_or(self.positions[&node], |matrix| matrix.w_axis.truncate());
-                        Some(bodies.get(entity).map_or(authored, |body| {
-                            Vec3::from_array(body.position)
-                        }))
+                        Some(
+                            bodies
+                                .get(entity)
+                                .map_or(authored, |body| Vec3::from_array(body.position)),
+                        )
                     };
                     position(a)
                         .zip(position(b))

@@ -55,7 +55,10 @@ fn game_pose_follows_fixed_ticks_pause_and_reset() {
     assert_eq!(game.animation().unwrap().time(), FIXED_DT as f32);
     let pos = game.node_position(8).unwrap();
     assert!(pos[1] > base.w_axis.y);
-    let rendered = game.render_objects().find(|object| object.node == 8).unwrap();
+    let rendered = game
+        .render_objects()
+        .find(|object| object.node == 8)
+        .unwrap();
     assert_eq!(rendered.matrix.w_axis.truncate().to_array(), pos);
     runtime.pause().unwrap();
     runtime.advance(1.0).unwrap();

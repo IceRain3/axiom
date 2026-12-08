@@ -5,8 +5,8 @@ mod blend;
 mod commands;
 mod runtime;
 pub use blend::blend_pose;
-pub use runtime::RuntimePose;
 pub use commands::AnimationPlugin;
+pub use runtime::RuntimePose;
 
 use axiom_core::{Error, Result};
 use axiom_scene::{Scene, Transform};

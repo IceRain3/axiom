@@ -311,7 +311,11 @@ impl Game {
         if let Some(body) = bodies.get(entity) {
             return Some(body.position);
         }
-        if let Some(matrix) = self.animation.as_ref().and_then(|pose| pose.world_matrix(node)) {
+        if let Some(matrix) = self
+            .animation
+            .as_ref()
+            .and_then(|pose| pose.world_matrix(node))
+        {
             return Some(matrix.w_axis.truncate().to_array());
         }
         self.objects
@@ -444,47 +448,50 @@ impl Game {
             .components()
             .column::<Body3d>(BODY_COMPONENT)
             .expect("initialized physics");
-        self.objects.iter().enumerate().filter_map(move |(index, object)| {
-            if self.world.get(object.entity).is_err() {
-                return None;
-            }
-            let body = bodies.get(object.entity);
-            if body.is_none() && object.asset.is_none() && !object.pickup {
-                return None;
-            }
-            let mut matrix = self
-                .animation
-                .as_ref()
-                .and_then(|pose| pose.matrix_at(index))
-                .unwrap_or(object.matrix);
-            let tint = if object.entity == self.player {
-                [0.08, 0.65, 0.9, 1.0]
-            } else if object.pickup {
-                [1.0, 0.82, 0.18, 1.0]
-            } else if body.is_some_and(|body| body.inverse_mass == 0.0) {
-                [0.15, 0.2, 0.28, 1.0]
-            } else {
-                [1.0; 4]
-            };
-            if let Some(body) = body {
-                if object.asset.is_none() {
-                    matrix = Mat4::from_scale_rotation_translation(
-                        Vec3::from_array(body.half_extents) * 2.0,
-                        glam::Quat::IDENTITY,
-                        Vec3::from_array(body.position),
-                    );
-                } else {
-                    let [x, y, z] = body.position;
-                    matrix.w_axis = Vec4::new(x, y, z, 1.0);
+        self.objects
+            .iter()
+            .enumerate()
+            .filter_map(move |(index, object)| {
+                if self.world.get(object.entity).is_err() {
+                    return None;
                 }
-            }
-            Some(RenderObject {
-                node: object.node,
-                asset: object.asset.as_deref(),
-                matrix,
-                tint,
+                let body = bodies.get(object.entity);
+                if body.is_none() && object.asset.is_none() && !object.pickup {
+                    return None;
+                }
+                let mut matrix = self
+                    .animation
+                    .as_ref()
+                    .and_then(|pose| pose.matrix_at(index))
+                    .unwrap_or(object.matrix);
+                let tint = if object.entity == self.player {
+                    [0.08, 0.65, 0.9, 1.0]
+                } else if object.pickup {
+                    [1.0, 0.82, 0.18, 1.0]
+                } else if body.is_some_and(|body| body.inverse_mass == 0.0) {
+                    [0.15, 0.2, 0.28, 1.0]
+                } else {
+                    [1.0; 4]
+                };
+                if let Some(body) = body {
+                    if object.asset.is_none() {
+                        matrix = Mat4::from_scale_rotation_translation(
+                            Vec3::from_array(body.half_extents) * 2.0,
+                            glam::Quat::IDENTITY,
+                            Vec3::from_array(body.position),
+                        );
+                    } else {
+                        let [x, y, z] = body.position;
+                        matrix.w_axis = Vec4::new(x, y, z, 1.0);
+                    }
+                }
+                Some(RenderObject {
+                    node: object.node,
+                    asset: object.asset.as_deref(),
+                    matrix,
+                    tint,
+                })
             })
-        })
     }
 }
 
