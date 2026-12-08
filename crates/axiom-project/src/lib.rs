@@ -169,7 +169,12 @@ impl Project {
             .as_ref()
             .ok_or_else(|| Error("project has no game rules".into()))?;
         self.validate_assets(root)?;
-        GameRuntime::new(&self.validated_scene()?, rules, movement_map())
+        GameRuntime::with_setup(&self.validated_scene()?, rules, movement_map(), |setup| {
+            if let Some(clip) = &self.animation {
+                setup.set_animation(clip.clone())?;
+            }
+            Ok(())
+        })
     }
 
     pub fn from_json(bytes: &[u8]) -> Result<Self> {

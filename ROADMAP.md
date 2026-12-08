@@ -173,3 +173,8 @@ The roster, replacement contracts and lifecycle policy are planned, not implemen
 - [x] Atomic native system ordering with before/after constraints and deterministic registration-time compilation.
 - [x] Trusted game setup for custom typed components and systems in the playable world, included in reset checkpoint.
 - [ ] Measure workloads before implementing parallel execution; generalize gameplay, persistence and device integrations.
+
+## Runtime transform animation (v0.48)
+- [x] Compile transform clips against fixed scene topology; reuse matrix buffers during sampling.
+- [x] Drive native game pose, non-body positions, render extraction and triggers from fixed game ticks, including reset.
+- [ ] Skeletal skinning and multi-clip runtime transitions remain separate work.

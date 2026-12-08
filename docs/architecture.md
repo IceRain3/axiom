@@ -159,3 +159,7 @@ GameAudio and DeviceGameAudio share binding preparation and commit logic. The op
 ## Native game extensions (v0.47)
 
 World::register_systems compiles a bounded batch of explicit before/after constraints before publishing the native execution order. Built-in movement remains first. Missing dependencies, cycles and invalid names fail without changing the existing schedule. Sequential frame execution remains a simple iteration of function pointers. Game::with_setup and GameRuntime::with_setup expose additive typed component and native system setup against the actual game world before its reset checkpoint. Plugins use authored node IDs to bind their data; no duplicate game world or editor dependency. Custom systems are trusted Rust code, not isolated or parallel. See [game.md](game.md).
+
+## Runtime transform animation (v0.48)
+
+A compiled RuntimePose owns the fixed authored hierarchy and two reusable matrix buffers. GameSetup may install it before play; Project::start_game passes the authored clip into the same native runtime. Fixed game ticks advance its clock, while render objects, non-body node positions and rule proximity use the published matrices. Physics remains authoritative for bodies; animated body ancestry is rejected. This is native object animation, not skeletal skinning or an animator UI.

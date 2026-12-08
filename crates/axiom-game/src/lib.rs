@@ -8,6 +8,7 @@ pub mod runtime;
 pub mod script;
 use script::{Event, Program, Script};
 
+use axiom_animation::{Clip, RuntimePose};
 use axiom_core::{Error, Result};
 use axiom_physics::{initialize, Body3d, ColliderShape, BODY_COMPONENT};
 use axiom_runtime::{Component, SystemFn, SystemSpec, World};
@@ -107,11 +108,28 @@ pub struct RenderObject<'a> {
 pub struct GameSetup<'a> {
     world: &'a mut World,
     entities: &'a BTreeMap<u32, u32>,
+    scene: &'a Scene,
+    animation: &'a mut Option<RuntimePose>,
 }
 
 impl GameSetup<'_> {
     pub fn entity_for_node(&self, node: u32) -> Option<u32> {
         self.entities.get(&node).copied()
+    }
+
+    /// Install a transform clip before play. Physics bodies and their
+    /// ancestors cannot be animated; non-body nodes use the sampled pose.
+    pub fn set_animation(&mut self, clip: Clip) -> Result<()> {
+        let mut pose = RuntimePose::new(clip, self.scene)?;
+        let bodies = self.world.components().column::<Body3d>(BODY_COMPONENT)?;
+        for (&node, &entity) in self.entities {
+            if pose.affects(node) && bodies.get(entity).is_some() {
+                return Err(Error("animation affects a physics body".into()));
+            }
+        }
+        pose.play()?;
+        *self.animation = Some(pose);
+        Ok(())
     }
 
     pub fn register_component<T: Component>(
@@ -159,6 +177,7 @@ pub struct Game {
     reset_epoch: u64,
     pickup_count: usize,
     script: Option<Script>,
+    animation: Option<RuntimePose>,
 }
 
 impl Game {
@@ -245,9 +264,12 @@ impl Game {
             });
         }
         let player = entities[&rules.player];
+        let mut animation = None;
         configure(&mut GameSetup {
             world: &mut world,
             entities: &entities,
+            scene,
+            animation: &mut animation,
         })?;
         let checkpoint = world.checkpoint()?;
         Ok(Self {
@@ -259,6 +281,7 @@ impl Game {
             reset_epoch: 0,
             pickup_count: pickups.len(),
             script,
+            animation,
         })
     }
 
@@ -288,10 +311,17 @@ impl Game {
         if let Some(body) = bodies.get(entity) {
             return Some(body.position);
         }
+        if let Some(matrix) = self.animation.as_ref().and_then(|pose| pose.world_matrix(node)) {
+            return Some(matrix.w_axis.truncate().to_array());
+        }
         self.objects
             .iter()
             .find(|object| object.node == node)
             .map(|object| object.matrix.w_axis.truncate().to_array())
+    }
+
+    pub fn animation(&self) -> Option<&RuntimePose> {
+        self.animation.as_ref()
     }
 
     pub fn player_position(&self) -> [f32; 3] {
@@ -339,6 +369,9 @@ impl Game {
             .reset_epoch
             .checked_add(1)
             .ok_or_else(|| Error("game reset epoch exhausted".into()))?;
+        if let Some(animation) = &mut self.animation {
+            animation.reset()?;
+        }
         self.world.rollback(self.checkpoint)?;
         self.reset_epoch = next_epoch;
         if let Some(script) = &mut self.script {
@@ -370,6 +403,9 @@ impl Game {
         if self.won() {
             return Ok(());
         }
+        if let Some(animation) = &mut self.animation {
+            animation.advance(FIXED_DT as f32)?;
+        }
         let direction = direction * 5.0;
         let body = self
             .world
@@ -381,14 +417,19 @@ impl Game {
         body.velocity[2] = direction.y;
         self.world.step(1)?;
         if let Some(script) = &mut self.script {
-            return script.step(&mut self.world, &self.entities);
+            return script.step(&mut self.world, &self.entities, self.animation.as_ref());
         }
 
         let player = Vec3::from_array(self.player_position());
-        for object in &self.objects {
+        for (index, object) in self.objects.iter().enumerate() {
+            let matrix = self
+                .animation
+                .as_ref()
+                .and_then(|pose| pose.matrix_at(index))
+                .unwrap_or(object.matrix);
             if object.pickup
                 && self.world.get(object.entity).is_ok()
-                && player.distance_squared(object.matrix.w_axis.truncate()) <= 1.0
+                && player.distance_squared(matrix.w_axis.truncate()) <= 1.0
             {
                 self.world.despawn(object.entity)?;
             }
@@ -403,7 +444,7 @@ impl Game {
             .components()
             .column::<Body3d>(BODY_COMPONENT)
             .expect("initialized physics");
-        self.objects.iter().filter_map(move |object| {
+        self.objects.iter().enumerate().filter_map(move |(index, object)| {
             if self.world.get(object.entity).is_err() {
                 return None;
             }
@@ -411,7 +452,11 @@ impl Game {
             if body.is_none() && object.asset.is_none() && !object.pickup {
                 return None;
             }
-            let mut matrix = object.matrix;
+            let mut matrix = self
+                .animation
+                .as_ref()
+                .and_then(|pose| pose.matrix_at(index))
+                .unwrap_or(object.matrix);
             let tint = if object.entity == self.player {
                 [0.08, 0.65, 0.9, 1.0]
             } else if object.pickup {

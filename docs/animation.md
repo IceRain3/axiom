@@ -37,3 +37,11 @@ cargo run -p axiom-cli --features animation --release -- animation blend assets/
 ```
 
 Expected node 2 world position approximately (2.12132,1,-2.12132), node 3 local position (-3,2,0), node 4 scale 0.75. No new dependencies or editor UI changes. Tests cover endpoints, hierarchy, disjoint tracks, shortest rotation, invalid inputs and composed poses, and immutable reflected observation.
+
+## Runtime transform animation (v0.48)
+
+RuntimePose compiles a validated clip against a fixed scene topology, resolving track and parent indices at setup. It retains two preallocated matrix buffers, samples local transforms and composes world matrices in parent-first order. A successful sample swaps buffers; invalid composed poses leave the previous clock and published matrices unchanged. No scene cloning, JSON, or map construction during sampling. The existing authoring Player and blend_pose interfaces remain unchanged.
+
+GameSetup::set_animation installs a clip for the actual playable game before its reset checkpoint. Project::start_game uses the saved clip when present. The game advances the animation with its fixed simulation tick and stops at victory. Pause freezes advancement and reset restores time zero. Non-body node positions, pickup checks, proximity rules and render extraction use the sampled matrices. Audio bindings observe these same positions. Tracks that affect a physics body directly or through an ancestor are rejected at setup, rather than silently moving a visual mesh away from its collider. No skeletal skinning, animated colliders, cross-fades or topology changes in this runtime pose yet.
+
+Tests compare compiled poses against authoring samples, verify buffer reuse and failed-sample rollback, and cover game pause/reset, render extraction and body-track rejection.

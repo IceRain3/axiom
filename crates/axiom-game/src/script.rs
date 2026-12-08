@@ -1,5 +1,6 @@
 //! Bounded declarative game rules executed as typed Rust data after physics.
 //! No interpreter for arbitrary code, filesystem access or unbounded loops.
+use axiom_animation::RuntimePose;
 use axiom_core::{Error, Result};
 use axiom_physics::{Body3d, BODY_COMPONENT};
 use axiom_runtime::World;
@@ -166,7 +167,12 @@ impl Script {
         self.won = false;
     }
 
-    pub(crate) fn step(&mut self, world: &mut World, entities: &BTreeMap<u32, u32>) -> Result<()> {
+    pub(crate) fn step(
+        &mut self,
+        world: &mut World,
+        entities: &BTreeMap<u32, u32>,
+        pose: Option<&RuntimePose>,
+    ) -> Result<()> {
         let tick = world.tick();
         for (index, rule) in self.program.rules.iter().enumerate() {
             if self.fired[index] || self.score < rule.min_score {
@@ -179,7 +185,10 @@ impl Script {
                     let position = |node: u32| -> Option<Vec3> {
                         let entity = *entities.get(&node)?;
                         world.get(entity).ok()?;
-                        Some(bodies.get(entity).map_or(self.positions[&node], |body| {
+                        let authored = pose
+                            .and_then(|pose| pose.world_matrix(node))
+                            .map_or(self.positions[&node], |matrix| matrix.w_axis.truncate());
+                        Some(bodies.get(entity).map_or(authored, |body| {
                             Vec3::from_array(body.position)
                         }))
                     };
