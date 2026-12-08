@@ -1,5 +1,6 @@
 //! Optional desktop player for the shared native game runtime.
 use crate::{create_renderer, runtime::GameRuntime};
+use axiom_animation::{skin::{SkinDefinition, SkinPlayer}, Clip};
 use axiom_assets::{Asset, AssetStore, MaterialSettings};
 use axiom_core::{ApplicationState, Error, Result};
 use axiom_render::{
@@ -26,6 +27,8 @@ struct Batch {
     settings: MaterialSettings,
     handle: u32,
     instances: Vec<Instance3d>,
+    skin: Option<SkinPlayer>,
+    skin_stamp: Option<(u64, u64)>,
 }
 
 /// Map physical desktop buttons onto the host's normalized input slots.
@@ -221,6 +224,8 @@ impl DesktopGame {
                 settings: MaterialSettings::default(),
                 handle: 0,
                 instances: Vec::new(),
+                skin: None,
+                skin_stamp: None,
             },
         );
         for path in runtime.game().asset_paths() {
@@ -240,6 +245,8 @@ impl DesktopGame {
                         settings: material,
                         handle: 0,
                         instances: Vec::new(),
+                        skin: None,
+                        skin_stamp: None,
                     },
                 );
             }
@@ -281,6 +288,31 @@ impl DesktopGame {
         Ok(())
     }
 
+    /// Install a native skin for an asset batch. The rig and mesh share model
+    /// space; all instances of this batch share a pose. Call before run().
+    pub fn with_skin(
+        mut self,
+        asset_path: &str,
+        rig: &axiom_scene::Scene,
+        clip: Clip,
+        definition: SkinDefinition,
+    ) -> Result<Self> {
+        let result = (|| {
+            let batch = self.batches.get_mut(asset_path)
+                .ok_or_else(|| Error("unknown desktop skin asset".into()))?;
+            let asset = batch.asset.as_ref()
+                .ok_or_else(|| Error("skin requires an authored mesh".into()))?;
+            batch.skin = Some(SkinPlayer::new(&asset.mesh, rig, clip, definition)?);
+            batch.skin_stamp = None;
+            Ok(())
+        })();
+        if let Err(error) = result {
+            let _ = self.runtime.shutdown();
+            return Err(error);
+        }
+        Ok(self)
+    }
+
     /// Run the native desktop event loop on the calling thread.
     pub fn run(mut self) -> Result<()> {
         let result = EventLoop::new()
@@ -306,8 +338,18 @@ impl DesktopGame {
         self.sync_audio()?;
         let renderer = self.renderer.as_mut().expect("checked renderer");
         let game = self.runtime.game();
+        let stamp = (game.reset_epoch(), game.world().tick());
         for batch in self.batches.values_mut() {
             batch.instances.clear();
+            if let Some(skin) = &mut batch.skin {
+                if batch.skin_stamp != Some(stamp) {
+                    let time = (stamp.1 as f64 * crate::FIXED_DT)
+                        .rem_euclid(f64::from(skin.duration())) as f32;
+                    skin.seek(time)?;
+                    renderer.update_mesh_vertices(batch.handle, skin.vertices())?;
+                    batch.skin_stamp = Some(stamp);
+                }
+            }
         }
         for object in game.render_objects() {
             let batch = self

@@ -206,6 +206,7 @@ struct GpuMesh {
     settings: MaterialSettings,
     has_normal: bool,
     index_count: u32,
+    vertex_count: usize,
     bounds: Bounds,
 }
 
@@ -243,10 +244,11 @@ impl GpuMesh {
         let bounds = Bounds::from_positions(vertices.iter().map(|vertex| vertex.position))
             .ok_or_else(|| Error("invalid mesh bounds".into()))?;
         let index_count = indices.len() as u32;
+        let vertex_count = vertices.len();
         let vertices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("Axiom mesh vertices"),
             contents: bytemuck::cast_slice(&vertices),
-            usage: wgpu::BufferUsages::VERTEX,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
         });
         let indices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("Axiom mesh indices"),
@@ -352,6 +354,7 @@ impl GpuMesh {
             settings,
             has_normal,
             index_count,
+            vertex_count,
             bounds,
         })
     }
@@ -373,6 +376,18 @@ pub struct RenderStats {
     pub cull_ms: f64,
     pub encode_submit_ms: f64,
     pub gpu_pass_ms: Option<f64>,
+}
+
+fn vertex_update_bounds(vertices: &[axiom_assets::Vertex]) -> Result<Bounds> {
+    if vertices.iter().any(|vertex| {
+        vertex.position.iter().chain(&vertex.normal).chain(&vertex.uv)
+            .any(|value| !value.is_finite() || value.abs() > 1e6)
+            || Vec3::from_array(vertex.normal).length_squared() <= 1e-8
+    }) {
+        return Err(Error("invalid dynamic mesh vertex".into()));
+    }
+    Bounds::from_positions(vertices.iter().map(|vertex| vertex.position))
+        .ok_or_else(|| Error("invalid dynamic mesh bounds".into()))
 }
 
 fn mesh_layouts() -> [wgpu::VertexBufferLayout<'static>; 2] {
@@ -511,6 +526,7 @@ pub struct Renderer3d {
     post: Option<PostProcess>,
     post_settings: PostSettings,
     meshes: MeshPool<GpuMesh>,
+    vertex_upload: Vec<Vertex>,
     instances: wgpu::Buffer,
     camera: wgpu::Buffer,
     camera_group: wgpu::BindGroup,
@@ -674,6 +690,7 @@ impl Renderer3d {
             post: None,
             post_settings: PostSettings::default(),
             meshes: MeshPool::new(mesh),
+            vertex_upload: Vec::new(),
             instances,
             camera,
             camera_group,
@@ -927,6 +944,33 @@ impl Renderer3d {
             .ok_or_else(|| Error("unknown GPU mesh handle".into()))?;
         let replacement = GpuMesh::new(&self.gpu, &self.pipeline, Some(asset))?;
         *mesh = replacement;
+        Ok(())
+    }
+
+    /// Replace vertex contents without replacing indices, material or handle.
+    /// All instances of this handle share the same deformation. Recompute
+    /// culling bounds before publishing the upload.
+    pub fn update_mesh_vertices(
+        &mut self,
+        handle: u32,
+        vertices: &[axiom_assets::Vertex],
+    ) -> Result<()> {
+        let mesh = self
+            .meshes
+            .get_mut(handle)
+            .ok_or_else(|| Error("unknown GPU mesh handle".into()))?;
+        if vertices.len() != mesh.vertex_count {
+            return Err(Error("mesh vertex count changed".into()));
+        }
+        let bounds = vertex_update_bounds(vertices)?;
+        self.vertex_upload.clear();
+        self.vertex_upload.extend(vertices.iter().map(|vertex| Vertex {
+            position: vertex.position,
+            normal: vertex.normal,
+            uv: vertex.uv,
+        }));
+        self.gpu.queue.write_buffer(&mesh.vertices, 0, bytemuck::cast_slice(&self.vertex_upload));
+        mesh.bounds = bounds;
         Ok(())
     }
 
@@ -1267,6 +1311,20 @@ impl Renderer3d {
 mod tests {
     use super::*;
     use glam::Vec3;
+
+    #[test]
+    fn dynamic_mesh_validation_and_bounds() {
+        let mut vertices = [
+            axiom_assets::Vertex { position: [-2.0, 0.0, 0.0], normal: [0.0, 1.0, 0.0], uv: [0.0; 2] },
+            axiom_assets::Vertex { position: [4.0, 2.0, 0.0], normal: [0.0, 1.0, 0.0], uv: [1.0; 2] },
+        ];
+        let bounds = vertex_update_bounds(&vertices).unwrap();
+        assert_eq!(bounds.center, Vec3::new(1.0, 1.0, 0.0));
+        assert_eq!(bounds.half_extent, Vec3::new(3.0, 1.0, 0.0));
+        vertices[0].normal = [0.0; 3];
+        assert!(vertex_update_bounds(&vertices).is_err());
+        assert!(vertex_update_bounds(&[]).is_err());
+    }
 
     #[test]
     fn mesh_handles_are_bounded_and_never_reused() {

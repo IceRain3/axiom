@@ -4,6 +4,8 @@
 mod blend;
 mod commands;
 mod runtime;
+#[cfg(feature = "skin")]
+pub mod skin;
 pub use blend::blend_pose;
 pub use commands::AnimationPlugin;
 pub use runtime::RuntimePose;

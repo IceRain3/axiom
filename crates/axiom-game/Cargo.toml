@@ -9,7 +9,7 @@ repository.workspace = true
 default = []
 audio = ["dep:axiom-audio"]
 device-audio = ["audio", "axiom-audio/output"]
-desktop = ["dep:axiom-assets", "dep:axiom-render", "dep:winit", "dep:pollster"]
+desktop = ["dep:axiom-assets", "dep:axiom-render", "dep:winit", "dep:pollster", "axiom-animation/skin"]
 
 [dependencies]
 axiom-core.workspace = true

@@ -179,3 +179,7 @@ The optional axiom-game desktop module owns the existing winit window and Render
 ## Native input edges (v0.52)
 
 Staged action threshold edges are latched across fixed-step boundaries without a per-event allocation, then consumed exactly once by the sampled InputState. Reset clears stale input edges. The optional desktop game host maps physical keyboard and mouse buttons to native action slots through validated DesktopControls; the headless runtime is unchanged.
+
+## Native mesh skinning (v0.54)
+
+SkinPlayer uses a fixed native rig, clip and four-influence weights to deform a mesh in CPU model space. The optional desktop host binds a skin to a renderer asset batch, samples by authoritative game tick, and updates the existing vertex buffer and culling bounds. No editor or model dependency; per-instance/GPU skinning and glTF skin import are not yet implemented.

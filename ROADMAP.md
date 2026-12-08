@@ -201,3 +201,8 @@ The roster, replacement contracts and lifecycle policy are planned, not implemen
 ## Standalone game audio (v0.53)
 - [x] Explicit bounded audio definition, WAV/tone preparation, shared headless/device binding path and optional standalone player audio.
 - [ ] Physical audio output and device-loss recovery; persistent editor integration remains deferred.
+
+## Native mesh skinning (v0.54)
+- [x] Bounded four-influence CPU skinning, inverse-bind transforms, reusable pose buffers and GPU vertex updates with refreshed culling bounds.
+- [x] Native desktop asset-batch skin bindings driven by game tick and reset; integrated Gate fixture.
+- [ ] glTF skin/animation import, per-instance/GPU skinning and multiclips/state transitions remain future work.

@@ -45,3 +45,17 @@ RuntimePose compiles a validated clip against a fixed scene topology, resolving 
 GameSetup::set_animation installs a clip for the actual playable game before its reset checkpoint. Project::start_game uses the saved clip when present. The game advances the animation with its fixed simulation tick and stops at victory. Pause freezes advancement and reset restores time zero. Non-body node positions, pickup checks, proximity rules and render extraction use the sampled matrices. Audio bindings observe these same positions. Tracks that affect a physics body directly or through an ancestor are rejected at setup, rather than silently moving a visual mesh away from its collider. No skeletal skinning, animated colliders, cross-fades or topology changes in this runtime pose yet.
 
 Tests compare compiled poses against authoring samples, verify buffer reuse and failed-sample rollback, and cover game pause/reset, render extraction and body-track rejection.
+
+## Native mesh skinning (v0.54)
+
+The optional axiom-animation skin feature adds SkinPlayer and SkinDefinition. A validated Scene describes the rig in common mesh model space; a Clip targets rig node IDs. Up to 256 unique joint nodes and four normalized nonnegative weights per vertex are supported. Inverse bind transforms are computed from the rig's authored world matrices. Linear-blend skinning uses joint pose times inverse bind; normals use the weighted inverse-transpose transforms and are normalized. UVs and index topology are unchanged. Reusable CPU buffers publish only a fully valid sample; invalid samples preserve the previous vertex output and time. No mesh/scene cloning during sampling. Nonuniform bone scale, morph targets and arbitrary glTF inverse bind matrices are not supported.
+
+Renderer3d::update_mesh_vertices accepts a same-count vertex array, validates it and updates the existing GPU vertex buffer and bounds; indices, textures, material and handle are retained. The renderer reuses a staging vector after capacity growth. This is CPU skinning with GPU upload, not GPU bone-palette skinning. DesktopGame::with_skin installs a native binding per asset batch; instances of that batch share a pose. It derives looping clip time from the actual game world tick, so pause, victory and reset follow gameplay. Colliders remain independent of deformation. The host chooses rigs/weights explicitly; the project schema and glTF importer are unchanged.
+
+```powershell
+cargo test -p axiom-animation --features skin
+cargo run -p axiom-project --features desktop --release --example play_project -- --skin
+cargo run -p axiom-project --features desktop-audio --release --example play_project -- --audio-skin
+```
+
+The integrated Gate fixture deforms the key mesh until collection and restores it at reset. Tests cover inverse-bind and weighted rotation, normal transformation, UV preservation, buffer reuse, validation and bounds. Actual GPU upload and visible deformation are hardware acceptance checks.

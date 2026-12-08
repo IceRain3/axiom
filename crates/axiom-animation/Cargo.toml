@@ -5,7 +5,12 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 
+[features]
+default = []
+skin = ["dep:axiom-assets"]
+
 [dependencies]
+axiom-assets = { workspace = true, optional = true }
 axiom-core.workspace = true
 axiom-scene.workspace = true
 serde.workspace = true
