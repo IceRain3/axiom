@@ -175,3 +175,7 @@ The authoritative Body3d collider carries membership and response masks, used co
 ## Standalone project player (v0.51)
 
 The optional axiom-game desktop module owns the existing winit window and Renderer3d around a supplied GameRuntime. Collect and axiom-project's standalone player use this same host. Project maps persisted appearance and camera fields into DesktopSettings; default project construction uses decoded manifest materials. No editor dependency is introduced. Device audio is still a separate optional host adapter. See [project.md](project.md).
+
+## Native input edges (v0.52)
+
+Staged action threshold edges are latched across fixed-step boundaries without a per-event allocation, then consumed exactly once by the sampled InputState. Reset clears stale input edges. The optional desktop game host maps physical keyboard and mouse buttons to native action slots through validated DesktopControls; the headless runtime is unchanged.

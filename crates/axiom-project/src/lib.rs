@@ -245,6 +245,7 @@ impl Project {
                 ..Default::default()
             },
             normal_mapping: self.visual.normal_mapping,
+            controls: Default::default(),
         }
     }
 

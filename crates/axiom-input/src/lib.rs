@@ -95,12 +95,14 @@ pub struct ActionValue {
     pub released: bool,
 }
 
-/// Raw controls are staged independently of sampled actions. A host invokes
-/// sample once per simulation tick; sampling allocates no memory.
+/// Raw controls and threshold transitions are staged independently of sampled
+/// actions. A host invokes sample once per simulation tick. Staging and sampling
+/// allocate no memory after map construction.
 pub struct InputState {
     map: ActionMap,
     controls: [f32; MAX_CONTROLS],
     actions: Vec<ActionValue>,
+    staged: Vec<ActionValue>,
     tick: u64,
 }
 
@@ -117,6 +119,7 @@ impl InputState {
         Ok(Self {
             map,
             controls: [0.0; MAX_CONTROLS],
+            staged: actions.clone(),
             actions,
             tick: 0,
         })
@@ -163,20 +166,26 @@ impl InputState {
         for update in updates {
             self.controls[usize::from(update.control)] = update.value;
         }
+        self.refresh_staged();
         Ok(())
     }
 
     /// For focus loss or disconnect. Releases appear on the next sample.
     pub fn clear_controls(&mut self) {
         self.controls.fill(0.0);
+        self.refresh_staged();
     }
 
-    pub fn sample(&mut self) -> Result<()> {
-        let tick = self
-            .tick
-            .checked_add(1)
-            .ok_or_else(|| Error("input tick exhausted".into()))?;
-        for (action, previous) in self.map.actions.iter().zip(&mut self.actions) {
+    /// Reset at a host boundary without delivering old edges to the next tick.
+    /// The input tick remains monotonic and bindings remain unchanged.
+    pub fn reset_controls(&mut self) {
+        self.controls.fill(0.0);
+        self.actions.fill(ActionValue::default());
+        self.staged.fill(ActionValue::default());
+    }
+
+    fn refresh_staged(&mut self) {
+        for (action, previous) in self.map.actions.iter().zip(&mut self.staged) {
             let value = action
                 .bindings
                 .iter()
@@ -187,9 +196,23 @@ impl InputState {
             *previous = ActionValue {
                 value,
                 active,
-                pressed: active && !previous.active,
-                released: !active && previous.active,
+                pressed: previous.pressed || (active && !previous.active),
+                released: previous.released || (!active && previous.active),
             };
+        }
+    }
+
+    /// Publish the final staged value and any threshold edges since the last
+    /// sample. A short tap can report both pressed and released in one tick.
+    pub fn sample(&mut self) -> Result<()> {
+        let tick = self
+            .tick
+            .checked_add(1)
+            .ok_or_else(|| Error("input tick exhausted".into()))?;
+        for (action, staged) in self.actions.iter_mut().zip(&mut self.staged) {
+            *action = *staged;
+            staged.pressed = false;
+            staged.released = false;
         }
         self.tick = tick;
         Ok(())
@@ -270,6 +293,45 @@ mod tests {
         input.clear_controls();
         input.sample().unwrap();
         assert!(input.action("move_x").unwrap().released);
+        input.sample().unwrap();
+        assert_eq!(input.action("move_x").unwrap(), ActionValue::default());
+        assert_eq!(input.tick(), 4);
+    }
+
+    #[test]
+    fn short_taps_and_atomic_batches_latch_edges_once() {
+        let mut input = InputState::new(map()).unwrap();
+        input.set_control(1, 1.0).unwrap();
+        input.set_control(1, 0.0).unwrap();
+        input.sample().unwrap();
+        assert_eq!(
+            input.action("move_x").unwrap(),
+            ActionValue {
+                value: 0.0,
+                active: false,
+                pressed: true,
+                released: true,
+            }
+        );
+        input.sample().unwrap();
+        assert_eq!(input.action("move_x").unwrap(), ActionValue::default());
+        input
+            .set_controls(&[
+                ControlValue {
+                    control: 0,
+                    value: 1.0,
+                },
+                ControlValue {
+                    control: 1,
+                    value: 1.0,
+                },
+            ])
+            .unwrap();
+        input.sample().unwrap();
+        assert_eq!(input.action("move_x").unwrap(), ActionValue::default());
+        input.set_control(0, 0.0).unwrap();
+        input.clear_controls();
+        input.reset_controls();
         input.sample().unwrap();
         assert_eq!(input.action("move_x").unwrap(), ActionValue::default());
         assert_eq!(input.tick(), 4);

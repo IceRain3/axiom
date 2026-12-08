@@ -16,7 +16,7 @@ use std::sync::Arc;
 use std::time::Instant;
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
-use winit::event::{ElementState, WindowEvent};
+use winit::event::{ElementState, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Window, WindowId};
@@ -28,7 +28,74 @@ struct Batch {
     instances: Vec<Instance3d>,
 }
 
-/// Renderer state supplied by a native game host, not by an editor.
+/// Map physical desktop buttons onto the host's normalized input slots.
+/// Different physical buttons use different slots; ActionMap combines slots.
+#[derive(Clone)]
+pub struct DesktopControls {
+    pub keyboard: Vec<(KeyCode, u16)>,
+    pub mouse: Vec<(MouseButton, u16)>,
+}
+
+impl Default for DesktopControls {
+    fn default() -> Self {
+        Self {
+            keyboard: vec![
+                (KeyCode::KeyA, 0),
+                (KeyCode::KeyD, 1),
+                (KeyCode::KeyW, 2),
+                (KeyCode::KeyS, 3),
+            ],
+            mouse: Vec::new(),
+        }
+    }
+}
+
+impl DesktopControls {
+    pub fn validate(&self) -> Result<()> {
+        let mut used = [false; axiom_input::MAX_CONTROLS];
+        for (index, &(key, slot)) in self.keyboard.iter().enumerate() {
+            if matches!(key, KeyCode::Escape | KeyCode::Space | KeyCode::KeyR)
+                || self.keyboard[..index].iter().any(|&(other, _)| other == key)
+                || !reserve(&mut used, slot)
+            {
+                return Err(Error("invalid or duplicate desktop keyboard binding".into()));
+            }
+        }
+        for (index, &(button, slot)) in self.mouse.iter().enumerate() {
+            if self.mouse[..index].iter().any(|&(other, _)| other == button)
+                || !reserve(&mut used, slot)
+            {
+                return Err(Error("invalid or duplicate desktop mouse binding".into()));
+            }
+        }
+        Ok(())
+    }
+
+    fn key(&self, key: KeyCode) -> Option<u16> {
+        self.keyboard
+            .iter()
+            .find_map(|&(code, slot)| (code == key).then_some(slot))
+    }
+
+    fn button(&self, button: MouseButton) -> Option<u16> {
+        self.mouse
+            .iter()
+            .find_map(|&(code, slot)| (code == button).then_some(slot))
+    }
+}
+
+fn reserve(used: &mut [bool], slot: u16) -> bool {
+    let Some(value) = used.get_mut(usize::from(slot)) else {
+        return false;
+    };
+    if *value {
+        return false;
+    }
+    *value = true;
+    true
+}
+
+/// Renderer and input state supplied by a native game host, not by an editor.
 #[derive(Clone)]
 pub struct DesktopSettings {
     pub camera: Camera3d,
@@ -40,6 +107,7 @@ pub struct DesktopSettings {
     pub environment: EnvironmentSettings,
     pub shadows: ShadowSettings,
     pub normal_mapping: bool,
+    pub controls: DesktopControls,
 }
 
 impl Default for DesktopSettings {
@@ -58,12 +126,14 @@ impl Default for DesktopSettings {
             environment: EnvironmentSettings::default(),
             shadows: ShadowSettings::default(),
             normal_mapping: true,
+            controls: DesktopControls::default(),
         }
     }
 }
 
 impl DesktopSettings {
     pub fn validate(&self) -> Result<()> {
+        self.controls.validate()?;
         self.camera.view_projection(1.0)?;
         self.lighting.validate()?;
         self.post.validate()?;
@@ -233,10 +303,6 @@ impl DesktopGame {
 
     fn key(&mut self, key: KeyCode, pressed: bool, repeat: bool) -> Result<()> {
         match key {
-            KeyCode::KeyW => self.runtime.set_control(2, f32::from(u8::from(pressed)))?,
-            KeyCode::KeyS => self.runtime.set_control(3, f32::from(u8::from(pressed)))?,
-            KeyCode::KeyA => self.runtime.set_control(0, f32::from(u8::from(pressed)))?,
-            KeyCode::KeyD => self.runtime.set_control(1, f32::from(u8::from(pressed)))?,
             KeyCode::Space if pressed && !repeat => {
                 if self.runtime.state() == ApplicationState::Paused {
                     self.runtime.resume()?;
@@ -249,7 +315,11 @@ impl DesktopGame {
                 self.runtime.reset()?;
                 self.last = Instant::now();
             }
-            _ => {}
+            _ => {
+                if let Some(slot) = self.settings.controls.key(key) {
+                    self.runtime.set_control(slot, f32::from(u8::from(pressed)))?;
+                }
+            }
         }
         Ok(())
     }
@@ -332,6 +402,14 @@ impl ApplicationHandler for DesktopGame {
                     Ok(())
                 }
             }
+            WindowEvent::MouseInput { state, button, .. } => {
+                if let Some(slot) = self.settings.controls.button(button) {
+                    self.runtime
+                        .set_control(slot, f32::from(u8::from(state == ElementState::Pressed)))
+                } else {
+                    Ok(())
+                }
+            }
             WindowEvent::RedrawRequested => {
                 let size = window.inner_size();
                 if size.width == 0 || size.height == 0 {
@@ -357,6 +435,23 @@ mod tests {
     use super::*;
     use crate::{runtime::movement_map, Rules};
     use axiom_scene::Scene;
+
+    #[test]
+    fn desktop_controls_reject_aliases_and_reserved_keys() {
+        let mut controls = DesktopControls::default();
+        controls.mouse.push((MouseButton::Left, 4));
+        controls.validate().unwrap();
+        assert_eq!(controls.key(KeyCode::KeyW), Some(2));
+        assert_eq!(controls.button(MouseButton::Left), Some(4));
+        controls.mouse.push((MouseButton::Right, 4));
+        assert!(controls.validate().is_err());
+        controls.mouse.pop();
+        controls.keyboard.push((KeyCode::Space, 5));
+        assert!(controls.validate().is_err());
+        controls.keyboard.pop();
+        controls.keyboard.push((KeyCode::KeyW, 5));
+        assert!(controls.validate().is_err());
+    }
 
     #[test]
     fn desktop_preparation_uses_project_materials_without_opening_gpu() {

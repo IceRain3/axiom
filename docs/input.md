@@ -14,3 +14,9 @@ cargo run -p axiom-game --features desktop --release --example collect
 ```
 
 The first command prints three observations: move_x=0.5, jump=1, pressed on tick 1; held without pressed on tick 2; both released with zero values on tick 3. The second runs the existing collection game with the new native action map. No JSON shell escaping required. Tests cover sampling, analog axes, atomic validation, rebinding, reflection and analog game movement.
+
+## Latched action edges and desktop bindings (v0.52)
+
+InputState stages normalized controls and recomputes action aggregates after each validated atomic set_controls batch. It latches threshold crossings until the next sample. A press and release between two fixed ticks now yields pressed=true and released=true with the final inactive value. Repeated samples consume these flags once; multiple crossings coalesce rather than exposing an ordered event queue. A sign reversal that stays above the activation threshold is not a new activation. Opposing controls changed in a single batch are evaluated together, not as intermediate events. The bounded action arrays are allocated only at map creation. Focus loss uses clear_controls (latches releases); GameRuntime reset uses reset_controls to clear both pending and sampled values without advancing the tick or delivering old edges.
+
+DesktopControls maps winit physical keyboard codes and mouse buttons to unique normalized slots. WASD is the default movement map. Escape, Space and R are reserved for the host's quit/pause/reset shortcuts. Duplicate physical bindings or shared slots are rejected; combine distinct slots through ActionMap instead. DesktopSettings owns the mapping and validates it before opening a window. This supports button inputs, not pointer motion, gamepad enumeration, text input or persistent per-project device profiles. The standalone player uses default desktop bindings.

@@ -237,7 +237,7 @@ impl GameRuntime {
             .get_mut::<Game>()
             .expect("registered game")
             .reset()?;
-        self.clear_controls();
+        self.input_mut().reset_controls();
         self.resume()
     }
 

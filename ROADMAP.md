@@ -192,3 +192,8 @@ The roster, replacement contracts and lifecycle policy are planned, not implemen
 - [x] Reusable optional native desktop host; direct launch of saved game projects with authored camera and appearance.
 - [x] Construct projects using actual manifest defaults, no GUI required.
 - [ ] Physical GPU/gameplay and audio-device integration acceptance, packaging and user-facing player controls remain to verify.
+
+## Native input edges and desktop bindings (v0.52)
+- [x] Preserve short activation/release transitions between simulation samples and clear them on reset.
+- [x] Configurable keyboard and mouse button mappings in the reusable native desktop host.
+- [ ] Gamepad discovery, relative pointer/scroll axes, text input and persisted device profiles remain future work.
