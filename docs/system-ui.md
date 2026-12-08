@@ -33,3 +33,7 @@ Settings is a separate top-level winit window with its own surface, egui context
 ## Scene View system plugin (v0.73)
 
 The default central workspace now hosts the native Scene View role. Unity-inspired toolbar, perspective view, X/Z ground grid and XYZ orientation indicator; right-drag or Alt+left-drag orbits, middle-drag pans, wheel zooms, Home resets. + Cube creates a real project node at ground level. Open saved projects to see authored objects and mesh/material assets. The required role appears enabled and locked in Plugins. The host can select a compatible SceneDriver via build_with_system_plugins. The default UI and scene share the existing window renderer overlay; Settings is still independent. No inspector or hierarchy yet. A scene initialization error falls back to a plain UI, and failed project extraction displays an error. Native Rust plugin errors are not generally sandboxed. Direct main publishing was requested; CI and physical tests are not claimed complete.
+
+### Minimal viewport (v0.73.1)
+
+The viewport shows the scene, Grid toggle, and XYZ orientation indicator only. The Scene title, cube creation button, Home button, object count, Perspective label and bottom navigation hints are removed. Camera controls and keyboard Home remain available. Existing project objects are unchanged. Object creation belongs to a later authoring tool.

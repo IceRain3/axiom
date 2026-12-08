@@ -58,7 +58,7 @@ pub fn provider() -> Result<Provider<'static>> {
         SystemScene,
         SCENE_REVISION,
         "system_scene",
-        1,
+        2,
         &SCENE_REQUIREMENTS,
     )
 }
@@ -251,26 +251,7 @@ impl Viewport {
 impl SceneView for Viewport {
     fn ui(&mut self, ui: &mut egui::Ui, session: &mut ProjectSession) {
         self.sync(session);
-        ui.horizontal(|ui| {
-            ui.strong("Scene");
-            ui.separator();
-            if ui.button("+ Cube").clicked() {
-                if let Err(error) = session.add_cube() {
-                    self.error = error.to_string();
-                } else {
-                    self.sync(session);
-                }
-            }
-            ui.checkbox(&mut self.grid, "Grid");
-            if ui.button("Home").clicked() {
-                self.orbit = Orbit::default();
-            }
-            ui.separator();
-            ui.label(format!("{} объектов", session.project().scene.nodes.len()));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.small("Perspective");
-            });
-        });
+        ui.checkbox(&mut self.grid, "Grid");
         if !self.error.is_empty() {
             ui.colored_label(ui.visuals().error_fg_color, &self.error);
         }
@@ -300,13 +281,6 @@ impl SceneView for Viewport {
             }
         }
         let painter = ui.painter_at(rect);
-        painter.text(
-            rect.left_bottom() + egui::vec2(10.0, -10.0),
-            egui::Align2::LEFT_BOTTOM,
-            "ПКМ / Alt+ЛКМ — вращение   СКМ — перемещение   Колесо — масштаб",
-            egui::FontId::proportional(12.0),
-            egui::Color32::LIGHT_GRAY,
-        );
         // Orientation marker, projected from the same world camera.
         let camera = self.orbit.camera();
         let forward = (Vec3::from_array(camera.target) - Vec3::from_array(camera.eye)).normalize();
