@@ -1,8 +1,8 @@
 //! Versioned authoring snapshot. Asset bytes remain in an explicit host root.
 #![forbid(unsafe_code)]
 
-use axiom_assets::{AssetStore, MaterialSettings};
 use axiom_animation::{Clip, Player};
+use axiom_assets::{AssetStore, MaterialSettings};
 use axiom_core::{Error, Result};
 use axiom_game::{Game, Rules};
 use axiom_render::{
