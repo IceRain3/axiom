@@ -35,8 +35,17 @@ fn complete(runtime: &mut GameRuntime) -> Result<()> {
     move_to(runtime, 0, 4.0)?;
     check(runtime.game().score() == 2, "second orb not collected")?;
     move_to(runtime, 2, 1.0)?;
-    check(runtime.game().score() == 3 && !runtime.game().won(), "third orb or exit guard failed")?;
-    check(runtime.game().render_objects().all(|object| ![3, 4, 5].contains(&object.node)), "collected orbs still visible")?;
+    check(
+        runtime.game().score() == 3 && !runtime.game().won(),
+        "third orb or exit guard failed",
+    )?;
+    check(
+        runtime
+            .game()
+            .render_objects()
+            .all(|object| ![3, 4, 5].contains(&object.node)),
+        "collected orbs still visible",
+    )?;
     move_to(runtime, 2, 4.0)?;
     check(runtime.game().won(), "exit did not register victory")
 }
@@ -47,13 +56,29 @@ fn verify(root: &Path, project: &Project) -> Result<()> {
         let initial = runtime.game().player_position();
         move_to(&mut runtime, 0, 4.0)?;
         move_to(&mut runtime, 2, 4.0)?;
-        check(!runtime.game().won() && runtime.game().score() == 0, "exit allowed premature victory")?;
+        check(
+            !runtime.game().won() && runtime.game().score() == 0,
+            "exit allowed premature victory",
+        )?;
         runtime.reset()?;
         complete(&mut runtime)?;
         let ticks = runtime.game().world().tick();
         runtime.reset()?;
-        check(runtime.game().score() == 0 && !runtime.game().won() && runtime.game().player_position() == initial, "reset failed")?;
-        check(runtime.game().render_objects().filter(|object| [3, 4, 5].contains(&object.node)).count() == 3, "reset did not restore orbs")?;
+        check(
+            runtime.game().score() == 0
+                && !runtime.game().won()
+                && runtime.game().player_position() == initial,
+            "reset failed",
+        )?;
+        check(
+            runtime
+                .game()
+                .render_objects()
+                .filter(|object| [3, 4, 5].contains(&object.node))
+                .count()
+                == 3,
+            "reset did not restore orbs",
+        )?;
         complete(&mut runtime)?;
         check(runtime.game().world().tick() == ticks, "replay diverged")?;
         println!("Orb Run acceptance: score=3/3 won=true premature_exit_blocked=true reset=true replay=true ticks={ticks}");
@@ -73,12 +98,22 @@ fn main() -> Result<()> {
         match flag.to_str() {
             Some("--verify") if !verify_only => verify_only = true,
             Some("--assets") if root.is_none() => {
-                root = Some(PathBuf::from(args.next().ok_or_else(|| Error("missing asset root".into()))?));
+                root = Some(PathBuf::from(
+                    args.next()
+                        .ok_or_else(|| Error("missing asset root".into()))?,
+                ));
             }
             Some("--project") if path.is_none() => {
-                path = Some(PathBuf::from(args.next().ok_or_else(|| Error("missing project path".into()))?));
+                path = Some(PathBuf::from(
+                    args.next()
+                        .ok_or_else(|| Error("missing project path".into()))?,
+                ));
             }
-            _ => return Err(Error("usage: orb_run [--verify] [--assets root] [--project file]".into())),
+            _ => {
+                return Err(Error(
+                    "usage: orb_run [--verify] [--assets root] [--project file]".into(),
+                ))
+            }
         }
     }
     let root = match root {
@@ -104,8 +139,16 @@ fn main() -> Result<()> {
             .with_presentation(Presentation {
                 camera: None,
                 title: Some(|game| {
-                    let status = if game.won() { "VICTORY!" } else { "Collect 3 orbs, then reach the green exit" };
-                    format!("Orb Run | {}/{} | {status} | WASD | R: reset | Space: pause | Esc: quit", game.score(), game.target())
+                    let status = if game.won() {
+                        "VICTORY!"
+                    } else {
+                        "Collect 3 orbs, then reach the green exit"
+                    };
+                    format!(
+                        "Orb Run | {}/{} | {status} | WASD | R: reset | Space: pause | Esc: quit",
+                        game.score(),
+                        game.target()
+                    )
                 }),
             })
             .run();
