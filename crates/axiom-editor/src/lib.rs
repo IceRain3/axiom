@@ -8,6 +8,8 @@ pub mod plugins;
 #[cfg(feature = "desktop")]
 pub mod shell;
 #[cfg(feature = "desktop")]
+pub mod system_hierarchy;
+#[cfg(feature = "desktop")]
 pub mod system_scene;
 #[cfg(feature = "desktop")]
 pub mod system_ui;

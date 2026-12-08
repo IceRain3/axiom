@@ -275,3 +275,5 @@ See [core-closeout.md](docs/core-closeout.md) for the finite v0.65–v0.70 plan,
 - [x] v0.72.1 implementation: separate native settings window and full available-area plugin list. Direct main publication requested; CI/hardware checks not performed before publication.
 
 - [x] v0.73 implementation: required Scene View role, perspective renderer, grid/axes, navigation, native project cube creation and mesh/material display. Direct main publication requested; CI and physical acceptance pending.
+
+- [x] v0.74 implementation: required Hierarchy role, resizable parent-child tree, shared validated selection and scene bounds feedback. Direct main publication; CI/hardware checks pending.

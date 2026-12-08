@@ -1,6 +1,7 @@
 //! Authoring host contracts. Project data is independent of its UI provider.
 use crate::plugins::{OptionalProvider, PluginSettings};
-use crate::system_scene::{SceneDriver, SCENE_REVISION, SCENE_ROLE};
+use crate::system_hierarchy::HierarchyDriver;
+use crate::system_scene::SceneDriver;
 use axiom_core::{
     Application, Composition, Error, Plugin, PluginContext, Provider, Requirement, Result, RoleInfo,
 };
@@ -21,6 +22,8 @@ pub struct ProjectSession {
     root: PathBuf,
     path: Option<PathBuf>,
     revision: u64,
+    document_generation: u64,
+    selected: Option<u32>,
 }
 
 fn asset_root(root: &Path) -> Result<PathBuf> {
@@ -42,6 +45,8 @@ impl ProjectSession {
             root,
             path: None,
             revision: 0,
+            document_generation: 0,
+            selected: None,
         })
     }
 
@@ -58,6 +63,24 @@ impl ProjectSession {
     /// Monotonic document change counter for authoring view caches.
     pub fn revision(&self) -> u64 {
         self.revision
+    }
+
+    /// Changes only when another project is opened, not on normal scene edits.
+    pub fn document_generation(&self) -> u64 {
+        self.document_generation
+    }
+
+    /// Shared authoring selection; never serialized into the game snapshot.
+    pub fn selected(&self) -> Option<u32> {
+        self.selected
+    }
+
+    pub fn select(&mut self, selected: Option<u32>) -> Result<()> {
+        if selected.is_some_and(|id| !self.project.scene.nodes.iter().any(|node| node.id == id)) {
+            return Err(Error("unknown selected node".into()));
+        }
+        self.selected = selected;
+        Ok(())
     }
 
     /// Add a native cube to the authoritative project, not a viewport-only object.
@@ -101,11 +124,17 @@ impl ProjectSession {
             .revision
             .checked_add(1)
             .ok_or_else(|| Error("project revision exhausted".into()))?;
+        let document_generation = self
+            .document_generation
+            .checked_add(1)
+            .ok_or_else(|| Error("document generation exhausted".into()))?;
         *self = Self {
             project,
             root,
             path: Some(path),
             revision,
+            document_generation,
+            selected: None,
         };
         Ok(())
     }
@@ -188,34 +217,45 @@ pub fn build_with_system_plugins(
     optional: Vec<OptionalProvider<'_>>,
     preferences: Option<&Path>,
 ) -> Result<Application> {
-    let default = crate::system_ui::provider()?;
-    let ui = if let Some(replacement) = replacement {
-        if replacement.info().role != UI_ROLE || replacement.info().revision != UI_REVISION {
-            return Err(Error("incompatible replacement UI role".into()));
+    let replacements: Vec<_> = [replacement, replacement_scene].into_iter().flatten().collect();
+    build_with_authoring_plugins(root, replacements, optional, preferences)
+}
+
+/// Select system replacements independently by stable role. Future tool
+/// roles can extend the default catalog without changing this entry point.
+pub fn build_with_authoring_plugins(
+    root: &Path,
+    replacements: Vec<Provider<'_>>,
+    optional: Vec<OptionalProvider<'_>>,
+    preferences: Option<&Path>,
+) -> Result<Application> {
+    let mut defaults = vec![
+        crate::system_ui::provider()?,
+        crate::system_scene::provider()?,
+        crate::system_hierarchy::provider()?,
+    ];
+    let mut seen = std::collections::BTreeSet::new();
+    for replacement in replacements {
+        let info = replacement.info();
+        if !seen.insert(info.role) {
+            return Err(Error("duplicate system replacement".into()));
         }
-        replacement
-    } else {
-        default
-    };
-    let scene = match replacement_scene {
-        Some(provider)
-            if provider.info().role == SCENE_ROLE && provider.info().revision == SCENE_REVISION =>
-        {
-            provider
-        }
-        Some(_) => return Err(Error("incompatible scene view role".into())),
-        None => crate::system_scene::provider()?,
-    };
-    let settings = PluginSettings::new(
-        &[PROJECT_INFO, ui.info(), scene.info()],
-        &optional,
-        preferences,
-    )?;
+        let default = defaults
+            .iter_mut()
+            .find(|default| default.info().role == info.role && default.info().revision == info.revision)
+            .ok_or_else(|| Error(format!("incompatible system replacement: {}", info.role)))?;
+        *default = replacement;
+    }
+    let mut systems = vec![PROJECT_INFO];
+    systems.extend(defaults.iter().map(Provider::info));
+    let settings = PluginSettings::new(&systems, &optional, preferences)?;
     let mut composition = Composition::new();
-    composition
-        .require(Requirement::new(PROJECT_ROLE, PROJECT_REVISION))?
-        .require(Requirement::new(UI_ROLE, UI_REVISION))?
-        .require(Requirement::new(SCENE_ROLE, SCENE_REVISION))?;
+    composition.require(Requirement::new(PROJECT_ROLE, PROJECT_REVISION))?;
+    for provider in defaults {
+        let info = provider.info();
+        composition.require(Requirement::new(info.role, info.revision))?;
+        composition.select(provider)?;
+    }
     for entry in optional {
         if settings.enabled(entry.provider.info().role) {
             composition.select(entry.provider)?;
@@ -231,13 +271,16 @@ pub fn build_with_system_plugins(
         PROJECT_INFO.implementation_version,
         PROJECT_INFO.requires,
     )?;
-    composition.select(project)?.select(ui)?.select(scene)?;
+    composition.select(project)?;
     let engine = composition.build()?;
     if engine.services().get::<UiDriver>().is_none() {
         return Err(Error("UI provider did not register UiDriver".into()));
     }
     if engine.services().get::<SceneDriver>().is_none() {
         return Err(Error("scene provider did not register SceneDriver".into()));
+    }
+    if engine.services().get::<HierarchyDriver>().is_none() {
+        return Err(Error("hierarchy provider did not register HierarchyDriver".into()));
     }
     Ok(Application::new(engine))
 }
@@ -276,6 +319,8 @@ fn launch(mut app: Application) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::system_hierarchy::{HIERARCHY_REVISION, HIERARCHY_ROLE};
+    use crate::system_scene::SCENE_ROLE;
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(0);
 
@@ -295,6 +340,27 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn hierarchy_selection_is_shared_validated_and_reset_on_open() {
+        let root = Temp::new();
+        let mut session = ProjectSession::new(&root.0).unwrap();
+        let id = session.add_cube().unwrap();
+        let revision = session.revision();
+        assert!(session.select(Some(id + 1)).is_err());
+        session.select(Some(id)).unwrap();
+        assert_eq!(session.selected(), Some(id));
+        assert_eq!(session.revision(), revision);
+        let path = root.0.join("selection.axiom.json");
+        session.save_new(&path).unwrap();
+        assert_eq!(session.selected(), Some(id));
+        session.open(&path, &root.0).unwrap();
+        assert_eq!(session.selected(), None);
+        assert_eq!(session.document_generation(), 1);
+        let app = build(&root.0, None).unwrap();
+        assert_eq!(app.engine().role(HIERARCHY_ROLE).unwrap().revision, HIERARCHY_REVISION);
+        assert!(app.engine().services().get::<HierarchyDriver>().is_some());
     }
 
     #[test]
@@ -439,7 +505,8 @@ mod tests {
             .services_mut()
             .get_mut::<PluginSettings>()
             .unwrap();
-        assert_eq!(settings.entries().len(), 5);
+        assert_eq!(settings.entries().len(), 6);
+        assert!(settings.set_enabled(HIERARCHY_ROLE, false).is_err());
         assert!(settings.set_enabled(SCENE_ROLE, false).is_err());
         assert!(settings
             .entries()

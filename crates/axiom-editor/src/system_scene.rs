@@ -1,5 +1,6 @@
 //! Replaceable Scene View provider. Native rendering and camera navigation.
 use crate::shell::{ProjectSession, PROJECT_REVISION, PROJECT_ROLE};
+use crate::viewport::{project, Bounds, Ray};
 use axiom_assets::AssetStore;
 use axiom_core::{Error, Plugin, PluginContext, Provider, Requirement, Result};
 use axiom_render::{
@@ -7,7 +8,7 @@ use axiom_render::{
     scene3d::{Camera3d, Instance3d},
     shadows::ShadowSettings,
 };
-use glam::{Mat4, Vec3};
+use glam::{Mat4, Vec2, Vec3};
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
@@ -58,7 +59,7 @@ pub fn provider() -> Result<Provider<'static>> {
         SystemScene,
         SCENE_REVISION,
         "system_scene",
-        2,
+        3,
         &SCENE_REQUIREMENTS,
     )
 }
@@ -122,6 +123,7 @@ struct Viewport {
     grid: bool,
     grid_instances: Vec<Instance3d>,
     batches: BTreeMap<u32, Vec<Instance3d>>,
+    objects: Vec<(u32, Mat4, Bounds)>,
     handles: Vec<u32>,
     revision: Option<u64>,
     rect: egui::Rect,
@@ -173,6 +175,7 @@ impl Viewport {
             grid: true,
             grid_instances: grid_instances(),
             batches: BTreeMap::new(),
+            objects: Vec::new(),
             handles: Vec::new(),
             revision: None,
             rect: egui::Rect::NOTHING,
@@ -182,6 +185,7 @@ impl Viewport {
 
     fn clear_assets(&mut self) {
         self.batches.clear();
+        self.objects.clear();
         for handle in self.handles.drain(..) {
             let _ = self.renderer.unload_asset(handle);
         }
@@ -216,15 +220,18 @@ impl Viewport {
             let handle = self.renderer.upload_asset(&asset)?;
             self.handles.push(handle);
             self.renderer.set_material(handle, *settings)?;
-            loaded.insert(path.as_str(), (handle, settings.tint));
+            let bounds = Bounds::from_positions(asset.mesh.vertices.iter().map(|vertex| vertex.position))
+                .ok_or_else(|| Error("invalid scene mesh bounds".into()))?;
+            loaded.insert(path.as_str(), (handle, settings.tint, bounds));
         }
         for (node, matrix) in scene.iter() {
-            let (handle, color) = match node.asset.as_deref() {
+            let (handle, color, bounds) = match node.asset.as_deref() {
                 Some(path) => *loaded
                     .get(path)
                     .ok_or_else(|| Error("missing scene mesh".into()))?,
-                None => (0, [0.76, 0.79, 0.84, 1.0]),
+                None => (0, [0.76, 0.79, 0.84, 1.0], Bounds::CUBE),
             };
+            self.objects.push((node.id, *matrix, bounds));
             self.batches.entry(handle).or_default().push(Instance3d {
                 model: matrix.to_cols_array_2d(),
                 color,
@@ -281,6 +288,23 @@ impl SceneView for Viewport {
             }
         }
         let painter = ui.painter_at(rect);
+        if let Ok(vp) = self.orbit.camera().view_projection(rect.width() / rect.height()) {
+            if response.clicked_by(egui::PointerButton::Primary)
+                && !ui.input(|input| input.modifiers.alt)
+            {
+                if let Some(point) = response.interact_pointer_pos() {
+                    let uv = Vec2::new((point.x - rect.min.x) / rect.width(), (point.y - rect.min.y) / rect.height());
+                    if let Some(ray) = Ray::from_viewport(vp, uv) {
+                        let selected = ray.pick(self.objects.iter().copied());
+                        let _ = session.select(selected);
+                        ui.ctx().request_repaint();
+                    }
+                }
+            }
+            if let Some((_, model, bounds)) = self.objects.iter().find(|(id, _, _)| Some(*id) == session.selected()) {
+                draw_selection(&painter, rect, vp, *model, *bounds);
+            }
+        }
         // Orientation marker, projected from the same world camera.
         let camera = self.orbit.camera();
         let forward = (Vec3::from_array(camera.target) - Vec3::from_array(camera.eye)).normalize();
@@ -342,6 +366,29 @@ impl SceneView for Viewport {
             [x, y, right - x, bottom - y],
             overlay,
         )
+    }
+}
+
+/// Editor-only bounds outline: no change to materials or saved transforms.
+fn draw_selection(painter: &egui::Painter, rect: egui::Rect, vp: Mat4, model: Mat4, bounds: Bounds) {
+    let corners: [Option<egui::Pos2>; 8] = std::array::from_fn(|index| {
+        let p = Vec3::new(
+            if index & 1 == 0 { bounds.min.x } else { bounds.max.x },
+            if index & 2 == 0 { bounds.min.y } else { bounds.max.y },
+            if index & 4 == 0 { bounds.min.z } else { bounds.max.z },
+        );
+        let uv = project(vp, model.transform_point3(p))?;
+        Some(rect.min + egui::vec2(uv.x * rect.width(), uv.y * rect.height()))
+    });
+    let stroke = egui::Stroke::new(1.5, egui::Color32::from_rgb(240, 162, 55));
+    for (index, start) in corners.iter().enumerate() {
+        for axis in [1, 2, 4] {
+            if index & axis == 0 {
+                if let (Some(a), Some(b)) = (*start, corners[index | axis]) {
+                    painter.line_segment([a, b], stroke);
+                }
+            }
+        }
     }
 }
 

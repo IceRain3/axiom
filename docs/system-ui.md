@@ -37,3 +37,7 @@ The default central workspace now hosts the native Scene View role. Unity-inspir
 ### Minimal viewport (v0.73.1)
 
 The viewport shows the scene, Grid toggle, and XYZ orientation indicator only. The Scene title, cube creation button, Home button, object count, Perspective label and bottom navigation hints are removed. Camera controls and keyboard Home remain available. Existing project objects are unchanged. Object creation belongs to a later authoring tool.
+
+## Hierarchy system plugin (v0.74)
+
+A resizable left Hierarchy panel displays only real project nodes in parent-child order. Parents can expand/collapse, clicking a row selects the node, and clicking a mesh in Scene View selects the corresponding row (bounds-based picking). Selection is shared typed session state; it is not saved. A selected object has an orange bounds outline. No extra creation, rename, delete, reparent or inspector controls in this increment. An empty project has an empty tree. The hierarchy role is listed as required and locked in Settings. Compatible Rust replacements can be selected through build_with_authoring_plugins. Direct main publication requested; CI and physical window checks pending.

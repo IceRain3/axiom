@@ -47,7 +47,7 @@ The position will be approximately [60, 0]. See [the local protocol](docs/protoc
 
 ## Development status
 
-**Pre-alpha / v0.73.1 Scene View.** The engine now has a model-independent agent session loop, exact command permissions, filtered context, event logs, independent finish checks and a replaceable model interface. An optional HTTP adapter supports compatible Chat Completions endpoints. The runtime and core have no model dependency.
+**Pre-alpha / v0.74 Hierarchy.** The engine now has a model-independent agent session loop, exact command permissions, filtered context, event logs, independent finish checks and a replaceable model interface. An optional HTTP adapter supports compatible Chat Completions endpoints. The runtime and core have no model dependency.
 
 Try the scripted agent offline (PowerShell):
 
@@ -325,3 +325,5 @@ Settings now has General and Plugins sections. The inventory includes only host-
 Settings opens in a separate native, resizable top-level window. Its plugin list fills the remaining client area and scrolls only when necessary. Closing Settings does not close the editor.
 
 Scene View is the required replaceable native scene_view role. The default editor shows a perspective 3D scene, world grid and axes, orbit/pan/zoom and the Grid toggle. Home remains a keyboard shortcut. Project objects and asset materials are rendered through Renderer3d. Settings remains a separate native window. Only main is used for new development; the old branch can be deleted after its identical head is confirmed.
+
+Hierarchy is a required replaceable system role. Its resizable left panel lists the authored project tree, with expandable children and synchronized single-object selection in Scene View. No extra object-editing buttons.

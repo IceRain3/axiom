@@ -1,6 +1,7 @@
 //! First replaceable system plugin: native window, menu and dialogs.
 use crate::plugins::PluginSettings;
 use crate::shell::{ProjectSession, UiDriver, PROJECT_ROLE, UI_REQUIREMENTS, UI_REVISION, UI_ROLE};
+use crate::system_hierarchy::{HierarchyDriver, HierarchyView, HIERARCHY_ROLE};
 use crate::system_scene::{Overlay, SceneDriver, SceneView, SCENE_ROLE};
 use axiom_core::{Application, Error, Plugin, PluginContext, Provider, Result};
 use axiom_render::gpu::WindowSurface;
@@ -31,14 +32,16 @@ impl Plugin for SystemUi {
 }
 
 pub fn provider() -> Result<Provider<'static>> {
-    Provider::new(SystemUi, UI_REVISION, "system_ui", 4, UI_REQUIREMENTS)
+    Provider::new(SystemUi, UI_REVISION, "system_ui", 5, UI_REQUIREMENTS)
 }
 
 fn run(app: &mut Application) -> Result<()> {
     let event_loop = EventLoop::new().map_err(|error| Error(error.to_string()))?;
+    let hierarchy = app.engine().services().get::<HierarchyDriver>().map(|driver| (driver.create)());
     let mut desktop = Desktop {
         app,
         ui: Menu::default(),
+        hierarchy,
         main_window: None,
         settings_window: None,
         last: Instant::now(),
@@ -176,7 +179,13 @@ fn open_github() -> Result<()> {
 }
 
 impl Menu {
-    fn ui(&mut self, ctx: &egui::Context, session: &mut ProjectSession, canvas: &mut Canvas) {
+    fn ui(
+        &mut self,
+        ctx: &egui::Context,
+        session: &mut ProjectSession,
+        canvas: &mut Canvas,
+        hierarchy: &mut Option<Box<dyn HierarchyView>>,
+    ) {
         egui::TopBottomPanel::top("main_menu").show(ctx, |ui| {
             egui::menu::bar(ui, |ui| {
                 ui.menu_button("Файл", |ui| {
@@ -216,6 +225,9 @@ impl Menu {
                 ui.label(&self.status);
             });
         });
+        if let Some(hierarchy) = hierarchy {
+            hierarchy.ui(ctx, session);
+        }
         let frame = if matches!(canvas, Canvas::Scene(_)) {
             egui::Frame::NONE.inner_margin(6.0)
         } else {
@@ -304,6 +316,7 @@ impl Menu {
                                         UI_ROLE => "UI",
                                         PROJECT_ROLE => "Служба проекта",
                                         SCENE_ROLE => "Scene View",
+                                        HIERARCHY_ROLE => "Hierarchy",
                                         role => role,
                                     };
                                     ui.strong(name);
@@ -692,6 +705,7 @@ impl NativeUiWindow {
 struct Desktop<'a> {
     app: &'a mut Application,
     ui: Menu,
+    hierarchy: Option<Box<dyn HierarchyView>>,
     main_window: Option<NativeUiWindow>,
     settings_window: Option<NativeUiWindow>,
     last: Instant,
@@ -747,7 +761,8 @@ impl Desktop<'_> {
                 window.draw(|ctx, _| ui.settings_ui(ctx, plugins))?;
             }
         } else if let Some(window) = &mut self.main_window {
-            window.draw(|ctx, canvas| ui.ui(ctx, session, canvas))?;
+            let hierarchy = &mut self.hierarchy;
+            window.draw(|ctx, canvas| ui.ui(ctx, session, canvas, hierarchy))?;
         }
         if appearance != (self.ui.dark, self.ui.zoom) {
             for window in [&self.main_window, &self.settings_window]
