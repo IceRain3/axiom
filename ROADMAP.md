@@ -224,3 +224,7 @@ The roster, replacement contracts and lifecycle policy are planned, not implemen
 - [x] Transactional session data load, authored compatibility checks, retained reset baseline, one-shot rule state, animation time and native ECS data.
 - [x] Rebase contact and audio observation, clear staged input and clock debt.
 - [ ] Desktop save slot UX, arbitrary plugin service state and migration policy.
+
+## Desktop gamepad input (v0.59)
+- [x] Optional native gilrs adapter, hotplug selection, validated keyboard/mouse/controller slot isolation, signed axes and button edges.
+- [ ] Physical controller acceptance, multiple simultaneous players and persisted device profiles.

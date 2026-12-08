@@ -195,3 +195,7 @@ World state export/import is explicit control-plane I/O. The versioned JSON cont
 ## Game session persistence (v0.58)
 
 The native host validates saved ECS, rule progression and pose against the same authored definition, then publishes them together while retaining its original reset checkpoint. Input debt is cleared; contact and audio adapters rebase at the game discontinuity epoch. This is a fixed-topology game session contract, not arbitrary plugin service persistence.
+
+## Desktop gamepad adapter (v0.59)
+
+The optional gilrs adapter runs only at the desktop host boundary, stages normalized controls into existing InputState and leaves the fixed game lifecycle unchanged. The host selects one connected controller and validates exclusive slot mappings; device initialization is explicit. No physical input backend is required by headless builds.

@@ -9,6 +9,7 @@ repository.workspace = true
 default = []
 desktop = ["axiom-game/desktop", "axiom-render/gpu"]
 desktop-audio = ["desktop", "axiom-game/device-audio"]
+desktop-gamepad = ["desktop", "axiom-game/gamepad"]
 verification = ["axiom-game/audio", "axiom-animation/skin"]
 
 [dependencies]

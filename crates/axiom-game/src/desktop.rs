@@ -1,4 +1,8 @@
 //! Optional desktop player for the shared native game runtime.
+#[cfg(feature = "gamepad")]
+mod gamepad;
+#[cfg(feature = "gamepad")]
+pub use gamepad::GamepadControls;
 use crate::{create_renderer, runtime::GameRuntime};
 use axiom_animation::{
     skin::{SkinDefinition, SkinPlayer},
@@ -180,6 +184,10 @@ pub struct DesktopGame {
     renderer: Option<Renderer3d>,
     last: Instant,
     error: Option<Error>,
+    #[cfg(feature = "gamepad")]
+    gamepad: Option<gamepad::GamepadInput>,
+    #[cfg(feature = "gamepad")]
+    focused: bool,
     #[cfg(feature = "device-audio")]
     audio: Option<crate::audio::DeviceGameAudio>,
     #[cfg(feature = "device-audio")]
@@ -205,6 +213,10 @@ impl DesktopGame {
             renderer: None,
             last: Instant::now(),
             error: None,
+            #[cfg(feature = "gamepad")]
+            gamepad: None,
+            #[cfg(feature = "gamepad")]
+            focused: false,
             #[cfg(feature = "device-audio")]
             audio: None,
             #[cfg(feature = "device-audio")]
@@ -320,6 +332,22 @@ impl DesktopGame {
         Ok(self)
     }
 
+    /// Open an optional physical controller adapter. The supplied action map
+    /// must bind its slots (gamepad_movement_map for the default mapping).
+    #[cfg(feature = "gamepad")]
+    pub fn with_gamepad(mut self, controls: GamepadControls) -> Result<Self> {
+        match gamepad::GamepadInput::new(controls, &self.settings.controls) {
+            Ok(input) => {
+                self.gamepad = Some(input);
+                Ok(self)
+            }
+            Err(error) => {
+                let _ = self.runtime.shutdown();
+                Err(error)
+            }
+        }
+    }
+
     /// Run the native desktop event loop on the calling thread.
     pub fn run(mut self) -> Result<()> {
         let result = EventLoop::new()
@@ -340,6 +368,10 @@ impl DesktopGame {
         let now = Instant::now();
         let elapsed = now.duration_since(self.last).as_secs_f64();
         self.last = now;
+        #[cfg(feature = "gamepad")]
+        if let Some(gamepad) = &mut self.gamepad {
+            gamepad.poll(&mut self.runtime, self.focused)?;
+        }
         self.runtime.advance(elapsed)?;
         #[cfg(feature = "device-audio")]
         self.sync_audio()?;
@@ -481,8 +513,14 @@ impl ApplicationHandler for DesktopGame {
                 event_loop.exit();
                 return;
             }
-            WindowEvent::Focused(false) => {
-                self.runtime.clear_controls();
+            WindowEvent::Focused(focused) => {
+                #[cfg(feature = "gamepad")]
+                {
+                    self.focused = focused;
+                }
+                if !focused {
+                    self.runtime.clear_controls();
+                }
                 Ok(())
             }
             WindowEvent::Resized(size) => {

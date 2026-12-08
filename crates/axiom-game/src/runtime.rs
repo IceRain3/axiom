@@ -4,7 +4,7 @@ use axiom_core::{
     Application, ApplicationState, Engine, Error, FrameReport, Phase, Plugin, PluginContext,
     Result, Services,
 };
-use axiom_input::{Action, ActionMap, Binding, InputPlugin, InputState};
+use axiom_input::{Action, ActionMap, Binding, ControlValue, InputPlugin, InputState};
 use axiom_scene::Scene;
 use serde_json::json;
 
@@ -48,6 +48,20 @@ pub fn movement_map() -> ActionMap {
             },
         ],
     }
+}
+
+/// Default desktop keyboard plus signed gamepad left-stick X/Z slots.
+pub fn gamepad_movement_map() -> ActionMap {
+    let mut map = movement_map();
+    map.actions[0].bindings.push(Binding {
+        control: 4,
+        scale: 1.0,
+    });
+    map.actions[1].bindings.push(Binding {
+        control: 5,
+        scale: -1.0,
+    });
+    map
 }
 
 /// Registers the actual playable Game, driven by Application after Input.
@@ -200,6 +214,10 @@ impl GameRuntime {
 
     pub fn set_control(&mut self, control: u16, value: f32) -> Result<()> {
         self.input_mut().set_control(control, value)
+    }
+
+    pub fn set_controls(&mut self, values: &[ControlValue]) -> Result<()> {
+        self.input_mut().set_controls(values)
     }
 
     pub fn clear_controls(&mut self) {

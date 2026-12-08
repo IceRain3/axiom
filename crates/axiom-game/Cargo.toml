@@ -11,6 +11,8 @@ audio = ["dep:axiom-audio"]
 device-audio = ["audio", "axiom-audio/output"]
 desktop = ["dep:axiom-assets", "dep:axiom-render", "dep:winit", "dep:pollster", "axiom-animation/skin"]
 
+gamepad = ["desktop", "dep:gilrs"]
+
 [dependencies]
 axiom-core.workspace = true
 axiom-animation.workspace = true
@@ -25,6 +27,7 @@ glam = "0.29"
 axiom-assets = { workspace = true, optional = true }
 axiom-render = { workspace = true, features = ["gpu"], optional = true }
 winit = { version = "0.30", optional = true }
+gilrs = { version = "0.11", optional = true }
 pollster = { version = "0.4", optional = true }
 
 [[example]]

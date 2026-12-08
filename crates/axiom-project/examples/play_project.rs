@@ -108,6 +108,19 @@ fn main() -> Result<()> {
             project.view.elevation = 0.7;
             project.play_desktop(root)
         }
+        #[cfg(feature = "desktop-gamepad")]
+        [flag] if flag == "--gamepad" => {
+            use axiom_game::{desktop::{DesktopGame, GamepadControls}, runtime::gamepad_movement_map};
+            let root = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets"));
+            let scene = Scene::load(&root.join("scenes/gate.json"))?;
+            let rules = Rules::load(&root.join("games/gate.json"))?;
+            let mut project = Project::from_scene(root, &scene, Some(rules), None)?;
+            project.view.distance = 27.0;
+            project.view.elevation = 0.7;
+            let runtime = project.start_game_with(root, gamepad_movement_map(), |_| Ok(()))?;
+            DesktopGame::new(root, runtime, project.desktop_settings())?
+                .with_gamepad(GamepadControls::default())?.run()
+        }
         [flag] if flag == "--skin" => play_skinned_gate(false),
         [flag] if flag == "--audio-skin" => play_skinned_gate(true),
         [root, project] => Project::load(Path::new(project))?.play_desktop(Path::new(root)),
@@ -128,7 +141,7 @@ fn main() -> Result<()> {
             Project::load(Path::new(project))?.play_desktop_with_audio(Path::new(root), &audio)
         }
         _ => Err(Error(
-            "usage: play_project [--audio | --skin | --audio-skin | asset-root project.axiom.json [audio.json]]".into(),
+            "usage: play_project [--gamepad | --audio | --skin | --audio-skin | asset-root project.axiom.json [audio.json]]".into(),
         )),
     }
 }

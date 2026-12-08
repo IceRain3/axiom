@@ -47,7 +47,7 @@ The position will be approximately [60, 0]. See [the local protocol](docs/protoc
 
 ## Development status
 
-**Pre-alpha / v0.58 Game Session Persistence.** The engine now has a model-independent agent session loop, exact command permissions, filtered context, event logs, independent finish checks and a replaceable model interface. An optional HTTP adapter supports compatible Chat Completions endpoints. The runtime and core have no model dependency.
+**Pre-alpha / v0.59 Desktop Gamepad Input.** The engine now has a model-independent agent session loop, exact command permissions, filtered context, event logs, independent finish checks and a replaceable model interface. An optional HTTP adapter supports compatible Chat Completions endpoints. The runtime and core have no model dependency.
 
 Try the scripted agent offline (PowerShell):
 
@@ -282,3 +282,9 @@ cargo run -p axiom-project --features verification --release --example verify_co
 ```
 
 Native ECS state can be saved and restored into a host-configured world without deserializing native systems or plugin code. See [world state](docs/world-state.md).
+
+Optional physical controller support:
+
+```powershell
+cargo run -p axiom-project --features desktop-gamepad --release --example play_project -- --gamepad
+```
