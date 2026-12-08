@@ -44,6 +44,7 @@ struct Sandbox {
     demo_ibl: bool,
     environment: EnvironmentSettings,
     normal_mapping: bool,
+    last_plan: Option<axiom_render::graph::FrameConfig>,
     light_angle: f32,
     light_intensity: f32,
     shadows: bool,
@@ -105,6 +106,7 @@ impl Sandbox {
             demo_hdr: hdr,
             demo_ibl: ibl,
             normal_mapping: true,
+            last_plan: None,
             environment: EnvironmentSettings {
                 enabled: ibl,
                 ..Default::default()
@@ -174,7 +176,14 @@ impl Sandbox {
             enabled: self.shadows,
             ..ShadowSettings::default()
         })?;
-        renderer.render_batches(&batches, &camera)?;
+        if renderer.render_batches(&batches, &camera)? {
+            let plan = renderer.frame_plan();
+            if self.last_plan != Some(plan.config()) {
+                eprintln!("Render graph: {}", plan.graph().order.join(" -> "));
+                eprintln!("Post draws: {}", renderer.stats().post_draw_calls);
+                self.last_plan = Some(plan.config());
+            }
+        }
         Ok(())
     }
 

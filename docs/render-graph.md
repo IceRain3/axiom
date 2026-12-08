@@ -1,0 +1,13 @@
+# Render graph (v0.40)
+
+The native axiom-render::graph API has a backend-independent Graph with imported logical resource names and Pass declarations (name, reads, writes). A logical resource version has one producer, or is imported. Passes may be declared out of dependency order. compile validates unique names, one writer, known reads, no self-read or cycle, maximum 64 passes and 128 logical resources, and lowercase ASCII/digit/underscore names of 1..64 bytes. Every pass produces at least one resource. It returns a deterministic topological order (declaration order breaks ties) and inclusive first/last usage indices for accessed logical resources. Unused imports have no interval. No I/O or GPU is necessary. Resource versions are logical, not physical allocation descriptors.
+
+FramePlan builds and compiles the current built-in pass set. Renderer3d caches this plan by effective shadow, HDR and bloom switches; bloom strength zero disables bloom. Its frame encoder dispatches the actual pass kinds in compiled order, including shadow preparation and encoding, opaque drawing and timer resolve, individual bloom passes, composite, and a final trusted overlay callback (which may do nothing). Post draw counts now reflect executed passes. The two logical bright versions refer to the existing shared bright texture; actual allocation, synchronization and bindings are still owned by the existing wgpu backend. No frame-by-frame graph compilation when flags are unchanged, no extra draw or shader compilation. This is not a general custom GPU pass executor or resource aliasing allocator; native extension registration, format/size contracts and physical hazard tracking are future work. No new dependencies.
+
+## GPU verification
+
+```powershell
+cargo run -p axiom-render --features gpu --release --example scene3d -- assets assets/scenes/materials.json --shader assets/shaders/toon.wgsl
+```
+
+The example prints its executed graph and post draw count on the first rendered frame and when the effective pass set changes. T toggles shadows, H toggles HDR, B toggles bloom. F5/F6 still reload/reset the shader. Initial graph: shadow -> opaque -> overlay (0 post draws). H with bloom enabled: shadow -> opaque -> bloom_extract -> bloom_horizontal -> bloom_vertical -> composite -> overlay (4 post draws). B: shadow -> opaque -> composite -> overlay (1 post draw). T removes shadow. The overlay boundary is counted as a logical pass, not an actual draw. The same geometry, shading, post and overlay behavior is intended; GPU output and performance require hardware verification. CPU tests cover dependency resolution, resource intervals, rejection, all valid frame variants and zero bloom strength.

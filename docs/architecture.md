@@ -125,3 +125,8 @@ The animation crate provides a typed two-clip local-space blend with independent
 ## Custom mesh shading (v0.39)
 
 The native render crate accepts a bounded, CPU-validated WGSL shading extension. It preserves the built-in vertex transform, explicit camera/material bind group ABI and shadow geometry. GPU compilation prepares direct and HDR variants before publishing the pair; validation failure retains the previous pair. The built-in pair stays resident for immediate reset. Shader compilation is explicit host work, not per-frame work or a remote file command. This is a trusted fragment shading extension, not a sandbox or arbitrary render graph. See [shaders.md](shaders.md).
+
+
+## Native render graph (v0.40)
+
+The CPU graph compiler validates single-producer logical resource versions, imported inputs, dependency cycles and bounded names/counts. It produces deterministic pass order and logical resource usage intervals. Renderer3d caches the native frame plan by shadow/HDR/bloom configuration, and dispatches actual GPU encoding in that order. Existing textures, bindings and pipelines remain host-owned; logical versions do not allocate physical resources. See [render-graph.md](render-graph.md).

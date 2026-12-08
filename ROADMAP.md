@@ -60,7 +60,9 @@ The roster and lifecycle policy are planned, not implemented. Further UI feature
 - [x] Two-clip local transform blending with independent sample times, shortest-arc rotation and headless reflection
 - [x] Blended animation pose matched expected transforms on Windows; all 165 tests and three-platform CI passed
 - [x] CPU-validated WGSL shading extension with transactional direct/HDR pipeline replacement and built-in reset
-- [ ] Verify custom mesh shading on GPU; connect audio device output and continue core readiness work
+- [x] Custom mesh shader activated and reset repeatedly on RTX 5070; all 168 local tests passed
+- [x] Native render dependency graph and executable cached frame plan for shadows, opaque, bloom, composite and overlay
+- [ ] Verify graph-driven GPU rendering; connect audio device output and continue core readiness work
 - [ ] Multi-session lifecycle, durable history and asynchronous frame-safe transport
 - [ ] Fine-grained capability permissions, OS sandbox and extensible verification
 - [ ] Dynamic plugin creation and build/test integration
@@ -135,7 +137,8 @@ The roster and lifecycle policy are planned, not implemented. Further UI feature
 - [x] Gate demo launched on RTX 5070 and all 103 tests passed; headless progression/reset verified
 - [ ] Repeatable events, native system extension and richer scripting
 - [ ] External OBJ compatibility testing, full glTF support and mipmaps
-- [ ] Render graph
+- [x] Render graph dependency compilation and built-in pass dispatch
+- [ ] Custom graph pass registration and transient resource allocation
 - [x] Conservative 3D frustum culling, reused packed instance buffer and render counters
 - [x] CPU phase timings, optional asynchronous GPU opaque-pass timestamps and editor stats
 - [x] 1k/10k/100k rendering stress viewer and headless culling benchmark

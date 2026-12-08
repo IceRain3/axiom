@@ -220,40 +220,27 @@ impl PostProcess {
         &self.targets.as_ref().expect("prepared HDR target").scene
     }
 
-    pub(super) fn encode(
+    pub(super) fn encode_pass(
         &self,
         encoder: &mut wgpu::CommandEncoder,
         output: &wgpu::TextureView,
-        settings: PostSettings,
+        kind: crate::graph::FramePass,
+        bloom: bool,
     ) {
+        use crate::graph::FramePass;
         let targets = self.targets.as_ref().expect("prepared HDR targets");
-        if settings.bloom_active() {
-            draw(
-                encoder,
-                &targets.bright,
-                &self.extract,
-                &targets.extract_group,
-            );
-            draw(
-                encoder,
-                &targets.scratch,
-                &self.blur_x,
-                &targets.blur_x_group,
-            );
-            draw(
-                encoder,
-                &targets.bright,
-                &self.blur_y,
-                &targets.blur_y_group,
-            );
+        match kind {
+            FramePass::BloomExtract => draw(encoder, &targets.bright, &self.extract, &targets.extract_group),
+            FramePass::BloomHorizontal => draw(encoder, &targets.scratch, &self.blur_x, &targets.blur_x_group),
+            FramePass::BloomVertical => draw(encoder, &targets.bright, &self.blur_y, &targets.blur_y_group),
+            FramePass::Composite => {
+                let group = if bloom { &targets.composite_group } else { &targets.plain_group };
+                draw(encoder, output, &self.composite, group);
+            }
+            _ => unreachable!("not a post-processing pass"),
         }
-        let group = if settings.bloom_active() {
-            &targets.composite_group
-        } else {
-            &targets.plain_group
-        };
-        draw(encoder, output, &self.composite, group);
     }
+
 }
 
 fn draw(

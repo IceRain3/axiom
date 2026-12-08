@@ -10,6 +10,7 @@ use self::post::{PostProcess, HDR_FORMAT};
 use self::shadow::ShadowMap;
 use self::timing::GpuTimer;
 use crate::environment::{EnvironmentSettings, RADIANCE_SCALE, SPECULAR_LEVELS};
+use crate::graph::{FrameConfig, FramePass, FramePlan};
 use crate::lighting::{validate_local_lights, LightRig, Lighting, LocalLight, MAX_LOCAL_LIGHTS};
 use crate::postprocess::PostSettings;
 use crate::scene3d::{Camera3d, Frame3d, Instance3d};
@@ -460,6 +461,7 @@ pub struct Renderer3d {
     shadow_map: ShadowMap,
     timer: Option<GpuTimer>,
     stats: RenderStats,
+    frame_plan: FramePlan,
 }
 
 impl Renderer3d {
@@ -620,6 +622,7 @@ impl Renderer3d {
             shadow_map,
             timer,
             stats: RenderStats::default(),
+            frame_plan: FramePlan::new(FrameConfig::new(false, PostSettings::default()))?,
         })
     }
 
@@ -733,6 +736,11 @@ impl Renderer3d {
         Ok(())
     }
 
+    /// Most recently compiled executable frame plan.
+    pub fn frame_plan(&self) -> &FramePlan {
+        &self.frame_plan
+    }
+
     pub fn stats(&self) -> RenderStats {
         self.stats
     }
@@ -841,6 +849,10 @@ impl Renderer3d {
         viewport: [u32; 4],
         overlay: impl FnOnce(&wgpu::Device, &wgpu::Queue, &mut wgpu::CommandEncoder, &wgpu::TextureView),
     ) -> Result<bool> {
+        let config = FrameConfig::new(self.shadows.enabled, self.post_settings);
+        if self.frame_plan.config() != config {
+            self.frame_plan = FramePlan::new(config)?;
+        }
         let [x, y, width, height] = viewport;
         if width == 0
             || height == 0
@@ -977,17 +989,21 @@ impl Renderer3d {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("Axiom 3D frame"),
             });
-        let shadow_draw_calls = if self.shadows.enabled {
-            self.shadow_map.prepare(
-                &self.gpu.device,
-                &self.gpu.queue,
-                shadow_projection,
-                batches,
-            );
-            self.shadow_map.encode(&mut encoder, &self.meshes, batches)
-        } else {
-            0
-        };
+        let mut shadow_draw_calls = 0;
+        let mut post_draw_calls = 0;
+        let mut overlay = Some(overlay);
+        for &kind in self.frame_plan.passes() {
+            match kind {
+                FramePass::Shadow => {
+                    self.shadow_map.prepare(
+                        &self.gpu.device,
+                        &self.gpu.queue,
+                        shadow_projection,
+                        batches,
+                    );
+                    shadow_draw_calls = self.shadow_map.encode(&mut encoder, &self.meshes, batches);
+                }
+                FramePass::Opaque => {
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Axiom opaque pass"),
@@ -1041,10 +1057,17 @@ impl Renderer3d {
         if let Some(timer) = self.timer.as_ref().filter(|_| measure) {
             timer.resolve(&mut encoder);
         }
-        if let Some(post) = post {
-            post.encode(&mut encoder, &view, self.post_settings);
+
+                }
+                FramePass::BloomExtract | FramePass::BloomHorizontal | FramePass::BloomVertical | FramePass::Composite => {
+                    post.expect("compiled HDR pass").encode_pass(&mut encoder, &view, kind, config.bloom);
+                    post_draw_calls += 1;
+                }
+                FramePass::Overlay => {
+                    overlay.take().expect("single overlay boundary")(&self.gpu.device, &self.gpu.queue, &mut encoder, &view);
+                }
+            }
         }
-        overlay(&self.gpu.device, &self.gpu.queue, &mut encoder, &view);
         self.gpu.queue.submit(Some(encoder.finish()));
         if let Some(timer) = self.timer.as_mut().filter(|_| measure) {
             timer.map();
@@ -1061,7 +1084,7 @@ impl Renderer3d {
             } else {
                 0
             },
-            post_draw_calls: self.post_settings.draw_calls(),
+            post_draw_calls,
             acquire_ms,
             cull_ms,
             encode_submit_ms: encode_start.elapsed().as_secs_f64() * 1000.0,
