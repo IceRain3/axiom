@@ -151,3 +151,7 @@ The GamePlugin owns one authoritative Game service and advances it in the Fixed 
 ## Resource lifetime (v0.45)
 
 AssetStore keys include the canonical asset root and manifest path. Explicit reload decodes before replacing the cached Arc under the same ID; unload removes cache ownership and never recycles IDs. Renderer3d maintains a bounded map of GPU mesh handles rather than an append-only vector. Hosts may unload nondefault handles or prepare a replacement for an existing handle; invalid or stale draw handles are rejected before encoding. CPU and GPU changes are explicit host operations, not automatic watchers or cross-device transactions. The frame path still reuses instance buffers. See [assets.md](assets.md).
+
+## Native game audio output (v0.46)
+
+GameAudio and DeviceGameAudio share binding preparation and commit logic. The optional device adapter moves the prepared mixer into CPAL's callback and sends bounded fixed-size packets from the host; no second PCM mixer or per-frame serialization. A queue rejection does not consume rule events or advance binding state. Device callback errors are observable; automatic reconnection is not implemented. See [audio.md](audio.md).

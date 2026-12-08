@@ -48,3 +48,16 @@ Call sync at a simulation boundary; valid sync uses a fixed command array with n
 cargo run -p axiom-game --features audio --release --example game_audio
 ````
 The headless example uses bundled gate rules, generated tones, and 800 stereo frames per tick at 48 kHz. At tick 0 the key emitter starts, tick 13 stops the removed key and plays its cue, tick 83 plays the exit cue, then reset restarts the emitter. Peaks are calculated from actual mixed samples; no sound is sent to speakers by this example.
+
+## Live device game audio (v0.46)
+
+`axiom-game/device-audio` enables the optional CPAL adapter. `DeviceGameAudio::new` takes the prepared Mixer, original Game and emitter/cue definitions. Its bindings use the same validated packet preparation as headless GameAudio. The CPAL callback owns the only mixer. Call sync after native simulation updates; no game or rendering service is accessed by the callback.
+
+A fixed-capacity CommandBatch holds up to 65 commands (stop-all, listener and up to 32 slot updates). Output::send remains compatible; send_batch enqueues an entire ordered packet or none. The queue holds 64 packets. The callback drains at most 64 commands plus the remainder of one packet before rendering; no packet is split across PCM rendering. Individual command failures are counted and are not transactional rollback. A successful enqueue is not proof of playback. On queue failure the game adapter does not commit its event cursor, active slots or reset epoch, allowing a later sync to retry. If the device reports failure or rejects a command, recreate the adapter with a newly prepared mixer. No automatic reconnect or hard real-time guarantee.
+
+```powershell
+cargo test -p axiom-game --features device-audio
+cargo run -p axiom-game --features device-audio --release --example game_audio_device
+```
+
+The example advances the real Gate game at 60 Hz with staged input and plays a spatial tone near the key, a collection cue and an exit cue using the default output device. Use comfortable volume. The headless tests exercise the same binding logic, including a rejected-packet retry, and fixed-size batch capacity. Device output and audible behavior require physical hardware verification. No new third-party dependencies beyond the already optional CPAL.

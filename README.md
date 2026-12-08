@@ -47,7 +47,7 @@ The position will be approximately [60, 0]. See [the local protocol](docs/protoc
 
 ## Development status
 
-**Pre-alpha / v0.45 Resource Lifetime.** The engine now has a model-independent agent session loop, exact command permissions, filtered context, event logs, independent finish checks and a replaceable model interface. An optional HTTP adapter supports compatible Chat Completions endpoints. The runtime and core have no model dependency.
+**Pre-alpha / v0.46 Native Game Audio Output.** The engine now has a model-independent agent session loop, exact command permissions, filtered context, event logs, independent finish checks and a replaceable model interface. An optional HTTP adapter supports compatible Chat Completions endpoints. The runtime and core have no model dependency.
 
 Try the scripted agent offline (PowerShell):
 
@@ -163,7 +163,12 @@ The optional Rust importer converts a static glTF 2.0 scene to native assets and
 cargo run -p axiom-audio --features output --release --example spatial_audio
 ```
 
-Four generated tones demonstrate left, center, right and distance attenuation. The headless mixer supports WAV clips, looping, bounded voices and reflected audio controls; the CPAL output adapter is optional. Linux output builds require ALSA development headers. See [audio](docs/audio.md).
+Four generated tones demonstrate left, center, right and distance attenuation. A game-to-device demo uses the same native lifecycle and audio bindings:
+
+```sh
+cargo run -p axiom-game --features device-audio --release --example game_audio_device
+```
+ The headless mixer supports WAV clips, looping, bounded voices and reflected audio controls; the CPAL output adapter is optional. Linux output builds require ALSA development headers. See [audio](docs/audio.md).
 
 ## Animation
 

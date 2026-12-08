@@ -164,3 +164,7 @@ The roster, replacement contracts and lifecycle policy are planned, not implemen
 - [x] Explicit CPU asset reload and unload, root-scoped cache keys, retained immutable Arc snapshots.
 - [x] Bounded GPU mesh pool with nonrecycled handles, explicit unload and replacement.
 - [ ] Verify device resource replacement on hardware; add memory budgets, mipmaps, async streaming and richer import as needed.
+
+## Native game audio output (v0.46)
+- [x] Reuse native game audio bindings for CPAL output without a second mixer; bounded command packets and retry-safe event cursors.
+- [ ] Verify actual device playback and recovery on hardware; persistent audio authoring and broader game integration remain planned.

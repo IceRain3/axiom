@@ -8,6 +8,7 @@ repository.workspace = true
 [features]
 default = []
 audio = ["dep:axiom-audio"]
+device-audio = ["audio", "axiom-audio/output"]
 desktop = ["dep:axiom-assets", "dep:axiom-render", "dep:winit", "dep:pollster"]
 
 [dependencies]
@@ -33,3 +34,7 @@ required-features = ["desktop"]
 [[example]]
 name = "game_audio"
 required-features = ["audio"]
+
+[[example]]
+name = "game_audio_device"
+required-features = ["device-audio"]

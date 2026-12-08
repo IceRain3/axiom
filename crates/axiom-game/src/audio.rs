@@ -1,6 +1,6 @@
 //! Native game-to-audio binding. No device or renderer is required.
 use crate::Game;
-use axiom_audio::{Command, Listener, Mixer, Source, MAX_VOICES};
+use axiom_audio::{Command, CommandBatch, Listener, Mixer, Source, MAX_VOICES};
 use axiom_core::{Error, Result};
 use serde::{Deserialize, Serialize};
 
@@ -52,11 +52,7 @@ pub struct SyncReport {
     pub played_cues: usize,
 }
 
-/// Owns a prepared mixer and exclusive voice bindings for one Game instance.
-/// Call sync after simulation updates; render PCM independently at the audio
-/// sample rate. The game itself never calls into an audio device.
-pub struct GameAudio {
-    mixer: Mixer,
+struct Bindings {
     emitters: Vec<Emitter>,
     cues: Vec<Cue>,
     active: [bool; MAX_VOICES],
@@ -64,10 +60,16 @@ pub struct GameAudio {
     epoch: u64,
 }
 
-impl GameAudio {
-    /// Mixer must have no active voices. All clips are registered by the host
-    /// before construction. Cue names refer to script events, not OS inputs.
-    pub fn new(mixer: Mixer, game: &Game, emitters: Vec<Emitter>, cues: Vec<Cue>) -> Result<Self> {
+struct Prepared {
+    batch: CommandBatch,
+    active: [bool; MAX_VOICES],
+    cursor: usize,
+    epoch: u64,
+    report: SyncReport,
+}
+
+impl Bindings {
+    fn new(mixer: &Mixer, game: &Game, emitters: Vec<Emitter>, cues: Vec<Cue>) -> Result<Self> {
         if mixer.active_voices() != 0
             || emitters.len() > MAX_VOICES
             || cues.len() > MAX_VOICES
@@ -91,7 +93,6 @@ impl GameAudio {
             cue.source().validate()?;
         }
         Ok(Self {
-            mixer,
             emitters,
             cues,
             active: [false; MAX_VOICES],
@@ -100,19 +101,9 @@ impl GameAudio {
         })
     }
 
-    pub fn mixer(&self) -> &Mixer {
-        &self.mixer
-    }
-
-    pub fn render(&mut self, frames: &mut [[f32; 2]]) {
-        self.mixer.render(frames);
-    }
-
-    /// Updates the player-relative listener, follows live emitter positions,
-    /// stops removed emitters and plays newly observed named rule events.
-    /// No allocations on the valid path. Validate every spatial value before
-    /// applying commands. Repeated sync at the same tick does not replay cues.
-    pub fn sync(&mut self, game: &Game) -> Result<SyncReport> {
+    /// Prepare without consuming events or changing binding state. A failed
+    /// device enqueue can retry this update on the next host boundary.
+    fn prepare(&self, game: &Game) -> Result<Prepared> {
         let reset = self.epoch != game.reset_epoch();
         let cursor = if reset { 0 } else { self.cursor };
         let events = game
@@ -170,19 +161,106 @@ impl GameAudio {
         }
         // All commands refer to exclusive, prevalidated slots and clips.
         // Looping voices cannot finish between syncs.
+        let mut batch = CommandBatch::default();
         if reset {
             for slot in 0..MAX_VOICES {
-                self.mixer.apply(Command::Stop { slot })?;
+                batch.push(Command::Stop { slot })?;
             }
         }
-        self.mixer.apply(Command::Listener(listener))?;
+        batch.push(Command::Listener(listener))?;
         for command in pending.into_iter().flatten() {
+            batch.push(command)?;
+        }
+        Ok(Prepared {
+            batch,
+            active,
+            cursor: game.events().len(),
+            epoch: game.reset_epoch(),
+            report,
+        })
+    }
+
+    fn commit(&mut self, prepared: Prepared) -> SyncReport {
+        self.active = prepared.active;
+        self.cursor = prepared.cursor;
+        self.epoch = prepared.epoch;
+        prepared.report
+    }
+}
+
+/// Owns a prepared mixer and exclusive voice bindings for one Game instance.
+/// Call sync after simulation updates; render PCM independently.
+pub struct GameAudio {
+    mixer: Mixer,
+    bindings: Bindings,
+}
+
+impl GameAudio {
+    /// Mixer must have no active voices and all clips must be registered.
+    pub fn new(mixer: Mixer, game: &Game, emitters: Vec<Emitter>, cues: Vec<Cue>) -> Result<Self> {
+        let bindings = Bindings::new(&mixer, game, emitters, cues)?;
+        Ok(Self { mixer, bindings })
+    }
+
+    pub fn mixer(&self) -> &Mixer {
+        &self.mixer
+    }
+
+    pub fn render(&mut self, frames: &mut [[f32; 2]]) {
+        self.mixer.render(frames);
+    }
+
+    /// Same validated binding state and commands as the device adapter.
+    pub fn sync(&mut self, game: &Game) -> Result<SyncReport> {
+        let prepared = self.bindings.prepare(game)?;
+        for &command in prepared.batch.as_slice() {
             self.mixer.apply(command)?;
         }
-        self.active = active;
-        self.cursor = game.events().len();
-        self.epoch = game.reset_epoch();
-        Ok(report)
+        Ok(self.bindings.commit(prepared))
+    }
+}
+
+/// Real device playback for the same native Game bindings. The output
+/// callback owns the only mixer; the host never renders a second copy.
+#[cfg(feature = "device-audio")]
+pub struct DeviceGameAudio {
+    output: axiom_audio::output::Output,
+    bindings: Bindings,
+}
+
+#[cfg(feature = "device-audio")]
+impl DeviceGameAudio {
+    pub fn new(mixer: Mixer, game: &Game, emitters: Vec<Emitter>, cues: Vec<Cue>) -> Result<Self> {
+        let bindings = Bindings::new(&mixer, game, emitters, cues)?;
+        let output = axiom_audio::output::Output::open(mixer)?;
+        Ok(Self { output, bindings })
+    }
+
+    /// On queue failure no binding progress is committed. A later sync can
+    /// retry pending cues and use current emitter/listener positions.
+    pub fn sync(&mut self, game: &Game) -> Result<SyncReport> {
+        if self.output.failed() || self.output.rejected_commands() != 0 {
+            return Err(Error("game audio device failed or rejected commands".into()));
+        }
+        let prepared = self.bindings.prepare(game)?;
+        self.output.send_batch(&prepared.batch)?;
+        Ok(self.bindings.commit(prepared))
+    }
+
+    pub fn sample_rate(&self) -> u32 {
+        self.output.sample_rate
+    }
+
+    pub fn channels(&self) -> u16 {
+        self.output.channels
+    }
+
+    pub fn failed(&self) -> bool {
+        self.output.failed()
+    }
+
+    pub fn rejected_commands(&self) -> u32 {
+        self.output.rejected_commands()
     }
 }
 
@@ -233,6 +311,34 @@ mod tests {
             rule: "key_collected".into(),
             gain: 0.5,
         }
+    }
+
+    #[test]
+    fn failed_enqueue_can_retry_without_losing_cues() {
+        let mut game = game();
+        let mut bindings = Bindings::new(&mixer(), &game, vec![emitter()], vec![cue()]).unwrap();
+        let initial = bindings.prepare(&game).unwrap();
+        bindings.commit(initial);
+        for _ in 0..13 {
+            game.step(Input {
+                right: true,
+                ..Default::default()
+            })
+            .unwrap();
+        }
+        let rejected = bindings.prepare(&game).unwrap();
+        assert_eq!(rejected.report.played_cues, 1);
+        assert_eq!(rejected.report.stopped_emitters, 1);
+        // No commit: model an output queue that rejected the entire packet.
+        let retry = bindings.prepare(&game).unwrap();
+        assert_eq!(retry.report, rejected.report);
+        bindings.commit(retry);
+        assert_eq!(bindings.prepare(&game).unwrap().report.played_cues, 0);
+        game.reset().unwrap();
+        let reset = bindings.prepare(&game).unwrap();
+        assert!(reset.report.reset);
+        assert_eq!(reset.report.started_emitters, 1);
+        assert_eq!(reset.batch.as_slice().len(), MAX_VOICES + 2);
     }
 
     #[test]

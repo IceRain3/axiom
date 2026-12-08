@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 
 pub const MAX_VOICES: usize = 32;
 pub const MAX_CLIPS: usize = 32;
+pub const MAX_BATCH_COMMANDS: usize = 2 * MAX_VOICES + 1;
 const MAX_TOTAL_SAMPLES: usize = 4_000_000;
 
 fn valid_position(value: [f32; 3]) -> bool {
@@ -144,6 +145,39 @@ pub enum Command {
     },
     Listener(Listener),
     Master(f32),
+}
+
+/// Fixed-capacity command packet. One queue entry can carry a complete game
+/// audio update, including stop-all, listener update and new voices on reset.
+#[derive(Debug, Clone)]
+pub struct CommandBatch {
+    commands: [Command; MAX_BATCH_COMMANDS],
+    len: usize,
+}
+
+impl Default for CommandBatch {
+    fn default() -> Self {
+        Self {
+            commands: [Command::Stop { slot: 0 }; MAX_BATCH_COMMANDS],
+            len: 0,
+        }
+    }
+}
+
+impl CommandBatch {
+    pub fn push(&mut self, command: Command) -> Result<()> {
+        let target = self
+            .commands
+            .get_mut(self.len)
+            .ok_or_else(|| Error("audio command batch limit reached".into()))?;
+        *target = command;
+        self.len += 1;
+        Ok(())
+    }
+
+    pub fn as_slice(&self) -> &[Command] {
+        &self.commands[..self.len]
+    }
 }
 
 pub struct Mixer {
@@ -312,6 +346,19 @@ mod tests {
             .unwrap();
         mixer.apply(Command::Master(1.0)).unwrap();
         mixer
+    }
+
+    #[test]
+    fn bounded_command_batch_preserves_order() {
+        let mut batch = CommandBatch::default();
+        for index in 0..MAX_BATCH_COMMANDS {
+            batch.push(Command::Stop { slot: index }).unwrap();
+        }
+        assert!(batch.push(Command::Master(0.5)).is_err());
+        assert_eq!(batch.as_slice().len(), MAX_BATCH_COMMANDS);
+        for (index, command) in batch.as_slice().iter().enumerate() {
+            assert!(matches!(command, Command::Stop { slot } if *slot == index));
+        }
     }
 
     #[test]

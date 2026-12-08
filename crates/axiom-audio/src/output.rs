@@ -1,6 +1,6 @@
 //! Optional CPAL device adapter. The callback owns its mixer; hosts send
 //! bounded, nonblocking commands. No file reads or decoding in the callback.
-use crate::{Command, Mixer};
+use crate::{Command, CommandBatch, Mixer};
 use axiom_core::{Error, Result};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SampleFormat, SizedSample};
@@ -18,7 +18,7 @@ struct Status {
 
 pub struct Output {
     _stream: cpal::Stream,
-    commands: SyncSender<Command>,
+    commands: SyncSender<CommandBatch>,
     status: Arc<Status>,
     pub sample_rate: u32,
     pub channels: u16,
@@ -62,8 +62,20 @@ impl Output {
     /// Success means enqueued, not yet applied. A full or disconnected queue
     /// returns immediately; invalid commands are counted by the consumer.
     pub fn send(&self, command: Command) -> Result<()> {
+        let mut batch = CommandBatch::default();
+        batch.push(command)?;
+        self.send_batch(&batch)
+    }
+
+    /// Enqueue a complete ordered packet or none of it. The device applies
+    /// individual commands in order before producing PCM; invalid commands
+    /// are counted, not rolled back. Enqueue success is not playback proof.
+    pub fn send_batch(&self, batch: &CommandBatch) -> Result<()> {
+        if batch.as_slice().is_empty() {
+            return Ok(());
+        }
         self.commands
-            .try_send(command)
+            .try_send(batch.clone())
             .map_err(|e| Error(e.to_string()))
     }
 
@@ -80,7 +92,7 @@ fn build<T: SizedSample + FromSample<f32>>(
     device: &cpal::Device,
     config: &cpal::StreamConfig,
     mut mixer: Mixer,
-    receiver: Receiver<Command>,
+    receiver: Receiver<CommandBatch>,
     status: Arc<Status>,
 ) -> Result<cpal::Stream> {
     let channels = usize::from(config.channels);
@@ -89,12 +101,16 @@ fn build<T: SizedSample + FromSample<f32>>(
         .build_output_stream(
             config,
             move |data: &mut [T], _: &cpal::OutputCallbackInfo| {
-                for _ in 0..QUEUE_CAPACITY {
-                    let Ok(command) = receiver.try_recv() else {
+                let mut processed = 0;
+                while processed < QUEUE_CAPACITY {
+                    let Ok(batch) = receiver.try_recv() else {
                         break;
                     };
-                    if mixer.apply(command).is_err() {
-                        status.rejected.fetch_add(1, Ordering::Relaxed);
+                    processed += batch.as_slice().len();
+                    for &command in batch.as_slice() {
+                        if mixer.apply(command).is_err() {
+                            status.rejected.fetch_add(1, Ordering::Relaxed);
+                        }
                     }
                 }
                 for frame in data.chunks_mut(channels) {
