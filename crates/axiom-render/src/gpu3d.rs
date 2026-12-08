@@ -380,7 +380,11 @@ pub struct RenderStats {
 
 fn vertex_update_bounds(vertices: &[axiom_assets::Vertex]) -> Result<Bounds> {
     if vertices.iter().any(|vertex| {
-        vertex.position.iter().chain(&vertex.normal).chain(&vertex.uv)
+        vertex
+            .position
+            .iter()
+            .chain(&vertex.normal)
+            .chain(&vertex.uv)
             .any(|value| !value.is_finite() || value.abs() > 1e6)
             || Vec3::from_array(vertex.normal).length_squared() <= 1e-8
     }) {
@@ -964,12 +968,15 @@ impl Renderer3d {
         }
         let bounds = vertex_update_bounds(vertices)?;
         self.vertex_upload.clear();
-        self.vertex_upload.extend(vertices.iter().map(|vertex| Vertex {
-            position: vertex.position,
-            normal: vertex.normal,
-            uv: vertex.uv,
-        }));
-        self.gpu.queue.write_buffer(&mesh.vertices, 0, bytemuck::cast_slice(&self.vertex_upload));
+        self.vertex_upload
+            .extend(vertices.iter().map(|vertex| Vertex {
+                position: vertex.position,
+                normal: vertex.normal,
+                uv: vertex.uv,
+            }));
+        self.gpu
+            .queue
+            .write_buffer(&mesh.vertices, 0, bytemuck::cast_slice(&self.vertex_upload));
         mesh.bounds = bounds;
         Ok(())
     }
@@ -1315,8 +1322,16 @@ mod tests {
     #[test]
     fn dynamic_mesh_validation_and_bounds() {
         let mut vertices = [
-            axiom_assets::Vertex { position: [-2.0, 0.0, 0.0], normal: [0.0, 1.0, 0.0], uv: [0.0; 2] },
-            axiom_assets::Vertex { position: [4.0, 2.0, 0.0], normal: [0.0, 1.0, 0.0], uv: [1.0; 2] },
+            axiom_assets::Vertex {
+                position: [-2.0, 0.0, 0.0],
+                normal: [0.0, 1.0, 0.0],
+                uv: [0.0; 2],
+            },
+            axiom_assets::Vertex {
+                position: [4.0, 2.0, 0.0],
+                normal: [0.0, 1.0, 0.0],
+                uv: [1.0; 2],
+            },
         ];
         let bounds = vertex_update_bounds(&vertices).unwrap();
         assert_eq!(bounds.center, Vec3::new(1.0, 1.0, 0.0));

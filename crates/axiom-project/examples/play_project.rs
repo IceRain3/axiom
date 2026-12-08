@@ -45,26 +45,44 @@ fn play_skinned_gate(with_audio: bool) -> Result<()> {
         tracks: vec![Track {
             node: 2,
             interpolation: Interpolation::Linear,
-            keys: [0.0, 1.0, 2.0].into_iter().zip([-0.6, 0.6, -0.6])
+            keys: [0.0, 1.0, 2.0]
+                .into_iter()
+                .zip([-0.6, 0.6, -0.6])
                 .map(|(time, angle)| Keyframe {
                     time,
                     transform: Transform {
                         rotation: [0.0, 0.0, angle],
                         ..Default::default()
                     },
-                }).collect(),
+                })
+                .collect(),
         }],
     };
     let mut store = AssetStore::default();
     let id = store.load(root, Path::new("demo-alt.json"))?;
     let asset = store.get(id)?;
-    let influences = asset.mesh.vertices.iter().map(|vertex| {
-        let weight = ((vertex.position[1] + 1.0) * 0.5).clamp(0.0, 1.0);
-        Influence { joints: [0, 1, 0, 0], weights: [1.0 - weight, weight, 0.0, 0.0] }
-    }).collect();
+    let influences = asset
+        .mesh
+        .vertices
+        .iter()
+        .map(|vertex| {
+            let weight = ((vertex.position[1] + 1.0) * 0.5).clamp(0.0, 1.0);
+            Influence {
+                joints: [0, 1, 0, 0],
+                weights: [1.0 - weight, weight, 0.0, 0.0],
+            }
+        })
+        .collect();
     let runtime = project.start_game(root)?;
-    let desktop = DesktopGame::new(root, runtime, project.desktop_settings())?
-        .with_skin("demo-alt.json", &rig, clip, SkinDefinition { joints: vec![1, 2], influences })?;
+    let desktop = DesktopGame::new(root, runtime, project.desktop_settings())?.with_skin(
+        "demo-alt.json",
+        &rig,
+        clip,
+        SkinDefinition {
+            joints: vec![1, 2],
+            influences,
+        },
+    )?;
     if with_audio {
         #[cfg(feature = "desktop-audio")]
         {

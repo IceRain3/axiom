@@ -168,8 +168,14 @@ impl SkinPlayer {
                     continue;
                 }
                 let joint = &self.joints[usize::from(index)];
-                position += joint.matrix.transform_point3(Vec3::from_array(bind.position)) * weight;
-                normal += joint.normal.transform_vector3(Vec3::from_array(bind.normal)) * weight;
+                position += joint
+                    .matrix
+                    .transform_point3(Vec3::from_array(bind.position))
+                    * weight;
+                normal += joint
+                    .normal
+                    .transform_vector3(Vec3::from_array(bind.normal))
+                    * weight;
             }
             let vertex = Vertex {
                 position: position.to_array(),
@@ -263,9 +269,18 @@ mod tests {
         let skin = SkinDefinition {
             joints: vec![1, 2],
             influences: vec![
-                Influence { joints: [1, 0, 0, 0], weights: [1.0, 0.0, 0.0, 0.0] },
-                Influence { joints: [0, 1, 0, 0], weights: [0.5, 0.5, 0.0, 0.0] },
-                Influence { joints: [0, 0, 0, 0], weights: [1.0, 0.0, 0.0, 0.0] },
+                Influence {
+                    joints: [1, 0, 0, 0],
+                    weights: [1.0, 0.0, 0.0, 0.0],
+                },
+                Influence {
+                    joints: [0, 1, 0, 0],
+                    weights: [0.5, 0.5, 0.0, 0.0],
+                },
+                Influence {
+                    joints: [0, 0, 0, 0],
+                    weights: [1.0, 0.0, 0.0, 0.0],
+                },
             ],
         };
         (mesh, scene, clip, skin)

@@ -1,6 +1,9 @@
 //! Optional desktop player for the shared native game runtime.
 use crate::{create_renderer, runtime::GameRuntime};
-use axiom_animation::{skin::{SkinDefinition, SkinPlayer}, Clip};
+use axiom_animation::{
+    skin::{SkinDefinition, SkinPlayer},
+    Clip,
+};
 use axiom_assets::{Asset, AssetStore, MaterialSettings};
 use axiom_core::{ApplicationState, Error, Result};
 use axiom_render::{
@@ -298,9 +301,13 @@ impl DesktopGame {
         definition: SkinDefinition,
     ) -> Result<Self> {
         let result = (|| {
-            let batch = self.batches.get_mut(asset_path)
+            let batch = self
+                .batches
+                .get_mut(asset_path)
                 .ok_or_else(|| Error("unknown desktop skin asset".into()))?;
-            let asset = batch.asset.as_ref()
+            let asset = batch
+                .asset
+                .as_ref()
                 .ok_or_else(|| Error("skin requires an authored mesh".into()))?;
             batch.skin = Some(SkinPlayer::new(&asset.mesh, rig, clip, definition)?);
             batch.skin_stamp = None;
@@ -344,7 +351,8 @@ impl DesktopGame {
             if let Some(skin) = &mut batch.skin {
                 if batch.skin_stamp != Some(stamp) {
                     let time = (stamp.1 as f64 * crate::FIXED_DT)
-                        .rem_euclid(f64::from(skin.duration())) as f32;
+                        .rem_euclid(f64::from(skin.duration()))
+                        as f32;
                     skin.seek(time)?;
                     renderer.update_mesh_vertices(batch.handle, skin.vertices())?;
                     batch.skin_stamp = Some(stamp);
