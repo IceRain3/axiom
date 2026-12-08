@@ -540,6 +540,10 @@ impl Canvas {
     }
 }
 
+fn earliest_repaint(previous: Option<Instant>, when: Instant) -> Instant {
+    previous.map_or(when, |previous| previous.min(when))
+}
+
 /// Independent top-level OS window. Each surface has its own painter, input
 /// and repaint deadline. The authoring services remain shared by the host.
 struct NativeUiWindow {
@@ -699,14 +703,10 @@ impl NativeUiWindow {
     }
 
     fn schedule_repaint(&mut self, when: Instant) {
-        self.repaint = Some(self.repaint.map_or(when, |previous| previous.min(when)));
+        self.repaint = Some(earliest_repaint(self.repaint, when));
     }
 
-    fn repaint_deadline(
-        &mut self,
-        now: Instant,
-        proxy: &EventLoopProxy<UiEvent>,
-    ) -> Option<Instant> {
+    fn repaint_deadline(&mut self, now: Instant, proxy: &EventLoopProxy<UiEvent>) -> Option<Instant> {
         if self.repaint.is_some_and(|time| time <= now) {
             self.repaint = None;
             // A user event wakes winit even when a redraw request made just
@@ -1045,6 +1045,15 @@ impl ApplicationHandler<UiEvent> for Desktop<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn later_repaint_requests_do_not_postpone_pending_frames() {
+        let now = Instant::now();
+        let later = now + Duration::from_millis(100);
+        assert_eq!(earliest_repaint(None, later), later);
+        assert_eq!(earliest_repaint(Some(now), later), now);
+        assert_eq!(earliest_repaint(Some(later), now), now);
+    }
 
     #[test]
     fn scene_extension_is_normalized_without_losing_filename() {
