@@ -16,3 +16,7 @@ Core Ready means ready to develop authoring plugins, not production maturity or 
 Deferred unless a concrete acceptance blocker demands otherwise: arbitrary dynamic native loading/hot reload, arbitrary plugin state serialization, advanced rendering pipelines, full glTF feature coverage, GPU palette skinning, general joint constraints, contact manifolds, parallel ECS, streaming worlds and multi-controller profiles. These can evolve in response to real games and tools. Do not implement editor tools or require AI during the closeout.
 
 After acceptance, agree the authoring host details: default viewport, inspector, hierarchy, explorer, animator and other tools implement published role contracts; compatible user providers replace defaults at host composition. All share native engine services. Optional extensions are independently selectable. Shipping/headless builds exclude the tools.
+
+## Implementation notes
+
+v0.66 addresses concrete boundary defects: project animation validation previously differed from runtime restrictions; extra native spawn assets were not decoded before a headless game started; session export could accept data that session restore refused; stopped hosts accepted staged input. Regression tests exercise each case. This is targeted hardening, not a rewrite or exhaustive proof of all native plugin behavior.

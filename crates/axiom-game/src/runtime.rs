@@ -229,10 +229,12 @@ impl GameRuntime {
     }
 
     pub fn set_control(&mut self, control: u16, value: f32) -> Result<()> {
+        self.require_active()?;
         self.input_mut().set_control(control, value)
     }
 
     pub fn set_controls(&mut self, values: &[ControlValue]) -> Result<()> {
+        self.require_active()?;
         self.input_mut().set_controls(values)
     }
 
@@ -381,6 +383,8 @@ mod tests {
         assert!(!runtime.game().won());
         runtime.shutdown().unwrap();
         assert!(runtime.advance(0.0).is_err());
+        assert!(runtime.set_control(1, 1.0).is_err());
+        assert!(runtime.set_controls(&[]).is_err());
     }
 
     fn drain(_: &[axiom_runtime::Entity], components: &mut axiom_runtime::Components, _: f64) {

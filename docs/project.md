@@ -47,3 +47,7 @@ cargo run -p axiom-project --features desktop --release --example play_project -
 With no arguments the example constructs the bundled Gate project in memory. WASD moves, Space pauses, R resets, Escape exits. With a saved project, game rules must be present. The saved authoring camera is used as the current static game view; a gameplay camera controller is future work. Audio-device output is not yet attached to this window. Startup currently validates assets, then loads the used bundles again into the desktop host; this is bounded setup I/O, not frame-loop work. Tests verify manifest defaults and mapping of visual settings without GPU. Hardware verification remains necessary.
 
 The optional desktop-audio feature supports an explicit AudioDefinition sidecar via Project::play_desktop_with_audio. See [audio.md](audio.md). Existing projects remain compatible and silent by default.
+
+## Runtime preflight (v0.66)
+
+A project with game rules validates its animation through GameSetup, rejecting a clip that affects a physics body or its ancestors at save/open rather than only when play begins. Animation-only authoring documents retain ordinary clip validation. Additional native spawn assets selected by a setup callback are decoded under the explicit root before GameRuntime plugin composition and lifecycle Start. Project-stored assets retain their existing material validation.

@@ -4,6 +4,7 @@ use crate::{
     Body3d, Event, Game, BODY_COMPONENT,
 };
 use axiom_core::{Error, Result};
+use axiom_runtime::World;
 use axiom_physics::contacts::ContactTracker;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -40,8 +41,69 @@ impl Write for Bounded {
 }
 
 impl Game {
+    fn validate_session_world(&self, candidate: &World, removed: &BTreeSet<u32>) -> Result<()> {
+        let bodies = candidate.components().column::<Body3d>(BODY_COMPONENT)?;
+        let allowed: BTreeSet<_> = self.entities.values().copied().collect();
+        if self.native_mode {
+            let visuals = candidate
+                .components()
+                .column::<RuntimeVisual>(RUNTIME_VISUAL)?;
+            if visuals.len() > MAX_RUNTIME_OBJECTS || bodies.len() > crate::MAX_BODIES {
+                return Err(Error("saved runtime object/body capacity exceeded".into()));
+            }
+            for (id, visual) in visuals.iter() {
+                if allowed.contains(&id) {
+                    return Err(Error("runtime visual attached to authored node".into()));
+                }
+                visual.validate_assets(&self.spawn_assets)?;
+            }
+            if candidate
+                .entities()
+                .iter()
+                .any(|entity| !allowed.contains(&entity.id) && visuals.get(entity.id).is_none())
+            {
+                return Err(Error("saved runtime entity is missing its visual".into()));
+            }
+        } else if candidate
+            .entities()
+            .iter()
+            .any(|entity| !allowed.contains(&entity.id))
+        {
+            return Err(Error("unknown saved game entity".into()));
+        }
+        for object in &self.objects {
+            let exists = candidate.get(object.entity).is_ok();
+            if if self.script.is_some() {
+                exists == removed.contains(&object.node)
+            } else {
+                !exists && !object.pickup
+            } {
+                return Err(Error("saved game node removal mismatch".into()));
+            }
+            if bodies.get(object.entity).is_some()
+                != (exists && self.body_entities.contains(&object.entity))
+            {
+                return Err(Error("saved game body membership mismatch".into()));
+            }
+        }
+        if self.player != 0
+            && !bodies
+                .get(self.player)
+                .is_some_and(|body| body.inverse_mass > 0.0)
+        {
+            return Err(Error("saved session has no dynamic player".into()));
+        }
+        Ok(())
+    }
+
     /// Capture the current session at a host boundary, not from a fixed hook.
     pub fn encode_session(&self) -> Result<Vec<u8>> {
+        let removed = if let Some(mut script) = self.script.clone() {
+            script.restore_events(self.events().to_vec(), self.world.tick())?
+        } else {
+            BTreeSet::new()
+        };
+        self.validate_session_world(&self.world, &removed)?;
         let session = Session {
             version: 1,
             definition: self.session_definition.clone(),
@@ -87,57 +149,7 @@ impl Game {
             }
             BTreeSet::new()
         };
-        let bodies = candidate.components().column::<Body3d>(BODY_COMPONENT)?;
-        let allowed: BTreeSet<_> = self.entities.values().copied().collect();
-        if self.native_mode {
-            let visuals = candidate
-                .components()
-                .column::<RuntimeVisual>(RUNTIME_VISUAL)?;
-            if visuals.len() > MAX_RUNTIME_OBJECTS || bodies.len() > crate::MAX_BODIES {
-                return Err(Error("saved runtime object/body capacity exceeded".into()));
-            }
-            for (id, visual) in visuals.iter() {
-                if allowed.contains(&id) {
-                    return Err(Error("runtime visual attached to authored node".into()));
-                }
-                visual.validate_assets(&self.spawn_assets)?;
-            }
-            if candidate
-                .entities()
-                .iter()
-                .any(|entity| !allowed.contains(&entity.id) && visuals.get(entity.id).is_none())
-            {
-                return Err(Error("saved runtime entity is missing its visual".into()));
-            }
-        } else if candidate
-            .entities()
-            .iter()
-            .any(|entity| !allowed.contains(&entity.id))
-        {
-            return Err(Error("unknown saved game entity".into()));
-        }
-        for object in &self.objects {
-            let exists = candidate.get(object.entity).is_ok();
-            if if script.is_some() {
-                exists == removed.contains(&object.node)
-            } else {
-                !exists && !object.pickup
-            } {
-                return Err(Error("saved game node removal mismatch".into()));
-            }
-            if bodies.get(object.entity).is_some()
-                != (exists && self.body_entities.contains(&object.entity))
-            {
-                return Err(Error("saved game body membership mismatch".into()));
-            }
-        }
-        if self.player != 0
-            && !bodies
-                .get(self.player)
-                .is_some_and(|body| body.inverse_mass > 0.0)
-        {
-            return Err(Error("saved session has no dynamic player".into()));
-        }
+        self.validate_session_world(&candidate, &removed)?;
         let mut animation = self.animation.clone();
         match (&mut animation, session.animation_time) {
             (Some(pose), Some(time)) => pose.seek(time)?,

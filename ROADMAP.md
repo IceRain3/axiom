@@ -259,7 +259,7 @@ The roster, replacement contracts and lifecycle policy are planned, not implemen
 See [core-closeout.md](docs/core-closeout.md) for the finite v0.65–v0.70 plan, evidence gates and deferred features. Version numbers are targets, not proof of acceptance.
 
 - [x] v0.65 implementation: native role selection/replacement, exact revisions, dependency ordering and preflight; CI still required.
-- [ ] v0.66 Runtime Hardening.
+- [x] v0.66 implementation: align project validation with game animation restrictions, validate host-declared assets before lifecycle start, reject invalid cross-contract state on save, reject input mutation after shutdown; CI required.
 - [ ] v0.67 Rendering & Resources.
 - [ ] v0.68 Performance.
 - [ ] v0.69 Standalone Game.

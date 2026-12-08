@@ -183,9 +183,13 @@ impl Project {
             }
         }
         if let Some(rules) = &self.rules {
-            Game::new(&scene, rules)?;
-        }
-        if let Some(clip) = &self.animation {
+            Game::with_setup(&scene, rules, |setup| {
+                if let Some(clip) = &self.animation {
+                    setup.set_animation(clip.clone())?;
+                }
+                Ok(())
+            })?;
+        } else if let Some(clip) = &self.animation {
             Player::new(clip.clone(), &scene)?;
         }
         Ok(scene)
@@ -250,7 +254,16 @@ impl Project {
                 if let Some(clip) = &self.animation {
                     setup.set_animation(clip.clone())?;
                 }
-                configure(setup)
+                configure(setup)?;
+                // Additional assets declared by trusted game code still
+                // have to resolve under the project root before Start hooks.
+                let mut store = AssetStore::default();
+                for path in setup.spawn_asset_paths() {
+                    if !self.visual.materials.contains_key(path) {
+                        store.load(root, Path::new(path))?;
+                    }
+                }
+                Ok(())
             },
             plugins,
         )
@@ -491,6 +504,43 @@ mod tests {
             runtime.advance(0.1).unwrap();
         }
         assert!(runtime.game().won());
+        runtime.shutdown().unwrap();
+    }
+
+    #[test]
+    fn rejects_game_animation_that_targets_physics() {
+        use axiom_animation::{Interpolation, Keyframe, Track};
+        let scene = Scene::from_json(include_bytes!("../../../assets/scenes/gate.json")).unwrap();
+        let mut project = fixture(scene);
+        let rules: Rules = serde_json::from_str(include_str!("../../../assets/games/gate.json")).unwrap();
+        let node = project.scene.nodes.iter().find(|node| node.id == rules.player).unwrap();
+        let transform = node.transform;
+        project.animation = Some(Clip {
+            version: 1, name: "Invalid body animation".into(), duration: 1.0,
+            tracks: vec![Track { node: rules.player, interpolation: Interpolation::Linear, keys: vec![
+                Keyframe { time: 0.0, transform }, Keyframe { time: 1.0, transform },
+            ] }],
+        });
+        assert!(project.validated_scene().is_ok());
+        project.rules = Some(rules);
+        assert!(project.validated_scene().is_err());
+        assert!(Project::from_json(&serde_json::to_vec(&project).unwrap()).is_err());
+    }
+
+    #[test]
+    fn native_project_validates_host_declared_spawn_assets_before_start() {
+        let scene = Scene::new(Document::default()).unwrap();
+        let mut project = fixture(scene);
+        project.rules = Some(Rules::native(vec![]));
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+        let result = project.start_game_with_plugins(&root, ActionMap::default(), |setup| {
+            setup.allow_spawn_asset("missing.json")
+        }, |_| panic!("invalid asset must fail before plugin composition"));
+        assert!(result.is_err());
+        let mut runtime = project.start_game_with(&root, ActionMap::default(), |setup| {
+            setup.allow_spawn_asset("demo-alt.json")
+        }).unwrap();
+        assert_eq!(runtime.game().asset_paths().collect::<Vec<_>>(), ["demo-alt.json"]);
         runtime.shutdown().unwrap();
     }
 

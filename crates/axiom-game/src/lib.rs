@@ -165,6 +165,12 @@ impl GameSetup<'_> {
         native::allow_asset(self.spawn_assets, path)
     }
 
+    /// Asset paths declared for native spawning, including authored assets.
+    /// A project host can validate these before starting any lifecycle hooks.
+    pub fn spawn_asset_paths(&self) -> impl Iterator<Item = &str> {
+        self.spawn_assets.iter().map(String::as_str)
+    }
+
     /// Install a transform clip before play. Physics bodies and their
     /// ancestors cannot be animated; non-body nodes use the sampled pose.
     pub fn set_animation(&mut self, clip: Clip) -> Result<()> {
