@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use winit::{
     application::ApplicationHandler,
     dpi::{LogicalSize, PhysicalPosition},
-    event::WindowEvent,
+    event::{ElementState, MouseButton, WindowEvent},
     event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy},
     window::{Window, WindowAttributes, WindowId},
 };
@@ -553,6 +553,7 @@ struct NativeUiWindow {
     context: egui::Context,
     window: Arc<Window>,
     repaint: Option<Instant>,
+    cursor: Option<PhysicalPosition<f64>>,
 }
 
 impl NativeUiWindow {
@@ -611,6 +612,7 @@ impl NativeUiWindow {
             context,
             window,
             repaint: None,
+            cursor: None,
         })
     }
 
@@ -688,7 +690,16 @@ impl NativeUiWindow {
         Ok(())
     }
 
+    fn cursor_point(&self) -> Option<egui::Pos2> {
+        let cursor = self.cursor?;
+        let scale = self.context.pixels_per_point();
+        Some(egui::pos2(cursor.x as f32 / scale, cursor.y as f32 / scale))
+    }
+
     fn process_event(&mut self, event: &WindowEvent) {
+        if let WindowEvent::CursorMoved { position, .. } = event {
+            self.cursor = Some(*position);
+        }
         let response = self.input.on_window_event(&self.window, event);
         if matches!(
             event,
@@ -819,9 +830,9 @@ impl Desktop<'_> {
                 .with_inner_size(LogicalSize::new(560.0, 480.0))
                 .with_min_inner_size(LogicalSize::new(180.0, 120.0))
                 .with_resizable(true);
-            if let Some(point) = position.and_then(|point| {
-                desktop_point(self.main_window.as_ref()?, point)
-            }) {
+            if let Some(point) =
+                position.and_then(|point| desktop_point(self.main_window.as_ref()?, point))
+            {
                 attributes = attributes.with_position(PhysicalPosition::new(
                     point.x.saturating_sub(40),
                     point.y.saturating_sub(24),
@@ -869,11 +880,11 @@ impl Desktop<'_> {
         let mut drop_at = None;
         if let Some(window) = self.tool_windows.get_mut(&tab) {
             let panels = &mut self.panels;
+            let cursor = window.cursor_point();
             window.draw(|ctx, _| {
                 egui::TopBottomPanel::top("native_tool_tab").show(ctx, |ui| {
-                    let response = ui.add(
-                        egui::Label::new(tab.title()).sense(egui::Sense::click_and_drag()),
-                    );
+                    let response =
+                        ui.add(egui::Label::new(tab.title()).sense(egui::Sense::click_and_drag()));
                     response.context_menu(|ui| {
                         if ui.button("Закрепить в редакторе").clicked() {
                             dock_back = true;
@@ -881,7 +892,7 @@ impl Desktop<'_> {
                         }
                     });
                     if response.drag_stopped() {
-                        drop_at = ctx.input(|input| input.pointer.interact_pos());
+                        drop_at = cursor.or_else(|| ctx.input(|input| input.pointer.interact_pos()));
                     }
                 });
                 egui::CentralPanel::default().show(ctx, |ui| {
@@ -889,9 +900,9 @@ impl Desktop<'_> {
                 });
             })?;
             let point = drop_at.and_then(|point| desktop_point(window, point));
-            if let Some(point) = point.and_then(|point| {
-                local_point(self.main_window.as_ref()?, point)
-            }) {
+            if let Some(point) =
+                point.and_then(|point| local_point(self.main_window.as_ref()?, point))
+            {
                 dock_back = true;
                 drop_at = Some(point);
             } else {
@@ -1209,6 +1220,21 @@ impl ApplicationHandler<UiEvent> for Desktop<'_> {
         };
         if let Some(window) = window {
             window.process_event(&event);
+            if main
+                && matches!(
+                    event,
+                    WindowEvent::MouseInput {
+                        state: ElementState::Released,
+                        button: MouseButton::Left,
+                        ..
+                    }
+                )
+            {
+                if let Some(point) = window.cursor_point() {
+                    self.panels.workspace.note_release(point);
+                }
+                window.window.request_redraw();
+            }
         }
         if matches!(event, WindowEvent::RedrawRequested) {
             if let Err(error) = self.draw(settings, object) {

@@ -31,6 +31,7 @@ pub(super) struct Workspace {
     dock: DockState<EditorTab>,
     dragged: Option<EditorTab>,
     pending: Vec<(EditorTab, Option<egui::Pos2>)>,
+    release_hint: Option<egui::Pos2>,
 }
 
 impl Default for Workspace {
@@ -44,6 +45,7 @@ impl Default for Workspace {
             dock,
             dragged: None,
             pending: Vec::new(),
+            release_hint: None,
         }
     }
 }
@@ -69,6 +71,10 @@ impl Workspace {
                 }
             }
         }
+    }
+
+    pub(super) fn note_release(&mut self, point: egui::Pos2) {
+        self.release_hint = Some(point);
     }
 
     pub(super) fn take_pending(&mut self) -> Vec<(EditorTab, Option<egui::Pos2>)> {
@@ -131,8 +137,9 @@ impl Workspace {
         explorer: &mut Option<Box<dyn ExplorerView>>,
     ) {
         let bounds = ui.available_rect_before_wrap();
-        let pointer = ui.input(|input| input.pointer.interact_pos());
-        let released = ui.input(|input| input.pointer.primary_released());
+        let release_hint = self.release_hint.take();
+        let pointer = release_hint.or_else(|| ui.input(|input| input.pointer.interact_pos()));
+        let released = release_hint.is_some() || ui.input(|input| input.pointer.primary_released());
         let grouped: Vec<_> = self
             .dock
             .iter_all_tabs()
@@ -187,6 +194,9 @@ impl Workspace {
                     self.detach(tab, pointer);
                 }
             }
+        }
+        if !ui.input(|input| input.pointer.primary_down()) {
+            self.dragged = None;
         }
         // egui_dock's floating surfaces are only intermediate drop targets.
         // Transfer their tools to real OS windows before the next frame.
