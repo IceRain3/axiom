@@ -176,7 +176,10 @@ pub struct GltfSource {
 impl GltfSource {
     pub fn open(path: &Path) -> Result<Self> {
         let path = path.canonicalize().map_err(import::io_error)?;
-        let root = path.parent().ok_or_else(|| error("missing source directory"))?.to_path_buf();
+        let root = path
+            .parent()
+            .ok_or_else(|| error("missing source directory"))?
+            .to_path_buf();
         let mut gltf = gltf::Gltf::from_slice(&import::read(&path, MAX_INPUT)?)
             .map_err(|error| Error(error.to_string()))?;
         if gltf.extensions_required().next().is_some() {
@@ -187,9 +190,13 @@ impl GltfSource {
             if accessor.sparse().is_some() {
                 return Err(error("sparse glTF accessors are not supported"));
             }
-            let view = accessor.view().ok_or_else(|| error("missing glTF accessor view"))?;
+            let view = accessor
+                .view()
+                .ok_or_else(|| error("missing glTF accessor view"))?;
             let stride = view.stride().unwrap_or(accessor.size());
-            let end = accessor.count().checked_sub(1)
+            let end = accessor
+                .count()
+                .checked_sub(1)
                 .and_then(|count| count.checked_mul(stride))
                 .and_then(|length| length.checked_add(accessor.size()))
                 .and_then(|length| length.checked_add(accessor.offset()));
@@ -197,7 +204,11 @@ impl GltfSource {
                 return Err(error("glTF accessor exceeds buffer view"));
             }
         }
-        Ok(Self { root, document: gltf.document, buffers })
+        Ok(Self {
+            root,
+            document: gltf.document,
+            buffers,
+        })
     }
 
     pub fn document(&self) -> &gltf::Document {
@@ -213,8 +224,12 @@ impl GltfSource {
     pub fn primitive_asset(&self, primitive: gltf::Primitive<'_>) -> Result<Asset> {
         if primitive.mode() != gltf::mesh::Mode::Triangles
             || primitive.morph_targets().next().is_some()
-            || primitive.attributes().any(|(_, accessor)| accessor.count() > MAX_VERTICES)
-            || primitive.indices().is_some_and(|accessor| accessor.count() > MAX_INDICES)
+            || primitive
+                .attributes()
+                .any(|(_, accessor)| accessor.count() > MAX_VERTICES)
+            || primitive
+                .indices()
+                .is_some_and(|accessor| accessor.count() > MAX_INDICES)
         {
             return Err(error("unsupported glTF primitive or geometry limit"));
         }
@@ -236,8 +251,14 @@ impl GltfSource {
             return Err(error("only TEXCOORD_0 textures are supported"));
         }
         let reader = primitive.reader(|buffer| self.buffers.get(buffer.index()).map(Vec::as_slice));
-        let positions: Vec<_> = reader.read_positions().ok_or_else(|| error("missing POSITION"))?.collect();
-        let normals: Vec<_> = reader.read_normals().ok_or_else(|| error("missing NORMAL"))?.collect();
+        let positions: Vec<_> = reader
+            .read_positions()
+            .ok_or_else(|| error("missing POSITION"))?
+            .collect();
+        let normals: Vec<_> = reader
+            .read_normals()
+            .ok_or_else(|| error("missing NORMAL"))?
+            .collect();
         let uv: Vec<_> = if let Some(uv) = reader.read_tex_coords(0) {
             uv.into_f32().collect()
         } else if base.is_some() || normal.is_some() {
@@ -246,43 +267,89 @@ impl GltfSource {
             vec![[0.0; 2]; positions.len()]
         };
         let indices: Vec<_> = reader.read_indices().map_or_else(
-            || (0..positions.len() as u32).collect(), |indices| indices.into_u32().collect()
+            || (0..positions.len() as u32).collect(),
+            |indices| indices.into_u32().collect(),
         );
-        if positions.is_empty() || normals.len() != positions.len() || uv.len() != positions.len()
-            || indices.is_empty() || indices.len() > MAX_INDICES || !indices.len().is_multiple_of(3)
-            || indices.iter().any(|&index| index as usize >= positions.len())
-            || positions.iter().flatten().chain(normals.iter().flatten()).chain(uv.iter().flatten())
+        if positions.is_empty()
+            || normals.len() != positions.len()
+            || uv.len() != positions.len()
+            || indices.is_empty()
+            || indices.len() > MAX_INDICES
+            || !indices.len().is_multiple_of(3)
+            || indices
+                .iter()
+                .any(|&index| index as usize >= positions.len())
+            || positions
+                .iter()
+                .flatten()
+                .chain(normals.iter().flatten())
+                .chain(uv.iter().flatten())
                 .any(|value| !value.is_finite() || value.abs() > 1e6)
-            || normals.iter().any(|normal| Vec3::from_array(*normal).length_squared() < 1e-8)
+            || normals
+                .iter()
+                .any(|normal| Vec3::from_array(*normal).length_squared() < 1e-8)
         {
             return Err(error("invalid glTF geometry"));
         }
         let mesh = Mesh {
-            vertices: positions.into_iter().zip(normals).zip(uv).map(|((position, normal), uv)| Vertex { position, normal, uv }).collect(),
+            vertices: positions
+                .into_iter()
+                .zip(normals)
+                .zip(uv)
+                .map(|((position, normal), uv)| Vertex {
+                    position,
+                    normal,
+                    uv,
+                })
+                .collect(),
             indices,
         };
         let texture = if let Some(base) = base {
-            decode_texture(&image_bytes(&self.root, &self.buffers, base.texture().source())?)?
+            decode_texture(&image_bytes(
+                &self.root,
+                &self.buffers,
+                base.texture().source(),
+            )?)?
         } else {
             Texture::white()
         };
         let (normal_texture, normal_map) = if let Some(normal) = normal {
-            let texture = decode_texture(&image_bytes(&self.root, &self.buffers, normal.texture().source())?)?;
-            let settings = NormalMap { texture: "<imported>".into(), strength: normal.scale(), flip_y: false };
+            let texture = decode_texture(&image_bytes(
+                &self.root,
+                &self.buffers,
+                normal.texture().source(),
+            )?)?;
+            let settings = NormalMap {
+                texture: "<imported>".into(),
+                strength: normal.scale(),
+                flip_y: false,
+            };
             settings.validate()?;
             (Some(texture), Some(settings))
         } else {
             (None, None)
         };
-        let pbr = PbrMaterial { metallic: pbr.metallic_factor(), roughness: pbr.roughness_factor().max(0.045), emissive: material.emissive_factor() };
+        let pbr = PbrMaterial {
+            metallic: pbr.metallic_factor(),
+            roughness: pbr.roughness_factor().max(0.045),
+            emissive: material.emissive_factor(),
+        };
         pbr.validate()?;
         let tint = material.pbr_metallic_roughness().base_color_factor();
         if tint.iter().any(|value| !(0.0..=1.0).contains(value)) {
             return Err(error("invalid glTF base color factor"));
         }
         Ok(Asset {
-            mesh, texture, normal_texture,
-            material: Manifest { mesh: "<imported>".into(), texture: "<imported>".into(), tint, pbr: Some(pbr), normal_map },
+            mesh,
+            texture,
+            normal_texture,
+            material: Manifest {
+                mesh: "<imported>".into(),
+                texture: "<imported>".into(),
+                tint,
+                pbr: Some(pbr),
+                normal_map,
+            },
         })
     }
 }

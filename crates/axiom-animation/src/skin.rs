@@ -178,10 +178,11 @@ impl SkinPlayer {
 
     fn evaluate(&mut self) -> Result<()> {
         for joint in &mut self.joints {
-            joint.matrix = self.mesh_inverse * self
-                .pose
-                .world_matrix(joint.node)
-                .ok_or_else(|| Error("missing skin joint pose".into()))?
+            joint.matrix = self.mesh_inverse
+                * self
+                    .pose
+                    .world_matrix(joint.node)
+                    .ok_or_else(|| Error("missing skin joint pose".into()))?
                 * joint.inverse_bind;
             joint.normal = joint.matrix.inverse().transpose();
             if !joint.matrix.is_finite() || !joint.normal.is_finite() {

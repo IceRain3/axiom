@@ -357,7 +357,9 @@ impl DesktopGame {
         imported: axiom_animation::gltf_skin::ImportedSkin,
     ) -> Result<Self> {
         let result = (|| {
-            let batch = self.batches.get_mut(asset_path)
+            let batch = self
+                .batches
+                .get_mut(asset_path)
                 .filter(|batch| batch.asset.is_some())
                 .ok_or_else(|| Error("unknown authored skin asset".into()))?;
             let player = imported.player()?;
