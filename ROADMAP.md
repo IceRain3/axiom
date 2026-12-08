@@ -35,7 +35,9 @@ Milestones are goals, not release dates.
 - [x] Validated atomic visual patch, read-only observation and guarded last-edit undo
 - [x] Live visual edit accepted by Windows editor on RTX 5070; all 134 tests passed
 - [x] Live scene inspection and atomic node edit batches with revision guards and shared editor history
-- [ ] Verify live scene edits; project persistence, game/audio editing, screenshots and richer transactions
+- [x] Live scene edit verified on RTX 5070; all 137 tests and three-platform CI passed
+- [x] Versioned project snapshots with scene, full visual state, rules, animation, camera and node ID watermark
+- [ ] Verify project save/reopen; game/audio editing, screenshots and richer transactions
 - [ ] Multi-session lifecycle, durable history and asynchronous frame-safe transport
 - [ ] Fine-grained capability permissions, OS sandbox and extensible verification
 - [ ] Dynamic plugin creation and build/test integration

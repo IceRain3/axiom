@@ -10,6 +10,8 @@ use axiom_core::{Error, Result};
 use axiom_editor::{
     appearance::Appearance,
     hierarchy_rows,
+    live::Visual,
+    project::{Project, View},
     viewport::{adjust, project, Bounds, Mode, Ray},
     Editor,
 };
@@ -104,6 +106,7 @@ struct Desktop {
     asset_choices: bool,
     status: String,
     save_path: String,
+    project_path: String,
     angle: f32,
     elevation: f32,
     distance: f32,
@@ -118,33 +121,29 @@ struct Desktop {
 
 impl Desktop {
     fn new(root: &Path, path: &Path, rules: Option<Rules>) -> Result<Self> {
-        let scene = Scene::load(path)?;
+        Self::from_scene(root, Scene::load(path)?, rules, &[])
+    }
+
+    fn from_scene(root: &Path, scene: Scene, rules: Option<Rules>, extra_assets: &[String]) -> Result<Self> {
+        let paths: BTreeSet<_> = scene.document().nodes.iter().filter_map(|node| node.asset.as_ref())
+            .chain(extra_assets.iter()).cloned().collect();
+        if paths.len() > MAX_ASSETS {
+            return Err(Error("too many scene assets".into()));
+        }
         let mut store = AssetStore::default();
         let mut assets = BTreeMap::new();
-        for (node, _) in scene.iter() {
-            if let Some(path) = &node.asset {
-                if !assets.contains_key(path) {
-                    let id = store.load(root, Path::new(path))?;
-                    let asset = store.get(id)?;
-                    let bounds = Bounds::from_positions(
-                        asset.mesh.vertices.iter().map(|vertex| vertex.position),
-                    )
-                    .ok_or_else(|| Error("asset has no valid bounds".into()))?;
-                    assets.insert(
-                        path.clone(),
-                        Batch {
-                            settings: MaterialSettings::from_manifest(&asset.material),
-                            asset,
-                            handle: 0,
-                            bounds,
-                            instances: Vec::new(),
-                        },
-                    );
-                }
-            }
-        }
-        if assets.len() > MAX_ASSETS {
-            return Err(Error("too many scene assets".into()));
+        for path in paths {
+            let id = store.load(root, Path::new(&path))?;
+            let asset = store.get(id)?;
+            let bounds = Bounds::from_positions(asset.mesh.vertices.iter().map(|vertex| vertex.position))
+                .ok_or_else(|| Error("asset has no valid bounds".into()))?;
+            assets.insert(path, Batch {
+                settings: MaterialSettings::from_manifest(&asset.material),
+                asset,
+                handle: 0,
+                bounds,
+                instances: Vec::new(),
+            });
         }
         let context = Context::default();
         context.set_visuals(egui::Visuals::dark());
@@ -195,6 +194,7 @@ impl Desktop {
             asset_choices: false,
             status: "Scene loaded".into(),
             save_path: "edited-scene.json".into(),
+            project_path: "edited.axiom.json".into(),
             angle: 0.7,
             elevation: 0.48,
             distance: 19.0,
@@ -273,6 +273,70 @@ impl Desktop {
             },
         );
         Ok(())
+    }
+
+    fn visual(&self) -> Visual {
+        Visual {
+            materials: self.assets.iter().map(|(path,batch)| (path.clone(), batch.settings)).collect(),
+            lighting: self.light_rig.clone(),
+            post: self.post,
+            environment: self.environment,
+            shadows: self.shadows,
+            local_enabled: self.local_enabled,
+            normal_mapping: self.normal_mapping,
+        }
+    }
+
+    fn apply_visual(&mut self, visual: &Visual) {
+        for (path, settings) in &visual.materials {
+            if let Some(batch) = self.assets.get_mut(path) {
+                batch.settings = *settings;
+            }
+        }
+        self.light_rig = visual.lighting.clone();
+        self.post = visual.post;
+        self.environment = visual.environment;
+        self.shadows = visual.shadows;
+        self.local_enabled = visual.local_enabled;
+        self.normal_mapping = visual.normal_mapping;
+    }
+
+    fn project(&self) -> Project {
+        Project {
+            version: 1,
+            scene: self.editor.scene().document().clone(),
+            high_id: self.editor.high_id(),
+            visual: self.visual(),
+            view: View { angle: self.angle, elevation: self.elevation, distance: self.distance, culling: self.culling },
+            rules: self.rules.clone(),
+            animation: self.animation.as_ref().map(|player| player.clip().clone()),
+        }
+    }
+
+    fn save_project(&self, path: &Path) -> Result<()> {
+        self.project().save_new(path, &self.appearance_assets())
+    }
+
+    fn open_project(root: &Path, project: Project) -> Result<Self> {
+        let scene = project.validated_scene()?;
+        let paths: Vec<_> = project.visual.materials.keys().cloned().collect();
+        let mut desktop = Self::from_scene(root, scene, project.rules, &paths)?;
+        project.visual.validate(&desktop.appearance_assets())?;
+        desktop.apply_visual(&project.visual);
+        desktop.editor = Editor::with_high_id(
+            Scene::new(desktop.editor.scene().document().clone())?,
+            project.high_id,
+        )?;
+        desktop.angle = project.view.angle;
+        desktop.elevation = project.view.elevation;
+        desktop.distance = project.view.distance;
+        desktop.culling = project.view.culling;
+        if let Some(clip) = project.animation {
+            desktop.animation = Some(Player::new(clip, desktop.editor.scene())?);
+            desktop.show_animation = true;
+        }
+        desktop.status = "Project loaded".into();
+        Ok(desktop)
     }
 
     fn appearance_assets(&self) -> BTreeMap<String, bool> {
@@ -735,9 +799,9 @@ impl Desktop {
                     }
                     ui.separator();
                     ui.label(if self.editor.dirty() {
-                        "Unsaved changes"
+                        "Scene changed"
                     } else {
-                        "Saved state"
+                        "Scene baseline"
                     });
                 });
             });
@@ -758,6 +822,13 @@ impl Desktop {
                 {
                     let result = self.editor.save_as(Path::new(&self.save_path));
                     self.report(result, "Scene saved");
+                }
+                ui.separator();
+                ui.label("Project:");
+                ui.text_edit_singleline(&mut self.project_path);
+                if ui.add_enabled(self.play.is_none() && self.animation_pose.is_none() && self.drag.is_none(), egui::Button::new("Save new project")).clicked() {
+                    let result = self.save_project(Path::new(&self.project_path));
+                    self.report(result, "Project snapshot saved");
                 }
             });
         });
@@ -1248,9 +1319,6 @@ impl ApplicationHandler for Desktop {
             .on_window_event(&window, &event);
         match event {
             WindowEvent::CloseRequested => {
-                if self.editor.dirty() {
-                    eprintln!("Closing editor with unsaved changes; source file was not modified.");
-                }
                 event_loop.exit();
             }
             WindowEvent::Focused(false) => {
@@ -1295,6 +1363,28 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         }
         args.pop();
     }
+    let project_output = if args.len() >= 2 && args[args.len() - 2] == "--project-output" {
+        let path = args.pop().expect("project output path");
+        args.pop();
+        Some(path)
+    } else {
+        None
+    };
+    let mut desktop = if let [root, flag, path] = args.as_slice() {
+        if flag == "--project" {
+            if hdr || ibl {
+                return Err("project already contains HDR and IBL settings".into());
+            }
+            Some(Desktop::open_project(Path::new(root), Project::load(Path::new(path))?)?)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    let mut desktop = if let Some(desktop) = desktop.take() {
+        desktop
+    } else {
     let animation = if args.len() >= 2 && args[args.len() - 2] == "--animation" {
         let path = args.pop().expect("animation path");
         args.pop();
@@ -1333,7 +1423,7 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
                 Some(Rules::load(Path::new(rules))?),
             ),
             _ => return Err(
-                "usage: axiom-editor [asset-root scene.json [rules.json]] [--lights lights.json] [--appearance appearance.json] [--animation clip.json] [--hdr] [--ibl] [--control-stdio]"
+                "usage: axiom-editor [asset-root scene.json [rules.json]] [--lights lights.json] [--appearance appearance.json] [--animation clip.json] [--hdr] [--ibl] [--control-stdio]; or axiom-editor <asset-root> --project <file> [--project-output <new-file>] [--control-stdio]"
                     .into(),
             ),
         };
@@ -1349,14 +1439,22 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     desktop.post.enabled = hdr;
     desktop.post.bloom = !ibl;
     desktop.environment.enabled = ibl;
+    desktop
+    };
     let event_loop = EventLoop::new()?;
     if control_stdio {
         desktop.control = Some(control::Control::start(event_loop.create_proxy())?);
         eprintln!("Live control enabled (trusted stdin / stdout JSONL)");
     }
     event_loop.run_app(&mut desktop)?;
-    if let Some(error) = desktop.error {
+    if let Some(error) = desktop.error.take() {
         return Err(error.into());
+    }
+    if let Some(path) = project_output {
+        desktop.save_project(Path::new(&path))?;
+        eprintln!("Project snapshot saved: {}", Path::new(&path).display());
+    } else if desktop.editor.dirty() {
+        eprintln!("Standalone scene has changes; source file was not modified. Project snapshots are saved separately.");
     }
     Ok(())
 }

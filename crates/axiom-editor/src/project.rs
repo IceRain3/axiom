@@ -1,0 +1,233 @@
+//! Versioned authoring snapshot. Asset bytes remain in an explicit host root.
+use crate::live::Visual;
+use axiom_animation::{Clip, Player};
+use axiom_core::{Error, Result};
+use axiom_game::{Game, Rules};
+use axiom_scene::{Document, Scene};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::io::{Read, Write};
+use std::path::{Component, Path};
+
+const MAX_BYTES: u64 = 8 * 1024 * 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct View {
+    pub angle: f32,
+    pub elevation: f32,
+    pub distance: f32,
+    pub culling: bool,
+}
+
+impl Default for View {
+    fn default() -> Self {
+        Self {
+            angle: 0.7,
+            elevation: 0.48,
+            distance: 19.0,
+            culling: true,
+        }
+    }
+}
+
+impl View {
+    fn validate(&self) -> Result<()> {
+        if !(-1e6..=1e6).contains(&self.angle)
+            || !(0.08..=1.45).contains(&self.elevation)
+            || !(2.0..=100.0).contains(&self.distance)
+        {
+            return Err(Error("invalid project camera".into()));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Project {
+    pub version: u32,
+    pub scene: Document,
+    pub high_id: u32,
+    pub visual: Visual,
+    pub view: View,
+    #[serde(default)]
+    pub rules: Option<Rules>,
+    #[serde(default)]
+    pub animation: Option<Clip>,
+}
+
+impl Project {
+    /// Validate structural references before any asset loading. Game and
+    /// animation definitions must instantiate against the authored scene.
+    pub fn validated_scene(&self) -> Result<Scene> {
+        if self.version != 1 || self.visual.materials.len() > axiom_assets::MAX_ASSETS {
+            return Err(Error("invalid project version or asset limit".into()));
+        }
+        self.view.validate()?;
+        self.visual.lighting.validate()?;
+        self.visual.post.validate()?;
+        self.visual.environment.validate()?;
+        for (path, material) in &self.visual.materials {
+            if path.is_empty()
+                || path.len() > 256
+                || path.contains(['\\', ':', '\0'])
+                || Path::new(path).components().any(|part| !matches!(part, Component::Normal(_)))
+            {
+                return Err(Error("project asset must be a relative manifest path".into()));
+            }
+            // Normal-map availability is checked against decoded assets later.
+            material.validate(true)?;
+        }
+        let scene = Scene::new(self.scene.clone())?;
+        for node in &self.scene.nodes {
+            if node.id > self.high_id {
+                return Err(Error("invalid project node ID high-water mark".into()));
+            }
+            if node.asset.as_ref().is_some_and(|path| !self.visual.materials.contains_key(path)) {
+                return Err(Error("project scene references missing material settings".into()));
+            }
+        }
+        if let Some(rules) = &self.rules {
+            Game::new(&scene, rules)?;
+        }
+        if let Some(clip) = &self.animation {
+            Player::new(clip.clone(), &scene)?;
+        }
+        Ok(scene)
+    }
+
+    pub fn from_json(bytes: &[u8]) -> Result<Self> {
+        if bytes.len() as u64 > MAX_BYTES {
+            return Err(Error("project exceeds byte limit".into()));
+        }
+        let project: Self = serde_json::from_slice(bytes).map_err(|error| Error(error.to_string()))?;
+        project.validated_scene()?;
+        Ok(project)
+    }
+
+    pub fn load(path: &Path) -> Result<Self> {
+        let mut bytes = Vec::new();
+        std::fs::File::open(path)
+            .map_err(|error| Error(error.to_string()))?
+            .take(MAX_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|error| Error(error.to_string()))?;
+        Self::from_json(&bytes)
+    }
+
+    /// Explicit non-overwriting host save. A failed disk write can leave a
+    /// partial new file; no existing project or asset is replaced.
+    pub fn save_new(&self, path: &Path, assets: &BTreeMap<String, bool>) -> Result<()> {
+        self.validated_scene()?;
+        self.visual.validate(assets)?;
+        let bytes = serde_json::to_vec_pretty(self).map_err(|error| Error(error.to_string()))?;
+        if bytes.len() as u64 > MAX_BYTES {
+            return Err(Error("encoded project exceeds byte limit".into()));
+        }
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)
+            .map_err(|error| Error(error.to_string()))?;
+        file.write_all(&bytes).map_err(|error| Error(error.to_string()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Editor;
+    use axiom_assets::MaterialSettings;
+
+    fn fixture(scene: Scene) -> Project {
+        let materials = scene.document().nodes.iter().filter_map(|node| node.asset.as_ref())
+            .map(|path| (path.clone(), MaterialSettings::default())).collect();
+        let high_id = scene.document().nodes.iter().map(|node| node.id).max().unwrap_or(0);
+        Project {
+            version: 1,
+            scene: scene.document().clone(),
+            high_id,
+            visual: Visual { materials, ..Default::default() },
+            view: View::default(),
+            rules: None,
+            animation: None,
+        }
+    }
+
+    #[test]
+    fn project_roundtrip_preserves_visuals_and_node_id_watermark() {
+        let scene = Scene::from_json(include_bytes!("../../../assets/scenes/materials.json")).unwrap();
+        let mut project = fixture(scene);
+        project.high_id = 20;
+        project.visual.post.enabled = true;
+        project.visual.environment.enabled = true;
+        project.visual.environment.intensity = 2.0;
+        project.visual.materials.get_mut("materials/pbr-0-0.json").unwrap().tint = [0.1, 0.3, 1.0, 1.0];
+        let bytes = serde_json::to_vec(&project).unwrap();
+        let reopened = Project::from_json(&bytes).unwrap();
+        assert_eq!(reopened.scene, project.scene);
+        assert_eq!(reopened.visual, project.visual);
+        assert_eq!(reopened.view, project.view);
+        let mut editor = Editor::with_high_id(reopened.validated_scene().unwrap(), reopened.high_id).unwrap();
+        assert_eq!(editor.revision(), 0);
+        assert!(!editor.dirty());
+        assert_eq!(editor.add(None, None).unwrap(), 21);
+    }
+
+    #[test]
+    fn project_rejects_bad_references_camera_and_materials() {
+        let scene = Scene::from_json(include_bytes!("../../../assets/scenes/materials.json")).unwrap();
+        let mut project = fixture(scene);
+        project.view.distance = 0.0;
+        assert!(project.validated_scene().is_err());
+        project.view = View::default();
+        project.high_id = 0;
+        assert!(project.validated_scene().is_err());
+        project.high_id = 9;
+        project.visual.materials.insert("../escape.json".into(), MaterialSettings::default());
+        assert!(project.validated_scene().is_err());
+        project.visual.materials.remove("../escape.json");
+        project.visual.materials.remove("materials/pbr-0-0.json");
+        assert!(project.validated_scene().is_err());
+    }
+
+    #[test]
+    fn game_and_animation_definitions_survive_roundtrip_and_validate_bindings() {
+        let scene = Scene::from_json(include_bytes!("../../../assets/scenes/gate.json")).unwrap();
+        let mut project = fixture(scene);
+        project.rules = Some(serde_json::from_str(include_str!("../../../assets/games/gate.json")).unwrap());
+        let mut reopened = Project::from_json(&serde_json::to_vec(&project).unwrap()).unwrap();
+        assert!(reopened.rules.as_ref().unwrap().script.is_some());
+        reopened.rules.as_mut().unwrap().player = 999;
+        assert!(reopened.validated_scene().is_err());
+
+        let scene = Scene::from_json(include_bytes!("../../../assets/scenes/animation.json")).unwrap();
+        let mut project = fixture(scene);
+        project.animation = Some(Clip::from_json(include_bytes!("../../../assets/animations/demo.json")).unwrap());
+        let mut reopened = Project::from_json(&serde_json::to_vec(&project).unwrap()).unwrap();
+        assert_eq!(reopened.animation, project.animation);
+        reopened.animation.as_mut().unwrap().tracks[0].node = 999;
+        assert!(reopened.validated_scene().is_err());
+    }
+
+    #[test]
+    fn save_new_checks_real_normal_availability_and_never_overwrites() {
+        let scene = Scene::from_json(include_bytes!("../../../assets/scenes/materials.json")).unwrap();
+        let mut project = fixture(scene);
+        let assets = project.visual.materials.keys().map(|path| (path.clone(), false)).collect();
+        let directory = std::env::temp_dir().join(format!("axiom-project-{}", std::process::id()));
+        std::fs::create_dir(&directory).unwrap();
+        let path = directory.join("demo.axiom.json");
+        project.visual.materials.get_mut("materials/pbr-0-0.json").unwrap().normal_strength = 1.0;
+        assert!(project.save_new(&path, &assets).is_err());
+        assert!(!path.exists());
+        project.visual.materials.get_mut("materials/pbr-0-0.json").unwrap().normal_strength = 0.0;
+        project.save_new(&path, &assets).unwrap();
+        let original = std::fs::read(&path).unwrap();
+        assert!(project.save_new(&path, &assets).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+        assert_eq!(Project::load(&path).unwrap().scene, project.scene);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+}

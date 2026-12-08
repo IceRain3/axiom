@@ -1,0 +1,24 @@
+# Project snapshots (v0.32)
+
+The version-1 JSON project is a portable authoring document, not a packaged executable or a runtime checkpoint. It stores the complete scene document, persistent node ID high-water mark, loaded material settings (including cached unused assets), light rig, HDR/bloom, environment, shadow/local/normal switches, camera orbit and culling, optional game rules and optional transform animation clip. Existing source scenes and asset manifests remain unchanged. Meshes and images are referenced by their native manifest paths; supply the matching asset root when reopening. No absolute root path is stored.
+
+## Save and reopen
+
+Open the editor normally, edit the scene or visual settings, then use Save new project in the bottom status panel. The default destination is edited.axiom.json. Choose a new filename if one already exists. Standalone scene Save new file and appearance saves still work independently; project saving does not update the standalone scene's saved baseline or clear undo history.
+
+```powershell
+cargo run -p axiom-editor --features desktop --release -- assets --project edited.axiom.json
+```
+
+Project reopen restores authored values, not the history or current play state. Revision resets to zero; allocated node IDs remain reserved using the saved watermark. Animation starts stopped. For noninteractive authoring tests, specify a new output file on the host command line. The final committed authoring state is written after normal window exit (not after a renderer error):
+
+```powershell
+'{"id":1,"method":"call","command":"live.edit_scene","input":{"expected_revision":0,"edits":[{"type":"add","name":"Saved sphere","asset":"materials/pbr-0-0.json","transform":{"translation":[4,2,0],"rotation":[0,0,0],"scale":1.5}}]}}' | cargo run -p axiom-editor --features desktop --release -- assets assets/scenes/materials.json --project-output demo-project.axiom.json --control-stdio
+cargo run -p axiom-editor --features desktop --release -- assets --project demo-project.axiom.json
+```
+
+Place --project-output after scene/rules/lighting/appearance/animation arguments and before trailing boolean flags. The project input form accepts its saved settings, not --hdr/--ibl overrides. A host-selected output is also supported on reopen. No remote file command, automatic overwrite, autosave or in-place project reload. Saving is explicit synchronous host I/O (at button click or after the event loop); ordinary frames do not save or serialize the project. A failed write may leave a partial new file. Check the console/status for success. Save-on-exit is opt-in and persists only committed state, even if a preview is active; a successful individual command is not disk persistence.
+
+## Validation
+
+Project data is bounded to 8 MiB and retains existing native asset/node/clip/rule limits. All material keys must be relative manifest paths; each scene asset must have a material entry. On load, existing AssetStore confinement and decoding checks apply, and normal map settings are validated against the loaded textures. Game rules and animation target IDs must instantiate against the authored scene; incompatible edits cause project save to fail rather than producing a knowingly invalid document. Animation intermediate poses are still validated during sampling. Project does not embed resource bytes, runtime entities, current simulation tick, audio playback, UI draft/selection, undo/redo history or LLM session data. No new dependencies. Tests cover roundtrip, node IDs, invalid references, game/animation definitions and no-overwrite behavior.

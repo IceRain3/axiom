@@ -9,6 +9,8 @@ pub mod appearance;
 pub mod live;
 #[cfg(feature = "desktop")]
 pub mod live_scene;
+#[cfg(feature = "desktop")]
+pub mod project;
 
 use axiom_core::{Error, Result};
 use axiom_scene::{Document, Node, Scene, Transform};
@@ -90,6 +92,20 @@ impl Editor {
 
     pub fn scene(&self) -> &Scene {
         &self.scene
+    }
+
+    pub fn high_id(&self) -> u32 {
+        self.high_id
+    }
+
+    /// Restore the persistent ID high-water mark without restoring session history.
+    pub fn with_high_id(scene: Scene, high_id: u32) -> Result<Self> {
+        let mut editor = Self::new(scene);
+        if high_id < editor.high_id {
+            return Err(Error("project ID high-water mark is below existing node IDs".into()));
+        }
+        editor.high_id = high_id;
+        Ok(editor)
     }
 
     pub fn revision(&self) -> u64 {

@@ -3,7 +3,7 @@
 use super::Desktop;
 use axiom_core::{Engine, Error, Result};
 use axiom_editor::{
-    live::{self, LiveState, Visual},
+    live::{self, LiveState},
     live_scene::SceneState,
     Editor,
 };
@@ -152,19 +152,7 @@ impl Desktop {
             return;
         };
         if let Ok(envelope) = control.incoming.try_recv() {
-            let visual = Visual {
-                materials: self
-                    .assets
-                    .iter()
-                    .map(|(path, batch)| (path.clone(), batch.settings))
-                    .collect(),
-                lighting: self.light_rig.clone(),
-                post: self.post,
-                environment: self.environment,
-                shadows: self.shadows,
-                local_enabled: self.local_enabled,
-                normal_mapping: self.normal_mapping,
-            };
+            let visual = self.visual();
             let editable =
                 self.play.is_none() && self.animation_pose.is_none() && self.drag.is_none();
             control
@@ -205,17 +193,7 @@ impl Desktop {
                 .expect("live state")
                 .visual();
             if next != &visual {
-                for (path, settings) in &next.materials {
-                    if let Some(batch) = self.assets.get_mut(path) {
-                        batch.settings = *settings;
-                    }
-                }
-                self.light_rig = next.lighting.clone();
-                self.post = next.post;
-                self.environment = next.environment;
-                self.shadows = next.shadows;
-                self.local_enabled = next.local_enabled;
-                self.normal_mapping = next.normal_mapping;
+                self.apply_visual(next);
                 self.status = "External visual transaction applied".into();
             }
             // Capacity one and one reply per request: never wait for the worker.

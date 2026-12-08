@@ -75,3 +75,8 @@ The host catalog is bounded to 4096 directory entries, 512 manifests and depth 8
 ## v0.23 animation preview
 
 Use the optional --animation clip.json argument before --hdr/--ibl. The Animation window supports playback, scrubbing, reverse, looping and restoring the original scene. See [animation.md](animation.md).
+
+
+## v0.32 project snapshots
+
+The bottom status panel offers a separate Save new project action. It saves the complete committed authoring snapshot, not the current simulation or animation preview. See [project.md](project.md) for reopen and optional save-on-exit commands.
