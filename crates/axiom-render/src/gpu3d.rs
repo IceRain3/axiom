@@ -1204,7 +1204,9 @@ mod tests {
         assert!(meshes.get(stale).is_none());
         assert!(meshes.remove(stale).is_err());
         assert!(meshes.remove(0).is_err());
-        assert!(meshes.insert_with(|| Err(Error("failed upload".into()))).is_err());
+        assert!(meshes
+            .insert_with(|| Err(Error("failed upload".into())))
+            .is_err());
         let fresh = meshes.insert_with(|| Ok(99)).unwrap();
         assert!(fresh > *handles.last().unwrap());
         assert_eq!(meshes.get(fresh), Some(&99));

@@ -391,10 +391,7 @@ mod tests {
 
     #[test]
     fn reload_publishes_only_valid_assets_and_keeps_id() {
-        let root = std::env::temp_dir().join(format!(
-            "axiom-asset-reload-{}",
-            std::process::id()
-        ));
+        let root = std::env::temp_dir().join(format!("axiom-asset-reload-{}", std::process::id()));
         std::fs::create_dir(&root).unwrap();
         std::fs::create_dir(root.join("models")).unwrap();
         std::fs::create_dir(root.join("textures")).unwrap();
