@@ -1,6 +1,10 @@
 //! Minimal, model-independent engine composition and command discovery.
 #![forbid(unsafe_code)]
 
+mod lifecycle;
+pub use lifecycle::{Application, ApplicationState, FrameReport, Phase, PhaseContext, FIXED_STEP_SECONDS};
+use lifecycle::{Hook, PluginHooks};
+
 use serde::Serialize;
 use serde_json::Value;
 use std::any::{Any, TypeId};
@@ -81,9 +85,24 @@ pub struct PluginContext {
     namespace: &'static str,
     services: Services,
     commands: BTreeMap<String, Command>,
+    hooks: Vec<Hook>,
 }
 
 impl PluginContext {
+    /// Register one native lifecycle callback per phase. It runs only in an
+    /// Application host, never when the raw Engine is used manually.
+    pub fn on_phase(
+        &mut self,
+        phase: Phase,
+        handler: impl FnMut(&mut Services, PhaseContext) -> Result<()> + Send + Sync + 'static,
+    ) -> Result<()> {
+        if self.hooks.iter().any(|hook| hook.phase == phase) {
+            return Err(Error("duplicate lifecycle phase in plugin".into()));
+        }
+        self.hooks.push(Hook { phase, handler: Box::new(handler) });
+        Ok(())
+    }
+
     pub fn service<T: Send + Sync + 'static>(&mut self, value: T) -> Result<()> {
         let id = TypeId::of::<T>();
         if self.services.entries.contains_key(&id) {
@@ -187,6 +206,8 @@ pub struct Engine {
     plugins: BTreeMap<&'static str, &'static [&'static str]>,
     services: Services,
     commands: BTreeMap<String, Command>,
+    lifecycle: Vec<PluginHooks>,
+    sealed: bool,
 }
 
 impl Engine {
@@ -195,6 +216,9 @@ impl Engine {
     }
 
     pub fn add<P: Plugin>(&mut self, plugin: P) -> Result<&mut Self> {
+        if self.sealed {
+            return Err(Error("application composition is sealed".into()));
+        }
         let name = plugin.name();
         if !valid_identifier(name) || self.plugins.contains_key(name) {
             return Err(Error(format!("invalid or duplicate plugin: {name}")));
@@ -210,6 +234,7 @@ impl Engine {
             namespace: name,
             services: Services::default(),
             commands: BTreeMap::new(),
+            hooks: Vec::new(),
         };
         plugin.build(&mut context)?;
 
@@ -225,6 +250,7 @@ impl Engine {
         self.services.entries.extend(context.services.entries);
         self.commands.extend(context.commands);
         self.plugins.insert(name, dependencies);
+        self.lifecycle.push(PluginHooks { name, hooks: context.hooks });
         Ok(self)
     }
 

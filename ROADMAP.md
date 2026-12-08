@@ -62,7 +62,9 @@ The roster and lifecycle policy are planned, not implemented. Further UI feature
 - [x] CPU-validated WGSL shading extension with transactional direct/HDR pipeline replacement and built-in reset
 - [x] Custom mesh shader activated and reset repeatedly on RTX 5070; all 168 local tests passed
 - [x] Native render dependency graph and executable cached frame plan for shadows, opaque, bloom, composite and overlay
-- [ ] Verify graph-driven GPU rendering; connect audio device output and continue core readiness work
+- [x] Graph-driven GPU rendering verified on RTX 5070; all 173 local tests passed
+- [x] Explicit native Application lifecycle, ordered plugin hooks, bounded fixed updates, pause and reverse cleanup; input/world integration
+- [ ] Verify lifecycle and perform core readiness review before authoring-system plugin work
 - [ ] Multi-session lifecycle, durable history and asynchronous frame-safe transport
 - [ ] Fine-grained capability permissions, OS sandbox and extensible verification
 - [ ] Dynamic plugin creation and build/test integration

@@ -1,0 +1,15 @@
+# Engine lifecycle (v0.41)
+
+A raw Engine remains a manually driven composition/command registry. Application::new consumes and seals its composition. PluginContext::on_phase stages up to one native callback per phase per plugin as part of normal transactional registration. The host explicitly calls start, advance(elapsed_seconds), pause/resume and shutdown. Hooks run synchronously, in registration order within each phase, respecting already-required plugin dependencies. Start and Stop have delta=0; Input and Fixed receive prospective tick/frame and 1/60 s; Frame receives completed tick and prospective frame, clamped delta and fractional interpolation alpha. The first fixed tick and frame are 1. The clock counters are application-local, not a persisted world tick.
+
+Each running advance accepts at most 0.1 seconds and six fixed ticks. Excess elapsed time is reported as discarded_seconds; a fractional remainder is retained. Pause clears the remainder; paused advance runs Frame only, discards simulation time, and resume incurs no catch-up debt. Host passes finite nonnegative elapsed seconds; no internal timer, threads, JSON, or allocation in the scheduler's successful steady path (callbacks can allocate). InputPlugin samples its actual InputState in Input; RuntimePlugin steps its actual World in Fixed. They use the same fixed interval. Raw Engine/CLI manual commands still work unchanged. A trusted Application host must not manually double-step these services or assume their counters remain identical after manual rollback/rebinding.
+
+Start or phase callback error makes the application Faulted. Completed earlier hooks may have changed services; there is no automatic rollback. A failed fixed tick is not counted as complete. Frame counter advances only after successful Frame. The host must explicitly call shutdown even after failure. Stop runs in reverse order for every attempted start, including a failed start, and continues after errors, returning the first error. Shutdown is idempotent and stops the application permanently. Dropping Application does not call lifecycle callbacks; Rust resource destructors still run. Panics are not caught. Hooks are trusted native Rust, not a sandbox, and are not directly invoked through reflection. The system plugin manager, GPU/audio/window scheduling, asynchronous work queues and migration of desktop hosts are not part of this milestone.
+
+## Verification
+
+```powershell
+cargo run -p axiom --release --example lifecycle
+```
+
+The example advances the real world/input services using a synthetic host clock: 0.05 seconds gives three ticks, a 1-second gap gives six additional ticks and discards 0.9 seconds, a paused frame adds no ticks, and resume with 0.05 seconds adds three. World and input ticks should be 3, 9, 9, 12; the moving entity's X position should be approximately 0.3, 0.9, 0.9, 1.2. Final state is stopped. Tests cover ordering, fault handling, bounded catch-up, pause, invalid transitions and native integration. No new dependencies.

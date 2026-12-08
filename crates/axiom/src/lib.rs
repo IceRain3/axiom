@@ -36,7 +36,34 @@ impl Plugin for CorePlugin {
 pub mod prelude {
     pub use crate::{
         Action, ActionMap, ActionValue, Binding, Column, CommandAccess, Component, ComponentKind,
+        Application, ApplicationState, FrameReport, Phase, PhaseContext,
         Components, ControlValue, CorePlugin, Engine, Entity, Error, InputPlugin, InputState,
         Plugin, PluginContext, Result, RuntimePlugin, Services, SystemFn, World, FIXED_DT,
     };
+}
+
+#[cfg(test)]
+mod lifecycle_tests {
+    use super::*;
+
+    #[test]
+    fn native_world_and_input_follow_application_ticks() {
+        let mut engine = Engine::new();
+        engine.add(RuntimePlugin).unwrap().add(InputPlugin).unwrap();
+        let id = engine.services_mut().get_mut::<World>().unwrap()
+            .spawn("Mover".into(),[0.0,0.0],[6.0,0.0]).unwrap();
+        assert_eq!(engine.services().get::<World>().unwrap().tick(),0);
+        let mut app = Application::new(engine);
+        app.start().unwrap();
+        let report = app.advance(0.1).unwrap();
+        assert_eq!(report.fixed_steps,6);
+        let world = app.engine().services().get::<World>().unwrap();
+        assert_eq!(world.tick(),6);
+        assert!((world.get(id).unwrap().position[0]-0.6).abs()<1e-9);
+        assert_eq!(app.engine().services().get::<InputState>().unwrap().tick(),6);
+        app.pause().unwrap();
+        app.advance(1.0).unwrap();
+        assert_eq!(app.engine().services().get::<World>().unwrap().tick(),6);
+        app.shutdown().unwrap();
+    }
 }

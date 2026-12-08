@@ -130,3 +130,8 @@ The native render crate accepts a bounded, CPU-validated WGSL shading extension.
 ## Native render graph (v0.40)
 
 The CPU graph compiler validates single-producer logical resource versions, imported inputs, dependency cycles and bounded names/counts. It produces deterministic pass order and logical resource usage intervals. Renderer3d caches the native frame plan by shadow/HDR/bloom configuration, and dispatches actual GPU encoding in that order. Existing textures, bindings and pipelines remain host-owned; logical versions do not allocate physical resources. See [render-graph.md](render-graph.md).
+
+
+## Engine lifecycle (v0.41)
+
+Application owns a sealed Engine and drives optional native plugin lifecycle hooks. Start follows dependency-safe registration order, each fixed tick runs Input then Fixed, Frame runs once per host frame (even paused), and Stop cleans attempted starts in reverse order. Raw Engine users retain manual command execution; lifecycle hooks only run in Application. RuntimePlugin and InputPlugin register real typed fixed/input callbacks, sharing the same native 60 Hz interval. No automatic GUI, GPU or audio scheduling yet; existing desktop hosts remain separate. See [lifecycle.md](lifecycle.md).

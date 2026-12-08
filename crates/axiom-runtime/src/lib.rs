@@ -13,7 +13,7 @@ use axiom_core::{Error, Plugin, PluginContext, Result};
 use serde::Serialize;
 use std::collections::HashMap;
 
-pub const FIXED_DT: f64 = 1.0 / 60.0;
+pub const FIXED_DT: f64 = axiom_core::FIXED_STEP_SECONDS;
 pub const MAX_ENTITIES: usize = 100_000;
 pub const MAX_STEPS: u32 = 120;
 const MAX_INPUT_COORD: f64 = 1.0e9;
@@ -167,6 +167,9 @@ impl Plugin for RuntimePlugin {
 
     fn build(&self, context: &mut PluginContext) -> Result<()> {
         context.service(World::default())?;
+        context.on_phase(axiom_core::Phase::Fixed, |services, _| {
+            services.get_mut::<World>().ok_or_else(|| Error("missing world".into()))?.step(1)
+        })?;
         commands::register(context)?;
         extensions::register(context)
     }
