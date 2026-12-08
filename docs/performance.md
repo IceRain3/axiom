@@ -95,3 +95,11 @@ cargo run -p axiom-runtime --release --example query_bench
 ```
 
 Compares a full health-column scan against a typed intersection at 1k, 10k and 100k entities with 100%, 10% and 1% damage-component coverage. Setup is outside timing, both paths compute the same sum, and results are consumed. Reports mean microseconds per traversal after warmup. This is a microbenchmark, not a game-frame or scheduler benchmark; record hardware/toolchain and repeat runs. No measured speedup is claimed before execution.
+
+## Integrated core acceptance timing (v0.56)
+
+```powershell
+cargo run -p axiom-project --features verification --release --example verify_core
+```
+
+This executable measures each fixed tick of the bundled Gate project across two deterministic replay rounds. CPU samples include Application advancement, input, physics, native systems, sampled contacts, game rules, object animation, game audio sync plus 800 stereo PCM frames, CPU mesh skinning and render extraction. Project/asset loading, file I/O, GPU uploads, actual GPU rendering, audio output, and post-sample hash verification are outside the timed interval. Reports p50/p95/p99/max in microseconds. The example is also a Cargo test with the verification feature. CI executes the release variant on its three platforms; runner timings are not local hardware budgets or general performance guarantees.

@@ -210,3 +210,8 @@ The roster, replacement contracts and lifecycle policy are planned, not implemen
 ## Native contact events (v0.55)
 - [x] Opt-in bounded post-step collider Begin/Stay/End events, sensor overlap selection and reset handling.
 - [ ] General oriented rigid bodies, joints and solver impulse/CCD event reporting remain future work.
+
+## Integrated core acceptance (v0.56)
+- [x] Start saved projects with a custom native action map and setup callback before the reset checkpoint.
+- [x] End-to-end headless fixture covering save/reopen, native systems, fixed input, physics contacts, animation, skinning, render extraction and PCM audio; deterministic reset replay and CPU tick distributions.
+- [ ] Physical GPU/device smoke tests, broader generic gameplay/persistence, glTF skin import and workload budgets remain open.

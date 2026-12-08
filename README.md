@@ -47,7 +47,7 @@ The position will be approximately [60, 0]. See [the local protocol](docs/protoc
 
 ## Development status
 
-**Pre-alpha / v0.55 Native Contact Events.** The engine now has a model-independent agent session loop, exact command permissions, filtered context, event logs, independent finish checks and a replaceable model interface. An optional HTTP adapter supports compatible Chat Completions endpoints. The runtime and core have no model dependency.
+**Pre-alpha / v0.56 Integrated Core Acceptance.** The engine now has a model-independent agent session loop, exact command permissions, filtered context, event logs, independent finish checks and a replaceable model interface. An optional HTTP adapter supports compatible Chat Completions endpoints. The runtime and core have no model dependency.
 
 Try the scripted agent offline (PowerShell):
 
@@ -273,4 +273,10 @@ Native skinning and audio in the same standalone Gate player:
 
 ```powershell
 cargo run -p axiom-project --features desktop-audio --release --example play_project -- --audio-skin
+```
+
+Headless integrated saved-project acceptance and CPU tick timings:
+
+```powershell
+cargo run -p axiom-project --features verification --release --example verify_core
 ```

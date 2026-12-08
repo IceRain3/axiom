@@ -9,12 +9,14 @@ repository.workspace = true
 default = []
 desktop = ["axiom-game/desktop", "axiom-render/gpu"]
 desktop-audio = ["desktop", "axiom-game/device-audio"]
+verification = ["axiom-game/audio", "axiom-animation/skin"]
 
 [dependencies]
 axiom-core.workspace = true
 axiom-assets.workspace = true
 axiom-scene.workspace = true
 axiom-game.workspace = true
+axiom-input.workspace = true
 axiom-animation.workspace = true
 axiom-render.workspace = true
 serde.workspace = true
@@ -23,3 +25,12 @@ serde_json.workspace = true
 [[example]]
 name = "play_project"
 required-features = ["desktop"]
+
+[dev-dependencies]
+axiom-physics.workspace = true
+axiom-runtime.workspace = true
+
+[[example]]
+name = "verify_core"
+required-features = ["verification"]
+test = true

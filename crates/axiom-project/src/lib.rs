@@ -6,8 +6,9 @@ use axiom_assets::{AssetStore, MaterialSettings};
 use axiom_core::{Error, Result};
 use axiom_game::{
     runtime::{movement_map, GameRuntime},
-    Game, Rules,
+    Game, GameSetup, Rules,
 };
+use axiom_input::ActionMap;
 use axiom_render::{
     environment::EnvironmentSettings, lighting::LightRig, postprocess::PostSettings,
 };
@@ -209,16 +210,27 @@ impl Project {
     /// Start a native playable game from this project after asset validation.
     /// No desktop or GPU is needed. The default movement map is host-local.
     pub fn start_game(&self, root: &Path) -> Result<GameRuntime> {
+        self.start_game_with(root, movement_map(), |_| Ok(()))
+    }
+
+    /// Compose trusted native extensions into a saved project's actual game
+    /// before its reset checkpoint, with an explicit input action map.
+    pub fn start_game_with(
+        &self,
+        root: &Path,
+        map: ActionMap,
+        configure: impl for<'w> Fn(&mut GameSetup<'w>) -> Result<()>,
+    ) -> Result<GameRuntime> {
         let rules = self
             .rules
             .as_ref()
             .ok_or_else(|| Error("project has no game rules".into()))?;
         self.validate_assets(root)?;
-        GameRuntime::with_setup(&self.validated_scene()?, rules, movement_map(), |setup| {
+        GameRuntime::with_setup(&self.validated_scene()?, rules, map, |setup| {
             if let Some(clip) = &self.animation {
                 setup.set_animation(clip.clone())?;
             }
-            Ok(())
+            configure(setup)
         })
     }
 
