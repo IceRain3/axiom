@@ -4,7 +4,10 @@
 use axiom_animation::{Clip, Player};
 use axiom_assets::{AssetStore, MaterialSettings};
 use axiom_core::{Error, Result};
-use axiom_game::{Game, Rules};
+use axiom_game::{
+    runtime::{movement_map, GameRuntime},
+    Game, Rules,
+};
 use axiom_render::{
     environment::EnvironmentSettings, lighting::LightRig, postprocess::PostSettings,
 };
@@ -158,6 +161,17 @@ impl Project {
         Ok(assets)
     }
 
+    /// Start a native playable game from this project after asset validation.
+    /// No desktop or GPU is needed. The default movement map is host-local.
+    pub fn start_game(&self, root: &Path) -> Result<GameRuntime> {
+        let rules = self
+            .rules
+            .as_ref()
+            .ok_or_else(|| Error("project has no game rules".into()))?;
+        self.validate_assets(root)?;
+        GameRuntime::new(&self.validated_scene()?, rules, movement_map())
+    }
+
     pub fn from_json(bytes: &[u8]) -> Result<Self> {
         if bytes.len() as u64 > MAX_BYTES {
             return Err(Error("project exceeds byte limit".into()));
@@ -294,6 +308,23 @@ mod tests {
         assert_eq!(reopened.animation, project.animation);
         reopened.animation.as_mut().unwrap().tracks[0].node = 999;
         assert!(reopened.validated_scene().is_err());
+    }
+
+    #[test]
+    fn starts_playable_project_without_desktop() {
+        let scene = Scene::from_json(include_bytes!("../../../assets/scenes/gate.json")).unwrap();
+        let mut project = fixture(scene);
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+        assert!(project.start_game(&root).is_err());
+        project.rules =
+            Some(serde_json::from_str(include_str!("../../../assets/games/gate.json")).unwrap());
+        let mut runtime = project.start_game(&root).unwrap();
+        runtime.set_control(1, 1.0).unwrap();
+        for _ in 0..30 {
+            runtime.advance(0.1).unwrap();
+        }
+        assert!(runtime.game().won());
+        runtime.shutdown().unwrap();
     }
 
     #[test]

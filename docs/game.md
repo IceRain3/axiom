@@ -53,3 +53,19 @@ In v0.35, pass `-` instead of inline segments JSON to read bounded JSON from std
 ```powershell
 '[{"ticks":120,"right":true}]' | cargo run -p axiom-cli --features game --release -- game probe assets/scenes/gate.json assets/games/gate.json -
 ```
+
+## Shared native game runtime (v0.44)
+
+`axiom_game::runtime::GamePlugin` requires InputPlugin and registers the actual Game service. Install the input map with `move_x` and `move_z` before Application::start. Input sampling occurs in the Input phase; the Game advances in Fixed. No RuntimePlugin is needed for this Game, which owns its own World. Custom native hosts may register additional plugins around this service. The read-only `game_runtime.status` command returns live world tick, reset epoch, player position, score, target and win state. This is separate from the isolated authoring game probe.
+
+`GameRuntime::new(scene, rules, map)` starts a convenience host. `movement_map()` uses slots 0/1 for negative/positive X and 2/3 for negative/positive Z. Stage controls, call advance with elapsed seconds, and consume game().render_objects() from the same authoritative world. Pause and resume use Application's clock. Reset restores the game checkpoint, clears staged controls, discards fractional clock debt and resumes. Input and application ticks remain monotonic; the game world tick resets to zero and stops advancing once won. Call shutdown explicitly. The desktop Collect/Gate example now uses this host rather than a separate simulation accumulator. GPU resources and window callbacks remain desktop-owned.
+
+`axiom_project::Project::start_game(root)` validates real asset references and game rules, then starts this runtime with the default movement map, without a GPU or editor. It is an explicit host operation; it does not yet apply project animation or visual settings to a renderer, or connect audio devices.
+
+```powershell
+cargo test -p axiom-game
+cargo test -p axiom-project
+cargo run -p axiom-game --features desktop --release --example collect -- assets assets/scenes/gate.json assets/games/gate.json
+```
+
+Tests verify actual Gate progression through lifecycle, bounded ticks, pause, reset, invalid configuration and starting a project without desktop. Hardware smoke tests remain required.

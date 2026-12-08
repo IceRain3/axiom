@@ -143,3 +143,7 @@ Application owns a sealed Engine and drives optional native plugin lifecycle hoo
 ## Native ECS queries (v0.43)
 
 Native component columns expose allocation-free two-column intersections. A bounded registry traversal resolves two distinct mutable or read/write columns safely; the join iterates the smaller dense column and probes the other by entity ID. Trusted code must preserve value invariants. No storage migration, unsafe code, new dependencies or parallel scheduler. See [runtime-queries.md](runtime-queries.md).
+
+## Native game runtime (v0.44)
+
+The GamePlugin owns one authoritative Game service and advances it in the Fixed phase after InputPlugin sampling. GameRuntime is a convenience host over Application, with explicit controls, pause, reset and shutdown. Its typed game and read-only status command observe the same live simulation used by the desktop Collect/Gate example; no separate World plugin or duplicate desktop accumulator is required. Project::start_game validates asset references and creates the same headless host. Custom hosts can compose GamePlugin with other native plugins. The world clock can reset or stop at victory while application and input clocks continue monotonically. This does not yet schedule animation, GPU or audio through lifecycle callbacks; the desktop host submits render batches from the native Game. See [game.md](game.md).

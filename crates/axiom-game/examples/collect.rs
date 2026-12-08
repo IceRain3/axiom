@@ -1,7 +1,10 @@
 use axiom_assets::{Asset, AssetStore};
-use axiom_core::{Error, Result};
-use axiom_game::{create_renderer, Game, Rules, FIXED_DT};
-use axiom_input::{Action, ActionMap, Binding, InputState};
+use axiom_core::{ApplicationState, Error, Result};
+use axiom_game::{
+    create_renderer,
+    runtime::{movement_map, GameRuntime},
+    Rules,
+};
 use axiom_render::{
     gpu3d::Renderer3d,
     scene3d::{Camera3d, Instance3d},
@@ -25,21 +28,18 @@ struct Batch {
 }
 
 struct Desktop {
-    game: Game,
+    runtime: GameRuntime,
     batches: BTreeMap<String, Batch>,
     window: Option<Arc<Window>>,
     renderer: Option<Renderer3d>,
-    input: InputState,
     last: Instant,
-    accumulator: f64,
-    paused: bool,
     error: Option<Error>,
 }
 
 impl Desktop {
     fn new(root: &Path, scene: &Path, rules: &Path) -> Result<Self> {
         let scene = Scene::load(scene)?;
-        let game = Game::new(&scene, &Rules::load(rules)?)?;
+        let runtime = GameRuntime::new(&scene, &Rules::load(rules)?, movement_map())?;
         let mut store = AssetStore::default();
         let mut batches = BTreeMap::new();
         batches.insert(
@@ -66,44 +66,11 @@ impl Desktop {
             }
         }
         Ok(Self {
-            game,
+            runtime,
             batches,
             window: None,
             renderer: None,
-            input: InputState::new(ActionMap {
-                version: 1,
-                actions: vec![
-                    Action {
-                        name: "move_x".into(),
-                        bindings: vec![
-                            Binding {
-                                control: 0,
-                                scale: -1.0,
-                            },
-                            Binding {
-                                control: 1,
-                                scale: 1.0,
-                            },
-                        ],
-                    },
-                    Action {
-                        name: "move_z".into(),
-                        bindings: vec![
-                            Binding {
-                                control: 2,
-                                scale: -1.0,
-                            },
-                            Binding {
-                                control: 3,
-                                scale: 1.0,
-                            },
-                        ],
-                    },
-                ],
-            })?,
             last: Instant::now(),
-            accumulator: 0.0,
-            paused: false,
             error: None,
         })
     }
@@ -113,23 +80,14 @@ impl Desktop {
             return Ok(());
         };
         let now = Instant::now();
-        let elapsed = now.duration_since(self.last).as_secs_f64().min(0.1);
+        let elapsed = now.duration_since(self.last).as_secs_f64();
         self.last = now;
-        if !self.paused && !self.game.won() {
-            self.accumulator += elapsed;
-            while self.accumulator >= FIXED_DT {
-                self.input.sample()?;
-                self.game.step_axes([
-                    self.input.action("move_x")?.value,
-                    self.input.action("move_z")?.value,
-                ])?;
-                self.accumulator -= FIXED_DT;
-            }
-        }
+        self.runtime.advance(elapsed)?;
+        let game = self.runtime.game();
         for batch in self.batches.values_mut() {
             batch.instances.clear();
         }
-        for object in self.game.render_objects() {
+        for object in game.render_objects() {
             let batch = self
                 .batches
                 .get_mut(object.asset.unwrap_or(""))
@@ -157,24 +115,22 @@ impl Desktop {
         };
         renderer.render_batches(&batches, &camera)?;
         if let Some(window) = &self.window {
-            let status = if self.game.won() {
+            let status = if game.won() {
                 "YOU WIN!"
-            } else if self.paused {
+            } else if self.runtime.state() == ApplicationState::Paused {
                 "Paused"
-            } else if self.game.scripted() {
+            } else if game.scripted() {
                 "Find key, reach exit"
             } else {
                 "Collect all gems"
             };
-            let event = self
-                .game
-                .events()
+            let event = game.events()
                 .last()
                 .map_or("-", |event| event.rule.as_str());
             window.set_title(&format!(
                 "AXIOM | {status} | {}/{} | Event: {event} | WASD: move | Space: pause | R: restart | Esc: quit",
-                self.game.score(),
-                self.game.target()
+                game.score(),
+                game.target()
             ));
         }
         Ok(())
@@ -182,18 +138,21 @@ impl Desktop {
 
     fn key(&mut self, key: KeyCode, pressed: bool, repeat: bool) -> Result<()> {
         match key {
-            KeyCode::KeyW => self.input.set_control(2, f32::from(u8::from(pressed)))?,
-            KeyCode::KeyS => self.input.set_control(3, f32::from(u8::from(pressed)))?,
-            KeyCode::KeyA => self.input.set_control(0, f32::from(u8::from(pressed)))?,
-            KeyCode::KeyD => self.input.set_control(1, f32::from(u8::from(pressed)))?,
+            KeyCode::KeyW => self.runtime.set_control(2, f32::from(u8::from(pressed)))?,
+            KeyCode::KeyS => self.runtime.set_control(3, f32::from(u8::from(pressed)))?,
+            KeyCode::KeyA => self.runtime.set_control(0, f32::from(u8::from(pressed)))?,
+            KeyCode::KeyD => self.runtime.set_control(1, f32::from(u8::from(pressed)))?,
             KeyCode::Space if pressed && !repeat => {
-                self.paused = !self.paused;
-                self.accumulator = 0.0;
+                if self.runtime.state() == ApplicationState::Paused {
+                    self.runtime.resume()?;
+                } else {
+                    self.runtime.pause()?;
+                }
+                self.last = Instant::now();
             }
             KeyCode::KeyR if pressed && !repeat => {
-                self.game.reset()?;
-                self.accumulator = 0.0;
-                self.paused = false;
+                self.runtime.reset()?;
+                self.last = Instant::now();
             }
             _ => {}
         }
@@ -254,7 +213,7 @@ impl ApplicationHandler for Desktop {
                 return;
             }
             WindowEvent::Focused(false) => {
-                self.input.clear_controls();
+                self.runtime.clear_controls();
                 Ok(())
             }
             WindowEvent::Resized(size) => {
@@ -314,9 +273,12 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         _ => return Err("usage: collect [asset-root scene.json rules.json]".into()),
     };
     let mut desktop = Desktop::new(root, scene, rules)?;
-    EventLoop::new()?.run_app(&mut desktop)?;
+    let result = EventLoop::new()?.run_app(&mut desktop);
+    let shutdown = desktop.runtime.shutdown();
+    result?;
     if let Some(error) = desktop.error {
         return Err(error.into());
     }
+    shutdown?;
     Ok(())
 }

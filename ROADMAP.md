@@ -154,3 +154,8 @@ The roster, replacement contracts and lifecycle policy are planned, not implemen
 - [ ] Benchmark broader workloads and adaptive culling
 - [ ] Agent-accessible debugging and profiling
 - [ ] Advanced editor features, plugin ecosystem and optional dynamic extension loading
+
+## Native game runtime
+- [x] GamePlugin drives the actual playable world through Application and sampled InputPlugin; desktop Collect/Gate uses the same runtime.
+- [x] Start a validated project as a headless game, with pause/reset and read-only live status.
+- [ ] Verify desktop runtime on physical GPU; integrate animation and device audio, and generalize game rules and extensions.

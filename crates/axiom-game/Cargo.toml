@@ -14,6 +14,7 @@ desktop = ["dep:axiom-assets", "dep:axiom-render", "dep:winit", "dep:pollster"]
 axiom-core.workspace = true
 axiom-audio = { workspace = true, optional = true }
 axiom-runtime.workspace = true
+axiom-input.workspace = true
 axiom-physics.workspace = true
 axiom-scene.workspace = true
 serde.workspace = true
@@ -28,8 +29,6 @@ pollster = { version = "0.4", optional = true }
 name = "collect"
 required-features = ["desktop"]
 
-[dev-dependencies]
-axiom-input.workspace = true
 
 [[example]]
 name = "game_audio"

@@ -4,6 +4,7 @@
 #[cfg(feature = "audio")]
 pub mod audio;
 pub mod probe;
+pub mod runtime;
 pub mod script;
 use script::{Event, Program, Script};
 

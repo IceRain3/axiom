@@ -1,0 +1,272 @@
+//! One native lifecycle for game simulation and sampled input.
+use crate::{Game, Rules};
+use axiom_core::{
+    Application, ApplicationState, Engine, Error, FrameReport, Phase, Plugin, PluginContext, Result,
+    Services,
+};
+use axiom_input::{Action, ActionMap, Binding, InputPlugin, InputState};
+use axiom_scene::Scene;
+use serde_json::json;
+
+fn axes(services: &Services) -> Result<[f32; 2]> {
+    let input = services
+        .get::<InputState>()
+        .ok_or_else(|| Error("missing input service".into()))?;
+    Ok([input.action("move_x")?.value, input.action("move_z")?.value])
+}
+
+/// Host-defined controls 0/1 = negative/positive X, 2/3 = negative/positive Z.
+pub fn movement_map() -> ActionMap {
+    ActionMap {
+        version: 1,
+        actions: vec![
+            Action {
+                name: "move_x".into(),
+                bindings: vec![
+                    Binding {
+                        control: 0,
+                        scale: -1.0,
+                    },
+                    Binding {
+                        control: 1,
+                        scale: 1.0,
+                    },
+                ],
+            },
+            Action {
+                name: "move_z".into(),
+                bindings: vec![
+                    Binding {
+                        control: 2,
+                        scale: -1.0,
+                    },
+                    Binding {
+                        control: 3,
+                        scale: 1.0,
+                    },
+                ],
+            },
+        ],
+    }
+}
+
+/// Registers the actual playable Game, driven by Application after Input.
+/// Compose with InputPlugin; do not install a second World for this game.
+pub struct GamePlugin<'a> {
+    pub scene: &'a Scene,
+    pub rules: &'a Rules,
+}
+
+impl Plugin for GamePlugin<'_> {
+    fn name(&self) -> &'static str {
+        "game_runtime"
+    }
+
+    fn dependencies(&self) -> &'static [&'static str] {
+        &["input"]
+    }
+
+    fn build(&self, context: &mut PluginContext) -> Result<()> {
+        context.service(Game::new(self.scene, self.rules)?)?;
+        context.on_phase(Phase::Start, |services, _| {
+            axes(services)?;
+            Ok(())
+        })?;
+        context.on_phase(Phase::Fixed, |services, _| {
+            let movement = axes(services)?;
+            services
+                .get_mut::<Game>()
+                .ok_or_else(|| Error("missing game service".into()))?
+                .step_axes(movement)
+        })?;
+        context.read_command(
+            "status",
+            "Observe the live playable game, not a separate verification simulation.",
+            json!({"type":"object","additionalProperties":false}),
+            json!({"type":"object","properties":{
+                "tick":{"type":"integer","minimum":0},
+                "reset_epoch":{"type":"integer","minimum":0},
+                "score":{"type":"integer","minimum":0},
+                "target":{"type":"integer","minimum":1},
+                "won":{"type":"boolean"},
+                "player_position":{"type":"array","minItems":3,"maxItems":3,"items":{"type":"number"}}
+            },"required":["tick","reset_epoch","score","target","won","player_position"],"additionalProperties":false}),
+            |services, input| {
+                if !input.as_object().is_some_and(|object| object.is_empty()) {
+                    return Err(Error("expected an empty object".into()));
+                }
+                let game = services
+                    .get::<Game>()
+                    .ok_or_else(|| Error("missing game service".into()))?;
+                Ok(json!({
+                    "tick":game.world().tick(),
+                    "reset_epoch":game.reset_epoch(),
+                    "score":game.score(),
+                    "target":game.target(),
+                    "won":game.won(),
+                    "player_position":game.player_position()
+                }))
+            },
+        )
+    }
+}
+
+/// Convenience host for the default game and input services. Custom native
+/// hosts can compose GamePlugin directly with additional plugins.
+pub struct GameRuntime {
+    app: Application,
+}
+
+impl GameRuntime {
+    pub fn new(scene: &Scene, rules: &Rules, map: ActionMap) -> Result<Self> {
+        let mut engine = Engine::new();
+        engine.add(InputPlugin)?.add(GamePlugin { scene, rules })?;
+        engine
+            .services_mut()
+            .get_mut::<InputState>()
+            .expect("registered input")
+            .replace_map(map)?;
+        let mut app = Application::new(engine);
+        if let Err(error) = app.start() {
+            let _ = app.shutdown();
+            return Err(error);
+        }
+        Ok(Self { app })
+    }
+
+    pub fn engine(&self) -> &Engine {
+        self.app.engine()
+    }
+
+    pub fn game(&self) -> &Game {
+        self.engine()
+            .services()
+            .get::<Game>()
+            .expect("registered game")
+    }
+
+    pub fn input(&self) -> &InputState {
+        self.engine()
+            .services()
+            .get::<InputState>()
+            .expect("registered input")
+    }
+
+    fn input_mut(&mut self) -> &mut InputState {
+        self.app
+            .engine_mut()
+            .services_mut()
+            .get_mut::<InputState>()
+            .expect("registered input")
+    }
+
+    pub fn set_control(&mut self, control: u16, value: f32) -> Result<()> {
+        self.input_mut().set_control(control, value)
+    }
+
+    pub fn clear_controls(&mut self) {
+        self.input_mut().clear_controls();
+    }
+
+    pub fn state(&self) -> ApplicationState {
+        self.app.state()
+    }
+
+    pub fn advance(&mut self, elapsed_seconds: f64) -> Result<FrameReport> {
+        self.app.advance(elapsed_seconds)
+    }
+
+    pub fn pause(&mut self) -> Result<()> {
+        self.app.pause()
+    }
+
+    pub fn resume(&mut self) -> Result<()> {
+        self.app.resume()
+    }
+
+    /// Restore the game checkpoint, clear staged controls and discard clock
+    /// debt. Restart runs immediately; application/input tick IDs remain
+    /// monotonic, while the game world tick returns to its checkpoint.
+    pub fn reset(&mut self) -> Result<()> {
+        match self.state() {
+            ApplicationState::Running => self.pause()?,
+            ApplicationState::Paused => {}
+            _ => return Err(Error("game runtime is not active".into())),
+        }
+        self.app
+            .engine_mut()
+            .services_mut()
+            .get_mut::<Game>()
+            .expect("registered game")
+            .reset()?;
+        self.clear_controls();
+        self.resume()
+    }
+
+    pub fn shutdown(&mut self) -> Result<()> {
+        self.app.shutdown()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::FIXED_DT;
+
+    fn gate() -> (Scene, Rules) {
+        let scene = Scene::from_json(include_bytes!("../../../assets/scenes/gate.json")).unwrap();
+        let rules =
+            serde_json::from_str(include_str!("../../../assets/games/gate.json")).unwrap();
+        (scene, rules)
+    }
+
+    #[test]
+    fn lifecycle_drives_real_gate_and_reset() {
+        let (scene, rules) = gate();
+        let mut runtime = GameRuntime::new(&scene, &rules, movement_map()).unwrap();
+        let initial = runtime.game().player_position();
+        runtime.set_control(1, 1.0).unwrap();
+        let report = runtime.advance(1.0).unwrap();
+        assert_eq!(report.fixed_steps, 6);
+        assert_eq!(runtime.input().tick(), 6);
+        assert_eq!(runtime.game().world().tick(), 6);
+        assert!(runtime.game().player_position()[0] > initial[0]);
+        runtime.pause().unwrap();
+        assert_eq!(runtime.advance(10.0).unwrap().fixed_steps, 0);
+        runtime.resume().unwrap();
+        for _ in 0..29 {
+            runtime.advance(0.1).unwrap();
+        }
+        assert!(runtime.game().won());
+        assert_eq!(runtime.game().score(), 2);
+        assert_eq!(
+            runtime
+                .engine()
+                .observe("game_runtime.status", json!({}))
+                .unwrap()["won"],
+            true
+        );
+        runtime.reset().unwrap();
+        assert_eq!(runtime.game().world().tick(), 0);
+        assert_eq!(runtime.game().player_position(), initial);
+        assert_eq!(runtime.game().reset_epoch(), 1);
+        assert_eq!(runtime.input().control(1).unwrap(), 0.0);
+        assert_eq!(runtime.advance(FIXED_DT * 0.5).unwrap().fixed_steps, 0);
+        assert_eq!(runtime.advance(FIXED_DT * 0.5).unwrap().fixed_steps, 1);
+        assert_eq!(runtime.game().world().tick(), 1);
+        assert!(!runtime.game().won());
+        runtime.shutdown().unwrap();
+        assert!(runtime.advance(0.0).is_err());
+    }
+
+    #[test]
+    fn invalid_map_and_missing_dependency_fail() {
+        let (scene, rules) = gate();
+        assert!(GameRuntime::new(&scene, &rules, ActionMap::default()).is_err());
+        let mut engine = Engine::new();
+        assert!(engine.add(GamePlugin {
+            scene: &scene,
+            rules: &rules,
+        }).is_err());
+    }
+}
