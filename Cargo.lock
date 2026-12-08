@@ -144,7 +144,7 @@ checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 
 [[package]]
 name = "axiom"
-version = "0.77.2"
+version = "0.78.0"
 dependencies = [
  "axiom-core",
  "axiom-input",
@@ -154,7 +154,7 @@ dependencies = [
 
 [[package]]
 name = "axiom-animation"
-version = "0.77.2"
+version = "0.78.0"
 dependencies = [
  "axiom-assets",
  "axiom-core",
@@ -167,7 +167,7 @@ dependencies = [
 
 [[package]]
 name = "axiom-assets"
-version = "0.77.2"
+version = "0.78.0"
 dependencies = [
  "axiom-core",
  "axiom-scene",
@@ -182,7 +182,7 @@ dependencies = [
 
 [[package]]
 name = "axiom-audio"
-version = "0.77.2"
+version = "0.78.0"
 dependencies = [
  "axiom-core",
  "axiom-scene",
@@ -195,7 +195,7 @@ dependencies = [
 
 [[package]]
 name = "axiom-cli"
-version = "0.77.2"
+version = "0.78.0"
 dependencies = [
  "axiom",
  "axiom-animation",
@@ -212,7 +212,7 @@ dependencies = [
 
 [[package]]
 name = "axiom-core"
-version = "0.77.2"
+version = "0.78.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -220,7 +220,7 @@ dependencies = [
 
 [[package]]
 name = "axiom-editor"
-version = "0.77.2"
+version = "0.78.0"
 dependencies = [
  "axiom-animation",
  "axiom-assets",
@@ -232,6 +232,7 @@ dependencies = [
  "egui",
  "egui-wgpu",
  "egui-winit",
+ "egui_dock",
  "glam",
  "pollster",
  "serde",
@@ -243,7 +244,7 @@ dependencies = [
 
 [[package]]
 name = "axiom-game"
-version = "0.77.2"
+version = "0.78.0"
 dependencies = [
  "axiom-animation",
  "axiom-assets",
@@ -264,7 +265,7 @@ dependencies = [
 
 [[package]]
 name = "axiom-harness"
-version = "0.77.2"
+version = "0.78.0"
 dependencies = [
  "axiom",
  "axiom-core",
@@ -275,7 +276,7 @@ dependencies = [
 
 [[package]]
 name = "axiom-input"
-version = "0.77.2"
+version = "0.78.0"
 dependencies = [
  "axiom-core",
  "serde",
@@ -284,7 +285,7 @@ dependencies = [
 
 [[package]]
 name = "axiom-physics"
-version = "0.77.2"
+version = "0.78.0"
 dependencies = [
  "axiom-core",
  "axiom-runtime",
@@ -295,7 +296,7 @@ dependencies = [
 
 [[package]]
 name = "axiom-project"
-version = "0.77.2"
+version = "0.78.0"
 dependencies = [
  "axiom-animation",
  "axiom-assets",
@@ -312,7 +313,7 @@ dependencies = [
 
 [[package]]
 name = "axiom-render"
-version = "0.77.2"
+version = "0.78.0"
 dependencies = [
  "axiom-assets",
  "axiom-core",
@@ -331,7 +332,7 @@ dependencies = [
 
 [[package]]
 name = "axiom-runtime"
-version = "0.77.2"
+version = "0.78.0"
 dependencies = [
  "axiom-core",
  "serde",
@@ -340,7 +341,7 @@ dependencies = [
 
 [[package]]
 name = "axiom-scene"
-version = "0.77.2"
+version = "0.78.0"
 dependencies = [
  "axiom-core",
  "glam",
@@ -750,6 +751,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d8b14ccef22fc6f5a8f4d7d768562a182c04ce9a3b3157b91390b52ddfdf1a76"
 
 [[package]]
+name = "duplicate"
+version = "2.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8e92f10a49176cbffacaedabfaa11d51db1ea0f80a83c26e1873b43cd1742c24"
+dependencies = [
+ "heck",
+ "proc-macro2",
+ "proc-macro2-diagnostics",
+]
+
+[[package]]
 name = "ecolor"
 version = "0.31.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -807,6 +819,17 @@ dependencies = [
  "raw-window-handle",
  "web-time",
  "winit",
+]
+
+[[package]]
+name = "egui_dock"
+version = "0.16.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9ea7536fb0243aea55c1ca123a41a18253e16520d427a7213da584b9e2cb3973"
+dependencies = [
+ "duplicate",
+ "egui",
+ "paste",
 ]
 
 [[package]]
@@ -2369,6 +2392,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "985e7ec9bb745e6ce6535b544d84d6cd6f7ad8bd711c398938ae983b91a766d9"
 dependencies = [
  "unicode-ident",
+]
+
+[[package]]
+name = "proc-macro2-diagnostics"
+version = "0.10.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "af066a9c399a26e020ada66a034357a868728e72cd426f3adcd35f80d88d88c8"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+ "version_check",
 ]
 
 [[package]]

@@ -20,6 +20,8 @@ use winit::{
     window::{Window, WindowAttributes, WindowId},
 };
 
+mod docking;
+
 const GITHUB: &str = "https://github.com/IceRain3/axiom";
 
 pub struct SystemUi;
@@ -36,7 +38,7 @@ impl Plugin for SystemUi {
 }
 
 pub fn provider() -> Result<Provider<'static>> {
-    Provider::new(SystemUi, UI_REVISION, "system_ui", 10, UI_REQUIREMENTS)
+    Provider::new(SystemUi, UI_REVISION, "system_ui", 11, UI_REQUIREMENTS)
 }
 
 enum UiEvent {
@@ -72,6 +74,7 @@ fn run(app: &mut Application) -> Result<()> {
         builder,
         ui: Menu::default(),
         panels: Panels {
+            workspace: docking::Workspace::default(),
             hierarchy,
             inspector,
             explorer,
@@ -276,26 +279,20 @@ impl Menu {
                 ui.label(&self.status);
             });
         });
-        if let Some(inspector) = &mut panels.inspector {
-            inspector.ui(ctx, session);
-        }
-        if let Some(explorer) = &mut panels.explorer {
-            explorer.ui(ctx, session);
-        }
-        if let Some(hierarchy) = &mut panels.hierarchy {
-            hierarchy.ui(ctx, session);
-        }
         let frame = if matches!(canvas, Canvas::Scene(_)) {
-            egui::Frame::NONE.inner_margin(6.0)
+            egui::Frame::NONE
         } else {
-            egui::Frame::central_panel(&ctx.style())
+            egui::Frame::central_panel(&ctx.style()).inner_margin(0.0)
         };
         egui::CentralPanel::default().frame(frame).show(ctx, |ui| {
-            if let Canvas::Scene(view) = canvas {
-                view.ui(ui, session);
-            } else {
-                ui.label("Scene View недоступен. Настройки и проекты остаются доступны.");
-            }
+            panels.workspace.show(
+                ui,
+                session,
+                canvas,
+                &mut panels.hierarchy,
+                &mut panels.inspector,
+                &mut panels.explorer,
+            );
         });
     }
 
@@ -706,7 +703,11 @@ impl NativeUiWindow {
         self.repaint = Some(earliest_repaint(self.repaint, when));
     }
 
-    fn repaint_deadline(&mut self, now: Instant, proxy: &EventLoopProxy<UiEvent>) -> Option<Instant> {
+    fn repaint_deadline(
+        &mut self,
+        now: Instant,
+        proxy: &EventLoopProxy<UiEvent>,
+    ) -> Option<Instant> {
         if self.repaint.is_some_and(|time| time <= now) {
             self.repaint = None;
             // A user event wakes winit even when a redraw request made just
@@ -718,6 +719,7 @@ impl NativeUiWindow {
 }
 
 struct Panels {
+    workspace: docking::Workspace,
     hierarchy: Option<Box<dyn HierarchyView>>,
     inspector: Option<Box<dyn InspectorView>>,
     explorer: Option<Box<dyn ExplorerView>>,
@@ -839,13 +841,17 @@ impl Desktop<'_> {
             let previous = (
                 session.revision(),
                 session.selected(),
-                session.selected_file().map(|file| file.relative_path.clone()),
+                session
+                    .selected_file()
+                    .map(|file| file.relative_path.clone()),
             );
             window.draw(|ctx, canvas| ui.ui(ctx, session, canvas, panels, builder))?;
             let current = (
                 session.revision(),
                 session.selected(),
-                session.selected_file().map(|file| file.relative_path.clone()),
+                session
+                    .selected_file()
+                    .map(|file| file.relative_path.clone()),
             );
             if previous != current {
                 window.schedule_repaint(Instant::now());

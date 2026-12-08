@@ -28,6 +28,8 @@ pub type Overlay<'a> =
 /// resources and view state; project objects live only in ProjectSession.
 pub trait SceneView {
     fn ui(&mut self, ui: &mut egui::Ui, session: &mut ProjectSession);
+    /// The host may hide the Scene tab behind another tool.
+    fn hidden(&mut self, _session: &ProjectSession) {}
     fn device(&self) -> &wgpu::Device;
     fn queue(&self) -> &wgpu::Queue;
     fn format(&self) -> wgpu::TextureFormat;
@@ -61,7 +63,7 @@ pub fn provider() -> Result<Provider<'static>> {
         SystemScene,
         SCENE_REVISION,
         "system_scene",
-        5,
+        6,
         &SCENE_REQUIREMENTS,
     )
 }
@@ -143,6 +145,7 @@ struct Viewport {
     preview: Option<Preview>,
     revision: Option<u64>,
     rect: egui::Rect,
+    hidden: bool,
     error: String,
 }
 
@@ -197,6 +200,7 @@ impl Viewport {
             preview: None,
             revision: None,
             rect: egui::Rect::NOTHING,
+            hidden: false,
             error: String::new(),
         })
     }
@@ -354,6 +358,11 @@ impl Viewport {
 impl SceneView for Viewport {
     fn ui(&mut self, ui: &mut egui::Ui, session: &mut ProjectSession) {
         self.sync(session);
+        if std::mem::take(&mut self.hidden) {
+            if let Some(preview) = &mut self.preview {
+                preview.last = Instant::now();
+            }
+        }
         let mut started = false;
         ui.horizontal(|ui| {
             if self.preview.is_some() {
@@ -475,6 +484,11 @@ impl SceneView for Viewport {
         }
     }
 
+    fn hidden(&mut self, session: &ProjectSession) {
+        self.sync(session);
+        self.hidden = true;
+    }
+
     fn device(&self) -> &wgpu::Device {
         self.renderer.device()
     }
@@ -492,6 +506,15 @@ impl SceneView for Viewport {
     }
 
     fn render(&mut self, pixels_per_point: f32, overlay: &mut Overlay<'_>) -> Result<bool> {
+        if self.hidden {
+            // Present the UI overlay without drawing stale scene geometry.
+            return self.renderer.render_with_overlay(
+                &[],
+                &self.orbit.camera(),
+                [0, 0, 1, 1],
+                overlay,
+            );
+        }
         let [width, height] = self.renderer.size();
         let pixel =
             |value: f32, max: u32| (value * pixels_per_point).round().clamp(0.0, max as f32) as u32;

@@ -285,3 +285,5 @@ See [core-closeout.md](docs/core-closeout.md) for the finite v0.65–v0.70 plan,
 - [x] v0.77 implementation: required Builder role, current-snapshot standalone packaging, Scene View Play/Stop using actual GameRuntime. Direct main publication; checks and physical acceptance pending.
 
 - [x] v0.77.1 implementation: native project open/save dialogs and `.ascene` snapshot extension; unchanged JSON payload and legacy filename compatibility. Physical verification pending.
+
+- [x] v0.78 implementation: shared dockable workspace, movable tool tabs, splits and floating in-editor panels. Physical interaction and CI acceptance pending.

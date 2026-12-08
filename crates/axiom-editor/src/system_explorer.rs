@@ -5,14 +5,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 pub const EXPLORER_ROLE: &str = "explorer";
-pub const EXPLORER_REVISION: u32 = 1;
+pub const EXPLORER_REVISION: u32 = 2;
 pub static EXPLORER_REQUIREMENTS: [Requirement; 1] =
     [Requirement::new(PROJECT_ROLE, PROJECT_REVISION)];
 const MAX_ENTRIES: usize = 4096;
 const MAX_DEPTH: usize = 16;
 
 pub trait ExplorerView {
-    fn ui(&mut self, ctx: &egui::Context, session: &mut ProjectSession);
+    fn ui(&mut self, ui: &mut egui::Ui, session: &mut ProjectSession);
 }
 
 #[derive(Clone, Copy)]
@@ -42,7 +42,7 @@ pub fn provider() -> Result<Provider<'static>> {
         SystemExplorer,
         EXPLORER_REVISION,
         "system_explorer",
-        1,
+        2,
         &EXPLORER_REQUIREMENTS,
     )
 }
@@ -232,181 +232,174 @@ fn folder_rows(
 }
 
 impl ExplorerView for Explorer {
-    fn ui(&mut self, ctx: &egui::Context, session: &mut ProjectSession) {
+    fn ui(&mut self, ui: &mut egui::Ui, session: &mut ProjectSession) {
         if self.generation != Some(session.document_generation()) {
             self.generation = Some(session.document_generation());
             self.directory.clear();
             self.collapsed.clear();
             self.refresh(session.root());
         }
-        egui::TopBottomPanel::bottom("project_explorer")
-            .resizable(true)
-            .default_height(190.0)
-            .height_range(95.0..=360.0)
-            .show(ctx, |ui| {
-                ui.strong("Project");
-                ui.separator();
-                if ui.rect_contains_pointer(ui.max_rect())
-                    && ui.input(|input| input.key_pressed(egui::Key::F5))
-                {
-                    self.refresh(session.root());
+        if ui.rect_contains_pointer(ui.max_rect())
+            && ui.input(|input| input.key_pressed(egui::Key::F5))
+        {
+            self.refresh(session.root());
+            ui.ctx().request_repaint();
+        }
+        if self.listing.truncated || self.listing.inaccessible {
+            ui.small("Неполный список ресурсов");
+        }
+        if !self.error.is_empty() {
+            ui.colored_label(ui.visuals().error_fg_color, &self.error);
+        }
+        ui.horizontal_top(|ui| {
+            let tree_height = ui.available_height().max(0.0);
+            let available = ui.available_width().max(0.0);
+            let tree_width = (available * 0.30).clamp(52.0, 230.0).min(available * 0.5);
+            ui.allocate_ui_with_layout(
+                egui::vec2(tree_width, tree_height),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    ui.set_width(tree_width);
+                    let mut rows = Vec::new();
+                    folder_rows(
+                        &self.listing,
+                        Path::new(""),
+                        0,
+                        &self.collapsed,
+                        &mut rows,
+                    );
+                    let mut toggle = None;
+                    let mut navigate = None;
+                    egui::ScrollArea::both()
+                        .id_salt("folder_tree")
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            for (path, depth, has_children) in &rows {
+                                ui.push_id(path, |ui| {
+                                    ui.horizontal(|ui| {
+                                        ui.add_space(*depth as f32 * 12.0);
+                                        if *has_children {
+                                            let arrow = if self.collapsed.contains(path) {
+                                                "▶"
+                                            } else {
+                                                "▼"
+                                            };
+                                            if ui.small_button(arrow).clicked() {
+                                                toggle = Some(path.clone());
+                                            }
+                                        } else {
+                                            ui.add_space(19.0);
+                                        }
+                                        file_icon(ui, true, 16.0);
+                                        let name = path.file_name().map_or_else(
+                                            || "Assets".into(),
+                                            |name| name.to_string_lossy(),
+                                        );
+                                        if ui
+                                            .selectable_label(self.directory == *path, name)
+                                            .clicked()
+                                        {
+                                            navigate = Some(path.clone());
+                                        }
+                                    });
+                                });
+                            }
+                        });
+                    if let Some(path) = toggle {
+                        if !self.collapsed.remove(&path) {
+                            self.collapsed.insert(path);
+                        }
+                        ui.ctx().request_repaint();
+                    }
+                    if let Some(path) = navigate {
+                        self.directory = path;
+                        ui.ctx().request_repaint();
+                    }
+                },
+            );
+            ui.separator();
+            ui.vertical(|ui| {
+                ui.set_width(ui.available_width());
+                ui.label(if self.directory.as_os_str().is_empty() {
+                    "Assets".to_owned()
+                } else {
+                    format!("Assets / {}", self.directory.display())
+                });
+                let mut navigate = None;
+                let mut select = None;
+                egui::ScrollArea::vertical()
+                    .id_salt("project_files")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            for entry in self.listing.entries(&self.directory) {
+                                ui.push_id(&entry.path, |ui| {
+                                    let selected =
+                                        session.selected_file().is_some_and(|file| {
+                                            file.relative_path == entry.path
+                                        });
+                                    let (rect, response) = ui.allocate_exact_size(
+                                        egui::vec2(96.0, 72.0),
+                                        egui::Sense::click(),
+                                    );
+                                    let color = if selected {
+                                        ui.visuals().selection.bg_fill
+                                    } else if response.hovered() {
+                                        ui.visuals().widgets.hovered.bg_fill
+                                    } else {
+                                        egui::Color32::TRANSPARENT
+                                    };
+                                    ui.painter().rect_filled(rect, 3.0, color);
+                                    let icon_rect = egui::Rect::from_center_size(
+                                        rect.center_top() + egui::vec2(0.0, 23.0),
+                                        egui::vec2(32.0, 32.0),
+                                    );
+                                    let mut child = ui.new_child(
+                                        egui::UiBuilder::new().max_rect(icon_rect).layout(
+                                            egui::Layout::top_down(egui::Align::Center),
+                                        ),
+                                    );
+                                    file_icon(&mut child, entry.directory, 32.0);
+                                    let name = entry.name();
+                                    let mut short: String = name.chars().take(13).collect();
+                                    if short.len() < name.len() {
+                                        short.push('…');
+                                    }
+                                    ui.painter().text(
+                                        rect.center_bottom() - egui::vec2(0.0, 14.0),
+                                        egui::Align2::CENTER_CENTER,
+                                        short,
+                                        egui::FontId::proportional(12.0),
+                                        ui.visuals().text_color(),
+                                    );
+                                    if response.double_clicked() && entry.directory {
+                                        navigate = Some(entry.path.clone());
+                                    } else if response.clicked() && !entry.directory {
+                                        select = Some(entry.path.clone());
+                                    }
+                                    response.on_hover_text(name);
+                                });
+                            }
+                        });
+                    });
+                if let Some(path) = navigate {
+                    self.directory = path;
+                    let mut parent = self.directory.parent();
+                    while let Some(path) = parent {
+                        self.collapsed.remove(path);
+                        parent = path.parent();
+                    }
                     ui.ctx().request_repaint();
                 }
-                if self.listing.truncated || self.listing.inaccessible {
-                    ui.small("Неполный список ресурсов");
+                if let Some(path) = select {
+                    self.error = match session.select_file(&path) {
+                        Ok(()) => String::new(),
+                        Err(error) => error.to_string(),
+                    };
+                    ui.ctx().request_repaint();
                 }
-                if !self.error.is_empty() {
-                    ui.colored_label(ui.visuals().error_fg_color, &self.error);
-                }
-                ui.horizontal_top(|ui| {
-                    let tree_height = ui.available_height();
-                    let tree_width = (ui.available_width() * 0.23).clamp(115.0, 230.0);
-                    ui.allocate_ui_with_layout(
-                        egui::vec2(tree_width, tree_height),
-                        egui::Layout::top_down(egui::Align::Min),
-                        |ui| {
-                            ui.set_width(tree_width);
-                            let mut rows = Vec::new();
-                            folder_rows(
-                                &self.listing,
-                                Path::new(""),
-                                0,
-                                &self.collapsed,
-                                &mut rows,
-                            );
-                            let mut toggle = None;
-                            let mut navigate = None;
-                            egui::ScrollArea::both()
-                                .id_salt("folder_tree")
-                                .auto_shrink([false, false])
-                                .show(ui, |ui| {
-                                    for (path, depth, has_children) in &rows {
-                                        ui.push_id(path, |ui| {
-                                            ui.horizontal(|ui| {
-                                                ui.add_space(*depth as f32 * 12.0);
-                                                if *has_children {
-                                                    let arrow = if self.collapsed.contains(path) {
-                                                        "▶"
-                                                    } else {
-                                                        "▼"
-                                                    };
-                                                    if ui.small_button(arrow).clicked() {
-                                                        toggle = Some(path.clone());
-                                                    }
-                                                } else {
-                                                    ui.add_space(19.0);
-                                                }
-                                                file_icon(ui, true, 16.0);
-                                                let name = path.file_name().map_or_else(
-                                                    || "Assets".into(),
-                                                    |name| name.to_string_lossy(),
-                                                );
-                                                if ui
-                                                    .selectable_label(self.directory == *path, name)
-                                                    .clicked()
-                                                {
-                                                    navigate = Some(path.clone());
-                                                }
-                                            });
-                                        });
-                                    }
-                                });
-                            if let Some(path) = toggle {
-                                if !self.collapsed.remove(&path) {
-                                    self.collapsed.insert(path);
-                                }
-                                ui.ctx().request_repaint();
-                            }
-                            if let Some(path) = navigate {
-                                self.directory = path;
-                                ui.ctx().request_repaint();
-                            }
-                        },
-                    );
-                    ui.separator();
-                    ui.vertical(|ui| {
-                        ui.set_width(ui.available_width());
-                        ui.label(if self.directory.as_os_str().is_empty() {
-                            "Assets".to_owned()
-                        } else {
-                            format!("Assets / {}", self.directory.display())
-                        });
-                        let mut navigate = None;
-                        let mut select = None;
-                        egui::ScrollArea::vertical()
-                            .id_salt("project_files")
-                            .auto_shrink([false, false])
-                            .show(ui, |ui| {
-                                ui.horizontal_wrapped(|ui| {
-                                    for entry in self.listing.entries(&self.directory) {
-                                        ui.push_id(&entry.path, |ui| {
-                                            let selected =
-                                                session.selected_file().is_some_and(|file| {
-                                                    file.relative_path == entry.path
-                                                });
-                                            let (rect, response) = ui.allocate_exact_size(
-                                                egui::vec2(96.0, 72.0),
-                                                egui::Sense::click(),
-                                            );
-                                            let color = if selected {
-                                                ui.visuals().selection.bg_fill
-                                            } else if response.hovered() {
-                                                ui.visuals().widgets.hovered.bg_fill
-                                            } else {
-                                                egui::Color32::TRANSPARENT
-                                            };
-                                            ui.painter().rect_filled(rect, 3.0, color);
-                                            let icon_rect = egui::Rect::from_center_size(
-                                                rect.center_top() + egui::vec2(0.0, 23.0),
-                                                egui::vec2(32.0, 32.0),
-                                            );
-                                            let mut child = ui.new_child(
-                                                egui::UiBuilder::new().max_rect(icon_rect).layout(
-                                                    egui::Layout::top_down(egui::Align::Center),
-                                                ),
-                                            );
-                                            file_icon(&mut child, entry.directory, 32.0);
-                                            let name = entry.name();
-                                            let mut short: String = name.chars().take(13).collect();
-                                            if short.len() < name.len() {
-                                                short.push('…');
-                                            }
-                                            ui.painter().text(
-                                                rect.center_bottom() - egui::vec2(0.0, 14.0),
-                                                egui::Align2::CENTER_CENTER,
-                                                short,
-                                                egui::FontId::proportional(12.0),
-                                                ui.visuals().text_color(),
-                                            );
-                                            if response.double_clicked() && entry.directory {
-                                                navigate = Some(entry.path.clone());
-                                            } else if response.clicked() && !entry.directory {
-                                                select = Some(entry.path.clone());
-                                            }
-                                            response.on_hover_text(name);
-                                        });
-                                    }
-                                });
-                            });
-                        if let Some(path) = navigate {
-                            self.directory = path;
-                            let mut parent = self.directory.parent();
-                            while let Some(path) = parent {
-                                self.collapsed.remove(path);
-                                parent = path.parent();
-                            }
-                            ui.ctx().request_repaint();
-                        }
-                        if let Some(path) = select {
-                            self.error = match session.select_file(&path) {
-                                Ok(()) => String::new(),
-                                Err(error) => error.to_string(),
-                            };
-                            ui.ctx().request_repaint();
-                        }
-                    });
-                });
             });
+        });
     }
 }
 
