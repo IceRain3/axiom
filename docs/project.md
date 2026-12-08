@@ -22,3 +22,15 @@ Place --project-output after scene/rules/lighting/appearance/animation arguments
 ## Validation
 
 Project data is bounded to 8 MiB and retains existing native asset/node/clip/rule limits. All material keys must be relative manifest paths; each scene asset must have a material entry. On load, existing AssetStore confinement and decoding checks apply, and normal map settings are validated against the loaded textures. Game rules and animation target IDs must instantiate against the authored scene; incompatible edits cause project save to fail rather than producing a knowingly invalid document. Animation intermediate poses are still validated during sampling. Project does not embed resource bytes, runtime entities, current simulation tick, audio playback, UI draft/selection, undo/redo history or LLM session data. No new dependencies. Tests cover roundtrip, node IDs, invalid references, game/animation definitions and no-overwrite behavior.
+
+## Headless native project API (v0.42)
+
+The existing version-1 format is unchanged. `axiom_project::{Project, View, Visual}` is the canonical model; the editor's previous public paths remain compatibility re-exports. No new third-party dependencies. `Project::validate_assets(root)` validates the document, resolves and decodes each material manifest through a fresh native AssetStore, checks real normal texture availability and returns the validated asset capability map. It performs bounded synchronous host I/O, not frame-loop work. A separate cache can still be prepared by a shipping host.
+
+```powershell
+cargo test -p axiom-project
+cargo run -p axiom-cli --features project -- project validate assets edited.axiom.json
+cargo run -p axiom-cli --features project -- project roundtrip assets edited.axiom.json copy.axiom.json
+```
+
+Validation reports node and material counts as JSON. Roundtrip refuses an existing output, checks asset data before writing and keeps the original file unchanged. These are explicit local host CLI operations, not agent-exposed file commands. Missing or invalid assets, incompatible normal-map settings and invalid scene, rules or animation fail with a nonzero exit code. This does not save runtime entities, mixer voices, input maps or arbitrary plugin state.

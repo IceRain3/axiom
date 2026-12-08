@@ -1,0 +1,16 @@
+[package]
+name = "axiom-project"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+axiom-core.workspace = true
+axiom-assets.workspace = true
+axiom-scene.workspace = true
+axiom-game.workspace = true
+axiom-animation.workspace = true
+axiom-render.workspace = true
+serde.workspace = true
+serde_json.workspace = true

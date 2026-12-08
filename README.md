@@ -45,7 +45,7 @@ The position will be approximately [60, 0]. See [the local protocol](docs/protoc
 
 ## Development status
 
-**Pre-alpha / v0.41 Engine Lifecycle.** The engine now has a model-independent agent session loop, exact command permissions, filtered context, event logs, independent finish checks and a replaceable model interface. An optional HTTP adapter supports compatible Chat Completions endpoints. The runtime and core have no model dependency.
+**Pre-alpha / v0.42 Native Project State.** The engine now has a model-independent agent session loop, exact command permissions, filtered context, event logs, independent finish checks and a replaceable model interface. An optional HTTP adapter supports compatible Chat Completions endpoints. The runtime and core have no model dependency.
 
 Try the scripted agent offline (PowerShell):
 
@@ -181,7 +181,14 @@ Read-only raycast, sphere overlap and sphere cast queries are exposed to native 
 
 ## Project snapshots
 
-Save new project in the desktop editor writes one versioned authoring snapshot, including scene, visual settings, game rules, animation and camera. Reopen with `cargo run -p axiom-editor --features desktop --release -- assets --project edited.axiom.json`. Asset files remain in the explicitly supplied root. See [project snapshots](docs/project.md).
+Save new project in the desktop editor writes one versioned authoring snapshot, including scene, visual settings, game rules, animation and camera. Reopen with `cargo run -p axiom-editor --features desktop --release -- assets --project edited.axiom.json`. Asset files remain in the explicitly supplied root. The native `axiom-project` crate also validates and roundtrips snapshots without desktop, GPU, audio output or a model:
+
+```sh
+cargo run -p axiom-cli --features project -- project validate assets edited.axiom.json
+cargo run -p axiom-cli --features project -- project roundtrip assets edited.axiom.json copy.axiom.json
+```
+
+See [project snapshots](docs/project.md) and the [core readiness review](docs/core-readiness.md).
 
 ## Desktop editor
 

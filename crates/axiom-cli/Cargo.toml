@@ -18,6 +18,7 @@ scene = ["dep:axiom-scene"]
 game = ["scene", "dep:axiom-game"]
 animation = ["scene", "dep:axiom-animation"]
 audio = ["dep:axiom-audio"]
+project = ["dep:axiom-project"]
 
 [dependencies]
 axiom.workspace = true
@@ -30,3 +31,4 @@ axiom-scene = { workspace = true, optional = true }
 axiom-audio = { workspace = true, optional = true }
 axiom-game = { workspace = true, optional = true }
 axiom-animation = { workspace = true, optional = true }
+axiom-project = { workspace = true, optional = true }

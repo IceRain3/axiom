@@ -64,7 +64,10 @@ The roster and lifecycle policy are planned, not implemented. Further UI feature
 - [x] Native render dependency graph and executable cached frame plan for shadows, opaque, bloom, composite and overlay
 - [x] Graph-driven GPU rendering verified on RTX 5070; all 173 local tests passed
 - [x] Explicit native Application lifecycle, ordered plugin hooks, bounded fixed updates, pause and reverse cleanup; input/world integration
-- [ ] Verify lifecycle and perform core readiness review before authoring-system plugin work
+- [x] v0.41 three-platform CI passed; Windows CI ran 180 all-feature tests
+- [x] Core readiness review of key native boundaries; see [review](docs/core-readiness.md)
+- [ ] Verify v0.42 native project model and headless asset-aware validation on all platforms
+- [ ] Verify lifecycle example on local hardware and complete integrated core acceptance before authoring-system plugin work
 - [ ] Multi-session lifecycle, durable history and asynchronous frame-safe transport
 - [ ] Fine-grained capability permissions, OS sandbox and extensible verification
 - [ ] Dynamic plugin creation and build/test integration

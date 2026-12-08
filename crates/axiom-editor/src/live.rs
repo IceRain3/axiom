@@ -5,39 +5,11 @@ use axiom_core::{Engine, Error, Plugin, PluginContext, Result, Services};
 use axiom_render::{
     environment::EnvironmentSettings, lighting::LightRig, postprocess::PostSettings,
 };
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
-#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Visual {
-    pub materials: BTreeMap<String, MaterialSettings>,
-    pub lighting: LightRig,
-    pub post: PostSettings,
-    pub environment: EnvironmentSettings,
-    pub shadows: bool,
-    pub local_enabled: bool,
-    pub normal_mapping: bool,
-}
-
-impl Visual {
-    pub fn validate(&self, assets: &BTreeMap<String, bool>) -> Result<()> {
-        self.lighting.validate()?;
-        self.post.validate()?;
-        self.environment.validate()?;
-        if self.materials.len() != assets.len() || self.materials.len() > axiom_assets::MAX_ASSETS {
-            return Err(Error("visual state does not match loaded assets".into()));
-        }
-        for (path, material) in &self.materials {
-            let normal = assets
-                .get(path)
-                .ok_or_else(|| Error(format!("unknown loaded asset: {path}")))?;
-            material.validate(*normal)?;
-        }
-        Ok(())
-    }
-}
+pub use axiom_project::Visual;
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]

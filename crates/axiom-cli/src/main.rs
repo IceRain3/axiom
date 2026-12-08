@@ -166,6 +166,36 @@ fn run(args: &[String]) -> CliResult<()> {
             return Ok(());
         }
     }
+    #[cfg(feature = "project")]
+    if let [command, mode, rest @ ..] = args {
+        if command == "project" {
+            use axiom_project::Project;
+            use std::path::Path;
+
+            match (mode.as_str(), rest) {
+                ("validate", [root, path]) => {
+                    let project = Project::load(Path::new(path))?;
+                    let assets = project.validate_assets(Path::new(root))?;
+                    println!(
+                        "{}",
+                        json!({"valid":true,"nodes":project.scene.nodes.len(),"assets":assets.len()})
+                    );
+                    return Ok(());
+                }
+                ("roundtrip", [root, source, target]) => {
+                    let project = Project::load(Path::new(source))?;
+                    let assets = project.validate_assets(Path::new(root))?;
+                    project.save_new(Path::new(target), &assets)?;
+                    println!("{}", json!({"saved": true}));
+                    return Ok(());
+                }
+                _ => return Err(
+                    "usage: axiom project validate <asset-root> <path> | axiom project roundtrip <asset-root> <source> <new-target>"
+                        .into(),
+                ),
+            }
+        }
+    }
     #[cfg(feature = "scene")]
     if let [command, mode, rest @ ..] = args {
         if command == "scene" {

@@ -135,3 +135,7 @@ The CPU graph compiler validates single-producer logical resource versions, impo
 ## Engine lifecycle (v0.41)
 
 Application owns a sealed Engine and drives optional native plugin lifecycle hooks. Start follows dependency-safe registration order, each fixed tick runs Input then Fixed, Frame runs once per host frame (even paused), and Stop cleans attempted starts in reverse order. Raw Engine users retain manual command execution; lifecycle hooks only run in Application. RuntimePlugin and InputPlugin register real typed fixed/input callbacks, sharing the same native 60 Hz interval. No automatic GUI, GPU or audio scheduling yet; existing desktop hosts remain separate. See [lifecycle.md](lifecycle.md).
+
+## Native project state (v0.42)
+
+`axiom-project` owns the existing version-1 authoring document, visual state, validation and explicit non-overwriting persistence. Editor APIs re-export the same types; no second copy of the authoritative model or file format is introduced. Its default dependencies use CPU-only render settings, game rules, scene, assets and animation; it requires neither desktop nor audio device, GPU or model. Hosts select paths and asset roots explicitly. The CLI project feature exposes local validation and roundtrip, not remote file access. This is authoring persistence, not a complete runtime checkpoint or packaged game format. See [project.md](project.md).
