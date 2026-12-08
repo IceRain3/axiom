@@ -1,5 +1,6 @@
 //! Discrete AABB sweep-and-prune and sequential linear contact impulses.
 use crate::joints::Constraint;
+use crate::geometry;
 use crate::{ccd, Body3d, ColliderShape, GRAVITY, MAX_ANGULAR_SPEED, MAX_POSITION, MAX_SPEED};
 use glam::{Quat, Vec3};
 
@@ -42,6 +43,9 @@ pub(crate) fn step_with_joints(bodies: &mut [Body3d], dt: f32, joints: &[Constra
             body.position = (Vec3::from_array(body.position) + velocity * dt).to_array();
         }
         keep_in_bounds(body);
+        if body.oriented_box() {
+            integrate_rotation(body, dt);
+        }
     }
 
     // One scratch allocation per tick; refreshed each solver iteration because
@@ -53,11 +57,8 @@ pub(crate) fn step_with_joints(bodies: &mut [Body3d], dt: f32, joints: &[Constra
         }
         order.clear();
         order.extend(bodies.iter().enumerate().map(|(i, body)| {
-            (
-                i,
-                body.position[0] - body.half_extents[0],
-                body.position[0] + body.half_extents[0],
-            )
+            let extent = geometry::world_extents(body).x;
+            (i, body.position[0] - extent, body.position[0] + extent)
         }));
         order.sort_unstable_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
         for (i, &(a, _, max_x)) in order.iter().enumerate() {
@@ -74,12 +75,17 @@ pub(crate) fn step_with_joints(bodies: &mut [Body3d], dt: f32, joints: &[Constra
 
     for body in bodies.iter_mut().filter(|body| body.inverse_mass > 0.0) {
         keep_in_bounds(body);
-        if let Some(angular) = &mut body.angular {
-            let delta = Quat::from_scaled_axis(Vec3::from_array(angular.velocity) * dt);
-            angular.orientation = (delta * Quat::from_array(angular.orientation))
-                .normalize()
-                .to_array();
+        if body.shape == ColliderShape::Sphere {
+            integrate_rotation(body, dt);
         }
+    }
+}
+
+fn integrate_rotation(body: &mut Body3d, dt: f32) {
+    if let Some(angular) = &mut body.angular {
+        let delta = Quat::from_scaled_axis(Vec3::from_array(angular.velocity) * dt);
+        angular.orientation = (delta * Quat::from_array(angular.orientation))
+            .normalize().to_array();
     }
 }
 
@@ -93,13 +99,68 @@ fn resolve(a: &mut Body3d, b: &mut Body3d) {
     let Some((normal, depth)) = contact(a, b) else {
         return;
     };
+    let oriented = a.oriented_box() || b.oriented_box();
+    let point = oriented.then(|| geometry::contact_point(a, b, normal));
     let weight_a = a.inverse_mass / mass;
     let weight_b = b.inverse_mass / mass;
     let correction = normal * depth;
     a.position = (pa - correction * weight_a).to_array();
     b.position = (pb + correction * weight_b).to_array();
 
-    resolve_velocity(a, b, normal, mass);
+    if let Some(point) = point {
+        resolve_at_point(a, b, normal, point, mass);
+    } else {
+        resolve_velocity(a, b, normal, mass);
+    }
+}
+
+fn surface_velocity(body: &Body3d, offset: Vec3) -> Vec3 {
+    Vec3::from_array(body.velocity) + body.angular.map_or(Vec3::ZERO, |angular| {
+        Vec3::from_array(angular.velocity).cross(offset)
+    })
+}
+
+fn angular_effect(body: &Body3d, offset: Vec3, axis: Vec3, weight: f32) -> f32 {
+    body.angular_response(offset.cross(axis), weight).cross(offset).dot(axis).max(0.0)
+}
+
+fn apply_change(body: &mut Body3d, offset: Vec3, change: Vec3, weight: f32) {
+    let angular_change = body.angular_response(offset.cross(change), weight);
+    body.velocity = clamp_velocity(Vec3::from_array(body.velocity) + change * weight).to_array();
+    if let Some(angular) = &mut body.angular {
+        angular.velocity = (Vec3::from_array(angular.velocity) + angular_change)
+            .clamp(Vec3::splat(-MAX_ANGULAR_SPEED), Vec3::splat(MAX_ANGULAR_SPEED)).to_array();
+    }
+}
+
+/// Single-point contact impulse for oriented shapes, using world inertia
+/// and recomputed tangential velocity after the normal impulse.
+fn resolve_at_point(a: &mut Body3d, b: &mut Body3d, normal: Vec3, point: Vec3, mass: f32) {
+    let ra = point - Vec3::from_array(a.position);
+    let rb = point - Vec3::from_array(b.position);
+    let wa = a.inverse_mass / mass;
+    let wb = b.inverse_mass / mass;
+    let relative = surface_velocity(b, rb) - surface_velocity(a, ra);
+    let speed = relative.dot(normal);
+    if speed >= 0.0 {
+        return;
+    }
+    let restitution = if speed.abs() > RESTITUTION_THRESHOLD { a.restitution.min(b.restitution) } else { 0.0 };
+    let effective = 1.0 + angular_effect(a, ra, normal, wa) + angular_effect(b, rb, normal, wb);
+    let normal_change = -(1.0 + restitution) * speed / effective;
+    apply_change(a, ra, -normal * normal_change, wa);
+    apply_change(b, rb, normal * normal_change, wb);
+    let relative = surface_velocity(b, rb) - surface_velocity(a, ra);
+    let tangent = relative - normal * relative.dot(normal);
+    let speed = tangent.length();
+    if speed > 1e-6 {
+        let tangent = tangent / speed;
+        let effective = 1.0 + angular_effect(a, ra, tangent, wa) + angular_effect(b, rb, tangent, wb);
+        let friction = (a.friction * b.friction).sqrt();
+        let change = tangent * (speed / effective).min(normal_change * friction);
+        apply_change(a, ra, change, wa);
+        apply_change(b, rb, -change, wb);
+    }
 }
 
 fn sweep_body(body: &mut Body3d, fixed_boxes: &[Body3d], dt: f32) {
@@ -237,6 +298,9 @@ fn resolve_angular_friction(
 // All normals point from A toward B, so the existing impulse/correction
 // convention remains identical for every shape pair.
 fn contact(a: &Body3d, b: &Body3d) -> Option<(Vec3, f32)> {
+    if a.oriented_box() || b.oriented_box() {
+        return geometry::oriented_contact(a, b, 0.0).filter(|(_, depth)| *depth > 0.0);
+    }
     let pa = Vec3::from_array(a.position);
     let pb = Vec3::from_array(b.position);
     let delta = pb - pa;

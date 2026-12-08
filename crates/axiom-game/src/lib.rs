@@ -141,6 +141,20 @@ impl GameSetup<'_> {
         Ok(())
     }
 
+    /// Opt in to body orientation using the authored world rotation.
+    /// Static boxes accept zero angular velocity; dynamic bodies rotate.
+    pub fn enable_body_rotation(&mut self, node: u32, velocity: [f32; 3]) -> Result<()> {
+        let id = self.entity_for_node(node).ok_or_else(|| Error("unknown body node".into()))?;
+        let (_, rotation, _) = self.scene.world_matrix(node)?.to_scale_rotation_translation();
+        let mut body = *self.world.components().column::<Body3d>(BODY_COMPONENT)?
+            .get(id).ok_or_else(|| Error("node has no authored body".into()))?;
+        body.angular = Some(axiom_physics::AngularMotion {
+            orientation: rotation.to_array(),
+            velocity,
+        });
+        self.world.insert_component(id, BODY_COMPONENT, body)
+    }
+
     /// Add a native center-distance constraint using authored node IDs.
     /// A joint is owned by an existing node and survives reset/session load.
     pub fn add_distance_joint(
@@ -564,8 +578,13 @@ impl Game {
                     if object.asset.is_none() {
                         matrix = Mat4::from_scale_rotation_translation(
                             Vec3::from_array(body.half_extents) * 2.0,
-                            glam::Quat::IDENTITY,
+                            body.orientation(),
                             Vec3::from_array(body.position),
+                        );
+                    } else if body.angular.is_some() {
+                        let scale = matrix.x_axis.truncate().length();
+                        matrix = Mat4::from_scale_rotation_translation(
+                            Vec3::splat(scale), body.orientation(), Vec3::from_array(body.position),
                         );
                     } else {
                         let [x, y, z] = body.position;

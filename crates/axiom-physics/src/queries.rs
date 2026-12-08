@@ -141,7 +141,8 @@ fn overlaps(origin: DVec3, radius: f64, body: &Body3d) -> bool {
     match body.shape {
         ColliderShape::Box => {
             let e = extents(body);
-            (relative - relative.clamp(-e, e)).length_squared() <= radius * radius
+            let local = body.orientation().as_dquat().conjugate() * relative;
+            (local - local.clamp(-e, e)).length_squared() <= radius * radius
         }
         ColliderShape::Sphere => relative.length_squared() <= (radius + extents(body).x).powi(2),
     }
@@ -212,7 +213,11 @@ fn cast(
         } else {
             match body.shape {
                 ColliderShape::Sphere => ray_sphere(relative, dir, radius + extents(body).x),
-                ColliderShape::Box if radius == 0.0 => ray_box(relative, dir, extents(body)),
+                ColliderShape::Box if radius == 0.0 => {
+                    let rotation = body.orientation().as_dquat();
+                    ray_box(rotation.conjugate() * relative, rotation.conjugate() * dir, extents(body))
+                        .map(|(distance, normal)| (distance, rotation * normal))
+                }
                 ColliderShape::Box => ccd::sweep_sphere_box(
                     origin.as_vec3(),
                     (dir * f64::from(distance)).as_vec3(),

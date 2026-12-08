@@ -1,8 +1,9 @@
-//! Box and sphere physics with optional sphere angular dynamics, independent of graphics and agents.
+//! Box and sphere physics with optional angular dynamics, independent of graphics and agents.
 #![forbid(unsafe_code)]
 
 mod ccd;
 pub mod contacts;
+mod geometry;
 pub mod joints;
 pub mod queries;
 mod solver;
@@ -19,7 +20,7 @@ pub(crate) const MAX_SPEED: f32 = 200.0;
 pub(crate) const MAX_POSITION: f32 = 1e6;
 pub const MAX_ANGULAR_SPEED: f32 = 200.0;
 
-/// Axis-aligned boxes and spheres. Sphere half_extents must all equal the radius.
+/// Boxes (oriented with angular state) and spheres. Sphere extents equal the radius.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ColliderShape {
@@ -35,7 +36,7 @@ impl ColliderShape {
 }
 
 /// World-space angular velocity (rad/s) and unit quaternion (x, y, z, w).
-/// Available only on dynamic solid spheres.
+/// Dynamic spheres/boxes support rotation; static boxes permit fixed orientation.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AngularMotion {
@@ -119,7 +120,7 @@ pub struct Body3d {
     pub shape: ColliderShape,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub angular: Option<AngularMotion>,
-    /// Opt-in sweep against static axis-aligned boxes (dynamic spheres only).
+    /// Opt-in sweep against static boxes (dynamic spheres only).
     #[serde(default, skip_serializing_if = "is_false")]
     pub ccd: bool,
     #[serde(default, skip_serializing_if = "CollisionFilter::is_default")]
@@ -171,6 +172,37 @@ impl Body3d {
         }
     }
 
+    pub fn rotating_box(position: [f32; 3], half_extents: [f32; 3]) -> Self {
+        Self {
+            angular: Some(AngularMotion::default()),
+            ..Self::dynamic(position, half_extents)
+        }
+    }
+
+    pub fn fixed_oriented_box(
+        position: [f32; 3],
+        half_extents: [f32; 3],
+        orientation: [f32; 4],
+    ) -> Result<Self> {
+        let body = Self {
+            angular: Some(AngularMotion {
+                orientation,
+                ..Default::default()
+            }),
+            ..Self::fixed(position, half_extents)
+        };
+        body.validate()?;
+        Ok(body)
+    }
+
+    pub fn orientation(&self) -> Quat {
+        self.angular.map_or(Quat::IDENTITY, |state| Quat::from_array(state.orientation).normalize())
+    }
+
+    pub(crate) fn oriented_box(&self) -> bool {
+        self.shape == ColliderShape::Box && self.angular.is_some()
+    }
+
     pub fn fixed_sphere(position: [f32; 3], radius: f32) -> Self {
         Self {
             inverse_mass: 0.0,
@@ -205,8 +237,10 @@ impl Body3d {
             return Err(Error("CCD requires a dynamic sphere".into()));
         }
         if let Some(angular) = self.angular {
-            if self.shape != ColliderShape::Sphere || self.inverse_mass == 0.0 {
-                return Err(Error("angular motion requires a dynamic sphere".into()));
+            if self.inverse_mass == 0.0
+                && (self.shape != ColliderShape::Box || angular.velocity != [0.0; 3])
+            {
+                return Err(Error("static angular state requires a stationary box".into()));
             }
             angular.validate()?;
         }
@@ -214,13 +248,36 @@ impl Body3d {
     }
 
     /// Inverse moment of inertia of a uniform solid sphere, 5/(2*m*r^2).
-    /// Disabled rotation has zero inverse inertia.
+    /// Disabled rotation and boxes have no scalar sphere inertia; use
+    /// inverse_inertia_vector for the full world-space response.
     pub fn inverse_inertia(&self) -> f32 {
-        if self.angular.is_some() {
+        if self.angular.is_some() && self.shape == ColliderShape::Sphere {
             2.5 * self.inverse_mass / self.half_extents[0].powi(2)
         } else {
             0.0
         }
+    }
+
+    /// Apply the world-space inverse inertia tensor to a torque vector.
+    pub fn inverse_inertia_vector(&self, torque: Vec3) -> Vec3 {
+        self.angular_response(torque, self.inverse_mass)
+    }
+
+    pub(crate) fn angular_response(&self, torque: Vec3, inverse_mass: f32) -> Vec3 {
+        if self.angular.is_none() || inverse_mass == 0.0 {
+            return Vec3::ZERO;
+        }
+        let e = Vec3::from_array(self.half_extents);
+        if self.shape == ColliderShape::Sphere {
+            return torque * (2.5 * inverse_mass / e.x.powi(2));
+        }
+        let rotation = self.orientation();
+        let diagonal = Vec3::new(
+            3.0 * inverse_mass / (e.y * e.y + e.z * e.z),
+            3.0 * inverse_mass / (e.x * e.x + e.z * e.z),
+            3.0 * inverse_mass / (e.x * e.x + e.y * e.y),
+        );
+        rotation * ((rotation.conjugate() * torque) * diagonal)
     }
 
     pub fn apply_angular_impulse(&mut self, impulse: [f32; 3]) -> Result<()> {
@@ -228,14 +285,17 @@ impl Body3d {
         if impulse.iter().any(|v| !v.is_finite() || v.abs() > 1e6) {
             return Err(Error("invalid angular impulse".into()));
         }
+        if self.inverse_mass == 0.0 {
+            return Err(Error("cannot apply angular impulse to a static body".into()));
+        }
         let mut next = *self;
-        let inertia = next.inverse_inertia();
+        let change = next.inverse_inertia_vector(Vec3::from_array(impulse));
         let angular = next
             .angular
             .as_mut()
             .ok_or_else(|| Error("angular motion is disabled".into()))?;
         angular.velocity =
-            (Vec3::from_array(angular.velocity) + Vec3::from_array(impulse) * inertia).to_array();
+            (Vec3::from_array(angular.velocity) + change).to_array();
         next.validate()?;
         *self = next;
         Ok(())
@@ -256,8 +316,8 @@ impl Body3d {
                 "velocity": vector(-MAX_SPEED, MAX_SPEED),
                 "half_extents": vector(0.005, 500.0),
                 "shape": {"type": "string", "enum": ["box", "sphere"], "default": "box", "description": "Sphere requires all half_extents equal to its radius."},
-                "angular": {"anyOf": [{"type":"null"}, {"type":"object", "additionalProperties":false, "required":["orientation","velocity"], "properties":{"orientation":{"type":"array","minItems":4,"maxItems":4,"items":{"type":"number","minimum":-1.001,"maximum":1.001}}, "velocity":vector(-MAX_ANGULAR_SPEED, MAX_ANGULAR_SPEED)}}], "description":"Optional rotation for dynamic solid spheres; quaternion XYZW must be unit length."},
-                "ccd": {"type":"boolean","default":false,"description":"Sweep dynamic spheres against static axis-aligned boxes."},
+                "angular": {"anyOf": [{"type":"null"}, {"type":"object", "additionalProperties":false, "required":["orientation","velocity"], "properties":{"orientation":{"type":"array","minItems":4,"maxItems":4,"items":{"type":"number","minimum":-1.001,"maximum":1.001}}, "velocity":vector(-MAX_ANGULAR_SPEED, MAX_ANGULAR_SPEED)}}], "description":"Optional rotation for dynamic spheres/boxes and fixed orientation for static boxes; quaternion XYZW must be unit length."},
+                "ccd": {"type":"boolean","default":false,"description":"Sweep dynamic spheres against static boxes."},
                 "collision": CollisionFilter::schema(),
                 "inverse_mass": {"type": "number", "minimum": 0, "maximum": 1000},
                 "restitution": {"type": "number", "minimum": 0, "maximum": 1},
@@ -375,7 +435,7 @@ impl Plugin for PhysicsPlugin {
         )?;
         context.command(
             "angular_impulse",
-            "Apply a world-space angular impulse to a rotation-enabled dynamic sphere.",
+            "Apply a world-space angular impulse to a rotation-enabled dynamic body.",
             json!({"type": "object", "additionalProperties": false, "required": ["id", "impulse"],
                 "properties": {"id": {"type": "integer", "minimum": 1, "maximum": u32::MAX},
                     "impulse": {"type": "array", "minItems": 3, "maxItems": 3,
@@ -503,7 +563,7 @@ mod tests {
         let old = sphere;
         assert!(sphere.apply_angular_impulse([0.0, 1000.0, 0.0]).is_err());
         assert_eq!(sphere, old);
-        sphere.shape = ColliderShape::Box;
+        sphere.inverse_mass = 0.0;
         assert!(sphere.validate().is_err());
         sphere = old;
         sphere.inverse_mass = 0.0;

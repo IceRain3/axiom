@@ -1,4 +1,4 @@
-//! Swept sphere vs static AABB, with exact rounded edges/corners rather than
+//! Swept sphere vs static box in local space, with rounded edges/corners rather than
 //! treating the expanded AABB as a solid obstacle.
 use crate::Body3d;
 use glam::{DVec3, Vec3};
@@ -11,8 +11,9 @@ pub(crate) fn sweep_sphere_box(
     radius: f32,
     obstacle: &Body3d,
 ) -> Option<(f32, Vec3)> {
-    let origin = start.as_dvec3() - Vec3::from_array(obstacle.position).as_dvec3();
-    let delta = displacement.as_dvec3();
+    let rotation = obstacle.orientation().as_dquat();
+    let origin = rotation.conjugate() * (start.as_dvec3() - Vec3::from_array(obstacle.position).as_dvec3());
+    let delta = rotation.conjugate() * displacement.as_dvec3();
     let extents = Vec3::from_array(obstacle.half_extents).as_dvec3();
     let radius = f64::from(radius);
     let radius2 = radius * radius;
@@ -84,7 +85,7 @@ pub(crate) fn sweep_sphere_box(
         let outward = point - point.clamp(-extents, extents);
         let length = outward.length();
         if length > 0.0 && outward.dot(delta) < 0.0 {
-            return Some((t as f32, (outward / length).as_vec3()));
+            return Some((t as f32, (rotation * (outward / length)).as_vec3()));
         }
     }
     None

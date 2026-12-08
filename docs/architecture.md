@@ -207,3 +207,7 @@ Optional native source import preserves indexed geometry, source joint weights a
 ## Native distance joints (v0.61)
 
 Optional distance constraints are typed ECS data; the existing physics system resolves live endpoint IDs and projects center-distance and radial velocity alongside the contact iterations. No replacement physics runtime or required dependency. GameSetup exposes authored-node attachment; checkpoints and session state use the same component contract.
+
+## Oriented box physics (v0.62)
+
+Opt-in box angular state extends the existing native solver to oriented broadphase/narrowphase and world-space tensor response. The same orientation is used for queries, static-box sphere CCD, sampled contacts and optional game render transforms. Legacy AABB behavior remains the default. Single-point contact approximation and missing manifold/continuous dynamic-body support are documented limits.

@@ -236,3 +236,8 @@ The roster, replacement contracts and lifecycle policy are planned, not implemen
 ## Native distance joints (v0.61)
 - [x] Opt-in bounded typed center-distance joints solved alongside contact iterations; authored-node setup, checkpoint and session persistence.
 - [ ] General oriented bodies, joint anchors/hinges, continuous constraint collision and production-scale solver convergence.
+
+## Oriented box physics (v0.62)
+- [x] Opt-in static/dynamic box orientation, 15-axis SAT, sphere/box local-space contacts, tensor inertia and approximate single-point angular impulses.
+- [x] Consistent broadphase, spatial queries, static-box sphere CCD, contact tracking and native game render orientation.
+- [ ] Persistent multi-point manifolds, angular joint anchors, dynamic-shape CCD, gyroscopic integration, sleep and production-scale solver hardening.

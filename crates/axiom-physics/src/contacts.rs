@@ -145,7 +145,7 @@ impl ContactTracker {
             }
             body.validate()?;
             let x = f64::from(body.position[0]);
-            let extent = f64::from(body.half_extents[0]);
+            let extent = f64::from(crate::geometry::world_extents(body).x);
             self.order.push((id, x - extent, x + extent));
         }
         self.order
@@ -214,6 +214,9 @@ impl ContactTracker {
 }
 
 fn touching(a: &Body3d, b: &Body3d, tolerance: f64) -> bool {
+    if a.oriented_box() || b.oriented_box() {
+        return crate::geometry::oriented_contact(a, b, tolerance as f32).is_some();
+    }
     let relative =
         Vec3::from_array(a.position).as_dvec3() - Vec3::from_array(b.position).as_dvec3();
     let ea = Vec3::from_array(a.half_extents).as_dvec3();
