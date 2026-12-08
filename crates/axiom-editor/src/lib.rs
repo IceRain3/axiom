@@ -8,9 +8,9 @@ pub mod appearance;
 #[cfg(feature = "desktop")]
 pub mod live;
 #[cfg(feature = "desktop")]
-pub mod live_scene;
-#[cfg(feature = "desktop")]
 pub mod live_game;
+#[cfg(feature = "desktop")]
+pub mod live_scene;
 #[cfg(feature = "desktop")]
 pub mod project;
 

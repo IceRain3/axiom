@@ -4,8 +4,8 @@ use super::Desktop;
 use axiom_core::{Engine, Error, Result};
 use axiom_editor::{
     live::{self, LiveState},
-    live_scene::SceneState,
     live_game::GameState,
+    live_scene::SceneState,
     Editor,
 };
 use serde::Deserialize;
@@ -174,9 +174,20 @@ impl Desktop {
             ));
             state.assets = self.assets.keys().cloned().collect();
             state.editable = editable;
-            control.engine.services_mut().get_mut::<GameState>().expect("game state").rules = self.rules.take();
+            control
+                .engine
+                .services_mut()
+                .get_mut::<GameState>()
+                .expect("game state")
+                .rules = self.rules.take();
             let reply = dispatch(&mut control.engine, envelope.request);
-            self.rules = control.engine.services_mut().get_mut::<GameState>().expect("game state").rules.take();
+            self.rules = control
+                .engine
+                .services_mut()
+                .get_mut::<GameState>()
+                .expect("game state")
+                .rules
+                .take();
             self.editor = control
                 .engine
                 .services_mut()
