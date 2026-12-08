@@ -110,3 +110,8 @@ The animation subsystem now provides a Scene-dependent headless plugin and expli
 ## Native input (v0.36)
 
 axiom-input maps host-defined normalized control slots into named actions. Raw events stage values; explicit sample computes one input tick and edge flags without allocations or serialization. Game logic consumes signed axes independently of physical keys. The desktop collect example adapts WASD into this API; editor preview and older hosts can still use the legacy digital Game::step interface. The reflected InputPlugin provides the same typed state through commands. No OS-level input injection or global input hook. See [input.md](input.md).
+
+
+## Native game audio binding (v0.37)
+
+The optional game audio module connects typed simulation observations to a prepared mixer. Live node coordinates and script events drive exclusive looping emitters and one-shot cues, and reset epochs rearm the bindings. The adapter runs independently of rendering, GUI and devices, with no serialization or allocation in valid sync or mixing. Hardware integration and persistent authoring data remain future work. See [audio.md](audio.md).

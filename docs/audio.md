@@ -36,3 +36,15 @@ Example persistent JSONL requests:
 ```
 
 Headless service and real device adapter are separate mixer owners in this milestone; CLI commands do not control the demo's device stream. No LLM is required. Tests cover WAV conversion, generated tone bounds, interpolation, looping, spatial pan, scene transform resolution and reflected control. Hardware output must be verified manually.
+
+
+## v0.37 native game audio
+
+The optional axiom-game audio feature adds GameAudio, a headless bridge from one Game instance to its own prepared Mixer. The host supplies clips and typed Emitter (slot, clip, node, gain, range) and Cue (slot, clip, rule, gain) bindings. Slots are exclusive, clips must exist, total bindings <=32. Looping spatial emitters follow Game::node_position, including live physics; removed nodes stop their voices. The listener follows the player using the existing default world +X right axis. Newly observed named script events trigger nonspatial one-shot cues; repeated sync does not replay them. Construction skips historical events; cues with unknown rule names are inert. Legacy pickup games have no script events. Game::reset increments a reset epoch, and sync stops old voices, restarts surviving emitters and processes new events since the reset. A GameAudio instance must be used with the same Game throughout its lifetime; reconstruct it for another Game. Multiple events matching one cue in a single sync coalesce. No gain smoothing, spatial cue position, persistent audio authoring format or per-frame device synchronization yet.
+
+Call sync at a simulation boundary; valid sync uses a fixed command array with no allocations, then render into caller-owned PCM frames at the mixer's rate. It does not change the Game, and source position validation precedes mixer updates. It is not a device callback and performs no I/O. The existing CPAL output adapter still owns a separate mixer; hardware integration of this bridge is future work. The core game without feature audio requires no audio crate. No new external dependencies. The axiom-input dependency is now dev-only for the collect example.
+
+```powershell
+cargo run -p axiom-game --features audio --release --example game_audio
+````
+The headless example uses bundled gate rules, generated tones, and 800 stereo frames per tick at 48 kHz. At tick 0 the key emitter starts, tick 13 stops the removed key and plays its cue, tick 83 plays the exit cue, then reset restarts the emitter. Peaks are calculated from actual mixed samples; no sound is sent to speakers by this example.

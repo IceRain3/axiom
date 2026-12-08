@@ -1,6 +1,8 @@
 //! Instantiate an authoring scene into a headless, fixed-step game world.
 #![forbid(unsafe_code)]
 
+#[cfg(feature = "audio")]
+pub mod audio;
 pub mod probe;
 pub mod script;
 use script::{Event, Program, Script};
@@ -106,6 +108,7 @@ pub struct Game {
     entities: BTreeMap<u32, u32>,
     player: u32,
     checkpoint: u32,
+    reset_epoch: u64,
     pickup_count: usize,
     script: Option<Script>,
 }
@@ -192,6 +195,7 @@ impl Game {
             entities,
             player,
             checkpoint,
+            reset_epoch: 0,
             pickup_count: pickups.len(),
             script,
         })
@@ -203,6 +207,24 @@ impl Game {
 
     pub fn entity_for_node(&self, node: u32) -> Option<u32> {
         self.entities.get(&node).copied()
+    }
+
+    /// Number of successful resets of this game instance.
+    pub fn reset_epoch(&self) -> u64 {
+        self.reset_epoch
+    }
+
+    /// Current world-space position, including live physics and invisible
+    /// scene nodes. Removed nodes return None.
+    pub fn node_position(&self, node: u32) -> Option<[f32; 3]> {
+        let entity = self.entity_for_node(node)?;
+        self.world.get(entity).ok()?;
+        let bodies = self.world.components().column::<Body3d>(BODY_COMPONENT).ok()?;
+        if let Some(body) = bodies.get(entity) {
+            return Some(body.position);
+        }
+        self.objects.iter().find(|object| object.node == node)
+            .map(|object| object.matrix.w_axis.truncate().to_array())
     }
 
     pub fn player_position(&self) -> [f32; 3] {
@@ -246,7 +268,9 @@ impl Game {
     }
 
     pub fn reset(&mut self) -> Result<()> {
+        let next_epoch = self.reset_epoch.checked_add(1).ok_or_else(|| Error("game reset epoch exhausted".into()))?;
         self.world.rollback(self.checkpoint)?;
+        self.reset_epoch = next_epoch;
         if let Some(script) = &mut self.script {
             script.reset();
         }

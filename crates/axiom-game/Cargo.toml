@@ -7,11 +7,12 @@ repository.workspace = true
 
 [features]
 default = []
+audio = ["dep:axiom-audio"]
 desktop = ["dep:axiom-assets", "dep:axiom-render", "dep:winit", "dep:pollster"]
 
 [dependencies]
 axiom-core.workspace = true
-axiom-input.workspace = true
+axiom-audio = { workspace = true, optional = true }
 axiom-runtime.workspace = true
 axiom-physics.workspace = true
 axiom-scene.workspace = true
@@ -26,3 +27,10 @@ pollster = { version = "0.4", optional = true }
 [[example]]
 name = "collect"
 required-features = ["desktop"]
+
+[dev-dependencies]
+axiom-input.workspace = true
+
+[[example]]
+name = "game_audio"
+required-features = ["audio"]

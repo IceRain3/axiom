@@ -54,7 +54,9 @@ The roster and lifecycle policy are planned, not implemented. Further UI feature
 - [x] Headless animation clip registration, explicit playback control, read-only pose sampling and CLI adapter
 - [x] Animation sampling matched expected world poses on Windows; all 151 tests passed
 - [x] Native action input with signed analog values, tick edges, validated remapping and reflected commands
-- [ ] Verify action input and desktop game adapter; continue core readiness work
+- [x] Input action demo matched all tick states, all 157 tests passed, desktop collect launched on RTX 5070
+- [x] Native game audio bindings for live positions, removed emitters, script event cues and reset epochs
+- [ ] Verify native game audio; connect device output and continue core readiness work
 - [ ] Multi-session lifecycle, durable history and asynchronous frame-safe transport
 - [ ] Fine-grained capability permissions, OS sandbox and extensible verification
 - [ ] Dynamic plugin creation and build/test integration
