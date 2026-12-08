@@ -191,3 +191,7 @@ Native ContactTracker observes bounded touching pairs and deterministic Begin/St
 ## Native world persistence (v0.57)
 
 World state export/import is explicit control-plane I/O. The versioned JSON contains entity and component dense order, tick, ID high-water mark, schema descriptors and native system names. Restore uses the receiving host's existing typed storage constructors, validators and function pointers, publishing only a completely validated candidate. No executable code or dynamic registration is loaded. Existing world checkpoints and cached handles must be treated as invalid after successful replacement. See [world-state.md](world-state.md).
+
+## Game session persistence (v0.58)
+
+The native host validates saved ECS, rule progression and pose against the same authored definition, then publishes them together while retaining its original reset checkpoint. Input debt is cleared; contact and audio adapters rebase at the game discontinuity epoch. This is a fixed-topology game session contract, not arbitrary plugin service persistence.

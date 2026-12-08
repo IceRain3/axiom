@@ -83,10 +83,10 @@ impl Bindings {
         let mut used = [false; MAX_VOICES];
         for emitter in &emitters {
             reserve(&mut used, emitter.slot, emitter.clip, mixer.clip_count())?;
-            let position = game
-                .node_position(emitter.node)
-                .ok_or_else(|| Error("missing emitter node".into()))?;
-            emitter.source(position).validate()?;
+            if game.entity_for_node(emitter.node).is_none() {
+                return Err(Error("missing emitter node".into()));
+            }
+            emitter.source(game.node_position(emitter.node).unwrap_or([0.0; 3])).validate()?;
         }
         for cue in &cues {
             reserve(&mut used, cue.slot, cue.clip, mixer.clip_count())?;
@@ -108,7 +108,7 @@ impl Bindings {
     /// device enqueue can retry this update on the next host boundary.
     fn prepare(&self, game: &Game) -> Result<Prepared> {
         let reset = self.epoch != game.reset_epoch();
-        let cursor = if reset { 0 } else { self.cursor };
+        let cursor = if reset { game.event_baseline() } else { self.cursor };
         let events = game
             .events()
             .get(cursor..)

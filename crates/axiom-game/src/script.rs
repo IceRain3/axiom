@@ -45,7 +45,8 @@ pub enum Action {
     Win,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Event {
     pub tick: u64,
     pub rule: String,
@@ -118,6 +119,7 @@ impl Program {
     }
 }
 
+#[derive(Clone)]
 pub(crate) struct Script {
     program: Program,
     positions: BTreeMap<u32, Vec3>,
@@ -165,6 +167,43 @@ impl Script {
         self.events.clear();
         self.score = 0;
         self.won = false;
+    }
+
+    /// Reconstruct one-shot rule state from the ordered event history.
+    /// Historical proximity is not replayed; rule/score/order consistency
+    /// is checked against the trusted authored program.
+    pub(crate) fn restore_events(&mut self, events: Vec<Event>, tick: u64) -> Result<BTreeSet<u32>> {
+        if events.len() > self.program.rules.len() {
+            return Err(Error("saved rule history exceeds program".into()));
+        }
+        self.reset();
+        let mut removed = BTreeSet::new();
+        let mut last = (0, 0);
+        for event in events {
+            let index = self.program.rules.iter().position(|rule| rule.name == event.rule)
+                .ok_or_else(|| Error("unknown saved rule".into()))?;
+            let rule = &self.program.rules[index];
+            if event.tick == 0 || event.tick > tick || (event.tick, index) <= last
+                || self.fired[index] || self.won || self.score < rule.min_score
+                || matches!(rule.when, Trigger::AfterTicks { ticks } if event.tick < ticks)
+            {
+                return Err(Error("invalid saved rule progression".into()));
+            }
+            for action in &rule.actions {
+                match *action {
+                    Action::Remove { node } => { removed.insert(node); }
+                    Action::AddScore { amount } => self.score = (self.score + amount).min(self.program.target),
+                    Action::Win => self.won = true,
+                }
+            }
+            if event.score != self.score || event.won != self.won {
+                return Err(Error("saved rule score or victory mismatch".into()));
+            }
+            self.fired[index] = true;
+            last = (event.tick, index);
+            self.events.push(event);
+        }
+        Ok(removed)
     }
 
     pub(crate) fn step(

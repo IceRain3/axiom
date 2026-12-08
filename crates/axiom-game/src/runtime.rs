@@ -241,6 +241,48 @@ impl GameRuntime {
         self.resume()
     }
 
+    /// Persist the game data; application and input counters are host-local.
+    pub fn save_session_new(&self, path: &std::path::Path) -> Result<()> {
+        self.require_active()?;
+        self.game().save_session_new(path)
+    }
+
+    pub fn encode_session(&self) -> Result<Vec<u8>> {
+        self.require_active()?;
+        self.game().encode_session()
+    }
+
+    pub fn restore_session(&mut self, bytes: &[u8]) -> Result<()> {
+        self.require_active()?;
+        self.app.engine_mut().services_mut().get_mut::<Game>()
+            .expect("registered game").restore_session(bytes)?;
+        self.finish_session_load()
+    }
+
+    pub fn load_session(&mut self, path: &std::path::Path) -> Result<()> {
+        self.require_active()?;
+        self.app.engine_mut().services_mut().get_mut::<Game>()
+            .expect("registered game").load_session(path)?;
+        self.finish_session_load()
+    }
+
+    fn require_active(&self) -> Result<()> {
+        if !matches!(self.state(), ApplicationState::Running | ApplicationState::Paused) {
+            return Err(Error("game runtime is not active".into()));
+        }
+        Ok(())
+    }
+
+    fn finish_session_load(&mut self) -> Result<()> {
+        // Clear clock debt while preserving the previous pause state.
+        if self.state() == ApplicationState::Running {
+            self.pause()?;
+            self.resume()?;
+        }
+        self.input_mut().reset_controls();
+        Ok(())
+    }
+
     pub fn shutdown(&mut self) -> Result<()> {
         self.app.shutdown()
     }

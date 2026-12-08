@@ -64,6 +64,24 @@ impl World {
     /// No native type registration or code execution is driven by the file.
     /// Successful replacement invalidates old entity handles and checkpoints.
     pub fn restore_state(&mut self, bytes: &[u8]) -> Result<()> {
+        *self = self.decode_candidate(bytes)?;
+        Ok(())
+    }
+
+    /// Prepare a detached candidate using the same native registrations,
+    /// retaining one explicitly selected reset checkpoint. The host can
+    /// validate cross-service invariants before replacing its live world.
+    pub fn restored_with_checkpoint(&self, bytes: &[u8], checkpoint: u32) -> Result<Self> {
+        let baseline = self
+            .checkpoints
+            .get(&checkpoint)
+            .ok_or_else(|| Error("unknown retained checkpoint".into()))?;
+        let mut candidate = self.decode_candidate(bytes)?;
+        candidate.checkpoints.insert(checkpoint, baseline.clone());
+        Ok(candidate)
+    }
+
+    fn decode_candidate(&self, bytes: &[u8]) -> Result<Self> {
         if bytes.len() > MAX_STATE_BYTES {
             return Err(Error("world state exceeds byte limit".into()));
         }
@@ -90,14 +108,16 @@ impl World {
             }
         }
         let components = self.components.import_state(state.columns, &indices)?;
-        self.entities = state.entities;
-        self.indices = indices;
-        self.components = components;
-        self.tick = state.tick;
-        // Never recycle IDs allocated by the receiving world.
-        self.next_id = self.next_id.max(state.next_id);
-        self.checkpoints.clear();
-        Ok(())
+        Ok(Self {
+            entities: state.entities,
+            indices,
+            components,
+            tick: state.tick,
+            next_id: self.next_id.max(state.next_id),
+            systems: self.systems.clone(),
+            checkpoints: Default::default(),
+            next_checkpoint: self.next_checkpoint,
+        })
     }
 
     /// Save a new file without replacing an existing file.

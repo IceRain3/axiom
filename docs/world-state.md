@@ -9,3 +9,5 @@ Limits: 64 MiB serialized bytes, existing 100k entity limit and 1 million compon
 This is not a complete GameRuntime save: authored scene, script progression, animation/audio/contact/input state, application clock and external plugin state are outside this format. A host should coordinate these contracts before offering in-game load.
 
 Tests verify native typed data, dense order, continued system execution, ID nonreuse, checkpoint invalidation and atomic rejection of malformed or incompatible state.
+
+The game crate now uses World::restored_with_checkpoint to build an independent validated candidate retaining one host-selected baseline. GameRuntime session persistence coordinates the authored game, script, pose and discontinuity state; see [game.md](game.md). The raw World format itself is unchanged.

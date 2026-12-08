@@ -8,6 +8,7 @@ pub mod desktop;
 pub mod probe;
 pub mod runtime;
 pub mod script;
+mod session;
 use script::{Event, Program, Script};
 
 use axiom_animation::{Clip, RuntimePose};
@@ -189,6 +190,9 @@ pub struct Game {
     player: u32,
     checkpoint: u32,
     reset_epoch: u64,
+    event_baseline: usize,
+    session_definition: serde_json::Value,
+    body_entities: BTreeSet<u32>,
     pickup_count: usize,
     script: Option<Script>,
     animation: Option<RuntimePose>,
@@ -289,6 +293,13 @@ impl Game {
             animation: &mut animation,
             contacts: &mut contacts,
         })?;
+        let session_definition = serde_json::json!({
+            "scene": scene.document(),
+            "rules": rules,
+            "animation": animation.as_ref().map(RuntimePose::clip),
+            "contacts": contacts.as_ref().map(ContactTracker::config),
+        });
+        let body_entities = specs.keys().map(|node| entities[node]).collect();
         let checkpoint = world.checkpoint()?;
         Ok(Self {
             world,
@@ -297,6 +308,9 @@ impl Game {
             player,
             checkpoint,
             reset_epoch: 0,
+            event_baseline: 0,
+            session_definition,
+            body_entities,
             pickup_count: pickups.len(),
             script,
             animation,
@@ -319,9 +333,14 @@ impl Game {
         self.entities.get(&node).copied()
     }
 
-    /// Number of successful resets of this game instance.
+    /// Number of successful resets and session replacements of this game instance.
     pub fn reset_epoch(&self) -> u64 {
         self.reset_epoch
+    }
+
+    #[cfg(feature = "audio")]
+    pub(crate) fn event_baseline(&self) -> usize {
+        self.event_baseline
     }
 
     /// Current world-space position, including live physics and invisible
@@ -408,6 +427,7 @@ impl Game {
         }
         self.world.rollback(self.checkpoint)?;
         self.reset_epoch = next_epoch;
+        self.event_baseline = 0;
         if let Some(script) = &mut self.script {
             script.reset();
         }

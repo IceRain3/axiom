@@ -5,6 +5,7 @@ use axiom_scene::{Scene, Transform};
 use glam::Mat4;
 use std::collections::BTreeMap;
 
+#[derive(Clone)]
 struct NodeBinding {
     local: Transform,
     parent: Option<usize>,
@@ -14,6 +15,7 @@ struct NodeBinding {
 
 /// Owns the playback clock, immutable authored topology and two preallocated
 /// matrix buffers. Sampling never clones a scene or rebuilds an ID map.
+#[derive(Clone)]
 pub struct RuntimePose {
     player: Player,
     nodes: Vec<NodeBinding>,
@@ -56,6 +58,10 @@ impl RuntimePose {
         };
         result.evaluate()?;
         Ok(result)
+    }
+
+    pub fn clip(&self) -> &Clip {
+        self.player.clip()
     }
 
     pub fn time(&self) -> f32 {

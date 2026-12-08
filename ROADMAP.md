@@ -219,3 +219,8 @@ The roster, replacement contracts and lifecycle policy are planned, not implemen
 ## Native world persistence (v0.57)
 - [x] Bounded versioned world state export, transactional restore against trusted registrations, dense order and monotonic entity ID watermark preservation.
 - [ ] Complete game-level save contracts for rules, animation, input, and optional plugin services; migration/version identity policy remains open.
+
+## Game session persistence (v0.58)
+- [x] Transactional session data load, authored compatibility checks, retained reset baseline, one-shot rule state, animation time and native ECS data.
+- [x] Rebase contact and audio observation, clear staged input and clock debt.
+- [ ] Desktop save slot UX, arbitrary plugin service state and migration policy.

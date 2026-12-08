@@ -91,6 +91,22 @@ impl ContactTracker {
         })
     }
 
+    pub fn config(&self) -> ContactConfig {
+        self.config
+    }
+
+    /// Establish a fresh observation baseline after loading a session.
+    /// No historical Begin/End events are delivered to the host.
+    pub fn rebase(&mut self, world: &World) -> Result<()> {
+        let mut candidate = Self::new(self.config)?;
+        if world.tick() > 0 {
+            candidate.sample(world)?;
+            candidate.events.clear();
+        }
+        *self = candidate;
+        Ok(())
+    }
+
     pub fn tick(&self) -> Option<u64> {
         self.tick
     }
