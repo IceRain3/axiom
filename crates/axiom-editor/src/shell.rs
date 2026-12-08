@@ -104,31 +104,59 @@ impl ProjectSession {
 
     /// Select a real resource without opening, parsing or executing it.
     pub fn select_file(&mut self, relative: &Path) -> Result<()> {
-        if relative.as_os_str().is_empty() || relative.components().any(|part| !matches!(part, std::path::Component::Normal(_))) {
+        if relative.as_os_str().is_empty()
+            || relative
+                .components()
+                .any(|part| !matches!(part, std::path::Component::Normal(_)))
+        {
             return Err(Error("expected a relative resource path".into()));
         }
-        let canonical = self.root.join(relative).canonicalize().map_err(|error| Error(error.to_string()))?;
-        let relative_path = canonical.strip_prefix(&self.root).map_err(|_| Error("resource is outside project root".into()))?.to_path_buf();
-        let metadata = canonical.metadata().map_err(|error| Error(error.to_string()))?;
+        let canonical = self
+            .root
+            .join(relative)
+            .canonicalize()
+            .map_err(|error| Error(error.to_string()))?;
+        let relative_path = canonical
+            .strip_prefix(&self.root)
+            .map_err(|_| Error("resource is outside project root".into()))?
+            .to_path_buf();
+        let metadata = canonical
+            .metadata()
+            .map_err(|error| Error(error.to_string()))?;
         if !metadata.is_file() {
             return Err(Error("resource is not a regular file".into()));
         }
         self.selected = None;
-        self.selected_file = Some(FileSelection { relative_path, size: metadata.len() });
+        self.selected_file = Some(FileSelection {
+            relative_path,
+            size: metadata.len(),
+        });
         Ok(())
     }
 
     /// Edit one authoritative node atomically. The scene and native rules
     /// validate the candidate before its revision is published.
     pub fn edit_node(&mut self, id: u32, name: String, transform: Transform) -> Result<()> {
-        let node = self.project.scene.nodes.iter().find(|node| node.id == id)
+        let node = self
+            .project
+            .scene
+            .nodes
+            .iter()
+            .find(|node| node.id == id)
             .ok_or_else(|| Error("unknown node".into()))?;
         if node.name == name && node.transform == transform {
             return Ok(());
         }
-        let revision = self.revision.checked_add(1).ok_or_else(|| Error("project revision exhausted".into()))?;
+        let revision = self
+            .revision
+            .checked_add(1)
+            .ok_or_else(|| Error("project revision exhausted".into()))?;
         let mut candidate = self.project.clone();
-        let node = candidate.scene.nodes.iter_mut().find(|node| node.id == id)
+        let node = candidate
+            .scene
+            .nodes
+            .iter_mut()
+            .find(|node| node.id == id)
             .ok_or_else(|| Error("unknown node".into()))?;
         node.name = name;
         node.transform = transform;
@@ -408,10 +436,14 @@ pub fn build_with_authoring_plugins(
         ));
     }
     if engine.services().get::<InspectorDriver>().is_none() {
-        return Err(Error("inspector provider did not register InspectorDriver".into()));
+        return Err(Error(
+            "inspector provider did not register InspectorDriver".into(),
+        ));
     }
     if engine.services().get::<ExplorerDriver>().is_none() {
-        return Err(Error("explorer provider did not register ExplorerDriver".into()));
+        return Err(Error(
+            "explorer provider did not register ExplorerDriver".into(),
+        ));
     }
     Ok(Application::new(engine))
 }
@@ -479,11 +511,24 @@ mod tests {
         let mut session = ProjectSession::new(&root.0).unwrap();
         let id = session.add_cube().unwrap();
         session.select(Some(id)).unwrap();
-        let transform = Transform { translation: [1.0, 2.0, 3.0], rotation: [0.0, 0.5, 0.0], scale: 2.0 };
+        let transform = Transform {
+            translation: [1.0, 2.0, 3.0],
+            rotation: [0.0, 0.5, 0.0],
+            scale: 2.0,
+        };
         session.edit_node(id, "Edited".into(), transform).unwrap();
         let revision = session.revision();
         assert!(session.edit_node(id, String::new(), transform).is_err());
-        assert!(session.edit_node(id, "Invalid".into(), Transform { scale: 0.0, ..transform }).is_err());
+        assert!(session
+            .edit_node(
+                id,
+                "Invalid".into(),
+                Transform {
+                    scale: 0.0,
+                    ..transform
+                }
+            )
+            .is_err());
         assert_eq!(session.revision(), revision);
         assert_eq!(session.project().scene.nodes[0].name, "Edited");
         let path = root.0.join("edited.axiom.json");
@@ -696,8 +741,12 @@ mod tests {
             .get_mut::<PluginSettings>()
             .unwrap();
         assert_eq!(settings.entries().len(), 8);
-        assert!(settings.set_enabled(crate::system_inspector::INSPECTOR_ROLE, false).is_err());
-        assert!(settings.set_enabled(crate::system_explorer::EXPLORER_ROLE, false).is_err());
+        assert!(settings
+            .set_enabled(crate::system_inspector::INSPECTOR_ROLE, false)
+            .is_err());
+        assert!(settings
+            .set_enabled(crate::system_explorer::EXPLORER_ROLE, false)
+            .is_err());
         assert!(settings.set_enabled(HIERARCHY_ROLE, false).is_err());
         assert!(settings.set_enabled(SCENE_ROLE, false).is_err());
         assert!(settings

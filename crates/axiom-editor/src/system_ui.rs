@@ -45,8 +45,16 @@ fn run(app: &mut Application) -> Result<()> {
         .services()
         .get::<HierarchyDriver>()
         .map(|driver| (driver.create)());
-    let inspector = app.engine().services().get::<InspectorDriver>().map(|driver| (driver.create)());
-    let explorer = app.engine().services().get::<ExplorerDriver>().map(|driver| (driver.create)());
+    let inspector = app
+        .engine()
+        .services()
+        .get::<InspectorDriver>()
+        .map(|driver| (driver.create)());
+    let explorer = app
+        .engine()
+        .services()
+        .get::<ExplorerDriver>()
+        .map(|driver| (driver.create)());
     let mut desktop = Desktop {
         app,
         ui: Menu::default(),
@@ -837,7 +845,8 @@ impl Desktop<'_> {
             let hierarchy = &mut self.hierarchy;
             let inspector = &mut self.inspector;
             let explorer = &mut self.explorer;
-            window.draw(|ctx, canvas| ui.ui(ctx, session, canvas, hierarchy, inspector, explorer))?;
+            window
+                .draw(|ctx, canvas| ui.ui(ctx, session, canvas, hierarchy, inspector, explorer))?;
             if let Some(request) = session.take_add_request() {
                 self.object_catalog = Some(ObjectCatalog::new(request));
                 if let Some(window) = &self.object_window {
