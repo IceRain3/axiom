@@ -47,7 +47,7 @@ The position will be approximately [60, 0]. See [the local protocol](docs/protoc
 
 ## Development status
 
-**Pre-alpha / v0.69 Standalone Game Package.** The engine now has a model-independent agent session loop, exact command permissions, filtered context, event logs, independent finish checks and a replaceable model interface. An optional HTTP adapter supports compatible Chat Completions endpoints. The runtime and core have no model dependency.
+**Pre-alpha / v0.71 System UI preview.** The engine now has a model-independent agent session loop, exact command permissions, filtered context, event logs, independent finish checks and a replaceable model interface. An optional HTTP adapter supports compatible Chat Completions endpoints. The runtime and core have no model dependency.
 
 Try the scripted agent offline (PowerShell):
 
@@ -152,7 +152,7 @@ Two identical two-triangle planes use the same material except for a tangent-spa
 
 ```sh
 cargo run -p axiom-assets --features gltf-import --release --example import_gltf -- assets/gltf/demo.gltf imported-demo
-cargo run -p axiom-editor --features desktop --release -- imported-demo imported-demo/scene.json --ibl
+cargo run -p axiom-editor --bin axiom-editor-legacy --features desktop --release -- imported-demo imported-demo/scene.json --ibl
 ```
 
 The optional Rust importer converts a static glTF 2.0 scene to native assets and an editable hierarchy. Use a new output directory. Supports opaque triangle meshes, base-color and normal textures, scalar PBR factors, shared meshes and positive uniform transforms. See [glTF import](docs/gltf-import.md) for limitations and Blender export settings.
@@ -173,7 +173,7 @@ cargo run -p axiom-game --features device-audio --release --example game_audio_d
 ## Animation
 
 ```sh
-cargo run -p axiom-editor --features desktop --release -- assets assets/scenes/animation.json --animation assets/animations/demo.json --ibl
+cargo run -p axiom-editor --bin axiom-editor-legacy --features desktop --release -- assets assets/scenes/animation.json --animation assets/animations/demo.json --ibl
 ```
 
 Play or scrub a transform clip in the Animation window. The preview does not edit the source scene. See [animation](docs/animation.md).
@@ -188,7 +188,7 @@ Read-only raycast, sphere overlap and sphere cast queries are exposed to native 
 
 ## Project snapshots
 
-Save new project in the desktop editor writes one versioned authoring snapshot, including scene, visual settings, game rules, animation and camera. Reopen with `cargo run -p axiom-editor --features desktop --release -- assets --project edited.axiom.json`. Asset files remain in the explicitly supplied root. The native `axiom-project` crate also validates and roundtrips snapshots without desktop, GPU, audio output or a model:
+Save new project in the desktop editor writes one versioned authoring snapshot, including scene, visual settings, game rules, animation and camera. Reopen with `cargo run -p axiom-editor --bin axiom-editor-legacy --features desktop --release -- assets --project edited.axiom.json`. Asset files remain in the explicitly supplied root. The native `axiom-project` crate also validates and roundtrips snapshots without desktop, GPU, audio output or a model:
 
 ```sh
 cargo run -p axiom-cli --features project -- project validate assets edited.axiom.json
@@ -311,3 +311,11 @@ cargo run -p axiom-project --release --example core_bench
 For a shipping-style native arena package and dependency audit, see [standalone-game.md](docs/standalone-game.md). CI packages a native executable, explicit project and its minimal asset tree and runs it outside the checkout.
 
 Core closeout status and final acceptance: [Core Ready checklist](docs/core-acceptance.md). Builds use the pinned Rust toolchain in rust-toolchain.toml and committed Cargo.lock; initial toolchain/dependency installation may require network access, but shipped game execution does not.
+
+## First system plugin: UI (v0.71)
+
+```powershell
+cargo run --locked -p axiom-editor --features desktop --release
+```
+
+The default editor opens an empty native window with File and About menus (Russian labels), a project picker, non-overwriting Save Project and live theme/scale settings. The About menu opens the repository in the system browser. The previous all-in-one validation editor remains available as `--bin axiom-editor-legacy`. See [system-ui.md](docs/system-ui.md). The maintainer explicitly started authoring while physical core acceptance remains open; this version is not a Core Ready certification.

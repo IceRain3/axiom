@@ -79,8 +79,18 @@ jobs:
             Pop-Location
           }
       - run: git diff --exit-code -- Cargo.lock
-      - uses: actions/upload-artifact@v4
+      - name: Upload native game package
+        id: package_upload
+        uses: actions/upload-artifact@v4
+        continue-on-error: true
         with:
           name: native-arena-${{ runner.os }}
+          path: ${{ runner.temp }}/axiom-native-arena
+          if-no-files-found: error
+      - name: Retry native game artifact upload
+        if: steps.package_upload.outcome == 'failure'
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-arena-retry-${{ runner.os }}
           path: ${{ runner.temp }}/axiom-native-arena
           if-no-files-found: error

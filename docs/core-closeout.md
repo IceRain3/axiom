@@ -28,3 +28,7 @@ v0.68 adds core_bench with distribution and logical payload reporting for bounde
 v0.69 adds a shipping-style package with the same native arena logic, real asset data and additional score observation plugin. CI audits the resolved package dependency trees, runs a headless release executable outside the checkout, then builds and exercises a desktop-enabled release executable without opening hardware. The resulting CI artifact is a smoke-test package, not a signed installer or proof of physical desktop operation.
 
 The final [acceptance checklist](core-acceptance.md) is staged. Cargo.lock is captured from an actual Cargo-generated workspace resolution; Rust 1.100.1 is pinned to the resolver runner's reported compiler and CI uses --locked. The workspace remains v0.69 until the final gate is met. Pinning the compiler and dependencies improves reproducibility but does not guarantee bit-identical binaries across platforms or OS toolchain revisions.
+
+## Maintainer decision after v0.69
+
+The maintainer explicitly requested starting the first UI system plugin before the physical acceptance results were supplied. This authoring preview is v0.71; do not infer v0.70 Core Ready certification. The earlier locked CI Windows job completed its actual checks and standalone smoke but GitHub artifact creation timed out. The next locked run repeats the complete checks. Hardware acceptance remains tracked separately.

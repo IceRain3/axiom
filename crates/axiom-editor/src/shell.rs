@@ -1,0 +1,172 @@
+//! Authoring host contracts. Project data is independent of its UI provider.
+use axiom_core::{Application, Composition, Error, Plugin, PluginContext, Provider, Requirement, Result};
+use axiom_project::Project;
+use axiom_scene::{Document, Scene};
+use std::path::{Path, PathBuf};
+
+pub const UI_ROLE: &str = "ui";
+pub const UI_REVISION: u32 = 1;
+pub const PROJECT_ROLE: &str = "project_session";
+pub const PROJECT_REVISION: u32 = 1;
+pub const UI_REQUIREMENTS: &[Requirement] = &[Requirement::new(PROJECT_ROLE, PROJECT_REVISION)];
+
+/// One authoritative project and its explicit asset root. Presentation code
+/// must not keep an independently editable copy of project data.
+pub struct ProjectSession {
+    project: Project,
+    root: PathBuf,
+    path: Option<PathBuf>,
+}
+
+fn asset_root(root: &Path) -> Result<PathBuf> {
+    let root = root.canonicalize().map_err(|error| Error(error.to_string()))?;
+    if !root.is_dir() {
+        return Err(Error("asset root must be a directory".into()));
+    }
+    Ok(root)
+}
+
+impl ProjectSession {
+    pub fn new(root: &Path) -> Result<Self> {
+        let root = asset_root(root)?;
+        let project = Project::from_scene(&root, &Scene::new(Document::default())?, None, None)?;
+        Ok(Self { project, root, path: None })
+    }
+
+    pub fn project(&self) -> &Project { &self.project }
+    pub fn root(&self) -> &Path { &self.root }
+    pub fn path(&self) -> Option<&Path> { self.path.as_deref() }
+
+    /// Validate the complete candidate and its real assets before publication.
+    pub fn open(&mut self, path: &Path, root: &Path) -> Result<()> {
+        let root = asset_root(root)?;
+        let path = path.canonicalize().map_err(|error| Error(error.to_string()))?;
+        let project = Project::load(&path)?;
+        project.validate_assets(&root)?;
+        *self = Self { project, root, path: Some(path) };
+        Ok(())
+    }
+
+    /// First-shell save uses the engine's non-overwriting snapshot contract.
+    /// The active path changes only after a successful new-file save.
+    pub fn save_new(&mut self, path: &Path) -> Result<()> {
+        let parent = path.parent().filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        let parent = parent.canonicalize().map_err(|error| Error(error.to_string()))?;
+        let name = path.file_name().ok_or_else(|| Error("missing project filename".into()))?;
+        let path = parent.join(name);
+        let assets = self.project.validate_assets(&self.root)?;
+        self.project.save_new(&path, &assets)?;
+        self.path = Some(path);
+        Ok(())
+    }
+}
+
+struct ProjectProvider<'a>(&'a Path);
+impl Plugin for ProjectProvider<'_> {
+    fn name(&self) -> &'static str { PROJECT_ROLE }
+    fn build(&self, context: &mut PluginContext) -> Result<()> {
+        context.service(ProjectSession::new(self.0)?)
+    }
+}
+
+/// A selected UI provider owns the actual native window/event loop. The
+/// authoring host retains Application lifecycle and the project service.
+#[derive(Clone, Copy)]
+pub struct UiDriver {
+    pub run: fn(&mut Application) -> Result<()>,
+}
+
+pub fn build(root: &Path, replacement: Option<Provider<'_>>) -> Result<Application> {
+    let mut composition = Composition::new();
+    composition.require(Requirement::new(PROJECT_ROLE, PROJECT_REVISION))?
+        .require(Requirement::new(UI_ROLE, UI_REVISION))?
+        .select(Provider::new(ProjectProvider(root), PROJECT_REVISION, "native_project", 1, &[])?)?
+        .select(crate::system_ui::provider()?)?;
+    if let Some(replacement) = replacement {
+        if replacement.info().role != UI_ROLE {
+            return Err(Error("replacement must implement the UI role".into()));
+        }
+        composition.replace(replacement)?;
+    }
+    let engine = composition.build()?;
+    if engine.services().get::<UiDriver>().is_none() {
+        return Err(Error("UI provider did not register UiDriver".into()));
+    }
+    Ok(Application::new(engine))
+}
+
+pub fn run(root: PathBuf, replacement: Option<Provider<'_>>) -> Result<()> {
+    let mut app = build(&root, replacement)?;
+    let driver = *app.engine().services().get::<UiDriver>()
+        .ok_or_else(|| Error("missing UI driver".into()))?;
+    app.start()?;
+    let result = (driver.run)(&mut app);
+    let shutdown = app.shutdown();
+    result?;
+    shutdown
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+
+    struct Temp(PathBuf);
+    impl Temp {
+        fn new() -> Self {
+            let path = std::env::temp_dir().join(format!("axiom-shell-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+            std::fs::create_dir(&path).unwrap();
+            Self(path)
+        }
+    }
+    impl Drop for Temp {
+        fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
+    }
+
+    #[test]
+    fn project_session_saves_and_opens_without_overwriting_or_partial_publish() {
+        let root = Temp::new();
+        let mut session = ProjectSession::new(&root.0).unwrap();
+        let path = root.0.join("first.axiom.json");
+        session.save_new(&path).unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        assert!(session.save_new(&path).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        let bad = root.0.join("bad.axiom.json");
+        std::fs::write(&bad, b"not a project").unwrap();
+        assert!(session.open(&bad, &root.0).is_err());
+        assert_eq!(session.path(), Some(path.canonicalize().unwrap().as_path()));
+        assert!(session.open(&path, &bad).is_err());
+        let mut fresh = ProjectSession::new(&root.0).unwrap();
+        fresh.open(&path, &root.0).unwrap();
+        assert_eq!(fresh.project().version, 1);
+        fresh.save_new(&root.0.join("copy.axiom.json")).unwrap();
+        assert_eq!(std::fs::read(root.0.join("copy.axiom.json")).unwrap(), bytes);
+    }
+
+    struct CustomUi;
+    impl Plugin for CustomUi {
+        fn name(&self) -> &'static str { UI_ROLE }
+        fn dependencies(&self) -> &'static [&'static str] { &[PROJECT_ROLE] }
+        fn build(&self, context: &mut PluginContext) -> Result<()> {
+            context.service(UiDriver { run: |app| {
+                assert!(app.engine().services().get::<ProjectSession>().is_some());
+                assert_eq!(app.engine().role(UI_ROLE).unwrap().implementation, "test_ui");
+                Ok(())
+            }})
+        }
+    }
+
+    #[test]
+    fn native_ui_provider_is_replaceable_without_changing_project_service() {
+        let root = Temp::new();
+        let app = build(&root.0, None).unwrap();
+        assert_eq!(app.engine().role(UI_ROLE).unwrap().implementation, "system_ui");
+        let replacement = Provider::new(CustomUi, UI_REVISION, "test_ui", 1, UI_REQUIREMENTS).unwrap();
+        run(root.0.clone(), Some(replacement)).unwrap();
+        let incompatible = Provider::new(CustomUi, UI_REVISION + 1, "test_ui", 1, UI_REQUIREMENTS).unwrap();
+        assert!(build(&root.0, Some(incompatible)).is_err());
+    }
+}

@@ -223,3 +223,7 @@ Native game hooks may spawn and despawn bounded independent entities with typed 
 ## Native plugin contracts (v0.65)
 
 Composition selects trusted static Rust providers by stable role name and exact contract revision before creating a fresh Engine. Provider identity is distinct from the role namespace; required roles and versioned dependencies are preflighted in deterministic order. A compatible user provider can replace a default before Application sealing. Existing typed services, staged registration and lifecycle contracts remain authoritative. See [plugin-contracts.md](plugin-contracts.md) and [core-closeout.md](core-closeout.md). Tool-specific contracts and editor plugin manager are not implemented.
+
+## First authoring system role (v0.71)
+
+The new default axiom-editor composes the required project_session and ui roles using the existing native Composition. The project service owns one validated Project and explicit asset root; compatible UI providers register the same UiDriver and own the window/event loop. The authoring Application owns start/advance/shutdown. The default SystemUi uses egui/winit and the shared lightweight WindowSurface without 3D scene allocation. The legacy validation host is axiom-editor-legacy. No shipping game dependencies on editor/UI. See [system-ui.md](system-ui.md). Physical core acceptance is still open; authoring started at the maintainer's explicit direction.

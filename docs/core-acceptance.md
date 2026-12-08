@@ -1,6 +1,6 @@
 # Core Ready acceptance (v0.70 gate)
 
-This is the final core closeout checklist, not a release certification. Keep the workspace at v0.69 until the gate is satisfied. See [core-closeout.md](core-closeout.md). Only promote the verified commit; no new feature packages or editor work before acceptance.
+This is the final core closeout checklist, not a release certification. The v0.69 foundation is the core candidate. The maintainer subsequently authorized the v0.71 authoring preview before hardware acceptance; this does not certify Core Ready. See [core-closeout.md](core-closeout.md). Only promote the verified commit; no new feature packages or editor work before acceptance.
 
 ## Automated gates
 
@@ -47,4 +47,4 @@ Supported foundation: trusted static native plugins and exact role revisions, ty
 
 Explicit limits: no dynamic ABI, runtime plugin hot reload, general sandbox, automatic arbitrary plugin state persistence, full production rigid-body solver, unrestricted glTF, GPU palette skinning, parallel ECS, streaming or full per-material render graph. The present editor is a validation host, not the new System Plugins architecture. Tool-specific interfaces and plugin manager are next-phase work. Core Ready is readiness to build those tools, not a claim of production-complete features.
 
-Only after recording successful applicable gates and any unavailable evidence, review the result with the maintainer, bump to v0.70, rerun locked CI on the release commit and begin the agreed authoring phase. Do not add a new subsystem to fill a version number.
+Only after recording successful applicable gates and any unavailable evidence, review the result with the maintainer and mark the core accepted. The v0.71 authoring preview was explicitly authorized without claiming this gate passed. Do not add a new subsystem to fill a version number.

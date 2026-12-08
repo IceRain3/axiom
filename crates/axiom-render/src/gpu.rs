@@ -127,3 +127,37 @@ impl Renderer {
         Ok(true)
     }
 }
+
+
+/// Minimal native window presentation using the shared GPU surface lifecycle.
+/// UI providers can draw without constructing the 3D renderer, scene, shadow
+/// maps or instance buffers. The caller owns its pipelines and UI state.
+pub struct WindowSurface {
+    gpu: GpuSurface,
+}
+
+impl WindowSurface {
+    pub async fn new(window: Arc<Window>) -> Result<Self> {
+        Ok(Self { gpu: GpuSurface::new(window).await? })
+    }
+
+    pub fn device(&self) -> &wgpu::Device { &self.gpu.device }
+    pub fn queue(&self) -> &wgpu::Queue { &self.gpu.queue }
+    pub fn format(&self) -> wgpu::TextureFormat { self.gpu.config.format }
+    pub fn size(&self) -> [u32; 2] { [self.gpu.config.width, self.gpu.config.height] }
+    pub fn resize(&mut self, width: u32, height: u32) { self.gpu.resize(width, height); }
+
+    /// Acquire before invoking paint, so skipped surface frames never consume
+    /// the provider's texture updates. Present only after successful encoding.
+    pub fn paint(&mut self, paint: impl FnOnce(&wgpu::Device, &wgpu::Queue, &mut wgpu::CommandEncoder, &wgpu::TextureView) -> Result<()>) -> Result<bool> {
+        let Some(output) = self.gpu.acquire()? else { return Ok(false); };
+        let view = output.texture.create_view(&Default::default());
+        let mut encoder = self.gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("Axiom window UI"),
+        });
+        paint(&self.gpu.device, &self.gpu.queue, &mut encoder, &view)?;
+        self.gpu.queue.submit(Some(encoder.finish()));
+        output.present();
+        Ok(true)
+    }
+}
