@@ -37,7 +37,11 @@ pub fn provider() -> Result<Provider<'static>> {
 
 fn run(app: &mut Application) -> Result<()> {
     let event_loop = EventLoop::new().map_err(|error| Error(error.to_string()))?;
-    let hierarchy = app.engine().services().get::<HierarchyDriver>().map(|driver| (driver.create)());
+    let hierarchy = app
+        .engine()
+        .services()
+        .get::<HierarchyDriver>()
+        .map(|driver| (driver.create)());
     let mut desktop = Desktop {
         app,
         ui: Menu::default(),

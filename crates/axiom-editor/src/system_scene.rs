@@ -220,8 +220,9 @@ impl Viewport {
             let handle = self.renderer.upload_asset(&asset)?;
             self.handles.push(handle);
             self.renderer.set_material(handle, *settings)?;
-            let bounds = Bounds::from_positions(asset.mesh.vertices.iter().map(|vertex| vertex.position))
-                .ok_or_else(|| Error("invalid scene mesh bounds".into()))?;
+            let bounds =
+                Bounds::from_positions(asset.mesh.vertices.iter().map(|vertex| vertex.position))
+                    .ok_or_else(|| Error("invalid scene mesh bounds".into()))?;
             loaded.insert(path.as_str(), (handle, settings.tint, bounds));
         }
         for (node, matrix) in scene.iter() {
@@ -288,12 +289,19 @@ impl SceneView for Viewport {
             }
         }
         let painter = ui.painter_at(rect);
-        if let Ok(vp) = self.orbit.camera().view_projection(rect.width() / rect.height()) {
+        if let Ok(vp) = self
+            .orbit
+            .camera()
+            .view_projection(rect.width() / rect.height())
+        {
             if response.clicked_by(egui::PointerButton::Primary)
                 && !ui.input(|input| input.modifiers.alt)
             {
                 if let Some(point) = response.interact_pointer_pos() {
-                    let uv = Vec2::new((point.x - rect.min.x) / rect.width(), (point.y - rect.min.y) / rect.height());
+                    let uv = Vec2::new(
+                        (point.x - rect.min.x) / rect.width(),
+                        (point.y - rect.min.y) / rect.height(),
+                    );
                     if let Some(ray) = Ray::from_viewport(vp, uv) {
                         let selected = ray.pick(self.objects.iter().copied());
                         let _ = session.select(selected);
@@ -301,7 +309,11 @@ impl SceneView for Viewport {
                     }
                 }
             }
-            if let Some((_, model, bounds)) = self.objects.iter().find(|(id, _, _)| Some(*id) == session.selected()) {
+            if let Some((_, model, bounds)) = self
+                .objects
+                .iter()
+                .find(|(id, _, _)| Some(*id) == session.selected())
+            {
                 draw_selection(&painter, rect, vp, *model, *bounds);
             }
         }
@@ -370,12 +382,30 @@ impl SceneView for Viewport {
 }
 
 /// Editor-only bounds outline: no change to materials or saved transforms.
-fn draw_selection(painter: &egui::Painter, rect: egui::Rect, vp: Mat4, model: Mat4, bounds: Bounds) {
+fn draw_selection(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    vp: Mat4,
+    model: Mat4,
+    bounds: Bounds,
+) {
     let corners: [Option<egui::Pos2>; 8] = std::array::from_fn(|index| {
         let p = Vec3::new(
-            if index & 1 == 0 { bounds.min.x } else { bounds.max.x },
-            if index & 2 == 0 { bounds.min.y } else { bounds.max.y },
-            if index & 4 == 0 { bounds.min.z } else { bounds.max.z },
+            if index & 1 == 0 {
+                bounds.min.x
+            } else {
+                bounds.max.x
+            },
+            if index & 2 == 0 {
+                bounds.min.y
+            } else {
+                bounds.max.y
+            },
+            if index & 4 == 0 {
+                bounds.min.z
+            } else {
+                bounds.max.z
+            },
         );
         let uv = project(vp, model.transform_point3(p))?;
         Some(rect.min + egui::vec2(uv.x * rect.width(), uv.y * rect.height()))

@@ -217,7 +217,10 @@ pub fn build_with_system_plugins(
     optional: Vec<OptionalProvider<'_>>,
     preferences: Option<&Path>,
 ) -> Result<Application> {
-    let replacements: Vec<_> = [replacement, replacement_scene].into_iter().flatten().collect();
+    let replacements: Vec<_> = [replacement, replacement_scene]
+        .into_iter()
+        .flatten()
+        .collect();
     build_with_authoring_plugins(root, replacements, optional, preferences)
 }
 
@@ -242,7 +245,9 @@ pub fn build_with_authoring_plugins(
         }
         let default = defaults
             .iter_mut()
-            .find(|default| default.info().role == info.role && default.info().revision == info.revision)
+            .find(|default| {
+                default.info().role == info.role && default.info().revision == info.revision
+            })
             .ok_or_else(|| Error(format!("incompatible system replacement: {}", info.role)))?;
         *default = replacement;
     }
@@ -280,7 +285,9 @@ pub fn build_with_authoring_plugins(
         return Err(Error("scene provider did not register SceneDriver".into()));
     }
     if engine.services().get::<HierarchyDriver>().is_none() {
-        return Err(Error("hierarchy provider did not register HierarchyDriver".into()));
+        return Err(Error(
+            "hierarchy provider did not register HierarchyDriver".into(),
+        ));
     }
     Ok(Application::new(engine))
 }
@@ -359,7 +366,10 @@ mod tests {
         assert_eq!(session.selected(), None);
         assert_eq!(session.document_generation(), 1);
         let app = build(&root.0, None).unwrap();
-        assert_eq!(app.engine().role(HIERARCHY_ROLE).unwrap().revision, HIERARCHY_REVISION);
+        assert_eq!(
+            app.engine().role(HIERARCHY_ROLE).unwrap().revision,
+            HIERARCHY_REVISION
+        );
         assert!(app.engine().services().get::<HierarchyDriver>().is_some());
     }
 

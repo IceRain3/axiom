@@ -65,7 +65,14 @@ impl Hierarchy {
         if self.revision != Some(session.revision()) {
             self.scene = Scene::new(session.project().scene.clone()).ok();
             self.revision = Some(session.revision());
-            self.collapsed.retain(|id| session.project().scene.nodes.iter().any(|node| node.id == *id));
+            self.collapsed.retain(|id| {
+                session
+                    .project()
+                    .scene
+                    .nodes
+                    .iter()
+                    .any(|node| node.id == *id)
+            });
         }
     }
 
@@ -75,8 +82,13 @@ impl Hierarchy {
             self.last_selection = selected;
             // Expand ancestors of a node selected in another tool.
             while let Some(id) = selected {
-                selected = session.project().scene.nodes.iter()
-                    .find(|node| node.id == id).and_then(|node| node.parent);
+                selected = session
+                    .project()
+                    .scene
+                    .nodes
+                    .iter()
+                    .find(|node| node.id == id)
+                    .and_then(|node| node.parent);
                 if let Some(parent) = selected {
                     self.collapsed.remove(&parent);
                 }
@@ -96,31 +108,45 @@ impl HierarchyView for Hierarchy {
             .show(ctx, |ui| {
                 ui.strong("Hierarchy");
                 ui.separator();
-                let Some(scene) = &self.scene else { return; };
+                let Some(scene) = &self.scene else {
+                    return;
+                };
                 let rows = hierarchy_rows(scene, &self.collapsed);
                 let mut toggle = None;
                 let mut selection = None;
-                egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
-                    for row in rows {
-                        let node = row.node;
-                        ui.push_id(node.id, |ui| {
-                            ui.horizontal(|ui| {
-                                ui.add_space(row.depth as f32 * 14.0);
-                                if row.has_children {
-                                    let arrow = if self.collapsed.contains(&node.id) { "▶" } else { "▼" };
-                                    if ui.small_button(arrow).clicked() {
-                                        toggle = Some(node.id);
+                egui::ScrollArea::both()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        for row in rows {
+                            let node = row.node;
+                            ui.push_id(node.id, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.add_space(row.depth as f32 * 14.0);
+                                    if row.has_children {
+                                        let arrow = if self.collapsed.contains(&node.id) {
+                                            "▶"
+                                        } else {
+                                            "▼"
+                                        };
+                                        if ui.small_button(arrow).clicked() {
+                                            toggle = Some(node.id);
+                                        }
+                                    } else {
+                                        ui.add_space(19.0);
                                     }
-                                } else {
-                                    ui.add_space(19.0);
-                                }
-                                if ui.selectable_label(session.selected() == Some(node.id), &node.name).clicked() {
-                                    selection = Some(node.id);
-                                }
+                                    if ui
+                                        .selectable_label(
+                                            session.selected() == Some(node.id),
+                                            &node.name,
+                                        )
+                                        .clicked()
+                                    {
+                                        selection = Some(node.id);
+                                    }
+                                });
                             });
-                        });
-                    }
-                });
+                        }
+                    });
                 if let Some(id) = toggle {
                     if !self.collapsed.remove(&id) {
                         self.collapsed.insert(id);
