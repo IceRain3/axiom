@@ -215,3 +215,7 @@ The roster, replacement contracts and lifecycle policy are planned, not implemen
 - [x] Start saved projects with a custom native action map and setup callback before the reset checkpoint.
 - [x] End-to-end headless fixture covering save/reopen, native systems, fixed input, physics contacts, animation, skinning, render extraction and PCM audio; deterministic reset replay and CPU tick distributions.
 - [ ] Physical GPU/device smoke tests, broader generic gameplay/persistence, glTF skin import and workload budgets remain open.
+
+## Native world persistence (v0.57)
+- [x] Bounded versioned world state export, transactional restore against trusted registrations, dense order and monotonic entity ID watermark preservation.
+- [ ] Complete game-level save contracts for rules, animation, input, and optional plugin services; migration/version identity policy remains open.

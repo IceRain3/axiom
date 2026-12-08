@@ -1,0 +1,11 @@
+# Native world state (v0.57)
+
+World::encode_state / restore_state provide a version-1 JSON data boundary for the existing native ECS. World::save_state_new / load_state are explicit host file operations; saving never overwrites an existing file, though an I/O failure may leave a partial new file. No JSON or file access is introduced into simulation ticks.
+
+The state stores live entities in dense order, component columns in registered name order with their own dense ID/value order, current tick, entity ID high-water mark, registered schema descriptors and native system names in execution order. On import, install the same native types, schemas and systems first. The receiver constructs empty columns of its own registered Rust types and validates each value using its existing deserializer and validator. Native implementations are trusted. Matching schema and system names are compatibility checks, not a proof of identical Rust implementation or semantics; version your own component contracts. No code, closures, services, checkpoints, or native registry definitions are reconstructed from JSON.
+
+Limits: 64 MiB serialized bytes, existing 100k entity limit and 1 million component values across all columns. Native values and serializers remain trusted; these are data/size bounds, not a hard memory budget. Export validates current entity/component values, including data changed by native systems. Invalid IDs, duplicates, unknown component entities, incompatible registrations and invalid native values reject the whole restore before publication. Successful restore clears old checkpoints, retains the greater ID high-water mark and preserves the receiver's function pointers. Treat previously cached handles as invalid when replacing a world, even if a numeric ID exists in the restored data. Restore is not safe to invoke behind a running Application without coordinating clocks and other services.
+
+This is not a complete GameRuntime save: authored scene, script progression, animation/audio/contact/input state, application clock and external plugin state are outside this format. A host should coordinate these contracts before offering in-game load.
+
+Tests verify native typed data, dense order, continued system execution, ID nonreuse, checkpoint invalidation and atomic rejection of malformed or incompatible state.

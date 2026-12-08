@@ -4,13 +4,15 @@
 mod commands;
 mod components;
 mod extensions;
+mod persistence;
 mod state;
 
 pub use components::{Column, Component, ComponentKind, Components};
+pub use persistence::{MAX_STATE_BYTES, MAX_STATE_VALUES};
 pub use state::{SystemFn, SystemSpec};
 
 use axiom_core::{Error, Plugin, PluginContext, Result};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 pub const FIXED_DT: f64 = axiom_core::FIXED_STEP_SECONDS;
@@ -18,7 +20,8 @@ pub const MAX_ENTITIES: usize = 100_000;
 pub const MAX_STEPS: u32 = 120;
 const MAX_INPUT_COORD: f64 = 1.0e9;
 
-#[derive(Debug, Clone, Serialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub struct Entity {
     pub id: u32,
     pub name: String,

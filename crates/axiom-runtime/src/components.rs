@@ -1,4 +1,5 @@
 //! Type-erased registry with dense, native typed component columns.
+use crate::persistence::{ColumnState, MAX_STATE_VALUES};
 use axiom_core::{Error, Result};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -150,6 +151,8 @@ impl<T> Column<T> {
 
 trait Storage: Send + Sync {
     fn clone_box(&self) -> Box<dyn Storage>;
+    fn empty_box(&self) -> Box<dyn Storage>;
+    fn export_values(&self, remaining: &mut usize) -> Result<Vec<(u32, Value)>>;
     fn as_any(&self) -> &dyn Any;
     fn as_any_mut(&mut self) -> &mut dyn Any;
     fn contains(&self, id: u32) -> bool;
@@ -161,6 +164,29 @@ trait Storage: Send + Sync {
 impl<T: Component> Storage for Column<T> {
     fn clone_box(&self) -> Box<dyn Storage> {
         Box::new(self.clone())
+    }
+
+    fn empty_box(&self) -> Box<dyn Storage> {
+        Box::new(Self::new(self.validate))
+    }
+
+    fn export_values(&self, remaining: &mut usize) -> Result<Vec<(u32, Value)>> {
+        if self.len() > *remaining {
+            return Err(Error("world state component value limit exceeded".into()));
+        }
+        *remaining -= self.len();
+        self.iter()
+            .map(|(id, value)| {
+                (self.validate)(value)?;
+                let encoded = serde_json::to_value(value).map_err(|error| Error(error.to_string()))?;
+                // Ensure the representation can be read by the registered
+                // native type before a save is published.
+                let decoded: T = serde_json::from_value(encoded.clone())
+                    .map_err(|error| Error(error.to_string()))?;
+                (self.validate)(&decoded)?;
+                Ok((id, encoded))
+            })
+            .collect()
     }
 
     fn as_any(&self) -> &dyn Any {
@@ -389,6 +415,58 @@ impl Components {
             .ok_or_else(|| Error(format!("unknown component: {name}")))?
             .storage
             .remove(id))
+    }
+
+    pub(crate) fn export_state(&self) -> Result<Vec<ColumnState>> {
+        let mut remaining = MAX_STATE_VALUES;
+        self.entries
+            .iter()
+            .map(|(name, entry)| {
+                Ok(ColumnState {
+                    name: name.clone(),
+                    schema: entry.schema.clone(),
+                    values: entry.storage.export_values(&mut remaining)?,
+                })
+            })
+            .collect()
+    }
+
+    /// Build new columns using only trusted, already installed native
+    /// registrations. Preserve each saved dense order, not just its ID set.
+    pub(crate) fn import_state(
+        &self,
+        columns: Vec<ColumnState>,
+        entities: &HashMap<u32, usize>,
+    ) -> Result<Self> {
+        if columns.len() != self.entries.len() {
+            return Err(Error("world state component registry mismatch".into()));
+        }
+        let mut result = Self::default();
+        let mut remaining = MAX_STATE_VALUES;
+        for ((name, registered), saved) in self.entries.iter().zip(columns) {
+            if *name != saved.name || registered.schema != saved.schema {
+                return Err(Error("world state component schema mismatch".into()));
+            }
+            if saved.values.len() > remaining || saved.values.len() > entities.len() {
+                return Err(Error("world state component value limit exceeded".into()));
+            }
+            remaining -= saved.values.len();
+            let mut storage = registered.storage.empty_box();
+            for (id, value) in saved.values {
+                if !entities.contains_key(&id) || storage.contains(id) {
+                    return Err(Error("invalid or duplicate saved component entity".into()));
+                }
+                storage.set_json(id, value)?;
+            }
+            result.entries.insert(
+                name.clone(),
+                Entry {
+                    schema: registered.schema.clone(),
+                    storage,
+                },
+            );
+        }
+        Ok(result)
     }
 
     pub(crate) fn remove_entity(&mut self, id: u32) {

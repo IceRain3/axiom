@@ -187,3 +187,7 @@ SkinPlayer uses a fixed native rig, clip and four-influence weights to deform a 
 ## Sampled contact transitions (v0.55)
 
 Native ContactTracker observes bounded touching pairs and deterministic Begin/Stay/End transitions after physics and game rule execution. It is an opt-in GameSetup capability, not a change to the impulse solver. Reset clears the observation state; no per-frame JSON or required device dependencies.
+
+## Native world persistence (v0.57)
+
+World state export/import is explicit control-plane I/O. The versioned JSON contains entity and component dense order, tick, ID high-water mark, schema descriptors and native system names. Restore uses the receiving host's existing typed storage constructors, validators and function pointers, publishing only a completely validated candidate. No executable code or dynamic registration is loaded. Existing world checkpoints and cached handles must be treated as invalid after successful replacement. See [world-state.md](world-state.md).
