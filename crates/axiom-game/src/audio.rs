@@ -240,7 +240,9 @@ impl DeviceGameAudio {
     /// retry pending cues and use current emitter/listener positions.
     pub fn sync(&mut self, game: &Game) -> Result<SyncReport> {
         if self.output.failed() || self.output.rejected_commands() != 0 {
-            return Err(Error("game audio device failed or rejected commands".into()));
+            return Err(Error(
+                "game audio device failed or rejected commands".into(),
+            ));
         }
         let prepared = self.bindings.prepare(game)?;
         self.output.send_batch(&prepared.batch)?;

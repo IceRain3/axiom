@@ -43,7 +43,11 @@ fn main() -> Result<()> {
             },
         ],
     )?;
-    println!("Audio: {} Hz, {} channels", audio.sample_rate(), audio.channels());
+    println!(
+        "Audio: {} Hz, {} channels",
+        audio.sample_rate(),
+        audio.channels()
+    );
     audio.sync(runtime.game())?;
     runtime.set_control(1, 1.0)?;
     let start = Instant::now();
