@@ -89,7 +89,13 @@ impl ProjectSession {
     }
 }
 
-const PROJECT_INFO: RoleInfo = RoleInfo { role: PROJECT_ROLE, revision: PROJECT_REVISION, implementation: "native_project", implementation_version: 1, requires: &[] };
+const PROJECT_INFO: RoleInfo = RoleInfo {
+    role: PROJECT_ROLE,
+    revision: PROJECT_REVISION,
+    implementation: "native_project",
+    implementation_version: 1,
+    requires: &[],
+};
 
 struct ProjectProvider<'a> {
     root: &'a Path,
@@ -101,7 +107,12 @@ impl Plugin for ProjectProvider<'_> {
     }
     fn build(&self, context: &mut PluginContext) -> Result<()> {
         context.service(ProjectSession::new(self.root)?)?;
-        context.service(self.settings.borrow_mut().take().ok_or_else(|| Error("missing plugin inventory".into()))?)
+        context.service(
+            self.settings
+                .borrow_mut()
+                .take()
+                .ok_or_else(|| Error("missing plugin inventory".into()))?,
+        )
     }
 }
 
@@ -130,18 +141,29 @@ pub fn build_with_plugins(
             return Err(Error("incompatible replacement UI role".into()));
         }
         replacement
-    } else { default };
+    } else {
+        default
+    };
     let settings = PluginSettings::new(&[PROJECT_INFO, ui.info()], &optional, preferences)?;
     let mut composition = Composition::new();
-    composition.require(Requirement::new(PROJECT_ROLE, PROJECT_REVISION))?
+    composition
+        .require(Requirement::new(PROJECT_ROLE, PROJECT_REVISION))?
         .require(Requirement::new(UI_ROLE, UI_REVISION))?;
     for entry in optional {
         if settings.enabled(entry.provider.info().role) {
             composition.select(entry.provider)?;
         }
     }
-    let project = Provider::new(ProjectProvider { root, settings: std::cell::RefCell::new(Some(settings)) },
-        PROJECT_REVISION, PROJECT_INFO.implementation, PROJECT_INFO.implementation_version, PROJECT_INFO.requires)?;
+    let project = Provider::new(
+        ProjectProvider {
+            root,
+            settings: std::cell::RefCell::new(Some(settings)),
+        },
+        PROJECT_REVISION,
+        PROJECT_INFO.implementation,
+        PROJECT_INFO.implementation_version,
+        PROJECT_INFO.requires,
+    )?;
     composition.select(project)?.select(ui)?;
     let engine = composition.build()?;
     if engine.services().get::<UiDriver>().is_none() {
@@ -160,11 +182,19 @@ pub fn run_with_plugins(
     optional: Vec<OptionalProvider<'_>>,
     preferences: &Path,
 ) -> Result<()> {
-    launch(build_with_plugins(&root, replacement, optional, Some(preferences))?)
+    launch(build_with_plugins(
+        &root,
+        replacement,
+        optional,
+        Some(preferences),
+    )?)
 }
 
 fn launch(mut app: Application) -> Result<()> {
-    let driver = *app.engine().services().get::<UiDriver>()
+    let driver = *app
+        .engine()
+        .services()
+        .get::<UiDriver>()
         .ok_or_else(|| Error("missing UI driver".into()))?;
     app.start()?;
     let result = (driver.run)(&mut app);
@@ -238,7 +268,11 @@ mod tests {
                         "test_ui"
                     );
                     let settings = app.engine().services().get::<PluginSettings>().unwrap();
-                    let ui = settings.entries().iter().find(|entry| entry.info.role == UI_ROLE).unwrap();
+                    let ui = settings
+                        .entries()
+                        .iter()
+                        .find(|entry| entry.info.role == UI_ROLE)
+                        .unwrap();
                     assert!(ui.system && ui.enabled && ui.active);
                     assert_eq!(ui.info.implementation, "test_ui");
                     Ok(())
@@ -249,24 +283,57 @@ mod tests {
 
     struct OptionalCounter;
     impl Plugin for OptionalCounter {
-        fn name(&self) -> &'static str { "optional_counter" }
-        fn dependencies(&self) -> &'static [&'static str] { &[PROJECT_ROLE] }
-        fn build(&self, context: &mut PluginContext) -> Result<()> { context.service(42_u64) }
+        fn name(&self) -> &'static str {
+            "optional_counter"
+        }
+        fn dependencies(&self) -> &'static [&'static str] {
+            &[PROJECT_ROLE]
+        }
+        fn build(&self, context: &mut PluginContext) -> Result<()> {
+            context.service(42_u64)
+        }
     }
 
     struct OptionalConsumer;
     impl Plugin for OptionalConsumer {
-        fn name(&self) -> &'static str { "optional_consumer" }
-        fn dependencies(&self) -> &'static [&'static str] { &["optional_counter"] }
-        fn build(&self, context: &mut PluginContext) -> Result<()> { context.service(7_u32) }
+        fn name(&self) -> &'static str {
+            "optional_consumer"
+        }
+        fn dependencies(&self) -> &'static [&'static str] {
+            &["optional_counter"]
+        }
+        fn build(&self, context: &mut PluginContext) -> Result<()> {
+            context.service(7_u32)
+        }
     }
-    static PROJECT_REQUIREMENT: [Requirement; 1] = [Requirement::new(PROJECT_ROLE, PROJECT_REVISION)];
+    static PROJECT_REQUIREMENT: [Requirement; 1] =
+        [Requirement::new(PROJECT_ROLE, PROJECT_REVISION)];
     static COUNTER_REQUIREMENT: [Requirement; 1] = [Requirement::new("optional_counter", 1)];
 
     fn optional() -> Vec<OptionalProvider<'static>> {
         vec![
-            OptionalProvider { provider: Provider::new(OptionalCounter, 1, "test_counter", 1, &PROJECT_REQUIREMENT).unwrap(), enabled_by_default: true },
-            OptionalProvider { provider: Provider::new(OptionalConsumer, 1, "test_consumer", 1, &COUNTER_REQUIREMENT).unwrap(), enabled_by_default: true },
+            OptionalProvider {
+                provider: Provider::new(
+                    OptionalCounter,
+                    1,
+                    "test_counter",
+                    1,
+                    &PROJECT_REQUIREMENT,
+                )
+                .unwrap(),
+                enabled_by_default: true,
+            },
+            OptionalProvider {
+                provider: Provider::new(
+                    OptionalConsumer,
+                    1,
+                    "test_consumer",
+                    1,
+                    &COUNTER_REQUIREMENT,
+                )
+                .unwrap(),
+                enabled_by_default: true,
+            },
         ]
     }
 
@@ -277,9 +344,17 @@ mod tests {
         let mut app = build_with_plugins(&root.0, None, optional(), Some(&path)).unwrap();
         assert_eq!(app.engine().services().get::<u64>(), Some(&42));
         assert_eq!(app.engine().services().get::<u32>(), Some(&7));
-        let settings = app.engine_mut().services_mut().get_mut::<PluginSettings>().unwrap();
+        let settings = app
+            .engine_mut()
+            .services_mut()
+            .get_mut::<PluginSettings>()
+            .unwrap();
         assert_eq!(settings.entries().len(), 4);
-        assert!(settings.entries().iter().filter(|entry| entry.system).all(|entry| entry.active && entry.enabled));
+        assert!(settings
+            .entries()
+            .iter()
+            .filter(|entry| entry.system)
+            .all(|entry| entry.active && entry.enabled));
         assert!(settings.set_enabled(UI_ROLE, false).is_err());
         assert!(settings.set_enabled(PROJECT_ROLE, false).is_err());
         assert!(settings.set_enabled("optional_counter", false).is_err());
@@ -292,7 +367,11 @@ mod tests {
         let mut app = build_with_plugins(&root.0, None, optional(), Some(&path)).unwrap();
         assert!(app.engine().role("optional_counter").is_none());
         assert!(app.engine().services().get::<u64>().is_none());
-        let settings = app.engine_mut().services_mut().get_mut::<PluginSettings>().unwrap();
+        let settings = app
+            .engine_mut()
+            .services_mut()
+            .get_mut::<PluginSettings>()
+            .unwrap();
         assert!(!settings.restart_required());
         assert!(settings.set_enabled("optional_consumer", true).is_err());
         settings.set_enabled("optional_counter", true).unwrap();
@@ -301,7 +380,12 @@ mod tests {
         let app = build_with_plugins(&root.0, None, optional(), Some(&path)).unwrap();
         assert_eq!(app.engine().services().get::<u64>(), Some(&42));
         assert_eq!(app.engine().services().get::<u32>(), Some(&7));
-        assert!(!app.engine().services().get::<PluginSettings>().unwrap().restart_required());
+        assert!(!app
+            .engine()
+            .services()
+            .get::<PluginSettings>()
+            .unwrap()
+            .restart_required());
     }
 
     #[test]
@@ -313,7 +397,11 @@ mod tests {
         std::fs::remove_file(&path).unwrap();
         let mut app = build_with_plugins(&root.0, None, optional(), Some(&path)).unwrap();
         std::fs::create_dir(&path).unwrap();
-        let settings = app.engine_mut().services_mut().get_mut::<PluginSettings>().unwrap();
+        let settings = app
+            .engine_mut()
+            .services_mut()
+            .get_mut::<PluginSettings>()
+            .unwrap();
         assert!(settings.set_enabled("optional_consumer", false).is_err());
         assert!(!settings.restart_required());
         assert!(settings.entries().iter().all(|entry| entry.enabled));

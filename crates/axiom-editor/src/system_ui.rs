@@ -179,7 +179,12 @@ fn open_github() -> Result<()> {
 }
 
 impl Menu {
-    fn ui(&mut self, ctx: &egui::Context, session: &mut ProjectSession, plugins: &mut PluginSettings) {
+    fn ui(
+        &mut self,
+        ctx: &egui::Context,
+        session: &mut ProjectSession,
+        plugins: &mut PluginSettings,
+    ) {
         egui::TopBottomPanel::top("main_menu").show(ctx, |ui| {
             egui::menu::bar(ui, |ui| {
                 ui.menu_button("Файл", |ui| {
@@ -225,17 +230,36 @@ impl Menu {
     }
 
     fn settings_window(&mut self, ctx: &egui::Context, plugins: &mut PluginSettings) {
-        if !self.settings { return; }
+        if !self.settings {
+            return;
+        }
         let mut open = self.settings;
         let mut close = false;
-        egui::Window::new("Настройки").id(egui::Id::new("application_settings"))
-            .open(&mut open).collapsible(false).resizable(true)
-            .default_size([680.0, 390.0]).min_width(480.0).show(ctx, |ui| {
+        egui::Window::new("Настройки")
+            .id(egui::Id::new("application_settings"))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(true)
+            .default_size([680.0, 390.0])
+            .min_width(480.0)
+            .show(ctx, |ui| {
                 ui.horizontal_top(|ui| {
-                    ui.allocate_ui_with_layout(egui::vec2(138.0, 300.0), egui::Layout::top_down(egui::Align::Min), |ui| {
-                        ui.selectable_value(&mut self.settings_page, SettingsPage::General, "Общие");
-                        ui.selectable_value(&mut self.settings_page, SettingsPage::Plugins, "Плагины");
-                    });
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(138.0, 300.0),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| {
+                            ui.selectable_value(
+                                &mut self.settings_page,
+                                SettingsPage::General,
+                                "Общие",
+                            );
+                            ui.selectable_value(
+                                &mut self.settings_page,
+                                SettingsPage::Plugins,
+                                "Плагины",
+                            );
+                        },
+                    );
                     ui.separator();
                     ui.vertical(|ui| {
                         ui.set_min_width(ui.available_width());
@@ -244,9 +268,19 @@ impl Menu {
                                 ui.heading("Общие");
                                 ui.add_space(8.0);
                                 if ui.checkbox(&mut self.dark, "Тёмная тема").changed() {
-                                    ctx.set_visuals(if self.dark { egui::Visuals::dark() } else { egui::Visuals::light() });
+                                    ctx.set_visuals(if self.dark {
+                                        egui::Visuals::dark()
+                                    } else {
+                                        egui::Visuals::light()
+                                    });
                                 }
-                                if ui.add(egui::Slider::new(&mut self.zoom, 0.8..=1.5).text("Масштаб интерфейса")).changed() {
+                                if ui
+                                    .add(
+                                        egui::Slider::new(&mut self.zoom, 0.8..=1.5)
+                                            .text("Масштаб интерфейса"),
+                                    )
+                                    .changed()
+                                {
                                     ctx.set_zoom_factor(self.zoom);
                                 }
                                 ui.label("Тема и масштаб действуют до закрытия приложения.");
@@ -268,44 +302,66 @@ impl Menu {
         ui.label("Системные плагины обязательны и всегда включены.");
         ui.add_space(8.0);
         let mut change = None;
-        egui::ScrollArea::vertical().max_height(280.0).show(ui, |ui| {
-            for entry in plugins.entries() {
-                ui.push_id(entry.info.role, |ui| {
-                    ui.horizontal_top(|ui| {
-                        ui.vertical(|ui| {
-                            let name = match entry.info.role {
-                                UI_ROLE => "UI",
-                                PROJECT_ROLE => "Служба проекта",
-                                role => role,
-                            };
-                            ui.strong(name);
-                            ui.small(format!("{} · v{} · API {}", entry.info.implementation, entry.info.implementation_version, entry.info.revision));
-                            ui.small(if entry.system { "Системный · всегда включён" }
-                                else if entry.active != entry.enabled { "Изменение после перезапуска" }
-                                else if entry.active { "Пользовательский · активен" }
-                                else { "Пользовательский · отключён" });
+        egui::ScrollArea::vertical()
+            .max_height(280.0)
+            .show(ui, |ui| {
+                for entry in plugins.entries() {
+                    ui.push_id(entry.info.role, |ui| {
+                        ui.horizontal_top(|ui| {
+                            ui.vertical(|ui| {
+                                let name = match entry.info.role {
+                                    UI_ROLE => "UI",
+                                    PROJECT_ROLE => "Служба проекта",
+                                    role => role,
+                                };
+                                ui.strong(name);
+                                ui.small(format!(
+                                    "{} · v{} · API {}",
+                                    entry.info.implementation,
+                                    entry.info.implementation_version,
+                                    entry.info.revision
+                                ));
+                                ui.small(if entry.system {
+                                    "Системный · всегда включён"
+                                } else if entry.active != entry.enabled {
+                                    "Изменение после перезапуска"
+                                } else if entry.active {
+                                    "Пользовательский · активен"
+                                } else {
+                                    "Пользовательский · отключён"
+                                });
+                            });
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    let mut enabled = entry.enabled;
+                                    let response = ui
+                                        .add_enabled(!entry.system, |ui: &mut egui::Ui| {
+                                            toggle(ui, &mut enabled)
+                                        });
+                                    if response.changed() {
+                                        change = Some((entry.info.role, enabled));
+                                    }
+                                    ui.small(if enabled { "Вкл" } else { "Выкл" });
+                                },
+                            );
                         });
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let mut enabled = entry.enabled;
-                            let response = ui.add_enabled(!entry.system, |ui: &mut egui::Ui| toggle(ui, &mut enabled));
-                            if response.changed() {
-                                change = Some((entry.info.role, enabled));
-                            }
-                            ui.small(if enabled { "Вкл" } else { "Выкл" });
-                        });
+                        ui.separator();
                     });
-                    ui.separator();
-                });
-            }
-        });
+                }
+            });
         if let Some((role, enabled)) = change {
             self.plugin_error = match plugins.set_enabled(role, enabled) {
                 Ok(()) => String::new(),
                 Err(error) => format!("Не удалось изменить состояние: {error}"),
             };
         }
-        if plugins.restart_required() { ui.label("Перезапустите AXIOM, чтобы применить изменения."); }
-        if !self.plugin_error.is_empty() { ui.colored_label(ui.visuals().error_fg_color, &self.plugin_error); }
+        if plugins.restart_required() {
+            ui.label("Перезапустите AXIOM, чтобы применить изменения.");
+        }
+        if !self.plugin_error.is_empty() {
+            ui.colored_label(ui.visuals().error_fg_color, &self.plugin_error);
+        }
         if plugins.entries().iter().all(|entry| entry.system) {
             ui.small("Дополнительные плагины не подключены.");
         }
@@ -421,13 +477,25 @@ fn toggle(ui: &mut egui::Ui, enabled: &mut bool) -> egui::Response {
     }
     if ui.is_rect_visible(rect) {
         let visuals = ui.style().interact(&response);
-        let fill = if *enabled && ui.is_enabled() { ui.visuals().selection.bg_fill }
-            else if *enabled { egui::Color32::from_gray(94) }
-            else { visuals.bg_fill };
+        let fill = if *enabled && ui.is_enabled() {
+            ui.visuals().selection.bg_fill
+        } else if *enabled {
+            egui::Color32::from_gray(94)
+        } else {
+            visuals.bg_fill
+        };
         let radius = rect.height() / 2.0;
         ui.painter().rect_filled(rect, radius, fill);
-        let x = if *enabled { rect.right() - radius } else { rect.left() + radius };
-        ui.painter().circle_filled(egui::pos2(x, rect.center().y), radius - 3.0, visuals.fg_stroke.color);
+        let x = if *enabled {
+            rect.right() - radius
+        } else {
+            rect.left() + radius
+        };
+        ui.painter().circle_filled(
+            egui::pos2(x, rect.center().y),
+            radius - 3.0,
+            visuals.fg_stroke.color,
+        );
     }
     response
 }
@@ -473,7 +541,9 @@ impl Desktop<'_> {
         let mut repaint = None;
         let mut freed = Vec::new();
         let presented = surface.paint(|device, queue, encoder, view| {
-            let output = context.run(input.take_egui_input(window), |ctx| ui.ui(ctx, session, plugins));
+            let output = context.run(input.take_egui_input(window), |ctx| {
+                ui.ui(ctx, session, plugins)
+            });
             input.handle_platform_output(window, output.platform_output);
             repaint = output
                 .viewport_output
