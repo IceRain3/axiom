@@ -24,7 +24,8 @@ use std::sync::Arc;
 use std::time::Instant;
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
-use winit::event::{ElementState, MouseButton, WindowEvent};
+pub use winit::event::MouseButton;
+use winit::event::{ElementState, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Window, WindowId};
@@ -176,9 +177,18 @@ impl DesktopSettings {
     }
 }
 
+/// Host-provided native presentation, evaluated against the current game.
+/// Neither callback changes simulation state or needs editor services.
+#[derive(Default, Clone, Copy)]
+pub struct Presentation {
+    pub camera: Option<fn(&crate::Game, &mut Camera3d) -> Result<()>>,
+    pub title: Option<fn(&crate::Game) -> String>,
+}
+
 pub struct DesktopGame {
     runtime: GameRuntime,
     settings: DesktopSettings,
+    presentation: Presentation,
     batches: BTreeMap<String, Batch>,
     window: Option<Arc<Window>>,
     renderer: Option<Renderer3d>,
@@ -208,6 +218,7 @@ impl DesktopGame {
         Ok(Self {
             runtime,
             settings,
+            presentation: Presentation::default(),
             batches,
             window: None,
             renderer: None,
@@ -222,6 +233,12 @@ impl DesktopGame {
             #[cfg(feature = "device-audio")]
             audio_synced: None,
         })
+    }
+
+    /// Select game-specific camera and window title providers before running.
+    pub fn with_presentation(mut self, presentation: Presentation) -> Self {
+        self.presentation = presentation;
+        self
     }
 
     fn prepare(
@@ -440,7 +457,11 @@ impl DesktopGame {
             .values()
             .map(|batch| (batch.handle, batch.instances.as_slice()))
             .collect();
-        renderer.render_batches(&batches, &self.settings.camera)?;
+        let mut camera = self.settings.camera;
+        if let Some(update) = self.presentation.camera {
+            update(game, &mut camera)?;
+        }
+        renderer.render_batches(&batches, &camera)?;
         if let Some(window) = &self.window {
             let status = if game.won() {
                 "YOU WIN!"
@@ -457,7 +478,9 @@ impl DesktopGame {
                 .events()
                 .last()
                 .map_or("-", |event| event.rule.as_str());
-            if game.native_mode() {
+            if let Some(title) = self.presentation.title {
+                window.set_title(&title(game));
+            } else if game.native_mode() {
                 window.set_title(&format!(
                     "AXIOM | {status} | Tick: {} | Space: pause | R: restart | Esc: quit",
                     game.world().tick()

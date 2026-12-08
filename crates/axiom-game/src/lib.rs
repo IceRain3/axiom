@@ -448,6 +448,7 @@ impl Game {
     pub fn asset_paths(&self) -> impl Iterator<Item = &str> {
         self.objects
             .iter()
+            .filter(move |_| !self.native_mode)
             .filter_map(|object| object.asset.as_deref())
             .chain(self.spawn_assets.iter().map(String::as_str))
     }

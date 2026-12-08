@@ -251,3 +251,5 @@ The roster, replacement contracts and lifecycle policy are planned, not implemen
 - [x] Native gameplay spawn/despawn, typed visuals, optional physics bodies and component data in the live world; host-declared assets are preloaded by desktop host.
 - [x] Session restoration and reset of runtime objects, nonrecycled IDs, validation of saved asset references.
 - [ ] Runtime hierarchy changes, prefab serialization, per-object skeletal playback and dynamic audio emitters.
+
+- [x] Independent Native Arena example: a custom fire action spawns a projectile, physics contacts score a hit and remove the projectile; load/resume and reset tested. Optional native desktop title/camera providers.

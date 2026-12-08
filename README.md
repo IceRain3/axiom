@@ -294,3 +294,10 @@ Import and display the bundled skinned glTF fixture in the standalone Gate host:
 ```powershell
 cargo run -p axiom-project --features desktop-gltf-skin --release --example play_project -- --gltf-skin assets/gltf/skin.gltf 2 0
 ```
+
+Independent native game example (no editor, demo objective, GPU or model required):
+
+```powershell
+cargo run -p axiom-project --release --example native_arena
+cargo run -p axiom-project --features desktop --release --example native_arena -- --desktop
+```

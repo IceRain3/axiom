@@ -36,3 +36,7 @@ axiom-runtime.workspace = true
 name = "verify_core"
 required-features = ["verification"]
 test = true
+
+[[example]]
+name = "native_arena"
+test = true
