@@ -231,6 +231,10 @@ mod tests {
     use serde_json::json;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    static VALUE_REQUIREMENT: [Requirement; 1] = [Requirement::new("value", 1)];
+    static A_REQUIREMENT: [Requirement; 1] = [Requirement::new("a", 1)];
+    static B_REQUIREMENT: [Requirement; 1] = [Requirement::new("b", 1)];
+
     struct ValueService(u32);
     struct DefaultValue;
     struct CustomValue;
@@ -292,7 +296,7 @@ mod tests {
         plan.require(Requirement::new("value", 1))
             .unwrap()
             .select(
-                Provider::new(Consumer, 1, "consumer", 1, &[Requirement::new("value", 1)]).unwrap(),
+                Provider::new(Consumer, 1, "consumer", 1, &VALUE_REQUIREMENT).unwrap(),
             )
             .unwrap()
             .select(Provider::new(DefaultValue, 1, "default_value", 1, &[]).unwrap())
@@ -352,10 +356,10 @@ mod tests {
             dependencies: &["a"],
             builds: &builds,
         };
-        plan.select(Provider::new(a, 1, "a", 1, &[Requirement::new("b", 1)]).unwrap())
+        plan.select(Provider::new(a, 1, "a", 1, &B_REQUIREMENT).unwrap())
             .unwrap();
         assert!(plan.order().is_err());
-        plan.select(Provider::new(b, 1, "b", 1, &[Requirement::new("a", 1)]).unwrap())
+        plan.select(Provider::new(b, 1, "b", 1, &A_REQUIREMENT).unwrap())
             .unwrap();
         assert!(plan.build().is_err());
         assert_eq!(builds.load(Ordering::SeqCst), 0);
