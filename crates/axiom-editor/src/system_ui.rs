@@ -2,6 +2,7 @@
 use crate::object_catalog::ObjectCatalog;
 use crate::plugins::PluginSettings;
 use crate::shell::{ProjectSession, UiDriver, PROJECT_ROLE, UI_REQUIREMENTS, UI_REVISION, UI_ROLE};
+use crate::system_builder::{BuildJob, BuilderDriver, BUILDER_ROLE};
 use crate::system_explorer::{ExplorerDriver, ExplorerView, EXPLORER_ROLE};
 use crate::system_hierarchy::{HierarchyDriver, HierarchyView, HIERARCHY_ROLE};
 use crate::system_inspector::{InspectorDriver, InspectorView, INSPECTOR_ROLE};
@@ -35,7 +36,7 @@ impl Plugin for SystemUi {
 }
 
 pub fn provider() -> Result<Provider<'static>> {
-    Provider::new(SystemUi, UI_REVISION, "system_ui", 7, UI_REQUIREMENTS)
+    Provider::new(SystemUi, UI_REVISION, "system_ui", 8, UI_REQUIREMENTS)
 }
 
 fn run(app: &mut Application) -> Result<()> {
@@ -55,12 +56,12 @@ fn run(app: &mut Application) -> Result<()> {
         .services()
         .get::<ExplorerDriver>()
         .map(|driver| (driver.create)());
+    let builder = app.engine().services().get::<BuilderDriver>().copied();
     let mut desktop = Desktop {
         app,
+        builder,
         ui: Menu::default(),
-        hierarchy,
-        inspector,
-        explorer,
+        panels: Panels { hierarchy, inspector, explorer },
         main_window: None,
         settings_window: None,
         object_window: None,
@@ -160,6 +161,7 @@ enum SettingsPage {
 }
 
 struct Menu {
+    build_job: Option<BuildJob>,
     file: Option<FileDialog>,
     settings: bool,
     settings_page: SettingsPage,
@@ -172,6 +174,7 @@ struct Menu {
 impl Default for Menu {
     fn default() -> Self {
         Self {
+            build_job: None,
             file: None,
             settings: false,
             settings_page: SettingsPage::General,
@@ -205,10 +208,25 @@ impl Menu {
         ctx: &egui::Context,
         session: &mut ProjectSession,
         canvas: &mut Canvas,
-        hierarchy: &mut Option<Box<dyn HierarchyView>>,
-        inspector: &mut Option<Box<dyn InspectorView>>,
-        explorer: &mut Option<Box<dyn ExplorerView>>,
+        panels: &mut Panels,
+        builder: Option<BuilderDriver>,
     ) {
+        if let Some(job) = &self.build_job {
+            match job.result.try_recv() {
+                Ok(result) => {
+                    self.status = match result {
+                        Ok(path) => format!("Сборка готова: {}", path.display()),
+                        Err(error) => format!("Ошибка сборки: {error}"),
+                    };
+                    self.build_job = None;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => ctx.request_repaint_after(Duration::from_millis(100)),
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.status = "Сборка прервана".into();
+                    self.build_job = None;
+                }
+            }
+        }
         egui::TopBottomPanel::top("main_menu").show(ctx, |ui| {
             egui::menu::bar(ui, |ui| {
                 ui.menu_button("Файл", |ui| {
@@ -218,6 +236,19 @@ impl Menu {
                     }
                     if ui.button("Сохранить проект").clicked() {
                         self.file = Some(FileDialog::new(FileMode::Save, session));
+                        ui.close_menu();
+                    }
+                    if ui.add_enabled(builder.is_some() && self.build_job.is_none(), egui::Button::new("Собрать проект")).clicked() {
+                        if let Some(driver) = builder {
+                            match (driver.start)(session) {
+                                Ok(job) => {
+                                    self.build_job = Some(job);
+                                    self.status = "Сборка проекта...".into();
+                                    ctx.request_repaint_after(Duration::from_millis(100));
+                                }
+                                Err(error) => self.status = format!("Ошибка сборки: {error}"),
+                            }
+                        }
                         ui.close_menu();
                     }
                     ui.separator();
@@ -248,13 +279,13 @@ impl Menu {
                 ui.label(&self.status);
             });
         });
-        if let Some(inspector) = inspector {
+        if let Some(inspector) = &mut panels.inspector {
             inspector.ui(ctx, session);
         }
-        if let Some(explorer) = explorer {
+        if let Some(explorer) = &mut panels.explorer {
             explorer.ui(ctx, session);
         }
-        if let Some(hierarchy) = hierarchy {
+        if let Some(hierarchy) = &mut panels.hierarchy {
             hierarchy.ui(ctx, session);
         }
         let frame = if matches!(canvas, Canvas::Scene(_)) {
@@ -348,6 +379,7 @@ impl Menu {
                                         HIERARCHY_ROLE => "Hierarchy",
                                         INSPECTOR_ROLE => "Inspector",
                                         EXPLORER_ROLE => "Project Explorer",
+                                        BUILDER_ROLE => "Builder",
                                         role => role,
                                     };
                                     ui.strong(name);
@@ -733,12 +765,17 @@ impl NativeUiWindow {
     }
 }
 
-struct Desktop<'a> {
-    app: &'a mut Application,
-    ui: Menu,
+struct Panels {
     hierarchy: Option<Box<dyn HierarchyView>>,
     inspector: Option<Box<dyn InspectorView>>,
     explorer: Option<Box<dyn ExplorerView>>,
+}
+
+struct Desktop<'a> {
+    app: &'a mut Application,
+    builder: Option<BuilderDriver>,
+    ui: Menu,
+    panels: Panels,
     main_window: Option<NativeUiWindow>,
     settings_window: Option<NativeUiWindow>,
     object_window: Option<NativeUiWindow>,
@@ -842,11 +879,9 @@ impl Desktop<'_> {
                 window.draw(|ctx, _| ui.settings_ui(ctx, plugins))?;
             }
         } else if let Some(window) = &mut self.main_window {
-            let hierarchy = &mut self.hierarchy;
-            let inspector = &mut self.inspector;
-            let explorer = &mut self.explorer;
-            window
-                .draw(|ctx, canvas| ui.ui(ctx, session, canvas, hierarchy, inspector, explorer))?;
+            let panels = &mut self.panels;
+            let builder = self.builder;
+            window.draw(|ctx, canvas| ui.ui(ctx, session, canvas, panels, builder))?;
             if let Some(request) = session.take_add_request() {
                 self.object_catalog = Some(ObjectCatalog::new(request));
                 if let Some(window) = &self.object_window {

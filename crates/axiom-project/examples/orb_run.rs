@@ -135,7 +135,7 @@ fn main() -> Result<()> {
     {
         use axiom_game::desktop::{DesktopGame, Presentation};
         let runtime = project.start_game(&root)?;
-        return DesktopGame::new(&root, runtime, project.desktop_settings())?
+        DesktopGame::new(&root, runtime, project.desktop_settings())?
             .with_presentation(Presentation {
                 camera: None,
                 title: Some(|game| {
@@ -151,7 +151,7 @@ fn main() -> Result<()> {
                     )
                 }),
             })
-            .run();
+            .run()
     }
     #[cfg(not(feature = "desktop"))]
     verify(&root, &project)

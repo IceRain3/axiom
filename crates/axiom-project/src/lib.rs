@@ -225,6 +225,16 @@ impl Project {
         Ok(assets)
     }
 
+    /// The generic player and editor preview support the serialized rule
+    /// formats. Native game code requires an explicitly linked host.
+    pub fn start_portable_game(&self, root: &Path) -> Result<GameRuntime> {
+        match self.rules.as_ref().map(|rules| rules.version) {
+            Some(1 | 2) => self.start_game(root),
+            Some(_) => Err(Error("native game rules require a custom linked player".into())),
+            None => Err(Error("project has no game rules".into())),
+        }
+    }
+
     /// Start a native playable game from this project after asset validation.
     /// No desktop or GPU is needed. The default movement map is host-local.
     pub fn start_game(&self, root: &Path) -> Result<GameRuntime> {

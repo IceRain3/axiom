@@ -47,7 +47,7 @@ The position will be approximately [60, 0]. See [the local protocol](docs/protoc
 
 ## Development status
 
-**Pre-alpha / v0.76 Inspector and Project Explorer.** The engine now has a model-independent agent session loop, exact command permissions, filtered context, event logs, independent finish checks and a replaceable model interface. An optional HTTP adapter supports compatible Chat Completions endpoints. The runtime and core have no model dependency.
+**Pre-alpha / v0.77 Builder and Runtime.** The engine now has a model-independent agent session loop, exact command permissions, filtered context, event logs, independent finish checks and a replaceable model interface. An optional HTTP adapter supports compatible Chat Completions endpoints. The runtime and core have no model dependency.
 
 Try the scripted agent offline (PowerShell):
 
@@ -335,3 +335,5 @@ Inspector and Project Explorer are separate required replaceable roles. Inspecto
 ## Orb Run sample game
 
 Open `assets/projects/orb-run.axiom.json` with the `assets` root in the editor. Collect three orbs and reach the green exit. Build the standalone desktop executable with `cargo build --locked -p axiom-project --features desktop --release --example orb_run`. See [standalone-game.md](docs/standalone-game.md) for verification and packaging.
+
+File > Build Project packages the current authoring snapshot as a standalone generic player, with only its referenced assets. Scene View Play/Stop runs the same serialized game rules inside the viewport. See [standalone-game.md](docs/standalone-game.md).

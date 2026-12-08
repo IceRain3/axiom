@@ -44,3 +44,8 @@ test = true
 [[example]]
 name = "orb_run"
 test = true
+
+[[bin]]
+name = "axiom-player"
+path = "src/player_main.rs"
+required-features = ["desktop"]

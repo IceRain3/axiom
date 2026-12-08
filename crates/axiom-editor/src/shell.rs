@@ -1,6 +1,7 @@
 //! Authoring host contracts. Project data is independent of its UI provider.
 use crate::object_catalog::{AddRequest, ObjectType};
 use crate::plugins::{OptionalProvider, PluginSettings};
+use crate::system_builder::BuilderDriver;
 use crate::system_explorer::ExplorerDriver;
 use crate::system_hierarchy::HierarchyDriver;
 use crate::system_inspector::InspectorDriver;
@@ -382,6 +383,7 @@ pub fn build_with_authoring_plugins(
         crate::system_hierarchy::provider()?,
         crate::system_inspector::provider()?,
         crate::system_explorer::provider()?,
+        crate::system_builder::provider()?,
     ];
     let mut seen = std::collections::BTreeSet::new();
     for replacement in replacements {
@@ -444,6 +446,9 @@ pub fn build_with_authoring_plugins(
         return Err(Error(
             "explorer provider did not register ExplorerDriver".into(),
         ));
+    }
+    if engine.services().get::<BuilderDriver>().is_none() {
+        return Err(Error("builder provider did not register BuilderDriver".into()));
     }
     Ok(Application::new(engine))
 }
@@ -740,7 +745,8 @@ mod tests {
             .services_mut()
             .get_mut::<PluginSettings>()
             .unwrap();
-        assert_eq!(settings.entries().len(), 8);
+        assert_eq!(settings.entries().len(), 9);
+        assert!(settings.set_enabled(crate::system_builder::BUILDER_ROLE, false).is_err());
         assert!(settings
             .set_enabled(crate::system_inspector::INSPECTOR_ROLE, false)
             .is_err());

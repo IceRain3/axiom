@@ -8,3 +8,5 @@
 
 /.axiom/plugin-settings.json
 /.axiom/plugin-settings.json.tmp-*
+
+/builds/

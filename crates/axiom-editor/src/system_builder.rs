@@ -1,0 +1,152 @@
+//! Explicit host-side build of an immutable authoring snapshot.
+use crate::shell::{ProjectSession, PROJECT_REVISION, PROJECT_ROLE};
+use axiom_assets::{builtin::Primitive, AssetStore};
+use axiom_core::{Error, Plugin, PluginContext, Provider, Requirement, Result};
+use axiom_project::Project;
+use std::collections::BTreeSet;
+use std::path::{Component, Path, PathBuf};
+use std::process::Command;
+use std::sync::mpsc::{self, Receiver};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+pub const BUILDER_ROLE: &str = "builder";
+pub const BUILDER_REVISION: u32 = 1;
+pub static BUILDER_REQUIREMENTS: [Requirement; 1] = [Requirement::new(PROJECT_ROLE, PROJECT_REVISION)];
+
+#[derive(Clone, Copy)]
+pub struct BuilderDriver {
+    pub start: fn(&ProjectSession) -> Result<BuildJob>,
+}
+
+pub struct BuildJob {
+    pub result: Receiver<Result<PathBuf>>,
+}
+
+pub struct SystemBuilder;
+impl Plugin for SystemBuilder {
+    fn name(&self) -> &'static str { BUILDER_ROLE }
+    fn dependencies(&self) -> &'static [&'static str] { &[PROJECT_ROLE] }
+    fn build(&self, context: &mut PluginContext) -> Result<()> {
+        context.service(BuilderDriver { start })
+    }
+}
+
+pub fn provider() -> Result<Provider<'static>> {
+    Provider::new(SystemBuilder, BUILDER_REVISION, "system_builder", 1, &BUILDER_REQUIREMENTS)
+}
+
+fn io(error: std::io::Error) -> Error { Error(error.to_string()) }
+
+fn start(session: &ProjectSession) -> Result<BuildJob> {
+    let project = session.project().clone();
+    let root = session.root().to_path_buf();
+    let (sender, result) = mpsc::channel();
+    std::thread::Builder::new().name("axiom-build".into()).spawn(move || {
+        let _ = sender.send(build(&project, &root));
+    }).map_err(io)?;
+    Ok(BuildJob { result })
+}
+
+/// Copy only the validated asset dependencies; no arbitrary directory copy.
+fn stage(project: &Project, root: &Path, directory: &Path) -> Result<()> {
+    let mut runtime = project.start_portable_game(root)?;
+    runtime.shutdown()?;
+    let root = root.canonicalize().map_err(io)?;
+    let dest = directory.join("assets");
+    std::fs::create_dir(&dest).map_err(io)?;
+    let mut store = AssetStore::default();
+    let mut paths = BTreeSet::new();
+    for manifest in project.visual.materials.keys() {
+        let path = Path::new(manifest);
+        if Primitive::from_path(path).is_some() {
+            continue;
+        }
+        let id = store.load(&root, path)?;
+        let asset = store.get(id)?;
+        paths.insert(path.to_path_buf());
+        paths.insert(PathBuf::from(&asset.material.mesh));
+        paths.insert(PathBuf::from(&asset.material.texture));
+        if let Some(normal) = &asset.material.normal_map {
+            paths.insert(PathBuf::from(&normal.texture));
+        }
+    }
+    for path in paths {
+        if path.as_os_str().is_empty() || path.components().any(|part| !matches!(part, Component::Normal(_))) {
+            return Err(Error("invalid package resource path".into()));
+        }
+        let source = root.join(&path).canonicalize().map_err(io)?;
+        if !source.starts_with(&root) || !source.is_file() {
+            return Err(Error("package resource escapes asset root".into()));
+        }
+        let output = dest.join(&path);
+        if let Some(parent) = output.parent() {
+            std::fs::create_dir_all(parent).map_err(io)?;
+        }
+        std::fs::copy(source, output).map_err(io)?;
+    }
+    let validated = project.validate_assets(&dest)?;
+    project.save_new(&directory.join("project.axiom.json"), &validated)
+}
+
+fn run_command(command: &mut Command, label: &str) -> Result<()> {
+    let output = command.output().map_err(io)?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let log = format!("{stderr}\n{stdout}");
+        let tail: String = log.chars().rev().take(4000).collect::<Vec<_>>().into_iter().rev().collect();
+        return Err(Error(format!("{label}: {}\n{tail}", output.status)));
+    }
+    Ok(())
+}
+
+fn build(project: &Project, root: &Path) -> Result<PathBuf> {
+    // Trusted engine source tree, never a command or manifest chosen by the project.
+    let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().map_err(io)?;
+    let builds = workspace.join("builds");
+    std::fs::create_dir_all(&builds).map_err(io)?;
+    let stamp = SystemTime::now().duration_since(UNIX_EPOCH).map_err(|error| Error(error.to_string()))?.as_nanos();
+    let directory = builds.join(format!("game-{}-{stamp}", std::process::id()));
+    std::fs::create_dir(&directory).map_err(io)?;
+    let result = (|| {
+        stage(project, root, &directory)?;
+        let target = workspace.join("target");
+        let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+        run_command(
+            Command::new(cargo).current_dir(&workspace)
+                .args(["build", "--locked", "--offline", "-p", "axiom-project", "--features", "desktop", "--release", "--bin", "axiom-player", "--target-dir"])
+                .arg(&target),
+            "player build failed",
+        )?;
+        let binary = if cfg!(windows) { "axiom-player.exe" } else { "axiom-player" };
+        let executable = directory.join(if cfg!(windows) { "Game.exe" } else { "Game" });
+        std::fs::copy(target.join("release").join(binary), &executable).map_err(io)?;
+        for license in ["LICENSE-MIT", "LICENSE-APACHE"] {
+            std::fs::copy(workspace.join(license), directory.join(license)).map_err(io)?;
+        }
+        run_command(Command::new(&executable).current_dir(&directory).arg("--verify"), "package verification failed")?;
+        Ok(executable)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn package_preserves_edited_snapshot_and_builtin_assets() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+        let mut project = Project::load(&root.join("projects/orb-run.axiom.json")).unwrap();
+        project.scene.nodes[0].name = "Unsaved player edit".into();
+        let directory = std::env::temp_dir().join(format!("axiom-builder-test-{}", std::process::id()));
+        std::fs::create_dir(&directory).unwrap();
+        let result = stage(&project, &root, &directory);
+        let loaded = Project::load(&directory.join("project.axiom.json"));
+        let _ = std::fs::remove_dir_all(&directory);
+        result.unwrap();
+        assert_eq!(loaded.unwrap().scene, project.scene);
+    }
+}
