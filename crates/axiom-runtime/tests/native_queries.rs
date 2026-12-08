@@ -61,7 +61,11 @@ fn native_system_join_and_rollback_preserve_state() {
     world.rollback(checkpoint).unwrap();
     world.step(1).unwrap();
     assert_eq!(
-        world.components().column::<i64>("health").unwrap().get(ids[2]),
+        world
+            .components()
+            .column::<i64>("health")
+            .unwrap()
+            .get(ids[2]),
         Some(&27)
     );
 }
@@ -70,12 +74,22 @@ fn native_system_join_and_rollback_preserve_state() {
 fn mutable_join_both_orders_and_invalid_access() {
     let (mut world, ids) = fixture();
     let components = world.components_mut();
-    assert!(components.columns_mut::<i64, i64>("health", "health").is_err());
-    assert!(components.columns_mut::<i64, i64>("missing", "health").is_err());
-    assert!(components.columns_mut::<bool, i64>("health", "damage").is_err());
-    assert!(components.columns_read_write::<i64, bool>("health", "damage").is_err());
+    assert!(components
+        .columns_mut::<i64, i64>("health", "health")
+        .is_err());
+    assert!(components
+        .columns_mut::<i64, i64>("missing", "health")
+        .is_err());
+    assert!(components
+        .columns_mut::<bool, i64>("health", "damage")
+        .is_err());
+    assert!(components
+        .columns_read_write::<i64, bool>("health", "damage")
+        .is_err());
 
-    let (health, damage) = components.columns_mut::<i64, i64>("health", "damage").unwrap();
+    let (health, damage) = components
+        .columns_mut::<i64, i64>("health", "damage")
+        .unwrap();
     health.for_each_join_both_mut(damage, |_, h, d| {
         *h -= *d;
         *d = 0;

@@ -49,7 +49,10 @@ fn main() -> axiom_core::Result<()> {
                 black_box(join());
             }
             let join_us = start.elapsed().as_secs_f64() * 1e6 / f64::from(iterations);
-            println!("{count},{stride},{},{scan_us:.3},{join_us:.3}", damage.len());
+            println!(
+                "{count},{stride},{},{scan_us:.3},{join_us:.3}",
+                damage.len()
+            );
         }
     }
     Ok(())
