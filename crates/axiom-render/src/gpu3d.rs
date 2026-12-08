@@ -10,7 +10,7 @@ use self::post::{PostProcess, HDR_FORMAT};
 use self::shadow::ShadowMap;
 use self::timing::GpuTimer;
 use crate::environment::{EnvironmentSettings, RADIANCE_SCALE, SPECULAR_LEVELS};
-use crate::graph::{FrameConfig, FramePass, FramePlan};
+use crate::graph::{ExtensionSpec, ExtensionStage, FrameConfig, FramePass, FramePlan};
 use crate::lighting::{validate_local_lights, LightRig, Lighting, LocalLight, MAX_LOCAL_LIGHTS};
 use crate::postprocess::PostSettings;
 use crate::scene3d::{Camera3d, Frame3d, Instance3d};
@@ -368,6 +368,7 @@ pub struct RenderStats {
     pub shadow_draw_calls: usize,
     pub shadow_uploaded_bytes: usize,
     pub post_draw_calls: usize,
+    pub extension_passes: usize,
     pub acquire_ms: f64,
     pub cull_ms: f64,
     pub encode_submit_ms: f64,
@@ -486,6 +487,20 @@ impl<T> MeshPool<T> {
     }
 }
 
+/// Trusted access to the current color attachment during a registered pass.
+pub struct RenderExtensionContext<'a> {
+    pub device: &'a wgpu::Device,
+    pub queue: &'a wgpu::Queue,
+    pub encoder: &'a mut wgpu::CommandEncoder,
+    pub target: &'a wgpu::TextureView,
+    pub format: wgpu::TextureFormat,
+    pub size: [u32; 2],
+    pub viewport: [u32; 4],
+    pub camera: &'a Camera3d,
+}
+
+type ExtensionEncoder = dyn for<'a> FnMut(RenderExtensionContext<'a>) -> Result<()>;
+
 pub struct Renderer3d {
     gpu: GpuSurface,
     depth: wgpu::TextureView,
@@ -511,6 +526,8 @@ pub struct Renderer3d {
     timer: Option<GpuTimer>,
     stats: RenderStats,
     frame_plan: FramePlan,
+    extension_specs: Vec<ExtensionSpec>,
+    extensions: Vec<Box<ExtensionEncoder>>,
 }
 
 impl Renderer3d {
@@ -672,6 +689,8 @@ impl Renderer3d {
             timer,
             stats: RenderStats::default(),
             frame_plan: FramePlan::new(FrameConfig::new(false, PostSettings::default()))?,
+            extension_specs: Vec::new(),
+            extensions: Vec::new(),
         })
     }
 
@@ -786,6 +805,43 @@ impl Renderer3d {
     }
 
     /// Most recently compiled executable frame plan.
+    /// Register a named native color pass. Compile before publishing so
+    /// invalid or duplicate registrations leave the active plan unchanged.
+    pub fn register_extension(
+        &mut self,
+        spec: ExtensionSpec,
+        encode: impl for<'a> FnMut(RenderExtensionContext<'a>) -> Result<()> + 'static,
+    ) -> Result<()> {
+        let mut specs = self.extension_specs.clone();
+        specs.push(spec);
+        let config = FrameConfig::new(self.shadows.enabled, self.post_settings);
+        let plan = FramePlan::with_extensions(config, &specs)?;
+        self.extensions.push(Box::new(encode));
+        self.extension_specs = specs;
+        self.frame_plan = plan;
+        Ok(())
+    }
+
+    pub fn remove_extension(&mut self, name: &str) -> Result<()> {
+        let index = self
+            .extension_specs
+            .iter()
+            .position(|spec| spec.name == name)
+            .ok_or_else(|| Error("unknown render extension".into()))?;
+        let mut specs = self.extension_specs.clone();
+        specs.remove(index);
+        let config = FrameConfig::new(self.shadows.enabled, self.post_settings);
+        let plan = FramePlan::with_extensions(config, &specs)?;
+        drop(self.extensions.remove(index));
+        self.extension_specs = specs;
+        self.frame_plan = plan;
+        Ok(())
+    }
+
+    pub fn extension_specs(&self) -> &[ExtensionSpec] {
+        &self.extension_specs
+    }
+
     pub fn frame_plan(&self) -> &FramePlan {
         &self.frame_plan
     }
@@ -919,7 +975,7 @@ impl Renderer3d {
     ) -> Result<bool> {
         let config = FrameConfig::new(self.shadows.enabled, self.post_settings);
         if self.frame_plan.config() != config {
-            self.frame_plan = FramePlan::new(config)?;
+            self.frame_plan = FramePlan::with_extensions(config, &self.extension_specs)?;
         }
         let [x, y, width, height] = viewport;
         if width == 0
@@ -1059,6 +1115,7 @@ impl Renderer3d {
             });
         let mut shadow_draw_calls = 0;
         let mut post_draw_calls = 0;
+        let mut extension_passes = 0;
         let mut overlay = Some(overlay);
         for &kind in self.frame_plan.passes() {
             match kind {
@@ -1150,6 +1207,25 @@ impl Renderer3d {
                     );
                     post_draw_calls += 1;
                 }
+                FramePass::Extension(index) => {
+                    let scene = self.extension_specs[index].stage == ExtensionStage::SceneColor;
+                    let (target, format) = if scene && post.is_some() {
+                        (color_view, HDR_FORMAT)
+                    } else {
+                        (&view, self.gpu.config.format)
+                    };
+                    (self.extensions[index])(RenderExtensionContext {
+                        device: &self.gpu.device,
+                        queue: &self.gpu.queue,
+                        encoder: &mut encoder,
+                        target,
+                        format,
+                        size: [self.gpu.config.width, self.gpu.config.height],
+                        viewport,
+                        camera,
+                    })?;
+                    extension_passes += 1;
+                }
                 FramePass::Overlay => {
                     overlay.take().expect("single overlay boundary")(
                         &self.gpu.device,
@@ -1177,6 +1253,7 @@ impl Renderer3d {
                 0
             },
             post_draw_calls,
+            extension_passes,
             acquire_ms,
             cull_ms,
             encode_submit_ms: encode_start.elapsed().as_secs_f64() * 1000.0,

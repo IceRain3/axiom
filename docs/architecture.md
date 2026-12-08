@@ -163,3 +163,7 @@ World::register_systems compiles a bounded batch of explicit before/after constr
 ## Runtime transform animation (v0.48)
 
 A compiled RuntimePose owns the fixed authored hierarchy and two reusable matrix buffers. GameSetup may install it before play; Project::start_game passes the authored clip into the same native runtime. Fixed game ticks advance its clock, while render objects, non-body node positions and rule proximity use the published matrices. Physics remains authoritative for bodies; animated body ancestry is rejected. This is native object animation, not skeletal skinning or an animator UI.
+
+## Native render extensions (v0.49)
+
+Trusted hosts may register bounded native color pass callbacks at SceneColor or SurfaceColor. FramePlan compiles logical color versions and dispatch indices; Renderer3d executes the registered encoder at the compiled stage with actual attachment format and viewport. Removal recompiles the plan. This is a practical extension boundary, not a fully general physical resource graph. The original host overlay remains available. See [render-graph.md](render-graph.md).

@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub const MAX_PASSES: usize = 64;
 pub const MAX_RESOURCES: usize = 128;
+pub const MAX_EXTENSIONS: usize = 16;
 
 /// Logical resource versions have exactly one producer or are imported.
 /// Separate versions may refer to the same physical texture in the backend.
@@ -144,7 +145,23 @@ pub enum FramePass {
     BloomHorizontal,
     BloomVertical,
     Composite,
+    Extension(usize),
     Overlay,
+}
+
+/// In-place color attachment extension boundaries. SceneColor precedes
+/// bloom/composite; SurfaceColor runs after composite and before host UI.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExtensionStage {
+    SceneColor,
+    SurfaceColor,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ExtensionSpec {
+    pub name: String,
+    pub stage: ExtensionStage,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -173,6 +190,24 @@ pub struct FramePlan {
 
 impl FramePlan {
     pub fn new(config: FrameConfig) -> Result<Self> {
+        Self::with_extensions(config, &[])
+    }
+
+    /// Compile color versions and native extension indices at configuration
+    /// boundaries. Each stage preserves declaration order.
+    pub fn with_extensions(config: FrameConfig, extensions: &[ExtensionSpec]) -> Result<Self> {
+        if extensions.len() > MAX_EXTENSIONS {
+            return Err(Error("render extension limit reached".into()));
+        }
+        let mut names = BTreeSet::new();
+        for spec in extensions {
+            if !valid_name(&spec.name)
+                || !spec.name.starts_with("ext_")
+                || !names.insert(&spec.name)
+            {
+                return Err(Error("invalid or duplicate render extension name".into()));
+            }
+        }
         if config.bloom && !config.hdr {
             return Err(Error("bloom requires HDR".into()));
         }
@@ -210,11 +245,24 @@ impl FramePlan {
             &opaque_reads,
             &[color, "scene_depth"],
         );
+        let mut scene_color = color.to_string();
+        for (index, spec) in extensions.iter().enumerate() {
+            if spec.stage == ExtensionStage::SceneColor {
+                let output = format!("extension_color_{index}");
+                add(
+                    FramePass::Extension(index),
+                    &spec.name,
+                    &[&scene_color],
+                    &[&output],
+                );
+                scene_color = output;
+            }
+        }
         if config.bloom {
             add(
                 FramePass::BloomExtract,
                 "bloom_extract",
-                &["hdr_scene"],
+                &[&scene_color],
                 &["bright"],
             );
             add(
@@ -231,7 +279,7 @@ impl FramePlan {
             );
         }
         if config.hdr {
-            let mut reads = vec!["hdr_scene"];
+            let mut reads = vec![scene_color.as_str()];
             if config.bloom {
                 reads.push("blurred");
             }
@@ -242,10 +290,27 @@ impl FramePlan {
                 &["surface_color"],
             );
         }
+        let mut surface_color = if config.hdr {
+            "surface_color".to_string()
+        } else {
+            scene_color
+        };
+        for (index, spec) in extensions.iter().enumerate() {
+            if spec.stage == ExtensionStage::SurfaceColor {
+                let output = format!("extension_color_{index}");
+                add(
+                    FramePass::Extension(index),
+                    &spec.name,
+                    &[&surface_color],
+                    &[&output],
+                );
+                surface_color = output;
+            }
+        }
         add(
             FramePass::Overlay,
             "overlay",
-            &["surface_color"],
+            &[&surface_color],
             &["final_color"],
         );
         let compiled = graph.compile()?;
@@ -383,6 +448,54 @@ mod tests {
             bloom: true
         })
         .is_err());
+    }
+
+    #[test]
+    fn extension_color_versions_follow_actual_stage_order() {
+        let extensions = [
+            ExtensionSpec {
+                name: "ext_ui_effect".into(),
+                stage: ExtensionStage::SurfaceColor,
+            },
+            ExtensionSpec {
+                name: "ext_scene_a".into(),
+                stage: ExtensionStage::SceneColor,
+            },
+            ExtensionSpec {
+                name: "ext_scene_b".into(),
+                stage: ExtensionStage::SceneColor,
+            },
+        ];
+        for (hdr, bloom) in [(false, false), (true, false), (true, true)] {
+            let config = FrameConfig {
+                shadows: true,
+                hdr,
+                bloom,
+            };
+            let plan = FramePlan::with_extensions(config, &extensions).unwrap();
+            let mut expected = vec![Shadow, Opaque, Extension(1), Extension(2)];
+            if bloom {
+                expected.extend([BloomExtract, BloomHorizontal, BloomVertical]);
+            }
+            if hdr {
+                expected.push(Composite);
+            }
+            expected.extend([Extension(0), Overlay]);
+            assert_eq!(plan.passes(), expected);
+            let final_color = plan
+                .graph()
+                .lifetimes
+                .iter()
+                .find(|life| life.resource == "extension_color_0")
+                .unwrap();
+            assert_eq!(final_color.last, expected.len() - 1);
+            assert_eq!(final_color.first, expected.len() - 2);
+            assert!(FramePlan::with_extensions(config, &[extensions[0].clone(), extensions[0].clone()]).is_err());
+            assert!(FramePlan::with_extensions(config, &[ExtensionSpec {
+                name: "opaque".into(),
+                stage: ExtensionStage::SceneColor,
+            }]).is_err());
+        }
     }
 
     #[test]

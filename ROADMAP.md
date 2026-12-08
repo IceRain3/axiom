@@ -178,3 +178,7 @@ The roster, replacement contracts and lifecycle policy are planned, not implemen
 - [x] Compile transform clips against fixed scene topology; reuse matrix buffers during sampling.
 - [x] Drive native game pose, non-body positions, render extraction and triggers from fixed game ticks, including reset.
 - [ ] Skeletal skinning and multi-clip runtime transitions remain separate work.
+
+## Native render extensions (v0.49)
+- [x] Register/remove bounded native color attachment passes in the compiled frame graph before postprocessing or before UI.
+- [ ] Verify custom GPU passes on hardware and expand resource descriptors/physical scheduling only as needed.

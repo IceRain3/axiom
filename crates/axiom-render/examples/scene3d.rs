@@ -2,7 +2,8 @@ use axiom_assets::{Asset, AssetStore};
 use axiom_core::{Error, Result};
 use axiom_render::{
     environment::EnvironmentSettings,
-    gpu3d::Renderer3d,
+    gpu3d::{RenderExtensionContext, Renderer3d},
+    graph::{ExtensionSpec, ExtensionStage},
     lighting::{LightRig, Lighting},
     postprocess::PostSettings,
     scene3d::{Camera3d, Instance3d},
@@ -20,6 +21,69 @@ use winit::event::{ElementState, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Window, WindowId};
+
+// A native pass that draws a small marker over the presented color without
+// touching the scene, depth or built-in shaders.
+fn register_marker(renderer: &mut Renderer3d) -> Result<()> {
+    let device = renderer.device();
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("Native extension marker"),
+        source: wgpu::ShaderSource::Wgsl(include_str!("extension_marker.wgsl").into()),
+    });
+    let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("Native extension marker"),
+        layout: None,
+        vertex: wgpu::VertexState {
+            module: &shader,
+            entry_point: Some("vs_main"),
+            buffers: &[],
+            compilation_options: Default::default(),
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: &shader,
+            entry_point: Some("fs_main"),
+            targets: &[Some(wgpu::ColorTargetState {
+                format: renderer.surface_format(),
+                blend: None,
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+            compilation_options: Default::default(),
+        }),
+        primitive: Default::default(),
+        depth_stencil: None,
+        multisample: Default::default(),
+        multiview: None,
+        cache: None,
+    });
+    renderer.register_extension(
+        ExtensionSpec {
+            name: "ext_marker".into(),
+            stage: ExtensionStage::SurfaceColor,
+        },
+        move |context: RenderExtensionContext<'_>| {
+            let mut pass = context.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("Native extension marker"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: context.target,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+            let [x, y, width, height] = context.viewport;
+            pass.set_viewport(x as f32, y as f32, width as f32, height as f32, 0.0, 1.0);
+            pass.set_scissor_rect(x, y, width, height);
+            pass.set_pipeline(&pipeline);
+            pass.draw(0..3, 0..1);
+            Ok(())
+        },
+    )
+}
 
 struct Batch {
     asset: Arc<Asset>,
@@ -239,6 +303,23 @@ impl Sandbox {
                     eprintln!("Built-in shader active");
                 }
             }
+            KeyCode::F7 => {
+                if let Some(renderer) = &mut self.renderer {
+                    let enabled = renderer.extension_specs().iter().any(|spec| spec.name == "ext_marker");
+                    let result = if enabled {
+                        renderer.remove_extension("ext_marker")
+                    } else {
+                        register_marker(renderer)
+                    };
+                    match result {
+                        Ok(()) => {
+                            self.last_plan = None;
+                            eprintln!("Native extension marker: {}", !enabled);
+                        }
+                        Err(error) => eprintln!("Render extension rejected: {error}"),
+                    }
+                }
+            }
             KeyCode::ArrowLeft => self.angle -= 0.12,
             KeyCode::ArrowRight => self.angle += 0.12,
             KeyCode::Equal | KeyCode::NumpadAdd | KeyCode::ArrowUp => {
@@ -387,6 +468,7 @@ impl ApplicationHandler for Sandbox {
                             | KeyCode::KeyG
                             | KeyCode::F5
                             | KeyCode::F6
+                            | KeyCode::F7
                     ) || !event.repeat
                     {
                         self.key(key);
