@@ -309,3 +309,5 @@ cargo run -p axiom-project --release --example core_bench
 ```
 
 For a shipping-style native arena package and dependency audit, see [standalone-game.md](docs/standalone-game.md). CI packages a native executable, explicit project and its minimal asset tree and runs it outside the checkout.
+
+Core closeout status and final acceptance: [Core Ready checklist](docs/core-acceptance.md). Builds use the pinned Rust toolchain in rust-toolchain.toml and committed Cargo.lock; initial toolchain/dependency installation may require network access, but shipped game execution does not.

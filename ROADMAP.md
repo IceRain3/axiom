@@ -263,4 +263,4 @@ See [core-closeout.md](docs/core-closeout.md) for the finite v0.65–v0.70 plan,
 - [x] v0.67 implementation: shared CPU validation for native/imported geometry and material bundles before GPU allocation, explicit decoded and GPU mesh payload counters; CI and GPU acceptance required.
 - [x] v0.68 implementation: bounded release distributions for ECS joins, physics/contact scaling, native visual extraction and asset decode/unload; CI runs the benchmark. Hardware GPU, allocation and local baseline measurements remain unverified.
 - [x] v0.69 implementation: explicit native arena project/asset paths, custom status plugin, dependency audit and release package smoke outside the checkout on all three CI platforms; physical desktop playback still required.
-- [ ] v0.70 Core Ready audit and hardware acceptance.
+- [ ] v0.70 Core Ready audit and hardware acceptance: [final checklist](docs/core-acceptance.md). Pinned Rust and committed generated Cargo.lock are staged; exact locked CI and physical acceptance still required.

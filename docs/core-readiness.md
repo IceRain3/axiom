@@ -48,3 +48,7 @@ The existing GameRuntime now supports playerless native rules, host-selected ver
 ## Agreed closeout
 
 The maintainer approved the finite v0.65–v0.70 core closeout. See [core-closeout.md](core-closeout.md) for current scope, exit gates and explicit deferrals. This baseline review is historical; later implementation sections supersede its missing-feature notes.
+
+## Current readiness evidence
+
+The v0.65–v0.69 implementation series is complete in scope, pending exact final CI and physical acceptance. See [core-acceptance.md](core-acceptance.md) for the v0.70 gate. No production-complete physics, graphics, dynamic plugin ABI or arbitrary service persistence is claimed. This historical review is not the current release checklist.

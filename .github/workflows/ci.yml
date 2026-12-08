@@ -15,29 +15,31 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
-      - run: rustup toolchain install stable --profile minimal --component rustfmt --component clippy
+      - run: rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy
+      - run: rustc --version
+      - run: cargo --version
       - run: cargo fmt --all --check
-      - run: cargo clippy --workspace --all-targets -- -D warnings
-      - run: cargo test --workspace
-      - run: cargo build --workspace --release
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - run: cargo test --locked --workspace
+      - run: cargo build --locked --workspace --release
       - name: Install Linux device development headers
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libasound2-dev libudev-dev
-      - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
-      - run: cargo test --workspace --all-features
-      - run: cargo build --workspace --all-features --examples
-      - run: cargo build -p axiom-editor --features desktop
-      - run: cargo run -p axiom-project --features verification --release --example verify_core
-      - run: cargo run -p axiom-project --release --example native_arena
-      - run: cargo run -p axiom-project --release --example core_bench
+      - run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+      - run: cargo test --locked --workspace --all-features
+      - run: cargo build --locked --workspace --all-features --examples
+      - run: cargo build --locked -p axiom-editor --features desktop
+      - run: cargo run --locked -p axiom-project --features verification --release --example verify_core
+      - run: cargo run --locked -p axiom-project --release --example native_arena
+      - run: cargo run --locked -p axiom-project --release --example core_bench
       - name: Audit standalone game dependencies
         shell: pwsh
         run: |
-          $headless = cargo tree -p axiom-project --no-default-features -e normal,dev --prefix none --format "{p}"
+          $headless = cargo tree --locked -p axiom-project --no-default-features -e normal,dev --prefix none --format "{p}"
           if ($LASTEXITCODE -ne 0) { throw "headless dependency audit failed" }
           $headless | Write-Output
           if ($headless -match '^(axiom-editor|axiom-harness|axiom-cli|wgpu|winit|egui|cpal|gilrs|reqwest|ureq)( |$)') { throw "unexpected headless game dependency" }
-          $desktop = cargo tree -p axiom-project --features desktop -e normal,dev --prefix none --format "{p}"
+          $desktop = cargo tree --locked -p axiom-project --features desktop -e normal,dev --prefix none --format "{p}"
           if ($LASTEXITCODE -ne 0) { throw "desktop dependency audit failed" }
           $desktop | Write-Output
           if ($desktop -match '^(axiom-editor|axiom-harness|axiom-cli|egui|reqwest|ureq)( |$)') { throw "unexpected desktop game dependency" }
@@ -51,7 +53,10 @@ jobs:
           foreach ($file in @("demo-alt.json", "models/octahedron.obj", "textures/checker.ppm")) {
             Copy-Item (Join-Path $source "assets/$file") (Join-Path $package "assets/$file")
           }
-          cargo build -p axiom-project --release --example native_arena
+          foreach ($license in @("LICENSE-MIT", "LICENSE-APACHE")) {
+            Copy-Item (Join-Path $source $license) (Join-Path $package $license)
+          }
+          cargo build --locked -p axiom-project --release --example native_arena
           if ($LASTEXITCODE -ne 0) { throw "headless build failed" }
           Copy-Item (Join-Path $source "target/release/examples/$binary") (Join-Path $package $binary)
           Push-Location $package
@@ -63,7 +68,7 @@ jobs:
           } finally {
             Pop-Location
           }
-          cargo build -p axiom-project --features desktop --release --example native_arena
+          cargo build --locked -p axiom-project --features desktop --release --example native_arena
           if ($LASTEXITCODE -ne 0) { throw "desktop build failed" }
           Copy-Item -Force (Join-Path $source "target/release/examples/$binary") (Join-Path $package $binary)
           Push-Location $package
@@ -73,21 +78,9 @@ jobs:
           } finally {
             Pop-Location
           }
+      - run: git diff --exit-code -- Cargo.lock
       - uses: actions/upload-artifact@v4
         with:
           name: native-arena-${{ runner.os }}
           path: ${{ runner.temp }}/axiom-native-arena
           if-no-files-found: error
-
-  resolve-lock:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - run: rustup toolchain install stable --profile minimal
-      - name: Capture Cargo dependency lock
-        run: |
-          cargo generate-lockfile
-          rustc --version
-          echo AXIOM_LOCK_BEGIN
-          cat Cargo.lock
-          echo AXIOM_LOCK_END

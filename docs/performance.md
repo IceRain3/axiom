@@ -111,3 +111,22 @@ cargo run -p axiom-project --release --example core_bench
 ```
 
 CSV output: workload, count, logical_payload_bytes, samples, p50_us, p95_us, p99_us, max_us. Each case warms up for 10 operations then measures 80 samples, without a timing threshold. Nearest lower rank is used for percentiles. ECS join uses 10% coverage at 1k/10k/100k entities. Physics covers 100/256/1000 resting spheres on one static floor, including sampled contact tracking; the larger workload is a raw World, not the 256-body Game cap. Native visual extraction advances a playerless GameRuntime, updates typed rotations and extracts all 100/1000/4096 spawned meshes without GPU. Asset case repeatedly decodes and unloads one bundled manifest, with OS file cache effects. Each workload checks actual result counts or cache ownership and fails on mismatch. Setup is outside the timing; asset I/O is intentionally included only in asset decode. The logical byte column estimates dense value and ID storage or decoded payload, excluding strings, maps, spare capacity, checkpoints, scratch, allocator/driver overhead and GPU resources. Linux additionally prints process VmRSS and VmHWM from procfs when available, after all workloads; not a per-case allocation trace. No allocation counts or physical GPU times are inferred. CI runner timing is diagnostic only; compare repeat runs on the same local build, CPU, GPU and settings before establishing regression budgets.
+
+### Recorded Linux CI baseline (v0.68)
+
+[Run 48075095653, Ubuntu job 147507859642](https://github.com/IceRain3/axiom/actions/runs/48075095653/job/147507859642) completed successfully at commit 7f4ad44b03e36896babf936a47dffe1fbacc75bb. 209 default and 247 all-feature tests passed. Gate: 83 ticks, two cues, deterministic reset; two runs, 166 timed ticks, p50 15.129 us, p95 20.087 us, p99 34.043 us, max 39.484 us. Native Arena: first hit tick 23, replay and reset passed.
+
+| Workload | Count | p50 us | p95 us | p99 us | Max us |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| ECS 10% join | 1000 | 1.263 | 1.282 | 1.353 | 1.443 |
+| ECS 10% join | 10000 | 14.236 | 14.568 | 15.319 | 26.589 |
+| ECS 10% join | 100000 | 218.337 | 230.861 | 242.853 | 244.916 |
+| Physics + contacts | 100 | 26.259 | 26.399 | 34.985 | 46.517 |
+| Physics + contacts | 256 | 97.611 | 106.659 | 121.778 | 122.509 |
+| Physics + contacts | 1000 | 953.489 | 968.677 | 1010.274 | 1010.475 |
+| Native visual extraction | 100 | 5.350 | 8.516 | 11.621 | 26.960 |
+| Native visual extraction | 1000 | 51.617 | 52.848 | 59.520 | 61.184 |
+| Native visual extraction | 4096 | 212.426 | 225.872 | 235.479 | 287.226 |
+| Asset decode/unload | 1 | 72.104 | 82.704 | 84.086 | 85.760 |
+
+Linux process VmHWM 18324 kB, VmRSS 8532 kB after suite. This is one hosted runner baseline, not a local machine result or GPU frame performance. No causal speedup or universal timing budget is inferred.
