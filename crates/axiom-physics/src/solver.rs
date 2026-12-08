@@ -1,6 +1,6 @@
 //! Discrete AABB sweep-and-prune and sequential linear contact impulses.
-use crate::joints::Constraint;
 use crate::geometry;
+use crate::joints::Constraint;
 use crate::{ccd, Body3d, ColliderShape, GRAVITY, MAX_ANGULAR_SPEED, MAX_POSITION, MAX_SPEED};
 use glam::{Quat, Vec3};
 
@@ -85,7 +85,8 @@ fn integrate_rotation(body: &mut Body3d, dt: f32) {
     if let Some(angular) = &mut body.angular {
         let delta = Quat::from_scaled_axis(Vec3::from_array(angular.velocity) * dt);
         angular.orientation = (delta * Quat::from_array(angular.orientation))
-            .normalize().to_array();
+            .normalize()
+            .to_array();
     }
 }
 
@@ -115,13 +116,17 @@ fn resolve(a: &mut Body3d, b: &mut Body3d) {
 }
 
 fn surface_velocity(body: &Body3d, offset: Vec3) -> Vec3 {
-    Vec3::from_array(body.velocity) + body.angular.map_or(Vec3::ZERO, |angular| {
-        Vec3::from_array(angular.velocity).cross(offset)
-    })
+    Vec3::from_array(body.velocity)
+        + body.angular.map_or(Vec3::ZERO, |angular| {
+            Vec3::from_array(angular.velocity).cross(offset)
+        })
 }
 
 fn angular_effect(body: &Body3d, offset: Vec3, axis: Vec3, weight: f32) -> f32 {
-    body.angular_response(offset.cross(axis), weight).cross(offset).dot(axis).max(0.0)
+    body.angular_response(offset.cross(axis), weight)
+        .cross(offset)
+        .dot(axis)
+        .max(0.0)
 }
 
 fn apply_change(body: &mut Body3d, offset: Vec3, change: Vec3, weight: f32) {
@@ -129,7 +134,11 @@ fn apply_change(body: &mut Body3d, offset: Vec3, change: Vec3, weight: f32) {
     body.velocity = clamp_velocity(Vec3::from_array(body.velocity) + change * weight).to_array();
     if let Some(angular) = &mut body.angular {
         angular.velocity = (Vec3::from_array(angular.velocity) + angular_change)
-            .clamp(Vec3::splat(-MAX_ANGULAR_SPEED), Vec3::splat(MAX_ANGULAR_SPEED)).to_array();
+            .clamp(
+                Vec3::splat(-MAX_ANGULAR_SPEED),
+                Vec3::splat(MAX_ANGULAR_SPEED),
+            )
+            .to_array();
     }
 }
 
@@ -145,7 +154,11 @@ fn resolve_at_point(a: &mut Body3d, b: &mut Body3d, normal: Vec3, point: Vec3, m
     if speed >= 0.0 {
         return;
     }
-    let restitution = if speed.abs() > RESTITUTION_THRESHOLD { a.restitution.min(b.restitution) } else { 0.0 };
+    let restitution = if speed.abs() > RESTITUTION_THRESHOLD {
+        a.restitution.min(b.restitution)
+    } else {
+        0.0
+    };
     let effective = 1.0 + angular_effect(a, ra, normal, wa) + angular_effect(b, rb, normal, wb);
     let normal_change = -(1.0 + restitution) * speed / effective;
     apply_change(a, ra, -normal * normal_change, wa);
@@ -155,7 +168,8 @@ fn resolve_at_point(a: &mut Body3d, b: &mut Body3d, normal: Vec3, point: Vec3, m
     let speed = tangent.length();
     if speed > 1e-6 {
         let tangent = tangent / speed;
-        let effective = 1.0 + angular_effect(a, ra, tangent, wa) + angular_effect(b, rb, tangent, wb);
+        let effective =
+            1.0 + angular_effect(a, ra, tangent, wa) + angular_effect(b, rb, tangent, wb);
         let friction = (a.friction * b.friction).sqrt();
         let change = tangent * (speed / effective).min(normal_change * friction);
         apply_change(a, ra, change, wa);

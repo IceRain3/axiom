@@ -37,7 +37,8 @@ fn box_box(a: &Body3d, b: &Body3d, tolerance: f32) -> Option<(Vec3, f32)> {
         }
         let axis = axis / length;
         let signed = delta.dot(axis);
-        let overlap = projected_radius(aa, ea, axis) + projected_radius(ab, eb, axis) - signed.abs();
+        let overlap =
+            projected_radius(aa, ea, axis) + projected_radius(ab, eb, axis) - signed.abs();
         if overlap < -tolerance {
             return false;
         }
@@ -64,7 +65,8 @@ fn box_box(a: &Body3d, b: &Body3d, tolerance: f32) -> Option<(Vec3, f32)> {
 /// Normal points from the sphere toward the oriented box.
 fn sphere_box(sphere: &Body3d, body: &Body3d, tolerance: f32) -> Option<(Vec3, f32)> {
     let q = body.orientation();
-    let center = q.conjugate() * (Vec3::from_array(sphere.position) - Vec3::from_array(body.position));
+    let center =
+        q.conjugate() * (Vec3::from_array(sphere.position) - Vec3::from_array(body.position));
     let extents = Vec3::from_array(body.half_extents);
     let radius = sphere.half_extents[0];
     let delta = center.clamp(-extents, extents) - center;
@@ -76,8 +78,13 @@ fn sphere_box(sphere: &Body3d, body: &Body3d, tolerance: f32) -> Option<(Vec3, f
         return Some((q * (delta / distance), radius - distance));
     }
     let faces = extents - center.abs();
-    let axis = if faces.x <= faces.y && faces.x <= faces.z { 0 }
-        else if faces.y <= faces.z { 1 } else { 2 };
+    let axis = if faces.x <= faces.y && faces.x <= faces.z {
+        0
+    } else if faces.y <= faces.z {
+        1
+    } else {
+        2
+    };
     let mut normal = Vec3::ZERO;
     normal[axis] = if center[axis] < 0.0 { 1.0 } else { -1.0 };
     Some((q * normal, radius + faces[axis]))
@@ -87,7 +94,9 @@ pub(crate) fn oriented_contact(a: &Body3d, b: &Body3d, tolerance: f32) -> Option
     match (a.shape, b.shape) {
         (ColliderShape::Box, ColliderShape::Box) => box_box(a, b, tolerance),
         (ColliderShape::Sphere, ColliderShape::Box) => sphere_box(a, b, tolerance),
-        (ColliderShape::Box, ColliderShape::Sphere) => sphere_box(b, a, tolerance).map(|(n, d)| (-n, d)),
+        (ColliderShape::Box, ColliderShape::Sphere) => {
+            sphere_box(b, a, tolerance).map(|(n, d)| (-n, d))
+        }
         (ColliderShape::Sphere, ColliderShape::Sphere) => None,
     }
 }
@@ -137,13 +146,15 @@ mod tests {
     #[test]
     fn oriented_narrowphase_rejects_broadphase_false_positive() {
         let rotation = Quat::from_rotation_z(std::f32::consts::FRAC_PI_4);
-        let body = Body3d::fixed_oriented_box([0.0; 3], [2.0, 0.2, 0.2], rotation.to_array()).unwrap();
+        let body =
+            Body3d::fixed_oriented_box([0.0; 3], [2.0, 0.2, 0.2], rotation.to_array()).unwrap();
         let outside = Body3d::dynamic_sphere([1.0, -1.0, 0.0], 0.1);
         assert!(world_extents(&body).x > 1.0);
         assert!(oriented_contact(&body, &outside, 0.0).is_none());
         let inside = Body3d::dynamic_sphere([1.0, 1.0, 0.0], 0.1);
         assert!(oriented_contact(&body, &inside, 0.0).is_some());
-        let other = Body3d::fixed_oriented_box([1.0, -1.0, 0.0], [0.2; 3], rotation.to_array()).unwrap();
+        let other =
+            Body3d::fixed_oriented_box([1.0, -1.0, 0.0], [0.2; 3], rotation.to_array()).unwrap();
         assert!(oriented_contact(&body, &other, 0.0).is_none());
     }
 }

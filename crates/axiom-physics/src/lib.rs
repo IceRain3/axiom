@@ -196,7 +196,9 @@ impl Body3d {
     }
 
     pub fn orientation(&self) -> Quat {
-        self.angular.map_or(Quat::IDENTITY, |state| Quat::from_array(state.orientation).normalize())
+        self.angular.map_or(Quat::IDENTITY, |state| {
+            Quat::from_array(state.orientation).normalize()
+        })
     }
 
     pub(crate) fn oriented_box(&self) -> bool {
@@ -240,7 +242,9 @@ impl Body3d {
             if self.inverse_mass == 0.0
                 && (self.shape != ColliderShape::Box || angular.velocity != [0.0; 3])
             {
-                return Err(Error("static angular state requires a stationary box".into()));
+                return Err(Error(
+                    "static angular state requires a stationary box".into(),
+                ));
             }
             angular.validate()?;
         }
@@ -286,7 +290,9 @@ impl Body3d {
             return Err(Error("invalid angular impulse".into()));
         }
         if self.inverse_mass == 0.0 {
-            return Err(Error("cannot apply angular impulse to a static body".into()));
+            return Err(Error(
+                "cannot apply angular impulse to a static body".into(),
+            ));
         }
         let mut next = *self;
         let change = next.inverse_inertia_vector(Vec3::from_array(impulse));
@@ -294,8 +300,7 @@ impl Body3d {
             .angular
             .as_mut()
             .ok_or_else(|| Error("angular motion is disabled".into()))?;
-        angular.velocity =
-            (Vec3::from_array(angular.velocity) + change).to_array();
+        angular.velocity = (Vec3::from_array(angular.velocity) + change).to_array();
         next.validate()?;
         *self = next;
         Ok(())

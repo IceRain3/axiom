@@ -12,7 +12,8 @@ pub(crate) fn sweep_sphere_box(
     obstacle: &Body3d,
 ) -> Option<(f32, Vec3)> {
     let rotation = obstacle.orientation().as_dquat();
-    let origin = rotation.conjugate() * (start.as_dvec3() - Vec3::from_array(obstacle.position).as_dvec3());
+    let origin =
+        rotation.conjugate() * (start.as_dvec3() - Vec3::from_array(obstacle.position).as_dvec3());
     let delta = rotation.conjugate() * displacement.as_dvec3();
     let extents = Vec3::from_array(obstacle.half_extents).as_dvec3();
     let radius = f64::from(radius);

@@ -215,8 +215,12 @@ fn cast(
                 ColliderShape::Sphere => ray_sphere(relative, dir, radius + extents(body).x),
                 ColliderShape::Box if radius == 0.0 => {
                     let rotation = body.orientation().as_dquat();
-                    ray_box(rotation.conjugate() * relative, rotation.conjugate() * dir, extents(body))
-                        .map(|(distance, normal)| (distance, rotation * normal))
+                    ray_box(
+                        rotation.conjugate() * relative,
+                        rotation.conjugate() * dir,
+                        extents(body),
+                    )
+                    .map(|(distance, normal)| (distance, rotation * normal))
                 }
                 ColliderShape::Box => ccd::sweep_sphere_box(
                     origin.as_vec3(),

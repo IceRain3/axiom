@@ -144,10 +144,19 @@ impl GameSetup<'_> {
     /// Opt in to body orientation using the authored world rotation.
     /// Static boxes accept zero angular velocity; dynamic bodies rotate.
     pub fn enable_body_rotation(&mut self, node: u32, velocity: [f32; 3]) -> Result<()> {
-        let id = self.entity_for_node(node).ok_or_else(|| Error("unknown body node".into()))?;
-        let (_, rotation, _) = self.scene.world_matrix(node)?.to_scale_rotation_translation();
-        let mut body = *self.world.components().column::<Body3d>(BODY_COMPONENT)?
-            .get(id).ok_or_else(|| Error("node has no authored body".into()))?;
+        let id = self
+            .entity_for_node(node)
+            .ok_or_else(|| Error("unknown body node".into()))?;
+        let (_, rotation, _) = self
+            .scene
+            .world_matrix(node)?
+            .to_scale_rotation_translation();
+        let mut body = *self
+            .world
+            .components()
+            .column::<Body3d>(BODY_COMPONENT)?
+            .get(id)
+            .ok_or_else(|| Error("node has no authored body".into()))?;
         body.angular = Some(axiom_physics::AngularMotion {
             orientation: rotation.to_array(),
             velocity,
@@ -584,7 +593,9 @@ impl Game {
                     } else if body.angular.is_some() {
                         let scale = matrix.x_axis.truncate().length();
                         matrix = Mat4::from_scale_rotation_translation(
-                            Vec3::splat(scale), body.orientation(), Vec3::from_array(body.position),
+                            Vec3::splat(scale),
+                            body.orientation(),
+                            Vec3::from_array(body.position),
                         );
                     } else {
                         let [x, y, z] = body.position;
