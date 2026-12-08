@@ -3,10 +3,14 @@ use axiom_assets::AssetStore;
 use axiom_core::{Error, Result};
 use axiom_game::{
     native::{NativeLogic, NativeTick, RuntimeVisual, SpawnSpec, RUNTIME_VISUAL},
-    runtime::GameRuntime, Rules, FIXED_DT,
+    runtime::GameRuntime,
+    Rules, FIXED_DT,
 };
 use axiom_input::ActionMap;
-use axiom_physics::{contacts::{ContactConfig, ContactTracker}, initialize, Body3d, BODY_COMPONENT};
+use axiom_physics::{
+    contacts::{ContactConfig, ContactTracker},
+    initialize, Body3d, BODY_COMPONENT,
+};
 use axiom_runtime::{ComponentKind, Entity, World};
 use axiom_scene::{Document, Scene, Transform};
 use std::hint::black_box;
@@ -16,7 +20,12 @@ use std::time::Instant;
 const WARMUP: usize = 10;
 const SAMPLES: usize = 80;
 
-fn measure(label: &str, count: usize, payload: usize, mut run: impl FnMut() -> Result<()>) -> Result<()> {
+fn measure(
+    label: &str,
+    count: usize,
+    payload: usize,
+    mut run: impl FnMut() -> Result<()>,
+) -> Result<()> {
     for _ in 0..WARMUP {
         run()?;
     }
@@ -28,7 +37,13 @@ fn measure(label: &str, count: usize, payload: usize, mut run: impl FnMut() -> R
     }
     samples.sort_unstable_by(f64::total_cmp);
     let at = |percent: usize| samples[(SAMPLES - 1) * percent / 100];
-    println!("{label},{count},{payload},{SAMPLES},{:.3},{:.3},{:.3},{:.3}", at(50), at(95), at(99), samples[SAMPLES-1]);
+    println!(
+        "{label},{count},{payload},{SAMPLES},{:.3},{:.3},{:.3},{:.3}",
+        at(50),
+        at(95),
+        at(99),
+        samples[SAMPLES - 1]
+    );
     Ok(())
 }
 
@@ -47,7 +62,8 @@ fn queries() -> Result<()> {
         let health = world.components().column::<i64>("health")?;
         let damage = world.components().column::<i64>("damage")?;
         let payload = count * std::mem::size_of::<Entity>()
-            + (health.len() + damage.len()) * (std::mem::size_of::<u32>() + std::mem::size_of::<i64>());
+            + (health.len() + damage.len())
+                * (std::mem::size_of::<u32>() + std::mem::size_of::<i64>());
         measure("ecs_join_10pct", count, payload, || {
             let mut sum = 0;
             health.for_each_join(damage, |_, a, b| sum += a - b);
@@ -65,14 +81,21 @@ fn physics() -> Result<()> {
         let mut world = World::default();
         initialize(&mut world)?;
         let floor = world.spawn("floor".into(), [0.0; 2], [0.0; 2])?;
-        world.insert_component(floor, BODY_COMPONENT, Body3d::fixed([0.0,-0.5,0.0], [100.0,0.5,100.0]))?;
+        world.insert_component(
+            floor,
+            BODY_COMPONENT,
+            Body3d::fixed([0.0, -0.5, 0.0], [100.0, 0.5, 100.0]),
+        )?;
         for index in 0..count {
             let id = world.spawn("body".into(), [0.0; 2], [0.0; 2])?;
             let position = [(index % 32) as f32 * 2.0, 0.5, (index / 32) as f32 * 2.0];
             world.insert_component(id, BODY_COMPONENT, Body3d::dynamic_sphere(position, 0.5))?;
         }
         let mut tracker = ContactTracker::new(ContactConfig::default())?;
-        let payload = (count + 1) * (std::mem::size_of::<Entity>() + std::mem::size_of::<Body3d>() + std::mem::size_of::<u32>());
+        let payload = (count + 1)
+            * (std::mem::size_of::<Entity>()
+                + std::mem::size_of::<Body3d>()
+                + std::mem::size_of::<u32>());
         measure("physics_resting_spheres_contacts", count, payload, || {
             world.step(1)?;
             tracker.sample(&world)?;
@@ -92,14 +115,21 @@ fn spawn<const N: usize>(tick: &mut NativeTick<'_>) -> Result<()> {
                 name: "visual".into(),
                 visual: RuntimeVisual {
                     asset: None,
-                    transform: Transform { translation: [(index % 64) as f32, 0.0, (index / 64) as f32], ..Default::default() },
+                    transform: Transform {
+                        translation: [(index % 64) as f32, 0.0, (index / 64) as f32],
+                        ..Default::default()
+                    },
                     tint: [1.0; 4],
                 },
                 body: None,
             })?;
         }
     }
-    for visual in tick.components_mut().column_mut::<RuntimeVisual>(RUNTIME_VISUAL)?.values_mut() {
+    for visual in tick
+        .components_mut()
+        .column_mut::<RuntimeVisual>(RUNTIME_VISUAL)?
+        .values_mut()
+    {
         visual.transform.rotation[1] += 0.001;
     }
     Ok(())
@@ -107,11 +137,24 @@ fn spawn<const N: usize>(tick: &mut NativeTick<'_>) -> Result<()> {
 
 fn objects<const N: usize>() -> Result<()> {
     let scene = Scene::new(Document::default())?;
-    let mut host = GameRuntime::with_setup(&scene, &Rules::native(vec![]), ActionMap::default(), |setup| {
-        setup.set_native_logic(NativeLogic { id: "benchmark", version: 1, before: Some(spawn::<N>), after: None })
-    })?;
+    let mut host = GameRuntime::with_setup(
+        &scene,
+        &Rules::native(vec![]),
+        ActionMap::default(),
+        |setup| {
+            setup.set_native_logic(NativeLogic {
+                id: "benchmark",
+                version: 1,
+                before: Some(spawn::<N>),
+                after: None,
+            })
+        },
+    )?;
     host.advance(FIXED_DT)?;
-    let payload = N * (std::mem::size_of::<Entity>() + std::mem::size_of::<RuntimeVisual>() + std::mem::size_of::<u32>());
+    let payload = N
+        * (std::mem::size_of::<Entity>()
+            + std::mem::size_of::<RuntimeVisual>()
+            + std::mem::size_of::<u32>());
     let result = measure("native_visual_fixed_extract", N, payload, || {
         host.advance(FIXED_DT)?;
         let mut count = 0;
@@ -160,7 +203,10 @@ fn main() -> Result<()> {
     resources()?;
     #[cfg(target_os = "linux")]
     if let Ok(status) = std::fs::read_to_string("/proc/self/status") {
-        for line in status.lines().filter(|line| line.starts_with("VmHWM:") || line.starts_with("VmRSS:")) {
+        for line in status
+            .lines()
+            .filter(|line| line.starts_with("VmHWM:") || line.starts_with("VmRSS:"))
+        {
             println!("# {line}");
         }
     }
