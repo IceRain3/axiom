@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 mod ccd;
+pub mod contacts;
 pub mod queries;
 mod solver;
 

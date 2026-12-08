@@ -183,3 +183,7 @@ Staged action threshold edges are latched across fixed-step boundaries without a
 ## Native mesh skinning (v0.54)
 
 SkinPlayer uses a fixed native rig, clip and four-influence weights to deform a mesh in CPU model space. The optional desktop host binds a skin to a renderer asset batch, samples by authoritative game tick, and updates the existing vertex buffer and culling bounds. No editor or model dependency; per-instance/GPU skinning and glTF skin import are not yet implemented.
+
+## Sampled contact transitions (v0.55)
+
+Native ContactTracker observes bounded touching pairs and deterministic Begin/Stay/End transitions after physics and game rule execution. It is an opt-in GameSetup capability, not a change to the impulse solver. Reset clears the observation state; no per-frame JSON or required device dependencies.

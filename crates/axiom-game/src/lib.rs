@@ -12,7 +12,7 @@ use script::{Event, Program, Script};
 
 use axiom_animation::{Clip, RuntimePose};
 use axiom_core::{Error, Result};
-use axiom_physics::{initialize, Body3d, ColliderShape, CollisionFilter, BODY_COMPONENT};
+use axiom_physics::{contacts::{ContactConfig, ContactTracker}, initialize, Body3d, ColliderShape, CollisionFilter, BODY_COMPONENT};
 use axiom_runtime::{Component, SystemFn, SystemSpec, World};
 use axiom_scene::Scene;
 use glam::{Mat4, Vec2, Vec3, Vec4};
@@ -114,6 +114,7 @@ pub struct GameSetup<'a> {
     entities: &'a BTreeMap<u32, u32>,
     scene: &'a Scene,
     animation: &'a mut Option<RuntimePose>,
+    contacts: &'a mut Option<ContactTracker>,
 }
 
 impl GameSetup<'_> {
@@ -133,6 +134,12 @@ impl GameSetup<'_> {
         }
         pose.play()?;
         *self.animation = Some(pose);
+        Ok(())
+    }
+
+    /// Opt in to post-step native collider contact transitions.
+    pub fn enable_contacts(&mut self, config: ContactConfig) -> Result<()> {
+        *self.contacts = Some(ContactTracker::new(config)?);
         Ok(())
     }
 
@@ -182,6 +189,7 @@ pub struct Game {
     pickup_count: usize,
     script: Option<Script>,
     animation: Option<RuntimePose>,
+    contacts: Option<ContactTracker>,
 }
 
 impl Game {
@@ -270,11 +278,13 @@ impl Game {
         }
         let player = entities[&rules.player];
         let mut animation = None;
+        let mut contacts = None;
         configure(&mut GameSetup {
             world: &mut world,
             entities: &entities,
             scene,
             animation: &mut animation,
+            contacts: &mut contacts,
         })?;
         let checkpoint = world.checkpoint()?;
         Ok(Self {
@@ -287,6 +297,7 @@ impl Game {
             pickup_count: pickups.len(),
             script,
             animation,
+            contacts,
         })
     }
 
@@ -334,6 +345,10 @@ impl Game {
             .iter()
             .find(|object| object.node == node)
             .map(|object| object.matrix.w_axis.truncate().to_array())
+    }
+
+    pub fn contacts(&self) -> Option<&ContactTracker> {
+        self.contacts.as_ref()
     }
 
     pub fn animation(&self) -> Option<&RuntimePose> {
@@ -393,6 +408,9 @@ impl Game {
         if let Some(script) = &mut self.script {
             script.reset();
         }
+        if let Some(contacts) = &mut self.contacts {
+            contacts.clear();
+        }
         Ok(())
     }
 
@@ -433,22 +451,25 @@ impl Game {
         body.velocity[2] = direction.y;
         self.world.step(1)?;
         if let Some(script) = &mut self.script {
-            return script.step(&mut self.world, &self.entities, self.animation.as_ref());
-        }
-
-        let player = Vec3::from_array(self.player_position());
-        for (index, object) in self.objects.iter().enumerate() {
-            let matrix = self
-                .animation
-                .as_ref()
-                .and_then(|pose| pose.matrix_at(index))
-                .unwrap_or(object.matrix);
-            if object.pickup
-                && self.world.get(object.entity).is_ok()
-                && player.distance_squared(matrix.w_axis.truncate()) <= 1.0
-            {
-                self.world.despawn(object.entity)?;
+            script.step(&mut self.world, &self.entities, self.animation.as_ref())?;
+        } else {
+            let player = Vec3::from_array(self.player_position());
+            for (index, object) in self.objects.iter().enumerate() {
+                let matrix = self
+                    .animation
+                    .as_ref()
+                    .and_then(|pose| pose.matrix_at(index))
+                    .unwrap_or(object.matrix);
+                if object.pickup
+                    && self.world.get(object.entity).is_ok()
+                    && player.distance_squared(matrix.w_axis.truncate()) <= 1.0
+                {
+                    self.world.despawn(object.entity)?;
+                }
             }
+        }
+        if let Some(contacts) = &mut self.contacts {
+            contacts.sample(&self.world)?;
         }
         Ok(())
     }

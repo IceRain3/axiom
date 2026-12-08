@@ -206,3 +206,7 @@ The roster, replacement contracts and lifecycle policy are planned, not implemen
 - [x] Bounded four-influence CPU skinning, inverse-bind transforms, reusable pose buffers and GPU vertex updates with refreshed culling bounds.
 - [x] Native desktop asset-batch skin bindings driven by game tick and reset; integrated Gate fixture.
 - [ ] glTF skin/animation import, per-instance/GPU skinning and multiclips/state transitions remain future work.
+
+## Native contact events (v0.55)
+- [x] Opt-in bounded post-step collider Begin/Stay/End events, sensor overlap selection and reset handling.
+- [ ] General oriented rigid bodies, joints and solver impulse/CCD event reporting remain future work.

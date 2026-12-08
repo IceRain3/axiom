@@ -1,0 +1,284 @@
+//! Bounded post-step touching-pair transitions for native gameplay.
+//! These are observations of collider poses, not solver impulse callbacks.
+use crate::{Body3d, ColliderShape, BODY_COMPONENT};
+use axiom_core::{Error, Result};
+use axiom_runtime::World;
+use glam::Vec3;
+use serde::{Deserialize, Serialize};
+use std::cmp::Ordering;
+
+pub const MAX_CONTACT_PAIRS: usize = 16384;
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ContactConfig {
+    pub max_pairs: usize,
+    /// Both colliders must belong to at least one selected layer.
+    pub layers: u32,
+    /// Include overlaps which are excluded from physical response.
+    pub include_nonresponding: bool,
+    /// Additional world-space contact distance, including resting touch.
+    pub tolerance: f32,
+}
+
+impl Default for ContactConfig {
+    fn default() -> Self {
+        Self {
+            max_pairs: 4096,
+            layers: u32::MAX,
+            include_nonresponding: false,
+            tolerance: 0.0002,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+pub struct ContactPair {
+    pub a: u32,
+    pub b: u32,
+}
+
+impl ContactPair {
+    fn new(a: u32, b: u32) -> Self {
+        Self {
+            a: a.min(b),
+            b: a.max(b),
+        }
+    }
+
+    pub fn contains(self, entity: u32) -> bool {
+        self.a == entity || self.b == entity
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ContactPhase {
+    Begin,
+    Stay,
+    End,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct ContactEvent {
+    pub pair: ContactPair,
+    pub phase: ContactPhase,
+}
+
+pub struct ContactTracker {
+    config: ContactConfig,
+    order: Vec<(u32, f64, f64)>,
+    previous: Vec<ContactPair>,
+    candidate: Vec<ContactPair>,
+    events: Vec<ContactEvent>,
+    tick: Option<u64>,
+}
+
+impl ContactTracker {
+    pub fn new(config: ContactConfig) -> Result<Self> {
+        if !(1..=MAX_CONTACT_PAIRS).contains(&config.max_pairs)
+            || !(0.0..=0.1).contains(&config.tolerance)
+        {
+            return Err(Error("invalid contact tracking configuration".into()));
+        }
+        Ok(Self {
+            config,
+            order: Vec::new(),
+            previous: Vec::with_capacity(config.max_pairs),
+            candidate: Vec::with_capacity(config.max_pairs),
+            events: Vec::with_capacity(config.max_pairs * 2),
+            tick: None,
+        })
+    }
+
+    pub fn tick(&self) -> Option<u64> {
+        self.tick
+    }
+
+    pub fn pairs(&self) -> &[ContactPair] {
+        &self.previous
+    }
+
+    pub fn events(&self) -> &[ContactEvent] {
+        &self.events
+    }
+
+    /// Reset at a rollback or new world boundary. No synthetic End events.
+    pub fn clear(&mut self) {
+        self.previous.clear();
+        self.candidate.clear();
+        self.events.clear();
+        self.tick = None;
+    }
+
+    /// Collect touching pairs from the current body column and diff against
+    /// the previous successful sample. Static/static pairs are excluded.
+    /// Capacity failure retains the previous published pairs, tick and events.
+    pub fn sample(&mut self, world: &World) -> Result<()> {
+        let tick = world.tick();
+        if self.tick.is_some_and(|previous| tick < previous) {
+            return Err(Error("clear contact tracker after rollback".into()));
+        }
+        let bodies = world.components().column::<Body3d>(BODY_COMPONENT)?;
+        let tolerance = f64::from(self.config.tolerance);
+        self.order.clear();
+        self.candidate.clear();
+        for (id, body) in bodies.iter() {
+            if body.collision.layers & self.config.layers == 0 {
+                continue;
+            }
+            body.validate()?;
+            let x = f64::from(body.position[0]);
+            let extent = f64::from(body.half_extents[0]);
+            self.order.push((id, x - extent, x + extent));
+        }
+        self.order.sort_unstable_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
+        for (index, &(a, _, max_x)) in self.order.iter().enumerate() {
+            let left = bodies.get(a).expect("current body column");
+            for &(b, min_x, _) in &self.order[index + 1..] {
+                if min_x > max_x + tolerance {
+                    break;
+                }
+                let right = bodies.get(b).expect("current body column");
+                if left.inverse_mass == 0.0 && right.inverse_mass == 0.0 {
+                    continue;
+                }
+                if !self.config.include_nonresponding && !left.collision.allows(right.collision) {
+                    continue;
+                }
+                if !touching(left, right, tolerance) {
+                    continue;
+                }
+                if self.candidate.len() == self.config.max_pairs {
+                    return Err(Error("contact pair capacity exceeded".into()));
+                }
+                self.candidate.push(ContactPair::new(a, b));
+            }
+        }
+        self.candidate.sort_unstable();
+        self.events.clear();
+        let mut old = self.previous.iter().peekable();
+        let mut next = self.candidate.iter().peekable();
+        loop {
+            let event = match (old.peek(), next.peek()) {
+                (Some(a), Some(b)) => match a.cmp(b) {
+                    Ordering::Less => ContactEvent {
+                        pair: *old.next().expect("peeked pair"),
+                        phase: ContactPhase::End,
+                    },
+                    Ordering::Equal => {
+                        old.next();
+                        ContactEvent {
+                            pair: *next.next().expect("peeked pair"),
+                            phase: ContactPhase::Stay,
+                        }
+                    }
+                    Ordering::Greater => ContactEvent {
+                        pair: *next.next().expect("peeked pair"),
+                        phase: ContactPhase::Begin,
+                    },
+                },
+                (Some(_), None) => ContactEvent {
+                    pair: *old.next().expect("peeked pair"),
+                    phase: ContactPhase::End,
+                },
+                (None, Some(_)) => ContactEvent {
+                    pair: *next.next().expect("peeked pair"),
+                    phase: ContactPhase::Begin,
+                },
+                (None, None) => break,
+            };
+            self.events.push(event);
+        }
+        std::mem::swap(&mut self.previous, &mut self.candidate);
+        self.tick = Some(tick);
+        Ok(())
+    }
+}
+
+fn touching(a: &Body3d, b: &Body3d, tolerance: f64) -> bool {
+    let relative = Vec3::from_array(a.position).as_dvec3()
+        - Vec3::from_array(b.position).as_dvec3();
+    let ea = Vec3::from_array(a.half_extents).as_dvec3();
+    let eb = Vec3::from_array(b.half_extents).as_dvec3();
+    match (a.shape, b.shape) {
+        (ColliderShape::Box, ColliderShape::Box) => {
+            (relative.abs() - ea - eb).max(glam::DVec3::ZERO).length_squared()
+                <= tolerance * tolerance
+        }
+        (ColliderShape::Sphere, ColliderShape::Sphere) => {
+            relative.length_squared() <= (ea.x + eb.x + tolerance).powi(2)
+        }
+        (ColliderShape::Sphere, ColliderShape::Box) => {
+            (relative - relative.clamp(-eb, eb)).length_squared() <= (ea.x + tolerance).powi(2)
+        }
+        (ColliderShape::Box, ColliderShape::Sphere) => {
+            (relative - relative.clamp(-ea, ea)).length_squared() <= (eb.x + tolerance).powi(2)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::initialize;
+
+    fn add(world: &mut World, body: Body3d) -> u32 {
+        let id = world.spawn("body".into(), [0.0; 2], [0.0; 2]).unwrap();
+        world.insert_component(id, BODY_COMPONENT, body).unwrap();
+        id
+    }
+
+    #[test]
+    fn resting_contact_begin_stay_end_and_clear() {
+        let mut world = World::default();
+        initialize(&mut world).unwrap();
+        let floor = add(&mut world, Body3d::fixed([0.0, -0.5, 0.0], [5.0, 0.5, 5.0]));
+        let body = add(&mut world, Body3d::dynamic_sphere([0.0, 0.5, 0.0], 0.5));
+        let pair = ContactPair::new(floor, body);
+        let mut tracker = ContactTracker::new(ContactConfig::default()).unwrap();
+        world.step(1).unwrap();
+        tracker.sample(&world).unwrap();
+        assert_eq!(tracker.pairs(), &[pair]);
+        assert_eq!(tracker.events(), &[ContactEvent { pair, phase: ContactPhase::Begin }]);
+        world.step(1).unwrap();
+        tracker.sample(&world).unwrap();
+        assert_eq!(tracker.events(), &[ContactEvent { pair, phase: ContactPhase::Stay }]);
+        world.despawn(body).unwrap();
+        tracker.sample(&world).unwrap();
+        assert!(tracker.pairs().is_empty());
+        assert_eq!(tracker.events(), &[ContactEvent { pair, phase: ContactPhase::End }]);
+        tracker.clear();
+        assert_eq!(tracker.tick(), None);
+        assert!(tracker.events().is_empty());
+    }
+
+    #[test]
+    fn exact_shape_filters_and_capacity_keep_previous_publication() {
+        let mut world = World::default();
+        initialize(&mut world).unwrap();
+        let mut sensor = Body3d::fixed([0.0; 3], [0.5; 3]);
+        sensor.collision.mask = 0;
+        let sensor_id = add(&mut world, sensor);
+        let first = add(&mut world, Body3d::dynamic_sphere([0.9, 0.9, 0.0], 0.5));
+        let mut tracker = ContactTracker::new(ContactConfig {
+            max_pairs: 1,
+            include_nonresponding: true,
+            ..Default::default()
+        }).unwrap();
+        tracker.sample(&world).unwrap();
+        assert!(tracker.pairs().is_empty());
+        world.components_mut().column_mut::<Body3d>(BODY_COMPONENT).unwrap()
+            .get_mut(first).unwrap().position = [0.9, 0.0, 0.0];
+        tracker.sample(&world).unwrap();
+        let previous = tracker.events().to_vec();
+        assert_eq!(tracker.pairs(), &[ContactPair::new(sensor_id, first)]);
+        add(&mut world, Body3d::dynamic_sphere([-0.9, 0.0, 0.0], 0.5));
+        assert!(tracker.sample(&world).is_err());
+        assert_eq!(tracker.events(), previous);
+        assert_eq!(tracker.pairs(), &[ContactPair::new(sensor_id, first)]);
+        let mut solid_only = ContactTracker::new(ContactConfig::default()).unwrap();
+        solid_only.sample(&world).unwrap();
+        assert!(solid_only.pairs().is_empty());
+    }
+}
