@@ -246,3 +246,8 @@ The roster, replacement contracts and lifecycle policy are planned, not implemen
 - [x] Playerless native scenes without mandatory demo objectives, custom sampled actions and typed before/after simulation hooks.
 - [x] Host-selected native gameplay ID/version and extra lifecycle plugin composition from saved projects.
 - [ ] Runtime-spawned visual entities and arbitrary plugin service state remain separate contracts.
+
+## Runtime objects (v0.64)
+- [x] Native gameplay spawn/despawn, typed visuals, optional physics bodies and component data in the live world; host-declared assets are preloaded by desktop host.
+- [x] Session restoration and reset of runtime objects, nonrecycled IDs, validation of saved asset references.
+- [ ] Runtime hierarchy changes, prefab serialization, per-object skeletal playback and dynamic audio emitters.

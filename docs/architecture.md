@@ -215,3 +215,7 @@ Opt-in box angular state extends the existing native solver to oriented broadpha
 ## Native gameplay role (v0.63)
 
 A native rules mode runs without a required player or demo objective. The trusted host selects one versioned NativeLogic role, with typed callbacks around simulation, and can compose additional lifecycle plugins before sealing. State lives in the same ECS; existing save/reset and render extraction apply. No external runtime or JSON dispatch in callbacks.
+
+## Runtime objects (v0.64)
+
+Native game hooks may spawn and despawn bounded independent entities with typed visuals, optional physics and custom components. The same renderer extraction and ECS persistence handle these objects; the host declares asset paths before GPU loading. Authored nodes and runtime entity IDs remain separate. No runtime asset I/O or scene-file mutation.

@@ -242,6 +242,11 @@ impl Project {
             rules,
             map,
             |setup| {
+                if rules.version == 3 {
+                    for path in self.visual.materials.keys() {
+                        setup.allow_spawn_asset(path)?;
+                    }
+                }
                 if let Some(clip) = &self.animation {
                     setup.set_animation(clip.clone())?;
                 }

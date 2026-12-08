@@ -21,7 +21,7 @@ use axiom_physics::{
 use axiom_runtime::{Component, SystemFn, SystemSpec, World};
 use axiom_scene::Scene;
 use glam::{Mat4, Vec2, Vec3, Vec4};
-use native::{NativeLogic, NativeTick};
+use native::{NativeLogic, NativeTick, RuntimeVisual, RUNTIME_VISUAL};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
@@ -118,7 +118,9 @@ struct Object {
 }
 
 pub struct RenderObject<'a> {
+    /// Authored node ID, or zero for a runtime-spawned entity.
     pub node: u32,
+    pub entity: u32,
     pub asset: Option<&'a str>,
     pub matrix: Mat4,
     pub tint: [f32; 4],
@@ -134,6 +136,7 @@ pub struct GameSetup<'a> {
     contacts: &'a mut Option<ContactTracker>,
     native_mode: bool,
     native_logic: &'a mut Option<NativeLogic>,
+    spawn_assets: &'a mut BTreeSet<String>,
 }
 
 impl GameSetup<'_> {
@@ -152,6 +155,14 @@ impl GameSetup<'_> {
         logic.validate()?;
         *self.native_logic = Some(logic);
         Ok(())
+    }
+
+    /// Declare an additional native spawn asset before host resource loading.
+    pub fn allow_spawn_asset(&mut self, path: &str) -> Result<()> {
+        if !self.native_mode {
+            return Err(Error("runtime spawn assets require native mode".into()));
+        }
+        native::allow_asset(self.spawn_assets, path)
     }
 
     /// Install a transform clip before play. Physics bodies and their
@@ -244,7 +255,7 @@ impl GameSetup<'_> {
         name: &str,
         value: T,
     ) -> Result<()> {
-        if name == BODY_COMPONENT {
+        if matches!(name, BODY_COMPONENT | RUNTIME_VISUAL) {
             return Err(Error(
                 "game setup cannot replace authored physics bodies".into(),
             ));
@@ -272,6 +283,7 @@ pub struct Game {
     player: u32,
     native_mode: bool,
     native_logic: Option<NativeLogic>,
+    spawn_assets: BTreeSet<String>,
     checkpoint: u32,
     reset_epoch: u64,
     event_baseline: usize,
@@ -346,9 +358,18 @@ impl Game {
             .transpose()?;
         let mut world = World::default();
         initialize(&mut world)?;
+        let mut spawn_assets = BTreeSet::new();
+        if native_mode {
+            native::register_visuals(&mut world)?;
+        }
         let mut objects = Vec::with_capacity(nodes.len());
         let mut entities = BTreeMap::new();
         for (node, matrix) in scene.iter() {
+            if native_mode {
+                if let Some(path) = &node.asset {
+                    native::allow_asset(&mut spawn_assets, path)?;
+                }
+            }
             let entity = world.spawn(node.name.clone(), [0.0; 2], [0.0; 2])?;
             entities.insert(node.id, entity);
             if let Some(spec) = specs.get(&node.id) {
@@ -387,6 +408,7 @@ impl Game {
             contacts: &mut contacts,
             native_mode,
             native_logic: &mut native_logic,
+            spawn_assets: &mut spawn_assets,
         })?;
         let mut session_definition = serde_json::json!({
             "scene": scene.document(),
@@ -395,6 +417,7 @@ impl Game {
             "contacts": contacts.as_ref().map(ContactTracker::config),
         });
         if native_mode {
+            session_definition["spawn_assets"] = serde_json::json!(spawn_assets);
             session_definition["native_logic"] = native_logic
                 .map(|logic| serde_json::json!({"id":logic.id,"version":logic.version}))
                 .unwrap_or(serde_json::Value::Null);
@@ -408,6 +431,7 @@ impl Game {
             player,
             native_mode,
             native_logic,
+            spawn_assets,
             checkpoint,
             reset_epoch: 0,
             event_baseline: 0,
@@ -420,11 +444,12 @@ impl Game {
         })
     }
 
-    /// All authored asset references, including currently removed objects.
+    /// All authored and declared spawn assets, including currently removed objects.
     pub fn asset_paths(&self) -> impl Iterator<Item = &str> {
         self.objects
             .iter()
             .filter_map(|object| object.asset.as_deref())
+            .chain(self.spawn_assets.iter().map(String::as_str))
     }
 
     pub fn world(&self) -> &World {
@@ -586,6 +611,7 @@ impl Game {
                 &mut self.world,
                 &self.entities,
                 self.contacts.as_ref(),
+                &self.spawn_assets,
                 input,
             ))?;
         }
@@ -595,6 +621,7 @@ impl Game {
                 &mut self.world,
                 &self.entities,
                 self.contacts.as_ref(),
+                &self.spawn_assets,
                 input,
             ))?;
         }
@@ -658,7 +685,7 @@ impl Game {
             .components()
             .column::<Body3d>(BODY_COMPONENT)
             .expect("initialized physics");
-        self.objects
+        let authored = self.objects
             .iter()
             .enumerate()
             .filter_map(move |(index, object)| {
@@ -706,11 +733,35 @@ impl Game {
                 }
                 Some(RenderObject {
                     node: object.node,
+                    entity: object.entity,
                     asset: object.asset.as_deref(),
                     matrix,
                     tint,
                 })
-            })
+            });
+        let spawned = self.world.components().column::<RuntimeVisual>(RUNTIME_VISUAL).ok()
+            .into_iter().flat_map(|column| column.iter())
+            .filter_map(move |(entity, visual)| {
+                let mut matrix = visual.transform.matrix().ok()?;
+                if let Some(body) = bodies.get(entity) {
+                    if visual.asset.is_none() {
+                        matrix = Mat4::from_scale_rotation_translation(
+                            Vec3::from_array(body.half_extents) * 2.0, body.orientation(),
+                            Vec3::from_array(body.position),
+                        );
+                    } else if body.angular.is_some() {
+                        matrix = Mat4::from_scale_rotation_translation(
+                            Vec3::splat(visual.transform.scale), body.orientation(),
+                            Vec3::from_array(body.position),
+                        );
+                    } else {
+                        let [x, y, z] = body.position;
+                        matrix.w_axis = Vec4::new(x, y, z, 1.0);
+                    }
+                }
+                Some(RenderObject { node: 0, entity, asset: visual.asset.as_deref(), matrix, tint: visual.tint })
+            });
+        authored.chain(spawned)
     }
 }
 
