@@ -47,7 +47,7 @@ The position will be approximately [60, 0]. See [the local protocol](docs/protoc
 
 ## Development status
 
-**Pre-alpha / v0.75 Add Object.** The engine now has a model-independent agent session loop, exact command permissions, filtered context, event logs, independent finish checks and a replaceable model interface. An optional HTTP adapter supports compatible Chat Completions endpoints. The runtime and core have no model dependency.
+**Pre-alpha / v0.76 Inspector and Project Explorer.** The engine now has a model-independent agent session loop, exact command permissions, filtered context, event logs, independent finish checks and a replaceable model interface. An optional HTTP adapter supports compatible Chat Completions endpoints. The runtime and core have no model dependency.
 
 Try the scripted agent offline (PowerShell):
 
@@ -329,3 +329,5 @@ Scene View is the required replaceable native scene_view role. The default edito
 Hierarchy is a required replaceable system role. Its resizable left panel lists the authored project tree, with expandable children and synchronized single-object selection in Scene View. No extra object-editing buttons.
 
 Right-click in Scene View or Hierarchy to open the shared Add Object menu. The separate native catalog offers Empty Object, 3D, 2D and Canvas categories. Native primitives and explicit empty nodes are saved in the project; Canvas is unavailable until a UI renderer exists.
+
+Inspector and Project Explorer are separate required replaceable roles. Inspector edits the selected object's name and local transform (rotation displayed in degrees, uniform scale) or shows selected resource metadata. Project Explorer browses actual resource folders and files in a resizable bottom panel. Folder double-click navigates; single-click on a file selects it. No import or destructive filesystem actions.

@@ -279,3 +279,5 @@ See [core-closeout.md](docs/core-closeout.md) for the finite v0.65–v0.70 plan,
 - [x] v0.74 implementation: required Hierarchy role, resizable parent-child tree, shared validated selection and scene bounds feedback. Direct main publication; CI/hardware checks pending.
 
 - [x] v0.75 implementation: shared scene/hierarchy context action, independent native object catalog, real built-in mesh assets and persisted empty nodes. Canvas category reserved (UI renderer not implemented). Direct main publication; CI pending.
+
+- [x] v0.76 implementation: Inspector and Project Explorer system roles, validated node edits and confined resource selection. Direct main publication, CI and physical verification pending.

@@ -2,7 +2,9 @@
 use crate::object_catalog::ObjectCatalog;
 use crate::plugins::PluginSettings;
 use crate::shell::{ProjectSession, UiDriver, PROJECT_ROLE, UI_REQUIREMENTS, UI_REVISION, UI_ROLE};
+use crate::system_explorer::{ExplorerDriver, ExplorerView, EXPLORER_ROLE};
 use crate::system_hierarchy::{HierarchyDriver, HierarchyView, HIERARCHY_ROLE};
+use crate::system_inspector::{InspectorDriver, InspectorView, INSPECTOR_ROLE};
 use crate::system_scene::{Overlay, SceneDriver, SceneView, SCENE_ROLE};
 use axiom_core::{Application, Error, Plugin, PluginContext, Provider, Result};
 use axiom_render::gpu::WindowSurface;
@@ -33,7 +35,7 @@ impl Plugin for SystemUi {
 }
 
 pub fn provider() -> Result<Provider<'static>> {
-    Provider::new(SystemUi, UI_REVISION, "system_ui", 6, UI_REQUIREMENTS)
+    Provider::new(SystemUi, UI_REVISION, "system_ui", 7, UI_REQUIREMENTS)
 }
 
 fn run(app: &mut Application) -> Result<()> {
@@ -43,10 +45,14 @@ fn run(app: &mut Application) -> Result<()> {
         .services()
         .get::<HierarchyDriver>()
         .map(|driver| (driver.create)());
+    let inspector = app.engine().services().get::<InspectorDriver>().map(|driver| (driver.create)());
+    let explorer = app.engine().services().get::<ExplorerDriver>().map(|driver| (driver.create)());
     let mut desktop = Desktop {
         app,
         ui: Menu::default(),
         hierarchy,
+        inspector,
+        explorer,
         main_window: None,
         settings_window: None,
         object_window: None,
@@ -192,6 +198,8 @@ impl Menu {
         session: &mut ProjectSession,
         canvas: &mut Canvas,
         hierarchy: &mut Option<Box<dyn HierarchyView>>,
+        inspector: &mut Option<Box<dyn InspectorView>>,
+        explorer: &mut Option<Box<dyn ExplorerView>>,
     ) {
         egui::TopBottomPanel::top("main_menu").show(ctx, |ui| {
             egui::menu::bar(ui, |ui| {
@@ -232,6 +240,12 @@ impl Menu {
                 ui.label(&self.status);
             });
         });
+        if let Some(inspector) = inspector {
+            inspector.ui(ctx, session);
+        }
+        if let Some(explorer) = explorer {
+            explorer.ui(ctx, session);
+        }
         if let Some(hierarchy) = hierarchy {
             hierarchy.ui(ctx, session);
         }
@@ -324,6 +338,8 @@ impl Menu {
                                         PROJECT_ROLE => "Служба проекта",
                                         SCENE_ROLE => "Scene View",
                                         HIERARCHY_ROLE => "Hierarchy",
+                                        INSPECTOR_ROLE => "Inspector",
+                                        EXPLORER_ROLE => "Project Explorer",
                                         role => role,
                                     };
                                     ui.strong(name);
@@ -713,6 +729,8 @@ struct Desktop<'a> {
     app: &'a mut Application,
     ui: Menu,
     hierarchy: Option<Box<dyn HierarchyView>>,
+    inspector: Option<Box<dyn InspectorView>>,
+    explorer: Option<Box<dyn ExplorerView>>,
     main_window: Option<NativeUiWindow>,
     settings_window: Option<NativeUiWindow>,
     object_window: Option<NativeUiWindow>,
@@ -817,7 +835,9 @@ impl Desktop<'_> {
             }
         } else if let Some(window) = &mut self.main_window {
             let hierarchy = &mut self.hierarchy;
-            window.draw(|ctx, canvas| ui.ui(ctx, session, canvas, hierarchy))?;
+            let inspector = &mut self.inspector;
+            let explorer = &mut self.explorer;
+            window.draw(|ctx, canvas| ui.ui(ctx, session, canvas, hierarchy, inspector, explorer))?;
             if let Some(request) = session.take_add_request() {
                 self.object_catalog = Some(ObjectCatalog::new(request));
                 if let Some(window) = &self.object_window {

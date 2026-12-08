@@ -139,7 +139,7 @@ impl ObjectCatalog {
 fn category_icon(ui: &mut egui::Ui, category: Category) {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(23., 23.), egui::Sense::hover());
     let p = ui.painter_at(rect);
-    let s = egui::Stroke::new(1.5, ui.visuals().text_color());
+    let s = egui::Stroke::new(1.5_f32, ui.visuals().text_color());
     let c = rect.center();
     let at = |x, y| c + egui::vec2(x, y);
     match category {

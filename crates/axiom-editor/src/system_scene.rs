@@ -333,7 +333,7 @@ impl SceneView for Viewport {
             (Vec3::Z, "Z", egui::Color32::LIGHT_BLUE),
         ] {
             let end = origin + egui::vec2(axis.dot(right), -axis.dot(up)) * 29.0;
-            painter.line_segment([origin, end], egui::Stroke::new(2.0, color));
+            painter.line_segment([origin, end], egui::Stroke::new(2.0_f32, color));
             painter.text(
                 end,
                 egui::Align2::CENTER_CENTER,
@@ -414,7 +414,7 @@ fn draw_selection(
         let uv = project(vp, model.transform_point3(p))?;
         Some(rect.min + egui::vec2(uv.x * rect.width(), uv.y * rect.height()))
     });
-    let stroke = egui::Stroke::new(1.5, egui::Color32::from_rgb(240, 162, 55));
+    let stroke = egui::Stroke::new(1.5_f32, egui::Color32::from_rgb(240, 162, 55));
     for (index, start) in corners.iter().enumerate() {
         for axis in [1, 2, 4] {
             if index & axis == 0 {
