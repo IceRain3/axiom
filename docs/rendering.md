@@ -69,3 +69,7 @@ The 3D renderer now culls instance bounds against six clip planes before upload,
 ## v0.14 update
 
 The optional directional shadow depth pass uses a separate instance stream, so camera culling does not remove off-camera casters. See [shadows.md](shadows.md).
+
+## Resource preflight and accounting (v0.67)
+
+GPU mesh creation validates the entire supplied Asset before allocating/uploading. Dynamic vertex updates use the same vertex validation and still recompute culling bounds; topology is unchanged. Renderer3d::mesh_payload_bytes counts live vertex/index buffers, decoded RGBA textures (including fallback texels) and material uniform bytes across current handles. This is logical payload, not GPU VRAM telemetry: render targets, staging/instance buffers, driver allocations and submitted-work retention are excluded. Existing GPU upload, replacement and extension execution require physical acceptance. Suggested smoke: launch play_project with desktop-audio, desktop-gamepad and desktop-gltf-skin separately, exercise resize/minimize/restore, repeated reset and actual texture/skin rendering, and run scene3d with the native extension toggle.

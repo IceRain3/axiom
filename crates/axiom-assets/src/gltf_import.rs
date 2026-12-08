@@ -339,7 +339,7 @@ impl GltfSource {
         if tint.iter().any(|value| !(0.0..=1.0).contains(value)) {
             return Err(error("invalid glTF base color factor"));
         }
-        Ok(Asset {
+        let asset = Asset {
             mesh,
             texture,
             normal_texture,
@@ -350,7 +350,9 @@ impl GltfSource {
                 pbr: Some(pbr),
                 normal_map,
             },
-        })
+        };
+        asset.validate()?;
+        Ok(asset)
     }
 }
 

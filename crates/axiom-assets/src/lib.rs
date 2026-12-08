@@ -28,10 +28,45 @@ pub struct Vertex {
     pub uv: [f32; 2],
 }
 
+impl Vertex {
+    pub fn validate(&self) -> Result<()> {
+        if self.position.iter().chain(&self.normal).chain(&self.uv)
+            .any(|value| !value.is_finite() || value.abs() > 1e6)
+            || self.normal.iter().map(|value| value * value).sum::<f32>() <= 1e-8
+        {
+            return Err(Error("invalid mesh vertex".into()));
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug)]
 pub struct Mesh {
     pub vertices: Vec<Vertex>,
     pub indices: Vec<u32>,
+}
+
+impl Mesh {
+    /// Validate native geometry before transferring it to a renderer.
+    pub fn validate(&self) -> Result<()> {
+        if self.vertices.is_empty() || self.vertices.len() > MAX_VERTICES
+            || self.indices.is_empty() || self.indices.len() > MAX_INDICES
+            || !self.indices.len().is_multiple_of(3)
+            || self.indices.iter().any(|&index| index as usize >= self.vertices.len())
+        {
+            return Err(Error("invalid triangle mesh topology or limits".into()));
+        }
+        for vertex in &self.vertices {
+            vertex.validate()?;
+        }
+        Ok(())
+    }
+
+    /// Logical vertex and index bytes, excluding allocation overhead.
+    pub fn payload_bytes(&self) -> usize {
+        self.vertices.len().saturating_mul(std::mem::size_of::<Vertex>())
+            .saturating_add(self.indices.len().saturating_mul(std::mem::size_of::<u32>()))
+    }
 }
 
 #[derive(Debug)]
@@ -183,6 +218,28 @@ pub struct AssetInfo {
 }
 
 impl Asset {
+    /// Validate both imported and directly constructed native bundles.
+    pub fn validate(&self) -> Result<()> {
+        self.mesh.validate()?;
+        self.texture.validate()?;
+        if let Some(texture) = &self.normal_texture {
+            texture.validate()?;
+        }
+        if let Some(normal) = &self.material.normal_map {
+            normal.validate()?;
+            if self.normal_texture.is_none() {
+                return Err(Error("manifest normal map has no decoded texture".into()));
+            }
+        }
+        MaterialSettings::from_manifest(&self.material).validate(self.normal_texture.is_some())
+    }
+
+    /// Logical decoded payload; excludes paths, metadata and allocator overhead.
+    pub fn payload_bytes(&self) -> usize {
+        self.mesh.payload_bytes().saturating_add(self.texture.rgba.len())
+            .saturating_add(self.normal_texture.as_ref().map_or(0, |texture| texture.rgba.len()))
+    }
+
     fn info(&self, id: u32) -> AssetInfo {
         AssetInfo {
             id,
@@ -264,6 +321,12 @@ impl AssetStore {
         self.entries.is_empty()
     }
 
+    /// Payload of current cache-owned bundles only; outstanding old Arc
+    /// readers are not tracked and may keep additional allocations alive.
+    pub fn resident_payload_bytes(&self) -> usize {
+        self.entries.values().fold(0usize, |total, asset| total.saturating_add(asset.payload_bytes()))
+    }
+
     fn decode(root: &Path, path: &Path) -> Result<Arc<Asset>> {
         let material: Manifest = serde_json::from_slice(&import::read(path, 16_384)?)
             .map_err(|error| Error(error.to_string()))?;
@@ -284,12 +347,9 @@ impl AssetStore {
         } else {
             None
         };
-        Ok(Arc::new(Asset {
-            mesh,
-            texture,
-            normal_texture,
-            material,
-        }))
+        let asset = Asset { mesh, texture, normal_texture, material };
+        asset.validate()?;
+        Ok(Arc::new(asset))
     }
 
     pub fn get(&self, id: u32) -> Result<Arc<Asset>> {
@@ -368,13 +428,47 @@ mod tests {
     }
 
     #[test]
+    fn native_bundle_validation_rejects_bad_geometry_and_textures() {
+        let mut asset = Asset {
+            mesh: Mesh {
+                vertices: vec![Vertex { position: [0.0; 3], normal: [0.0, 1.0, 0.0], uv: [0.0; 2] }; 3],
+                indices: vec![0, 1, 2],
+            },
+            texture: Texture::white(),
+            normal_texture: None,
+            material: Manifest { mesh: "native".into(), texture: "native".into(), tint: [1.0; 4], pbr: None, normal_map: None },
+        };
+        assert!(asset.validate().is_ok());
+        assert_eq!(asset.payload_bytes(), 3 * 32 + 3 * 4 + 4);
+        asset.mesh.indices.push(0);
+        assert!(asset.validate().is_err());
+        asset.mesh.indices.pop();
+        asset.mesh.vertices[0].uv[0] = f32::NAN;
+        assert!(asset.validate().is_err());
+        asset.mesh.vertices[0].uv[0] = 0.0;
+        asset.mesh.vertices[0].normal = [0.0; 3];
+        assert!(asset.validate().is_err());
+        asset.mesh.vertices[0].normal = [0.0, 1.0, 0.0];
+        asset.texture.rgba.pop();
+        assert!(asset.validate().is_err());
+        asset.texture = Texture::white();
+        asset.material.normal_map = Some(NormalMap { texture: "normal".into(), strength: 0.0, flip_y: false });
+        assert!(asset.validate().is_err());
+        asset.normal_texture = Some(Texture::white());
+        assert!(asset.validate().is_ok());
+    }
+
+    #[test]
     fn unload_releases_cache_slot_without_reusing_ids() {
         let mut store = AssetStore::default();
         let root = Path::new(ROOT);
         let path = Path::new("demo.json");
         let id = store.load(root, path).unwrap();
         let held = store.get(id).unwrap();
+        assert_eq!(store.resident_payload_bytes(), held.payload_bytes());
         store.unload(id).unwrap();
+        assert_eq!(store.resident_payload_bytes(), 0);
+        assert!(held.payload_bytes() > 0);
         assert!(store.is_empty());
         assert!(store.get(id).is_err());
         assert!(store.unload(id).is_err());

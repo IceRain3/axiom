@@ -260,7 +260,7 @@ See [core-closeout.md](docs/core-closeout.md) for the finite v0.65–v0.70 plan,
 
 - [x] v0.65 implementation: native role selection/replacement, exact revisions, dependency ordering and preflight; CI still required.
 - [x] v0.66 implementation: align project validation with game animation restrictions, validate host-declared assets before lifecycle start, reject invalid cross-contract state on save, reject input mutation after shutdown; CI required.
-- [ ] v0.67 Rendering & Resources.
+- [x] v0.67 implementation: shared CPU validation for native/imported geometry and material bundles before GPU allocation, explicit decoded and GPU mesh payload counters; CI and GPU acceptance required.
 - [ ] v0.68 Performance.
 - [ ] v0.69 Standalone Game.
 - [ ] v0.70 Core Ready audit and hardware acceptance.

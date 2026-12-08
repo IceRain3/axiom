@@ -207,6 +207,7 @@ struct GpuMesh {
     has_normal: bool,
     index_count: u32,
     vertex_count: usize,
+    payload_bytes: usize,
     bounds: Bounds,
 }
 
@@ -216,6 +217,11 @@ impl GpuMesh {
         pipeline: &wgpu::RenderPipeline,
         asset: Option<&Asset>,
     ) -> Result<Self> {
+        // Public native assets can bypass file importers. Validate before
+        // allocating or submitting any GPU resources.
+        if let Some(asset) = asset {
+            asset.validate()?;
+        }
         let device = &gpu.device;
         let (vertices, indices) = if let Some(asset) = asset {
             let vertices: Vec<_> = asset
@@ -245,6 +251,11 @@ impl GpuMesh {
             .ok_or_else(|| Error("invalid mesh bounds".into()))?;
         let index_count = indices.len() as u32;
         let vertex_count = vertices.len();
+        let payload_bytes = vertex_count * std::mem::size_of::<Vertex>()
+            + indices.len() * std::mem::size_of::<u32>()
+            + asset.map_or(4, |asset| asset.texture.rgba.len())
+            + asset.and_then(|asset| asset.normal_texture.as_ref()).map_or(4, |texture| texture.rgba.len())
+            + std::mem::size_of::<MaterialUniform>();
         let vertices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("Axiom mesh vertices"),
             contents: bytemuck::cast_slice(&vertices),
@@ -355,6 +366,7 @@ impl GpuMesh {
             has_normal,
             index_count,
             vertex_count,
+            payload_bytes,
             bounds,
         })
     }
@@ -379,16 +391,8 @@ pub struct RenderStats {
 }
 
 fn vertex_update_bounds(vertices: &[axiom_assets::Vertex]) -> Result<Bounds> {
-    if vertices.iter().any(|vertex| {
-        vertex
-            .position
-            .iter()
-            .chain(&vertex.normal)
-            .chain(&vertex.uv)
-            .any(|value| !value.is_finite() || value.abs() > 1e6)
-            || Vec3::from_array(vertex.normal).length_squared() <= 1e-8
-    }) {
-        return Err(Error("invalid dynamic mesh vertex".into()));
+    for vertex in vertices {
+        vertex.validate()?;
     }
     Bounds::from_positions(vertices.iter().map(|vertex| vertex.position))
         .ok_or_else(|| Error("invalid dynamic mesh bounds".into()))
@@ -979,6 +983,13 @@ impl Renderer3d {
             .write_buffer(&mesh.vertices, 0, bytemuck::cast_slice(&self.vertex_upload));
         mesh.bounds = bounds;
         Ok(())
+    }
+
+    /// Logical live mesh buffer, texture and material uniform payload.
+    /// Excludes render targets, instance buffers, driver padding and old
+    /// resources still referenced by submitted GPU work.
+    pub fn mesh_payload_bytes(&self) -> usize {
+        self.meshes.entries.values().fold(0usize, |total, mesh| total.saturating_add(mesh.payload_bytes))
     }
 
     pub fn loaded_mesh_count(&self) -> usize {

@@ -20,3 +20,5 @@ After acceptance, agree the authoring host details: default viewport, inspector,
 ## Implementation notes
 
 v0.66 addresses concrete boundary defects: project animation validation previously differed from runtime restrictions; extra native spawn assets were not decoded before a headless game started; session export could accept data that session restore refused; stopped hosts accepted staged input. Regression tests exercise each case. This is targeted hardening, not a rewrite or exhaustive proof of all native plugin behavior.
+
+v0.67 consolidates bundle validation for file/native/imported resources before GPU allocation and adds explicit logical payload counters for cache and live mesh handles. Actual driver memory and GPU execution remain hardware checks, not inferred from byte counts.
