@@ -132,11 +132,12 @@ impl HierarchyView for Hierarchy {
                             } else {
                                 ui.add_space(19.0);
                             }
-                            let label = if session.project().cameras.components.contains_key(&node.id) {
-                                format!("Camera · {}", node.name)
-                            } else {
-                                node.name.clone()
-                            };
+                            let label =
+                                if session.project().cameras.components.contains_key(&node.id) {
+                                    format!("Camera · {}", node.name)
+                                } else {
+                                    node.name.clone()
+                                };
                             let response =
                                 ui.selectable_label(session.selected() == Some(node.id), label);
                             if response.clicked() {

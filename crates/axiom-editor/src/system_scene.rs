@@ -338,7 +338,12 @@ impl Viewport {
             batch.clear();
         }
         for object in preview.runtime.game().render_objects() {
-            if session.project().cameras.components.contains_key(&object.node) {
+            if session
+                .project()
+                .cameras
+                .components
+                .contains_key(&object.node)
+            {
                 continue;
             }
             let (handle, tint) = match object.asset {
@@ -475,7 +480,8 @@ impl SceneView for Viewport {
                         (point.x - rect.min.x) / rect.width(),
                         (point.y - rect.min.y) / rect.height(),
                     );
-                    Ray::from_viewport(vp, uv).and_then(|ray| ray.pick(self.objects.iter().copied()))
+                    Ray::from_viewport(vp, uv)
+                        .and_then(|ray| ray.pick(self.objects.iter().copied()))
                 });
                 let _ = session.select(selected);
                 if secondary {
@@ -566,19 +572,16 @@ impl SceneView for Viewport {
         if self.grid && self.preview.is_none() && !self.camera_view {
             batches.push((0, self.grid_instances.as_slice()));
         }
-        let camera = self
-            .preview
-            .as_ref()
-            .map_or_else(
-                || {
-                    if self.camera_view {
-                        self.main_camera.unwrap_or_else(|| self.orbit.camera())
-                    } else {
-                        self.orbit.camera()
-                    }
-                },
-                |preview| preview.camera,
-            );
+        let camera = self.preview.as_ref().map_or_else(
+            || {
+                if self.camera_view {
+                    self.main_camera.unwrap_or_else(|| self.orbit.camera())
+                } else {
+                    self.orbit.camera()
+                }
+            },
+            |preview| preview.camera,
+        );
         self.renderer
             .render_with_overlay(&batches, &camera, [x, y, right - x, bottom - y], overlay)
     }
@@ -598,7 +601,11 @@ fn draw_camera_marker(
     };
     let screen = |uv: Vec2| rect.min + egui::vec2(uv.x * rect.width(), uv.y * rect.height());
     let center = screen(uv);
-    let color = if selected { egui::Color32::YELLOW } else { egui::Color32::LIGHT_BLUE };
+    let color = if selected {
+        egui::Color32::YELLOW
+    } else {
+        egui::Color32::LIGHT_BLUE
+    };
     let stroke = egui::Stroke::new(1.5_f32, color);
     painter.rect_stroke(
         egui::Rect::from_center_size(center, egui::vec2(17.0, 12.0)),
@@ -606,9 +613,27 @@ fn draw_camera_marker(
         stroke,
         egui::StrokeKind::Inside,
     );
-    painter.line_segment([center + egui::vec2(8.0, -4.0), center + egui::vec2(14.0, -7.0)], stroke);
-    painter.line_segment([center + egui::vec2(14.0, -7.0), center + egui::vec2(14.0, 7.0)], stroke);
-    painter.line_segment([center + egui::vec2(14.0, 7.0), center + egui::vec2(8.0, 4.0)], stroke);
+    painter.line_segment(
+        [
+            center + egui::vec2(8.0, -4.0),
+            center + egui::vec2(14.0, -7.0),
+        ],
+        stroke,
+    );
+    painter.line_segment(
+        [
+            center + egui::vec2(14.0, -7.0),
+            center + egui::vec2(14.0, 7.0),
+        ],
+        stroke,
+    );
+    painter.line_segment(
+        [
+            center + egui::vec2(14.0, 7.0),
+            center + egui::vec2(8.0, 4.0),
+        ],
+        stroke,
+    );
     if selected {
         let forward = (Vec3::from_array(camera.target) - eye).normalize();
         let right = forward.cross(Vec3::Y).normalize();

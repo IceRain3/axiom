@@ -57,9 +57,9 @@ pub fn context_menu(response: &egui::Response, session: &mut ProjectSession, par
 /// Delete is accepted only by a focused scene/hierarchy object, never text fields.
 pub fn delete_key(response: &egui::Response, session: &mut ProjectSession) {
     if response.has_focus()
-        && response.ctx.input_mut(|input| {
-            input.consume_key(egui::Modifiers::NONE, egui::Key::Delete)
-        })
+        && response
+            .ctx
+            .input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Delete))
     {
         if let Some(id) = session.selected() {
             session.request_delete(id);
@@ -79,7 +79,13 @@ enum Category {
 }
 
 impl Category {
-    const ALL: [Self; 5] = [Self::Empty, Self::ThreeD, Self::TwoD, Self::Camera, Self::Canvas];
+    const ALL: [Self; 5] = [
+        Self::Empty,
+        Self::ThreeD,
+        Self::TwoD,
+        Self::Camera,
+        Self::Canvas,
+    ];
     fn name(self) -> &'static str {
         match self {
             Self::Empty => "Empty Object",

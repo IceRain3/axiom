@@ -208,7 +208,10 @@ impl ProjectSession {
             ObjectType::Camera => {
                 transform.translation = [0.0, 2.0, 8.0];
                 candidate.empty_nodes.insert(id);
-                candidate.cameras.components.insert(id, CameraSettings::default());
+                candidate
+                    .cameras
+                    .components
+                    .insert(id, CameraSettings::default());
                 if candidate.cameras.main.is_none() {
                     candidate.cameras.main = Some(id);
                 }
@@ -282,7 +285,13 @@ impl ProjectSession {
         if request.generation != self.document_generation {
             return Err(Error("the project changed; select the object again".into()));
         }
-        if !self.project.scene.nodes.iter().any(|node| node.id == request.id) {
+        if !self
+            .project
+            .scene
+            .nodes
+            .iter()
+            .any(|node| node.id == request.id)
+        {
             return Err(Error("unknown object".into()));
         }
         // Collect the entire subtree before staging a new validated document.
@@ -299,10 +308,20 @@ impl ProjectSession {
             }
         }
         let mut candidate = self.project.clone();
-        candidate.scene.nodes.retain(|node| !removed.contains(&node.id));
+        candidate
+            .scene
+            .nodes
+            .retain(|node| !removed.contains(&node.id));
         candidate.empty_nodes.retain(|id| !removed.contains(id));
-        candidate.cameras.components.retain(|id, _| !removed.contains(id));
-        if candidate.cameras.main.is_some_and(|id| removed.contains(&id)) {
+        candidate
+            .cameras
+            .components
+            .retain(|id, _| !removed.contains(id));
+        if candidate
+            .cameras
+            .main
+            .is_some_and(|id| removed.contains(&id))
+        {
             candidate.cameras.main = candidate.cameras.components.keys().next().copied();
         }
         // Rules and animation references must remain valid. No asset files are
@@ -317,9 +336,10 @@ impl ProjectSession {
         if self.selected.is_some_and(|id| removed.contains(&id)) {
             self.selected = None;
         }
-        if self.add_request.is_some_and(|request| {
-            request.parent.is_some_and(|id| removed.contains(&id))
-        }) {
+        if self
+            .add_request
+            .is_some_and(|request| request.parent.is_some_and(|id| removed.contains(&id)))
+        {
             self.add_request = None;
         }
         Ok(())
@@ -554,7 +574,9 @@ pub fn build_with_authoring_plugins(
         ));
     }
     if engine.services().get::<CameraDriver>().is_none() {
-        return Err(Error("camera provider did not register CameraDriver".into()));
+        return Err(Error(
+            "camera provider did not register CameraDriver".into(),
+        ));
     }
     Ok(Application::new(engine))
 }
@@ -696,10 +718,17 @@ mod tests {
         let request = session.take_add_request().unwrap();
         let camera = session.add_object(request, ObjectType::Camera).unwrap();
         assert_eq!(session.project().cameras.main, Some(camera));
-        assert_eq!(session.project().game_camera().unwrap().eye, [0.0, 2.0, 8.0]);
-        session.edit_camera(camera, CameraSettings { fov_degrees: 75.0 }, true).unwrap();
+        assert_eq!(
+            session.project().game_camera().unwrap().eye,
+            [0.0, 2.0, 8.0]
+        );
+        session
+            .edit_camera(camera, CameraSettings { fov_degrees: 75.0 }, true)
+            .unwrap();
         let revision = session.revision();
-        assert!(session.edit_camera(camera, CameraSettings { fov_degrees: 1.0 }, true).is_err());
+        assert!(session
+            .edit_camera(camera, CameraSettings { fov_degrees: 1.0 }, true)
+            .is_err());
         assert_eq!(session.revision(), revision);
         let path = root.0.join("camera.ascene");
         session.save_new(&path).unwrap();
@@ -884,7 +913,7 @@ mod tests {
             .services_mut()
             .get_mut::<PluginSettings>()
             .unwrap();
-        assert_eq!(settings.entries().len(), 9);
+        assert_eq!(settings.entries().len(), 10);
         assert!(settings
             .set_enabled(crate::system_builder::BUILDER_ROLE, false)
             .is_err());
