@@ -1,6 +1,7 @@
 //! Authoring host contracts. Project data is independent of its UI provider.
+use crate::plugins::{OptionalProvider, PluginSettings};
 use axiom_core::{
-    Application, Composition, Error, Plugin, PluginContext, Provider, Requirement, Result,
+    Application, Composition, Error, Plugin, PluginContext, Provider, Requirement, Result, RoleInfo,
 };
 use axiom_project::Project;
 use axiom_scene::{Document, Scene};
@@ -88,13 +89,19 @@ impl ProjectSession {
     }
 }
 
-struct ProjectProvider<'a>(&'a Path);
+const PROJECT_INFO: RoleInfo = RoleInfo { role: PROJECT_ROLE, revision: PROJECT_REVISION, implementation: "native_project", implementation_version: 1, requires: &[] };
+
+struct ProjectProvider<'a> {
+    root: &'a Path,
+    settings: std::cell::RefCell<Option<PluginSettings>>,
+}
 impl Plugin for ProjectProvider<'_> {
     fn name(&self) -> &'static str {
         PROJECT_ROLE
     }
     fn build(&self, context: &mut PluginContext) -> Result<()> {
-        context.service(ProjectSession::new(self.0)?)
+        context.service(ProjectSession::new(self.root)?)?;
+        context.service(self.settings.borrow_mut().take().ok_or_else(|| Error("missing plugin inventory".into()))?)
     }
 }
 
@@ -106,24 +113,36 @@ pub struct UiDriver {
 }
 
 pub fn build(root: &Path, replacement: Option<Provider<'_>>) -> Result<Application> {
-    let mut composition = Composition::new();
-    composition
-        .require(Requirement::new(PROJECT_ROLE, PROJECT_REVISION))?
-        .require(Requirement::new(UI_ROLE, UI_REVISION))?
-        .select(Provider::new(
-            ProjectProvider(root),
-            PROJECT_REVISION,
-            "native_project",
-            1,
-            &[],
-        )?)?
-        .select(crate::system_ui::provider()?)?;
-    if let Some(replacement) = replacement {
-        if replacement.info().role != UI_ROLE {
-            return Err(Error("replacement must implement the UI role".into()));
+    build_with_plugins(root, replacement, Vec::new(), None)
+}
+
+/// Compose the explicit inventory of trusted native plugins. Disabled
+/// optional providers are listed but never built or registered in Engine.
+pub fn build_with_plugins(
+    root: &Path,
+    replacement: Option<Provider<'_>>,
+    optional: Vec<OptionalProvider<'_>>,
+    preferences: Option<&Path>,
+) -> Result<Application> {
+    let default = crate::system_ui::provider()?;
+    let ui = if let Some(replacement) = replacement {
+        if replacement.info().role != UI_ROLE || replacement.info().revision != UI_REVISION {
+            return Err(Error("incompatible replacement UI role".into()));
         }
-        composition.replace(replacement)?;
+        replacement
+    } else { default };
+    let settings = PluginSettings::new(&[PROJECT_INFO, ui.info()], &optional, preferences)?;
+    let mut composition = Composition::new();
+    composition.require(Requirement::new(PROJECT_ROLE, PROJECT_REVISION))?
+        .require(Requirement::new(UI_ROLE, UI_REVISION))?;
+    for entry in optional {
+        if settings.enabled(entry.provider.info().role) {
+            composition.select(entry.provider)?;
+        }
     }
+    let project = Provider::new(ProjectProvider { root, settings: std::cell::RefCell::new(Some(settings)) },
+        PROJECT_REVISION, PROJECT_INFO.implementation, PROJECT_INFO.implementation_version, PROJECT_INFO.requires)?;
+    composition.select(project)?.select(ui)?;
     let engine = composition.build()?;
     if engine.services().get::<UiDriver>().is_none() {
         return Err(Error("UI provider did not register UiDriver".into()));
@@ -132,11 +151,20 @@ pub fn build(root: &Path, replacement: Option<Provider<'_>>) -> Result<Applicati
 }
 
 pub fn run(root: PathBuf, replacement: Option<Provider<'_>>) -> Result<()> {
-    let mut app = build(&root, replacement)?;
-    let driver = *app
-        .engine()
-        .services()
-        .get::<UiDriver>()
+    launch(build(&root, replacement)?)
+}
+
+pub fn run_with_plugins(
+    root: PathBuf,
+    replacement: Option<Provider<'_>>,
+    optional: Vec<OptionalProvider<'_>>,
+    preferences: &Path,
+) -> Result<()> {
+    launch(build_with_plugins(&root, replacement, optional, Some(preferences))?)
+}
+
+fn launch(mut app: Application) -> Result<()> {
+    let driver = *app.engine().services().get::<UiDriver>()
         .ok_or_else(|| Error("missing UI driver".into()))?;
     app.start()?;
     let result = (driver.run)(&mut app);
@@ -209,10 +237,86 @@ mod tests {
                         app.engine().role(UI_ROLE).unwrap().implementation,
                         "test_ui"
                     );
+                    let settings = app.engine().services().get::<PluginSettings>().unwrap();
+                    let ui = settings.entries().iter().find(|entry| entry.info.role == UI_ROLE).unwrap();
+                    assert!(ui.system && ui.enabled && ui.active);
+                    assert_eq!(ui.info.implementation, "test_ui");
                     Ok(())
                 },
             })
         }
+    }
+
+    struct OptionalCounter;
+    impl Plugin for OptionalCounter {
+        fn name(&self) -> &'static str { "optional_counter" }
+        fn dependencies(&self) -> &'static [&'static str] { &[PROJECT_ROLE] }
+        fn build(&self, context: &mut PluginContext) -> Result<()> { context.service(42_u64) }
+    }
+
+    struct OptionalConsumer;
+    impl Plugin for OptionalConsumer {
+        fn name(&self) -> &'static str { "optional_consumer" }
+        fn dependencies(&self) -> &'static [&'static str] { &["optional_counter"] }
+        fn build(&self, context: &mut PluginContext) -> Result<()> { context.service(7_u32) }
+    }
+    static PROJECT_REQUIREMENT: [Requirement; 1] = [Requirement::new(PROJECT_ROLE, PROJECT_REVISION)];
+    static COUNTER_REQUIREMENT: [Requirement; 1] = [Requirement::new("optional_counter", 1)];
+
+    fn optional() -> Vec<OptionalProvider<'static>> {
+        vec![
+            OptionalProvider { provider: Provider::new(OptionalCounter, 1, "test_counter", 1, &PROJECT_REQUIREMENT).unwrap(), enabled_by_default: true },
+            OptionalProvider { provider: Provider::new(OptionalConsumer, 1, "test_consumer", 1, &COUNTER_REQUIREMENT).unwrap(), enabled_by_default: true },
+        ]
+    }
+
+    #[test]
+    fn optional_preferences_recompose_real_providers_and_lock_system_roles() {
+        let root = Temp::new();
+        let path = root.0.join(".axiom/plugin-settings.json");
+        let mut app = build_with_plugins(&root.0, None, optional(), Some(&path)).unwrap();
+        assert_eq!(app.engine().services().get::<u64>(), Some(&42));
+        assert_eq!(app.engine().services().get::<u32>(), Some(&7));
+        let settings = app.engine_mut().services_mut().get_mut::<PluginSettings>().unwrap();
+        assert_eq!(settings.entries().len(), 4);
+        assert!(settings.entries().iter().filter(|entry| entry.system).all(|entry| entry.active && entry.enabled));
+        assert!(settings.set_enabled(UI_ROLE, false).is_err());
+        assert!(settings.set_enabled(PROJECT_ROLE, false).is_err());
+        assert!(settings.set_enabled("optional_counter", false).is_err());
+        assert!(!path.exists());
+        settings.set_enabled("optional_consumer", false).unwrap();
+        settings.set_enabled("optional_counter", false).unwrap();
+        assert!(settings.restart_required());
+        assert_eq!(app.engine().services().get::<u64>(), Some(&42));
+        drop(app);
+        let mut app = build_with_plugins(&root.0, None, optional(), Some(&path)).unwrap();
+        assert!(app.engine().role("optional_counter").is_none());
+        assert!(app.engine().services().get::<u64>().is_none());
+        let settings = app.engine_mut().services_mut().get_mut::<PluginSettings>().unwrap();
+        assert!(!settings.restart_required());
+        assert!(settings.set_enabled("optional_consumer", true).is_err());
+        settings.set_enabled("optional_counter", true).unwrap();
+        settings.set_enabled("optional_consumer", true).unwrap();
+        drop(app);
+        let app = build_with_plugins(&root.0, None, optional(), Some(&path)).unwrap();
+        assert_eq!(app.engine().services().get::<u64>(), Some(&42));
+        assert_eq!(app.engine().services().get::<u32>(), Some(&7));
+        assert!(!app.engine().services().get::<PluginSettings>().unwrap().restart_required());
+    }
+
+    #[test]
+    fn preferences_cannot_disable_required_roles_or_publish_failed_writes() {
+        let root = Temp::new();
+        let path = root.0.join("prefs.json");
+        std::fs::write(&path, br#"{"version":1,"enabled":{"ui":false}}"#).unwrap();
+        assert!(build_with_plugins(&root.0, None, optional(), Some(&path)).is_err());
+        std::fs::remove_file(&path).unwrap();
+        let mut app = build_with_plugins(&root.0, None, optional(), Some(&path)).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        let settings = app.engine_mut().services_mut().get_mut::<PluginSettings>().unwrap();
+        assert!(settings.set_enabled("optional_consumer", false).is_err());
+        assert!(!settings.restart_required());
+        assert!(settings.entries().iter().all(|entry| entry.enabled));
     }
 
     #[test]

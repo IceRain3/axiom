@@ -269,3 +269,5 @@ See [core-closeout.md](docs/core-closeout.md) for the finite v0.65–v0.70 plan,
 
 - [x] v0.71 implementation: required replaceable UI role, empty window, File/Open/Save/Settings, About/GitHub, authoritative project service; no viewport or other authoring tools. CI and physical acceptance pending.
 - [ ] Next tool-specific roles to be specified separately. The physical core acceptance gate remains open; v0.70 was not certified.
+
+- [x] v0.72 implementation: categorized Settings window, real authoring plugin inventory, locked system roles, persisted optional provider selection with dependency validation and restart semantics. CI required. No optional providers shipped yet.

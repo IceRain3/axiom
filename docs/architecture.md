@@ -227,3 +227,7 @@ Composition selects trusted static Rust providers by stable role name and exact 
 ## First authoring system role (v0.71)
 
 The new default axiom-editor composes the required project_session and ui roles using the existing native Composition. The project service owns one validated Project and explicit asset root; compatible UI providers register the same UiDriver and own the window/event loop. The authoring Application owns start/advance/shutdown. The default SystemUi uses egui/winit and the shared lightweight WindowSurface without 3D scene allocation. The legacy validation host is axiom-editor-legacy. No shipping game dependencies on editor/UI. See [system-ui.md](system-ui.md). Physical core acceptance is still open; authoring started at the maintainer's explicit direction.
+
+## Authoring plugin inventory (v0.72)
+
+The authoring host exposes typed PluginSettings containing selected required roles and explicitly supplied optional native providers. UI is a consumer, not an independent registry. Required roles stay enabled regardless of implementation identity. Optional provider selection persists at the host boundary, is dependency-validated and applied by fresh Composition on relaunch; no live service removal or plugin package loading. Shipping dependencies are unchanged.
