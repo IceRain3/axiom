@@ -8,11 +8,14 @@ use axiom_input::{Action, ActionMap, Binding, ControlValue, InputPlugin, InputSt
 use axiom_scene::Scene;
 use serde_json::json;
 
-fn axes(services: &Services) -> Result<[f32; 2]> {
-    let input = services
-        .get::<InputState>()
-        .ok_or_else(|| Error("missing input service".into()))?;
-    Ok([input.action("move_x")?.value, input.action("move_z")?.value])
+fn validate_actions(services: &Services) -> Result<()> {
+    let game = services.get::<Game>().ok_or_else(|| Error("missing game service".into()))?;
+    let input = services.get::<InputState>().ok_or_else(|| Error("missing input service".into()))?;
+    if !game.native_mode() {
+        input.action("move_x")?;
+        input.action("move_z")?;
+    }
+    Ok(())
 }
 
 /// Host-defined controls 0/1 = negative/positive X, 2/3 = negative/positive Z.
@@ -109,16 +112,11 @@ impl Plugin for GamePlugin<'_> {
             Ok(())
         })?;
         context.service(game)?;
-        context.on_phase(Phase::Start, |services, _| {
-            axes(services)?;
-            Ok(())
-        })?;
+        context.on_phase(Phase::Start, |services, _| validate_actions(services))?;
         context.on_phase(Phase::Fixed, |services, _| {
-            let movement = axes(services)?;
-            services
-                .get_mut::<Game>()
-                .ok_or_else(|| Error("missing game service".into()))?
-                .step_axes(movement)
+            let (game, input) = services.get_pair_mut::<Game, InputState>()
+                .ok_or_else(|| Error("missing game or input service".into()))?;
+            game.step_sampled(input)
         })?;
         context.read_command(
             "status",
@@ -128,7 +126,7 @@ impl Plugin for GamePlugin<'_> {
                 "tick":{"type":"integer","minimum":0},
                 "reset_epoch":{"type":"integer","minimum":0},
                 "score":{"type":"integer","minimum":0},
-                "target":{"type":"integer","minimum":1},
+                "target":{"type":"integer","minimum":0},
                 "won":{"type":"boolean"},
                 "player_position":{"type":"array","minItems":3,"maxItems":3,"items":{"type":"number"}}
             },"required":["tick","reset_epoch","score","target","won","player_position"],"additionalProperties":false}),
@@ -169,6 +167,18 @@ impl GameRuntime {
         map: ActionMap,
         configure: impl for<'w> Fn(&mut GameSetup<'w>) -> Result<()>,
     ) -> Result<Self> {
+        Self::with_plugins(scene, rules, map, configure, |_| Ok(()))
+    }
+
+    /// Compose additional trusted lifecycle plugins before sealing the host.
+    /// These plugins may depend on the input and game_runtime roles.
+    pub fn with_plugins(
+        scene: &Scene,
+        rules: &Rules,
+        map: ActionMap,
+        configure: impl for<'w> Fn(&mut GameSetup<'w>) -> Result<()>,
+        plugins: impl FnOnce(&mut Engine) -> Result<()>,
+    ) -> Result<Self> {
         let mut engine = Engine::new();
         engine
             .add(InputPlugin)?
@@ -178,6 +188,7 @@ impl GameRuntime {
             .get_mut::<InputState>()
             .expect("registered input")
             .replace_map(map)?;
+        plugins(&mut engine)?;
         let mut app = Application::new(engine);
         if let Err(error) = app.start() {
             let _ = app.shutdown();

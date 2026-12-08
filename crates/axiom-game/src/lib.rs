@@ -5,6 +5,7 @@
 pub mod audio;
 #[cfg(feature = "desktop")]
 pub mod desktop;
+pub mod native;
 pub mod probe;
 pub mod runtime;
 pub mod script;
@@ -18,6 +19,7 @@ use axiom_physics::{
     initialize, Body3d, ColliderShape, CollisionFilter, BODY_COMPONENT,
 };
 use axiom_runtime::{Component, SystemFn, SystemSpec, World};
+use native::{NativeLogic, NativeTick};
 use axiom_scene::Scene;
 use glam::{Mat4, Vec2, Vec3, Vec4};
 use serde::{Deserialize, Serialize};
@@ -64,6 +66,11 @@ pub struct Rules {
 }
 
 impl Rules {
+    /// An unconstrained native gameplay scene, with no built-in player or objective.
+    pub fn native(bodies: Vec<BodySpec>) -> Self {
+        Self { version: 3, player: 0, bodies, pickups: Vec::new(), script: None }
+    }
+
     pub fn load(path: &Path) -> Result<Self> {
         let mut bytes = Vec::new();
         std::fs::File::open(path)
@@ -119,11 +126,24 @@ pub struct GameSetup<'a> {
     scene: &'a Scene,
     animation: &'a mut Option<RuntimePose>,
     contacts: &'a mut Option<ContactTracker>,
+    native_mode: bool,
+    native_logic: &'a mut Option<NativeLogic>,
 }
 
 impl GameSetup<'_> {
     pub fn entity_for_node(&self, node: u32) -> Option<u32> {
         self.entities.get(&node).copied()
+    }
+
+    /// Install the host-selected native gameplay implementation before play.
+    /// The stable ID/version participate in session compatibility checks.
+    pub fn set_native_logic(&mut self, logic: NativeLogic) -> Result<()> {
+        if !self.native_mode || self.native_logic.is_some() {
+            return Err(Error("native logic requires an unused native game role".into()));
+        }
+        logic.validate()?;
+        *self.native_logic = Some(logic);
+        Ok(())
     }
 
     /// Install a transform clip before play. Physics bodies and their
@@ -242,6 +262,8 @@ pub struct Game {
     objects: Vec<Object>,
     entities: BTreeMap<u32, u32>,
     player: u32,
+    native_mode: bool,
+    native_logic: Option<NativeLogic>,
     checkpoint: u32,
     reset_epoch: u64,
     event_baseline: usize,
@@ -267,6 +289,7 @@ impl Game {
         let valid_mode = match rules.version {
             1 => rules.script.is_none() && !rules.pickups.is_empty(),
             2 => rules.script.is_some() && rules.pickups.is_empty(),
+            3 => rules.script.is_none() && rules.pickups.is_empty(),
             _ => false,
         };
         if !valid_mode
@@ -291,7 +314,8 @@ impl Game {
                 return Err(Error("body must reference a unique leaf node".into()));
             }
         }
-        if !specs.get(&rules.player).is_some_and(|spec| spec.dynamic) {
+        let native_mode = rules.version == 3;
+        if !(native_mode && rules.player == 0) && !specs.get(&rules.player).is_some_and(|spec| spec.dynamic) {
             return Err(Error("player must have a dynamic body".into()));
         }
         let mut pickups = BTreeSet::new();
@@ -337,22 +361,28 @@ impl Game {
                 pickup: pickups.contains(&node.id),
             });
         }
-        let player = entities[&rules.player];
+        let player = if native_mode && rules.player == 0 { 0 } else { entities[&rules.player] };
         let mut animation = None;
         let mut contacts = None;
+        let mut native_logic = None;
         configure(&mut GameSetup {
             world: &mut world,
             entities: &entities,
             scene,
             animation: &mut animation,
             contacts: &mut contacts,
+            native_mode,
+            native_logic: &mut native_logic,
         })?;
-        let session_definition = serde_json::json!({
+        let mut session_definition = serde_json::json!({
             "scene": scene.document(),
             "rules": rules,
             "animation": animation.as_ref().map(RuntimePose::clip),
             "contacts": contacts.as_ref().map(ContactTracker::config),
         });
+        if native_mode {
+            session_definition["native_logic"] = native_logic.map(|logic| serde_json::json!({"id":logic.id,"version":logic.version})).unwrap_or(serde_json::Value::Null);
+        }
         let body_entities = specs.keys().map(|node| entities[node]).collect();
         let checkpoint = world.checkpoint()?;
         Ok(Self {
@@ -360,6 +390,8 @@ impl Game {
             objects,
             entities,
             player,
+            native_mode,
+            native_logic,
             checkpoint,
             reset_epoch: 0,
             event_baseline: 0,
@@ -431,7 +463,20 @@ impl Game {
         self.animation.as_ref()
     }
 
+    pub fn native_mode(&self) -> bool {
+        self.native_mode
+    }
+
+    pub fn player_entity(&self) -> Option<u32> {
+        (self.player != 0).then_some(self.player)
+    }
+
+    /// The optional listener/player anchor. A playerless native scene uses
+    /// the world origin for legacy callers and the default audio listener.
     pub fn player_position(&self) -> [f32; 3] {
+        if self.player == 0 {
+            return [0.0; 3];
+        }
         self.world
             .components()
             .column::<Body3d>(BODY_COMPONENT)
@@ -466,6 +511,9 @@ impl Game {
     }
 
     pub fn won(&self) -> bool {
+        if self.native_mode {
+            return false;
+        }
         self.script
             .as_ref()
             .map_or_else(|| self.score() == self.target(), Script::won)
@@ -510,26 +558,52 @@ impl Game {
         })
     }
 
+    /// Drive native gameplay with the current sampled action state. Legacy
+    /// games still use their two movement actions, unchanged.
+    pub fn step_sampled(&mut self, input: &axiom_input::InputState) -> Result<()> {
+        if !self.native_mode {
+            return self.step_axes([input.action("move_x")?.value, input.action("move_z")?.value]);
+        }
+        let logic = self.native_logic;
+        if let Some(before) = logic.and_then(|logic| logic.before) {
+            before(&mut NativeTick::new(&mut self.world, &self.entities, self.contacts.as_ref(), input))?;
+        }
+        self.advance_world(Vec2::ZERO)?;
+        if let Some(after) = logic.and_then(|logic| logic.after) {
+            after(&mut NativeTick::new(&mut self.world, &self.entities, self.contacts.as_ref(), input))?;
+        }
+        Ok(())
+    }
+
     fn step_direction(&mut self, direction: Vec2) -> Result<()> {
+        if self.native_logic.is_some() {
+            return Err(Error("native game logic requires sampled input".into()));
+        }
+        self.advance_world(direction)
+    }
+
+    fn advance_world(&mut self, direction: Vec2) -> Result<()> {
         if self.won() {
             return Ok(());
         }
         if let Some(animation) = &mut self.animation {
             animation.advance(FIXED_DT as f32)?;
         }
-        let direction = direction * 5.0;
-        let body = self
-            .world
-            .components_mut()
-            .column_mut::<Body3d>(BODY_COMPONENT)?
-            .get_mut(self.player)
-            .ok_or_else(|| Error("missing player body".into()))?;
-        body.velocity[0] = direction.x;
-        body.velocity[2] = direction.y;
+        if !self.native_mode {
+            let direction = direction * 5.0;
+            let body = self
+                .world
+                .components_mut()
+                .column_mut::<Body3d>(BODY_COMPONENT)?
+                .get_mut(self.player)
+                .ok_or_else(|| Error("missing player body".into()))?;
+            body.velocity[0] = direction.x;
+            body.velocity[2] = direction.y;
+        }
         self.world.step(1)?;
         if let Some(script) = &mut self.script {
             script.step(&mut self.world, &self.entities, self.animation.as_ref())?;
-        } else {
+        } else if !self.native_mode {
             let player = Vec3::from_array(self.player_position());
             for (index, object) in self.objects.iter().enumerate() {
                 let matrix = self
@@ -574,7 +648,9 @@ impl Game {
                     .as_ref()
                     .and_then(|pose| pose.matrix_at(index))
                     .unwrap_or(object.matrix);
-                let tint = if object.entity == self.player {
+                let tint = if self.native_mode {
+                    [1.0; 4]
+                } else if object.entity == self.player {
                     [0.08, 0.65, 0.9, 1.0]
                 } else if object.pickup {
                     [1.0, 0.82, 0.18, 1.0]

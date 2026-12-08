@@ -211,3 +211,7 @@ Optional distance constraints are typed ECS data; the existing physics system re
 ## Oriented box physics (v0.62)
 
 Opt-in box angular state extends the existing native solver to oriented broadphase/narrowphase and world-space tensor response. The same orientation is used for queries, static-box sphere CCD, sampled contacts and optional game render transforms. Legacy AABB behavior remains the default. Single-point contact approximation and missing manifold/continuous dynamic-body support are documented limits.
+
+## Native gameplay role (v0.63)
+
+A native rules mode runs without a required player or demo objective. The trusted host selects one versioned NativeLogic role, with typed callbacks around simulation, and can compose additional lifecycle plugins before sealing. State lives in the same ECS; existing save/reset and render extraction apply. No external runtime or JSON dispatch in callbacks.

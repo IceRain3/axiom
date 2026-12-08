@@ -221,17 +221,25 @@ impl Project {
         map: ActionMap,
         configure: impl for<'w> Fn(&mut GameSetup<'w>) -> Result<()>,
     ) -> Result<GameRuntime> {
-        let rules = self
-            .rules
-            .as_ref()
-            .ok_or_else(|| Error("project has no game rules".into()))?;
+        self.start_game_with_plugins(root, map, configure, |_| Ok(()))
+    }
+
+    /// Compose a saved project and additional native lifecycle plugins.
+    pub fn start_game_with_plugins(
+        &self,
+        root: &Path,
+        map: ActionMap,
+        configure: impl for<'w> Fn(&mut GameSetup<'w>) -> Result<()>,
+        plugins: impl FnOnce(&mut axiom_core::Engine) -> Result<()>,
+    ) -> Result<GameRuntime> {
+        let rules = self.rules.as_ref().ok_or_else(|| Error("project has no game rules".into()))?;
         self.validate_assets(root)?;
-        GameRuntime::with_setup(&self.validated_scene()?, rules, map, |setup| {
+        GameRuntime::with_plugins(&self.validated_scene()?, rules, map, |setup| {
             if let Some(clip) = &self.animation {
                 setup.set_animation(clip.clone())?;
             }
             configure(setup)
-        })
+        }, plugins)
     }
 
     #[cfg(feature = "desktop")]

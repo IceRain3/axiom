@@ -446,6 +446,8 @@ impl DesktopGame {
                 "YOU WIN!"
             } else if self.runtime.state() == ApplicationState::Paused {
                 "Paused"
+            } else if game.native_mode() {
+                "Native game"
             } else if game.scripted() {
                 "Find key, reach exit"
             } else {
@@ -455,11 +457,15 @@ impl DesktopGame {
                 .events()
                 .last()
                 .map_or("-", |event| event.rule.as_str());
-            window.set_title(&format!(
-                "AXIOM | {status} | {}/{} | Event: {event} | WASD: move | Space: pause | R: restart | Esc: quit",
-                game.score(),
-                game.target()
-            ));
+            if game.native_mode() {
+                window.set_title(&format!("AXIOM | {status} | Tick: {} | Space: pause | R: restart | Esc: quit", game.world().tick()));
+            } else {
+                window.set_title(&format!(
+                    "AXIOM | {status} | {}/{} | Event: {event} | WASD: move | Space: pause | R: restart | Esc: quit",
+                    game.score(),
+                    game.target()
+                ));
+            }
         }
         Ok(())
     }

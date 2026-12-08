@@ -39,6 +39,20 @@ impl Services {
     pub fn get_mut<T: Send + Sync + 'static>(&mut self) -> Option<&mut T> {
         self.entries.get_mut(&TypeId::of::<T>())?.downcast_mut()
     }
+
+    /// Borrow two distinct registered native services without copying either.
+    /// A duplicate type or missing service returns None.
+    pub fn get_pair_mut<A: Send + Sync + 'static, B: Send + Sync + 'static>(
+        &mut self,
+    ) -> Option<(&mut A, &mut B)> {
+        let a = TypeId::of::<A>();
+        let b = TypeId::of::<B>();
+        if a == b {
+            return None;
+        }
+        let [a, b] = self.entries.get_disjoint_mut([&a, &b]);
+        Some((a?.downcast_mut()?, b?.downcast_mut()?))
+    }
 }
 
 /// Read commands receive shared services; write commands receive mutable services.
@@ -483,5 +497,24 @@ mod tests {
         assert!(Engine::new()
             .invoke("missing.command", Value::Null)
             .is_err());
+    }
+}
+
+#[cfg(test)]
+mod pair_tests {
+    use super::*;
+
+    #[test]
+    fn distinct_services_can_be_borrowed_together() {
+        let mut services = Services::default();
+        services.entries.insert(TypeId::of::<u32>(), Box::new(1_u32));
+        services.entries.insert(TypeId::of::<u64>(), Box::new(2_u64));
+        let (a, b) = services.get_pair_mut::<u32, u64>().unwrap();
+        *a += 1;
+        *b += 2;
+        assert_eq!(services.get::<u32>(), Some(&2));
+        assert_eq!(services.get::<u64>(), Some(&4));
+        assert!(services.get_pair_mut::<u32, u32>().is_none());
+        assert!(services.get_pair_mut::<u32, i32>().is_none());
     }
 }

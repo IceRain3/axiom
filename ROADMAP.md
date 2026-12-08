@@ -241,3 +241,8 @@ The roster, replacement contracts and lifecycle policy are planned, not implemen
 - [x] Opt-in static/dynamic box orientation, 15-axis SAT, sphere/box local-space contacts, tensor inertia and approximate single-point angular impulses.
 - [x] Consistent broadphase, spatial queries, static-box sphere CCD, contact tracking and native game render orientation.
 - [ ] Persistent multi-point manifolds, angular joint anchors, dynamic-shape CCD, gyroscopic integration, sleep and production-scale solver hardening.
+
+## Native gameplay role (v0.63)
+- [x] Playerless native scenes without mandatory demo objectives, custom sampled actions and typed before/after simulation hooks.
+- [x] Host-selected native gameplay ID/version and extra lifecycle plugin composition from saved projects.
+- [ ] Runtime-spawned visual entities and arbitrary plugin service state remain separate contracts.

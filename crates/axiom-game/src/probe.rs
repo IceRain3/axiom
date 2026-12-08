@@ -124,7 +124,7 @@ pub fn rules_schema() -> Value {
         &["node", "half_extents"],
     );
     object(
-        json!({"version":{"enum":[1,2]},"player":id(),"bodies":{"type":"array","maxItems":256,"items":body},
+        json!({"version":{"enum":[1,2,3]},"player":integer(0,u32::MAX as u64),"bodies":{"type":"array","maxItems":256,"items":body},
         "pickups":{"type":"array","maxItems":4096,"items":id()},"script":{"anyOf":[program,{"type":"null"}]}}),
         &["version", "player", "bodies"],
     )
@@ -144,7 +144,7 @@ pub fn report_schema() -> Value {
             "tick":integer(0,MAX_TICKS as u64),
             "player_position":{"type":"array","minItems":3,"maxItems":3,"items":{"type":"number"}},
             "score":{"type":"integer","minimum":0},
-            "target":{"type":"integer","minimum":1},
+            "target":{"type":"integer","minimum":0},
             "won":{"type":"boolean"},
             "events":{"type":"array","maxItems":128,"items":object(json!({"tick":integer(1,MAX_TICKS as u64),"rule":{"type":"string"},"score":{"type":"integer","minimum":0},"won":{"type":"boolean"}}),&["tick","rule","score","won"])},
             "removed_nodes":{"type":"array","maxItems":MAX_PROBE_NODES,"items":id()}
