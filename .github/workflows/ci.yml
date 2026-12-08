@@ -78,3 +78,16 @@ jobs:
           name: native-arena-${{ runner.os }}
           path: ${{ runner.temp }}/axiom-native-arena
           if-no-files-found: error
+
+  resolve-lock:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal
+      - name: Capture Cargo dependency lock
+        run: |
+          cargo generate-lockfile
+          rustc --version
+          echo AXIOM_LOCK_BEGIN
+          cat Cargo.lock
+          echo AXIOM_LOCK_END
