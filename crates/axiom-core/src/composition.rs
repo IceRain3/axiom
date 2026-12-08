@@ -51,7 +51,10 @@ impl<'a> Provider<'a> {
     ) -> Result<Self> {
         let role = plugin.name();
         Requirement::new(role, revision).validate()?;
-        if implementation.len() > 64 || !valid_identifier(implementation) || implementation_version == 0 {
+        if implementation.len() > 64
+            || !valid_identifier(implementation)
+            || implementation_version == 0
+        {
             return Err(Error("invalid native provider identity".into()));
         }
         let mut names = BTreeSet::new();
@@ -65,10 +68,18 @@ impl<'a> Provider<'a> {
         if dependencies.len() != names.len()
             || dependencies.iter().copied().collect::<BTreeSet<_>>() != names
         {
-            return Err(Error("provider requirements must match plugin dependencies".into()));
+            return Err(Error(
+                "provider requirements must match plugin dependencies".into(),
+            ));
         }
         Ok(Self {
-            info: RoleInfo { role, revision, implementation, implementation_version, requires },
+            info: RoleInfo {
+                role,
+                revision,
+                implementation,
+                implementation_version,
+                requires,
+            },
             plugin: Box::new(plugin),
         })
     }
@@ -95,7 +106,11 @@ impl<'a> Composition<'a> {
 
     pub fn require(&mut self, requirement: Requirement) -> Result<&mut Self> {
         requirement.validate()?;
-        if self.required.get(requirement.role).is_some_and(|revision| *revision != requirement.revision) {
+        if self
+            .required
+            .get(requirement.role)
+            .is_some_and(|revision| *revision != requirement.revision)
+        {
             return Err(Error("conflicting required role revisions".into()));
         }
         if !self.required.contains_key(requirement.role) && self.required.len() >= MAX_ROLES {
@@ -116,7 +131,9 @@ impl<'a> Composition<'a> {
     /// Replace a selected default before any plugin builds. A different
     /// revision requires explicit selection of a different host contract.
     pub fn replace(&mut self, provider: Provider<'a>) -> Result<&mut Self> {
-        let previous = self.selected.get(provider.info.role)
+        let previous = self
+            .selected
+            .get(provider.info.role)
             .ok_or_else(|| Error("no selected role to replace".into()))?;
         if previous.info.revision != provider.info.revision {
             return Err(Error("replacement role revision mismatch".into()));
@@ -127,17 +144,32 @@ impl<'a> Composition<'a> {
 
     pub fn disable(&mut self, role: &str) -> Result<&mut Self> {
         if self.required.contains_key(role)
-            || self.selected.values().any(|provider| provider.info.requires.iter().any(|requirement| requirement.role == role))
+            || self.selected.values().any(|provider| {
+                provider
+                    .info
+                    .requires
+                    .iter()
+                    .any(|requirement| requirement.role == role)
+            })
         {
             return Err(Error("cannot disable required native role".into()));
         }
-        self.selected.remove(role).ok_or_else(|| Error("unknown selected role".into()))?;
+        self.selected
+            .remove(role)
+            .ok_or_else(|| Error("unknown selected role".into()))?;
         Ok(self)
     }
 
     fn check(&self, requirement: Requirement) -> Result<()> {
-        if !self.selected.get(requirement.role).is_some_and(|provider| provider.info.revision == requirement.revision) {
-            return Err(Error(format!("missing or incompatible role: {} revision {}", requirement.role, requirement.revision)));
+        if !self
+            .selected
+            .get(requirement.role)
+            .is_some_and(|provider| provider.info.revision == requirement.revision)
+        {
+            return Err(Error(format!(
+                "missing or incompatible role: {} revision {}",
+                requirement.role, requirement.revision
+            )));
         }
         Ok(())
     }
@@ -156,10 +188,18 @@ impl<'a> Composition<'a> {
         let mut order = Vec::with_capacity(self.selected.len());
         let mut emitted = BTreeSet::new();
         while order.len() < self.selected.len() {
-            let next = self.selected.iter().find(|(role, provider)| {
-                !emitted.contains(*role)
-                    && provider.info.requires.iter().all(|requirement| emitted.contains(requirement.role))
-            }).map(|(&role, _)| role)
+            let next = self
+                .selected
+                .iter()
+                .find(|(role, provider)| {
+                    !emitted.contains(*role)
+                        && provider
+                            .info
+                            .requires
+                            .iter()
+                            .all(|requirement| emitted.contains(requirement.role))
+                })
+                .map(|(&role, _)| role)
                 .ok_or_else(|| Error("native role dependency cycle".into()))?;
             emitted.insert(next);
             order.push(next);
@@ -173,7 +213,9 @@ impl<'a> Composition<'a> {
         for role in order {
             let provider = &self.selected[role];
             if provider.plugin.name() != provider.info.role {
-                return Err(Error("native provider role changed during composition".into()));
+                return Err(Error(
+                    "native provider role changed during composition".into(),
+                ));
             }
             engine.add_ref(provider.plugin.as_ref())?;
             engine.roles.insert(role, provider.info);
@@ -194,14 +236,18 @@ mod tests {
     struct CustomValue;
 
     impl Plugin for DefaultValue {
-        fn name(&self) -> &'static str { "value" }
+        fn name(&self) -> &'static str {
+            "value"
+        }
         fn build(&self, context: &mut PluginContext) -> Result<()> {
             context.service(ValueService(1))
         }
     }
 
     impl Plugin for CustomValue {
-        fn name(&self) -> &'static str { "value" }
+        fn name(&self) -> &'static str {
+            "value"
+        }
         fn build(&self, context: &mut PluginContext) -> Result<()> {
             context.service(ValueService(10))
         }
@@ -209,34 +255,66 @@ mod tests {
 
     struct Consumer;
     impl Plugin for Consumer {
-        fn name(&self) -> &'static str { "consumer" }
-        fn dependencies(&self) -> &'static [&'static str] { &["value"] }
+        fn name(&self) -> &'static str {
+            "consumer"
+        }
+        fn dependencies(&self) -> &'static [&'static str] {
+            &["value"]
+        }
         fn build(&self, context: &mut PluginContext) -> Result<()> {
             context.on_phase(Phase::Fixed, |services, _| {
-                services.get_mut::<ValueService>().ok_or_else(|| Error("missing value service".into()))?.0 += 1;
+                services
+                    .get_mut::<ValueService>()
+                    .ok_or_else(|| Error("missing value service".into()))?
+                    .0 += 1;
                 Ok(())
             })?;
-            context.read_command("value", "Read the shared value", json!({}), json!({"type":"integer"}), |services, _| {
-                Ok(json!(services.get::<ValueService>().ok_or_else(|| Error("missing value service".into()))?.0))
-            })
+            context.read_command(
+                "value",
+                "Read the shared value",
+                json!({}),
+                json!({"type":"integer"}),
+                |services, _| {
+                    Ok(json!(
+                        services
+                            .get::<ValueService>()
+                            .ok_or_else(|| Error("missing value service".into()))?
+                            .0
+                    ))
+                },
+            )
         }
     }
 
     #[test]
     fn replacement_preserves_role_dependency_and_typed_service() {
         let mut plan = Composition::new();
-        plan.require(Requirement::new("value", 1)).unwrap()
-            .select(Provider::new(Consumer, 1, "consumer", 1, &[Requirement::new("value", 1)]).unwrap()).unwrap()
-            .select(Provider::new(DefaultValue, 1, "default_value", 1, &[]).unwrap()).unwrap();
+        plan.require(Requirement::new("value", 1))
+            .unwrap()
+            .select(
+                Provider::new(Consumer, 1, "consumer", 1, &[Requirement::new("value", 1)]).unwrap(),
+            )
+            .unwrap()
+            .select(Provider::new(DefaultValue, 1, "default_value", 1, &[]).unwrap())
+            .unwrap();
         assert!(plan.disable("value").is_err());
-        assert!(plan.replace(Provider::new(CustomValue, 2, "custom_value", 1, &[]).unwrap()).is_err());
-        plan.replace(Provider::new(CustomValue, 1, "custom_value", 3, &[]).unwrap()).unwrap();
+        assert!(plan
+            .replace(Provider::new(CustomValue, 2, "custom_value", 1, &[]).unwrap())
+            .is_err());
+        plan.replace(Provider::new(CustomValue, 1, "custom_value", 3, &[]).unwrap())
+            .unwrap();
         assert_eq!(plan.order().unwrap(), ["value", "consumer"]);
         let mut app = Application::new(plan.build().unwrap());
-        assert_eq!(app.engine().role("value").unwrap().implementation, "custom_value");
+        assert_eq!(
+            app.engine().role("value").unwrap().implementation,
+            "custom_value"
+        );
         app.start().unwrap();
         app.advance(FIXED_STEP_SECONDS).unwrap();
-        assert_eq!(app.engine().observe("consumer.value", json!({})).unwrap(), json!(11));
+        assert_eq!(
+            app.engine().observe("consumer.value", json!({})).unwrap(),
+            json!(11)
+        );
         assert!(app.engine_mut().add(DefaultValue).is_err());
         app.shutdown().unwrap();
     }
@@ -248,8 +326,12 @@ mod tests {
     }
 
     impl Plugin for Named<'_> {
-        fn name(&self) -> &'static str { self.name }
-        fn dependencies(&self) -> &'static [&'static str] { self.dependencies }
+        fn name(&self) -> &'static str {
+            self.name
+        }
+        fn dependencies(&self) -> &'static [&'static str] {
+            self.dependencies
+        }
         fn build(&self, _: &mut PluginContext) -> Result<()> {
             self.builds.fetch_add(1, Ordering::SeqCst);
             Ok(())
@@ -260,11 +342,21 @@ mod tests {
     fn invalid_graph_is_rejected_before_any_build() {
         let builds = AtomicUsize::new(0);
         let mut plan = Composition::new();
-        let a = Named { name: "a", dependencies: &["b"], builds: &builds };
-        let b = Named { name: "b", dependencies: &["a"], builds: &builds };
-        plan.select(Provider::new(a, 1, "a", 1, &[Requirement::new("b", 1)]).unwrap()).unwrap();
+        let a = Named {
+            name: "a",
+            dependencies: &["b"],
+            builds: &builds,
+        };
+        let b = Named {
+            name: "b",
+            dependencies: &["a"],
+            builds: &builds,
+        };
+        plan.select(Provider::new(a, 1, "a", 1, &[Requirement::new("b", 1)]).unwrap())
+            .unwrap();
         assert!(plan.order().is_err());
-        plan.select(Provider::new(b, 1, "b", 1, &[Requirement::new("a", 1)]).unwrap()).unwrap();
+        plan.select(Provider::new(b, 1, "b", 1, &[Requirement::new("a", 1)]).unwrap())
+            .unwrap();
         assert!(plan.build().is_err());
         assert_eq!(builds.load(Ordering::SeqCst), 0);
     }
@@ -273,7 +365,8 @@ mod tests {
     fn optional_roles_can_be_disabled_and_requirements_are_explicit() {
         let mut plan = Composition::new();
         assert!(Provider::new(Consumer, 1, "consumer", 1, &[]).is_err());
-        plan.select(Provider::new(DefaultValue, 1, "default_value", 1, &[]).unwrap()).unwrap();
+        plan.select(Provider::new(DefaultValue, 1, "default_value", 1, &[]).unwrap())
+            .unwrap();
         plan.disable("value").unwrap();
         assert!(plan.order().unwrap().is_empty());
         plan.require(Requirement::new("value", 1)).unwrap();
