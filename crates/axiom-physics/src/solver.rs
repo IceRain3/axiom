@@ -1,6 +1,6 @@
 //! Discrete AABB sweep-and-prune and sequential linear contact impulses.
-use crate::{ccd, Body3d, ColliderShape, GRAVITY, MAX_ANGULAR_SPEED, MAX_POSITION, MAX_SPEED};
 use crate::joints::Constraint;
+use crate::{ccd, Body3d, ColliderShape, GRAVITY, MAX_ANGULAR_SPEED, MAX_POSITION, MAX_SPEED};
 use glam::{Quat, Vec3};
 
 const ITERATIONS: usize = 4;

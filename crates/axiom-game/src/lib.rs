@@ -151,10 +151,22 @@ impl GameSetup<'_> {
         settings: axiom_physics::joints::DistanceSettings,
     ) -> Result<()> {
         use axiom_physics::joints::{self, DistanceJoint, DISTANCE_COMPONENT};
-        let entity = |node| self.entity_for_node(node).ok_or_else(|| Error("unknown joint node".into()));
+        let entity = |node| {
+            self.entity_for_node(node)
+                .ok_or_else(|| Error("unknown joint node".into()))
+        };
         let owner = entity(owner)?;
-        let joint = DistanceJoint { a: entity(a)?, b: entity(b)?, settings };
-        if self.world.components().column::<DistanceJoint>(DISTANCE_COMPONENT).is_err() {
+        let joint = DistanceJoint {
+            a: entity(a)?,
+            b: entity(b)?,
+            settings,
+        };
+        if self
+            .world
+            .components()
+            .column::<DistanceJoint>(DISTANCE_COMPONENT)
+            .is_err()
+        {
             joints::initialize(self.world)?;
         }
         joints::attach(self.world, owner, joint)

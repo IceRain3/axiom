@@ -73,19 +73,26 @@ pub fn attach(world: &mut World, owner: u32, joint: DistanceJoint) -> Result<()>
     joint.validate()?;
     world.get(owner)?;
     let bodies = world.components().column::<Body3d>(BODY_COMPONENT)?;
-    let a = bodies.get(joint.a).ok_or_else(|| Error("missing first joint body".into()))?;
-    let b = bodies.get(joint.b).ok_or_else(|| Error("missing second joint body".into()))?;
+    let a = bodies
+        .get(joint.a)
+        .ok_or_else(|| Error("missing first joint body".into()))?;
+    let b = bodies
+        .get(joint.b)
+        .ok_or_else(|| Error("missing second joint body".into()))?;
     if a.inverse_mass + b.inverse_mass == 0.0 {
         return Err(Error("joint requires a dynamic endpoint".into()));
     }
-    let joints = world.components().column::<DistanceJoint>(DISTANCE_COMPONENT)?;
+    let joints = world
+        .components()
+        .column::<DistanceJoint>(DISTANCE_COMPONENT)?;
     if joints.get(owner).is_none() && joints.len() >= MAX_DISTANCE_JOINTS {
         return Err(Error("distance joint capacity exceeded".into()));
     }
-    if joints.iter().any(|(id, existing)| id != owner
-        && ((existing.a == joint.a && existing.b == joint.b)
-            || (existing.a == joint.b && existing.b == joint.a)))
-    {
+    if joints.iter().any(|(id, existing)| {
+        id != owner
+            && ((existing.a == joint.a && existing.b == joint.b)
+                || (existing.a == joint.b && existing.b == joint.a))
+    }) {
         return Err(Error("duplicate distance joint pair".into()));
     }
     world.insert_component(owner, DISTANCE_COMPONENT, joint)
@@ -106,7 +113,11 @@ pub(crate) fn compile(joints: &Column<DistanceJoint>, bodies: &Column<Body3d>) -
             continue;
         }
         if let (Some(a), Some(b)) = (bodies.dense_index(joint.a), bodies.dense_index(joint.b)) {
-            result.push(Constraint { a, b, settings: joint.settings });
+            result.push(Constraint {
+                a,
+                b,
+                settings: joint.settings,
+            });
         }
     }
     result
@@ -129,12 +140,16 @@ impl Constraint {
         let pb = Vec3::from_array(b.position);
         let delta = pb - pa;
         let distance = delta.length();
-        let normal = if distance > 1e-6 { delta / distance } else { Vec3::X };
+        let normal = if distance > 1e-6 {
+            delta / distance
+        } else {
+            Vec3::X
+        };
         let wa = a.inverse_mass / total;
         let wb = b.inverse_mass / total;
         // Bound each correction for highly stretched or inconsistent chains.
-        let error = ((distance - self.settings.rest_length) * self.settings.stiffness)
-            .clamp(-1.0, 1.0);
+        let error =
+            ((distance - self.settings.rest_length) * self.settings.stiffness).clamp(-1.0, 1.0);
         let correction = normal * error;
         a.position = (pa + correction * wa).to_array();
         b.position = (pb - correction * wb).to_array();
@@ -142,7 +157,8 @@ impl Constraint {
         let vb = Vec3::from_array(b.velocity);
         let radial = (vb - va).dot(normal);
         let change = normal * radial * self.settings.damping;
-        let clamp = |velocity: Vec3| velocity.clamp(Vec3::splat(-MAX_SPEED), Vec3::splat(MAX_SPEED));
+        let clamp =
+            |velocity: Vec3| velocity.clamp(Vec3::splat(-MAX_SPEED), Vec3::splat(MAX_SPEED));
         a.velocity = clamp(va + change * wa).to_array();
         b.velocity = clamp(vb - change * wb).to_array();
     }
@@ -165,7 +181,15 @@ mod tests {
     }
 
     fn joint(a: u32, b: u32) -> DistanceJoint {
-        DistanceJoint { a, b, settings: DistanceSettings { rest_length: 2.0, stiffness: 1.0, damping: 1.0 } }
+        DistanceJoint {
+            a,
+            b,
+            settings: DistanceSettings {
+                rest_length: 2.0,
+                stiffness: 1.0,
+                damping: 1.0,
+            },
+        }
     }
 
     #[test]
