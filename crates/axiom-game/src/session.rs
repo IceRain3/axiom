@@ -108,9 +108,10 @@ impl Game {
                 return Err(Error("saved game body membership mismatch".into()));
             }
         }
-        if self.player != 0 && !bodies
-            .get(self.player)
-            .is_some_and(|body| body.inverse_mass > 0.0)
+        if self.player != 0
+            && !bodies
+                .get(self.player)
+                .is_some_and(|body| body.inverse_mass > 0.0)
         {
             return Err(Error("saved session has no dynamic player".into()));
         }

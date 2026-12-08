@@ -507,8 +507,12 @@ mod pair_tests {
     #[test]
     fn distinct_services_can_be_borrowed_together() {
         let mut services = Services::default();
-        services.entries.insert(TypeId::of::<u32>(), Box::new(1_u32));
-        services.entries.insert(TypeId::of::<u64>(), Box::new(2_u64));
+        services
+            .entries
+            .insert(TypeId::of::<u32>(), Box::new(1_u32));
+        services
+            .entries
+            .insert(TypeId::of::<u64>(), Box::new(2_u64));
         let (a, b) = services.get_pair_mut::<u32, u64>().unwrap();
         *a += 1;
         *b += 2;

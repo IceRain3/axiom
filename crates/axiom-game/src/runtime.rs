@@ -9,8 +9,12 @@ use axiom_scene::Scene;
 use serde_json::json;
 
 fn validate_actions(services: &Services) -> Result<()> {
-    let game = services.get::<Game>().ok_or_else(|| Error("missing game service".into()))?;
-    let input = services.get::<InputState>().ok_or_else(|| Error("missing input service".into()))?;
+    let game = services
+        .get::<Game>()
+        .ok_or_else(|| Error("missing game service".into()))?;
+    let input = services
+        .get::<InputState>()
+        .ok_or_else(|| Error("missing input service".into()))?;
     if !game.native_mode() {
         input.action("move_x")?;
         input.action("move_z")?;
@@ -114,7 +118,8 @@ impl Plugin for GamePlugin<'_> {
         context.service(game)?;
         context.on_phase(Phase::Start, |services, _| validate_actions(services))?;
         context.on_phase(Phase::Fixed, |services, _| {
-            let (game, input) = services.get_pair_mut::<Game, InputState>()
+            let (game, input) = services
+                .get_pair_mut::<Game, InputState>()
                 .ok_or_else(|| Error("missing game or input service".into()))?;
             game.step_sampled(input)
         })?;

@@ -19,9 +19,14 @@ pub struct NativeLogic {
 
 impl NativeLogic {
     pub(crate) fn validate(&self) -> Result<()> {
-        if self.id.is_empty() || self.id.len() > 64
-            || !self.id.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
-            || self.version == 0 || (self.before.is_none() && self.after.is_none())
+        if self.id.is_empty()
+            || self.id.len() > 64
+            || !self
+                .id
+                .bytes()
+                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
+            || self.version == 0
+            || (self.before.is_none() && self.after.is_none())
         {
             return Err(Error("invalid native game logic descriptor".into()));
         }
@@ -45,7 +50,12 @@ impl<'a> NativeTick<'a> {
         contacts: Option<&'a ContactTracker>,
         input: &'a InputState,
     ) -> Self {
-        Self { world, entities, contacts, input }
+        Self {
+            world,
+            entities,
+            contacts,
+            input,
+        }
     }
 
     pub fn world(&self) -> &World {

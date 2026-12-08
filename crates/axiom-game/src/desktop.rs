@@ -458,7 +458,10 @@ impl DesktopGame {
                 .last()
                 .map_or("-", |event| event.rule.as_str());
             if game.native_mode() {
-                window.set_title(&format!("AXIOM | {status} | Tick: {} | Space: pause | R: restart | Esc: quit", game.world().tick()));
+                window.set_title(&format!(
+                    "AXIOM | {status} | Tick: {} | Space: pause | R: restart | Esc: quit",
+                    game.world().tick()
+                ));
             } else {
                 window.set_title(&format!(
                     "AXIOM | {status} | {}/{} | Event: {event} | WASD: move | Space: pause | R: restart | Esc: quit",

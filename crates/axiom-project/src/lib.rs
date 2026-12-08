@@ -232,14 +232,23 @@ impl Project {
         configure: impl for<'w> Fn(&mut GameSetup<'w>) -> Result<()>,
         plugins: impl FnOnce(&mut axiom_core::Engine) -> Result<()>,
     ) -> Result<GameRuntime> {
-        let rules = self.rules.as_ref().ok_or_else(|| Error("project has no game rules".into()))?;
+        let rules = self
+            .rules
+            .as_ref()
+            .ok_or_else(|| Error("project has no game rules".into()))?;
         self.validate_assets(root)?;
-        GameRuntime::with_plugins(&self.validated_scene()?, rules, map, |setup| {
-            if let Some(clip) = &self.animation {
-                setup.set_animation(clip.clone())?;
-            }
-            configure(setup)
-        }, plugins)
+        GameRuntime::with_plugins(
+            &self.validated_scene()?,
+            rules,
+            map,
+            |setup| {
+                if let Some(clip) = &self.animation {
+                    setup.set_animation(clip.clone())?;
+                }
+                configure(setup)
+            },
+            plugins,
+        )
     }
 
     #[cfg(feature = "desktop")]

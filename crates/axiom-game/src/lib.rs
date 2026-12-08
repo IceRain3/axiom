@@ -19,9 +19,9 @@ use axiom_physics::{
     initialize, Body3d, ColliderShape, CollisionFilter, BODY_COMPONENT,
 };
 use axiom_runtime::{Component, SystemFn, SystemSpec, World};
-use native::{NativeLogic, NativeTick};
 use axiom_scene::Scene;
 use glam::{Mat4, Vec2, Vec3, Vec4};
+use native::{NativeLogic, NativeTick};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
@@ -68,7 +68,13 @@ pub struct Rules {
 impl Rules {
     /// An unconstrained native gameplay scene, with no built-in player or objective.
     pub fn native(bodies: Vec<BodySpec>) -> Self {
-        Self { version: 3, player: 0, bodies, pickups: Vec::new(), script: None }
+        Self {
+            version: 3,
+            player: 0,
+            bodies,
+            pickups: Vec::new(),
+            script: None,
+        }
     }
 
     pub fn load(path: &Path) -> Result<Self> {
@@ -139,7 +145,9 @@ impl GameSetup<'_> {
     /// The stable ID/version participate in session compatibility checks.
     pub fn set_native_logic(&mut self, logic: NativeLogic) -> Result<()> {
         if !self.native_mode || self.native_logic.is_some() {
-            return Err(Error("native logic requires an unused native game role".into()));
+            return Err(Error(
+                "native logic requires an unused native game role".into(),
+            ));
         }
         logic.validate()?;
         *self.native_logic = Some(logic);
@@ -315,7 +323,9 @@ impl Game {
             }
         }
         let native_mode = rules.version == 3;
-        if !(native_mode && rules.player == 0) && !specs.get(&rules.player).is_some_and(|spec| spec.dynamic) {
+        if !(native_mode && rules.player == 0)
+            && !specs.get(&rules.player).is_some_and(|spec| spec.dynamic)
+        {
             return Err(Error("player must have a dynamic body".into()));
         }
         let mut pickups = BTreeSet::new();
@@ -361,7 +371,11 @@ impl Game {
                 pickup: pickups.contains(&node.id),
             });
         }
-        let player = if native_mode && rules.player == 0 { 0 } else { entities[&rules.player] };
+        let player = if native_mode && rules.player == 0 {
+            0
+        } else {
+            entities[&rules.player]
+        };
         let mut animation = None;
         let mut contacts = None;
         let mut native_logic = None;
@@ -381,7 +395,9 @@ impl Game {
             "contacts": contacts.as_ref().map(ContactTracker::config),
         });
         if native_mode {
-            session_definition["native_logic"] = native_logic.map(|logic| serde_json::json!({"id":logic.id,"version":logic.version})).unwrap_or(serde_json::Value::Null);
+            session_definition["native_logic"] = native_logic
+                .map(|logic| serde_json::json!({"id":logic.id,"version":logic.version}))
+                .unwrap_or(serde_json::Value::Null);
         }
         let body_entities = specs.keys().map(|node| entities[node]).collect();
         let checkpoint = world.checkpoint()?;
@@ -566,11 +582,21 @@ impl Game {
         }
         let logic = self.native_logic;
         if let Some(before) = logic.and_then(|logic| logic.before) {
-            before(&mut NativeTick::new(&mut self.world, &self.entities, self.contacts.as_ref(), input))?;
+            before(&mut NativeTick::new(
+                &mut self.world,
+                &self.entities,
+                self.contacts.as_ref(),
+                input,
+            ))?;
         }
         self.advance_world(Vec2::ZERO)?;
         if let Some(after) = logic.and_then(|logic| logic.after) {
-            after(&mut NativeTick::new(&mut self.world, &self.entities, self.contacts.as_ref(), input))?;
+            after(&mut NativeTick::new(
+                &mut self.world,
+                &self.entities,
+                self.contacts.as_ref(),
+                input,
+            ))?;
         }
         Ok(())
     }
