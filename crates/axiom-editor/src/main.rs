@@ -347,7 +347,9 @@ impl Desktop {
 
     fn open_project(root: &Path, project: Project) -> Result<Self> {
         if !project.surfaces.is_empty() || !project.scripts.is_empty() {
-            return Err(Error("open component-based materials and scripts in the main editor".into()));
+            return Err(Error(
+                "open component-based materials and scripts in the main editor".into(),
+            ));
         }
         if !project.empty_nodes.is_empty() {
             return Err(Error(

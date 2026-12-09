@@ -1,6 +1,6 @@
 //! Validated fragment shading extensions for the native mesh pipeline.
-use axiom_core::{Error, Result};
 use axiom_assets::surfaces::{resource_path, SurfaceMaterial, SurfaceShader};
+use axiom_core::{Error, Result};
 use std::io::Read;
 use std::path::Path;
 

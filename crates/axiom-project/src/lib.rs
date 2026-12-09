@@ -4,8 +4,8 @@
 mod cameras;
 mod colliders;
 mod deletion;
-mod scripts;
 mod materials;
+mod scripts;
 pub use cameras::{CameraRig, CameraSettings};
 pub use deletion::DeletionImpact;
 

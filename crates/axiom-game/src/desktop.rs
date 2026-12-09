@@ -7,8 +7,8 @@ use axiom_animation::{
     Clip,
 };
 use axiom_assets::{surfaces::MaterialLibrary, Asset, AssetStore, MaterialSettings, Texture};
-use axiom_render::shader::{surface_shader, CustomShader};
 use axiom_core::{ApplicationState, Error, Result};
+use axiom_render::shader::{surface_shader, CustomShader};
 use axiom_render::{
     environment::EnvironmentSettings,
     gpu3d::Renderer3d,
@@ -298,25 +298,37 @@ impl DesktopGame {
         }
         settings.surfaces.validate_batches(
             batches.len().saturating_sub(1),
-            runtime.game().render_objects().filter_map(|object| Some((object.node, object.asset?))),
+            runtime
+                .game()
+                .render_objects()
+                .filter_map(|object| Some((object.node, object.asset?))),
         )?;
         for object in runtime.game().render_objects() {
-            if let (Some(path), Some(material)) = (object.asset, settings.surfaces.for_node(object.node)) {
+            if let (Some(path), Some(material)) =
+                (object.asset, settings.surfaces.for_node(object.node))
+            {
                 let key = settings.surfaces.key(path, object.node).into_owned();
-                if batches.contains_key(&key) { continue; }
-                let base = batches.get(path).and_then(|batch| batch.asset.as_ref())
+                if batches.contains_key(&key) {
+                    continue;
+                }
+                let base = batches
+                    .get(path)
+                    .and_then(|batch| batch.asset.as_ref())
                     .ok_or_else(|| Error("missing surface mesh".into()))?;
                 let resolved = material.resolve(root, base)?;
-                batches.insert(key, Batch {
-                    asset: Some(Arc::new(resolved.asset)),
-                    settings: material.settings(),
-                    maps: [resolved.metallic, resolved.roughness],
-                    shader: surface_shader(root, material)?,
-                    handle: 0,
-                    instances: Vec::new(),
-                    skin: None,
-                    skin_stamp: None,
-                });
+                batches.insert(
+                    key,
+                    Batch {
+                        asset: Some(Arc::new(resolved.asset)),
+                        settings: material.settings(),
+                        maps: [resolved.metallic, resolved.roughness],
+                        shader: surface_shader(root, material)?,
+                        handle: 0,
+                        instances: Vec::new(),
+                        skin: None,
+                        skin_stamp: None,
+                    },
+                );
             }
         }
         Ok(batches)
@@ -366,8 +378,13 @@ impl DesktopGame {
         definition: SkinDefinition,
     ) -> Result<Self> {
         let result = (|| {
-            if self.batches.keys().any(|key| key.split_once('\0').is_some_and(|(path, _)| path == asset_path)) {
-                return Err(Error("skin and custom surface variants are not supported together yet".into()));
+            if self.batches.keys().any(|key| {
+                key.split_once('\0')
+                    .is_some_and(|(path, _)| path == asset_path)
+            }) {
+                return Err(Error(
+                    "skin and custom surface variants are not supported together yet".into(),
+                ));
             }
             let batch = self
                 .batches
@@ -483,7 +500,12 @@ impl DesktopGame {
             }
             let batch = self
                 .batches
-                .get_mut(self.settings.surfaces.key(object.asset.unwrap_or(""), object.node).as_ref())
+                .get_mut(
+                    self.settings
+                        .surfaces
+                        .key(object.asset.unwrap_or(""), object.node)
+                        .as_ref(),
+                )
                 .ok_or_else(|| Error("missing render batch".into()))?;
             let mut tint = object.tint;
             for (value, material) in tint.iter_mut().zip(batch.settings.tint) {
@@ -582,7 +604,10 @@ impl ApplicationHandler for DesktopGame {
             self.settings.apply(&mut renderer)?;
             for batch in self.batches.values_mut() {
                 if let Some(asset) = &batch.asset {
-                    batch.handle = renderer.upload_asset_maps(asset, [batch.maps[0].as_ref(), batch.maps[1].as_ref()])?;
+                    batch.handle = renderer.upload_asset_maps(
+                        asset,
+                        [batch.maps[0].as_ref(), batch.maps[1].as_ref()],
+                    )?;
                     renderer.set_material(batch.handle, batch.settings)?;
                     if let Some(shader) = &batch.shader {
                         pollster::block_on(renderer.set_surface_shader(batch.handle, shader))?;

@@ -258,7 +258,10 @@ impl GpuMesh {
             + asset
                 .and_then(|asset| asset.normal_texture.as_ref())
                 .map_or(4, |texture| texture.rgba.len())
-            + maps.iter().map(|map| map.map_or(4, |texture| texture.rgba.len())).sum::<usize>()
+            + maps
+                .iter()
+                .map(|map| map.map_or(4, |texture| texture.rgba.len()))
+                .sum::<usize>()
             + std::mem::size_of::<MaterialUniform>();
         let vertices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("Axiom mesh vertices"),
@@ -745,7 +748,10 @@ impl Renderer3d {
         Ok(())
     }
 
-    async fn compile_shader(&self, shader: &CustomShader) -> Result<(wgpu::RenderPipeline, wgpu::RenderPipeline)> {
+    async fn compile_shader(
+        &self,
+        shader: &CustomShader,
+    ) -> Result<(wgpu::RenderPipeline, wgpu::RenderPipeline)> {
         let device = &self.gpu.device;
         device.push_error_scope(wgpu::ErrorFilter::Validation);
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -969,14 +975,21 @@ impl Renderer3d {
             .insert_with(|| GpuMesh::new(gpu, pipeline, Some(asset), [None; 2]))
     }
 
-    pub fn upload_surface(&mut self, surface: &axiom_assets::surfaces::ResolvedSurface) -> Result<u32> {
-        self.upload_asset_maps(&surface.asset, [surface.metallic.as_ref(), surface.roughness.as_ref()])
+    pub fn upload_surface(
+        &mut self,
+        surface: &axiom_assets::surfaces::ResolvedSurface,
+    ) -> Result<u32> {
+        self.upload_asset_maps(
+            &surface.asset,
+            [surface.metallic.as_ref(), surface.roughness.as_ref()],
+        )
     }
 
     pub fn upload_asset_maps(&mut self, asset: &Asset, maps: [Option<&Texture>; 2]) -> Result<u32> {
         let gpu = &self.gpu;
         let pipeline = &self.pipeline;
-        self.meshes.insert_with(|| GpuMesh::new(gpu, pipeline, Some(asset), maps))
+        self.meshes
+            .insert_with(|| GpuMesh::new(gpu, pipeline, Some(asset), maps))
     }
 
     /// Drop renderer ownership of a nondefault mesh. Previously submitted
@@ -1283,9 +1296,13 @@ impl Renderer3d {
                         pass.set_bind_group(0, &self.camera_group, &[]);
                         pass.set_vertex_buffer(1, self.instances.slice(..));
                         for &(id, first, end) in &self.draws {
-                            let (direct, hdr) = self.surface_pipelines.get(&id)
+                            let (direct, hdr) = self
+                                .surface_pipelines
+                                .get(&id)
                                 .or(self.custom_pipelines.as_ref())
-                                .map_or((&self.pipeline, &self.hdr_pipeline), |(direct, hdr)| (direct, hdr));
+                                .map_or((&self.pipeline, &self.hdr_pipeline), |(direct, hdr)| {
+                                    (direct, hdr)
+                                });
                             pass.set_pipeline(if post.is_some() { hdr } else { direct });
                             let mesh = self.meshes.get(id).expect("validated mesh handle");
                             pass.set_bind_group(1, &mesh.material_group, &[]);

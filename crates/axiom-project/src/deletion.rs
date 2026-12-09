@@ -59,7 +59,10 @@ impl Project {
             .retain(|node| !removed.contains(&node.id));
         candidate.empty_nodes.retain(|id| !removed.contains(id));
         candidate.scripts.retain(|id, _| !removed.contains(id));
-        candidate.surfaces.assignments.retain(|id, _| !removed.contains(id));
+        candidate
+            .surfaces
+            .assignments
+            .retain(|id, _| !removed.contains(id));
         candidate
             .cameras
             .components
