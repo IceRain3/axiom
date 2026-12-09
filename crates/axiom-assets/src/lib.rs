@@ -451,7 +451,7 @@ mod tests {
     use super::*;
     use axiom_core::Engine;
 
-    const ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets");
+    const ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../testdata");
 
     #[test]
     fn manifest_import_and_cache() {

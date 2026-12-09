@@ -141,7 +141,7 @@ mod tests {
 
     #[test]
     fn component_menu_addition_does_not_replace_an_existing_collider() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata");
         let mut session = ProjectSession::new(&root).unwrap();
         let id = session.add_cube().unwrap();
         assert!(add_reason(&session, id).is_none());

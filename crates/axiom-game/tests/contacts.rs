@@ -7,9 +7,9 @@ use axiom_scene::Scene;
 
 #[test]
 fn game_contacts_follow_fixed_steps_and_reset() {
-    let scene = Scene::from_json(include_bytes!("../../../assets/scenes/gate.json")).unwrap();
+    let scene = Scene::from_json(include_bytes!("../../../testdata/scenes/gate.json")).unwrap();
     let rules =
-        serde_json::from_str::<Rules>(include_str!("../../../assets/games/gate.json")).unwrap();
+        serde_json::from_str::<Rules>(include_str!("../../../testdata/games/gate.json")).unwrap();
     let mut runtime = GameRuntime::with_setup(&scene, &rules, movement_map(), |setup| {
         setup.enable_contacts(ContactConfig::default())
     })

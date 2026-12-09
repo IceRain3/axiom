@@ -203,7 +203,7 @@ mod tests {
     #[test]
     fn package_stages_empty_and_rule_free_cube_projects() {
         use crate::object_catalog::ObjectType;
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata");
         let mut session = ProjectSession::new(&root).unwrap();
         let directory =
             std::env::temp_dir().join(format!("axiom-builder-neutral-{}", std::process::id()));
@@ -236,7 +236,7 @@ mod tests {
     #[test]
     fn package_includes_material_textures_and_shader() {
         use axiom_assets::surfaces::{SurfaceMaterial, SurfaceShader};
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata");
         let project = Project::load(&root.join("projects/orb-run.ascene")).unwrap();
         let node = project
             .scene
@@ -266,7 +266,7 @@ mod tests {
 
     #[test]
     fn package_includes_external_script_files() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata");
         let project = Project::load(&root.join("projects/orb-run-scripted.ascene")).unwrap();
         let directory =
             std::env::temp_dir().join(format!("axiom-script-package-{}", std::process::id()));
@@ -281,7 +281,7 @@ mod tests {
 
     #[test]
     fn package_preserves_edited_snapshot_and_builtin_assets() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata");
         let mut project = Project::load(&root.join("projects/orb-run.ascene")).unwrap();
         project.scene.nodes[0].name = "Unsaved player edit".into();
         let directory =

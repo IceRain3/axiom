@@ -1,0 +1,40 @@
+{
+  "approved": {
+    "camera_basic": [
+      "call:project_session.object",
+      "call:project_session.edit_camera"
+    ],
+    "collider_basic": [
+      "call:project_session.object",
+      "call:project_session.add_collider",
+      "call:project_session.set_collider",
+      "call:project_session.fit_collider",
+      "call:project_session.remove_collider"
+    ],
+    "file_list": [
+      "call:project_session.select_file"
+    ],
+    "hierarchy_tree": [
+      "call:project_session.*"
+    ],
+    "inspector_basic": [
+      "call:project_session.*"
+    ],
+    "material_basic": [
+      "call:project_session.material",
+      "call:project_session.new_material",
+      "call:project_session.assign_material",
+      "call:project_session.edit_material"
+    ],
+    "script_basic": [
+      "call:project_session.script",
+      "call:project_session.create_script",
+      "call:project_session.attach_script",
+      "call:project_session.write_script",
+      "call:project_session.set_script"
+    ],
+    "state_graph": [
+      "data"
+    ]
+  }
+}

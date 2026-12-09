@@ -32,15 +32,5 @@ winit = { version = "0.30", optional = true }
 gilrs = { version = "0.11", optional = true }
 pollster = { version = "0.4", optional = true }
 
-[[example]]
-name = "collect"
-required-features = ["desktop"]
 
 
-[[example]]
-name = "game_audio"
-required-features = ["audio"]
-
-[[example]]
-name = "game_audio_device"
-required-features = ["device-audio"]

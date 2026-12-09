@@ -1019,9 +1019,9 @@ mod tests {
     #[test]
     fn bundled_game_instantiates() {
         let scene =
-            Scene::from_json(include_bytes!("../../../assets/scenes/collect.json")).unwrap();
+            Scene::from_json(include_bytes!("../../../testdata/scenes/collect.json")).unwrap();
         let rules: Rules =
-            serde_json::from_str(include_str!("../../../assets/games/collect.json")).unwrap();
+            serde_json::from_str(include_str!("../../../testdata/games/collect.json")).unwrap();
         let game = Game::new(&scene, &rules).unwrap();
         assert_eq!(game.target(), 8);
         assert!(game.render_objects().count() > 8);
@@ -1029,9 +1029,9 @@ mod tests {
 
     #[test]
     fn scripted_gate_game_and_reset() {
-        let scene = Scene::from_json(include_bytes!("../../../assets/scenes/gate.json")).unwrap();
+        let scene = Scene::from_json(include_bytes!("../../../testdata/scenes/gate.json")).unwrap();
         let rules: Rules =
-            serde_json::from_str(include_str!("../../../assets/games/gate.json")).unwrap();
+            serde_json::from_str(include_str!("../../../testdata/games/gate.json")).unwrap();
         let mut game = Game::new(&scene, &rules).unwrap();
         assert!(game.scripted());
         assert_eq!(game.target(), 2);

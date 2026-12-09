@@ -1,0 +1,1608 @@
+{
+  "version": 1,
+  "scene": {
+    "version": 1,
+    "nodes": [
+      {
+        "id": 1,
+        "name": "Player",
+        "transform": {
+          "translation": [
+            -4,
+            0.5,
+            3
+          ],
+          "rotation": [
+            0,
+            0,
+            0
+          ],
+          "scale": 0.5
+        },
+        "asset": "__axiom_builtin__/capsule.json"
+      },
+      {
+        "id": 2,
+        "name": "Arena floor",
+        "transform": {
+          "translation": [
+            0,
+            -0.1,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0
+          ],
+          "scale": 1.2
+        },
+        "asset": "__axiom_builtin__/plane.json"
+      },
+      {
+        "id": 3,
+        "name": "Orb 1",
+        "transform": {
+          "translation": [
+            -4,
+            0.6,
+            -3
+          ],
+          "rotation": [
+            0,
+            0,
+            0
+          ],
+          "scale": 0.7
+        },
+        "asset": "__axiom_builtin__/sphere.json"
+      },
+      {
+        "id": 4,
+        "name": "Orb 2",
+        "transform": {
+          "translation": [
+            0,
+            0.6,
+            -3
+          ],
+          "rotation": [
+            0,
+            0,
+            0
+          ],
+          "scale": 0.7
+        },
+        "asset": "__axiom_builtin__/sphere.json"
+      },
+      {
+        "id": 5,
+        "name": "Orb 3",
+        "transform": {
+          "translation": [
+            4,
+            0.6,
+            1
+          ],
+          "rotation": [
+            0,
+            0,
+            0
+          ],
+          "scale": 0.7
+        },
+        "asset": "__axiom_builtin__/sphere.json"
+      },
+      {
+        "id": 6,
+        "name": "Exit",
+        "transform": {
+          "translation": [
+            4,
+            0.16,
+            4
+          ],
+          "rotation": [
+            0,
+            0,
+            0
+          ],
+          "scale": 0.16
+        },
+        "asset": "__axiom_builtin__/cylinder.json"
+      },
+      {
+        "id": 7,
+        "name": "Obstacle",
+        "transform": {
+          "translation": [
+            -1,
+            0.5,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0
+          ],
+          "scale": 1
+        },
+        "asset": "__axiom_builtin__/cube.json"
+      },
+      {
+        "id": 8,
+        "name": "Obstacle",
+        "transform": {
+          "translation": [
+            0,
+            0.5,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0
+          ],
+          "scale": 1
+        },
+        "asset": "__axiom_builtin__/cube.json"
+      },
+      {
+        "id": 9,
+        "name": "Obstacle",
+        "transform": {
+          "translation": [
+            1,
+            0.5,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0
+          ],
+          "scale": 1
+        },
+        "asset": "__axiom_builtin__/cube.json"
+      },
+      {
+        "id": 10,
+        "name": "Obstacle",
+        "transform": {
+          "translation": [
+            -1,
+            0.5,
+            2
+          ],
+          "rotation": [
+            0,
+            0,
+            0
+          ],
+          "scale": 1
+        },
+        "asset": "__axiom_builtin__/cube.json"
+      },
+      {
+        "id": 11,
+        "name": "Obstacle",
+        "transform": {
+          "translation": [
+            0,
+            0.5,
+            2
+          ],
+          "rotation": [
+            0,
+            0,
+            0
+          ],
+          "scale": 1
+        },
+        "asset": "__axiom_builtin__/cube.json"
+      },
+      {
+        "id": 12,
+        "name": "Boundary",
+        "transform": {
+          "translation": [
+            -5.5,
+            0.5,
+            -5.5
+          ],
+          "rotation": [
+            0,
+            0,
+            0
+          ],
+          "scale": 1
+        },
+        "asset": "__axiom_builtin__/cube.json"
+      },
+      {
+        "id": 13,
+        "name": "Boundary",
+        "transform": {
+          "translation": [
+            -5.5,
+            0.5,
+            5.5
+          ],
+          "rotation": [
+            0,
+            0,
+            0
+          ],
+          "scale": 1
+        },
+        "asset": "__axiom_builtin__/cube.json"
+      },
+      {
+        "id": 14,
+        "name": "Boundary",
+        "transform": {
+          "translation": [
+            -4.5,
+            0.5,
+            -5.5
+          ],
+          "rotation": [
+            0,
+            0,
+            0
+          ],
+          "scale": 1
+        },
+        "asset": "__axiom_builtin__/cube.json"
+      },
+      {
+        "id": 15,
+        "name": "Boundary",
+        "transform": {
+          "translation": [
+            -4.5,
+            0.5,
+            5.5
+          ],
+          "rotation": [
+            0,
+            0,
+            0
+          ],
+          "scale": 1
+        },
+        "asset": "__axiom_builtin__/cube.json"
+      },
+      {
+        "id": 16,
+        "name": "Boundary",
+        "transform": {
+          "translation": [
+            -5.5,
+            0.5,
+            -4.5
+          ],
+          "rotation": [
+            0,
+            0,
+            0
+          ],
+          "scale": 1
+        },
+        "asset": "__axiom_builtin__/cube.json"
+      },
+      {
+        "id": 17,
+        "name": "Boundary",
+        "transform": {
+          "translation": [
+            5.5,
+            0.5,
+            -4.5
+          ],
+          "rotation": [
+            0,
+            0,
+            0
+          ],
+          "scale": 1
+        },
+        "asset": "__axiom_builtin__/cube.json"
+      },
+      {
+        "id": 18,
+        "name": "Boundary",
+        "transform": {
+          "translation": [
+            -3.5,
+            0.5,
+            -5.5
+          ],
+          "rotation": [
+            0,
+            0,
+            0
+          ],
+          "scale": 1
+        },
+        "asset": "__axiom_builtin__/cube.json"
+      },
+      {
+        "id": 19,
+        "name": "Boundary",
+        "transform": {
+          "translation": [
+            -3.5,
+            0.5,
+            5.5
+          ],
+          "rotation": [
+            0,
+            0,
+            0
+          ],
+          "scale": 1
+        },
+        "asset": "__axiom_builtin__/cube.json"
+      },
+      {
+        "id": 20,
+        "name": "Boundary",
+        "transform": {
+          "translation": [
+            -5.5,
+            0.5,
+            -3.5
+          ],
+          "rotation": [
+            0,
+            0,
+            0
+          ],
+          "scale": 1
+        },
+        "asset": "__axiom_builtin__/cube.json"
+      },
+      {
+        "id": 21,
+        "name": "Boundary",
+        "transform": {
+          "translation": [
+            5.5,
+            0.5,
+            -3.5
+          ],
+          "rotation": [
+            0,
+            0,
+            0
+          ],
+          "scale": 1
+        },
+        "asset": "__axiom_builtin__/cube.json"
+      },
+      {
+        "id": 22,
+        "name": "Boundary",
+        "transform": {
+          "translation": [
+            -2.5,
+            0.5,
+            -5.5
+          ],
+          "rotation": [
+            0,
+            0,
+            0
+          ],
+          "scale": 1
+        },
+        "asset": "__axiom_builtin__/cube.json"
+      },
+      {
+        "id": 23,
+        "name": "Boundary",
+        "transform": {
+          "translation": [
+            -2.5,
+            0.5,
+            5.5
+          ],
+          "rotation": [
+            0,
+            0,
+            0
+          ],
+          "scale": 1
+        },
+        "asset": "__axiom_builtin__/cube.json"
+      },
+      {
+        "id": 24,
+        "name": "Boundary",
+        "transform": {
+          "translation": [
+            -5.5,
+            0.5,
+            -2.5
+          ],
+          "rotation": [
+            0,
+            0,
+            0
+          ],
+          "scale": 1
+        },
+        "asset": "__axiom_builtin__/cube.json"
+      },
+      {
+        "id": 25,
+        "name": "Boundary",
+        "transform": {
+          "translation": [
+            5.5,
+            0.5,
+            -2.5
+          ],
+          "rotation": [
+            0,
+            0,
+            0
+          ],
+          "scale": 1
+        },
+        "asset": "__axiom_builtin__/cube.json"
+      },
+      {
+        "id": 26,
+        "name": "Boundary",
+        "transform": {
+          "translation": [
+            -1.5,
+            0.5,
+            -5.5
+          ],
+          "rotation": [
+            0,
+            0,
+            0
+          ],
+          "scale": 1
+        },
+        "asset": "__axiom_builtin__/cube.json"
+      },
+      {
+        "id": 27,
+        "name": "Boundary",
+        "transform": {
+          "translation": [
+            -1.5,
+            0.5,
+            5.5
+          ],
+          "rotation": [
+            0,
+            0,
+            0
+          ],
+          "scale": 1
+        },
+        "asset": "__axiom_builtin__/cube.json"
+      },
+      {
+        "id": 28,
+        "name": "Boundary",
+        "transform": {
+          "translation": [
+            -5.5,
+            0.5,
+            -1.5
+          ],
+          "rotation": [
+            0,
+            0,
+            0
+          ],
+          "scale": 1
+        },
+        "asset": "__axiom_builtin__/cube.json"
+      },
+      {
+        "id": 29,
+        "name": "Boundary",
+        "transform": {
+          "translation": [
+            5.5,
+            0.5,
+            -1.5
+          ],
+          "rotation": [
+            0,
+            0,
+            0
+          ],
+          "scale": 1
+        },
+        "asset": "__axiom_builtin__/cube.json"
+      },
+      {
+        "id": 30,
+        "name": "Boundary",
+        "transform": {
+          "translation": [
+            -0.5,
+            0.5,
+            -5.5
+          ],
+          "rotation": [
+            0,
+            0,
+            0
+          ],
+          "scale": 1
+        },
+        "asset": "__axiom_builtin__/cube.json"
+      },
+      {
+        "id": 31,
+        "name": "Boundary",
+        "transform": {
+          "translation": [
+            -0.5,
+            0.5,
+            5.5
+          ],
+          "rotation": [
+            0,
+            0,
+            0
+          ],
+          "scale": 1
+        },
+        "asset": "__axiom_builtin__/cube.json"
+      },
+      {
+        "id": 32,
+        "name": "Boundary",
+        "transform": {
+          "translation": [
+            -5.5,
+            0.5,
+            -0.5
+          ],
+          "rotation": [
+            0,
+            0,
+            0
+          ],
+          "scale": 1
+        },
+        "asset": "__axiom_builtin__/cube.json"
+      },
+      {
+        "id": 33,
+        "name": "Boundary",
+        "transform": {
+          "translation": [
+            5.5,
+            0.5,
+            -0.5
+          ],
+          "rotation": [
+            0,
+            0,
+            0
+          ],
+          "scale": 1
+        },
+        "asset": "__axiom_builtin__/cube.json"
+      },
+      {
+        "id": 34,
+        "name": "Boundary",
+        "transform": {
+          "translation": [
+            0.5,
+            0.5,
+            -5.5
+          ],
+          "rotation": [
+            0,
+            0,
+            0
+          ],
+          "scale": 1
+        },
+        "asset": "__axiom_builtin__/cube.json"
+      },
+      {
+        "id": 35,
+        "name": "Boundary",
+        "transform": {
+          "translation": [
+            0.5,
+            0.5,
+            5.5
+          ],
+          "rotation": [
+            0,
+            0,
+            0
+          ],
+          "scale": 1
+        },
+        "asset": "__axiom_builtin__/cube.json"
+      },
+      {
+        "id": 36,
+        "name": "Boundary",
+        "transform": {
+          "translation": [
+            -5.5,
+            0.5,
+            0.5
+          ],
+          "rotation": [
+            0,
+            0,
+            0
+          ],
+          "scale": 1
+        },
+        "asset": "__axiom_builtin__/cube.json"
+      },
+      {
+        "id": 37,
+        "name": "Boundary",
+        "transform": {
+          "translation": [
+            5.5,
+            0.5,
+            0.5
+          ],
+          "rotation": [
+            0,
+            0,
+            0
+          ],
+          "scale": 1
+        },
+        "asset": "__axiom_builtin__/cube.json"
+      },
+      {
+        "id": 38,
+        "name": "Boundary",
+        "transform": {
+          "translation": [
+            1.5,
+            0.5,
+            -5.5
+          ],
+          "rotation": [
+            0,
+            0,
+            0
+          ],
+          "scale": 1
+        },
+        "asset": "__axiom_builtin__/cube.json"
+      },
+      {
+        "id": 39,
+        "name": "Boundary",
+        "transform": {
+          "translation": [
+            1.5,
+            0.5,
+            5.5
+          ],
+          "rotation": [
+            0,
+            0,
+            0
+          ],
+          "scale": 1
+        },
+        "asset": "__axiom_builtin__/cube.json"
+      },
+      {
+        "id": 40,
+        "name": "Boundary",
+        "transform": {
+          "translation": [
+            -5.5,
+            0.5,
+            1.5
+          ],
+          "rotation": [
+            0,
+            0,
+            0
+          ],
+          "scale": 1
+        },
+        "asset": "__axiom_builtin__/cube.json"
+      },
+      {
+        "id": 41,
+        "name": "Boundary",
+        "transform": {
+          "translation": [
+            5.5,
+            0.5,
+            1.5
+          ],
+          "rotation": [
+            0,
+            0,
+            0
+          ],
+          "scale": 1
+        },
+        "asset": "__axiom_builtin__/cube.json"
+      },
+      {
+        "id": 42,
+        "name": "Boundary",
+        "transform": {
+          "translation": [
+            2.5,
+            0.5,
+            -5.5
+          ],
+          "rotation": [
+            0,
+            0,
+            0
+          ],
+          "scale": 1
+        },
+        "asset": "__axiom_builtin__/cube.json"
+      },
+      {
+        "id": 43,
+        "name": "Boundary",
+        "transform": {
+          "translation": [
+            2.5,
+            0.5,
+            5.5
+          ],
+          "rotation": [
+            0,
+            0,
+            0
+          ],
+          "scale": 1
+        },
+        "asset": "__axiom_builtin__/cube.json"
+      },
+      {
+        "id": 44,
+        "name": "Boundary",
+        "transform": {
+          "translation": [
+            -5.5,
+            0.5,
+            2.5
+          ],
+          "rotation": [
+            0,
+            0,
+            0
+          ],
+          "scale": 1
+        },
+        "asset": "__axiom_builtin__/cube.json"
+      },
+      {
+        "id": 45,
+        "name": "Boundary",
+        "transform": {
+          "translation": [
+            5.5,
+            0.5,
+            2.5
+          ],
+          "rotation": [
+            0,
+            0,
+            0
+          ],
+          "scale": 1
+        },
+        "asset": "__axiom_builtin__/cube.json"
+      },
+      {
+        "id": 46,
+        "name": "Boundary",
+        "transform": {
+          "translation": [
+            3.5,
+            0.5,
+            -5.5
+          ],
+          "rotation": [
+            0,
+            0,
+            0
+          ],
+          "scale": 1
+        },
+        "asset": "__axiom_builtin__/cube.json"
+      },
+      {
+        "id": 47,
+        "name": "Boundary",
+        "transform": {
+          "translation": [
+            3.5,
+            0.5,
+            5.5
+          ],
+          "rotation": [
+            0,
+            0,
+            0
+          ],
+          "scale": 1
+        },
+        "asset": "__axiom_builtin__/cube.json"
+      },
+      {
+        "id": 48,
+        "name": "Boundary",
+        "transform": {
+          "translation": [
+            -5.5,
+            0.5,
+            3.5
+          ],
+          "rotation": [
+            0,
+            0,
+            0
+          ],
+          "scale": 1
+        },
+        "asset": "__axiom_builtin__/cube.json"
+      },
+      {
+        "id": 49,
+        "name": "Boundary",
+        "transform": {
+          "translation": [
+            5.5,
+            0.5,
+            3.5
+          ],
+          "rotation": [
+            0,
+            0,
+            0
+          ],
+          "scale": 1
+        },
+        "asset": "__axiom_builtin__/cube.json"
+      },
+      {
+        "id": 50,
+        "name": "Boundary",
+        "transform": {
+          "translation": [
+            4.5,
+            0.5,
+            -5.5
+          ],
+          "rotation": [
+            0,
+            0,
+            0
+          ],
+          "scale": 1
+        },
+        "asset": "__axiom_builtin__/cube.json"
+      },
+      {
+        "id": 51,
+        "name": "Boundary",
+        "transform": {
+          "translation": [
+            4.5,
+            0.5,
+            5.5
+          ],
+          "rotation": [
+            0,
+            0,
+            0
+          ],
+          "scale": 1
+        },
+        "asset": "__axiom_builtin__/cube.json"
+      },
+      {
+        "id": 52,
+        "name": "Boundary",
+        "transform": {
+          "translation": [
+            -5.5,
+            0.5,
+            4.5
+          ],
+          "rotation": [
+            0,
+            0,
+            0
+          ],
+          "scale": 1
+        },
+        "asset": "__axiom_builtin__/cube.json"
+      },
+      {
+        "id": 53,
+        "name": "Boundary",
+        "transform": {
+          "translation": [
+            5.5,
+            0.5,
+            4.5
+          ],
+          "rotation": [
+            0,
+            0,
+            0
+          ],
+          "scale": 1
+        },
+        "asset": "__axiom_builtin__/cube.json"
+      },
+      {
+        "id": 54,
+        "name": "Boundary",
+        "transform": {
+          "translation": [
+            5.5,
+            0.5,
+            -5.5
+          ],
+          "rotation": [
+            0,
+            0,
+            0
+          ],
+          "scale": 1
+        },
+        "asset": "__axiom_builtin__/cube.json"
+      },
+      {
+        "id": 55,
+        "name": "Boundary",
+        "transform": {
+          "translation": [
+            5.5,
+            0.5,
+            5.5
+          ],
+          "rotation": [
+            0,
+            0,
+            0
+          ],
+          "scale": 1
+        },
+        "asset": "__axiom_builtin__/cube.json"
+      }
+    ]
+  },
+  "high_id": 55,
+  "visual": {
+    "materials": {
+      "__axiom_builtin__/capsule.json": {
+        "tint": [
+          0.3,
+          0.85,
+          1,
+          1
+        ],
+        "pbr": {
+          "metallic": 0.1,
+          "roughness": 0.4,
+          "emissive": [
+            0,
+            0,
+            0
+          ]
+        },
+        "normal_strength": 0,
+        "normal_flip_y": false
+      },
+      "__axiom_builtin__/plane.json": {
+        "tint": [
+          0.28,
+          0.34,
+          0.42,
+          1
+        ],
+        "pbr": {
+          "metallic": 0,
+          "roughness": 0.85,
+          "emissive": [
+            0,
+            0,
+            0
+          ]
+        },
+        "normal_strength": 0,
+        "normal_flip_y": false
+      },
+      "__axiom_builtin__/sphere.json": {
+        "tint": [
+          1,
+          0.77,
+          0.18,
+          1
+        ],
+        "pbr": {
+          "metallic": 0.2,
+          "roughness": 0.32,
+          "emissive": [
+            0.65,
+            0.25,
+            0.025
+          ]
+        },
+        "normal_strength": 0,
+        "normal_flip_y": false
+      },
+      "__axiom_builtin__/cylinder.json": {
+        "tint": [
+          0.22,
+          1,
+          0.55,
+          1
+        ],
+        "pbr": {
+          "metallic": 0.1,
+          "roughness": 0.4,
+          "emissive": [
+            0.05,
+            0.65,
+            0.15
+          ]
+        },
+        "normal_strength": 0,
+        "normal_flip_y": false
+      },
+      "__axiom_builtin__/cube.json": {
+        "tint": [
+          0.53,
+          0.58,
+          0.68,
+          1
+        ],
+        "pbr": {
+          "metallic": 0.08,
+          "roughness": 0.65,
+          "emissive": [
+            0,
+            0,
+            0
+          ]
+        },
+        "normal_strength": 0,
+        "normal_flip_y": false
+      }
+    },
+    "lighting": {
+      "directional": {
+        "direction": [
+          0.6,
+          1,
+          0.4
+        ],
+        "color": [
+          0.95,
+          0.93,
+          0.9
+        ],
+        "intensity": 3
+      },
+      "local": []
+    },
+    "post": {
+      "enabled": true,
+      "bloom": true,
+      "exposure_ev": 0,
+      "threshold": 1,
+      "strength": 0.35
+    },
+    "environment": {
+      "enabled": true,
+      "intensity": 0.65,
+      "rotation_degrees": 0
+    },
+    "shadows": true,
+    "local_enabled": false,
+    "normal_mapping": false
+  },
+  "view": {
+    "angle": 0.5,
+    "elevation": 0.95,
+    "distance": 20,
+    "culling": true
+  },
+  "rules": {
+    "version": 4,
+    "player": 0,
+    "bodies": [
+      {
+        "node": 1,
+        "half_extents": [
+          0.25,
+          0.5,
+          0.25
+        ],
+        "dynamic": true
+      },
+      {
+        "node": 2,
+        "half_extents": [
+          6,
+          0.1,
+          6
+        ],
+        "dynamic": false
+      },
+      {
+        "node": 7,
+        "half_extents": [
+          0.5,
+          0.5,
+          0.5
+        ],
+        "dynamic": false
+      },
+      {
+        "node": 8,
+        "half_extents": [
+          0.5,
+          0.5,
+          0.5
+        ],
+        "dynamic": false
+      },
+      {
+        "node": 9,
+        "half_extents": [
+          0.5,
+          0.5,
+          0.5
+        ],
+        "dynamic": false
+      },
+      {
+        "node": 10,
+        "half_extents": [
+          0.5,
+          0.5,
+          0.5
+        ],
+        "dynamic": false
+      },
+      {
+        "node": 11,
+        "half_extents": [
+          0.5,
+          0.5,
+          0.5
+        ],
+        "dynamic": false
+      },
+      {
+        "node": 12,
+        "half_extents": [
+          0.5,
+          0.5,
+          0.5
+        ],
+        "dynamic": false
+      },
+      {
+        "node": 13,
+        "half_extents": [
+          0.5,
+          0.5,
+          0.5
+        ],
+        "dynamic": false
+      },
+      {
+        "node": 14,
+        "half_extents": [
+          0.5,
+          0.5,
+          0.5
+        ],
+        "dynamic": false
+      },
+      {
+        "node": 15,
+        "half_extents": [
+          0.5,
+          0.5,
+          0.5
+        ],
+        "dynamic": false
+      },
+      {
+        "node": 16,
+        "half_extents": [
+          0.5,
+          0.5,
+          0.5
+        ],
+        "dynamic": false
+      },
+      {
+        "node": 17,
+        "half_extents": [
+          0.5,
+          0.5,
+          0.5
+        ],
+        "dynamic": false
+      },
+      {
+        "node": 18,
+        "half_extents": [
+          0.5,
+          0.5,
+          0.5
+        ],
+        "dynamic": false
+      },
+      {
+        "node": 19,
+        "half_extents": [
+          0.5,
+          0.5,
+          0.5
+        ],
+        "dynamic": false
+      },
+      {
+        "node": 20,
+        "half_extents": [
+          0.5,
+          0.5,
+          0.5
+        ],
+        "dynamic": false
+      },
+      {
+        "node": 21,
+        "half_extents": [
+          0.5,
+          0.5,
+          0.5
+        ],
+        "dynamic": false
+      },
+      {
+        "node": 22,
+        "half_extents": [
+          0.5,
+          0.5,
+          0.5
+        ],
+        "dynamic": false
+      },
+      {
+        "node": 23,
+        "half_extents": [
+          0.5,
+          0.5,
+          0.5
+        ],
+        "dynamic": false
+      },
+      {
+        "node": 24,
+        "half_extents": [
+          0.5,
+          0.5,
+          0.5
+        ],
+        "dynamic": false
+      },
+      {
+        "node": 25,
+        "half_extents": [
+          0.5,
+          0.5,
+          0.5
+        ],
+        "dynamic": false
+      },
+      {
+        "node": 26,
+        "half_extents": [
+          0.5,
+          0.5,
+          0.5
+        ],
+        "dynamic": false
+      },
+      {
+        "node": 27,
+        "half_extents": [
+          0.5,
+          0.5,
+          0.5
+        ],
+        "dynamic": false
+      },
+      {
+        "node": 28,
+        "half_extents": [
+          0.5,
+          0.5,
+          0.5
+        ],
+        "dynamic": false
+      },
+      {
+        "node": 29,
+        "half_extents": [
+          0.5,
+          0.5,
+          0.5
+        ],
+        "dynamic": false
+      },
+      {
+        "node": 30,
+        "half_extents": [
+          0.5,
+          0.5,
+          0.5
+        ],
+        "dynamic": false
+      },
+      {
+        "node": 31,
+        "half_extents": [
+          0.5,
+          0.5,
+          0.5
+        ],
+        "dynamic": false
+      },
+      {
+        "node": 32,
+        "half_extents": [
+          0.5,
+          0.5,
+          0.5
+        ],
+        "dynamic": false
+      },
+      {
+        "node": 33,
+        "half_extents": [
+          0.5,
+          0.5,
+          0.5
+        ],
+        "dynamic": false
+      },
+      {
+        "node": 34,
+        "half_extents": [
+          0.5,
+          0.5,
+          0.5
+        ],
+        "dynamic": false
+      },
+      {
+        "node": 35,
+        "half_extents": [
+          0.5,
+          0.5,
+          0.5
+        ],
+        "dynamic": false
+      },
+      {
+        "node": 36,
+        "half_extents": [
+          0.5,
+          0.5,
+          0.5
+        ],
+        "dynamic": false
+      },
+      {
+        "node": 37,
+        "half_extents": [
+          0.5,
+          0.5,
+          0.5
+        ],
+        "dynamic": false
+      },
+      {
+        "node": 38,
+        "half_extents": [
+          0.5,
+          0.5,
+          0.5
+        ],
+        "dynamic": false
+      },
+      {
+        "node": 39,
+        "half_extents": [
+          0.5,
+          0.5,
+          0.5
+        ],
+        "dynamic": false
+      },
+      {
+        "node": 40,
+        "half_extents": [
+          0.5,
+          0.5,
+          0.5
+        ],
+        "dynamic": false
+      },
+      {
+        "node": 41,
+        "half_extents": [
+          0.5,
+          0.5,
+          0.5
+        ],
+        "dynamic": false
+      },
+      {
+        "node": 42,
+        "half_extents": [
+          0.5,
+          0.5,
+          0.5
+        ],
+        "dynamic": false
+      },
+      {
+        "node": 43,
+        "half_extents": [
+          0.5,
+          0.5,
+          0.5
+        ],
+        "dynamic": false
+      },
+      {
+        "node": 44,
+        "half_extents": [
+          0.5,
+          0.5,
+          0.5
+        ],
+        "dynamic": false
+      },
+      {
+        "node": 45,
+        "half_extents": [
+          0.5,
+          0.5,
+          0.5
+        ],
+        "dynamic": false
+      },
+      {
+        "node": 46,
+        "half_extents": [
+          0.5,
+          0.5,
+          0.5
+        ],
+        "dynamic": false
+      },
+      {
+        "node": 47,
+        "half_extents": [
+          0.5,
+          0.5,
+          0.5
+        ],
+        "dynamic": false
+      },
+      {
+        "node": 48,
+        "half_extents": [
+          0.5,
+          0.5,
+          0.5
+        ],
+        "dynamic": false
+      },
+      {
+        "node": 49,
+        "half_extents": [
+          0.5,
+          0.5,
+          0.5
+        ],
+        "dynamic": false
+      },
+      {
+        "node": 50,
+        "half_extents": [
+          0.5,
+          0.5,
+          0.5
+        ],
+        "dynamic": false
+      },
+      {
+        "node": 51,
+        "half_extents": [
+          0.5,
+          0.5,
+          0.5
+        ],
+        "dynamic": false
+      },
+      {
+        "node": 52,
+        "half_extents": [
+          0.5,
+          0.5,
+          0.5
+        ],
+        "dynamic": false
+      },
+      {
+        "node": 53,
+        "half_extents": [
+          0.5,
+          0.5,
+          0.5
+        ],
+        "dynamic": false
+      },
+      {
+        "node": 54,
+        "half_extents": [
+          0.5,
+          0.5,
+          0.5
+        ],
+        "dynamic": false
+      },
+      {
+        "node": 55,
+        "half_extents": [
+          0.5,
+          0.5,
+          0.5
+        ],
+        "dynamic": false
+      }
+    ],
+    "pickups": []
+  },
+  "scripts": {
+    "1": "Scripts/orb-player.rhai",
+    "3": "Scripts/orb-collect.rhai",
+    "4": "Scripts/orb-collect.rhai",
+    "5": "Scripts/orb-collect.rhai",
+    "6": "Scripts/orb-exit.rhai"
+  }
+}

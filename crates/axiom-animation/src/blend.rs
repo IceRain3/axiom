@@ -50,8 +50,9 @@ mod tests {
 
     fn fixture() -> (Scene, Player) {
         let scene =
-            Scene::from_json(include_bytes!("../../../assets/scenes/animation.json")).unwrap();
-        let clip = Clip::from_json(include_bytes!("../../../assets/animations/demo.json")).unwrap();
+            Scene::from_json(include_bytes!("../../../testdata/scenes/animation.json")).unwrap();
+        let clip =
+            Clip::from_json(include_bytes!("../../../testdata/animations/demo.json")).unwrap();
         let player = Player::new(clip, &scene).unwrap();
         (scene, player)
     }

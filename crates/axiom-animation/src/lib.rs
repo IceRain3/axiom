@@ -409,9 +409,10 @@ mod tests {
 
     #[test]
     fn bundled_clip_and_scene_sample_across_duration() {
-        let clip = Clip::from_json(include_bytes!("../../../assets/animations/demo.json")).unwrap();
+        let clip =
+            Clip::from_json(include_bytes!("../../../testdata/animations/demo.json")).unwrap();
         let scene =
-            Scene::from_json(include_bytes!("../../../assets/scenes/animation.json")).unwrap();
+            Scene::from_json(include_bytes!("../../../testdata/scenes/animation.json")).unwrap();
         let duration = clip.duration;
         let mut player = Player::new(clip, &scene).unwrap();
         for i in 0..=120 {

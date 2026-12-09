@@ -104,7 +104,7 @@ mod tests {
         let shader = CustomShader::new(VALID).unwrap();
         assert!(shader.source().contains("fn fs_custom_main"));
         assert!(shader.source().contains("fn fs_custom_hdr"));
-        CustomShader::new(include_str!("../../../assets/shaders/toon.wgsl")).unwrap();
+        CustomShader::new(include_str!("../../../testdata/shaders/toon.wgsl")).unwrap();
     }
 
     #[test]

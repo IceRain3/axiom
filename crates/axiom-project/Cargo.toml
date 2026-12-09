@@ -11,7 +11,6 @@ desktop = ["axiom-game/desktop", "axiom-render/gpu"]
 desktop-audio = ["desktop", "axiom-game/device-audio"]
 desktop-gamepad = ["desktop", "axiom-game/gamepad"]
 desktop-gltf-skin = ["desktop", "axiom-game/gltf-skin", "axiom-animation/gltf-skin"]
-verification = ["axiom-game/audio", "axiom-animation/skin"]
 
 [dependencies]
 axiom-core.workspace = true
@@ -24,26 +23,13 @@ axiom-render.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 
-[[example]]
-name = "play_project"
-required-features = ["desktop"]
 
 [dev-dependencies]
 axiom-physics.workspace = true
 axiom-runtime.workspace = true
 
-[[example]]
-name = "verify_core"
-required-features = ["verification"]
-test = true
 
-[[example]]
-name = "native_arena"
-test = true
 
-[[example]]
-name = "orb_run"
-test = true
 
 [[bin]]
 name = "axiom-player"

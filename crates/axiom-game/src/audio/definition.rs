@@ -136,7 +136,7 @@ mod tests {
 
     #[test]
     fn bundled_audio_definition_drives_native_pcm_and_rejects_bad_paths() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata");
         let scene = Scene::load(&root.join("scenes/gate.json")).unwrap();
         let rules = Rules::load(&root.join("games/gate.json")).unwrap();
         let mut game = Game::new(&scene, &rules).unwrap();

@@ -8,8 +8,8 @@ use axiom_scene::Scene;
 use serde_json::{json, Value};
 
 fn fixture() -> (Scene, Rules) {
-    let scene = Scene::from_json(include_bytes!("../../../assets/scenes/gate.json")).unwrap();
-    let rules = serde_json::from_str(include_str!("../../../assets/games/gate.json")).unwrap();
+    let scene = Scene::from_json(include_bytes!("../../../testdata/scenes/gate.json")).unwrap();
+    let rules = serde_json::from_str(include_str!("../../../testdata/games/gate.json")).unwrap();
     (scene, rules)
 }
 
@@ -125,7 +125,7 @@ fn load_does_not_replay_already_consumed_game_cues() {
     use std::path::Path;
     let (scene, rules) = fixture();
     let mut runtime = runtime(&scene, &rules);
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata");
     let definition = AudioDefinition::load(&root.join("audio/gate.json")).unwrap();
     let mut audio = definition.headless(&root, runtime.game()).unwrap();
     audio.sync(runtime.game()).unwrap();

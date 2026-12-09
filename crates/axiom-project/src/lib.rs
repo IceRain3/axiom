@@ -505,9 +505,10 @@ mod tests {
 
     #[test]
     fn constructs_project_with_manifest_defaults() {
-        let scene = Scene::from_json(include_bytes!("../../../assets/scenes/gate.json")).unwrap();
-        let rules = serde_json::from_str(include_str!("../../../assets/games/gate.json")).unwrap();
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+        let scene = Scene::from_json(include_bytes!("../../../testdata/scenes/gate.json")).unwrap();
+        let rules =
+            serde_json::from_str(include_str!("../../../testdata/games/gate.json")).unwrap();
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata");
         let project = Project::from_scene(&root, &scene, Some(rules), None).unwrap();
         assert_eq!(project.scene, *scene.document());
         assert_eq!(project.visual.materials.len(), 2);
@@ -520,7 +521,7 @@ mod tests {
     #[cfg(feature = "desktop")]
     #[test]
     fn standalone_settings_preserve_authored_visual_state() {
-        let scene = Scene::from_json(include_bytes!("../../../assets/scenes/gate.json")).unwrap();
+        let scene = Scene::from_json(include_bytes!("../../../testdata/scenes/gate.json")).unwrap();
         let mut project = fixture(scene);
         project.visual.post.enabled = true;
         project.visual.environment.enabled = true;
@@ -541,7 +542,7 @@ mod tests {
     #[test]
     fn project_roundtrip_preserves_visuals_and_node_id_watermark() {
         let scene =
-            Scene::from_json(include_bytes!("../../../assets/scenes/materials.json")).unwrap();
+            Scene::from_json(include_bytes!("../../../testdata/scenes/materials.json")).unwrap();
         let mut project = fixture(scene);
         project.high_id = 20;
         project.visual.post.enabled = true;
@@ -564,7 +565,7 @@ mod tests {
     #[test]
     fn project_rejects_bad_references_camera_and_materials() {
         let scene =
-            Scene::from_json(include_bytes!("../../../assets/scenes/materials.json")).unwrap();
+            Scene::from_json(include_bytes!("../../../testdata/scenes/materials.json")).unwrap();
         let mut project = fixture(scene);
         project.view.distance = 0.0;
         assert!(project.validated_scene().is_err());
@@ -584,20 +585,21 @@ mod tests {
 
     #[test]
     fn game_and_animation_definitions_survive_roundtrip_and_validate_bindings() {
-        let scene = Scene::from_json(include_bytes!("../../../assets/scenes/gate.json")).unwrap();
+        let scene = Scene::from_json(include_bytes!("../../../testdata/scenes/gate.json")).unwrap();
         let mut project = fixture(scene);
         project.rules =
-            Some(serde_json::from_str(include_str!("../../../assets/games/gate.json")).unwrap());
+            Some(serde_json::from_str(include_str!("../../../testdata/games/gate.json")).unwrap());
         let mut reopened = Project::from_json(&serde_json::to_vec(&project).unwrap()).unwrap();
         assert!(reopened.rules.as_ref().unwrap().script.is_some());
         reopened.rules.as_mut().unwrap().player = 999;
         assert!(reopened.validated_scene().is_err());
 
         let scene =
-            Scene::from_json(include_bytes!("../../../assets/scenes/animation.json")).unwrap();
+            Scene::from_json(include_bytes!("../../../testdata/scenes/animation.json")).unwrap();
         let mut project = fixture(scene);
-        project.animation =
-            Some(Clip::from_json(include_bytes!("../../../assets/animations/demo.json")).unwrap());
+        project.animation = Some(
+            Clip::from_json(include_bytes!("../../../testdata/animations/demo.json")).unwrap(),
+        );
         let mut reopened = Project::from_json(&serde_json::to_vec(&project).unwrap()).unwrap();
         assert_eq!(reopened.animation, project.animation);
         reopened.animation.as_mut().unwrap().tracks[0].node = 999;
@@ -606,15 +608,15 @@ mod tests {
 
     #[test]
     fn starts_playable_project_without_desktop() {
-        let scene = Scene::from_json(include_bytes!("../../../assets/scenes/gate.json")).unwrap();
+        let scene = Scene::from_json(include_bytes!("../../../testdata/scenes/gate.json")).unwrap();
         let mut project = fixture(scene);
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata");
         let mut neutral = project.start_game(&root).unwrap();
         assert!(neutral.game().native_mode());
         assert!(!neutral.game().won());
         neutral.shutdown().unwrap();
         project.rules =
-            Some(serde_json::from_str(include_str!("../../../assets/games/gate.json")).unwrap());
+            Some(serde_json::from_str(include_str!("../../../testdata/games/gate.json")).unwrap());
         let mut runtime = project.start_game(&root).unwrap();
         runtime.set_control(1, 1.0).unwrap();
         for _ in 0..30 {
@@ -626,7 +628,7 @@ mod tests {
 
     #[test]
     fn deleting_sample_obstacle_preserves_rules_and_removes_only_its_body() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata");
         let project = Project::load(&root.join("projects/orb-run.ascene")).unwrap();
         let (candidate, impact) = project.stage_delete(7).unwrap();
         assert_eq!(impact.bodies, 1);
@@ -649,7 +651,7 @@ mod tests {
 
     #[test]
     fn deleting_sample_goal_or_player_reports_gameplay_changes() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata");
         let project = Project::load(&root.join("projects/orb-run.ascene")).unwrap();
         let (candidate, impact) = project.stage_delete(3).unwrap();
         assert!(impact.requires_confirmation());
@@ -679,10 +681,10 @@ mod tests {
     #[test]
     fn deleting_animated_nodes_removes_tracks_without_changing_other_nodes() {
         let scene =
-            Scene::from_json(include_bytes!("../../../assets/scenes/animation.json")).unwrap();
+            Scene::from_json(include_bytes!("../../../testdata/scenes/animation.json")).unwrap();
         let mut project = fixture(scene);
         let mut clip =
-            Clip::from_json(include_bytes!("../../../assets/animations/demo.json")).unwrap();
+            Clip::from_json(include_bytes!("../../../testdata/animations/demo.json")).unwrap();
         let target = clip.tracks[0].node;
         clip.tracks.retain(|track| track.node == target);
         project.animation = Some(clip);
@@ -695,7 +697,7 @@ mod tests {
 
     #[test]
     fn external_scripts_run_on_shared_runtime_and_reset() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata");
         let project = Project::load(&root.join("projects/orb-run-scripted.ascene")).unwrap();
         assert!(!project.has_legacy_gameplay());
         let mut runtime = project.start_portable_game(&root).unwrap();
@@ -724,7 +726,7 @@ mod tests {
 
     #[test]
     fn rule_free_empty_scene_runs_and_resets() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata");
         let project = fixture(Scene::new(Document::default()).unwrap());
         let mut runtime = project.start_portable_game(&root).unwrap();
         assert!(runtime.game().native_mode());
@@ -743,7 +745,7 @@ mod tests {
     fn rule_free_scene_renders_meshes_and_legacy_proxies_but_not_empty_nodes() {
         use axiom_assets::builtin::Primitive;
         use axiom_scene::{Node, Transform};
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata");
         let scene = Scene::new(Document {
             version: 1,
             nodes: (1..=4)
@@ -791,10 +793,10 @@ mod tests {
     #[test]
     fn rejects_game_animation_that_targets_physics() {
         use axiom_animation::{Interpolation, Keyframe, Track};
-        let scene = Scene::from_json(include_bytes!("../../../assets/scenes/gate.json")).unwrap();
+        let scene = Scene::from_json(include_bytes!("../../../testdata/scenes/gate.json")).unwrap();
         let mut project = fixture(scene);
         let rules: Rules =
-            serde_json::from_str(include_str!("../../../assets/games/gate.json")).unwrap();
+            serde_json::from_str(include_str!("../../../testdata/games/gate.json")).unwrap();
         let node = project
             .scene
             .nodes
@@ -832,7 +834,7 @@ mod tests {
         let scene = Scene::new(Document::default()).unwrap();
         let mut project = fixture(scene);
         project.rules = Some(Rules::native(vec![]));
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata");
         let result = project.start_game_with_plugins(
             &root,
             ActionMap::default(),
@@ -855,9 +857,9 @@ mod tests {
     #[test]
     fn validates_real_assets_without_a_gpu() {
         let scene =
-            Scene::from_json(include_bytes!("../../../assets/scenes/materials.json")).unwrap();
+            Scene::from_json(include_bytes!("../../../testdata/scenes/materials.json")).unwrap();
         let mut project = fixture(scene);
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata");
         let assets = project.validate_assets(&root).unwrap();
         assert_eq!(assets.len(), project.visual.materials.len());
         assert!(project.validate_assets(&root.join("missing")).is_err());
@@ -871,7 +873,7 @@ mod tests {
     #[test]
     fn save_new_checks_real_normal_availability_and_never_overwrites() {
         let scene =
-            Scene::from_json(include_bytes!("../../../assets/scenes/materials.json")).unwrap();
+            Scene::from_json(include_bytes!("../../../testdata/scenes/materials.json")).unwrap();
         let mut project = fixture(scene);
         let assets = project
             .visual
@@ -912,7 +914,7 @@ mod plugin_data_tests {
 
     #[test]
     fn plugin_data_round_trips_and_is_validated() {
-        let scene = Scene::from_json(include_bytes!("../../../assets/scenes/gate.json")).unwrap();
+        let scene = Scene::from_json(include_bytes!("../../../testdata/scenes/gate.json")).unwrap();
         let mut project = tests_fixture(scene);
         assert!(!serde_json::to_string(&project)
             .unwrap()
@@ -947,7 +949,7 @@ mod plugin_data_tests {
     }
 
     fn tests_fixture(scene: Scene) -> Project {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata");
         Project::from_scene(&root, &scene, None, None).unwrap()
     }
 }

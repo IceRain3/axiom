@@ -304,9 +304,9 @@ mod tests {
     use axiom_scene::Scene;
 
     fn game() -> Game {
-        let scene = Scene::from_json(include_bytes!("../../../assets/scenes/gate.json")).unwrap();
+        let scene = Scene::from_json(include_bytes!("../../../testdata/scenes/gate.json")).unwrap();
         let rules: Rules =
-            serde_json::from_str(include_str!("../../../assets/games/gate.json")).unwrap();
+            serde_json::from_str(include_str!("../../../testdata/games/gate.json")).unwrap();
         Game::new(&scene, &rules).unwrap()
     }
 

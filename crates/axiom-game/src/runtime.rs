@@ -341,8 +341,9 @@ mod tests {
     use crate::FIXED_DT;
 
     fn gate() -> (Scene, Rules) {
-        let scene = Scene::from_json(include_bytes!("../../../assets/scenes/gate.json")).unwrap();
-        let rules = serde_json::from_str(include_str!("../../../assets/games/gate.json")).unwrap();
+        let scene = Scene::from_json(include_bytes!("../../../testdata/scenes/gate.json")).unwrap();
+        let rules =
+            serde_json::from_str(include_str!("../../../testdata/games/gate.json")).unwrap();
         (scene, rules)
     }
 

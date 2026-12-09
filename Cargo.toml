@@ -18,7 +18,7 @@ members = [
     "crates/axiom-wasm",
     "crates/axiom-plugin-sdk",
 ]
-exclude = ["examples/plugins"]
+exclude = ["plugins"]
 resolver = "2"
 
 [workspace.package]

@@ -152,7 +152,7 @@ mod tests {
 
     #[test]
     fn component_menu_attachment_preserves_existing_script() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata");
         let mut session = ProjectSession::new(&root).unwrap();
         let id = session.add_cube().unwrap();
         assert!(add_reason(&session, id).is_none());

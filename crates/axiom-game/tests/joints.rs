@@ -7,9 +7,9 @@ use axiom_scene::Scene;
 
 #[test]
 fn game_setup_installs_joint_in_reset_and_session_state() {
-    let scene = Scene::from_json(include_bytes!("../../../assets/scenes/gate.json")).unwrap();
+    let scene = Scene::from_json(include_bytes!("../../../testdata/scenes/gate.json")).unwrap();
     let rules: Rules =
-        serde_json::from_str(include_str!("../../../assets/games/gate.json")).unwrap();
+        serde_json::from_str(include_str!("../../../testdata/games/gate.json")).unwrap();
     let mut runtime = GameRuntime::with_setup(&scene, &rules, movement_map(), |setup| {
         setup.add_distance_joint(
             1,

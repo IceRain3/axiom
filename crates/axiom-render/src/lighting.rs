@@ -146,7 +146,7 @@ mod tests {
     #[test]
     fn bundled_rig_has_point_and_spot_lights() {
         let rig =
-            LightRig::from_json(include_bytes!("../../../assets/lighting/gallery.json")).unwrap();
+            LightRig::from_json(include_bytes!("../../../testdata/lighting/gallery.json")).unwrap();
         assert_eq!(rig.local.len(), 3);
         assert!(rig.local.iter().any(|light| light.cone.is_none()));
         assert!(rig.local.iter().any(|light| light.cone.is_some()));

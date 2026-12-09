@@ -20,6 +20,3 @@ base64 = { version = "0.22", optional = true }
 glam = { version = "0.29", optional = true }
 axiom-scene = { workspace = true, optional = true }
 
-[[example]]
-name = "import_gltf"
-required-features = ["gltf-import"]

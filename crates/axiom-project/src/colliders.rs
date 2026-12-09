@@ -71,7 +71,7 @@ mod tests {
 
     #[test]
     fn sample_collider_edit_and_removal_preserve_objects_and_other_bodies() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata");
         let project = Project::load(&root.join("projects/orb-run.ascene")).unwrap();
         let mut spec = project.collider(7).unwrap().clone();
         spec.shape = ColliderShape::Sphere;

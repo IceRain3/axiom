@@ -29,26 +29,8 @@ naga = { version = "24", features = ["wgsl-in"] }
 axiom-scene.workspace = true
 pollster = "0.4"
 
-[[example]]
-name = "sandbox"
-required-features = ["gpu"]
 
-[[example]]
-name = "sandbox3d"
-required-features = ["gpu"]
 
-[[example]]
-name = "physics3d"
-required-features = ["gpu", "physics"]
 
-[[example]]
-name = "asset3d"
-required-features = ["gpu"]
 
-[[example]]
-name = "scene3d"
-required-features = ["gpu"]
 
-[[example]]
-name = "stress3d"
-required-features = ["gpu"]

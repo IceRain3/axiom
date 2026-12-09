@@ -18,6 +18,3 @@ glam = "0.29"
 hound = "3.5.1"
 cpal = { version = "0.15.3", optional = true }
 
-[[example]]
-name = "spatial_audio"
-required-features = ["output"]

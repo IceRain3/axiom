@@ -5,13 +5,15 @@ use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-pub const USAGE: &str = "usage: axiom plugin new <crate-dir> <id> | axiom plugin build <crate-dir> [<plugins-dir>] | axiom plugin check <plugin-dir> | axiom plugin list [<plugins-dir>] | axiom plugin approve <plugins-dir> <id>";
+pub const USAGE: &str = "usage: axiom plugin new <crate-dir> <id> | axiom plugin build <crate-dir> [<plugins-dir>] | axiom plugin build-all [<plugins-workspace>] | axiom plugin check <plugin-dir> | axiom plugin list [<plugins-dir>] | axiom plugin approve <plugins-dir> <id>";
 
 pub fn run(args: &[String]) -> CliResult<Value> {
     match args {
         [mode, dir, id] if mode == "new" => scaffold(Path::new(dir), id),
         [mode, dir] if mode == "build" => build(Path::new(dir), Path::new("plugins")),
         [mode, dir, plugins] if mode == "build" => build(Path::new(dir), Path::new(plugins)),
+        [mode] if mode == "build-all" => build_all(Path::new("plugins")),
+        [mode, dir] if mode == "build-all" => build_all(Path::new(dir)),
         [mode, dir] if mode == "check" => check(Path::new(dir)),
         [mode] if mode == "list" => list(Path::new("plugins")),
         [mode, dir] if mode == "list" => list(Path::new(dir)),
@@ -191,7 +193,10 @@ fn build(dir: &Path, plugins: &Path) -> CliResult<Value> {
     let destination = plugins.join(&manifest.id);
     std::fs::create_dir_all(&destination)?;
     std::fs::copy(&wasm, destination.join(&manifest.module))?;
-    std::fs::copy(dir.join(MANIFEST_FILE), destination.join(MANIFEST_FILE))?;
+    // A crate that lives in its install directory keeps its own manifest.
+    if std::fs::canonicalize(&destination)? != std::fs::canonicalize(dir)? {
+        std::fs::copy(dir.join(MANIFEST_FILE), destination.join(MANIFEST_FILE))?;
+    }
     let bytes = std::fs::metadata(destination.join(&manifest.module))?.len();
     let mut result = json!({
         "built": manifest.id,
@@ -208,6 +213,83 @@ fn build(dir: &Path, plugins: &Path) -> CliResult<Value> {
         ));
     }
     Ok(result)
+}
+
+/// Build a plugin workspace once and install every member's module next to
+/// its manifest (the editor loads `plugins/` directly).
+fn build_all(workspace: &Path) -> CliResult<Value> {
+    if !workspace.join("Cargo.toml").is_file() {
+        return Err(format!("{} has no Cargo.toml workspace", workspace.display()).into());
+    }
+    check_wasm_target(workspace)?;
+    let status = Command::new("cargo")
+        .args([
+            "build",
+            "--release",
+            "--target",
+            "wasm32-unknown-unknown",
+            "--workspace",
+            "--lib",
+        ])
+        .current_dir(workspace)
+        .stdout(Stdio::null())
+        .stderr(Stdio::inherit())
+        .status()?;
+    if !status.success() {
+        return Err("cargo build failed".into());
+    }
+    let output = Command::new("cargo")
+        .args(["metadata", "--format-version", "1", "--no-deps"])
+        .current_dir(workspace)
+        .stderr(Stdio::inherit())
+        .output()?;
+    if !output.status.success() {
+        return Err("cargo metadata failed".into());
+    }
+    let metadata: Value = serde_json::from_slice(&output.stdout)?;
+    let target = PathBuf::from(
+        metadata["target_directory"]
+            .as_str()
+            .ok_or("cargo metadata has no target_directory")?,
+    );
+    let config = axiom_wasm::HostConfig::load(workspace)?;
+    let mut built = Vec::new();
+    for package in metadata["packages"].as_array().into_iter().flatten() {
+        let Some(dir) = package["manifest_path"]
+            .as_str()
+            .and_then(|path| Path::new(path).parent())
+        else {
+            continue;
+        };
+        if !dir.join(MANIFEST_FILE).is_file() {
+            continue;
+        }
+        let Some(library) = package["targets"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find_map(|target| {
+                target["crate_types"]
+                    .as_array()
+                    .is_some_and(|types| types.iter().any(|kind| kind == "cdylib"))
+                    .then(|| target["name"].as_str())
+                    .flatten()
+            })
+        else {
+            continue;
+        };
+        let manifest = Manifest::load(&dir.join(MANIFEST_FILE))?;
+        let wasm = target
+            .join("wasm32-unknown-unknown/release")
+            .join(format!("{}.wasm", library.replace('-', "_")));
+        std::fs::copy(&wasm, dir.join(&manifest.module))?;
+        built.push(json!({
+            "id": manifest.id,
+            "dir": dir.display().to_string(),
+            "needs_approval": config.unapproved(&manifest),
+        }));
+    }
+    Ok(json!({ "built": built }))
 }
 
 fn find_sdk() -> Option<PathBuf> {

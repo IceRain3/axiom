@@ -1,4 +1,0 @@
-{"action":"call","command":"world.spawn","input":{"name":"Ship","velocity":[60,0]}}
-{"action":"call","command":"world.step","input":{"steps":60}}
-{"action":"call","command":"world.get","input":{"id":1}}
-{"action":"finish","summary":"Ship moved to [60,0] after 60 ticks."}

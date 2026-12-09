@@ -1,0 +1,26 @@
+# AXIOM editor tools and extensions as sandboxed WASM plugins.
+# Separate workspace; build and install every plugin in place with
+#   cargo run -p axiom-cli -- plugin build-all plugins
+[workspace]
+members = [
+    "hierarchy_tree",
+    "inspector_basic",
+    "file_list",
+    "camera_basic",
+    "collider_basic",
+    "script_basic",
+    "material_basic",
+    "state_graph",
+]
+resolver = "2"
+
+[workspace.dependencies]
+axiom-plugin-sdk = { path = "../crates/axiom-plugin-sdk" }
+serde = { version = "1", features = ["derive"] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

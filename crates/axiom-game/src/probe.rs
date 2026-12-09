@@ -202,8 +202,8 @@ mod tests {
 
     fn fixture() -> (Scene, Rules) {
         (
-            Scene::from_json(include_bytes!("../../../assets/scenes/gate.json")).unwrap(),
-            serde_json::from_str(include_str!("../../../assets/games/gate.json")).unwrap(),
+            Scene::from_json(include_bytes!("../../../testdata/scenes/gate.json")).unwrap(),
+            serde_json::from_str(include_str!("../../../testdata/games/gate.json")).unwrap(),
         )
     }
 

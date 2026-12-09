@@ -4,9 +4,9 @@ use axiom_scene::Scene;
 
 #[test]
 fn game_rules_apply_collision_membership_and_masks() {
-    let scene = Scene::from_json(include_bytes!("../../../assets/scenes/gate.json")).unwrap();
+    let scene = Scene::from_json(include_bytes!("../../../testdata/scenes/gate.json")).unwrap();
     let mut rules: Rules =
-        serde_json::from_str(include_str!("../../../assets/games/gate.json")).unwrap();
+        serde_json::from_str(include_str!("../../../testdata/games/gate.json")).unwrap();
     let gate = rules.bodies.iter_mut().find(|spec| spec.node == 7).unwrap();
     gate.collision.layers = 2;
     gate.collision.mask = 0;

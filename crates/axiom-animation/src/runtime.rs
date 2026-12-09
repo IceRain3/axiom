@@ -171,8 +171,9 @@ mod tests {
     #[test]
     fn compiled_pose_matches_authoring_samples_and_reuses_buffers() {
         let scene =
-            Scene::from_json(include_bytes!("../../../assets/scenes/animation.json")).unwrap();
-        let clip = Clip::from_json(include_bytes!("../../../assets/animations/demo.json")).unwrap();
+            Scene::from_json(include_bytes!("../../../testdata/scenes/animation.json")).unwrap();
+        let clip =
+            Clip::from_json(include_bytes!("../../../testdata/animations/demo.json")).unwrap();
         let player = Player::new(clip.clone(), &scene).unwrap();
         let mut runtime = RuntimePose::new(clip, &scene).unwrap();
         let buffers = [runtime.matrices.as_ptr(), runtime.scratch.as_ptr()];

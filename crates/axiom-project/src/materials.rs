@@ -95,7 +95,7 @@ mod tests {
 
     #[test]
     fn named_materials_are_independent_of_meshes_and_roundtrip() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata");
         let scene = Scene::new(Document {
             version: 1,
             nodes: (1..=2)

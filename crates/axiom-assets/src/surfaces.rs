@@ -266,7 +266,7 @@ mod tests {
     use super::*;
     #[test]
     fn surface_replaces_appearance_not_geometry() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata");
         let base = super::super::builtin::Primitive::Cube.asset().unwrap();
         let material = SurfaceMaterial {
             tint: [0.3, 0.4, 0.5, 1.0],

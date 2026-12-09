@@ -1018,7 +1018,7 @@ mod tests {
 
     #[test]
     fn gameplay_deletion_is_explicit_and_revision_bound() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata");
         let mut session = ProjectSession::new(&root).unwrap();
         session
             .open(&root.join("projects/orb-run.ascene"), &root)

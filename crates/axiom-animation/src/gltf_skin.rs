@@ -340,7 +340,7 @@ mod tests {
     fn imports_joint_weights_inverse_binds_and_rotation() {
         let path = Path::new(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../../assets/gltf/skin.gltf"
+            "/../../testdata/gltf/skin.gltf"
         ));
         let imported = load(path, 2, 0).unwrap();
         assert_eq!(imported.definition.joints, [1, 2]);

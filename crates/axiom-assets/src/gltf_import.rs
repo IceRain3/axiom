@@ -710,7 +710,7 @@ mod tests {
     use super::*;
     use crate::AssetStore;
 
-    const DEMO: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/gltf/demo.gltf");
+    const DEMO: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../testdata/gltf/demo.gltf");
 
     #[test]
     fn converts_hierarchy_materials_and_native_assets() {

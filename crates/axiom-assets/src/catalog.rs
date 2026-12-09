@@ -127,7 +127,7 @@ fn inspect(root: &Path, path: &Path) -> Option<CatalogEntry> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    const ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets");
+    const ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../testdata");
 
     #[test]
     fn discovers_bundled_manifests_not_scene_documents() {
