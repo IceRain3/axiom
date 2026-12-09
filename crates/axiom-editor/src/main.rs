@@ -327,6 +327,7 @@ impl Desktop {
             high_id: self.editor.high_id(),
             empty_nodes: Default::default(),
             cameras: Default::default(),
+            scripts: Default::default(),
             visual: self.visual(),
             view: View {
                 angle: self.angle,

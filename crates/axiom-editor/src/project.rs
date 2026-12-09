@@ -29,6 +29,7 @@ mod tests {
             high_id,
             empty_nodes: Default::default(),
             cameras: Default::default(),
+            scripts: Default::default(),
             visual: Visual {
                 materials,
                 ..Default::default()

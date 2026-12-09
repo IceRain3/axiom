@@ -86,6 +86,9 @@ fn stage(project: &Project, root: &Path, directory: &Path) -> Result<()> {
             paths.insert(PathBuf::from(&normal.texture));
         }
     }
+    for path in project.scripts.values() {
+        paths.insert(PathBuf::from(path));
+    }
     for path in paths {
         if path.as_os_str().is_empty()
             || path
@@ -104,6 +107,9 @@ fn stage(project: &Project, root: &Path, directory: &Path) -> Result<()> {
         }
         std::fs::copy(source, output).map_err(io)?;
     }
+    let mut packaged_runtime = project.start_portable_game(&dest)?;
+    packaged_runtime.advance(axiom_game::FIXED_DT)?;
+    packaged_runtime.shutdown()?;
     let validated = project.validate_assets(&dest)?;
     project.save_new(&directory.join("project.ascene"), &validated)
 }
@@ -222,6 +228,20 @@ mod tests {
             runtime.shutdown().unwrap();
         }
         std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn package_includes_external_script_files() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+        let project = Project::load(&root.join("projects/orb-run-scripted.ascene")).unwrap();
+        let directory = std::env::temp_dir().join(format!("axiom-script-package-{}", std::process::id()));
+        std::fs::create_dir(&directory).unwrap();
+        let result = stage(&project, &root, &directory);
+        assert!(directory.join("assets/Scripts/orb-player.rhai").is_file());
+        assert!(directory.join("assets/Scripts/orb-collect.rhai").is_file());
+        assert!(directory.join("assets/Scripts/orb-exit.rhai").is_file());
+        std::fs::remove_dir_all(directory).unwrap();
+        result.unwrap();
     }
 
     #[test]

@@ -23,7 +23,7 @@ fn main() -> Result<()> {
                 camera: None,
                 title: Some(|game| {
                     if game.native_mode() {
-                        return "AXIOM Game | Playing | R: reset | Space: pause | Esc: quit".into();
+                        return format!("AXIOM Game | {} | R: reset | Space: pause | Esc: quit", game.behavior_status().unwrap_or_else(|| "Playing".into()));
                     }
                     let status = if game.won() { "Victory" } else { "Playing" };
                     format!("AXIOM Game | {status} | {}/{} | WASD | R: reset | Space: pause | Esc: quit", game.score(), game.target())

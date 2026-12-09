@@ -4,6 +4,7 @@
 mod cameras;
 mod colliders;
 mod deletion;
+mod scripts;
 pub use cameras::{CameraRig, CameraSettings};
 pub use deletion::DeletionImpact;
 
@@ -99,6 +100,8 @@ pub struct Project {
     pub empty_nodes: BTreeSet<u32>,
     #[serde(default, skip_serializing_if = "CameraRig::is_empty")]
     pub cameras: CameraRig,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub scripts: BTreeMap<u32, String>,
     pub visual: Visual,
     pub view: View,
     #[serde(default)]
@@ -143,6 +146,7 @@ impl Project {
             high_id,
             empty_nodes: BTreeSet::new(),
             cameras: CameraRig::default(),
+            scripts: BTreeMap::new(),
             visual: Visual {
                 materials,
                 ..Default::default()
@@ -206,6 +210,7 @@ impl Project {
             }
         }
         self.cameras.validate(&scene, &self.empty_nodes)?;
+        self.validate_script_bindings()?;
         if let Some(rules) = &self.rules {
             Game::with_setup(&scene, rules, |setup| {
                 if let Some(clip) = &self.animation {
@@ -224,6 +229,7 @@ impl Project {
     /// This performs synchronous file I/O and is not a frame-loop operation.
     pub fn validate_assets(&self, root: &Path) -> Result<BTreeMap<String, bool>> {
         self.validated_scene()?;
+        self.load_script_sources(root)?;
         let mut store = AssetStore::default();
         let mut assets = BTreeMap::new();
         for path in self.visual.materials.keys() {
@@ -276,6 +282,7 @@ impl Project {
         let default_rules = Rules::native(Vec::new());
         let rules = self.rules.as_ref().unwrap_or(&default_rules);
         self.validate_assets(root)?;
+        let sources = self.load_script_sources(root)?;
         GameRuntime::with_plugins(
             &self.validated_scene()?,
             rules,
@@ -296,6 +303,7 @@ impl Project {
                 if let Some(clip) = &self.animation {
                     setup.set_animation(clip.clone())?;
                 }
+                setup.set_behaviors(&sources)?;
                 configure(setup)?;
                 // Additional assets declared by trusted game code still
                 // have to resolve under the project root before Start hooks.
@@ -437,6 +445,7 @@ mod tests {
             high_id,
             empty_nodes: BTreeSet::new(),
             cameras: CameraRig::default(),
+            scripts: BTreeMap::new(),
             visual: Visual {
                 materials,
                 ..Default::default()
@@ -635,6 +644,32 @@ mod tests {
         assert!(candidate.animation.is_none());
         assert!(!impact.requires_confirmation());
         assert!(project.animation.is_some());
+    }
+
+    #[test]
+    fn external_scripts_run_on_shared_runtime_and_reset() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+        let project = Project::load(&root.join("projects/orb-run-scripted.ascene")).unwrap();
+        assert!(!project.has_legacy_gameplay());
+        let mut runtime = project.start_portable_game(&root).unwrap();
+        let before = runtime.game().node_position(1).unwrap();
+        runtime.set_control(1, 1.0).unwrap();
+        for _ in 0..10 {
+            runtime.advance(axiom_game::FIXED_DT).unwrap();
+        }
+        assert!(runtime.game().node_position(1).unwrap()[0] > before[0]);
+        assert!(runtime.game().behavior_status().is_some());
+        assert!(runtime.encode_session().is_err());
+        runtime.reset().unwrap();
+        assert_eq!(runtime.game().node_position(1), Some(before));
+        runtime.shutdown().unwrap();
+        let (candidate, _) = project.stage_delete(3).unwrap();
+        assert!(!candidate.scripts.contains_key(&3));
+        assert!(candidate.scripts.contains_key(&4));
+        let legacy = Project::load(&root.join("projects/orb-run.ascene")).unwrap();
+        let converted = legacy.stage_script_conversion().unwrap();
+        assert_eq!(converted.rules.as_ref().unwrap().bodies, legacy.rules.as_ref().unwrap().bodies);
+        assert!(!converted.has_legacy_gameplay());
     }
 
     #[test]
