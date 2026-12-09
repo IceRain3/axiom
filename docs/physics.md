@@ -4,10 +4,6 @@ The optional axiom-physics crate implements translational 3D box physics. It is 
 
 ## Run the demo
 
-```sh
-cargo run -p axiom-render --features gpu,physics --release --example physics3d
-```
-
 108 dynamic boxes and a static floor; arrows orbit/zoom, +/- zoom, Space pauses, R restores the initial world checkpoint, Home resets camera and Esc exits.
 
 ## Headless protocol
@@ -38,23 +34,13 @@ Semi-implicit Euler at 60 Hz with fixed gravity -9.81 Y, a sorted X interval swe
 
 The original v0.7 solver supported discrete AABB physics only. v0.25 extends it with spheres (below). No angular momentum, rotated collision shapes, CCD, joints, sleeping, contact events or general-purpose stacking guarantees. Fast bodies can tunnel through thin colliders; the speed cap is not CCD. Positions are bounded at +/-1e6 and velocities at +/-200 per axis as prototype numerical guardrails. Out-of-bounds positions are clamped and their corresponding velocity is cleared. Static bodies are fixed. Trusted native mutable column access must preserve component invariants. A production backend can replace this plugin; the project previously considered Rapier, but this milestone uses a small native solver to validate the ECS/rollback boundary.
 
-
 ## v0.25 mixed colliders
-
-```sh
-cargo run -p axiom-render --features gpu,physics --release --example physics3d -- --mixed
-```
 
 The optional mixed demo has 54 spheres, 54 boxes and one static box floor. R restores the checkpoint; Space pauses; arrows orbit/zoom. Spheres use the bundled unit-radius mesh; boxes use the original unit-width cube. The default demo is unchanged. Shapes are stored in the native Body3d column and restored with checkpoints. Body3d::dynamic_sphere/fixed_sphere take a radius. JSON accepts optional shape: "sphere" with three equal half_extents (radius); omitted shape is "box" and legacy box serialization is unchanged. Physics stats now report boxes and spheres in addition to the prior fields.
 
 The existing X interval broadphase and linear impulse solver are retained. The narrowphase tests exact sphere distance for sphere/sphere, and closest point on an AABB for sphere/box, with stable nearest-face separation for an embedded center. Box/box retains minimum-axis correction. Broadphase false positives do not cause contacts. Coincident centers use a deterministic axis. These are discrete translational contacts: spheres slide and bounce but have no spin, rolling friction or angular response. Fast objects can still tunnel. Native trusted mutation must preserve shape invariants. Game BodySpec accepts optional shape using the same validation; authored sphere meshes must be sized to the radius by the host. A missing mesh still displays a box proxy in Game/editor; this does not change the collider. Tests cover legacy JSON, validation, headless replay, sphere momentum, corner normals, false positives and embedded centers. GPU output and performance regression need local verification.
 
-
 ## v0.26 optional sphere rotation
-
-```sh
-cargo run -p axiom-render --features gpu,physics --release --example physics3d -- --rolling
-```
 
 Six checker-textured balls on a flat floor with a box barrier. Starts paused: Space runs, R resets, arrows orbit/zoom. Every ball starts with forward velocity, alternating balls also have initial spin. Texture motion reveals orientation. The existing box-only and mixed demos are unchanged.
 
@@ -62,23 +48,13 @@ Six checker-textured balls on a flat floor with a box barrier. Starts paused: Sp
 
 Sphere contact arms are radial. Normal impulses act through the center, while Coulomb-limited tangential impulses use relative surface velocity and effective mass including rotational inertia. Friction exchanges linear and angular momentum. Orientation integrates once after the contact iterations using a normalized quaternion update; the solver clamps angular velocity components to +/-200 rad/s. Rolling without slipping can emerge on a flat surface; there is no rolling resistance, spin drag or contact manifold. Rotation is opt-in; the legacy linear impulse path is retained for pairs without angular state, although the larger Body3d layout and branches can affect cache/performance. The new demo applies the authoritative quaternion to sphere mesh rendering. Game and editor BodySpec do not yet enable angular state. No oriented boxes, general rigid-body inertia tensors, joints, CCD or off-center applied linear impulse API. Tests cover inertia, rejected mutations, quaternion integration, sliding-to-rolling, reflection and checkpoint replay. GPU visual verification is separate.
 
-
 ## v0.27 continuous collision detection (limited)
-
-```sh
-cargo run -p axiom-render --features gpu,physics --release --example physics3d -- --ccd
-```
 
 Starts paused. N advances one tick and prints each sphere's X position and velocity. R restores the checkpoint and pauses. Red has CCD off; green has it on. Both move from X=-1.5 at 180 units/s toward a static wall of half-width 0.04 and have radius 0.2. After one tick red should be at X=1.5 and green near X=-0.2401, stopped. Space runs normally. This is a comparison of a known tunneling case, not a general collision guarantee.
 
 Body3d accepts optional ccd (boolean, default false, omitted when false). Only dynamic spheres may enable it. The solver snapshots static AABBs once per tick if any body enables CCD, sweeps sphere centers along the integrated displacement, rejects broadphase misses, and computes exact rounded-box entry by splitting the segment at box-face crossings and solving piecewise quadratic squared distance in f64. The earliest entering contact wins, with stable input order for ties. Existing normal/friction impulse response is applied at impact, including optional sphere spin, then remaining time is swept again, at most four impacts per tick. The last safe position is retained when the budget is exhausted. A small outward separation offset reduces repeated zero-time contacts. Initially penetrating pairs are left to the discrete solver, so pre-existing overlaps, discrete corrections, large world coordinates and moving-body collisions are not covered by this guarantee. Static spheres and moving boxes/spheres are not swept. Worst-case search is linear in static boxes per enabled body per impact; no acceleration structure yet. Non-CCD bodies retain discrete integration. Game BodySpec does not yet expose CCD. Tests cover legacy serialization, validation, exact corner geometry, tangent/separation handling, tunneling, sliding and checkpoint replay. No new dependencies.
 
-
 ## v0.28 physics queries
-
-```sh
-cargo run -p axiom-physics --release --example physics_queries
-```
 
 Native queries are exposed in axiom_physics::queries. The same implementations back physics.raycast, physics.overlap_sphere and physics.sphere_cast in the command registry. Queries inspect the current Body3d column without stepping or mutating the world. Initialize physics before calling. They do not inspect render meshes. Filters select all/static/dynamic and optionally exclude one entity. Ray and sphere cast take origin, direction (normalized internally), distance 0.001..10000, and sphere cast radius 0.005..500. Returns closest hit or null, with entity ID, distance in world units, moving query center position, outward normal and initial_overlap. Initial touching/intersection returns distance zero and zero normal. Equal computed hit distances are resolved by lowest entity ID. Sphere casts against boxes reuse the CCD rounded-box entering-contact sweep; grazing without entry may be missed, and that path uses f32 segment inputs/fraction. Ray-box uses slabs; ray/sphere and sphere/sphere casts use quadratic intersection. Dynamic targets are frozen at current positions (not a moving-body simulation). Overlap sphere includes touching, reports total and up to 64 lowest IDs in sorted order, with optional limit 1..64. Queries are linear scans of the body column, not BVH-accelerated; bounded result memory, no new per-tick work. This is not a general shape-cast API: only spherical sweeps/overlaps and box/sphere targets. No collision layers or editor picking integration yet.
 

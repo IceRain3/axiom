@@ -8,11 +8,6 @@ InputPlugin (available in the default CLI and public facade) reflects input.map,
 
 Game::step_axes consumes normalized signed X/Z axes, preserving analog magnitude below unit length and normalizing diagonals above it. Legacy Game::step(Input) is unchanged. The desktop collect example uses the new API for WASD and samples once per simulated tick. Space/R/Escape remain host shortcuts. The editor preview is not migrated in this milestone; it is a verification host, not the final input integration. No new external dependencies.
 
-```powershell
-cargo run -p axiom-input --release --example action_input
-cargo run -p axiom-game --features desktop --release --example collect
-```
-
 The first command prints three observations: move_x=0.5, jump=1, pressed on tick 1; held without pressed on tick 2; both released with zero values on tick 3. The second runs the existing collection game with the new native action map. No JSON shell escaping required. Tests cover sampling, analog axes, atomic validation, rebinding, reflection and analog game movement.
 
 ## Latched action edges and desktop bindings (v0.52)
@@ -24,9 +19,5 @@ DesktopControls maps winit physical keyboard codes and mouse buttons to unique n
 ## Optional physical gamepad adapter (v0.59)
 
 Enable axiom-game/gamepad or axiom-project/desktop-gamepad for a gilrs 0.11 desktop adapter. The core input crate has no device dependency. GamepadControls maps signed axes and digital buttons to unique normalized slots, independently of keyboard and mouse. The default movement map adds left-stick X (4) and inverted Y (5); South/East buttons use slots 6/7 for custom actions. Axis dead zone is configurable and rescaled to full range. The host drains up to 256 events per frame, stages selected controller button edges, and samples current cached controls together before Application advancement. Analog motion between polls is not an ordered history. Focus loss and disconnect clear controller slots, preserving keyboard/mouse isolation; reconnection selects one connected controller. No force feedback, player assignment, device profile persistence or gamepad UI.
-
-```powershell
-cargo run -p axiom-project --features desktop-gamepad --release --example play_project -- --gamepad
-```
 
 Linux all-feature builds require libudev development headers. Windows/macOS use native gilrs backends. Headless tests verify normalized mapping, conflicts and action behavior without opening a device. Physical hotplug, mappings and latency remain hardware acceptance tests. See https://docs.rs/gilrs/0.11.2/gilrs/ for backend constraints.

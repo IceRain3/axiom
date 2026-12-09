@@ -8,8 +8,4 @@ Start or phase callback error makes the application Faulted. Completed earlier h
 
 ## Verification
 
-```powershell
-cargo run -p axiom --release --example lifecycle
-```
-
 The example advances the real world/input services using a synthetic host clock: 0.05 seconds gives three ticks, a 1-second gap gives six additional ticks and discards 0.9 seconds, a paused frame adds no ticks, and resume with 0.05 seconds adds three. World and input ticks should be 3, 9, 9, 12; the moving entity's X position should be approximately 0.3, 0.9, 0.9, 1.2. Final state is stopped. Tests cover ordering, fault handling, bounded catch-up, pause, invalid transitions and native integration. No new dependencies.

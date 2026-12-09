@@ -34,8 +34,6 @@ Required update(ctx), optional start(ctx), both return ctx. All executable code 
 
 Use the dynamic velocity fields for Rigidbody-like movement and let physics advance positions. Direct x/y/z writes teleport a body. Static bodies require zero velocity. Scripts cannot animate a parent hierarchy or camera in this release. Use current world-space collider sizes; visual yaw does not rotate the physical box. Script errors abort the tick and are surfaced by the host. A script may leave a partially advanced live tick on error; Stop restores the original authoring scene. Runtime session save/restore is rejected for scripted games until behavior state serialization is implemented.
 
-The engine disables external modules, timestamps and eval, exposes no file/network/process API, and bounds source, number of instances, functions, variables, call depth, operations and scalar state. Rhai is in-process; this is a constrained script interface, not a claim of process isolation for hostile scripts. Do not mix scripts with explicit legacy gameplay/native hooks. Convert legacy gameplay only after confirmation: physics bodies remain, old goal bindings do not. New projects do not need Game Rules. The original legacy example remains for compatibility; `assets/projects/orb-run-scripted.ascene` uses separate player, orb and exit scripts with portable physics.
-
 See the [Rhai language book](https://rhai.rs/book/) for language syntax. Not all library features are enabled by AXIOM.
 
 New Script now opens a filename dialog. Enter a name such as PlayerMovement (the .rhai extension is appended); existing files are not overwritten, and Cancel makes no changes.

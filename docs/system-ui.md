@@ -1,4 +1,11 @@
-# First system plugin: UI (v0.71)
+# Editor host and system UI
+
+## Current structure
+
+The editor (`cargo run -p axiom-editor --features desktop --release`) composes only the native **system** plugins that need native access: `ui` (window, menus, dialogs, docking), `scene_view` (GPU viewport, picking, gizmos), `project_session` (the authoritative project) and `builder` (packages a standalone game). The Hierarchy, Inspector (with its Camera, Collider, Script and Material sections) and Project Explorer tabs are drawn from sandboxed WASM plugins in `plugins/` for the roles listed in [wasm-plugins.md](wasm-plugins.md); a tab without a plugin explains which role to install. **Файл → Настройки → Плагины** shows system plugins, the provider of every tool role and all WASM plugins with their state, rights, switches and hot reload. `--control-stdio` lets an agent drive the running editor (see [architecture.md](architecture.md)).
+
+The sections below are the history of earlier increments; native hierarchy, inspector, explorer and component tools described there were replaced by WASM plugins.
+
 
 Launch the default authoring application:
 
@@ -11,12 +18,6 @@ The window is intentionally empty except for a menu and status bar. File contain
 ## Native role contract
 
 The authoring host requires project_session revision 1 and ui revision 1. The project provider registers ProjectSession, with one authoritative axiom-project::Project, resource root and optional saved file path. The default UI is a genuine Provider named ui, implementation system_ui, revision 1. It registers UiDriver, a trusted Rust run function. The host can pass a compatible Provider to shell::build or shell::run instead of the default; the same ProjectSession remains registered. Composition rejects incompatible revisions or missing dependencies. A provider with no UiDriver fails before startup. The authoring host starts and shuts down Application; the selected driver owns the OS event loop, and the default advances the Application on redraw. It uses the existing wgpu surface lifecycle via WindowSurface, with no 3D renderer or demo scene. Surface recovery and minimized windows do not consume pending UI textures. No editor features are included in standalone game dependencies.
-
-The former monolithic validation application is still built and available as:
-
-```powershell
-cargo run --locked -p axiom-editor --bin axiom-editor-legacy --features desktop --release
-```
 
 No viewport, hierarchy, inspector, animator, asset browser panel, plugin-manager GUI, runtime dynamic loading, external code execution or new language runtime in this milestone. Project and provider tests run without opening a device. Physical window appearance, OS browser launch and interaction require maintainer verification. Core hardware acceptance remains open by explicit maintainer decision.
 
@@ -93,8 +94,6 @@ Delete and both object context menus stage the same validated project transactio
 The required replaceable Colliders plugin provides Add Component > Box Collider / Sphere Collider in Inspector, or edits an existing body (including legacy sample bodies). Add fits the shape around the object's world-space origin and actual transformed mesh, defaults to static, and creates portable physics-only rules v4 when none exist. Inspector edits shape, box full XYZ size or sphere radius, dynamic/static body and collision layer/mask bits; Fit to Mesh explicitly recalculates bounds. The current body spec is one centered world-axis box or sphere per leaf node, not an independent local offset/rotation, trigger, capsule, mesh collider or compound Rigidbody. Scaling a mesh does not automatically rescale its explicit world-space body; use Fit to Mesh. Camera objects and incompatible legacy pickup/parent bodies are rejected rather than corrupting the scene. The selected collider is drawn in green in the authoring view; All Colliders toggles other outlines. Camera View/Play hide editor overlays. Empty collider-only nodes remain invisible in the game host. Remove Collider requires confirmation and leaves the object, transform, mesh and resource files untouched. Removing a required player collider explicitly warns that v1/v2 objectives and scripts will be disabled, retaining other bodies in portable v4; explicit native v3 remains linked and clears its player binding. Confirmation is revision-bound. Play and Builder use the same validated existing body specifications. No new dependencies or physics solver changes.
 
 ## Scripts system (v0.82)
-
-Select a leaf object in Inspector. Add Component > New Script asks for a name and creates `Scripts/<name>.rhai` in the asset root, attaches it, and opens an editable source field. Add Component > Existing Script opens a relative .rhai path dialog. Detach Script removes the component, never the source file. The Project Explorer recognizes .rhai as script assets; selecting a file opens the same source editor. Save Script checks syntax and rejects externally changed source, then updates the file and authoring revision. Play compiles current files and runs independent script instances before each fixed physics tick; Stop/Reset discards live transforms and state. Builder copies referenced .rhai files into its package and executes a smoke tick. Existing legacy gameplay has an explicit Add Component > Convert to Scripts confirmation, retaining objects and physics bodies but not attempting to translate old objectives automatically. Open `assets/projects/orb-run-scripted.ascene` for a script-driven equivalent of Orb Run. The original sample remains available for compatibility verification. Initial scope: one script per non-camera leaf, no concurrent animation of the scripted transform or ancestors, no runtime session snapshots while scripts are active. External source changes take effect at the next Play. Physical GPU acceptance pending.
 
 ## Unified component menu (v0.82.1)
 

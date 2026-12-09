@@ -6,10 +6,6 @@ CustomShader::new/load validates parsing, the extension contract and the module 
 
 ## GPU verification
 
-```powershell
-cargo run -p axiom-render --features gpu --release --example scene3d -- assets assets/scenes/materials.json --shader assets/shaders/toon.wgsl
-```
-
 The example displays the bundled material spheres with stylized cool/warm banded lighting. F6 restores the built-in shader; F5 reloads the supplied shader path and activates the new pair on success. H toggles HDR. A rejected file or shader leaves the previous pair active and prints a diagnostic. To test rejection without modifying the repository's asset, make a local copy of toon.wgsl and launch with that path, then edit the copy to invalid WGSL, save and press F5. Compilation happens synchronously from the example's explicit key handler and may stall the window. No automatic watcher, per-material shader selection, custom vertex deformation, custom resource layouts, render graph or editor UI yet.
 
 CPU tests check the bundled extension and reject missing functions, type errors, extra entry points, resource bindings and oversized source. GPU rendering and pipeline swaps require hardware verification.

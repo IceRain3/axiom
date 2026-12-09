@@ -793,6 +793,21 @@ mod tests {
     }
 
     #[test]
+    fn the_template_opens_with_the_default_asset_root() {
+        let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+        let mut session = ProjectSession::new(&assets).unwrap();
+        session
+            .open(&assets.join("Templates/orb-run-scripted.ascene"), &assets)
+            .unwrap();
+        let project = session.project();
+        assert!(!project.scene.nodes.is_empty());
+        assert!(!project.scripts.is_empty());
+        for script in project.scripts.values() {
+            Project::read_script(&assets, script).unwrap();
+        }
+    }
+
+    #[test]
     fn project_commands_drive_the_same_session_as_native_tools() {
         use serde_json::json;
         let root = Temp::new();

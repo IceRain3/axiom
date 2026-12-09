@@ -4,10 +4,6 @@ Axiom uses wgpu 24 for GPU access and winit 0.30 for desktop windows. The scene 
 
 ## Run without a model
 
-```sh
-cargo run -p axiom-render --features gpu --release --example sandbox
-```
-
 Requires a desktop graphics adapter and working graphics drivers. The example creates 2,500 moving entities, wraps them around a fixed region and draws them as colored discs. FPS in the title is measured presentation throughput, affected by vsync, GPU, drivers and window size. It is not a general engine benchmark.
 
 Controls: Space pause/resume, arrow keys pan, plus/minus zoom, Home reset, Esc exit.
@@ -43,10 +39,6 @@ No textures, meshes, depth buffer, materials, lighting, render graph, GPU profil
 
 ## 3D foundation (v0.6)
 
-```sh
-cargo run -p axiom-render --features gpu --release --example sandbox3d
-```
-
 Both backends share surface/device initialization and resize/acquisition handling. The 3D path uses glam for right-handed perspective and transform math, a persistent indexed cube mesh (24 vertices, 36 indices), one native instance buffer, a camera uniform and a depth attachment. Each instance contains a model matrix and a color. Directional diffuse/specular lighting and distance fog are implemented in WGSL; there is no PBR, shadow pass or transparency yet.
 
 Mesh3d is an optional typed ECS component named mesh3d. Its fields are translation (XYZ), rotation_y (radians), scale (positive XYZ) and color (linear RGBA; alpha currently ignored by the opaque pipeline). It is included in world checkpoints. Camera3d is an independent service. The existing 2D position and velocity remain unchanged and do not drive 3D transforms. The 3D demo animates its native mesh column at fixed simulation ticks; no general 3D physics or transform hierarchy is provided.
@@ -64,7 +56,7 @@ Initialization registers the component once per world. The command-based scene a
 
 ## v0.12 update
 
-The 3D renderer now culls instance bounds against six clip planes before upload, packs visible instances in a reused CPU vector and submits one instance upload per frame. Culling is enabled by default and can be disabled for comparison. See [performance.md](performance.md).
+The 3D renderer now culls instance bounds against six clip planes before upload, packs visible instances in a reused CPU vector and submits one instance upload per frame. Culling is enabled by default and can be disabled for comparison. See [performance.
 
 ## v0.14 update
 

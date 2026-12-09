@@ -1,16 +1,6 @@
 # Tangent-space normal maps (v0.18)
 
-Run the comparison:
-
-```sh
-cargo run -p axiom-render --features gpu --release --example scene3d -- assets assets/scenes/normal-maps.json assets/lighting/normal-maps.json --hdr
-```
-
 Both planes contain exactly two triangles, have the same base color, roughness and orientation, and differ only in the optional normal map. The right plane should appear to have tile relief. The left stays flat. G toggles normal mapping globally; J/K rotates the directional light so the simulated highlights should move. The camera starts paused with HDR enabled; use B to disable bloom if necessary. The effect changes shading only, not mesh silhouette, physics or shadow caster geometry.
-
-```sh
-cargo run -p axiom-editor --features desktop --release -- assets assets/scenes/normal-maps.json --lights assets/lighting/normal-maps.json --hdr
-```
 
 Use Normal maps to compare. The editor does not yet edit texture references in the material itself.
 

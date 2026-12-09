@@ -14,18 +14,6 @@ The host owns the engine and must only call the harness at safe boundaries. This
 
 ## Reproducible offline demonstration
 
-From the repository root, on PowerShell:
-
-```powershell
-Get-Content examples/agent/move-ship.jsonl | cargo run -p axiom-cli -- agent serve examples/agent/move-ship.json
-```
-
-On a POSIX shell:
-
-```sh
-cargo run -p axiom-cli -- agent serve examples/agent/move-ship.json < examples/agent/move-ship.jsonl
-```
-
 The example is a scripted agent, not a live LLM. The last line should contain a report with status verified, four turns and two passing checks.
 
 ## External agents
@@ -40,14 +28,6 @@ Start `axiom agent serve <config.json>` as a child process. On stdout, the harne
 After a call, another context is emitted. A denied or failed call consumes a turn and is reported to the model. A failed finish check also consumes a turn and allows repair if budget remains. At termination stdout contains type report and the complete session event log. EOF while running aborts the session.
 
 ## Live model adapter
-
-Enable the optional HTTP feature of the CLI. Configure the full Chat Completions endpoint, model name and optional API key via environment variables. Do not commit credentials. For example, with a locally running OpenAI-compatible model server on port 11434:
-
-```powershell
-$env:AXIOM_MODEL_ENDPOINT = "http://127.0.0.1:11434/v1/chat/completions"
-$env:AXIOM_MODEL = "<installed-model-name>"
-cargo run -p axiom-cli --features http -- agent run examples/agent/move-ship.json
-```
 
 For a remote provider, set its HTTPS endpoint, model and AXIOM_API_KEY using your local secret-management workflow. The endpoint must be explicitly configured by the host. The adapter sends the task, command schemas, checks and recent observations to the selected provider; use only data you are authorized to share. It requests one plain JSON decision in the assistant message content. It does not depend on provider-specific native function calling, so models that cannot reliably emit this format may fail. Native non-compatible APIs need another adapter.
 

@@ -70,7 +70,7 @@ The axiom-scene crate owns versioned authoring documents, stable document-local 
 
 ## Editor foundation
 
-The optional axiom-editor application edits Scene documents through a bounded undo/redo transaction layer. It uses egui 0.31 and the existing wgpu 24 backend: the renderer draws to a clipped viewport and a trusted overlay callback encodes the UI into the same surface. Editor dependencies are outside the engine core. The editor does not run the gameplay simulation or a model. See [editor.md](editor.md).
+The axiom-editor application is the authoring host. Its native system plugins are the window/UI, the GPU Scene View, the project service and the Builder; every editor tool (hierarchy, inspector and its sections, explorer) is a sandboxed WASM plugin from `plugins/`, driven through `project_session.*` commands. It uses egui 0.31 and the existing wgpu 24 backend. See [system-ui.md](system-ui.md) and [wasm-plugins.md](wasm-plugins.md).
 
 ## WASM extension foundation
 
@@ -84,17 +84,13 @@ No automatic schema validation, engine-wide permissions, parallel scheduler, gen
 
 The axiom-game crate turns a validated Scene and game-specific Rules into a separate native World. Document-local node IDs map to runtime entities, and physics bodies use resolved world positions. Game input advances fixed ticks, pickups are removed from the runtime world, and reset restores a checkpoint. Rendering consumes typed live transforms and groups them by asset. The optional desktop example does not depend on editor or harness. This is a small initial gameplay framework; generic gameplay scripting, audio and editor Play/Stop are not implemented.
 
-
 ## Agent-native authoring direction (v0.30)
 
 Axiom supplies native foundations rather than prescribing every game's appearance or behavior. External development agents should be interchangeable. Prefer inspectable, validated project/engine state and composable Rust extension points to a fixed catalog of game-specific actions. Human and programmatic authoring should target the same authoritative values. A future coding workflow can edit Rust plugins, WGSL shaders and project files, build and test in a host-controlled workspace, then explicitly load verified artifacts; arbitrary native execution through reflected commands is not the extension mechanism. Keep model work off the frame thread and shipping builds independent of the harness.
 
-The first live editor control slice is opt-in stdio, using the core command registry. A worker handles blocking I/O, parsing and output; the window event loop consumes one queued request at a safe boundary and applies a validated visual transaction to the same material/light/post/environment state read by the UI and renderer. It does not own another simulated world. No command processing occurs in ordinary frames without a request. Native command decoding, validation and response construction do occur at the boundary, so this is not a hard frame-time guarantee. See [live-control.md](live-control.md).
-
+`axiom-editor --control-stdio` lets a trusted local agent drive the running editor with the same JSONL protocol as `axiom serve`. A worker thread owns blocking I/O; the window thread answers each request between frames against the editor's engine, so agents use the same project commands and WASM tools as the person. It is opt-in and local, not a network service.
 
 ## Live scene authoring (v0.31)
-
-The actual Editor instance is transferred temporarily into the reflected scene service at the window request boundary, then returned before replying. Native human and external changes share a 32-entry scene history and a monotonic session revision. Batch edits stage a candidate document and commit once after validation. External writes require the observed revision and can reference only already loaded assets. No model or I/O wait on the window thread; validation and JSON result construction are bounded control work, not a frame-time guarantee. See [live-control.md](live-control.md).
 
 
 ## Core-first boundary (maintainer direction, v0.34)
@@ -105,36 +101,29 @@ The future authoring host will compose essential tools (viewport, inspector, exp
 
 Game verification now lives in axiom-game::probe, a typed, headless function returning a structured report. The optional CLI game feature registers GameProbePlugin, which reads the Scene service and supplied rules, and the desktop adapter calls the same native function with its current revision guards. This is the intended dependency direction for future system plugins: tools consume engine services rather than own the underlying simulation algorithms.
 
-
 ## Native animation control (v0.35)
 
 The animation subsystem now provides a Scene-dependent headless plugin and explicit playback commands, with read-only pose observations. Native sampling is independent of UI and retains the authored scene. This is a reusable foundation for the future default Animator system plugin, not the Animator UI itself.
-
 
 ## Native input (v0.36)
 
 axiom-input maps host-defined normalized control slots into named actions. Raw events stage values; explicit sample computes one input tick and edge flags without allocations or serialization. Game logic consumes signed axes independently of physical keys. The desktop collect example adapts WASD into this API; editor preview and older hosts can still use the legacy digital Game::step interface. The reflected InputPlugin provides the same typed state through commands. No OS-level input injection or global input hook. See [input.md](input.md).
 
-
 ## Native game audio binding (v0.37)
 
 The optional game audio module connects typed simulation observations to a prepared mixer. Live node coordinates and script events drive exclusive looping emitters and one-shot cues, and reset epochs rearm the bindings. The adapter runs independently of rendering, GUI and devices, with no serialization or allocation in valid sync or mixing. Hardware integration and persistent authoring data remain future work. See [audio.md](audio.md).
-
 
 ## Native animation blending (v0.38)
 
 The animation crate provides a typed two-clip local-space blend with independent clocks and a caller-controlled weight. Missing tracks use authored transforms. The result is a separate validated hierarchical scene, and reflected sampling does not change authoring or playback state. The API is a foundation for transitions, not a skeletal mixer or a frame scheduler. See [animation.md](animation.md).
 
-
 ## Custom mesh shading (v0.39)
 
 The native render crate accepts a bounded, CPU-validated WGSL shading extension. It preserves the built-in vertex transform, explicit camera/material bind group ABI and shadow geometry. GPU compilation prepares direct and HDR variants before publishing the pair; validation failure retains the previous pair. The built-in pair stays resident for immediate reset. Shader compilation is explicit host work, not per-frame work or a remote file command. This is a trusted fragment shading extension, not a sandbox or arbitrary render graph. See [shaders.md](shaders.md).
 
-
 ## Native render graph (v0.40)
 
 The CPU graph compiler validates single-producer logical resource versions, imported inputs, dependency cycles and bounded names/counts. It produces deterministic pass order and logical resource usage intervals. Renderer3d caches the native frame plan by shadow/HDR/bloom configuration, and dispatches actual GPU encoding in that order. Existing textures, bindings and pipelines remain host-owned; logical versions do not allocate physical resources. See [render-graph.md](render-graph.md).
-
 
 ## Engine lifecycle (v0.41)
 
@@ -226,11 +215,9 @@ Native game hooks may spawn and despawn bounded independent entities with typed 
 
 ## Native plugin contracts (v0.65)
 
-Composition selects trusted static Rust providers by stable role name and exact contract revision before creating a fresh Engine. Provider identity is distinct from the role namespace; required roles and versioned dependencies are preflighted in deterministic order. A compatible user provider can replace a default before Application sealing. Existing typed services, staged registration and lifecycle contracts remain authoritative. See [plugin-contracts.md](plugin-contracts.md) and [core-closeout.md](core-closeout.md). Tool-specific contracts and editor plugin manager are not implemented.
+Composition selects trusted static Rust providers by stable role name and exact contract revision before creating a fresh Engine. Provider identity is distinct from the role namespace; required roles and versioned dependencies are preflighted in deterministic order. A compatible user provider can replace a default before Application sealing. Existing typed services, staged registration and lifecycle contracts remain authoritative. See [plugin-contracts.md](plugin-contracts.md). Editor tool roles, their contracts and the plugin manager are described in [wasm-plugins.md](wasm-plugins.md).
 
 ## First authoring system role (v0.71)
-
-The new default axiom-editor composes the required project_session and ui roles using the existing native Composition. The project service owns one validated Project and explicit asset root; compatible UI providers register the same UiDriver and own the window/event loop. The authoring Application owns start/advance/shutdown. The default SystemUi uses egui/winit and the shared lightweight WindowSurface without 3D scene allocation. The legacy validation host is axiom-editor-legacy. No shipping game dependencies on editor/UI. See [system-ui.md](system-ui.md). Physical core acceptance is still open; authoring started at the maintainer's explicit direction.
 
 ## Authoring plugin inventory (v0.72)
 
@@ -248,7 +235,7 @@ The hierarchy revision 1 role registers a HierarchyDriver factory. Its panel rea
 
 ## Object creation catalog (v0.75)
 
-Scene and Hierarchy both enqueue one typed AddRequest in ProjectSession via a common context menu. The native UI owns the independent catalog window. An AddRequest captures the document generation and optional parent, rejecting stale project/parent references. Object creation validates a complete candidate before publishing, updates selection and invalidates revision caches. Native built-in meshes use the reserved __axiom_builtin__/ namespace through AssetStore (no project-local file writes). Project.empty_nodes is an optional backward-compatible field: explicit non-mesh nodes are skipped by the default Scene View, while old snapshots keep their legacy proxy rendering. The legacy editor rejects explicit empty-node snapshots rather than silently dropping the metadata. Canvas is a visible but unavailable category; screen-space UI runtime is not implemented.
+Scene and Hierarchy both enqueue one typed AddRequest in ProjectSession via a common context menu. The native UI owns the independent catalog window. An AddRequest captures the document generation and optional parent, rejecting stale project/parent references. Object creation validates a complete candidate before publishing, updates selection and invalidates revision caches. Native built-in meshes use the reserved __axiom_builtin__/ namespace through AssetStore (no project-local file writes). Project.empty_nodes is an optional backward-compatible field: explicit non-mesh nodes are skipped by the default Scene View, while old snapshots keep their legacy proxy rendering. Canvas is a visible but unavailable category; screen-space UI runtime is not implemented.
 
 ## Inspector and Project Explorer (v0.76)
 

@@ -10,13 +10,6 @@ Open the editor normally, edit the scene or visual settings, then use Save new p
 cargo run -p axiom-editor --features desktop --release -- assets --project edited.ascene
 ```
 
-Project reopen restores authored values, not the history or current play state. Revision resets to zero; allocated node IDs remain reserved using the saved watermark. Animation starts stopped. For noninteractive authoring tests, specify a new output file on the host command line. The final committed authoring state is written after normal window exit (not after a renderer error):
-
-```powershell
-'{"id":1,"method":"call","command":"live.edit_scene","input":{"expected_revision":0,"edits":[{"type":"add","name":"Saved sphere","asset":"materials/pbr-0-0.json","transform":{"translation":[4,2,0],"rotation":[0,0,0],"scale":1.5}}]}}' | cargo run -p axiom-editor --features desktop --release -- assets assets/scenes/materials.json --project-output demo-project.ascene --control-stdio
-cargo run -p axiom-editor --features desktop --release -- assets --project demo-project.ascene
-```
-
 Place --project-output after scene/rules/lighting/appearance/animation arguments and before trailing boolean flags. The project input form accepts its saved settings, not --hdr/--ibl overrides. A host-selected output is also supported on reopen. No remote file command, automatic overwrite, autosave or in-place project reload. Saving is explicit synchronous host I/O (at button click or after the event loop); ordinary frames do not save or serialize the project. A failed write may leave a partial new file. Check the console/status for success. Save-on-exit is opt-in and persists only committed state, even if a preview is active; a successful individual command is not disk persistence.
 
 ## Validation
@@ -38,11 +31,6 @@ Validation reports node and material counts as JSON. Roundtrip refuses an existi
 ## Standalone project player (v0.51)
 
 Project::from_scene creates an authoring snapshot with the scene, high-water mark, native rules/animation and material settings decoded from real manifests. Project::play_desktop (optional desktop feature) starts the same validated GameRuntime and opens the reusable axiom-game::desktop::DesktopGame host. The host resolves all authored asset paths (including objects restored by reset), validates material overrides before opening the window, and applies the saved camera, culling, lighting, local-light enable flag, environment, HDR/bloom, shadow enable and normal-mapping settings to Renderer3d. Render objects come from the authoritative simulation and compiled transform pose. The standalone player does not require the editor, LLM or network.
-
-```powershell
-cargo run -p axiom-project --features desktop --release --example play_project
-cargo run -p axiom-project --features desktop --release --example play_project -- assets edited.ascene
-```
 
 With no arguments the example constructs the bundled Gate project in memory. WASD moves, Space pauses, R resets, Escape exits. Saved projects may omit game rules: the native runtime starts without a predefined player, objective or physics bodies. The saved authoring camera is used as the current static game view; a gameplay camera controller is future work. Audio-device output is not yet attached to this window. Startup currently validates assets, then loads the used bundles again into the desktop host; this is bounded setup I/O, not frame-loop work. Tests verify manifest defaults and mapping of visual settings without GPU. Hardware verification remains necessary.
 

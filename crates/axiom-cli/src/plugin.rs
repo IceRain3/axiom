@@ -310,15 +310,15 @@ fn scaffold(dir: &Path, id: &str) -> CliResult<Value> {
     if dir.exists() && std::fs::read_dir(dir)?.next().is_some() {
         return Err(format!("{} is not empty", dir.display()).into());
     }
+    let workspace = dir
+        .parent()
+        .map(|parent| parent.join("Cargo.toml"))
+        .filter(|path| {
+            std::fs::read_to_string(path).is_ok_and(|text| text.contains("[workspace]"))
+        });
     std::fs::create_dir_all(dir.join("src"))?;
-    let sdk = match find_sdk() {
-        Some(path) => format!("{{ path = {:?} }}", path.display().to_string()),
-        None => "{ git = \"https://github.com/IceRain3/axiom\" }".into(),
-    };
-    std::fs::write(
-        dir.join("Cargo.toml"),
-        format!(
-            r#"[package]
+    let package = format!(
+        r#"[package]
 name = "{id}"
 version = "0.1.0"
 edition = "2021"
@@ -326,7 +326,18 @@ publish = false
 
 [lib]
 crate-type = ["cdylib", "rlib"]
-
+"#
+    );
+    let cargo_toml = match &workspace {
+        // A member of the plugin workspace shares its SDK path and profile.
+        Some(_) => format!("{package}\n[dependencies]\naxiom-plugin-sdk.workspace = true\n"),
+        None => {
+            let sdk = match find_sdk() {
+                Some(path) => format!("{{ path = {:?} }}", path.display().to_string()),
+                None => "{ git = \"https://github.com/IceRain3/axiom\" }".into(),
+            };
+            format!(
+                r#"{package}
 [dependencies]
 axiom-plugin-sdk = {sdk}
 
@@ -340,8 +351,13 @@ codegen-units = 1
 panic = "abort"
 strip = true
 "#
-        ),
-    )?;
+            )
+        }
+    };
+    std::fs::write(dir.join("Cargo.toml"), cargo_toml)?;
+    if let Some(path) = &workspace {
+        add_member(path, dir)?;
+    }
     std::fs::write(
         dir.join(MANIFEST_FILE),
         serde_json::to_string_pretty(&json!({
@@ -405,9 +421,88 @@ mod tests {
 }
 "#,
     )?;
+    let next = match &workspace {
+        Some(path) => format!(
+            "axiom plugin build-all {}",
+            path.parent().unwrap_or(Path::new(".")).display()
+        ),
+        None => format!("axiom plugin build {} plugins", dir.display()),
+    };
     Ok(json!({
         "created": dir.display().to_string(),
         "id": id,
-        "next": format!("axiom plugin build {} plugins", dir.display()),
+        "workspace_member": workspace.is_some(),
+        "next": next,
     }))
+}
+
+/// Append the new crate to `members = [...]` of the plugin workspace.
+fn add_member(workspace: &Path, dir: &Path) -> CliResult<()> {
+    let name = dir
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or("plugin directory needs a UTF-8 name")?;
+    let text = std::fs::read_to_string(workspace)?;
+    let start = text
+        .find("members")
+        .and_then(|members| text[members..].find('[').map(|open| members + open))
+        .ok_or("workspace Cargo.toml has no members list")?;
+    let end = text[start..]
+        .find(']')
+        .map(|close| start + close)
+        .ok_or("unterminated members list")?;
+    let list = &text[start + 1..end];
+    if list.contains(&format!("\"{name}\"")) {
+        return Ok(());
+    }
+    let trimmed = list.trim_end();
+    let separator = if trimmed.trim().is_empty() || trimmed.ends_with(',') {
+        ""
+    } else {
+        ","
+    };
+    let updated = format!(
+        "{}{}{separator}\n    \"{name}\",\n{}",
+        &text[..start + 1],
+        trimmed,
+        &text[end..]
+    );
+    std::fs::write(workspace, updated)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn new_plugins_join_an_existing_workspace() {
+        let root = std::env::temp_dir().join(format!("axiom-scaffold-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(
+            root.join("Cargo.toml"),
+            "[workspace]\nmembers = [\n    \"a\",\n]\n",
+        )
+        .unwrap();
+        let result = scaffold(&root.join("my_tool"), "my_tool").unwrap();
+        assert_eq!(result["workspace_member"], true);
+        let workspace = std::fs::read_to_string(root.join("Cargo.toml")).unwrap();
+        assert!(
+            workspace.contains("\"a\",") && workspace.contains("\"my_tool\","),
+            "{workspace}"
+        );
+        let manifest = std::fs::read_to_string(root.join("my_tool/Cargo.toml")).unwrap();
+        assert!(manifest.contains("axiom-plugin-sdk.workspace = true"));
+        assert!(!manifest.contains("[workspace]"));
+        assert!(root.join("my_tool/axiom-plugin.json").is_file());
+        // Adding again is a no-op; a non-empty directory is refused.
+        add_member(&root.join("Cargo.toml"), &root.join("my_tool")).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(root.join("Cargo.toml")).unwrap(),
+            workspace
+        );
+        assert!(scaffold(&root.join("my_tool"), "my_tool").is_err());
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

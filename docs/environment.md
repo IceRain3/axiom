@@ -1,16 +1,6 @@
 # Studio environment lighting (v0.17)
 
-Run the controlled comparison:
-
-```sh
-cargo run -p axiom-render --features gpu --release --example scene3d -- assets assets/scenes/studio.json assets/lighting/studio.json --ibl
-```
-
 Left to right: polished metal (roughness 0.08), satin metal (0.38), rough metal (0.85), dielectric reference (0.38). The camera starts paused, HDR on and bloom off. A weak directional light remains so E can isolate the difference between the environment and previous constant ambient model. N/M rotate the environment by 15 degrees; highlights should move without moving the objects or directional light. Rough metal should show broader, less distinct reflections than polished metal. Home resets. This is a controlled comparison, not a photograph or a screenshot of the expected result.
-
-```sh
-cargo run -p axiom-editor --features desktop --release -- assets assets/scenes/studio.json --lights assets/lighting/studio.json --ibl
-```
 
 The toolbar provides IBL enable, intensity and rotation controls. Existing calls keep IBL disabled unless enabled by the host. --ibl initially enables HDR and disables bloom in both tools. These settings are host-owned and not persisted in the scene.
 

@@ -6,10 +6,6 @@ FramePlan builds and compiles the current built-in pass set. Renderer3d caches t
 
 ## GPU verification
 
-```powershell
-cargo run -p axiom-render --features gpu --release --example scene3d -- assets assets/scenes/materials.json --shader assets/shaders/toon.wgsl
-```
-
 The example prints its executed graph and post draw count on the first rendered frame and when the effective pass set changes. T toggles shadows, H toggles HDR, B toggles bloom. F5/F6 still reload/reset the shader. Initial graph: shadow -> opaque -> overlay (0 post draws). H with bloom enabled: shadow -> opaque -> bloom_extract -> bloom_horizontal -> bloom_vertical -> composite -> overlay (4 post draws). B: shadow -> opaque -> composite -> overlay (1 post draw). T removes shadow. The overlay boundary is counted as a logical pass, not an actual draw. The same geometry, shading, post and overlay behavior is intended; GPU output and performance require hardware verification. CPU tests cover dependency resolution, resource intervals, rejection, all valid frame variants and zero bloom strength.
 
 ## Native render extensions (v0.49)

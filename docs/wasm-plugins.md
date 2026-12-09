@@ -16,24 +16,25 @@ WASM plugins reach the engine only through commands. They do not get typed nativ
 
 ```sh
 rustup target add wasm32-unknown-unknown
-cargo run -p axiom-cli -- plugin build examples/plugins/counter plugins
-cargo run -p axiom-cli -- plugin approve plugins counter_basic
-cargo run -p axiom-cli -- plugin check plugins/counter_basic
-echo '{"id":1,"method":"call","command":"counter.add","input":{"amount":2}}' | cargo run -p axiom-cli -- --plugins plugins serve
+cargo run -p axiom-cli -- plugin build-all plugins          # build every plugin in place
+cargo run -p axiom-cli -- plugin check plugins/state_graph  # manifest, ABI, contract tests
+echo '{"id":1,"method":"call","command":"state_graph.add_state","input":{"name":"Idle"}}' | cargo run -p axiom-cli -- --plugins plugins serve
 ```
 
-New plugin: `axiom plugin new my_tool my_tool`, edit `my_tool/src/lib.rs`, then `axiom plugin build my_tool plugins`. The editor (`axiom-editor`) loads `./plugins` at start.
+New plugin: `axiom plugin new plugins/my_tool my_tool` (joins the `plugins/` workspace), edit it, then `axiom plugin build-all plugins`. The editor loads `./plugins` at start; **Перезагрузить изменённые** in Settings applies rebuilt modules without restarting.
 
 ## Directory layout
 
 ```
 plugins/
+  Cargo.toml                workspace of plugin crates (excluded from the engine workspace)
   axiom-plugins.json        host config: approvals, provider selection, disabled ids
-  counter_basic/
+  hierarchy_tree/
+    Cargo.toml, src/        plugin source
     axiom-plugin.json       manifest
-    plugin.wasm             module
+    plugin.wasm             built module (git-ignored; `axiom plugin build-all`)
 contracts/
-  counter.v1.json           role contract (also searched in plugins/contracts)
+  hierarchy_view.v1.json    role contracts (also searched in plugins/contracts)
 ```
 
 ## Manifest (`axiom-plugin.json`)
@@ -41,12 +42,12 @@ contracts/
 ```json
 {
   "abi": 1,
-  "id": "counter_basic",
+  "id": "my_tool",
   "version": "0.1.0",
   "name": "Counter",
   "description": "…",
   "module": "plugin.wasm",
-  "role": { "name": "counter", "revision": 1 },
+  "role": { "name": "inspector_view", "revision": 1 },
   "requires": ["world"],
   "capabilities": ["observe:world.*", "data"],
   "limits": { "fuel": 200000000, "memory_mb": 64 },
@@ -67,8 +68,8 @@ contracts/
 
 ```json
 {
-  "approved": { "counter_basic": ["observe:world.*", "data"] },
-  "select":   { "counter": "counter_basic" },
+  "approved": { "my_tool": ["call:project_session.*", "data"] },
+  "select":   { "inspector_view": "my_tool" },
   "disabled": ["old_tool"]
 }
 ```
@@ -132,7 +133,7 @@ A plugin with the `data` capability owns one block `{"schema": data_schema, "val
 
 ```json
 {
-  "role": "counter", "revision": 1,
+  "role": "my_role", "revision": 1,
   "commands": [{"name": "add", "access": "write"}, {"name": "value", "access": "read"}],
   "tests": [{"name": "adds", "steps": [
     {"command": "add", "input": {"amount": 4}, "expect": {"equals": {"": 4}}},
@@ -149,13 +150,13 @@ A plugin declares panels in `describe` and implements two commands: `ui_panel` (
 
 ### Settings → Plugins
 
-The editor's plugin page lists the built-in system plugins and, for each, whether it is replaced by a WASM plugin, replaceable (and by which role) or native-only. Below them it lists WASM plugins with state, the reason a plugin was skipped or faulted, requested rights, an on/off switch, an **Разрешить** button for unapproved rights, toggles for extension panels and **Перезагрузить изменённые** for hot reload. Switching and approving edit `plugins/axiom-plugins.json` and take effect after a restart; hot reload applies immediately.
+The editor's plugin page lists the native system plugins (and why each must stay native), the plugin that provides each editor tool role, and then all WASM plugins with state, the reason a plugin was skipped or faulted, requested rights, an on/off switch, an **Разрешить** button for unapproved rights, toggles for extension panels and **Перезагрузить изменённые** for hot reload. Switching and approving edit `plugins/axiom-plugins.json` and take effect after a restart; hot reload applies immediately.
 
-Graphs are drawn and edited by the host: nodes with input and output pins, bezier edges, panning, dragging and wiring. The plugin owns the model and receives `"<graph>:connect"`, `":disconnect"`, `":move"`, `":select"` and `":delete"` events (`ui::graph_action` parses them). One widget serves animator state machines, shader graphs and block programming. Agents can read the same tree and send the same events, or use the plugin's own commands. See `examples/plugins/state_graph`.
+Graphs are drawn and edited by the host: nodes with input and output pins, bezier edges, panning, dragging and wiring. The plugin owns the model and receives `"<graph>:connect"`, `":disconnect"`, `":move"`, `":select"` and `":delete"` events (`ui::graph_action` parses them). One widget serves animator state machines, shader graphs and block programming. Agents can read the same tree and send the same events, or use the plugin's own commands. See `plugins/state_graph`.
 
-## Replacing editor tools
+## Editor tools
 
-The editor's system plugins stay native and compiled in; they are the defaults. Each tool role below can be provided by a WASM plugin instead. When an approved plugin with that role is active, the editor draws it in place of the native view; disable or remove it to get the built-in view back. Settings → Plugins shows which provider each role uses.
+The editor compiles in only the system plugins that need native access: `ui` (window and event loop), `scene_view` (GPU), `project_session` (the project) and `builder` (file and process access for packaging). Every editor tool is a WASM plugin for one of the roles below, loaded from `plugins/`. A tab or section whose role has no active plugin shows which role to install. Settings → Plugins shows the provider of each role.
 
 | Tool role | Replaces | Where | `ui_panel` context | Example |
 | --- | --- | --- | --- | --- |
@@ -167,7 +168,7 @@ The editor's system plugins stay native and compiled in; they are the defaults. 
 | `script_section` | scripts | Inspector section | `project_session.script` | `script_basic` |
 | `material_section` | materials | Inspector section | `project_session.material` | `material_basic` |
 
-Contracts are in `contracts/<role>.v1.json`. Section providers are drawn by the native Inspector in place of the matching section; an `inspector_view` provider replaces the whole Inspector. Native-only roles: `ui` (owns the window and event loop), `scene_view` (draws on the GPU), `project_session` (owns the project) and `builder` (needs file and process access, which the sandbox does not grant).
+Contracts are in `contracts/<role>.v1.json`. The Inspector tab is the `inspector_view` provider followed by the section providers for the selected object; section providers show their own add actions (for example, add a collider or create a script).
 
 The editor calls `ui_panel` with `{"panel": ..., "context": <context command result>}` before each frame, because read commands cannot query the engine themselves. Edits go through `ui_event`, where the plugin calls engine commands allowed by its capabilities.
 

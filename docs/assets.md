@@ -2,10 +2,6 @@
 
 A native Rust CPU importer and cache, independent of graphics, physics and models. OBJ parsing uses tobj; image decoding uses image with PNG, JPEG and PNM enabled. The included pyramid and checker texture are original project assets.
 
-```sh
-cargo run -p axiom-render --features gpu --release --example asset3d
-```
-
 The example displays 25 instances of a textured pyramid. Existing 2D, cube and physics examples remain available. Space pauses rotation, arrows orbit/zoom, +/- zoom, Home resets and Esc exits.
 
 ## Import your own asset
@@ -17,10 +13,6 @@ Export a triangulated OBJ with vertex normals and UV coordinates. Do not include
 ```
 
 All paths are relative to the supplied asset root, not to the manifest directory.
-
-```sh
-cargo run -p axiom-render --features gpu --release --example asset3d -- assets custom.json
-```
 
 The demo uses the material tint as the instance color. The renderer samples the texture in sRGB format, applies basic directional lighting, and ignores alpha (opaque pass). OBJ groups are merged into one indexed mesh. UV V is flipped on import.
 

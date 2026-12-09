@@ -21,10 +21,6 @@ The shader uses Cook-Torrance direct lighting with GGX distribution, Schlick-GGX
 
 ## Gallery
 
-```sh
-cargo run -p axiom-render --features gpu --release --example scene3d -- assets assets/scenes/materials.json
-```
-
 Nine original smooth UV spheres compare metallic 0/0.5/1 across columns and roughness 0.1/0.4/0.85 across rows. The camera orbits; Space pauses, arrows orbit/zoom, J/K rotates the light direction, I/O increases/decreases intensity, Home resets and Esc exits. Open the same scene in the editor to inspect nodes and their asset references. Material edits currently require editing the JSON manifest and restarting; no live material editing.
 
 Unit tests validate parameters and import one gallery bundle. A CPU-only Naga test parses and validates the actual WGSL module; actual GPU pipeline creation and visual output still require hardware testing.

@@ -1326,7 +1326,7 @@ mod tests {
 
     /// End-to-end with real modules: set AXIOM_TEST_PLUGINS to a directory
     /// with installed hierarchy_tree, inspector_basic, file_list and
-    /// camera_basic plugins (CI builds them from examples/plugins).
+    /// camera_basic plugins (CI builds them in plugins/).
     #[test]
     fn wasm_tools_replace_native_views_and_edit_the_project() {
         use crate::object_catalog::ObjectType;

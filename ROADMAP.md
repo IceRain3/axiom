@@ -24,6 +24,9 @@ The roster, replacement contracts and lifecycle policy are planned, not implemen
 - [x] Replaceable editor tools: `hierarchy_view` role with project commands, host-drawn tree and WASM example (pilot)
 - [x] Same pattern for inspector, explorer and the camera, collider, script and material sections; plugin management in Settings
 - [x] WASM examples for the collider, script and material sections
+- [x] Editor tools are WASM only; the native host keeps ui, scene_view, project_session and builder
+- [x] `axiom-editor --control-stdio` drives the running editor; the legacy editor was removed
+- [x] Demos removed: one template scene in assets/Templates, test fixtures in testdata/, `axiom plugin build-all`
 - [ ] Optional wasmtime backend if interpreter performance becomes a measured limit
 
 ## Foundation
@@ -82,7 +85,7 @@ The roster, replacement contracts and lifecycle policy are planned, not implemen
 - [x] Graph-driven GPU rendering verified on RTX 5070; all 173 local tests passed
 - [x] Explicit native Application lifecycle, ordered plugin hooks, bounded fixed updates, pause and reverse cleanup; input/world integration
 - [x] v0.41 three-platform CI passed; Windows CI ran 180 all-feature tests
-- [x] Core readiness review of key native boundaries; see [review](docs/core-readiness.md)
+- [x] Core readiness review of key native boundaries; see review
 - [ ] Verify v0.42 native project model and headless asset-aware validation on all platforms
 - [ ] Verify lifecycle example on local hardware and complete integrated core acceptance before authoring-system plugin work
 - [ ] Multi-session lifecycle, durable history and asynchronous frame-safe transport
@@ -271,14 +274,14 @@ The roster, replacement contracts and lifecycle policy are planned, not implemen
 
 ## Core closeout (agreed after v0.64)
 
-See [core-closeout.md](docs/core-closeout.md) for the finite v0.65–v0.70 plan, evidence gates and deferred features. Version numbers are targets, not proof of acceptance.
+See core-closeout.md for the finite v0.65–v0.70 plan, evidence gates and deferred features. Version numbers are targets, not proof of acceptance.
 
 - [x] v0.65 implementation: native role selection/replacement, exact revisions, dependency ordering and preflight; CI still required.
 - [x] v0.66 implementation: align project validation with game animation restrictions, validate host-declared assets before lifecycle start, reject invalid cross-contract state on save, reject input mutation after shutdown; CI required.
 - [x] v0.67 implementation: shared CPU validation for native/imported geometry and material bundles before GPU allocation, explicit decoded and GPU mesh payload counters; CI and GPU acceptance required.
 - [x] v0.68 implementation: bounded release distributions for ECS joins, physics/contact scaling, native visual extraction and asset decode/unload; CI runs the benchmark. Hardware GPU, allocation and local baseline measurements remain unverified.
 - [x] v0.69 implementation: explicit native arena project/asset paths, custom status plugin, dependency audit and release package smoke outside the checkout on all three CI platforms; physical desktop playback still required.
-- [ ] v0.70 Core Ready audit and hardware acceptance: [final checklist](docs/core-acceptance.md). Pinned Rust and committed generated Cargo.lock are staged; exact locked CI and physical acceptance still required.
+- [ ] v0.70 Core Ready audit and hardware acceptance: final checklist. Pinned Rust and committed generated Cargo.lock are staged; exact locked CI and physical acceptance still required.
 
 ## Authoring phase (maintainer-approved start)
 

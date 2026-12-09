@@ -4,12 +4,6 @@ The axiom-scene crate provides a versioned authoring document, independent of GP
 
 ## Run
 
-```sh
-cargo run -p axiom-render --features gpu --release --example scene3d
-cargo run -p axiom-cli --features scene -- scene validate assets/scenes/demo.json
-cargo run -p axiom-cli --features scene -- scene roundtrip assets/scenes/demo.json my-scene.json
-```
-
 The viewer opens the bundled 32-node scene (two groups and 30 visible child nodes using pyramid and octahedron meshes). Space pauses the camera orbit, arrows and +/- adjust the view, Home resets and Esc exits. To open another document, pass `-- <asset-root> <scene-file>` to the scene3d example. The roundtrip command writes a new file only and refuses to overwrite an existing file; it is not crash-atomic saving.
 
 ## Command API

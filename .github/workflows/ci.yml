@@ -27,123 +27,54 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y libasound2-dev libudev-dev
       - run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
       - run: cargo test --locked --workspace --all-features
-      - run: cargo build --locked --workspace --all-features --examples
       - run: cargo build --locked -p axiom-editor --features desktop
-      - name: Build and verify example WASM plugins
+      - name: Build and verify WASM plugins
         if: runner.os == 'Linux'
         shell: bash
         run: |
           set -euo pipefail
           rustup target add wasm32-unknown-unknown --toolchain 1.100.1
-          (cd examples/plugins && cargo fmt --all --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked)
-          (cd examples/plugins && cargo build --locked --release --target wasm32-unknown-unknown)
+          (cd plugins && cargo fmt --all --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked)
           cargo build --locked -p axiom-cli
-          plugins="$RUNNER_TEMP/plugins"
-          ./target/debug/axiom plugin build examples/plugins/counter "$plugins"
-          ./target/debug/axiom plugin build examples/plugins/state_graph "$plugins"
-          ./target/debug/axiom plugin check "$plugins/counter_basic"
-          ./target/debug/axiom plugin check "$plugins/state_graph"
-          for tool in hierarchy_tree inspector_basic file_list camera_basic collider_basic script_basic material_basic; do
-            ./target/debug/axiom plugin build "examples/plugins/$tool" "$plugins"
-            ./target/debug/axiom plugin check "$plugins/$tool"
+          ./target/debug/axiom plugin build-all plugins
+          for manifest in plugins/*/axiom-plugin.json; do
+            ./target/debug/axiom plugin check "$(dirname "$manifest")"
           done
-          AXIOM_TEST_PLUGINS="$plugins" cargo test --locked -p axiom-editor --features desktop wasm_tools
-          ./target/debug/axiom plugin approve "$plugins" counter_basic
-          ./target/debug/axiom plugin approve "$plugins" state_graph
           printf '%s\n' \
-            '{"id":1,"method":"call","command":"counter.add","input":{"amount":2}}' \
-            '{"id":2,"method":"call","command":"state_graph.add_state","input":{"name":"Idle"}}' \
-            '{"id":3,"method":"observe","command":"wasm.plugins","input":{}}' \
-            | ./target/debug/axiom --plugins "$plugins" serve > "$RUNNER_TEMP/plugins.jsonl"
+            '{"id":1,"method":"call","command":"state_graph.add_state","input":{"name":"Idle"}}' \
+            '{"id":2,"method":"observe","command":"wasm.plugins","input":{}}' \
+            | ./target/debug/axiom --plugins plugins serve > "$RUNNER_TEMP/plugins.jsonl"
           cat "$RUNNER_TEMP/plugins.jsonl"
-          grep -q '"id":1,"result":2' "$RUNNER_TEMP/plugins.jsonl"
-          grep -q '"id":2,"result":"s1"' "$RUNNER_TEMP/plugins.jsonl"
-      - run: cargo run --locked -p axiom-project --features verification --release --example verify_core
-      - run: cargo run --locked -p axiom-project --release --example native_arena
-      - run: cargo run --locked -p axiom-project --release --example core_bench
-      - name: Build and verify Orb Run Windows executable
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          cargo build --locked -p axiom-project --features desktop --release --example orb_run
-          if ($LASTEXITCODE -ne 0) { throw "Orb Run build failed" }
-          $package = Join-Path $env:RUNNER_TEMP "axiom-orb-run"
-          New-Item -ItemType Directory -Force $package | Out-Null
-          Copy-Item target/release/examples/orb_run.exe (Join-Path $package "orb_run.exe")
-          Copy-Item LICENSE-MIT, LICENSE-APACHE $package
-          Push-Location $package
-          try {
-            .\orb_run.exe --verify
-            if ($LASTEXITCODE -ne 0) { throw "Orb Run standalone verification failed" }
-          } finally {
-            Pop-Location
-          }
-      - name: Upload Orb Run Windows executable
-        if: runner.os == 'Windows'
-        uses: actions/upload-artifact@v4
-        with:
-          name: orb-run-Windows
-          path: ${{ runner.temp }}/axiom-orb-run
-          if-no-files-found: error
+          grep -q '"id":1,"result":"s1"' "$RUNNER_TEMP/plugins.jsonl"
+          AXIOM_TEST_PLUGINS="$PWD/plugins" cargo test --locked -p axiom-editor --features desktop wasm_tools
       - name: Audit standalone game dependencies
         shell: pwsh
         run: |
           $headless = cargo tree --locked -p axiom-project --no-default-features -e normal,dev --prefix none --format "{p}"
           if ($LASTEXITCODE -ne 0) { throw "headless dependency audit failed" }
           $headless | Write-Output
-          if ($headless -match '^(axiom-editor|axiom-harness|axiom-cli|wgpu|winit|egui|cpal|gilrs|reqwest|ureq)( |$)') { throw "unexpected headless game dependency" }
+          if ($headless -match '^(axiom-editor|axiom-harness|axiom-cli|axiom-wasm|wgpu|winit|egui|cpal|gilrs|reqwest|ureq)( |$)') { throw "unexpected headless game dependency" }
           $desktop = cargo tree --locked -p axiom-project --features desktop -e normal,dev --prefix none --format "{p}"
           if ($LASTEXITCODE -ne 0) { throw "desktop dependency audit failed" }
           $desktop | Write-Output
-          if ($desktop -match '^(axiom-editor|axiom-harness|axiom-cli|egui|reqwest|ureq)( |$)') { throw "unexpected desktop game dependency" }
-      - name: Verify standalone release package outside checkout
+          if ($desktop -match '^(axiom-editor|axiom-harness|axiom-cli|axiom-wasm|egui|reqwest|ureq)( |$)') { throw "unexpected desktop game dependency" }
+      - name: Verify the template as a standalone game outside the checkout
         shell: pwsh
         run: |
+          cargo build --locked -p axiom-project --features desktop --release --bin axiom-player
+          if ($LASTEXITCODE -ne 0) { throw "player build failed" }
           $source = (Get-Location).Path
-          $package = Join-Path $env:RUNNER_TEMP "axiom-native-arena"
-          $binary = if ($IsWindows) { "native_arena.exe" } else { "native_arena" }
-          New-Item -ItemType Directory -Force (Join-Path $package "assets/models"), (Join-Path $package "assets/textures") | Out-Null
-          foreach ($file in @("demo-alt.json", "models/octahedron.obj", "textures/checker.ppm")) {
-            Copy-Item (Join-Path $source "assets/$file") (Join-Path $package "assets/$file")
-          }
-          foreach ($license in @("LICENSE-MIT", "LICENSE-APACHE")) {
-            Copy-Item (Join-Path $source $license) (Join-Path $package $license)
-          }
-          cargo build --locked -p axiom-project --release --example native_arena
-          if ($LASTEXITCODE -ne 0) { throw "headless build failed" }
-          Copy-Item (Join-Path $source "target/release/examples/$binary") (Join-Path $package $binary)
+          $package = Join-Path $env:RUNNER_TEMP "axiom-template-game"
+          New-Item -ItemType Directory -Force (Join-Path $package "assets") | Out-Null
+          $binary = if ($IsWindows) { "axiom-player.exe" } else { "axiom-player" }
+          Copy-Item (Join-Path $source "target/release/$binary") (Join-Path $package $binary)
+          Copy-Item (Join-Path $source "assets/Templates/orb-run-scripted.ascene") (Join-Path $package "project.ascene")
+          Copy-Item -Recurse (Join-Path $source "assets/Scripts") (Join-Path $package "assets/Scripts")
           Push-Location $package
           try {
-            & (Join-Path $package $binary) --assets assets --write-project arena.axiom.json
-            if ($LASTEXITCODE -ne 0) { throw "project creation failed" }
-            & (Join-Path $package $binary) --assets assets --project arena.axiom.json
-            if ($LASTEXITCODE -ne 0) { throw "headless standalone smoke failed" }
-          } finally {
-            Pop-Location
-          }
-          cargo build --locked -p axiom-project --features desktop --release --example native_arena
-          if ($LASTEXITCODE -ne 0) { throw "desktop build failed" }
-          Copy-Item -Force (Join-Path $source "target/release/examples/$binary") (Join-Path $package $binary)
-          Push-Location $package
-          try {
-            & (Join-Path $package $binary) --assets assets --project arena.axiom.json
-            if ($LASTEXITCODE -ne 0) { throw "desktop-enabled standalone smoke failed" }
+            & (Join-Path $package $binary) --verify
+            if ($LASTEXITCODE -ne 0) { throw "standalone template verification failed" }
           } finally {
             Pop-Location
           }
       - run: git diff --exit-code -- Cargo.lock
-      - name: Upload native game package
-        id: package_upload
-        uses: actions/upload-artifact@v4
-        continue-on-error: true
-        with:
-          name: native-arena-${{ runner.os }}
-          path: ${{ runner.temp }}/axiom-native-arena
-          if-no-files-found: error
-      - name: Retry native game artifact upload
-        if: steps.package_upload.outcome == 'failure'
-        uses: actions/upload-artifact@v4
-        with:
-          name: native-arena-retry-${{ runner.os }}
-          path: ${{ runner.temp }}/axiom-native-arena
-          if-no-files-found: error

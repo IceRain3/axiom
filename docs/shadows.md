@@ -1,17 +1,5 @@
 # Directional shadow mapping (v0.14)
 
-Run the receiver scene:
-
-```sh
-cargo run -p axiom-render --features gpu --release --example scene3d -- assets assets/scenes/shadows.json
-```
-
-The scene contains a floor, four PBR spheres and a legacy pyramid. T toggles shadows; J/K rotates the light, I/O changes intensity, Space pauses camera motion, arrows orbit/zoom and Home resets camera and light. The scene viewer enables shadows by default. To inspect the same scene in the editor:
-
-```sh
-cargo run -p axiom-editor --features desktop --release -- assets assets/scenes/shadows.json
-```
-
 Enable the Shadows checkbox. Stats reports shadow draw calls and shadow instance payload bytes separately from opaque-pass counts.
 
 ## Rendering

@@ -4,11 +4,6 @@ Axiom supports a single directional light and up to eight local point or spot li
 
 ## Gallery
 
-```sh
-cargo run -p axiom-render --features gpu --release --example scene3d -- assets assets/scenes/shadows.json assets/lighting/gallery.json
-cargo run -p axiom-editor --features desktop --release -- assets assets/scenes/shadows.json --lights assets/lighting/gallery.json
-```
-
 The supplied rig contains blue and red point lights and a downward green spotlight with low directional intensity. L toggles local lights in the viewer, T toggles directional shadows, J/K rotates the directional light, I/O changes directional intensity, Space pauses the camera. The editor offers a Local lights checkbox for a loaded rig; use Shadows for directional shadows. The rig is loaded independently of the scene and is not changed by saving a scene. Existing invocation syntax without a rig is unchanged.
 
 ## Native API

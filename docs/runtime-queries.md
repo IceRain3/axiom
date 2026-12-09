@@ -40,11 +40,6 @@ Existing storage, reflected queries, system registration, fixed ticks and
 checkpoints remain compatible. This is a two-column primitive, not an archetype
 ECS, arbitrary query planner or parallel scheduler.
 
-```powershell
-cargo test -p axiom-runtime
-cargo run -p axiom-runtime --release --example query_bench
-```
-
 Tests cover sparse and nonaligned dense columns, swap removal, despawn, empty
 joins, disjoint mutable access, type mismatch, native system execution and
 checkpoint rollback. Benchmark results must be measured on actual hardware.

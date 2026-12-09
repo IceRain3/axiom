@@ -6,23 +6,11 @@ Bloom extracts pixels above a scene-linear peak RGB threshold (default 1), downs
 
 ## Clear visual comparison
 
-```sh
-cargo run -p axiom-render --features gpu --release --example scene3d -- assets assets/scenes/bloom.json --hdr
-```
-
 The camera begins paused facing a row of three emissive spheres (blue, orange, green) and an ordinary matte reference. Directional shadows begin disabled for this demo. B switches the halo on/off (HDR must be ON). H switches HDR on/off; U increases exposure, Y decreases it in half-stop steps. Home resets the initial settings, Space toggles orbit. The title displays HDR, bloom, exposure and local light status. Emissive objects should remain bright even with bloom off, but the halo should disappear. The ordinary sphere should not produce a strong halo at default exposure. Emissive materials do not illuminate other objects.
-
-```sh
-cargo run -p axiom-editor --features desktop --release -- assets assets/scenes/bloom.json --hdr
-```
 
 The editor has HDR and Bloom toggles and EV control when HDR is enabled. These are host rendering settings, not scene document properties. Save As does not serialize them.
 
 ## Isolating local lights
-
-```sh
-cargo run -p axiom-render --features gpu --release --example scene3d -- assets assets/scenes/shadows.json assets/lighting/gallery.json
-```
 
 Pause with Space and use 1 (blue point), 2 (red point), 3 (green spot), 0 (all), L (off/on). The title reports the selected local lights. The directional light remains active; O reduces its intensity. These controls are only in the scene viewer.
 
