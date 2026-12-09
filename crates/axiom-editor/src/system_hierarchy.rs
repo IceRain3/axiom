@@ -4,7 +4,6 @@ use crate::shell::{ProjectSession, PROJECT_REVISION, PROJECT_ROLE};
 use axiom_core::{Plugin, PluginContext, Provider, Requirement, Result};
 use axiom_scene::Scene;
 use std::collections::BTreeSet;
-use std::sync::Arc;
 
 pub const HIERARCHY_ROLE: &str = "hierarchy";
 pub const HIERARCHY_REVISION: u32 = 2;
@@ -147,7 +146,7 @@ impl HierarchyView for Hierarchy {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 let (_, root_drop) = ui.dnd_drop_zone::<HierarchyDrag, _>(
-                    egui::Frame::group(ui.style()).inner_margin(egui::Margin::same(3.0)),
+                    egui::Frame::group(ui.style()).inner_margin(egui::Margin::same(3)),
                     |ui| {
                         ui.set_min_width(ui.available_width());
                         ui.label("Scene  ·  Drop here to unparent");
@@ -166,7 +165,7 @@ impl HierarchyView for Hierarchy {
                         revision: session.revision(),
                     };
                     let (_, row_drop) = ui.dnd_drop_zone::<HierarchyDrag, _>(
-                        egui::Frame::default().inner_margin(egui::Margin::same(1.0)),
+                        egui::Frame::default().inner_margin(egui::Margin::same(1)),
                         |ui| {
                             ui.dnd_drag_source(
                                 ui.id().with(("hierarchy_node_drag", id)),

@@ -992,21 +992,17 @@ mod tests {
         let root = Temp::new();
         let mut session = ProjectSession::new(&root.0).unwrap();
         session.request_add_object(None);
-        let a = session
-            .add_object(session.take_add_request().unwrap(), ObjectType::Empty)
-            .unwrap();
+        let request = session.take_add_request().unwrap();
+        let a = session.add_object(request, ObjectType::Empty).unwrap();
         session.request_add_object(None);
-        let b = session
-            .add_object(session.take_add_request().unwrap(), ObjectType::Empty)
-            .unwrap();
+        let request = session.take_add_request().unwrap();
+        let b = session.add_object(request, ObjectType::Empty).unwrap();
         session.request_add_object(Some(a));
-        let child = session
-            .add_object(session.take_add_request().unwrap(), ObjectType::Empty)
-            .unwrap();
+        let request = session.take_add_request().unwrap();
+        let child = session.add_object(request, ObjectType::Empty).unwrap();
         session.request_add_object(Some(child));
-        let leaf = session
-            .add_object(session.take_add_request().unwrap(), ObjectType::Empty)
-            .unwrap();
+        let request = session.take_add_request().unwrap();
+        let leaf = session.add_object(request, ObjectType::Empty).unwrap();
         session
             .edit_node(
                 a,
