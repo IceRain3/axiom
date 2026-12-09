@@ -6,8 +6,8 @@ fn update(ctx) {
         let dy = p[1] - ctx.y;
         let dz = p[2] - ctx.z;
         if dx*dx + dy*dy + dz*dz <= 0.85 * 0.85 {
-            ctx.shared.score += 1;
-            ctx.shared.status = "Orbs: " + ctx.shared.score + "/3";
+            ctx.globals.score += 1;
+            ctx.globals.status = "Orbs: " + ctx.globals.score + "/3";
             ctx.destroy = true;
         }
     }

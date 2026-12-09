@@ -28,8 +28,8 @@ Required update(ctx), optional start(ctx), both return ctx. All executable code 
 | ctx.id / ctx.has_body / ctx.dynamic | Object ID and body information |
 | position_of(ctx.nodes, id) | Read-only position snapshot at tick start, empty array if absent |
 | ctx.state | Per-object scalar map, persistent during Play |
-| ctx.shared | Shared scalar map, processed in ascending authored node ID order |
-| ctx.shared.status | Optional status string shown in game/editor title |
+| ctx.globals | Shared scalar map, processed in ascending authored node ID order |
+| ctx.globals.status | Optional status string shown in game/editor title |
 | ctx.destroy | Set true to remove this object from the live world only |
 
 Use the dynamic velocity fields for Rigidbody-like movement and let physics advance positions. Direct x/y/z writes teleport a body. Static bodies require zero velocity. Scripts cannot animate a parent hierarchy or camera in this release. Use current world-space collider sizes; visual yaw does not rotate the physical box. Script errors abort the tick and are surfaced by the host. A script may leave a partially advanced live tick on error; Stop restores the original authoring scene. Runtime session save/restore is rejected for scripted games until behavior state serialization is implemented.

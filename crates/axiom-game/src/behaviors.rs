@@ -232,7 +232,7 @@ impl Behaviors {
             ctx.insert("destroy".into(), Dynamic::from(false));
             ctx.insert("nodes".into(), Dynamic::from(positions.clone()));
             ctx.insert("state".into(), Dynamic::from(instance.state.clone()));
-            ctx.insert("shared".into(), Dynamic::from(self.shared.clone()));
+            ctx.insert("globals".into(), Dynamic::from(self.shared.clone()));
             let call = |name, ctx: Map| -> Result<Map> {
                 self.engine
                     .call_fn_with_options(
@@ -261,7 +261,7 @@ impl Behaviors {
             ];
             let yaw = number(&ctx, "yaw")?.rem_euclid(360.0);
             let state = state_map(&ctx, "state")?;
-            let shared = state_map(&ctx, "shared")?;
+            let shared = state_map(&ctx, "globals")?;
             let destroy = ctx
                 .get("destroy")
                 .and_then(|value| value.clone().try_cast::<bool>())
