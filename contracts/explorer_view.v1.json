@@ -1,0 +1,76 @@
+{
+  "role": "explorer_view",
+  "revision": 1,
+  "description": "Editor Project Explorer tab. ui_panel receives {panel: \"explorer\", context: <project_session.files result or null>}: {entries: [{path, dir, size}], truncated, selected}. ui_event selects resources through project_session.select_file. An active provider replaces the built-in explorer.",
+  "commands": [
+    {
+      "name": "ui_panel",
+      "access": "read"
+    },
+    {
+      "name": "ui_event",
+      "access": "write"
+    }
+  ],
+  "tests": [
+    {
+      "name": "renders a sample context",
+      "steps": [
+        {
+          "command": "ui_panel",
+          "input": {
+            "panel": "explorer",
+            "context": {
+              "entries": [
+                {
+                  "path": "models",
+                  "dir": true,
+                  "size": 0
+                },
+                {
+                  "path": "models/cube.json",
+                  "dir": false,
+                  "size": 120
+                },
+                {
+                  "path": "readme.txt",
+                  "dir": false,
+                  "size": 10
+                }
+              ],
+              "truncated": false,
+              "selected": "models/cube.json"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "renders without context",
+      "steps": [
+        {
+          "command": "ui_panel",
+          "input": {
+            "panel": "explorer",
+            "context": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "rejects unknown panels",
+      "steps": [
+        {
+          "command": "ui_panel",
+          "input": {
+            "panel": "missing",
+            "context": null
+          },
+          "expect": {
+            "ok": false
+          }
+        }
+      ]
+    }
+  ]
+}

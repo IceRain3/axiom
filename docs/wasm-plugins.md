@@ -145,32 +145,53 @@ Loading checks the command set (structural check). Behavioural tests run in a fr
 
 ## Editor panels
 
-A plugin declares panels in `describe` and implements two commands: `ui_panel` (read, returns a UI tree) and `ui_event` (write, receives `{panel, action, value}`). The tree types are `axiom_plugin_sdk::ui::Ui`: `column`, `row`, `heading`, `label`, `separator`, `button`, `checkbox`, `slider`, `text_input`, `select` and `graph`. The editor draws them in floating windows (menu **Плагины**), with hot reload in the same menu.
+A plugin declares panels in `describe` and implements two commands: `ui_panel` (read, returns a UI tree) and `ui_event` (write, receives `{panel, action, value}`). The tree types are `axiom_plugin_sdk::ui::Ui`: `column`, `row`, `heading`, `label`, `separator`, `button`, `checkbox`, `slider`, `number`, `text_input`, `select`, `graph` and `tree`. Extension panels open as floating windows from **Файл → Настройки → Плагины**.
+
+### Settings → Plugins
+
+The editor's plugin page lists the built-in system plugins and, for each, whether it is replaced by a WASM plugin, replaceable (and by which role) or native-only. Below them it lists WASM plugins with state, the reason a plugin was skipped or faulted, requested rights, an on/off switch, an **Разрешить** button for unapproved rights, toggles for extension panels and **Перезагрузить изменённые** for hot reload. Switching and approving edit `plugins/axiom-plugins.json` and take effect after a restart; hot reload applies immediately.
 
 Graphs are drawn and edited by the host: nodes with input and output pins, bezier edges, panning, dragging and wiring. The plugin owns the model and receives `"<graph>:connect"`, `":disconnect"`, `":move"`, `":select"` and `":delete"` events (`ui::graph_action` parses them). One widget serves animator state machines, shader graphs and block programming. Agents can read the same tree and send the same events, or use the plugin's own commands. See `examples/plugins/state_graph`.
 
 ## Replacing editor tools
 
-The editor's system plugins stay native and compiled in; they are the defaults. A tool role listed below can be provided by a WASM plugin instead. When an approved plugin with that role is active, the editor shows it in the tool's own tab; remove or disable the plugin to get the built-in view back. The plugin menu shows which provider is in use.
+The editor's system plugins stay native and compiled in; they are the defaults. Each tool role below can be provided by a WASM plugin instead. When an approved plugin with that role is active, the editor draws it in place of the native view; disable or remove it to get the built-in view back. Settings → Plugins shows which provider each role uses.
 
-| Tool role | Tab | `ui_panel` context | Contract |
-| --- | --- | --- | --- |
-| `hierarchy_view` | Hierarchy | `project_session.nodes` | `contracts/hierarchy_view.v1.json` |
+| Tool role | Replaces | Where | `ui_panel` context | Example |
+| --- | --- | --- | --- | --- |
+| `hierarchy_view` | hierarchy | Hierarchy tab | `project_session.nodes` | `hierarchy_tree` |
+| `inspector_view` | inspector (with its sections) | Inspector tab | `project_session.inspect` | `inspector_basic` |
+| `explorer_view` | explorer | Project Explorer tab | `project_session.files` | `file_list` |
+| `camera_section` | camera | Inspector section | `project_session.object` for the selected object | `camera_basic` |
+| `collider_section` | colliders | Inspector section | `project_session.object` | — |
+| `script_section` | scripts | Inspector section | `project_session.object` | — |
+| `material_section` | materials | Inspector section | `project_session.object` | — |
 
-The editor calls `ui_panel` with `{"panel": ..., "context": <context command result>}` before each frame, because read commands cannot query the engine themselves. Edits go through `ui_event`, where the plugin calls engine commands allowed by its capabilities. Example: `examples/plugins/hierarchy_tree` (tree with expand/collapse, drag-and-drop reparenting, context menu, Delete and rename).
+Contracts are in `contracts/<role>.v1.json`. Section providers are drawn by the native Inspector in place of the matching section; an `inspector_view` provider replaces the whole Inspector. Native-only roles: `ui` (owns the window and event loop), `scene_view` (draws on the GPU), `project_session` (owns the project) and `builder` (needs file and process access, which the sandbox does not grant).
+
+The editor calls `ui_panel` with `{"panel": ..., "context": <context command result>}` before each frame, because read commands cannot query the engine themselves. Edits go through `ui_event`, where the plugin calls engine commands allowed by its capabilities.
 
 ### Project commands (`project_session.*`)
 
 | Command | Access | Purpose |
 | --- | --- | --- |
 | `nodes` | read | objects in document order (id, name, parent, camera, asset), selection, generation/revision guards |
+| `object` | read | one object: name, parent, transform, camera, collider, script, material, material names |
+| `inspect` | read | `{object, file}` for the current selection |
+| `files` | read | resources under the asset root `{entries: [{path, dir, size}], truncated, selected}` |
 | `select` | write | `{"id": n}` or `{"id": null}` |
+| `select_file` | write | `{"path"}` relative to the asset root |
 | `rename` | write | `{"id", "name"}` |
+| `set_transform` | write | `{"id", "transform": {translation, rotation (radians), scale}}` |
 | `reparent` | write | `{"id", "parent", "generation"?, "revision"?}`; keeps world transform; stale guards are rejected |
+| `edit_camera` | write | `{"id", "settings": {"fov_degrees"}, "main"}` |
+| `set_collider` / `remove_collider` | write | collider spec or removal with optional guards |
+| `set_script` | write | `{"id", "path"}`; the Rhai source is validated |
+| `new_material` / `assign_material` / `edit_material` | write | material library edits |
 | `request_add` | write | opens the object catalog, optionally under `parent` |
 | `request_delete` | write | opens the usual delete confirmation; nothing is deleted without the person |
 
-The same commands are available to agents through the editor's live control and to any plugin with `call:project_session.*`.
+The same commands are available to agents through the editor's live control and to any plugin with matching `call:` capabilities.
 
 ### Tree widget
 

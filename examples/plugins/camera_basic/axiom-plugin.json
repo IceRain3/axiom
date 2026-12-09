@@ -1,0 +1,10 @@
+{
+  "abi": 1,
+  "id": "camera_basic",
+  "name": "Camera section (WASM)",
+  "version": "0.1.0",
+  "description": "Replacement for the Camera section of the Inspector: field of view and main camera.",
+  "module": "plugin.wasm",
+  "role": { "name": "camera_section", "revision": 1 },
+  "capabilities": ["call:project_session.object", "call:project_session.edit_camera"]
+}

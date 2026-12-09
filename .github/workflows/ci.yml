@@ -43,9 +43,11 @@ jobs:
           ./target/debug/axiom plugin build examples/plugins/state_graph "$plugins"
           ./target/debug/axiom plugin check "$plugins/counter_basic"
           ./target/debug/axiom plugin check "$plugins/state_graph"
-          ./target/debug/axiom plugin build examples/plugins/hierarchy_tree "$plugins"
-          ./target/debug/axiom plugin check "$plugins/hierarchy_tree"
-          AXIOM_TEST_HIERARCHY_PLUGIN="$plugins/hierarchy_tree" cargo test --locked -p axiom-editor --features desktop wasm_hierarchy
+          for tool in hierarchy_tree inspector_basic file_list camera_basic; do
+            ./target/debug/axiom plugin build "examples/plugins/$tool" "$plugins"
+            ./target/debug/axiom plugin check "$plugins/$tool"
+          done
+          AXIOM_TEST_PLUGINS="$plugins" cargo test --locked -p axiom-editor --features desktop wasm_tools
           ./target/debug/axiom plugin approve "$plugins" counter_basic
           ./target/debug/axiom plugin approve "$plugins" state_graph
           printf '%s\n' \

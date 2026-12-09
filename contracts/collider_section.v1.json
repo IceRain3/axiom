@@ -1,0 +1,100 @@
+{
+  "role": "collider_section",
+  "revision": 1,
+  "description": "Inspector section for the collider of the selected object. ui_panel receives {panel: \"section\", context: <project_session.object result or null>} and returns a UI tree; ui_event applies edits through project_session.* commands. An active provider replaces the built-in Colliders section.",
+  "commands": [
+    {
+      "name": "ui_panel",
+      "access": "read"
+    },
+    {
+      "name": "ui_event",
+      "access": "write"
+    }
+  ],
+  "tests": [
+    {
+      "name": "renders a sample context",
+      "steps": [
+        {
+          "command": "ui_panel",
+          "input": {
+            "panel": "section",
+            "context": {
+              "generation": 1,
+              "revision": 4,
+              "id": 2,
+              "name": "Player",
+              "parent": null,
+              "asset": "models/cube.json",
+              "transform": {
+                "translation": [
+                  0,
+                  1,
+                  0
+                ],
+                "rotation": [
+                  0,
+                  0.5,
+                  0
+                ],
+                "scale": 1
+              },
+              "camera": {
+                "settings": {
+                  "fov_degrees": 60
+                },
+                "main": true
+              },
+              "collider": {
+                "node": 2,
+                "half_extents": [
+                  0.5,
+                  0.5,
+                  0.5
+                ],
+                "dynamic": true
+              },
+              "script": "scripts/player.rhai",
+              "material": {
+                "name": "Red",
+                "definition": null
+              },
+              "materials": [
+                "Red",
+                "Blue"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "renders without context",
+      "steps": [
+        {
+          "command": "ui_panel",
+          "input": {
+            "panel": "section",
+            "context": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "rejects unknown panels",
+      "steps": [
+        {
+          "command": "ui_panel",
+          "input": {
+            "panel": "missing",
+            "context": null
+          },
+          "expect": {
+            "ok": false
+          }
+        }
+      ]
+    }
+  ]
+}

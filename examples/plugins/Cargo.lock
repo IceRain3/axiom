@@ -11,6 +11,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "camera_basic"
+version = "0.1.0"
+dependencies = [
+ "axiom-plugin-sdk",
+ "serde",
+]
+
+[[package]]
 name = "counter"
 version = "0.1.0"
 dependencies = [
@@ -19,7 +27,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "file_list"
+version = "0.1.0"
+dependencies = [
+ "axiom-plugin-sdk",
+ "serde",
+]
+
+[[package]]
 name = "hierarchy_tree"
+version = "0.1.0"
+dependencies = [
+ "axiom-plugin-sdk",
+ "serde",
+]
+
+[[package]]
+name = "inspector_basic"
 version = "0.1.0"
 dependencies = [
  "axiom-plugin-sdk",

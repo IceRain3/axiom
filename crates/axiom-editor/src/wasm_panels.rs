@@ -1352,30 +1352,54 @@ mod tests {
         assert!(run(&tree, egui::RawInput::default()).is_empty());
     }
 
-    /// End-to-end with a real module: set AXIOM_TEST_HIERARCHY_PLUGIN to an
-    /// installed `hierarchy_tree` directory (CI does after building it).
+    fn tool_event(role: &str, panel: &str, action: String, value: Value) {
+        tools().borrow_mut().events.push((
+            PanelKey {
+                namespace: role.into(),
+                id: panel.into(),
+            },
+            action,
+            value,
+        ));
+    }
+
+    /// End-to-end with real modules: set AXIOM_TEST_PLUGINS to a directory
+    /// with installed hierarchy_tree, inspector_basic, file_list and
+    /// camera_basic plugins (CI builds them from examples/plugins).
     #[test]
-    fn wasm_hierarchy_replaces_native_view_and_edits_the_project() {
-        let Some(source) = std::env::var_os("AXIOM_TEST_HIERARCHY_PLUGIN") else {
-            eprintln!("skipped: AXIOM_TEST_HIERARCHY_PLUGIN not set");
+    fn wasm_tools_replace_native_views_and_edit_the_project() {
+        use crate::object_catalog::ObjectType;
+        let Some(source) = std::env::var_os("AXIOM_TEST_PLUGINS") else {
+            eprintln!("skipped: AXIOM_TEST_PLUGINS not set");
             return;
         };
         let source = std::path::PathBuf::from(source);
-        let root = std::env::temp_dir().join(format!("axiom-hierarchy-e2e-{}", std::process::id()));
+        let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let root = std::env::temp_dir().join(format!("axiom-tools-e2e-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
-        let plugin = root.join("plugins/hierarchy_tree");
-        std::fs::create_dir_all(&plugin).unwrap();
         std::fs::create_dir_all(root.join("contracts")).unwrap();
-        for file in ["axiom-plugin.json", "plugin.wasm"] {
-            std::fs::copy(source.join(file), plugin.join(file)).unwrap();
+        for entry in std::fs::read_dir(repo.join("contracts")).unwrap() {
+            let path = entry.unwrap().path();
+            std::fs::copy(
+                &path,
+                root.join("contracts").join(path.file_name().unwrap()),
+            )
+            .unwrap();
         }
-        std::fs::copy(
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../../contracts/hierarchy_view.v1.json"),
-            root.join("contracts/hierarchy_view.v1.json"),
-        )
-        .unwrap();
-        axiom_wasm::approve(&root.join("plugins"), "hierarchy_tree").unwrap();
+        for id in [
+            "hierarchy_tree",
+            "inspector_basic",
+            "file_list",
+            "camera_basic",
+        ] {
+            let plugin = root.join("plugins").join(id);
+            std::fs::create_dir_all(&plugin).unwrap();
+            for file in ["axiom-plugin.json", "plugin.wasm"] {
+                std::fs::copy(source.join(id).join(file), plugin.join(file)).unwrap();
+            }
+            axiom_wasm::approve(&root.join("plugins"), id).unwrap();
+        }
+        std::fs::write(root.join("notes.txt"), "hello").unwrap();
         let mut app = crate::shell::build_with_wasm_plugins(
             &root,
             Vec::new(),
@@ -1388,6 +1412,10 @@ mod tests {
         let session = engine.services_mut().get_mut::<ProjectSession>().unwrap();
         let car = session.add_cube().unwrap();
         let wheel = session.add_cube().unwrap();
+        session.request_add_object(None);
+        let request = session.take_add_request().unwrap();
+        let camera = session.add_object(request, ObjectType::Camera).unwrap();
+        session.select(Some(car)).unwrap();
 
         let mut panels = WasmPanels::default();
         panels.refresh(engine);
@@ -1398,46 +1426,103 @@ mod tests {
         {
             let shared = tools();
             let state = shared.borrow();
-            let active = state
-                .active
-                .get(HIERARCHY_TOOL)
-                .expect("wasm provider active");
-            assert_eq!(active.provider, "hierarchy_tree");
-            let tree = &active.tree;
-            let Ok(Ui::Column { children }) = tree else {
-                panic!("unexpected tree {tree:?}")
+            for (role, provider) in [
+                (HIERARCHY_TOOL, "hierarchy_tree"),
+                (INSPECTOR_TOOL, "inspector_basic"),
+                (EXPLORER_TOOL, "file_list"),
+            ] {
+                let active = state
+                    .active
+                    .get(role)
+                    .unwrap_or_else(|| panic!("{role} inactive"));
+                assert_eq!(active.provider, provider);
+                assert!(active.tree.is_ok(), "{role}: {:?}", active.tree);
+            }
+            let Ok(Ui::Column { children }) = &state.active[HIERARCHY_TOOL].tree else {
+                panic!("hierarchy tree")
             };
             let Ui::Tree(rows) = &children[0] else {
-                panic!("first child must be the tree")
+                panic!("tree")
             };
-            assert_eq!(rows.rows.len(), 2);
+            assert_eq!(rows.rows.len(), 3);
         }
+        assert_eq!(
+            role_note("hierarchy").unwrap(),
+            ("Заменён WASM-плагином hierarchy_tree".to_string(), true)
+        );
+        assert!(role_note("colliders")
+            .unwrap()
+            .0
+            .starts_with("Можно заменить"));
+        assert!(role_note("builder")
+            .unwrap()
+            .0
+            .starts_with("Только встроенный"));
 
+        // Every tool view draws its provider instead of the native view.
+        let ctx = egui::Context::default();
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                for role in [HIERARCHY_TOOL, INSPECTOR_TOOL, EXPLORER_TOOL] {
+                    assert!(draw_tool(ui, role, None), "{role}");
+                }
+            });
+        });
+
+        // Hierarchy: drag the wheel under the car.
         let (action, value) = TreeAction::Move {
             id: wheel.to_string(),
             parent: Some(car.to_string()),
         }
         .to_event("nodes");
-        tools().borrow_mut().events.push((
-            PanelKey {
-                namespace: HIERARCHY_TOOL.into(),
-                id: "hierarchy".into(),
-            },
-            action,
-            value,
-        ));
+        tool_event(HIERARCHY_TOOL, "hierarchy", action, value);
+        // Inspector: move the car up.
+        tool_event(
+            INSPECTOR_TOOL,
+            "inspector",
+            format!("translation/{car}/1"),
+            json!(2.5),
+        );
         assert!(panels.apply(engine));
         assert_eq!(panels.status, None);
         let session = engine.services().get::<ProjectSession>().unwrap();
-        let moved = session
-            .project()
-            .scene
-            .nodes
-            .iter()
-            .find(|node| node.id == wheel)
+        let node = |id: u32| {
+            session
+                .project()
+                .scene
+                .nodes
+                .iter()
+                .find(|node| node.id == id)
+                .unwrap()
+                .clone()
+        };
+        assert_eq!(node(wheel).parent, Some(car));
+        assert_eq!(node(car).transform.translation[1], 2.5);
+
+        // Camera section: only for the selected object.
+        engine
+            .services_mut()
+            .get_mut::<ProjectSession>()
+            .unwrap()
+            .select(Some(camera))
             .unwrap();
-        assert_eq!(moved.parent, Some(car));
-        assert_eq!(session.selected(), Some(wheel));
+        panels.refresh(engine);
+        assert_eq!(tools().borrow().active[CAMERA_TOOL].subject, Some(camera));
+        tool_event(CAMERA_TOOL, "section", format!("fov/{camera}"), json!(80.0));
+        // Explorer: select a resource.
+        let (action, value) = TreeAction::Select(Some("notes.txt".into())).to_event("files");
+        tool_event(EXPLORER_TOOL, "explorer", action, value);
+        assert!(panels.apply(engine));
+        assert_eq!(panels.status, None);
+        let session = engine.services().get::<ProjectSession>().unwrap();
+        assert_eq!(
+            session.project().cameras.components[&camera].fov_degrees,
+            80.0
+        );
+        assert_eq!(
+            session.selected_file().unwrap().relative_path,
+            std::path::PathBuf::from("notes.txt")
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 
