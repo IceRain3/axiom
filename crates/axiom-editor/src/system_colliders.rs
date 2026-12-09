@@ -33,7 +33,11 @@ impl Plugin for SystemColliders {
     }
 
     fn build(&self, context: &mut PluginContext) -> Result<()> {
-        context.service(ColliderDriver { inspect, add_menu, wireframe })
+        context.service(ColliderDriver {
+            inspect,
+            add_menu,
+            wireframe,
+        })
     }
 }
 
@@ -87,9 +91,18 @@ fn add_reason(session: &ProjectSession, id: u32) -> Option<&'static str> {
         Some("A collider is already attached. Edit its Shape instead.")
     } else if project.cameras.components.contains_key(&id) {
         Some("Camera objects do not support colliders yet.")
-    } else if project.scene.nodes.iter().any(|node| node.parent == Some(id)) {
+    } else if project
+        .scene
+        .nodes
+        .iter()
+        .any(|node| node.parent == Some(id))
+    {
         Some("Colliders currently require a leaf object.")
-    } else if project.rules.as_ref().is_some_and(|rules| rules.pickups.contains(&id)) {
+    } else if project
+        .rules
+        .as_ref()
+        .is_some_and(|rules| rules.pickups.contains(&id))
+    {
         Some("Legacy pickups cannot have a physics body.")
     } else {
         None

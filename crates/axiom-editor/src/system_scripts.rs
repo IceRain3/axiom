@@ -60,7 +60,11 @@ fn add_reason(session: &ProjectSession, id: u32) -> Option<&'static str> {
     } else if project.has_legacy_gameplay() {
         Some("Convert legacy Game Rules first.")
     } else if project.cameras.components.contains_key(&id)
-        || project.scene.nodes.iter().any(|node| node.parent == Some(id))
+        || project
+            .scene
+            .nodes
+            .iter()
+            .any(|node| node.parent == Some(id))
     {
         Some("Scripts currently require a non-camera leaf object.")
     } else {
@@ -303,7 +307,9 @@ fn dialogs(ui: &mut egui::Ui, session: &mut ProjectSession, id: u32) -> Result<(
                 else { None }
             }).inner
         });
-        let choice = dialog.inner.or_else(|| dialog.should_close().then_some(false));
+        let choice = dialog
+            .inner
+            .or_else(|| dialog.should_close().then_some(false));
         if let Some(confirm) = choice {
             ctx.data_mut(|data| data.remove::<Stamp>(confirmation));
             if confirm {
@@ -322,21 +328,29 @@ fn dialogs(ui: &mut egui::Ui, session: &mut ProjectSession, id: u32) -> Result<(
             ui.set_max_width(360.0);
             ui.heading("Attach Existing Script");
             ui.label("Relative .rhai asset path");
-            ui.add(egui::TextEdit::singleline(&mut pending.path).hint_text("Scripts/Behavior.rhai"));
+            ui.add(
+                egui::TextEdit::singleline(&mut pending.path).hint_text("Scripts/Behavior.rhai"),
+            );
             if !pending.error.is_empty() {
                 ui.colored_label(ui.visuals().error_fg_color, &pending.error);
             }
             ui.horizontal(|ui| {
                 if ui.button("Cancel").clicked() {
                     Some(false)
-                } else if ui.add_enabled(!pending.path.trim().is_empty(), egui::Button::new("Attach")).clicked() {
+                } else if ui
+                    .add_enabled(!pending.path.trim().is_empty(), egui::Button::new("Attach"))
+                    .clicked()
+                {
                     Some(true)
                 } else {
                     None
                 }
-            }).inner
+            })
+            .inner
         });
-        let choice = dialog.inner.or_else(|| dialog.should_close().then_some(false));
+        let choice = dialog
+            .inner
+            .or_else(|| dialog.should_close().then_some(false));
         if choice == Some(true) {
             match attach(session, id, pending.path.trim().replace('\\', "/")) {
                 Ok(()) => ctx.data_mut(|data| data.remove::<PendingAttach>(key)),
