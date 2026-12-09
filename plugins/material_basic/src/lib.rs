@@ -7,10 +7,10 @@ use axiom_plugin_sdk::prelude::*;
 const PANEL: &str = "section";
 const SHADERS: [&str; 4] = ["standard", "legacy", "unlit", "custom"];
 const MAPS: [(&str, &str); 4] = [
-    ("albedo", "Текстура цвета"),
-    ("normal", "Карта нормалей"),
-    ("metallic_map", "Карта металличности"),
-    ("roughness_map", "Карта шероховатости"),
+    ("albedo", "Альбедо"),
+    ("normal", "Нормали"),
+    ("metallic_map", "Металл, карта"),
+    ("roughness_map", "Шерох., карта"),
 ];
 const NONE: &str = "—";
 
@@ -47,136 +47,155 @@ fn resource_select(
 impl MaterialSection {
     fn panel(&self, context: Option<&Value>) -> Ui {
         let Some(context) = context else {
-            return Ui::label("Нет объекта");
+            return Ui::column([]);
         };
         let id = context["id"].as_u64().unwrap_or(0);
-        if !context["has_mesh"].as_bool().unwrap_or(false) {
-            return Ui::label("Материал: у объекта нет меша");
-        }
-        let names: Vec<String> = context["materials"]
-            .as_array()
-            .map(|list| {
-                list.iter()
-                    .filter_map(Value::as_str)
-                    .map(str::to_owned)
-                    .collect()
-            })
-            .unwrap_or_default();
-        let resources: Vec<String> = context["resources"]
-            .as_array()
-            .map(|list| {
-                list.iter()
-                    .filter_map(Value::as_str)
-                    .map(str::to_owned)
-                    .collect()
-            })
-            .unwrap_or_default();
         let assigned = context["name"].as_str();
-        let mut options = vec![NONE.to_string()];
-        options.extend(names);
-        let mut children = vec![
-            Ui::label("Материал (WASM)"),
-            Ui::select(
-                "Материал",
-                assigned.unwrap_or(NONE),
-                options,
-                &format!("assign/{id}"),
-            ),
-            Ui::text_input("Новый материал", "", &format!("new/{id}")),
-        ];
-        if let Some(error) = context["resource_error"].as_str() {
-            children.push(Ui::label(format!("Ресурсы: {error}")));
-        }
-        let Some(name) = assigned else {
-            return Ui::column(children);
+        // No mesh or no material: nothing here; the Inspector's Add
+        // Component creates or assigns one.
+        let (true, Some(name)) = (context["has_mesh"].as_bool().unwrap_or(false), assigned) else {
+            return Ui::column([]);
         };
+        let list = |key: &str| -> Vec<String> {
+            context[key]
+                .as_array()
+                .map(|list| {
+                    list.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_owned)
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        let resources = list("resources");
+        let mut options = vec![NONE.to_string()];
+        options.extend(list("materials"));
+        let mut children = vec![Ui::property(
+            "Материал",
+            [Ui::select("", name, options, &format!("assign/{id}"))],
+        )];
+        if let Some(error) = context["resource_error"].as_str() {
+            children.push(Ui::hint(format!("Ресурсы: {error}")));
+        }
         let saved = &context["definition"];
         let (definition, dirty) = match &self.draft {
             Some((draft_name, draft)) if draft_name == name => (draft, draft != saved),
             _ => (saved, false),
         };
+        let menu = [
+            MenuItem::new("Новый материал", &format!("new_auto/{id}"), false),
+            MenuItem::new("Снять материал", &format!("assign/{id}/none"), false),
+        ];
         if definition.is_null() {
-            return Ui::column(children);
+            return Ui::component(&format!("material/{id}"), name, "material", menu, children);
         }
         let field = |field: &str| format!("edit/{id}/{field}");
-        children.push(Ui::separator());
         let shader = definition["shader"].as_str().unwrap_or("standard");
-        children.push(Ui::select(
+        children.push(Ui::property(
             "Шейдер",
-            shader,
-            SHADERS.iter().map(|shader| shader.to_string()),
-            &field("shader"),
+            [Ui::select(
+                "",
+                shader,
+                SHADERS.iter().map(|shader| shader.to_string()),
+                &field("shader"),
+            )],
         ));
         if shader == "custom" {
-            children.push(resource_select(
-                "Свой шейдер (WGSL)",
-                &definition["custom_shader"],
-                &resources,
-                true,
-                field("custom_shader"),
+            children.push(Ui::property(
+                "WGSL",
+                [resource_select(
+                    "",
+                    &definition["custom_shader"],
+                    &resources,
+                    true,
+                    field("custom_shader"),
+                )],
             ));
         }
         let tint = |index: usize| number(definition, &format!("/tint/{index}"), 1.0) as f32;
-        children.push(Ui::color(
-            "Базовый цвет",
-            [tint(0), tint(1), tint(2), tint(3)],
-            &field("tint"),
+        children.push(Ui::property(
+            "Цвет",
+            [Ui::color(
+                "",
+                [tint(0), tint(1), tint(2), tint(3)],
+                &field("tint"),
+            )],
         ));
         for (key, label) in MAPS {
-            children.push(resource_select(
+            children.push(Ui::property(
                 label,
-                &definition[key],
-                &resources,
-                false,
-                field(key),
+                [resource_select(
+                    "",
+                    &definition[key],
+                    &resources,
+                    false,
+                    field(key),
+                )],
             ));
         }
-        children.push(Ui::slider(
+        children.push(Ui::property(
             "Сила нормалей",
-            number(definition, "/normal_strength", 1.0),
-            0.0,
-            2.0,
-            &field("normal_strength"),
+            [Ui::slider(
+                "",
+                number(definition, "/normal_strength", 1.0),
+                0.0,
+                2.0,
+                &field("normal_strength"),
+            )],
         ));
-        children.push(Ui::checkbox(
-            "Инвертировать нормаль Y",
-            definition["normal_flip_y"].as_bool().unwrap_or(false),
-            &field("normal_flip_y"),
+        children.push(Ui::property(
+            "Нормаль Y ↕",
+            [Ui::checkbox(
+                "",
+                definition["normal_flip_y"].as_bool().unwrap_or(false),
+                &field("normal_flip_y"),
+            )],
         ));
-        children.push(Ui::slider(
+        children.push(Ui::property(
             "Металличность",
-            number(definition, "/pbr/metallic", 0.0),
-            0.0,
-            1.0,
-            &field("metallic"),
+            [Ui::slider(
+                "",
+                number(definition, "/pbr/metallic", 0.0),
+                0.0,
+                1.0,
+                &field("metallic"),
+            )],
         ));
-        children.push(Ui::slider(
+        children.push(Ui::property(
             "Шероховатость",
-            number(definition, "/pbr/roughness", 0.5),
-            0.045,
-            1.0,
-            &field("roughness"),
+            [Ui::slider(
+                "",
+                number(definition, "/pbr/roughness", 0.5),
+                0.045,
+                1.0,
+                &field("roughness"),
+            )],
         ));
-        children.push(Ui::label("Свечение (линейный RGB)"));
-        children.push(Ui::row((0..3).map(|channel| {
-            Ui::number(
-                ["R", "G", "B"][channel],
-                number(definition, &format!("/pbr/emissive/{channel}"), 0.0),
+        children.push(Ui::property(
+            "Свечение",
+            [Ui::vector(
+                (0..3).map(|channel| number(definition, &format!("/pbr/emissive/{channel}"), 0.0)),
                 0.01,
-                &field(&format!("emissive{channel}")),
-            )
-        })));
+                &field("emissive"),
+            )],
+        ));
         if dirty {
-            children.push(Ui::label("Есть неприменённые изменения"));
             children.push(Ui::row([
                 Ui::button("Применить", &format!("apply/{id}")),
                 Ui::button("Отменить", &format!("revert/{id}")),
+                Ui::hint("есть изменения"),
             ]));
         }
-        children.push(Ui::label(
+        children.push(Ui::hint(
             "Изменения влияют на все объекты с этим материалом.",
         ));
-        Ui::column(children)
+        Ui::component(
+            &format!("material/{id}"),
+            format!("{name} (Material)"),
+            "material",
+            menu,
+            children,
+        )
     }
 
     fn event(&mut self, event: UiEvent) -> PluginResult<()> {
@@ -194,6 +213,29 @@ impl MaterialSection {
                 let name = value.as_str().filter(|name| *name != NONE);
                 host::call(
                     "project_session.assign_material",
+                    json!({"id": parse_id(id)?, "name": name}),
+                )?;
+                self.draft = None;
+            }
+            ["assign", id, "none"] => {
+                host::call(
+                    "project_session.assign_material",
+                    json!({"id": parse_id(id)?, "name": null}),
+                )?;
+                self.draft = None;
+            }
+            ["new_auto", id] => {
+                let context = host::call("project_session.material", json!({"id": parse_id(id)?}))?;
+                let taken: Vec<&str> = context["materials"]
+                    .as_array()
+                    .map(|list| list.iter().filter_map(Value::as_str).collect())
+                    .unwrap_or_default();
+                let name = (1..1000)
+                    .map(|number| format!("Material {number}"))
+                    .find(|name| !taken.contains(&name.as_str()))
+                    .ok_or_else(|| PluginError::invalid("no free material name"))?;
+                host::call(
+                    "project_session.new_material",
                     json!({"id": parse_id(id)?, "name": name}),
                 )?;
                 self.draft = None;
@@ -272,15 +314,25 @@ impl MaterialSection {
                     "metallic" => draft["pbr"]["metallic"] = json!(float()?),
                     "roughness" => draft["pbr"]["roughness"] = json!(float()?),
                     channel if channel.starts_with("emissive") => {
-                        let index: usize = channel["emissive".len()..]
-                            .parse()
-                            .ok()
+                        // "emissive" from a vector ({axis, value}) or
+                        // "emissive<N>" with a number.
+                        let (index, amount) = if channel == "emissive" {
+                            (
+                                value["axis"].as_u64().map(|axis| axis as usize),
+                                value["value"].as_f64().filter(|value| value.is_finite()),
+                            )
+                        } else {
+                            (channel["emissive".len()..].parse().ok(), float().ok())
+                        };
+                        let index = index
                             .filter(|index| *index < 3)
                             .ok_or_else(|| PluginError::invalid("bad emission channel"))?;
+                        let amount =
+                            amount.ok_or_else(|| PluginError::invalid("expected a number"))?;
                         if draft["pbr"]["emissive"].is_null() {
                             draft["pbr"]["emissive"] = json!([0.0, 0.0, 0.0]);
                         }
-                        draft["pbr"]["emissive"][index] = json!(float()?.max(0.0));
+                        draft["pbr"]["emissive"][index] = json!(amount.max(0.0));
                     }
                     other => return Err(PluginError::invalid(format!("unknown field {other}"))),
                 }

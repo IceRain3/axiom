@@ -23,24 +23,35 @@ impl Plugin for CameraSection {
                     .pointer("/context/camera")
                     .filter(|camera| camera.is_object());
                 let tree = match (camera, input.pointer("/context/id").and_then(Value::as_u64)) {
-                    (Some(camera), Some(id)) => Ui::column([
-                        Ui::label("Камера (WASM)"),
-                        Ui::slider(
-                            "Угол обзора",
-                            camera
-                                .pointer("/settings/fov_degrees")
-                                .and_then(Value::as_f64)
-                                .unwrap_or(50.0),
-                            10.0,
-                            170.0,
-                            &format!("fov/{id}"),
-                        ),
-                        Ui::checkbox(
-                            "Основная камера",
-                            camera["main"].as_bool().unwrap_or(false),
-                            &format!("main/{id}"),
-                        ),
-                    ]),
+                    (Some(camera), Some(id)) => Ui::component(
+                        &format!("camera/{id}"),
+                        "Camera",
+                        "camera",
+                        [],
+                        [
+                            Ui::property(
+                                "Поле зрения",
+                                [Ui::slider(
+                                    "",
+                                    camera
+                                        .pointer("/settings/fov_degrees")
+                                        .and_then(Value::as_f64)
+                                        .unwrap_or(50.0),
+                                    10.0,
+                                    170.0,
+                                    &format!("fov/{id}"),
+                                )],
+                            ),
+                            Ui::property(
+                                "Основная",
+                                [Ui::checkbox(
+                                    "",
+                                    camera["main"].as_bool().unwrap_or(false),
+                                    &format!("main/{id}"),
+                                )],
+                            ),
+                        ],
+                    ),
                     // Objects without a camera show nothing in the Inspector.
                     _ => Ui::column([]),
                 };
@@ -117,7 +128,8 @@ mod tests {
         let tree = plugin
             .invoke("ui_panel", json!({"panel": PANEL, "context": {"id": 4, "camera": {"settings": {"fov_degrees": 50.0}, "main": true}}}))
             .unwrap();
-        assert_eq!(tree["children"][1]["action"], "fov/4");
+        assert_eq!(tree["type"], "component");
+        assert_eq!(tree["children"][0]["children"][0]["action"], "fov/4");
         plugin
             .invoke(
                 "ui_event",

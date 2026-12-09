@@ -21,81 +21,85 @@ fn number(value: &Value, pointer: &str, default: f64) -> f64 {
 impl ColliderSection {
     fn panel(&self, object: Option<&Value>) -> Ui {
         let Some(object) = object else {
-            return Ui::label("Нет объекта");
+            return Ui::column([]);
         };
         let id = object["id"].as_u64().unwrap_or(0);
         let collider = &object["collider"];
+        // No collider: nothing here; the Inspector's Add Component adds one.
         if collider.is_null() {
-            if let Some(reason) = object["collider_add_blocked"].as_str() {
-                return Ui::label(format!("Коллайдер: {reason}"));
-            }
-            return Ui::row([
-                Ui::button("+ Box Collider", &format!("add/{id}/box")),
-                Ui::button("+ Sphere Collider", &format!("add/{id}/sphere")),
-            ]);
+            return Ui::column([]);
         }
         let sphere = collider["shape"].as_str() == Some("sphere");
-        let mut children = vec![
-            Ui::label("Коллайдер (WASM)"),
-            Ui::select(
-                "Форма",
+        let mut children = vec![Ui::property(
+            "Форма",
+            [Ui::select(
+                "",
                 if sphere { "sphere" } else { "box" },
                 ["box".to_string(), "sphere".to_string()],
                 &format!("shape/{id}"),
-            ),
-        ];
+            )],
+        )];
         if sphere {
-            children.push(Ui::number(
+            children.push(Ui::property(
                 "Радиус",
-                number(collider, "/half_extents/0", 0.5),
-                0.01,
-                &format!("radius/{id}"),
+                [Ui::number(
+                    "",
+                    number(collider, "/half_extents/0", 0.5),
+                    0.01,
+                    &format!("radius/{id}"),
+                )],
             ));
         } else {
-            children.push(Ui::label("Размер"));
-            children.push(Ui::row((0..3).map(|axis| {
-                Ui::number(
-                    ["X", "Y", "Z"][axis],
-                    number(collider, &format!("/half_extents/{axis}"), 0.5) * 2.0,
+            children.push(Ui::property(
+                "Размер",
+                [Ui::vector(
+                    (0..3)
+                        .map(|axis| number(collider, &format!("/half_extents/{axis}"), 0.5) * 2.0),
                     0.01,
-                    &format!("size/{id}/{axis}"),
-                )
-            })));
+                    &format!("size/{id}"),
+                )],
+            ));
         }
-        children.push(Ui::checkbox(
-            "Динамический",
-            collider["dynamic"].as_bool().unwrap_or(false),
-            &format!("dynamic/{id}"),
+        children.push(Ui::property(
+            "Динамика",
+            [Ui::checkbox(
+                "",
+                collider["dynamic"].as_bool().unwrap_or(false),
+                &format!("dynamic/{id}"),
+            )],
         ));
-        children.push(Ui::row([
-            Ui::number(
-                "Слои",
+        children.push(Ui::property(
+            "Слой",
+            [Ui::number(
+                "",
                 number(collider, "/collision/layers", 1.0),
                 1.0,
                 &format!("layers/{id}"),
-            ),
-            Ui::number(
-                "Маска",
+            )],
+        ));
+        children.push(Ui::property(
+            "Маска",
+            [Ui::number(
+                "",
                 number(collider, "/collision/mask", u32::MAX as f64),
                 1.0,
                 &format!("mask/{id}"),
-            ),
-        ]));
-        if self.confirm_remove == Some(id) {
-            children.push(Ui::label(
-                "Удалить коллайдер? Объект и меш останутся, физика и столкновения пропадут.",
-            ));
-            children.push(Ui::row([
-                Ui::button("Удалить", &format!("confirm_remove/{id}")),
-                Ui::button("Отмена", "cancel_remove"),
-            ]));
-        } else {
-            children.push(Ui::row([
-                Ui::button("Подогнать под меш", &format!("fit/{id}")),
-                Ui::button("Удалить коллайдер…", &format!("remove/{id}")),
-            ]));
-        }
-        Ui::column(children)
+            )],
+        ));
+        Ui::component(
+            &format!("collider/{id}"),
+            if sphere {
+                "Sphere Collider"
+            } else {
+                "Box Collider"
+            },
+            "collider",
+            [
+                MenuItem::new("Подогнать под меш", &format!("fit/{id}"), false),
+                MenuItem::new("Удалить компонент", &format!("confirm_remove/{id}"), false),
+            ],
+            children,
+        )
     }
 
     fn event(&mut self, event: UiEvent) -> PluginResult<()> {
@@ -157,6 +161,18 @@ impl ColliderSection {
                             let radius = number(&spec, "/half_extents/0", 0.5);
                             spec["half_extents"] = json!([radius, radius, radius]);
                         }
+                    }
+                    ("size", []) => {
+                        let axis = event.value["axis"]
+                            .as_u64()
+                            .filter(|axis| *axis < 3)
+                            .ok_or_else(|| PluginError::invalid("axis must be 0, 1 or 2"))?
+                            as usize;
+                        let size = event.value["value"]
+                            .as_f64()
+                            .filter(|value| value.is_finite())
+                            .ok_or_else(|| PluginError::invalid("expected a number"))?;
+                        spec["half_extents"][axis] = json!((size / 2.0).max(0.005));
                     }
                     ("size", [axis]) => {
                         let axis: usize = axis
@@ -286,15 +302,16 @@ mod tests {
     }
 
     #[test]
-    fn offers_adding_or_explains_why_not() {
+    fn shows_nothing_without_a_collider() {
         let plugin = ColliderSection::default();
         let none = json!({"id": 3, "collider": null, "collider_add_blocked": null});
-        assert!(serde_json::to_string(&plugin.panel(Some(&none)))
-            .unwrap()
-            .contains("add/3/sphere"));
-        let blocked = json!({"id": 3, "collider": null, "collider_add_blocked": "Colliders currently require a leaf object."});
-        assert!(serde_json::to_string(&plugin.panel(Some(&blocked)))
-            .unwrap()
-            .contains("leaf object"));
+        assert_eq!(
+            serde_json::to_value(plugin.panel(Some(&none))).unwrap(),
+            json!({"type": "column", "children": []})
+        );
+        let panel = serde_json::to_value(plugin.panel(Some(&object()))).unwrap();
+        assert_eq!(panel["type"], "component");
+        assert_eq!(panel["title"], "Box Collider");
+        assert!(panel.to_string().contains("confirm_remove/3"));
     }
 }

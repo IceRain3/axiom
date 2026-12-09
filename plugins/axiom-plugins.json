@@ -42,7 +42,9 @@
       "call:project_session.create_script",
       "call:project_session.attach_script",
       "call:project_session.write_script",
-      "call:project_session.set_script"
+      "call:project_session.set_script",
+      "call:project_session.open_external",
+      "call:project_session.select_file"
     ],
     "state_graph": [
       "data"

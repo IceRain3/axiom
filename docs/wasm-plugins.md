@@ -146,7 +146,7 @@ Loading checks the command set (structural check). Behavioural tests run in a fr
 
 ## Editor panels
 
-A plugin declares panels in `describe` and implements two commands: `ui_panel` (read, returns a UI tree) and `ui_event` (write, receives `{panel, action, value}`). The tree types are `axiom_plugin_sdk::ui::Ui`: `column`, `row`, `heading`, `label`, `separator`, `button`, `checkbox`, `slider`, `number`, `text_input` (optionally live, with a placeholder), `text_area` (code mode, read-only), `color`, `select`, `hint`, `menu`, `breadcrumbs`, `image` (a project image), `split` (resizable two-pane layout), `assets` (asset browser), `graph` and `tree`; buttons can be `selected` or `disabled`. Extension panels open as floating windows from **Файл → Настройки → Плагины**.
+A plugin declares panels in `describe` and implements two commands: `ui_panel` (read, returns a UI tree) and `ui_event` (write, receives `{panel, action, value}`). The tree types are `axiom_plugin_sdk::ui::Ui`: `column`, `row`, `heading`, `label`, `separator`, `button`, `checkbox`, `slider`, `number`, `text_input` (optionally live, with a placeholder), `text_area` (code mode, read-only), `color`, `select`, `hint`, `menu` (optionally full width with a search field), `breadcrumbs`, `image` (a project image), `split` (resizable two-pane layout), `assets` (asset browser), `component` (collapsible block with an icon and a ⋮ menu), `property` (label column and value widgets), `vector` (coloured X/Y/Z fields, events `{axis, value}`), `icon`, `slot` (host content), `graph` and `tree`; buttons can be `selected` or `disabled`. Extension panels open as floating windows from **Файл → Настройки → Плагины**.
 
 ### Settings → Plugins
 
@@ -207,6 +207,10 @@ The same commands are available to agents through the editor's live control and 
 ### Tree widget
 
 `Ui::Tree` is drawn by the host like graphs: rows with depth, icons, expand arrows, selection, drag-and-drop onto rows or an optional root zone, and a context menu. Events: `"<tree>:select"`, `":toggle"`, `":move"` (`{id, parent}`), `":drop"` (`{id, source, item}`, see below), `":menu"` (`{action, id}`) and `":delete"`; parse with `ui::tree_action`.
+
+### Inspector (Unity-style)
+
+The Inspector is composed from plugins: `inspector_view` draws the object header (icon, name, ⋮ menu), the **Transform** component, a `slot` named `inspector.components` and **Добавить компонент**, a full-width menu with search listing what the object can get (Box/Sphere Collider, a new script, a new or existing material). The host draws the component sections (`camera_section`, `collider_section`, `script_section`, `material_section`) inside the slot, each as a `component` block with its own ⋮ menu (remove the component, fit the collider to the mesh, open the script in the OS editor, show it in the Project window, detach or create a material). A section with no component on the object renders nothing. Removing a component is undoable (Ctrl+Z). An inspector without the slot gets the sections below it.
 
 ### Asset browser widget
 

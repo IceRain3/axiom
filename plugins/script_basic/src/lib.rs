@@ -18,56 +18,71 @@ fn fingerprint(text: &str) -> u64 {
 
 fn panel(context: Option<&Value>) -> Ui {
     let Some(context) = context else {
-        return Ui::label("Нет объекта");
+        return Ui::column([]);
     };
     let id = context["id"].as_u64().unwrap_or(0);
+    // No script: nothing here; the Inspector's Add Component creates one
+    // and scripts can be dropped onto objects in the Hierarchy.
     let Some(path) = context["path"].as_str() else {
-        if let Some(reason) = context["attach_blocked"].as_str() {
-            return Ui::label(format!("Скрипт: {reason}"));
-        }
-        let scripts: Vec<String> = context["scripts"]
-            .as_array()
-            .map(|list| {
-                list.iter()
-                    .filter_map(Value::as_str)
-                    .map(str::to_owned)
-                    .collect()
-            })
-            .unwrap_or_default();
-        let mut children = vec![
-            Ui::label("Скрипт (Rhai)"),
-            Ui::text_input("Новый скрипт", "", &format!("create/{id}")),
-        ];
-        if !scripts.is_empty() {
-            let mut options = vec!["—".to_string()];
-            options.extend(scripts);
-            children.push(Ui::select(
-                "Подключить",
-                "—",
-                options,
-                &format!("attach/{id}"),
-            ));
-        }
-        return Ui::column(children);
+        return Ui::column([]);
     };
-    let mut children = vec![Ui::label(format!("Скрипт: {path}"))];
+    let mut scripts: Vec<String> = context["scripts"]
+        .as_array()
+        .map(|list| {
+            list.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+    if !scripts.iter().any(|script| script == path) {
+        scripts.insert(0, path.to_owned());
+    }
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let title = format!("{} (Script)", name.strip_suffix(".rhai").unwrap_or(name));
+    let mut children = vec![Ui::property(
+        "Скрипт",
+        [Ui::select("", path, scripts, &format!("switch/{id}"))],
+    )];
     match context["source"].as_str() {
         Some(source) => {
-            children.push(Ui::text_area(
-                "Код (сохраняется при выходе из поля)",
-                source,
-                14,
-                true,
-                &format!("save/{id}/{}", fingerprint(source)),
-            ));
+            let rows = source.lines().count().clamp(6, 28) as u32;
+            children.push(
+                Ui::component(
+                    &format!("code/{id}"),
+                    "Код",
+                    "",
+                    [],
+                    [
+                        Ui::hint("Сохраняется при выходе из поля"),
+                        Ui::text_area(
+                            "",
+                            source,
+                            rows,
+                            true,
+                            &format!("save/{id}/{}", fingerprint(source)),
+                        ),
+                    ],
+                )
+                .collapsed(),
+            );
         }
         None => children.push(Ui::label(format!(
             "Не удалось прочитать: {}",
             context["error"].as_str().unwrap_or("?")
         ))),
     }
-    children.push(Ui::button("Отключить скрипт", &format!("detach/{id}")));
-    Ui::column(children)
+    Ui::component(
+        &format!("script/{id}"),
+        title,
+        "script",
+        [
+            MenuItem::new("Открыть в редакторе ОС", &format!("open/{id}"), false),
+            MenuItem::new("Показать в проекте", &format!("reveal/{id}"), false),
+            MenuItem::new("Удалить компонент", &format!("detach/{id}"), false),
+        ],
+        children,
+    )
 }
 
 fn event(event: UiEvent) -> PluginResult<()> {
@@ -104,6 +119,24 @@ fn event(event: UiEvent) -> PluginResult<()> {
                     json!({"id": parse_id(id)?, "path": path}),
                 )?;
             }
+        }
+        ["switch", id] => {
+            host::call(
+                "project_session.set_script",
+                json!({"id": parse_id(id)?, "path": text()?}),
+            )?;
+        }
+        [action @ ("open" | "reveal"), id] => {
+            let current = host::call("project_session.script", json!({ "id": parse_id(id)? }))?;
+            let path = current["path"]
+                .as_str()
+                .ok_or_else(|| PluginError::invalid("the object has no script"))?;
+            let command = if *action == "open" {
+                "project_session.open_external"
+            } else {
+                "project_session.select_file"
+            };
+            host::call(command, json!({ "path": path }))?;
         }
         ["detach", id] => {
             host::call(
@@ -197,8 +230,14 @@ mod tests {
                 json!({"panel": PANEL, "context": context(SOURCE)}),
             )
             .unwrap();
-        let action = tree["children"][1]["action"].as_str().unwrap().to_owned();
-        assert!(tree["children"][1]["code"].as_bool().unwrap());
+        assert_eq!(tree["type"], "component");
+        let code = &tree["children"][1];
+        assert_eq!(
+            (code["type"].as_str(), code["open"].as_bool()),
+            (Some("component"), Some(false))
+        );
+        let action = code["children"][1]["action"].as_str().unwrap().to_owned();
+        assert!(code["children"][1]["code"].as_bool().unwrap());
         plugin
             .invoke(
                 "ui_event",
@@ -220,11 +259,16 @@ mod tests {
     }
 
     #[test]
-    fn offers_create_and_attach_without_a_script() {
+    fn shows_nothing_without_a_script_and_offers_switching() {
         let tree = panel(Some(
             &json!({"id": 5, "path": null, "scripts": ["Scripts/a.rhai"], "attach_blocked": null}),
         ));
-        let text = serde_json::to_string(&tree).unwrap();
-        assert!(text.contains("create/5") && text.contains("attach/5"));
+        assert_eq!(
+            serde_json::to_value(tree).unwrap(),
+            json!({"type": "column", "children": []})
+        );
+        let tree = serde_json::to_value(panel(Some(&context(SOURCE)))).unwrap();
+        let text = tree.to_string();
+        assert!(text.contains("switch/") && text.contains("detach/") && text.contains("open/"));
     }
 }

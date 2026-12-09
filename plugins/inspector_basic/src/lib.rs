@@ -19,38 +19,171 @@ fn number(value: &Value, pointer: &str) -> f64 {
 fn object_panel(object: &Value) -> Vec<Ui> {
     let id = object["id"].as_u64().unwrap_or(0);
     let name = object["name"].as_str().unwrap_or_default();
+    let icon = if object["camera"].is_object() {
+        "camera"
+    } else {
+        "object"
+    };
+    let vector = |field: &str, degrees: bool| -> Vec<f64> {
+        (0..3)
+            .map(|axis| {
+                let value = number(object, &format!("/transform/{field}/{axis}"));
+                if degrees {
+                    value.to_degrees()
+                } else {
+                    value
+                }
+            })
+            .collect()
+    };
     let mut children = vec![
-        Ui::heading(name.to_string()),
-        Ui::text_input("Имя", name, &format!("rename/{id}")),
-        Ui::separator(),
-        Ui::label("Позиция"),
-        Ui::row((0..3).map(|axis| {
-            Ui::number(
-                ["X", "Y", "Z"][axis],
-                number(object, &format!("/transform/translation/{axis}")),
-                0.05,
-                &format!("translation/{id}/{axis}"),
-            )
-        })),
-        Ui::label("Поворот, °"),
-        Ui::row((0..3).map(|axis| {
-            Ui::number(
-                ["X", "Y", "Z"][axis],
-                number(object, &format!("/transform/rotation/{axis}")).to_degrees(),
-                1.0,
-                &format!("rotation/{id}/{axis}"),
-            )
-        })),
-        Ui::number(
-            "Масштаб",
-            number(object, "/transform/scale"),
-            0.01,
-            &format!("scale/{id}"),
+        Ui::property(
+            "",
+            [
+                Ui::icon(icon),
+                Ui::text_input("", name, &format!("rename/{id}")),
+                Ui::menu(
+                    "⋮",
+                    [MenuItem::new(
+                        "Удалить объект…",
+                        &format!("delete/{id}"),
+                        false,
+                    )],
+                ),
+            ],
         ),
+        Ui::component(
+            &format!("transform/{id}"),
+            "Transform",
+            "transform",
+            [MenuItem::new("Сбросить", &format!("reset/{id}"), false)],
+            [
+                Ui::property(
+                    "Позиция",
+                    [Ui::vector(
+                        vector("translation", false),
+                        0.05,
+                        &format!("translation/{id}"),
+                    )],
+                ),
+                Ui::property(
+                    "Поворот",
+                    [Ui::vector(
+                        vector("rotation", true),
+                        1.0,
+                        &format!("rotation/{id}"),
+                    )],
+                ),
+                Ui::property(
+                    "Масштаб",
+                    [Ui::number(
+                        "",
+                        number(object, "/transform/scale"),
+                        0.01,
+                        &format!("scale/{id}"),
+                    )],
+                ),
+            ],
+        ),
+        Ui::slot("inspector.components"),
+        Ui::separator(),
+        Ui::search_menu("Добавить компонент", add_items(object)),
     ];
-    children.push(Ui::separator());
-    children.push(Ui::button("Удалить объект…", &format!("delete/{id}")));
+    if let (true, Some(reason)) = (
+        object["collider"].is_null(),
+        object["collider_add_blocked"].as_str(),
+    ) {
+        children.push(Ui::hint(format!("Коллайдер: {reason}")));
+    }
     children
+}
+
+/// Components that can be added to the object now.
+fn add_items(object: &Value) -> Vec<MenuItem> {
+    let id = object["id"].as_u64().unwrap_or(0);
+    let mut items = Vec::new();
+    if object["collider"].is_null() && object["collider_add_blocked"].is_null() {
+        items.push(MenuItem::new(
+            "Box Collider",
+            &format!("add/{id}/box"),
+            false,
+        ));
+        items.push(MenuItem::new(
+            "Sphere Collider",
+            &format!("add/{id}/sphere"),
+            false,
+        ));
+    }
+    if object["script"].is_null() {
+        items.push(MenuItem::new(
+            "Скрипт (новый)",
+            &format!("add/{id}/script"),
+            false,
+        ));
+    }
+    let mesh = object["asset"].is_string() && object["camera"].is_null();
+    if mesh && object["material"].is_null() {
+        items.push(MenuItem::new(
+            "Материал (новый)",
+            &format!("add/{id}/material"),
+            false,
+        ));
+        for name in object["materials"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .take(32)
+        {
+            items.push(MenuItem::new(
+                format!("Материал: {name}"),
+                &format!("assign/{id}/{name}"),
+                false,
+            ));
+        }
+    }
+    items
+}
+
+/// A file name for a new script or material from the object's name.
+fn base_name(name: &str) -> String {
+    let cleaned: String = name
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || c == '_' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let cleaned = cleaned.trim_matches('_');
+    if cleaned.is_empty() {
+        "Behaviour".into()
+    } else {
+        cleaned.to_owned()
+    }
+}
+
+/// Try `name`, `name1`, `name2`… until the host accepts one.
+fn with_free_name(
+    name: &str,
+    mut create: impl FnMut(&str) -> PluginResult<Value>,
+) -> PluginResult<()> {
+    let mut last = None;
+    for attempt in 0..8 {
+        let candidate = if attempt == 0 {
+            name.to_owned()
+        } else {
+            format!("{name}{attempt}")
+        };
+        match create(&candidate) {
+            Ok(_) => return Ok(()),
+            Err(error) if error.to_string().contains("exist") => last = Some(error),
+            Err(error) => return Err(error),
+        }
+    }
+    Err(last.unwrap_or_else(|| PluginError::invalid("no free name")))
 }
 
 fn panel(context: &Value) -> Ui {
@@ -137,6 +270,73 @@ fn event(event: UiEvent) -> PluginResult<()> {
                 "project_session.rename",
                 json!({"id": parse_id(id)?, "name": name}),
             )?;
+        }
+        [field @ ("translation" | "rotation"), id] => {
+            let id = parse_id(id)?;
+            let axis = value["axis"]
+                .as_u64()
+                .filter(|axis| *axis < 3)
+                .ok_or_else(|| PluginError::invalid("axis must be 0, 1 or 2"))?
+                as usize;
+            let number = value["value"]
+                .as_f64()
+                .ok_or_else(|| PluginError::invalid("expected a number"))?;
+            let mut transform = object(id)?["transform"].clone();
+            transform[*field][axis] = json!(if *field == "rotation" {
+                number.to_radians()
+            } else {
+                number
+            });
+            host::call(
+                "project_session.set_transform",
+                json!({"id": id, "transform": transform}),
+            )?;
+        }
+        ["reset", id] => {
+            host::call(
+                "project_session.set_transform",
+                json!({"id": parse_id(id)?, "transform": {
+                    "translation": [0.0, 0.0, 0.0], "rotation": [0.0, 0.0, 0.0], "scale": 1.0}}),
+            )?;
+        }
+        ["assign", id, name @ ..] if !name.is_empty() => {
+            host::call(
+                "project_session.assign_material",
+                json!({"id": parse_id(id)?, "name": name.join("/")}),
+            )?;
+        }
+        ["add", id, kind] => {
+            let id = parse_id(id)?;
+            match *kind {
+                shape @ ("box" | "sphere") => {
+                    host::call(
+                        "project_session.add_collider",
+                        json!({"id": id, "shape": shape}),
+                    )?;
+                }
+                "script" => {
+                    let name = base_name(object(id)?["name"].as_str().unwrap_or_default());
+                    with_free_name(&name, |name| {
+                        host::call(
+                            "project_session.create_script",
+                            json!({"id": id, "name": name}),
+                        )
+                    })?;
+                }
+                "material" => {
+                    let name = format!(
+                        "{} Material",
+                        object(id)?["name"].as_str().unwrap_or("Object")
+                    );
+                    with_free_name(&name, |name| {
+                        host::call(
+                            "project_session.new_material",
+                            json!({"id": id, "name": name}),
+                        )
+                    })?;
+                }
+                other => return Err(PluginError::invalid(format!("unknown component {other}"))),
+            }
         }
         [field @ ("translation" | "rotation"), id, axis] => {
             let id = parse_id(id)?;
@@ -258,6 +458,9 @@ mod tests {
                 Value::Null
             })
         });
+        let send =
+            |action: &str, value: Value| json!({"panel": PANEL, "action": action, "value": value});
+        let send_event = send;
         let mut plugin = Inspector;
         let tree = plugin
             .invoke(
@@ -266,10 +469,33 @@ mod tests {
             )
             .unwrap();
         let text = tree.to_string();
-        assert!(text.contains("translation/2/1"));
+        assert!(text.contains(r#""action":"translation/2""#), "{text}");
+        assert!(text.contains("inspector.components"));
         assert!(!text.contains("fov/2"), "camera is a separate section");
-        let send =
-            |action: &str, value: Value| json!({"panel": PANEL, "action": action, "value": value});
+        // Add Component lists what is missing: no collider (present), no
+        // script (present); no material on a camera.
+        assert!(!text.contains("add/2/box") && !text.contains("add/2/script"));
+        let bare = json!({"id": 5, "name": "Crate", "asset": "box.json",
+            "transform": {"translation": [0.0, 0.0, 0.0], "rotation": [0.0, 0.0, 0.0], "scale": 1.0},
+            "camera": null, "collider": null, "collider_add_blocked": null, "script": null,
+            "material": null, "materials": ["Steel"]});
+        let items = serde_json::to_string(&add_items(&bare)).unwrap();
+        for action in [
+            "add/5/box",
+            "add/5/sphere",
+            "add/5/script",
+            "add/5/material",
+            "assign/5/Steel",
+        ] {
+            assert!(items.contains(action), "{action}: {items}");
+        }
+        plugin
+            .invoke(
+                "ui_event",
+                send_event("translation/2", json!({"axis": 2, "value": 7.0})),
+            )
+            .unwrap();
+
         plugin
             .invoke("ui_event", send("translation/2/1", json!(5.0)))
             .unwrap();
@@ -279,6 +505,9 @@ mod tests {
         plugin
             .invoke("ui_event", send("main/2", json!(true)))
             .unwrap();
+        plugin
+            .invoke("ui_event", send("reset/2", Value::Null))
+            .unwrap();
         let calls = calls.borrow();
         let edits: Vec<_> = calls
             .iter()
@@ -286,13 +515,22 @@ mod tests {
             .collect();
         assert_eq!(
             edits[0].1["transform"]["translation"],
+            json!([1.0, 2.0, 7.0])
+        );
+        assert_eq!(
+            edits[1].1["transform"]["translation"],
             json!([1.0, 5.0, 3.0])
         );
-        let rotation = edits[1].1["transform"]["rotation"][0].as_f64().unwrap();
+        let rotation = edits[2].1["transform"]["rotation"][0].as_f64().unwrap();
         assert!((rotation - std::f64::consts::FRAC_PI_2).abs() < 1e-9);
-        assert_eq!(edits[2].0, "project_session.edit_camera");
-        assert_eq!(edits[2].1["main"], true);
-        assert_eq!(edits[2].1["settings"]["fov_degrees"], 60.0);
+        assert_eq!(edits[3].0, "project_session.edit_camera");
+        assert_eq!(edits[3].1["main"], true);
+        assert_eq!(edits[3].1["settings"]["fov_degrees"], 60.0);
+        assert_eq!(edits[4].1["transform"]["scale"], 1.0);
+        assert_eq!(
+            edits[4].1["transform"]["translation"],
+            json!([0.0, 0.0, 0.0])
+        );
         mock::clear();
     }
 

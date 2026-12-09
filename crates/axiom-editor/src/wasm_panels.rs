@@ -154,28 +154,33 @@ fn tools() -> Rc<RefCell<ToolState>> {
 
 /// Draw the WASM provider of `role`; false means the native view draws.
 fn draw_tool(ui: &mut egui::Ui, role: &'static str, subject: Option<u32>) -> bool {
-    let shared = tools();
-    let mut state = shared.borrow_mut();
-    let ToolState { active, events, .. } = &mut *state;
-    let Some(provider) = active.get(role) else {
-        return false;
+    // Clone the tree so slots can draw other tools while this one renders.
+    let tree = {
+        let shared = tools();
+        let state = shared.borrow();
+        let Some(provider) = state.active.get(role) else {
+            return false;
+        };
+        if provider.subject != subject {
+            return false;
+        }
+        provider
+            .tree
+            .clone()
+            .map_err(|error| format!("{}: {error}", provider.provider))
     };
-    if provider.subject != subject {
-        return false;
-    }
     let key = PanelKey {
         namespace: role.into(),
         id: tool(role).map_or("", |tool| tool.panel).into(),
     };
-    match &provider.tree {
-        Ok(tree) => render(ui, tree, &key, events, 0),
+    let mut events = Vec::new();
+    match &tree {
+        Ok(tree) => render(ui, tree, &key, &mut events, 0),
         Err(error) => {
-            ui.colored_label(
-                ui.visuals().error_fg_color,
-                format!("{}: {error}", provider.provider),
-            );
+            ui.colored_label(ui.visuals().error_fg_color, error);
         }
     }
+    tools().borrow_mut().events.extend(events);
     true
 }
 
@@ -240,23 +245,44 @@ pub(crate) fn explorer_tab(ui: &mut egui::Ui) {
 /// The Inspector tab: the `inspector_view` provider, then each section
 /// provider for the selected object.
 pub(crate) fn inspector_tab(ui: &mut egui::Ui) {
-    scroll(ui, |ui| {
-        if !draw_tool(ui, INSPECTOR_TOOL, None) {
-            missing(ui, INSPECTOR_TOOL);
-        }
-        let sections: Vec<(&'static str, Option<u32>)> = {
-            let shared = tools();
-            let state = shared.borrow();
-            SECTIONS
-                .iter()
-                .filter_map(|role| state.active.get(role).map(|active| (*role, active.subject)))
-                .collect()
-        };
-        for (role, subject) in sections {
-            ui.separator();
-            draw_tool(ui, role, subject);
-        }
-    });
+    // Vertical only: rows fill the panel width instead of growing it.
+    egui::ScrollArea::vertical()
+        .drag_to_scroll(false)
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            ui.set_max_width(ui.available_width());
+            let placed = {
+                let shared = tools();
+                let state = shared.borrow();
+                state
+                    .active
+                    .get(INSPECTOR_TOOL)
+                    .and_then(|active| active.tree.as_ref().ok())
+                    .is_some_and(|tree| has_slot(tree, COMPONENTS_SLOT))
+            };
+            if !draw_tool(ui, INSPECTOR_TOOL, None) {
+                missing(ui, INSPECTOR_TOOL);
+            }
+            // Inspectors without the slot get the sections below them.
+            if !placed {
+                draw_sections(ui);
+            }
+        });
+}
+
+/// Component sections of the selected object, in order.
+fn draw_sections(ui: &mut egui::Ui) {
+    let sections: Vec<(&'static str, Option<u32>)> = {
+        let shared = tools();
+        let state = shared.borrow();
+        SECTIONS
+            .iter()
+            .filter_map(|role| state.active.get(role).map(|active| (*role, active.subject)))
+            .collect()
+    };
+    for (role, subject) in sections {
+        draw_tool(ui, role, subject);
+    }
 }
 
 const SECTIONS: [&str; 4] = [CAMERA_TOOL, COLLIDER_TOOL, SCRIPT_TOOL, MATERIAL_TOOL];
@@ -891,8 +917,177 @@ fn render(ui: &mut egui::Ui, tree: &Ui, key: &PanelKey, events: &mut Vec<Event>,
         Ui::Breadcrumbs { items, action } => {
             crate::wasm_widgets::breadcrumbs(ui, items, action, key, events)
         }
-        Ui::Menu { text, items } => crate::wasm_widgets::menu(ui, text, items, key, events),
+        Ui::Menu {
+            text,
+            items,
+            search,
+            wide,
+        } => crate::wasm_widgets::menu(ui, text, items, *search, *wide, key, events),
         Ui::Image { path, size } => crate::wasm_widgets::image(ui, path, *size),
+        Ui::Component {
+            id,
+            title,
+            icon,
+            open,
+            menu,
+            children,
+        } => crate::wasm_widgets::component(
+            ui,
+            key,
+            id,
+            title,
+            icon,
+            *open,
+            menu,
+            events,
+            |ui, events| {
+                for child in children.iter().take(MAX_CHILDREN) {
+                    render(ui, child, key, events, depth + 1);
+                }
+            },
+        ),
+        Ui::Property { text, children } => {
+            crate::wasm_widgets::property(ui, text, children, |ui, child| {
+                field(ui, child, key, events, depth + 1)
+            })
+        }
+        Ui::Vector {
+            values,
+            speed,
+            action,
+        } => crate::wasm_widgets::vector(ui, values, *speed, action, key, events),
+        Ui::Slot { name } => slot(ui, name, depth),
+        Ui::Icon { kind } => crate::wasm_widgets::icon(ui, kind),
+    }
+}
+
+/// A value widget inside `Ui::Property`: no own label, full width.
+fn field(ui: &mut egui::Ui, tree: &Ui, key: &PanelKey, events: &mut Vec<Event>, depth: usize) {
+    let width = ui.available_width();
+    match tree {
+        Ui::Number {
+            value,
+            speed,
+            action,
+            ..
+        } if value.is_finite() && speed.is_finite() => {
+            let mut current = *value;
+            if ui
+                .add_sized(
+                    [width, 18.0],
+                    egui::DragValue::new(&mut current)
+                        .speed(*speed)
+                        .max_decimals(3),
+                )
+                .changed()
+            {
+                push(events, key, action, json!(current));
+            }
+        }
+        Ui::Select {
+            value,
+            options,
+            action,
+            ..
+        } => {
+            egui::ComboBox::from_id_salt(ui.id().with(("wasm_select", action)))
+                .selected_text(value)
+                .width(width)
+                .truncate()
+                .show_ui(ui, |ui| {
+                    for option in options.iter().take(MAX_CHILDREN) {
+                        if ui.selectable_label(option == value, option).clicked() && option != value
+                        {
+                            push(events, key, action, json!(option));
+                        }
+                    }
+                });
+        }
+        Ui::Slider {
+            value,
+            min,
+            max,
+            action,
+            ..
+        } if min.is_finite() && max.is_finite() && min <= max && value.is_finite() => {
+            let mut current = *value;
+            ui.spacing_mut().slider_width = (width - 58.0).max(40.0);
+            if ui
+                .add(egui::Slider::new(&mut current, *min..=*max))
+                .changed()
+            {
+                push(events, key, action, json!(current));
+            }
+        }
+        Ui::Checkbox { value, action, .. } => {
+            let mut checked = *value;
+            if ui.checkbox(&mut checked, "").changed() {
+                push(events, key, action, json!(checked));
+            }
+        }
+        Ui::Color { value, action, .. } => {
+            let mut color = value.map(|channel| {
+                if channel.is_finite() {
+                    channel.clamp(0.0, 1.0)
+                } else {
+                    0.0
+                }
+            });
+            if ui.color_edit_button_rgba_unmultiplied(&mut color).changed() {
+                push(events, key, action, json!(color));
+            }
+        }
+        Ui::TextInput {
+            value,
+            action,
+            hint,
+            live,
+            ..
+        } => {
+            let id = ui.id().with(("wasm_text", action));
+            let mut buffer = ui
+                .data(|data| data.get_temp::<String>(id))
+                .unwrap_or_else(|| value.clone());
+            let response = ui.add(
+                egui::TextEdit::singleline(&mut buffer)
+                    .hint_text(hint.as_str())
+                    .desired_width(width),
+            );
+            if *live && response.changed() {
+                push(events, key, action, json!(buffer));
+            }
+            if response.has_focus() {
+                ui.data_mut(|data| data.insert_temp(id, buffer));
+            } else {
+                if !*live && response.lost_focus() && &buffer != value {
+                    push(events, key, action, json!(buffer));
+                }
+                ui.data_mut(|data| data.remove::<String>(id));
+            }
+        }
+        other => render(ui, other, key, events, depth),
+    }
+}
+
+/// Host content placed by `Ui::Slot`.
+fn slot(ui: &mut egui::Ui, name: &str, depth: usize) {
+    if name == COMPONENTS_SLOT && depth < MAX_DEPTH {
+        draw_sections(ui);
+    }
+}
+
+/// Slot name for the Inspector's component sections.
+const COMPONENTS_SLOT: &str = "inspector.components";
+
+fn has_slot(tree: &Ui, name: &str) -> bool {
+    match tree {
+        Ui::Slot { name: slot } => slot == name,
+        Ui::Column { children }
+        | Ui::Row { children }
+        | Ui::Property { children, .. }
+        | Ui::Component { children, .. } => children.iter().any(|child| has_slot(child, name)),
+        Ui::Split { left, right, .. } => has_slot(left, name) || has_slot(right, name),
+        _ => false,
     }
 }
 
@@ -1250,6 +1445,35 @@ mod tests {
                 [axiom_plugin_sdk::ui::MenuItem::new("Folder", "new", false)],
             ),
             Ui::image("missing.png", 64.0),
+            Ui::component(
+                "c",
+                "Transform",
+                "transform",
+                [axiom_plugin_sdk::ui::MenuItem::new("Reset", "reset", false)],
+                [
+                    Ui::property("Position", [Ui::vector([1.0, 2.0, 3.0], 0.1, "pos")]),
+                    Ui::property(
+                        "",
+                        [
+                            Ui::icon("object"),
+                            Ui::text_input("", "Cube", "name"),
+                            Ui::menu("⋮", []),
+                        ],
+                    ),
+                    Ui::property("Mode", [Ui::select("", "a", ["a".to_string()], "mode")]),
+                    Ui::property("On", [Ui::checkbox("", true, "on")]),
+                    Ui::property("Tint", [Ui::color("", [1.0; 4], "tint")]),
+                    Ui::property("Speed", [Ui::slider("", 1.0, 0.0, 2.0, "speed")]),
+                    Ui::property("Scale", [Ui::number("", 1.0, 0.1, "scale")]),
+                ],
+            ),
+            Ui::component("closed", "Closed", "", [], [Ui::label("hidden")]).collapsed(),
+            Ui::slot("unknown"),
+            Ui::vector([f64::NAN], 1.0, "bad"),
+            Ui::search_menu(
+                "Add",
+                [axiom_plugin_sdk::ui::MenuItem::new("Box", "box", false)],
+            ),
             Ui::split(
                 "split",
                 120.0,
@@ -1533,20 +1757,57 @@ mod tests {
             assert_eq!(active.subject, Some(wheel), "{role}");
             assert!(active.tree.is_ok(), "{role}: {:?}", active.tree);
         }
+        // Add Component in the Inspector: a box collider and a new script.
         tool_event(
-            COLLIDER_TOOL,
-            "section",
+            INSPECTOR_TOOL,
+            "inspector",
             format!("add/{wheel}/box"),
             Value::Null,
         );
         tool_event(
-            SCRIPT_TOOL,
-            "section",
-            format!("create/{wheel}"),
-            json!("Spin"),
+            INSPECTOR_TOOL,
+            "inspector",
+            format!("add/{wheel}/script"),
+            Value::Null,
+        );
+        tool_event(
+            INSPECTOR_TOOL,
+            "inspector",
+            format!("translation/{wheel}"),
+            json!({"axis": 0, "value": 1.5}),
         );
         assert!(panels.apply(engine));
         assert_eq!(panels.status, None);
+        {
+            let session = engine.services().get::<ProjectSession>().unwrap();
+            assert!(session.project().collider(wheel).is_some());
+            assert!(session.project().scripts.contains_key(&wheel));
+            let node = session
+                .project()
+                .scene
+                .nodes
+                .iter()
+                .find(|node| node.id == wheel)
+                .unwrap();
+            assert_eq!(node.transform.translation[0], 1.5);
+        }
+        // The Inspector tab places the component sections in its slot.
+        panels.refresh(engine);
+        let ctx = egui::Context::default();
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, inspector_tab);
+        });
+        {
+            let state = tools();
+            let state = state.borrow();
+            let inspector =
+                serde_json::to_string(state.active[INSPECTOR_TOOL].tree.as_ref().unwrap()).unwrap();
+            assert!(inspector.contains(COMPONENTS_SLOT));
+            for role in [COLLIDER_TOOL, SCRIPT_TOOL] {
+                let tree = serde_json::to_value(state.active[role].tree.as_ref().unwrap()).unwrap();
+                assert_eq!(tree["type"], "component", "{role}");
+            }
+        }
         tool_event(
             COLLIDER_TOOL,
             "section",

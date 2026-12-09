@@ -3,6 +3,7 @@
 //! trees, split panes and breadcrumbs. Plugins describe the model; every
 //! interaction becomes an event for `ui_event` (see `axiom_plugin_sdk::ui`).
 use crate::wasm_panels::PanelKey;
+use axiom_plugin_sdk::ui::Ui;
 use axiom_plugin_sdk::ui::{
     AssetItem, AssetView, Assets, AssetsAction, Crumb, MenuItem, Tree, TreeAction, ASSET,
 };
@@ -144,6 +145,53 @@ pub(crate) fn paint_icon(painter: &egui::Painter, rect: Rect, kind: &str, visual
     let color = kind_color(kind);
     let line = Stroke::new((size / 14.0).clamp(1.0, 2.5), color);
     match kind {
+        "transform" => {
+            let c = r.center();
+            let arm = r.width() * 0.42;
+            for (direction, axis) in [
+                (Vec2::new(1.0, 0.35), 0usize),
+                (Vec2::new(0.0, -1.0), 1),
+                (Vec2::new(-0.85, 0.5), 2),
+            ] {
+                let end = c + direction.normalized() * arm;
+                painter.line_segment(
+                    [c, end],
+                    Stroke::new(line.width * 1.2, crate::gizmo::AXIS_COLORS[axis]),
+                );
+            }
+            painter.circle_filled(c, size * 0.08, Color32::from_gray(220));
+        }
+        "collider" => {
+            let a = r.shrink(size * 0.12);
+            let offset = Vec2::new(size * 0.2, -size * 0.2);
+            let front = Rect::from_min_max(
+                a.min + Vec2::new(0.0, size * 0.2),
+                a.max - Vec2::new(size * 0.2, 0.0),
+            );
+            let back = front.translate(offset);
+            let stroke = Stroke::new(line.width, Color32::from_rgb(110, 220, 120));
+            painter.rect_stroke(front, 0.0, stroke, egui::StrokeKind::Middle);
+            painter.rect_stroke(back, 0.0, stroke, egui::StrokeKind::Middle);
+            for corner in [
+                front.left_top(),
+                front.right_top(),
+                front.left_bottom(),
+                front.right_bottom(),
+            ] {
+                painter.line_segment([corner, corner + offset], stroke);
+            }
+        }
+        "material" => {
+            let c = r.center();
+            let radius = r.width() * 0.42;
+            painter.circle_filled(c, radius, color.gamma_multiply(0.75));
+            painter.circle_filled(c - Vec2::splat(radius * 0.3), radius * 0.45, color);
+            painter.circle_filled(
+                c - Vec2::splat(radius * 0.42),
+                radius * 0.16,
+                Color32::from_white_alpha(170),
+            );
+        }
         "folder" => {
             let tab = Rect::from_min_size(
                 r.min + Vec2::new(0.0, r.height() * 0.08),
@@ -602,22 +650,415 @@ pub(crate) fn breadcrumbs(
     });
 }
 
-/// `Ui::Menu`: a drop-down button.
+/// `Ui::Menu`: a drop-down button; optionally full width with a filter
+/// field (Add Component).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn menu(
     ui: &mut egui::Ui,
     text: &str,
     items: &[MenuItem],
+    search: bool,
+    wide: bool,
     key: &PanelKey,
     events: &mut Vec<Event>,
 ) {
-    ui.menu_button(text, |ui| {
-        for item in items.iter().take(64) {
-            if ui.button(&item.label).clicked() {
-                push(events, key, item.action.clone(), Value::Null);
-                ui.close_menu();
+    if !search && !wide && text == "⋮" {
+        let (rect, response) = ui.allocate_exact_size(Vec2::new(22.0, 20.0), Sense::click());
+        if response.hovered() {
+            ui.painter()
+                .rect_filled(rect, 3.0, ui.visuals().widgets.hovered.bg_fill);
+        }
+        paint_dots(ui.painter(), rect.center(), ui.visuals().text_color());
+        let popup = ui.id().with(("wasm_more", key.namespace.as_str()));
+        if response.clicked() {
+            ui.memory_mut(|memory| memory.toggle_popup(popup));
+        }
+        egui::popup_below_widget(
+            ui,
+            popup,
+            &response,
+            egui::PopupCloseBehavior::CloseOnClick,
+            |ui| {
+                ui.set_min_width(160.0);
+                for item in items.iter().take(64) {
+                    if ui.button(&item.label).clicked() {
+                        push(events, key, item.action.clone(), Value::Null);
+                    }
+                }
+            },
+        );
+        return;
+    }
+    if !search && !wide {
+        ui.menu_button(text, |ui| {
+            for item in items.iter().take(64) {
+                if ui.button(&item.label).clicked() {
+                    push(events, key, item.action.clone(), Value::Null);
+                    ui.close_menu();
+                }
             }
+        });
+        return;
+    }
+    let popup = ui.id().with(("wasm_menu", text));
+    let button = if wide {
+        let width = ui.available_width().clamp(120.0, 260.0);
+        let response = ui
+            .vertical_centered(|ui| ui.add_sized([width, 26.0], egui::Button::new(text)))
+            .inner;
+        response
+    } else {
+        ui.button(text)
+    };
+    let filter_id = popup.with("filter");
+    if button.clicked() {
+        ui.memory_mut(|memory| memory.toggle_popup(popup));
+        ui.data_mut(|data| data.insert_temp(filter_id, String::new()));
+    }
+    egui::popup_below_widget(
+        ui,
+        popup,
+        &button,
+        egui::PopupCloseBehavior::CloseOnClickOutside,
+        |ui| {
+            ui.set_min_width(button.rect.width().max(180.0));
+            let mut filter = ui
+                .data(|data| data.get_temp::<String>(filter_id))
+                .unwrap_or_default();
+            if search {
+                let edit = ui.add(
+                    egui::TextEdit::singleline(&mut filter)
+                        .hint_text("🔍 Поиск")
+                        .desired_width(f32::INFINITY),
+                );
+                if !edit.has_focus() && filter.is_empty() {
+                    edit.request_focus();
+                }
+                ui.separator();
+            }
+            let needle = filter.trim().to_lowercase();
+            let mut shown = 0;
+            for item in items.iter().take(128) {
+                if !needle.is_empty() && !item.label.to_lowercase().contains(&needle) {
+                    continue;
+                }
+                shown += 1;
+                let pressed = ui
+                    .add_sized(
+                        [ui.available_width(), 22.0],
+                        egui::Button::new(&item.label).frame(false),
+                    )
+                    .clicked();
+                let enter = shown == 1
+                    && !needle.is_empty()
+                    && ui.input(|input| input.key_pressed(egui::Key::Enter));
+                if pressed || enter {
+                    push(events, key, item.action.clone(), Value::Null);
+                    ui.memory_mut(|memory| memory.close_popup());
+                }
+            }
+            if shown == 0 {
+                ui.weak(if items.is_empty() {
+                    "Нечего добавить"
+                } else {
+                    "Ничего не найдено"
+                });
+            }
+            ui.data_mut(|data| data.insert_temp(filter_id, filter));
+        },
+    );
+}
+
+// ----------------------------------------------------------- inspector
+
+/// `Ui::Component`: header bar (fold arrow, icon, title, ⋮ menu) and the
+/// body when open. The open state is remembered per plugin and `id`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn component(
+    ui: &mut egui::Ui,
+    key: &PanelKey,
+    id: &str,
+    title: &str,
+    icon: &str,
+    open_default: bool,
+    menu: &[MenuItem],
+    events: &mut Vec<Event>,
+    body: impl FnOnce(&mut egui::Ui, &mut Vec<Event>),
+) {
+    let state = egui::Id::new(("wasm_component", &key.namespace, id));
+    let mut open = ui
+        .data(|data| data.get_temp::<bool>(state))
+        .unwrap_or(open_default);
+    let visuals = ui.visuals().clone();
+    let width = ui.available_width().max(80.0);
+    let (rect, header) = ui.allocate_exact_size(Vec2::new(width, 24.0), Sense::click());
+    let menu_rect = Rect::from_center_size(
+        Pos2::new(rect.right() - 12.0, rect.center().y),
+        Vec2::new(20.0, 20.0),
+    );
+    let menu_response =
+        (!menu.is_empty()).then(|| ui.interact(menu_rect, state.with("menu"), Sense::click()));
+    if ui.is_rect_visible(rect) {
+        let fill = if header.hovered() {
+            visuals.widgets.hovered.weak_bg_fill
+        } else {
+            visuals.widgets.inactive.weak_bg_fill
+        };
+        ui.painter().rect_filled(rect, 2.0, fill);
+        ui.painter().hline(
+            rect.x_range(),
+            rect.top(),
+            Stroke::new(1.0_f32, visuals.widgets.noninteractive.bg_stroke.color),
+        );
+        let c = Pos2::new(rect.left() + 9.0, rect.center().y);
+        let arrow = if open {
+            vec![
+                Pos2::new(c.x - 4.0, c.y - 2.0),
+                Pos2::new(c.x + 4.0, c.y - 2.0),
+                Pos2::new(c.x, c.y + 3.0),
+            ]
+        } else {
+            vec![
+                Pos2::new(c.x - 2.0, c.y - 4.0),
+                Pos2::new(c.x + 3.0, c.y),
+                Pos2::new(c.x - 2.0, c.y + 4.0),
+            ]
+        };
+        ui.painter().add(egui::Shape::convex_polygon(
+            arrow,
+            visuals.text_color(),
+            Stroke::NONE,
+        ));
+        let mut x = rect.left() + 20.0;
+        if !icon.is_empty() {
+            paint_icon(
+                ui.painter(),
+                Rect::from_center_size(Pos2::new(x + 8.0, rect.center().y), Vec2::splat(16.0)),
+                icon,
+                &visuals,
+            );
+            x += 22.0;
+        }
+        ui.painter()
+            .with_clip_rect(
+                rect.shrink2(Vec2::new(0.0, 0.0))
+                    .with_max_x(menu_rect.left() - 2.0),
+            )
+            .text(
+                Pos2::new(x, rect.center().y),
+                egui::Align2::LEFT_CENTER,
+                title,
+                egui::FontId::proportional(13.5),
+                visuals.strong_text_color(),
+            );
+        if let Some(response) = &menu_response {
+            if response.hovered() {
+                ui.painter()
+                    .rect_filled(menu_rect, 3.0, visuals.widgets.hovered.bg_fill);
+            }
+            paint_dots(ui.painter(), menu_rect.center(), visuals.text_color());
+        }
+    }
+    if let Some(response) = &menu_response {
+        let popup = state.with("popup");
+        if response.clicked() {
+            ui.memory_mut(|memory| memory.toggle_popup(popup));
+        }
+        egui::popup_below_widget(
+            ui,
+            popup,
+            response,
+            egui::PopupCloseBehavior::CloseOnClick,
+            |ui| {
+                ui.set_min_width(160.0);
+                for item in menu.iter().take(64) {
+                    if ui.button(&item.label).clicked() {
+                        push(events, key, item.action.clone(), Value::Null);
+                    }
+                }
+            },
+        );
+    }
+    if header.clicked() && !menu_response.as_ref().is_some_and(egui::Response::hovered) {
+        open = !open;
+        ui.data_mut(|data| data.insert_temp(state, open));
+    }
+    if open {
+        egui::Frame::NONE
+            .inner_margin(egui::Margin {
+                left: 8,
+                right: 4,
+                top: 4,
+                bottom: 8,
+            })
+            .show(ui, |ui| {
+                ui.set_max_width(ui.available_width());
+                body(ui, events);
+            });
+    } else {
+        ui.add_space(2.0);
+    }
+}
+
+/// Three vertical dots (a "more" menu); the font has no ⋮.
+pub(crate) fn paint_dots(painter: &egui::Painter, center: Pos2, color: Color32) {
+    for offset in [-4.5, 0.0, 4.5] {
+        painter.circle_filled(center + Vec2::new(0.0, offset), 1.6, color);
+    }
+}
+
+/// Label column width of inspector rows.
+fn label_width(ui: &egui::Ui) -> f32 {
+    (ui.available_width() * 0.4).clamp(70.0, 150.0)
+}
+
+/// Width of a widget that keeps its natural size in a property row.
+fn fixed_width(child: &Ui) -> Option<f32> {
+    match child {
+        Ui::Icon { .. } => Some(22.0),
+        Ui::Checkbox { .. } => Some(22.0),
+        Ui::Menu { wide: false, .. } => Some(26.0),
+        _ => None,
+    }
+}
+
+/// `Ui::Property`: label column (none when the text is empty), then the
+/// value widgets: icons, checkboxes and small menus keep their size, the
+/// others share the rest of the row.
+pub(crate) fn property(
+    ui: &mut egui::Ui,
+    text: &str,
+    children: &[Ui],
+    mut field: impl FnMut(&mut egui::Ui, &Ui),
+) {
+    let label = if text.is_empty() {
+        0.0
+    } else {
+        label_width(ui)
+    };
+    ui.horizontal(|ui| {
+        // Narrow fields may be smaller than egui's default minimum.
+        ui.spacing_mut().interact_size.x = 16.0;
+        if label > 0.0 {
+            let (rect, response) = ui.allocate_exact_size(Vec2::new(label, 20.0), Sense::hover());
+            let font = egui::FontId::proportional(13.0);
+            let full = ui
+                .painter()
+                .layout_no_wrap(text.to_owned(), font.clone(), Color32::WHITE)
+                .size()
+                .x;
+            if full > label - 2.0 {
+                response.on_hover_text(text);
+            }
+            ui.painter().with_clip_rect(rect).text(
+                Pos2::new(rect.left(), rect.center().y),
+                egui::Align2::LEFT_CENTER,
+                text,
+                font,
+                ui.visuals().text_color(),
+            );
+        }
+        let children = &children[..children.len().min(16)];
+        let spacing = ui.spacing().item_spacing.x;
+        let fixed: f32 = children.iter().filter_map(fixed_width).sum();
+        let flexible = children
+            .iter()
+            .filter(|child| fixed_width(child).is_none())
+            .count();
+        // Gaps between the children, and after the label column.
+        let gaps = spacing * (children.len().saturating_sub(1) + usize::from(label > 0.0)) as f32;
+        let each = if flexible == 0 {
+            0.0
+        } else {
+            ((ui.available_width() - fixed - gaps) / flexible as f32).max(30.0)
+        };
+        for child in children {
+            let width = fixed_width(child).unwrap_or(each);
+            ui.allocate_ui_with_layout(
+                Vec2::new(width, 20.0),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    ui.set_width(width);
+                    field(ui, child);
+                },
+            );
         }
     });
+}
+
+/// `Ui::Vector`: X/Y/Z(/W) fields with coloured axis labels.
+pub(crate) fn vector(
+    ui: &mut egui::Ui,
+    values: &[f64],
+    speed: f64,
+    action: &str,
+    key: &PanelKey,
+    events: &mut Vec<Event>,
+) {
+    if values.is_empty()
+        || values.len() > 4
+        || values.iter().any(|value| !value.is_finite())
+        || !speed.is_finite()
+    {
+        ui.colored_label(ui.visuals().error_fg_color, "invalid vector");
+        return;
+    }
+    const NAMES: [&str; 4] = ["X", "Y", "Z", "W"];
+    let colors = [
+        crate::gizmo::AXIS_COLORS[0],
+        crate::gizmo::AXIS_COLORS[1],
+        crate::gizmo::AXIS_COLORS[2],
+        Color32::from_gray(170),
+    ];
+    let count = values.len() as f32;
+    let spacing = 4.0;
+    let width = ((ui.available_width() - spacing * (count - 1.0)) / count).max(28.0);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = spacing;
+        ui.spacing_mut().interact_size.x = 12.0;
+        // Tight padding so "-12.50" fits a third of a narrow Inspector.
+        ui.spacing_mut().button_padding.x = 1.0;
+        for (axis, value) in values.iter().enumerate() {
+            ui.allocate_ui_with_layout(
+                Vec2::new(width, 20.0),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                    let (rect, _) = ui.allocate_exact_size(Vec2::new(11.0, 18.0), Sense::hover());
+                    ui.painter()
+                        .rect_filled(rect, 2.0, colors[axis].gamma_multiply(0.85));
+                    ui.painter().text(
+                        rect.center(),
+                        egui::Align2::CENTER_CENTER,
+                        NAMES[axis],
+                        egui::FontId::proportional(10.0),
+                        Color32::BLACK,
+                    );
+                    let mut current = *value;
+                    let response = ui.add_sized(
+                        [(width - 13.0).max(14.0), 18.0],
+                        egui::DragValue::new(&mut current)
+                            .speed(speed)
+                            .max_decimals(3),
+                    );
+                    if response.changed() {
+                        push(
+                            events,
+                            key,
+                            action.to_owned(),
+                            serde_json::json!({"axis": axis, "value": current}),
+                        );
+                    }
+                },
+            );
+        }
+    });
+}
+
+/// `Ui::Icon`.
+pub(crate) fn icon(ui: &mut egui::Ui, kind: &str) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::hover());
+    paint_icon(ui.painter(), rect, kind, ui.visuals());
 }
 
 // --------------------------------------------------------------- trees

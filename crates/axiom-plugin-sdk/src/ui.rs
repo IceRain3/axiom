@@ -124,9 +124,52 @@ pub enum Ui {
         action: String,
     },
     /// Drop-down button; each entry sends its `action` with no value.
+    /// `search` adds a filter field; `wide` makes the button full width
+    /// (Unity's Add Component).
     Menu {
         text: String,
         items: Vec<MenuItem>,
+        #[serde(default, skip_serializing_if = "is_false")]
+        search: bool,
+        #[serde(default, skip_serializing_if = "is_false")]
+        wide: bool,
+    },
+    /// A collapsible component block with a header bar: fold arrow, icon,
+    /// title and a "⋮" menu whose entries send their `action`. The host
+    /// remembers the open state per `id`; `open` is the initial state.
+    Component {
+        id: String,
+        title: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        icon: String,
+        #[serde(default = "yes")]
+        open: bool,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        menu: Vec<MenuItem>,
+        children: Vec<Ui>,
+    },
+    /// A labelled inspector row: the label column on the left, the value
+    /// widgets filling the rest (their own labels are not shown).
+    Property {
+        text: String,
+        children: Vec<Ui>,
+    },
+    /// Number fields with coloured X/Y/Z(/W) labels in one row. Each edit
+    /// sends `action` with `{"axis": index, "value": number}`.
+    Vector {
+        values: Vec<f64>,
+        speed: f64,
+        action: String,
+    },
+    /// Where the host inserts its own content: `inspector.components` is
+    /// the component sections of the selected object (the Inspector).
+    Slot {
+        name: String,
+    },
+    /// A small icon of a kind (see [`AssetItem::icon`]; also transform,
+    /// collider, camera, object).
+    Icon {
+        kind: String,
     },
     /// Preview of an image file of the project (path relative to the
     /// asset root), at most `size` points on its longer side.
@@ -500,7 +543,67 @@ impl Ui {
         Self::Menu {
             text: text.into(),
             items: items.into_iter().collect(),
+            search: false,
+            wide: false,
         }
+    }
+
+    /// A full-width menu with a search field (Add Component).
+    pub fn search_menu(text: impl Into<String>, items: impl IntoIterator<Item = MenuItem>) -> Self {
+        Self::Menu {
+            text: text.into(),
+            items: items.into_iter().collect(),
+            search: true,
+            wide: true,
+        }
+    }
+
+    pub fn component(
+        id: &str,
+        title: impl Into<String>,
+        icon: &str,
+        menu: impl IntoIterator<Item = MenuItem>,
+        children: impl IntoIterator<Item = Ui>,
+    ) -> Self {
+        Self::Component {
+            id: id.into(),
+            title: title.into(),
+            icon: icon.into(),
+            open: true,
+            menu: menu.into_iter().collect(),
+            children: children.into_iter().collect(),
+        }
+    }
+
+    /// Start a component collapsed; no effect on other widgets.
+    pub fn collapsed(mut self) -> Self {
+        if let Self::Component { open, .. } = &mut self {
+            *open = false;
+        }
+        self
+    }
+
+    pub fn property(text: impl Into<String>, children: impl IntoIterator<Item = Ui>) -> Self {
+        Self::Property {
+            text: text.into(),
+            children: children.into_iter().collect(),
+        }
+    }
+
+    pub fn vector(values: impl IntoIterator<Item = f64>, speed: f64, action: &str) -> Self {
+        Self::Vector {
+            values: values.into_iter().collect(),
+            speed,
+            action: action.into(),
+        }
+    }
+
+    pub fn slot(name: &str) -> Self {
+        Self::Slot { name: name.into() }
+    }
+
+    pub fn icon(kind: &str) -> Self {
+        Self::Icon { kind: kind.into() }
     }
 
     pub fn image(path: impl Into<String>, size: f32) -> Self {
@@ -848,6 +951,41 @@ pub fn tree_action(action: &str, value: &Value) -> Option<(String, TreeAction)> 
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn inspector_widgets_round_trip() {
+        let ui = Ui::column([
+            Ui::row([Ui::icon("object"), Ui::text_input("", "Cube", "rename")]),
+            Ui::component(
+                "transform",
+                "Transform",
+                "transform",
+                [MenuItem::new("Reset", "reset", false)],
+                [
+                    Ui::property("Position", [Ui::vector([1.0, 2.0, 3.0], 0.05, "position")]),
+                    Ui::property("Scale", [Ui::number("", 1.0, 0.01, "scale")]),
+                ],
+            ),
+            Ui::component("code", "Code", "script", [], [Ui::label("x")]).collapsed(),
+            Ui::slot("inspector.components"),
+            Ui::search_menu(
+                "Add Component",
+                [MenuItem::new("Box Collider", "box", false)],
+            ),
+        ]);
+        let value = serde_json::to_value(&ui).unwrap();
+        assert_eq!(value["children"][1]["open"], true);
+        assert_eq!(value["children"][2]["open"], false);
+        assert_eq!(value["children"][4]["search"], true);
+        assert_eq!(serde_json::from_value::<Ui>(value).unwrap(), ui);
+        let menu: Ui =
+            serde_json::from_value(json!({"type":"menu","text":"m","items":[]})).unwrap();
+        assert_eq!(menu, Ui::menu("m", []));
+        let block: Ui =
+            serde_json::from_value(json!({"type":"component","id":"a","title":"A","children":[]}))
+                .unwrap();
+        assert!(matches!(block, Ui::Component { open: true, .. }));
+    }
 
     #[test]
     fn asset_browser_round_trips() {
