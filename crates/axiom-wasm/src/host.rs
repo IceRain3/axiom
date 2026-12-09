@@ -211,6 +211,11 @@ fn slot_status(slot: &Slot) -> PluginStatus {
 }
 
 impl WasmHost {
+    /// The plugin directory this host loaded from.
+    pub fn dir(&self) -> &Path {
+        &self.0.dir
+    }
+
     fn slot(&self, id: &str) -> Result<SlotRef> {
         self.0
             .slots

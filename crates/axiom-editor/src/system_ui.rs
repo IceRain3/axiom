@@ -65,11 +65,12 @@ fn run(app: &mut Application) -> Result<()> {
         .services()
         .get::<HierarchyDriver>()
         .map(|driver| (driver.create)());
+    let hierarchy = hierarchy.map(crate::wasm_panels::wrap_hierarchy);
     let mut inspector = app
         .engine()
         .services()
         .get::<InspectorDriver>()
-        .map(|driver| (driver.create)());
+        .map(|driver| crate::wasm_panels::wrap_inspector((driver.create)()));
     if let (Some(inspector), Some(camera)) = (
         &mut inspector,
         app.engine().services().get::<CameraDriver>().copied(),
@@ -98,10 +99,9 @@ fn run(app: &mut Application) -> Result<()> {
         .engine()
         .services()
         .get::<ExplorerDriver>()
-        .map(|driver| (driver.create)());
+        .map(|driver| crate::wasm_panels::wrap_explorer((driver.create)()));
     let builder = app.engine().services().get::<BuilderDriver>().copied();
     let wasm = crate::wasm_panels::WasmPanels::default();
-    let hierarchy = hierarchy.map(|native| wasm.wrap_hierarchy(native));
     let mut desktop = Desktop {
         app,
         proxy,
@@ -295,7 +295,6 @@ impl Menu {
                         ui.close_menu();
                     }
                 });
-                panels.wasm.menu(ui);
                 ui.menu_button("О программе", |ui| {
                     ui.label(concat!("AXIOM Engine ", env!("CARGO_PKG_VERSION")));
                     if ui.link(GITHUB).clicked() {
@@ -408,7 +407,12 @@ impl Menu {
 
     /// The settings window has its own native surface and egui context.
     /// Panels use the available client area rather than a fixed inner dialog.
-    fn settings_ui(&mut self, ctx: &egui::Context, plugins: &mut PluginSettings) {
+    fn settings_ui(
+        &mut self,
+        ctx: &egui::Context,
+        plugins: &mut PluginSettings,
+        wasm: &mut crate::wasm_panels::WasmPanels,
+    ) {
         egui::TopBottomPanel::bottom("settings_footer").show(ctx, |ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.button("Закрыть").clicked() {
@@ -444,11 +448,16 @@ impl Menu {
                 }
                 ui.label("Тема и масштаб действуют до закрытия приложения.");
             }
-            SettingsPage::Plugins => self.plugin_page(ui, plugins),
+            SettingsPage::Plugins => self.plugin_page(ui, plugins, wasm),
         });
     }
 
-    fn plugin_page(&mut self, ui: &mut egui::Ui, plugins: &mut PluginSettings) {
+    fn plugin_page(
+        &mut self,
+        ui: &mut egui::Ui,
+        plugins: &mut PluginSettings,
+        wasm: &mut crate::wasm_panels::WasmPanels,
+    ) {
         ui.heading("Плагины");
         ui.label("Системные плагины обязательны и всегда включены.");
         if plugins.restart_required() {
@@ -505,6 +514,18 @@ impl Menu {
                                     } else {
                                         "Пользовательский · отключён"
                                     });
+                                    if let Some((note, replaced)) =
+                                        crate::wasm_panels::role_note(entry.info.role)
+                                    {
+                                        if replaced {
+                                            ui.colored_label(
+                                                ui.visuals().selection.stroke.color,
+                                                egui::RichText::new(note).small(),
+                                            );
+                                        } else {
+                                            ui.small(note);
+                                        }
+                                    }
                                 },
                             );
                             let mut enabled = entry.enabled;
@@ -521,8 +542,9 @@ impl Menu {
                     });
                 }
                 if plugins.entries().iter().all(|entry| entry.system) {
-                    ui.small("Дополнительные плагины не подключены.");
+                    ui.small("Дополнительные встроенные плагины не подключены.");
                 }
+                wasm.settings(ui);
             });
         if let Some((role, enabled)) = change {
             self.plugin_error = match plugins.set_enabled(role, enabled) {
@@ -573,7 +595,7 @@ impl Menu {
 }
 
 /// A real on/off switch; disabled controls do not mutate their value.
-fn toggle(ui: &mut egui::Ui, enabled: &mut bool) -> egui::Response {
+pub(crate) fn toggle(ui: &mut egui::Ui, enabled: &mut bool) -> egui::Response {
     let (rect, mut response) = ui.allocate_exact_size(egui::vec2(38.0, 21.0), egui::Sense::click());
     if ui.is_enabled() && response.clicked() {
         *enabled = !*enabled;
@@ -1164,7 +1186,8 @@ impl Desktop<'_> {
             }
         } else if settings {
             if let Some(window) = &mut self.settings_window {
-                window.draw(|ctx, _| ui.settings_ui(ctx, plugins))?;
+                let wasm = &mut self.panels.wasm;
+                window.draw(|ctx, _| ui.settings_ui(ctx, plugins, wasm))?;
             }
         } else if let Some(window) = &mut self.main_window {
             let panels = &mut self.panels;

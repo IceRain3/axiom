@@ -1,21 +1,31 @@
-//! Editor host for WASM plugin panels. Panels are declarative UI trees
-//! (`axiom_plugin_sdk::ui::Ui`) fetched from `<ns>.ui_panel` before each
-//! frame; user actions are queued during the frame and sent to
-//! `<ns>.ui_event` afterwards, the same commands an agent would use.
-//! Graphs and trees are drawn and edited here; plugins only own the model.
+//! Editor host for WASM plugins: replaceable tool roles, floating plugin
+//! panels and the WASM part of Settings → Plugins.
 //!
-//! Editor tool roles ([`TOOL_ROLES`]) can be provided by a WASM plugin
-//! instead of the built-in native view: the editor passes the role's
-//! context (from a native read command) to `ui_panel` and draws the result
-//! in the tool's own tab.
+//! Panels are declarative UI trees (`axiom_plugin_sdk::ui::Ui`) fetched from
+//! `<ns>.ui_panel` before each frame; user actions are queued during the
+//! frame and sent to `<ns>.ui_event` afterwards, the same commands an agent
+//! would use. Graphs and trees are drawn and edited here; plugins only own
+//! the model.
+//!
+//! The native system plugins stay the defaults. Each role in [`TOOL_ROLES`]
+//! can be provided by an approved WASM plugin instead: the editor passes the
+//! role's context (from a native `project_session.*` read command) to
+//! `ui_panel` and draws the result in the tool's tab or Inspector section.
 use crate::shell::ProjectSession;
+use crate::system_camera::CameraDriver;
+use crate::system_colliders::ColliderDriver;
+use crate::system_explorer::ExplorerView;
 use crate::system_hierarchy::HierarchyView;
-use axiom_core::Engine;
+use crate::system_inspector::InspectorView;
+use crate::system_materials::MaterialDriver;
+use crate::system_scripts::ScriptDriver;
+use axiom_core::{Engine, Result};
 use axiom_plugin_sdk::ui::{Edge, Graph, GraphAction, Tree, TreeAction, Ui};
-use axiom_wasm::{PluginStatus, State, WasmHost};
+use axiom_wasm::{HostConfig, PluginStatus, State, WasmHost};
 use serde_json::{json, Value};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::rc::Rc;
 
 const NODE_WIDTH: f32 = 160.0;
@@ -38,35 +48,313 @@ struct OpenPanel {
 
 type Event = (PanelKey, String, Value);
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ToolKind {
+    /// A dock tab; context needs no input.
+    Tab,
+    /// An Inspector section; context is fetched for the selected object.
+    Section,
+}
+
 /// An editor tool role that a WASM plugin may provide.
 pub(crate) struct ToolRole {
     /// Role name in the plugin manifest and contract.
     pub role: &'static str,
+    /// Native system plugin role it replaces.
+    pub native: &'static str,
     /// Panel id passed to `ui_panel` / `ui_event`.
     pub panel: &'static str,
     /// Native read command whose result is passed as `context`.
     pub context: &'static str,
-    pub title: &'static str,
+    pub kind: ToolKind,
 }
 
 pub(crate) const HIERARCHY_TOOL: &str = "hierarchy_view";
+const INSPECTOR_TOOL: &str = "inspector_view";
+const EXPLORER_TOOL: &str = "explorer_view";
+const CAMERA_TOOL: &str = "camera_section";
+const COLLIDER_TOOL: &str = "collider_section";
+const SCRIPT_TOOL: &str = "script_section";
+const MATERIAL_TOOL: &str = "material_section";
 
-pub(crate) const TOOL_ROLES: [ToolRole; 1] = [ToolRole {
-    role: HIERARCHY_TOOL,
-    panel: "hierarchy",
-    context: "project_session.nodes",
-    title: "Иерархия",
-}];
+pub(crate) const TOOL_ROLES: [ToolRole; 7] = [
+    ToolRole {
+        role: HIERARCHY_TOOL,
+        native: crate::system_hierarchy::HIERARCHY_ROLE,
+        panel: "hierarchy",
+        context: "project_session.nodes",
+        kind: ToolKind::Tab,
+    },
+    ToolRole {
+        role: INSPECTOR_TOOL,
+        native: crate::system_inspector::INSPECTOR_ROLE,
+        panel: "inspector",
+        context: "project_session.inspect",
+        kind: ToolKind::Tab,
+    },
+    ToolRole {
+        role: EXPLORER_TOOL,
+        native: crate::system_explorer::EXPLORER_ROLE,
+        panel: "explorer",
+        context: "project_session.files",
+        kind: ToolKind::Tab,
+    },
+    ToolRole {
+        role: CAMERA_TOOL,
+        native: crate::system_camera::CAMERA_ROLE,
+        panel: "section",
+        context: "project_session.object",
+        kind: ToolKind::Section,
+    },
+    ToolRole {
+        role: COLLIDER_TOOL,
+        native: crate::system_colliders::COLLIDER_ROLE,
+        panel: "section",
+        context: "project_session.object",
+        kind: ToolKind::Section,
+    },
+    ToolRole {
+        role: SCRIPT_TOOL,
+        native: crate::system_scripts::SCRIPTS_ROLE,
+        panel: "section",
+        context: "project_session.object",
+        kind: ToolKind::Section,
+    },
+    ToolRole {
+        role: MATERIAL_TOOL,
+        native: crate::system_materials::MATERIALS_ROLE,
+        panel: "section",
+        context: "project_session.object",
+        kind: ToolKind::Section,
+    },
+];
 
-/// Trees of active tool providers and their queued events, shared with the
-/// tool views drawn inside the dock.
+fn tool(role: &str) -> Option<&'static ToolRole> {
+    TOOL_ROLES.iter().find(|tool| tool.role == role)
+}
+
+struct ActiveTool {
+    provider: String,
+    /// Object the tree was rendered for (sections).
+    subject: Option<u32>,
+    tree: std::result::Result<Ui, String>,
+}
+
 #[derive(Default)]
-pub(crate) struct ToolState {
-    trees: BTreeMap<&'static str, (String, std::result::Result<Ui, String>)>,
+struct ToolState {
+    active: BTreeMap<&'static str, ActiveTool>,
     events: Vec<Event>,
 }
 
-type SharedTools = Rc<RefCell<ToolState>>;
+type InspectFn = fn(&mut egui::Ui, &mut ProjectSession, u32) -> Result<()>;
+
+#[derive(Default)]
+struct NativeSections {
+    camera: Option<InspectFn>,
+    collider: Option<InspectFn>,
+    script: Option<InspectFn>,
+    material: Option<InspectFn>,
+}
+
+thread_local! {
+    // The editor UI runs on one thread; native drivers are plain function
+    // pointers, so the active tool trees and native fallbacks live here.
+    static TOOLS: Rc<RefCell<ToolState>> = Rc::default();
+    static NATIVE_SECTIONS: RefCell<NativeSections> = RefCell::default();
+}
+
+fn tools() -> Rc<RefCell<ToolState>> {
+    TOOLS.with(Rc::clone)
+}
+
+fn tool_active(role: &str) -> bool {
+    tools().borrow().active.contains_key(role)
+}
+
+/// Draw the WASM provider of `role`; false means the native view draws.
+fn draw_tool(ui: &mut egui::Ui, role: &'static str, subject: Option<u32>) -> bool {
+    let shared = tools();
+    let mut state = shared.borrow_mut();
+    let ToolState { active, events } = &mut *state;
+    let Some(provider) = active.get(role) else {
+        return false;
+    };
+    if provider.subject != subject {
+        return false;
+    }
+    let key = PanelKey {
+        namespace: role.into(),
+        id: tool(role).map_or("", |tool| tool.panel).into(),
+    };
+    match &provider.tree {
+        Ok(tree) => render(ui, tree, &key, events, 0),
+        Err(error) => {
+            ui.colored_label(
+                ui.visuals().error_fg_color,
+                format!("{}: {error}", provider.provider),
+            );
+        }
+    }
+    true
+}
+
+fn draw_tab(ui: &mut egui::Ui, role: &'static str) {
+    egui::ScrollArea::both()
+        .drag_to_scroll(false)
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            draw_tool(ui, role, None);
+        });
+}
+
+struct SwitchingHierarchy(Box<dyn HierarchyView>);
+
+impl HierarchyView for SwitchingHierarchy {
+    fn ui(&mut self, ui: &mut egui::Ui, session: &mut ProjectSession) {
+        if tool_active(HIERARCHY_TOOL) {
+            draw_tab(ui, HIERARCHY_TOOL);
+        } else {
+            self.0.ui(ui, session);
+        }
+    }
+}
+
+struct SwitchingInspector(Box<dyn InspectorView>);
+
+impl InspectorView for SwitchingInspector {
+    fn ui(&mut self, ui: &mut egui::Ui, session: &mut ProjectSession) {
+        if tool_active(INSPECTOR_TOOL) {
+            draw_tab(ui, INSPECTOR_TOOL);
+        } else {
+            self.0.ui(ui, session);
+        }
+    }
+
+    fn set_camera_driver(&mut self, driver: CameraDriver) {
+        self.0.set_camera_driver(wrap_camera(driver));
+    }
+
+    fn set_collider_driver(&mut self, driver: ColliderDriver) {
+        self.0.set_collider_driver(wrap_collider(driver));
+    }
+
+    fn set_script_driver(&mut self, driver: ScriptDriver) {
+        self.0.set_script_driver(wrap_script(driver));
+    }
+
+    fn set_material_driver(&mut self, driver: MaterialDriver) {
+        self.0.set_material_driver(wrap_material(driver));
+    }
+}
+
+struct SwitchingExplorer(Box<dyn ExplorerView>);
+
+impl ExplorerView for SwitchingExplorer {
+    fn ui(&mut self, ui: &mut egui::Ui, session: &mut ProjectSession) {
+        if tool_active(EXPLORER_TOOL) {
+            draw_tab(ui, EXPLORER_TOOL);
+        } else {
+            self.0.ui(ui, session);
+        }
+    }
+}
+
+/// Wrap the native view so a WASM `hierarchy_view` provider can replace it.
+pub(crate) fn wrap_hierarchy(native: Box<dyn HierarchyView>) -> Box<dyn HierarchyView> {
+    Box::new(SwitchingHierarchy(native))
+}
+
+/// Wrap the native Inspector; its section drivers are wrapped as they are set.
+pub(crate) fn wrap_inspector(native: Box<dyn InspectorView>) -> Box<dyn InspectorView> {
+    Box::new(SwitchingInspector(native))
+}
+
+pub(crate) fn wrap_explorer(native: Box<dyn ExplorerView>) -> Box<dyn ExplorerView> {
+    Box::new(SwitchingExplorer(native))
+}
+
+fn section(
+    ui: &mut egui::Ui,
+    session: &mut ProjectSession,
+    id: u32,
+    role: &'static str,
+    native: fn(&NativeSections) -> Option<InspectFn>,
+) -> Result<()> {
+    if draw_tool(ui, role, Some(id)) {
+        return Ok(());
+    }
+    match NATIVE_SECTIONS.with(|sections| native(&sections.borrow())) {
+        Some(inspect) => inspect(ui, session, id),
+        None => Ok(()),
+    }
+}
+
+fn camera_section(ui: &mut egui::Ui, session: &mut ProjectSession, id: u32) -> Result<()> {
+    section(ui, session, id, CAMERA_TOOL, |native| native.camera)
+}
+
+fn collider_section(ui: &mut egui::Ui, session: &mut ProjectSession, id: u32) -> Result<()> {
+    section(ui, session, id, COLLIDER_TOOL, |native| native.collider)
+}
+
+fn script_section(ui: &mut egui::Ui, session: &mut ProjectSession, id: u32) -> Result<()> {
+    section(ui, session, id, SCRIPT_TOOL, |native| native.script)
+}
+
+fn material_section(ui: &mut egui::Ui, session: &mut ProjectSession, id: u32) -> Result<()> {
+    section(ui, session, id, MATERIAL_TOOL, |native| native.material)
+}
+
+fn wrap_camera(native: CameraDriver) -> CameraDriver {
+    NATIVE_SECTIONS.with(|sections| sections.borrow_mut().camera = Some(native.inspect));
+    CameraDriver {
+        inspect: camera_section,
+    }
+}
+
+fn wrap_collider(native: ColliderDriver) -> ColliderDriver {
+    NATIVE_SECTIONS.with(|sections| sections.borrow_mut().collider = Some(native.inspect));
+    ColliderDriver {
+        inspect: collider_section,
+        ..native
+    }
+}
+
+fn wrap_script(native: ScriptDriver) -> ScriptDriver {
+    NATIVE_SECTIONS.with(|sections| sections.borrow_mut().script = Some(native.inspect));
+    ScriptDriver {
+        inspect: script_section,
+        ..native
+    }
+}
+
+fn wrap_material(native: MaterialDriver) -> MaterialDriver {
+    NATIVE_SECTIONS.with(|sections| sections.borrow_mut().material = Some(native.inspect));
+    MaterialDriver {
+        inspect: material_section,
+    }
+}
+
+/// Settings note for a native system role: replaced, replaceable or native-only.
+pub(crate) fn role_note(native: &str) -> Option<(String, bool)> {
+    if let Some(tool) = TOOL_ROLES.iter().find(|tool| tool.native == native) {
+        return Some(match tools().borrow().active.get(tool.role) {
+            Some(active) => (format!("Заменён WASM-плагином {}", active.provider), true),
+            None => (
+                format!("Можно заменить WASM-плагином роли {}", tool.role),
+                false,
+            ),
+        });
+    }
+    let reason = match native {
+        crate::system_builder::BUILDER_ROLE => "нужен доступ к файлам и процессам",
+        crate::system_scene::SCENE_ROLE => "рисует сцену на GPU",
+        crate::shell::UI_ROLE => "владеет окном и циклом событий",
+        crate::shell::PROJECT_ROLE => "хранит данные проекта",
+        _ => return None,
+    };
+    Some((format!("Только встроенный: {reason}"), false))
+}
 
 #[derive(Default)]
 pub(crate) struct WasmPanels {
@@ -75,70 +363,41 @@ pub(crate) struct WasmPanels {
     open: BTreeMap<PanelKey, OpenPanel>,
     events: Vec<Event>,
     reload_requested: bool,
-    tools: SharedTools,
+    dir: Option<PathBuf>,
+    config: Option<HostConfig>,
+    config_changed: bool,
+    config_error: String,
     /// Message for the editor status bar.
     pub status: Option<String>,
 }
 
-/// The Hierarchy tab: a WASM `hierarchy_view` provider when one is active,
-/// otherwise the built-in native view.
-struct SwitchingHierarchy {
-    native: Box<dyn HierarchyView>,
-    tools: SharedTools,
-}
-
-impl HierarchyView for SwitchingHierarchy {
-    fn ui(&mut self, ui: &mut egui::Ui, session: &mut ProjectSession) {
-        if !self.tools.borrow().trees.contains_key(HIERARCHY_TOOL) {
-            self.native.ui(ui, session);
-            return;
-        }
-        let mut tools = self.tools.borrow_mut();
-        let ToolState { trees, events } = &mut *tools;
-        let Some((provider, tree)) = trees.get(HIERARCHY_TOOL) else {
-            return;
-        };
-        let key = PanelKey {
-            namespace: HIERARCHY_TOOL.into(),
-            id: "hierarchy".into(),
-        };
-        egui::ScrollArea::both()
-            .drag_to_scroll(false)
-            .auto_shrink([false, false])
-            .show(ui, |ui| match tree {
-                Ok(tree) => render(ui, tree, &key, events, 0),
-                Err(error) => {
-                    ui.colored_label(
-                        ui.visuals().error_fg_color,
-                        format!("Плагин иерархии {provider}: {error}"),
-                    );
-                }
-            });
-    }
-}
-
 impl WasmPanels {
-    /// Wrap the native hierarchy so a WASM provider can replace it.
-    pub fn wrap_hierarchy(&self, native: Box<dyn HierarchyView>) -> Box<dyn HierarchyView> {
-        Box::new(SwitchingHierarchy {
-            native,
-            tools: self.tools.clone(),
-        })
-    }
-
-    /// Read plugin status and render trees of open panels. Read commands
-    /// cannot change engine state, so this is safe before every frame.
+    /// Read plugin status and render trees of open panels and active tool
+    /// providers. Read commands cannot change engine state, so this is safe
+    /// before every frame.
     pub fn refresh(&mut self, engine: &Engine) {
+        let shared = tools();
+        let mut state = shared.borrow_mut();
+        state.active.clear();
         let Some(host) = engine.services().get::<WasmHost>() else {
             self.plugins.clear();
             self.available.clear();
-            self.tools.borrow_mut().trees.clear();
             return;
         };
+        if self.dir.is_none() {
+            self.dir = Some(host.dir().to_path_buf());
+        }
+        if self.config.is_none() {
+            match HostConfig::load(host.dir()) {
+                Ok(config) => self.config = Some(config),
+                Err(error) => self.config_error = error.0,
+            }
+        }
         self.plugins = host.status();
         self.available = host
             .panels()
             .into_iter()
+            .filter(|(namespace, _)| tool(namespace).is_none())
             .map(|(namespace, panel)| {
                 (
                     PanelKey {
@@ -148,19 +407,25 @@ impl WasmPanels {
                     panel.title,
                 )
             })
-            .filter(|(key, _)| !TOOL_ROLES.iter().any(|tool| tool.role == key.namespace))
             .collect();
-        let mut tools = self.tools.borrow_mut();
-        tools.trees.clear();
+        let selected = engine
+            .services()
+            .get::<ProjectSession>()
+            .and_then(ProjectSession::selected);
         for tool in &TOOL_ROLES {
             let Some(provider) = self.plugins.iter().find(|plugin| {
                 plugin.state == State::Active && plugin.role.as_deref() == Some(tool.role)
             }) else {
                 continue;
             };
-            let context = engine
-                .observe(tool.context, json!({}))
-                .unwrap_or(Value::Null);
+            let (subject, input) = match tool.kind {
+                ToolKind::Tab => (None, json!({})),
+                ToolKind::Section => match selected {
+                    Some(id) => (Some(id), json!({ "id": id })),
+                    None => continue,
+                },
+            };
+            let context = engine.observe(tool.context, input).unwrap_or(Value::Null);
             let tree = engine
                 .observe(
                     &format!("{}.ui_panel", tool.role),
@@ -171,9 +436,16 @@ impl WasmPanels {
                     serde_json::from_value::<Ui>(value)
                         .map_err(|error| format!("invalid UI tree: {error}"))
                 });
-            tools.trees.insert(tool.role, (provider.id.clone(), tree));
+            state.active.insert(
+                tool.role,
+                ActiveTool {
+                    provider: provider.id.clone(),
+                    subject,
+                    tree,
+                },
+            );
         }
-        drop(tools);
+        drop(state);
         for (key, panel) in &mut self.open {
             panel.tree = axiom_wasm::panel(engine, &key.namespace, &key.id)
                 .map_err(|error| error.0)
@@ -184,65 +456,164 @@ impl WasmPanels {
         }
     }
 
-    /// The "Плагины" menu: open panels, hot reload, plugin status.
-    pub fn menu(&mut self, ui: &mut egui::Ui) {
-        ui.menu_button("Плагины", |ui| {
-            if self.available.is_empty() {
-                ui.label("Нет панелей WASM-плагинов");
-            }
-            for (key, title) in &self.available {
-                let mut open = self.open.contains_key(key);
-                if ui.checkbox(&mut open, title).changed() {
-                    if open {
-                        self.open.insert(
-                            key.clone(),
-                            OpenPanel {
-                                title: title.clone(),
-                                tree: Err("загрузка…".into()),
-                            },
-                        );
-                    } else {
-                        self.open.remove(key);
-                    }
-                }
-            }
-            ui.separator();
-            {
-                let tools = self.tools.borrow();
-                for tool in &TOOL_ROLES {
-                    let provider = tools
-                        .trees
-                        .get(tool.role)
-                        .map_or("встроенная".to_string(), |(id, _)| {
-                            format!("WASM {id}")
-                        });
-                    ui.label(format!("{}: {provider}", tool.title));
-                }
-            }
-            ui.separator();
-            if ui.button("Перезагрузить изменённые").clicked() {
-                self.reload_requested = true;
-                ui.close_menu();
-            }
-            ui.separator();
-            if self.plugins.is_empty() {
-                ui.weak("Папка plugins пуста или не найдена");
-            }
-            for plugin in &self.plugins {
-                let state = match plugin.state {
-                    State::Active => "активен",
-                    State::Faulted => "сбой",
-                    State::Skipped => "пропущен",
-                };
-                let label = ui.label(format!("{} {} — {state}", plugin.id, plugin.version));
-                if let Some(reason) = &plugin.reason {
-                    label.on_hover_text(reason);
-                }
-            }
-        });
+    fn save_config(&mut self, edit: impl FnOnce(&mut HostConfig)) {
+        let (Some(dir), Some(config)) = (&self.dir, &mut self.config) else {
+            return;
+        };
+        let mut candidate = config.clone();
+        edit(&mut candidate);
+        if let Err(error) = std::fs::create_dir_all(dir)
+            .map_err(|error| axiom_core::Error(error.to_string()))
+            .and_then(|()| candidate.save(dir))
+        {
+            self.config_error =
+                format!("Не удалось сохранить {}: {error}", axiom_wasm::CONFIG_FILE);
+            return;
+        }
+        *config = candidate;
+        self.config_changed = true;
+        self.config_error.clear();
     }
 
-    /// Floating windows for open panels.
+    /// The WASM part of Settings → Plugins.
+    pub fn settings(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(12.0);
+        ui.heading("WASM-плагины");
+        match &self.dir {
+            Some(dir) => ui.small(format!("Папка: {}", dir.display())),
+            None => ui.small("Папка plugins не подключена"),
+        };
+        ui.horizontal(|ui| {
+            if ui.button("Перезагрузить изменённые").clicked() {
+                self.reload_requested = true;
+            }
+            ui.small("Без перезапуска редактора");
+        });
+        if self.config_changed {
+            ui.label("Перезапустите AXIOM, чтобы включить, отключить или разрешить плагины.");
+        }
+        if !self.config_error.is_empty() {
+            ui.colored_label(ui.visuals().error_fg_color, &self.config_error);
+        }
+        ui.add_space(8.0);
+        ui.separator();
+        if self.plugins.is_empty() {
+            ui.small("Плагины не найдены. Соберите: axiom plugin build <папка-плагина> plugins");
+        }
+        let mut toggle = None;
+        let mut approve = None;
+        let mut open_change = None;
+        for plugin in &self.plugins {
+            ui.push_id(("wasm_plugin", &plugin.id), |ui| {
+                ui.horizontal_top(|ui| {
+                    let details_width = (ui.available_width() - 112.0).max(0.0);
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(details_width, 0.0),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| {
+                            ui.set_width(details_width);
+                            ui.strong(&plugin.id);
+                            let kind = match plugin.role.as_deref().and_then(tool) {
+                                Some(tool) => format!("замена роли {}", tool.native),
+                                None => match &plugin.role {
+                                    Some(role) => format!("роль {role}"),
+                                    None => "расширение".into(),
+                                },
+                            };
+                            ui.small(format!("WASM · v{} · {kind}", plugin.version));
+                            let state = match plugin.state {
+                                State::Active => "Активен".to_string(),
+                                State::Faulted => {
+                                    format!("Сбой: {}", plugin.reason.as_deref().unwrap_or(""))
+                                }
+                                State::Skipped => format!(
+                                    "Не загружен: {}",
+                                    plugin.reason.as_deref().unwrap_or("")
+                                ),
+                            };
+                            ui.small(state);
+                            if !plugin.capabilities.is_empty() {
+                                ui.small(format!("Права: {}", plugin.capabilities.join(", ")));
+                            }
+                            let missing: Vec<_> =
+                                self.config.as_ref().map_or(Vec::new(), |config| {
+                                    plugin
+                                        .capabilities
+                                        .iter()
+                                        .filter(|capability| {
+                                            config
+                                                .approved
+                                                .get(&plugin.id)
+                                                .is_none_or(|list| !list.contains(capability))
+                                        })
+                                        .cloned()
+                                        .collect()
+                                });
+                            if !missing.is_empty()
+                                && ui
+                                    .button(format!("Разрешить: {}", missing.join(", ")))
+                                    .clicked()
+                            {
+                                approve = Some((plugin.id.clone(), plugin.capabilities.clone()));
+                            }
+                            for (key, title) in self
+                                .available
+                                .iter()
+                                .filter(|(key, _)| key.namespace == plugin.namespace)
+                            {
+                                let mut open = self.open.contains_key(key);
+                                if ui
+                                    .checkbox(&mut open, format!("Панель «{title}»"))
+                                    .changed()
+                                {
+                                    open_change = Some((key.clone(), title.clone(), open));
+                                }
+                            }
+                        },
+                    );
+                    let disabled = self
+                        .config
+                        .as_ref()
+                        .is_some_and(|config| config.disabled.contains(&plugin.id));
+                    let mut enabled = !disabled;
+                    if crate::system_ui::toggle(ui, &mut enabled).changed() {
+                        toggle = Some((plugin.id.clone(), enabled));
+                    }
+                    ui.small(if enabled { "Вкл" } else { "Выкл" });
+                });
+                ui.add_space(4.0);
+                ui.separator();
+            });
+        }
+        if let Some((id, enabled)) = toggle {
+            self.save_config(|config| {
+                config.disabled.retain(|disabled| disabled != &id);
+                if !enabled {
+                    config.disabled.push(id);
+                }
+            });
+        }
+        if let Some((id, capabilities)) = approve {
+            self.save_config(|config| {
+                config.approved.insert(id, capabilities);
+            });
+        }
+        if let Some((key, title, open)) = open_change {
+            if open {
+                self.open.insert(
+                    key,
+                    OpenPanel {
+                        title,
+                        tree: Err("загрузка…".into()),
+                    },
+                );
+            } else {
+                self.open.remove(&key);
+            }
+        }
+    }
+
+    /// Floating windows for open extension panels.
     pub fn windows(&mut self, ctx: &egui::Context) {
         let events = &mut self.events;
         let mut closed = Vec::new();
@@ -299,7 +670,7 @@ impl WasmPanels {
                 Err(error) => format!("Ошибка перезагрузки плагинов: {error}"),
             });
         }
-        let tool_events = std::mem::take(&mut self.tools.borrow_mut().events);
+        let tool_events = std::mem::take(&mut tools().borrow_mut().events);
         let events = std::mem::take(&mut self.events);
         for (key, action, value) in events.into_iter().chain(tool_events) {
             ran = true;
@@ -427,6 +798,27 @@ fn render(ui: &mut egui::Ui, tree: &Ui, key: &PanelKey, events: &mut Vec<Event>,
                 }
                 ui.data_mut(|data| data.remove::<String>(id));
             }
+        }
+        Ui::Number {
+            text,
+            value,
+            speed,
+            action,
+        } => {
+            if !value.is_finite() || !speed.is_finite() {
+                ui.colored_label(ui.visuals().error_fg_color, "invalid number");
+                return;
+            }
+            let mut current = *value;
+            ui.horizontal(|ui| {
+                ui.label(text);
+                if ui
+                    .add(egui::DragValue::new(&mut current).speed(*speed))
+                    .changed()
+                {
+                    push(events, key, action, json!(current));
+                }
+            });
         }
         Ui::Select {
             text,
@@ -1004,12 +1396,14 @@ mod tests {
             "tool panels are not floating windows"
         );
         {
-            let tools = panels.tools.borrow();
-            let (provider, tree) = tools
-                .trees
+            let shared = tools();
+            let state = shared.borrow();
+            let active = state
+                .active
                 .get(HIERARCHY_TOOL)
                 .expect("wasm provider active");
-            assert_eq!(provider, "hierarchy_tree");
+            assert_eq!(active.provider, "hierarchy_tree");
+            let tree = &active.tree;
             let Ok(Ui::Column { children }) = tree else {
                 panic!("unexpected tree {tree:?}")
             };
@@ -1024,7 +1418,7 @@ mod tests {
             parent: Some(car.to_string()),
         }
         .to_event("nodes");
-        panels.tools.borrow_mut().events.push((
+        tools().borrow_mut().events.push((
             PanelKey {
                 namespace: HIERARCHY_TOOL.into(),
                 id: "hierarchy".into(),

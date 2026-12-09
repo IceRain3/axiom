@@ -46,6 +46,14 @@ pub enum Ui {
         value: String,
         action: String,
     },
+    /// Draggable number field without a fixed range (positions, sizes).
+    Number {
+        text: String,
+        value: f64,
+        #[serde(default = "default_speed")]
+        speed: f64,
+        action: String,
+    },
     Select {
         text: String,
         value: String,
@@ -68,6 +76,10 @@ pub struct Graph {
     /// Canvas height in points.
     #[serde(default = "default_height")]
     pub height: f32,
+}
+
+fn default_speed() -> f64 {
+    0.1
 }
 
 fn default_height() -> f32 {
@@ -179,6 +191,15 @@ impl Ui {
             value,
             min,
             max,
+            action: action.into(),
+        }
+    }
+
+    pub fn number(text: impl Into<String>, value: f64, speed: f64, action: &str) -> Self {
+        Self::Number {
+            text: text.into(),
+            value,
+            speed,
             action: action.into(),
         }
     }

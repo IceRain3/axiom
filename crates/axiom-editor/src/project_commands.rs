@@ -4,9 +4,14 @@
 //! action: the editor shows its usual catalog or confirmation dialog, so no
 //! command can silently delete user content.
 use crate::shell::ProjectSession;
+use axiom_assets::surfaces::SurfaceMaterial;
 use axiom_core::{Error, PluginContext, Result, Services};
+use axiom_game::BodySpec;
+use axiom_project::CameraSettings;
+use axiom_scene::Transform;
 use serde::Deserialize;
 use serde_json::{json, Value};
+use std::path::Path;
 
 fn session(services: &Services) -> Result<&ProjectSession> {
     services
@@ -50,6 +55,110 @@ pub fn nodes(session: &ProjectSession) -> Value {
     })
 }
 
+/// Everything the Inspector and its sections show for one object.
+pub fn object(session: &ProjectSession, id: u32) -> Result<Value> {
+    let project = session.project();
+    let node = project
+        .scene
+        .nodes
+        .iter()
+        .find(|node| node.id == id)
+        .ok_or_else(|| Error(format!("no object {id}")))?;
+    let material = project.surfaces.assignments.get(&id);
+    Ok(json!({
+        "generation": session.document_generation(),
+        "revision": session.revision(),
+        "id": id,
+        "name": node.name,
+        "parent": node.parent,
+        "asset": node.asset,
+        "transform": node.transform,
+        "camera": project.cameras.components.get(&id).map(|settings| json!({
+            "settings": settings,
+            "main": project.cameras.main == Some(id),
+        })),
+        "collider": project.collider(id),
+        "script": project.scripts.get(&id),
+        "material": material.map(|name| json!({
+            "name": name,
+            "definition": project.surfaces.materials.get(name),
+        })),
+        "materials": project.surfaces.materials.keys().collect::<Vec<_>>(),
+    }))
+}
+
+/// Inspector context: the selected object, or the selected file.
+pub fn inspect(session: &ProjectSession) -> Value {
+    if let Some(id) = session.selected() {
+        if let Ok(object) = object(session, id) {
+            return json!({"object": object, "file": null});
+        }
+    }
+    let file = session.selected_file().map(|file| {
+        json!({"path": file.relative_path.to_string_lossy().replace('\\', "/"), "size": file.size})
+    });
+    json!({"object": null, "file": file})
+}
+
+const MAX_FILES: usize = 4000;
+const MAX_FILE_DEPTH: usize = 8;
+
+/// Project resources (files and folders under the asset root), sorted,
+/// bounded in count and depth. Hidden entries are skipped.
+pub fn files(session: &ProjectSession) -> Value {
+    fn walk(root: &Path, dir: &Path, depth: usize, out: &mut Vec<Value>, truncated: &mut bool) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        let mut entries: Vec<_> = entries.filter_map(|entry| entry.ok()).collect();
+        entries.sort_by_key(|entry| entry.file_name());
+        for entry in entries {
+            if out.len() >= MAX_FILES {
+                *truncated = true;
+                return;
+            }
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.starts_with('.') {
+                continue;
+            }
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            if kind.is_symlink() {
+                continue;
+            }
+            let path = entry.path();
+            let relative = path
+                .strip_prefix(root)
+                .map(|path| path.to_string_lossy().replace('\\', "/"))
+                .unwrap_or_default();
+            if kind.is_dir() {
+                out.push(json!({"path": relative, "dir": true, "size": 0}));
+                if depth < MAX_FILE_DEPTH {
+                    walk(root, &path, depth + 1, out, truncated);
+                }
+            } else if kind.is_file() {
+                let size = entry.metadata().map(|meta| meta.len()).unwrap_or(0);
+                out.push(json!({"path": relative, "dir": false, "size": size}));
+            }
+        }
+    }
+    let mut entries = Vec::new();
+    let mut truncated = false;
+    walk(
+        session.root(),
+        session.root(),
+        0,
+        &mut entries,
+        &mut truncated,
+    );
+    json!({
+        "entries": entries,
+        "truncated": truncated,
+        "selected": session.selected_file().map(|file| file.relative_path.to_string_lossy().replace('\\', "/")),
+    })
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Select {
@@ -87,7 +196,218 @@ struct Parent {
     parent: Option<u32>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EditTransform {
+    id: u32,
+    transform: Transform,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EditCamera {
+    id: u32,
+    settings: CameraSettings,
+    main: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SetCollider {
+    id: u32,
+    spec: BodySpec,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RemoveCollider {
+    id: u32,
+    #[serde(default)]
+    generation: Option<u64>,
+    #[serde(default)]
+    revision: Option<u64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SetScript {
+    id: u32,
+    path: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NewMaterial {
+    id: u32,
+    name: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AssignMaterial {
+    id: u32,
+    name: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EditMaterial {
+    name: String,
+    material: SurfaceMaterial,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FilePath {
+    path: String,
+}
+
+fn register_components(context: &mut PluginContext) -> Result<()> {
+    let id = json!({"type":"object","properties":{"id":{"type":"integer","minimum":0}},"required":["id"],"additionalProperties":false});
+    let empty = json!({"type":"object","additionalProperties":false});
+    context.read_command(
+        "object",
+        "One object with name, parent, transform and its camera, collider, script and material components.",
+        id,
+        json!({"type":"object"}),
+        |services, input| {
+            let Id { id } = parse(input)?;
+            object(session(services)?, id)
+        },
+    )?;
+    context.read_command(
+        "inspect",
+        "Inspector context: {object} for the selected object or {file} for the selected resource.",
+        empty.clone(),
+        json!({"type":"object"}),
+        |services, _| Ok(inspect(session(services)?)),
+    )?;
+    context.read_command(
+        "files",
+        "Project resources under the asset root: {entries: [{path, dir, size}], truncated, selected}.",
+        empty,
+        json!({"type":"object"}),
+        |services, _| Ok(files(session(services)?)),
+    )?;
+    context.command(
+        "select_file",
+        "Select a resource by path relative to the asset root (clears object selection).",
+        json!({"type":"object","properties":{"path":{"type":"string"}},"required":["path"],"additionalProperties":false}),
+        json!({"type":"null"}),
+        |services, input| {
+            let FilePath { path } = parse(input)?;
+            session_mut(services)?.select_file(Path::new(&path))?;
+            Ok(Value::Null)
+        },
+    )?;
+    context.command(
+        "set_transform",
+        "Set an object's local transform {translation, rotation (radians), scale}.",
+        json!({"type":"object","properties":{"id":{"type":"integer"},"transform":{"type":"object"}},"required":["id","transform"],"additionalProperties":false}),
+        json!({"type":"null"}),
+        |services, input| {
+            let EditTransform { id, transform } = parse(input)?;
+            let session = session_mut(services)?;
+            let name = session
+                .project()
+                .scene
+                .nodes
+                .iter()
+                .find(|node| node.id == id)
+                .map(|node| node.name.clone())
+                .ok_or_else(|| Error(format!("no object {id}")))?;
+            session.edit_node(id, name, transform)?;
+            Ok(Value::Null)
+        },
+    )?;
+    context.command(
+        "edit_camera",
+        "Edit a camera component {settings: {fov_degrees}, main} of an object.",
+        json!({"type":"object","properties":{"id":{"type":"integer"},"settings":{"type":"object"},"main":{"type":"boolean"}},"required":["id","settings","main"],"additionalProperties":false}),
+        json!({"type":"null"}),
+        |services, input| {
+            let EditCamera { id, settings, main } = parse(input)?;
+            session_mut(services)?.edit_camera(id, settings, main)?;
+            Ok(Value::Null)
+        },
+    )?;
+    context.command(
+        "set_collider",
+        "Add or replace an object's collider; spec is {node, half_extents, shape, collision, dynamic}.",
+        json!({"type":"object","properties":{"id":{"type":"integer"},"spec":{"type":"object"}},"required":["id","spec"],"additionalProperties":false}),
+        json!({"type":"null"}),
+        |services, input| {
+            let SetCollider { id, spec } = parse(input)?;
+            session_mut(services)?.set_collider(id, spec)?;
+            Ok(Value::Null)
+        },
+    )?;
+    context.command(
+        "remove_collider",
+        "Remove an object's collider; pass generation/revision from project_session.object to reject stale edits.",
+        json!({"type":"object","properties":{"id":{"type":"integer"},"generation":{"type":"integer"},"revision":{"type":"integer"}},"required":["id"],"additionalProperties":false}),
+        json!({"type":"null"}),
+        |services, input| {
+            let RemoveCollider {
+                id,
+                generation,
+                revision,
+            } = parse(input)?;
+            let session = session_mut(services)?;
+            let generation = generation.unwrap_or(session.document_generation());
+            let revision = revision.unwrap_or(session.revision());
+            session.remove_collider(id, generation, revision)?;
+            Ok(Value::Null)
+        },
+    )?;
+    context.command(
+        "set_script",
+        "Attach a Rhai script (path relative to the asset root) or detach with null. The source is validated.",
+        json!({"type":"object","properties":{"id":{"type":"integer"},"path":{"type":["string","null"]}},"required":["id","path"],"additionalProperties":false}),
+        json!({"type":"null"}),
+        |services, input| {
+            let SetScript { id, path } = parse(input)?;
+            session_mut(services)?.set_script(id, path)?;
+            Ok(Value::Null)
+        },
+    )?;
+    context.command(
+        "new_material",
+        "Create a material with default settings and assign it to the object.",
+        json!({"type":"object","properties":{"id":{"type":"integer"},"name":{"type":"string"}},"required":["id","name"],"additionalProperties":false}),
+        json!({"type":"null"}),
+        |services, input| {
+            let NewMaterial { id, name } = parse(input)?;
+            session_mut(services)?.new_material(id, name)?;
+            Ok(Value::Null)
+        },
+    )?;
+    context.command(
+        "assign_material",
+        "Assign an existing material by name, or clear the assignment with null.",
+        json!({"type":"object","properties":{"id":{"type":"integer"},"name":{"type":["string","null"]}},"required":["id","name"],"additionalProperties":false}),
+        json!({"type":"null"}),
+        |services, input| {
+            let AssignMaterial { id, name } = parse(input)?;
+            session_mut(services)?.assign_material(id, name)?;
+            Ok(Value::Null)
+        },
+    )?;
+    context.command(
+        "edit_material",
+        "Replace a material definition by name (the full definition from project_session.object).",
+        json!({"type":"object","properties":{"name":{"type":"string"},"material":{"type":"object"}},"required":["name","material"],"additionalProperties":false}),
+        json!({"type":"null"}),
+        |services, input| {
+            let EditMaterial { name, material } = parse(input)?;
+            session_mut(services)?.edit_material(&name, material)?;
+            Ok(Value::Null)
+        },
+    )
+}
+
 pub(crate) fn register(context: &mut PluginContext) -> Result<()> {
+    register_components(context)?;
     let empty = json!({"type":"object","additionalProperties":false});
     let id = json!({"type":"object","properties":{"id":{"type":"integer","minimum":0}},"required":["id"],"additionalProperties":false});
     context.read_command(
