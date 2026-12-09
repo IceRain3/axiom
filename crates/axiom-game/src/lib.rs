@@ -3,13 +3,13 @@
 
 #[cfg(feature = "audio")]
 pub mod audio;
+pub mod behaviors;
 #[cfg(feature = "desktop")]
 pub mod desktop;
 pub mod native;
 pub mod probe;
 pub mod runtime;
 pub mod script;
-pub mod behaviors;
 mod session;
 use behaviors::{Behaviors, ScriptSource};
 use script::{Event, Program, Script};
@@ -164,7 +164,9 @@ impl GameSetup<'_> {
             return Ok(());
         }
         if !self.native_mode || self.behaviors.is_some() {
-            return Err(Error("scripts require an unused portable scene runtime".into()));
+            return Err(Error(
+                "scripts require an unused portable scene runtime".into(),
+            ));
         }
         *self.behaviors = Some(Behaviors::new(self.scene, sources)?);
         Ok(())
@@ -467,7 +469,9 @@ impl Game {
             behaviors: &mut behaviors,
         })?;
         if behaviors.is_some() && native_logic.is_some() {
-            return Err(Error("script components and native gameplay hooks cannot be mixed".into()));
+            return Err(Error(
+                "script components and native gameplay hooks cannot be mixed".into(),
+            ));
         }
         for object in &mut objects {
             object.render_proxy = render_proxies.contains(&object.node);
@@ -550,7 +554,11 @@ impl Game {
         if let Some(body) = bodies.get(entity) {
             return Some(body.position);
         }
-        if let Some(matrix) = self.behaviors.as_ref().and_then(|scripts| scripts.matrix(node)) {
+        if let Some(matrix) = self
+            .behaviors
+            .as_ref()
+            .and_then(|scripts| scripts.matrix(node))
+        {
             return Some(matrix.w_axis.truncate().to_array());
         }
         if let Some(matrix) = self
@@ -740,7 +748,12 @@ impl Game {
             body.velocity[2] = direction.y;
         }
         if let Some(behaviors) = &mut self.behaviors {
-            behaviors.step(&mut self.world, &self.objects, self.animation.as_ref(), direction)?;
+            behaviors.step(
+                &mut self.world,
+                &self.objects,
+                self.animation.as_ref(),
+                direction,
+            )?;
         }
         self.world.step(1)?;
         if let Some(script) = &mut self.script {
@@ -794,7 +807,11 @@ impl Game {
                     .behaviors
                     .as_ref()
                     .and_then(|scripts| scripts.matrix(object.node))
-                    .or_else(|| self.animation.as_ref().and_then(|pose| pose.matrix_at(index)))
+                    .or_else(|| {
+                        self.animation
+                            .as_ref()
+                            .and_then(|pose| pose.matrix_at(index))
+                    })
                     .unwrap_or(object.matrix);
                 let tint = if self.native_mode {
                     [1.0; 4]

@@ -52,9 +52,15 @@ fn compile(engine: &Engine, source: &str) -> Result<(AST, bool)> {
     if source.len() > MAX_SOURCE_BYTES {
         return Err(Error("script exceeds source byte limit".into()));
     }
-    let mut ast = engine.compile(source).map_err(|error| Error(error.to_string()))?;
-    let has_update = ast.iter_functions().any(|f| f.name == "update" && f.params.len() == 1);
-    let has_start = ast.iter_functions().any(|f| f.name == "start" && f.params.len() == 1);
+    let mut ast = engine
+        .compile(source)
+        .map_err(|error| Error(error.to_string()))?;
+    let has_update = ast
+        .iter_functions()
+        .any(|f| f.name == "update" && f.params.len() == 1);
+    let has_start = ast
+        .iter_functions()
+        .any(|f| f.name == "start" && f.params.len() == 1);
     if !has_update {
         return Err(Error("script requires fn update(ctx) returning ctx".into()));
     }
@@ -92,8 +98,14 @@ impl Behaviors {
         let engine = engine();
         let mut instances = Vec::new();
         for source in sources {
-            if scene.document().nodes.iter().any(|node| node.parent == Some(source.node))
-                || instances.iter().any(|instance: &Instance| instance.node == source.node)
+            if scene
+                .document()
+                .nodes
+                .iter()
+                .any(|node| node.parent == Some(source.node))
+                || instances
+                    .iter()
+                    .any(|instance: &Instance| instance.node == source.node)
             {
                 return Err(Error("script requires a unique leaf node".into()));
             }
@@ -113,15 +125,26 @@ impl Behaviors {
             });
         }
         instances.sort_by_key(|instance| instance.node);
-        Ok(Self { engine, instances, shared: Map::new() })
+        Ok(Self {
+            engine,
+            instances,
+            shared: Map::new(),
+        })
     }
 
     pub(crate) fn matrix(&self, node: u32) -> Option<Mat4> {
-        self.instances.iter().find(|instance| instance.node == node).map(|instance| instance.pose)
+        self.instances
+            .iter()
+            .find(|instance| instance.node == node)
+            .map(|instance| instance.pose)
     }
 
     pub(crate) fn status(&self) -> Option<String> {
-        self.shared.get("status")?.clone().try_cast::<ImmutableString>().map(|value| value.to_string())
+        self.shared
+            .get("status")?
+            .clone()
+            .try_cast::<ImmutableString>()
+            .map(|value| value.to_string())
     }
 
     pub(crate) fn reset(&mut self) {
@@ -143,16 +166,26 @@ impl Behaviors {
     ) -> Result<()> {
         let positions = {
             let bodies = world.components().column::<Body3d>(BODY_COMPONENT)?;
-            let positions = objects.iter().filter_map(|object| {
-                world.get(object.entity).ok()?;
-                let position = bodies.get(object.entity).map_or_else(
-                    || self.matrix(object.node)
-                        .or_else(|| animation.and_then(|pose| pose.world_matrix(object.node)))
-                        .unwrap_or(object.matrix).w_axis.truncate().to_array(),
-                    |body| body.position,
-                );
-                Some((object.node, position))
-            }).collect();
+            let positions = objects
+                .iter()
+                .filter_map(|object| {
+                    world.get(object.entity).ok()?;
+                    let position = bodies.get(object.entity).map_or_else(
+                        || {
+                            self.matrix(object.node)
+                                .or_else(|| {
+                                    animation.and_then(|pose| pose.world_matrix(object.node))
+                                })
+                                .unwrap_or(object.matrix)
+                                .w_axis
+                                .truncate()
+                                .to_array()
+                        },
+                        |body| body.position,
+                    );
+                    Some((object.node, position))
+                })
+                .collect();
             Positions(Arc::new(positions))
         };
         let tick = world.tick();
@@ -163,42 +196,75 @@ impl Behaviors {
             if world.get(object.entity).is_err() {
                 continue;
             }
-            let body = world.components().column::<Body3d>(BODY_COMPONENT)?.get(object.entity).cloned();
-            let position = body.as_ref().map_or(instance.pose.w_axis.truncate().to_array(), |body| body.position);
+            let body = world
+                .components()
+                .column::<Body3d>(BODY_COMPONENT)?
+                .get(object.entity)
+                .cloned();
+            let position = body
+                .as_ref()
+                .map_or(instance.pose.w_axis.truncate().to_array(), |body| {
+                    body.position
+                });
             let velocity = body.as_ref().map_or([0.0; 3], |body| body.velocity);
             let mut ctx = Map::new();
             for (name, value) in [
-                ("x", position[0]), ("y", position[1]), ("z", position[2]),
-                ("vx", velocity[0]), ("vy", velocity[1]), ("vz", velocity[2]),
-                ("yaw", instance.yaw), ("dt", super::FIXED_DT as f32),
+                ("x", position[0]),
+                ("y", position[1]),
+                ("z", position[2]),
+                ("vx", velocity[0]),
+                ("vy", velocity[1]),
+                ("vz", velocity[2]),
+                ("yaw", instance.yaw),
+                ("dt", super::FIXED_DT as f32),
                 ("time", tick as f32 * super::FIXED_DT as f32),
-                ("input_x", input.x), ("input_z", input.y),
+                ("input_x", input.x),
+                ("input_z", input.y),
             ] {
                 ctx.insert(name.into(), Dynamic::from(value));
             }
             ctx.insert("id".into(), Dynamic::from(instance.node as INT));
             ctx.insert("has_body".into(), Dynamic::from(body.is_some()));
-            ctx.insert("dynamic".into(), Dynamic::from(body.as_ref().is_some_and(|body| body.inverse_mass > 0.0)));
+            ctx.insert(
+                "dynamic".into(),
+                Dynamic::from(body.as_ref().is_some_and(|body| body.inverse_mass > 0.0)),
+            );
             ctx.insert("destroy".into(), Dynamic::from(false));
             ctx.insert("nodes".into(), Dynamic::from(positions.clone()));
             ctx.insert("state".into(), Dynamic::from(instance.state.clone()));
             ctx.insert("shared".into(), Dynamic::from(self.shared.clone()));
             let call = |name, ctx: Map| -> Result<Map> {
-                self.engine.call_fn_with_options(
-                    CallFnOptions::new().eval_ast(false),
-                    &mut Scope::new(), &instance.ast, name, (ctx,),
-                ).map_err(|error| Error(format!("{} (node {}): {error}", instance.path, instance.node)))
+                self.engine
+                    .call_fn_with_options(
+                        CallFnOptions::new().eval_ast(false),
+                        &mut Scope::new(),
+                        &instance.ast,
+                        name,
+                        (ctx,),
+                    )
+                    .map_err(|error| {
+                        Error(format!(
+                            "{} (node {}): {error}",
+                            instance.path, instance.node
+                        ))
+                    })
             };
             if !instance.started && instance.has_start {
                 ctx = call("start", ctx)?;
             }
             ctx = call("update", ctx)?;
             let next_position = [number(&ctx, "x")?, number(&ctx, "y")?, number(&ctx, "z")?];
-            let next_velocity = [number(&ctx, "vx")?, number(&ctx, "vy")?, number(&ctx, "vz")?];
+            let next_velocity = [
+                number(&ctx, "vx")?,
+                number(&ctx, "vy")?,
+                number(&ctx, "vz")?,
+            ];
             let yaw = number(&ctx, "yaw")?.rem_euclid(360.0);
             let state = state_map(&ctx, "state")?;
             let shared = state_map(&ctx, "shared")?;
-            let destroy = ctx.get("destroy").and_then(|value| value.clone().try_cast::<bool>())
+            let destroy = ctx
+                .get("destroy")
+                .and_then(|value| value.clone().try_cast::<bool>())
                 .ok_or_else(|| Error("script destroy must be a bool".into()))?;
             if next_position.iter().any(|value| value.abs() > 100_000.0) {
                 return Err(Error("script position exceeds world limit".into()));
@@ -207,8 +273,12 @@ impl Behaviors {
                 body.position = next_position;
                 body.velocity = next_velocity;
                 body.validate()?;
-                let column = world.components_mut().column_mut::<Body3d>(BODY_COMPONENT)?;
-                *column.get_mut(object.entity).ok_or_else(|| Error("missing script body".into()))? = body;
+                let column = world
+                    .components_mut()
+                    .column_mut::<Body3d>(BODY_COMPONENT)?;
+                *column
+                    .get_mut(object.entity)
+                    .ok_or_else(|| Error("missing script body".into()))? = body;
             } else if next_velocity != [0.0; 3] {
                 return Err(Error("script velocity requires a physics body".into()));
             }
@@ -230,21 +300,42 @@ impl Behaviors {
 }
 
 fn number(ctx: &Map, key: &str) -> Result<f32> {
-    let value = ctx.get(key).cloned().and_then(|value| {
-        value.clone().try_cast::<f32>().or_else(|| value.try_cast::<INT>().map(|value| value as f32))
-    }).filter(|value| value.is_finite());
+    let value = ctx
+        .get(key)
+        .cloned()
+        .and_then(|value| {
+            value
+                .clone()
+                .try_cast::<f32>()
+                .or_else(|| value.try_cast::<INT>().map(|value| value as f32))
+        })
+        .filter(|value| value.is_finite());
     value.ok_or_else(|| Error(format!("script {key} must be a finite number")))
 }
 
 fn state_map(ctx: &Map, key: &str) -> Result<Map> {
-    let map = ctx.get(key).and_then(|value| value.clone().try_cast::<Map>())
+    let map = ctx
+        .get(key)
+        .and_then(|value| value.clone().try_cast::<Map>())
         .ok_or_else(|| Error(format!("script {key} must be a map")))?;
-    if map.len() > 32 || map.iter().any(|(key, value)| {
-        key.len() > 64 || !(value.is::<bool>() || value.is::<INT>()
-            || value.clone().try_cast::<f32>().is_some_and(|value| value.is_finite())
-            || value.clone().try_cast::<ImmutableString>().is_some_and(|value| value.len() <= 256))
-    }) {
-        return Err(Error("script state supports at most 32 bounded scalar values".into()));
+    if map.len() > 32
+        || map.iter().any(|(key, value)| {
+            key.len() > 64
+                || !(value.is::<bool>()
+                    || value.is::<INT>()
+                    || value
+                        .clone()
+                        .try_cast::<f32>()
+                        .is_some_and(|value| value.is_finite())
+                    || value
+                        .clone()
+                        .try_cast::<ImmutableString>()
+                        .is_some_and(|value| value.len() <= 256))
+        })
+    {
+        return Err(Error(
+            "script state supports at most 32 bounded scalar values".into(),
+        ));
     }
     Ok(map)
 }
@@ -259,8 +350,14 @@ mod tests {
         assert!(validate_source("fn update(ctx) { let x = ; }").is_err());
         let engine = engine();
         let (ast, _) = compile(&engine, "fn update(ctx) { loop { } ctx }").unwrap();
-        assert!(engine.call_fn_with_options::<Map>(
-            CallFnOptions::new().eval_ast(false), &mut Scope::new(), &ast, "update", (Map::new(),)
-        ).is_err());
+        assert!(engine
+            .call_fn_with_options::<Map>(
+                CallFnOptions::new().eval_ast(false),
+                &mut Scope::new(),
+                &ast,
+                "update",
+                (Map::new(),)
+            )
+            .is_err());
     }
 }

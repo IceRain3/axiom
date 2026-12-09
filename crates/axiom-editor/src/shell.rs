@@ -4,11 +4,11 @@ use crate::plugins::{OptionalProvider, PluginSettings};
 use crate::system_builder::BuilderDriver;
 use crate::system_camera::CameraDriver;
 use crate::system_colliders::ColliderDriver;
-use crate::system_scripts::ScriptDriver;
 use crate::system_explorer::ExplorerDriver;
 use crate::system_hierarchy::HierarchyDriver;
 use crate::system_inspector::InspectorDriver;
 use crate::system_scene::SceneDriver;
+use crate::system_scripts::ScriptDriver;
 use axiom_core::{
     Application, Composition, Error, Plugin, PluginContext, Provider, Requirement, Result, RoleInfo,
 };
@@ -338,7 +338,9 @@ impl ProjectSession {
     }
 
     pub fn script_source_changed(&mut self) -> Result<()> {
-        self.revision = self.revision.checked_add(1)
+        self.revision = self
+            .revision
+            .checked_add(1)
             .ok_or_else(|| Error("project revision exhausted".into()))?;
         Ok(())
     }
@@ -643,7 +645,9 @@ pub fn build_with_authoring_plugins(
         ));
     }
     if engine.services().get::<ScriptDriver>().is_none() {
-        return Err(Error("scripts provider did not register ScriptDriver".into()));
+        return Err(Error(
+            "scripts provider did not register ScriptDriver".into(),
+        ));
     }
     Ok(Application::new(engine))
 }

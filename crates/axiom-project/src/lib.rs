@@ -668,7 +668,10 @@ mod tests {
         assert!(candidate.scripts.contains_key(&4));
         let legacy = Project::load(&root.join("projects/orb-run.ascene")).unwrap();
         let converted = legacy.stage_script_conversion().unwrap();
-        assert_eq!(converted.rules.as_ref().unwrap().bodies, legacy.rules.as_ref().unwrap().bodies);
+        assert_eq!(
+            converted.rules.as_ref().unwrap().bodies,
+            legacy.rules.as_ref().unwrap().bodies
+        );
         assert!(!converted.has_legacy_gameplay());
     }
 

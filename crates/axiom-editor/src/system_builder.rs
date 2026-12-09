@@ -234,7 +234,8 @@ mod tests {
     fn package_includes_external_script_files() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
         let project = Project::load(&root.join("projects/orb-run-scripted.ascene")).unwrap();
-        let directory = std::env::temp_dir().join(format!("axiom-script-package-{}", std::process::id()));
+        let directory =
+            std::env::temp_dir().join(format!("axiom-script-package-{}", std::process::id()));
         std::fs::create_dir(&directory).unwrap();
         let result = stage(&project, &root, &directory);
         assert!(directory.join("assets/Scripts/orb-player.rhai").is_file());
