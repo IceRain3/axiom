@@ -151,6 +151,7 @@ struct Viewport {
     context_target: Option<u32>,
     handles: Vec<u32>,
     asset_handles: BTreeMap<String, (u32, [f32; 4])>,
+    node_surfaces: BTreeMap<u32, (u32, [f32; 4], Bounds)>,
     preview: Option<Preview>,
     revision: Option<u64>,
     rect: egui::Rect,
@@ -213,6 +214,7 @@ impl Viewport {
             context_target: None,
             handles: Vec::new(),
             asset_handles: BTreeMap::new(),
+            node_surfaces: BTreeMap::new(),
             preview: None,
             revision: None,
             rect: egui::Rect::NOTHING,
@@ -228,6 +230,7 @@ impl Viewport {
         self.cameras.clear();
         self.main_camera = None;
         self.asset_handles.clear();
+        self.node_surfaces.clear();
         for handle in self.handles.drain(..) {
             let _ = self.renderer.unload_asset(handle);
         }
@@ -269,7 +272,29 @@ impl Viewport {
             self.asset_handles
                 .insert(path.clone(), (handle, settings.tint));
         }
+        let mut variants = BTreeMap::new();
         for (node, matrix) in scene.iter() {
+            if let (Some(path), Some(material)) = (node.asset.as_deref(), project.surfaces.for_node(node.id)) {
+                let key = project.surfaces.key(path, node.id).into_owned();
+                let variant = if let Some(variant) = variants.get(&key) {
+                    *variant
+                } else {
+                    let id = assets.load(session.root(), Path::new(path))?;
+                    let base = assets.get(id)?;
+                    let surface = material.resolve(session.root(), &base)?;
+                    let handle = self.renderer.upload_surface(&surface)?;
+                    self.handles.push(handle);
+                    self.renderer.set_material(handle, material.settings())?;
+                    if let Some(shader) = axiom_render::shader::surface_shader(session.root(), material)? {
+                        pollster::block_on(self.renderer.set_surface_shader(handle, &shader))?;
+                    }
+                    let bounds = loaded.get(path).ok_or_else(|| Error("missing surface mesh".into()))?.2;
+                    let variant = (handle, material.tint, bounds);
+                    variants.insert(key, variant);
+                    variant
+                };
+                self.node_surfaces.insert(node.id, variant);
+            }
             if let (Some(driver), Some(spec)) = (self.collider_driver, project.collider(node.id)) {
                 let center = matrix.w_axis.truncate();
                 self.collider_lines
@@ -295,12 +320,14 @@ impl Viewport {
             if project.empty_nodes.contains(&node.id) {
                 continue;
             }
-            let (handle, color, bounds) = match node.asset.as_deref() {
+            let (handle, color, bounds) = if let Some(variant) = self.node_surfaces.get(&node.id) {
+                *variant
+            } else { match node.asset.as_deref() {
                 Some(path) => *loaded
                     .get(path)
                     .ok_or_else(|| Error("missing scene mesh".into()))?,
                 None => (0, [0.76, 0.79, 0.84, 1.0], Bounds::CUBE),
-            };
+            }};
             self.objects.push((node.id, *matrix, bounds));
             self.batches.entry(handle).or_default().push(Instance3d {
                 model: matrix.to_cols_array_2d(),
@@ -363,13 +390,15 @@ impl Viewport {
             if session.project().empty_nodes.contains(&object.node) {
                 continue;
             }
-            let (handle, tint) = match object.asset {
+            let (handle, tint) = if let Some(&(handle, tint, _)) = self.node_surfaces.get(&object.node) {
+                (handle, tint)
+            } else { match object.asset {
                 Some(path) => *self
                     .asset_handles
                     .get(path)
                     .ok_or_else(|| Error("missing preview asset".into()))?,
                 None => (0, [1.0; 4]),
-            };
+            }};
             let color = std::array::from_fn(|i| object.tint[i] * tint[i]);
             self.batches.entry(handle).or_default().push(Instance3d {
                 model: object.matrix.to_cols_array_2d(),

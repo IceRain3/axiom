@@ -5,11 +5,12 @@ mod cameras;
 mod colliders;
 mod deletion;
 mod scripts;
+mod materials;
 pub use cameras::{CameraRig, CameraSettings};
 pub use deletion::DeletionImpact;
 
 use axiom_animation::{Clip, Player};
-use axiom_assets::{AssetStore, MaterialSettings};
+use axiom_assets::{surfaces::MaterialLibrary, AssetStore, MaterialSettings};
 use axiom_core::{Error, Result};
 use axiom_game::{
     runtime::{movement_map, GameRuntime},
@@ -102,6 +103,8 @@ pub struct Project {
     pub cameras: CameraRig,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub scripts: BTreeMap<u32, String>,
+    #[serde(default, skip_serializing_if = "MaterialLibrary::is_empty")]
+    pub surfaces: MaterialLibrary,
     pub visual: Visual,
     pub view: View,
     #[serde(default)]
@@ -147,6 +150,7 @@ impl Project {
             empty_nodes: BTreeSet::new(),
             cameras: CameraRig::default(),
             scripts: BTreeMap::new(),
+            surfaces: MaterialLibrary::default(),
             visual: Visual {
                 materials,
                 ..Default::default()
@@ -211,6 +215,7 @@ impl Project {
         }
         self.cameras.validate(&scene, &self.empty_nodes)?;
         self.validate_script_bindings()?;
+        self.validate_surfaces()?;
         if let Some(rules) = &self.rules {
             Game::with_setup(&scene, rules, |setup| {
                 if let Some(clip) = &self.animation {
@@ -238,6 +243,7 @@ impl Project {
             assets.insert(path.clone(), asset.normal_texture.is_some());
         }
         self.visual.validate(&assets)?;
+        self.validate_surface_assets(root)?;
         Ok(assets)
     }
 
@@ -347,6 +353,7 @@ impl Project {
             hidden_nodes: self.empty_nodes.clone(),
             culling: self.view.culling,
             materials: self.visual.materials.clone(),
+            surfaces: self.surfaces.clone(),
             lighting: self.visual.lighting.clone(),
             local_enabled: self.visual.local_enabled,
             post: self.visual.post,
@@ -446,6 +453,7 @@ mod tests {
             empty_nodes: BTreeSet::new(),
             cameras: CameraRig::default(),
             scripts: BTreeMap::new(),
+            surfaces: MaterialLibrary::default(),
             visual: Visual {
                 materials,
                 ..Default::default()

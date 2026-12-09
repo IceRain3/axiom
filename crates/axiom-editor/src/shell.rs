@@ -243,7 +243,9 @@ impl ProjectSession {
             }
             ObjectType::Mesh(primitive) => {
                 let path = primitive.path().to_owned();
-                candidate.visual.materials.entry(path.clone()).or_default();
+                candidate.visual.materials.entry(path.clone()).or_insert_with(|| {
+                    axiom_assets::surfaces::SurfaceMaterial::default().settings()
+                });
                 Some(path)
             }
         };
@@ -343,6 +345,27 @@ impl ProjectSession {
             .checked_add(1)
             .ok_or_else(|| Error("project revision exhausted".into()))?;
         Ok(())
+    }
+
+    pub fn new_material(&mut self, id: u32, name: String) -> Result<()> {
+        let candidate = self.project.stage_new_material(id, name, axiom_assets::surfaces::SurfaceMaterial::default())?;
+        candidate.validate_assets(&self.root)?;
+        self.commit_component(candidate)
+    }
+
+    pub fn assign_material(&mut self, id: u32, name: Option<String>) -> Result<()> {
+        let candidate = self.project.stage_assign_material(id, name)?;
+        candidate.validate_assets(&self.root)?;
+        self.commit_component(candidate)
+    }
+
+    pub fn edit_material(&mut self, name: &str, material: axiom_assets::surfaces::SurfaceMaterial) -> Result<()> {
+        let candidate = self.project.stage_edit_material(name, material)?;
+        if candidate.surfaces == self.project.surfaces {
+            return Ok(());
+        }
+        candidate.validate_assets(&self.root)?;
+        self.commit_component(candidate)
     }
 
     pub fn request_delete(&mut self, id: u32) {

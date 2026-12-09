@@ -970,11 +970,13 @@ impl Renderer3d {
     }
 
     pub fn upload_surface(&mut self, surface: &axiom_assets::surfaces::ResolvedSurface) -> Result<u32> {
+        self.upload_asset_maps(&surface.asset, [surface.metallic.as_ref(), surface.roughness.as_ref()])
+    }
+
+    pub fn upload_asset_maps(&mut self, asset: &Asset, maps: [Option<&Texture>; 2]) -> Result<u32> {
         let gpu = &self.gpu;
         let pipeline = &self.pipeline;
-        self.meshes.insert_with(|| GpuMesh::new(
-            gpu, pipeline, Some(&surface.asset), [surface.metallic.as_ref(), surface.roughness.as_ref()],
-        ))
+        self.meshes.insert_with(|| GpuMesh::new(gpu, pipeline, Some(asset), maps))
     }
 
     /// Drop renderer ownership of a nondefault mesh. Previously submitted

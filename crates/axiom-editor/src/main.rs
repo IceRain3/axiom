@@ -328,6 +328,7 @@ impl Desktop {
             empty_nodes: Default::default(),
             cameras: Default::default(),
             scripts: Default::default(),
+            surfaces: Default::default(),
             visual: self.visual(),
             view: View {
                 angle: self.angle,
@@ -345,6 +346,9 @@ impl Desktop {
     }
 
     fn open_project(root: &Path, project: Project) -> Result<Self> {
+        if !project.surfaces.is_empty() || !project.scripts.is_empty() {
+            return Err(Error("open component-based materials and scripts in the main editor".into()));
+        }
         if !project.empty_nodes.is_empty() {
             return Err(Error(
                 "explicit empty objects require the current authoring editor".into(),

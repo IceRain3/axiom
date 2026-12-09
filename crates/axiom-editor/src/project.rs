@@ -30,6 +30,7 @@ mod tests {
             empty_nodes: Default::default(),
             cameras: Default::default(),
             scripts: Default::default(),
+            surfaces: Default::default(),
             visual: Visual {
                 materials,
                 ..Default::default()
