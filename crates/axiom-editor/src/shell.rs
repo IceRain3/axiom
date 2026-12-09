@@ -4,6 +4,7 @@ use crate::plugins::{OptionalProvider, PluginSettings};
 use crate::system_builder::BuilderDriver;
 use crate::system_camera::CameraDriver;
 use crate::system_colliders::ColliderDriver;
+use crate::system_scripts::ScriptDriver;
 use crate::system_explorer::ExplorerDriver;
 use crate::system_hierarchy::HierarchyDriver;
 use crate::system_inspector::InspectorDriver;
@@ -295,7 +296,7 @@ impl ProjectSession {
             return Ok(());
         }
         let candidate = self.project.stage_collider(id, Some(spec))?;
-        self.commit_collider(candidate)
+        self.commit_component(candidate)
     }
 
     /// Removal is bound to the exact revision confirmed in Inspector.
@@ -306,16 +307,39 @@ impl ProjectSession {
             ));
         }
         let candidate = self.project.stage_collider(id, None)?;
-        self.commit_collider(candidate)
+        self.commit_component(candidate)
     }
 
-    fn commit_collider(&mut self, candidate: Project) -> Result<()> {
+    fn commit_component(&mut self, candidate: Project) -> Result<()> {
         let revision = self
             .revision
             .checked_add(1)
             .ok_or_else(|| Error("project revision exhausted".into()))?;
         self.project = candidate;
         self.revision = revision;
+        Ok(())
+    }
+
+    pub fn set_script(&mut self, id: u32, path: Option<String>) -> Result<()> {
+        let candidate = self.project.stage_script(id, path)?;
+        if let Some(path) = candidate.scripts.get(&id) {
+            let source = Project::read_script(&self.root, path)?;
+            axiom_game::behaviors::validate_source(&source)?;
+        }
+        self.commit_component(candidate)
+    }
+
+    pub fn convert_legacy_gameplay(&mut self, generation: u64, revision: u64) -> Result<()> {
+        if generation != self.document_generation || revision != self.revision {
+            return Err(Error("project changed; confirm conversion again".into()));
+        }
+        let candidate = self.project.stage_script_conversion()?;
+        self.commit_component(candidate)
+    }
+
+    pub fn script_source_changed(&mut self) -> Result<()> {
+        self.revision = self.revision.checked_add(1)
+            .ok_or_else(|| Error("project revision exhausted".into()))?;
         Ok(())
     }
 
@@ -539,6 +563,7 @@ pub fn build_with_authoring_plugins(
         crate::system_builder::provider()?,
         crate::system_camera::provider()?,
         crate::system_colliders::provider()?,
+        crate::system_scripts::provider()?,
     ];
     let mut seen = std::collections::BTreeSet::new();
     for replacement in replacements {
@@ -616,6 +641,9 @@ pub fn build_with_authoring_plugins(
         return Err(Error(
             "collider provider did not register ColliderDriver".into(),
         ));
+    }
+    if engine.services().get::<ScriptDriver>().is_none() {
+        return Err(Error("scripts provider did not register ScriptDriver".into()));
     }
     Ok(Application::new(engine))
 }
@@ -1054,7 +1082,7 @@ mod tests {
             .services_mut()
             .get_mut::<PluginSettings>()
             .unwrap();
-        assert_eq!(settings.entries().len(), 11);
+        assert_eq!(settings.entries().len(), 12);
         assert!(settings
             .set_enabled(crate::system_builder::BUILDER_ROLE, false)
             .is_err());

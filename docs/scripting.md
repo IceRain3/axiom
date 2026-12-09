@@ -1,26 +1,39 @@
-# Declarative game rules (v0.24)
+# AXIOM object scripting (v0.82)
 
-Run the bundled gate scene, no external assets required:
+Rhai is an embedded programming language, not the legacy declarative Game Rules format. A script is a UTF-8 .rhai file in the project asset root. Select an object in Inspector and use Create Script or Attach Existing Script. One file may be attached to many different objects; each gets its own state. The first release supports one script per non-camera leaf object. Files are compiled on Play/build, not each frame. Stop discards the runtime. In-game reset restores the authored state and reruns start at the next fixed tick.
 
-```sh
-cargo run -p axiom-game --features desktop --release --example collect -- assets assets/scenes/gate.json assets/games/gate.json
+```rust
+fn start(ctx) {
+    ctx.state.speed = 3.0;
+    ctx
+}
+
+fn update(ctx) {
+    ctx.x += ctx.input_x * ctx.state.speed * ctx.dt;
+    ctx.z += ctx.input_z * ctx.state.speed * ctx.dt;
+    ctx.yaw += 45.0 * ctx.dt;
+    ctx
+}
 ```
 
-Hold D to move along +X, collect the key, remove the blocking gate and reach the green exit. The window title shows score and latest event; R resets the checkpoint and script state, Space pauses, Esc exits. The same rules work in editor Play mode:
+Required update(ctx), optional start(ctx), both return ctx. All executable code belongs in functions; top-level statements are not executed. Helpers, variables, arithmetic, loops and conditionals are supported within execution limits. Use float literals for numeric fields.
 
-```sh
-cargo run -p axiom-editor --features desktop --release -- assets assets/scenes/gate.json assets/games/gate.json
-```
+| Field / function | Purpose |
+| --- | --- |
+| ctx.x/y/z | Current world position, writable |
+| ctx.vx/vy/vz | Physics velocity, writable for dynamic body |
+| ctx.yaw | Visual yaw offset in degrees, writable; does not rotate collider |
+| ctx.dt / ctx.time | Fixed-step seconds / elapsed simulation time |
+| ctx.input_x / ctx.input_z | Sampled movement input |
+| ctx.id / ctx.has_body / ctx.dynamic | Object ID and body information |
+| position_of(ctx.nodes, id) | Read-only position snapshot at tick start, empty array if absent |
+| ctx.state | Per-object scalar map, persistent during Play |
+| ctx.shared | Shared scalar map, processed in ascending authored node ID order |
+| ctx.shared.status | Optional status string shown in game/editor title |
+| ctx.destroy | Set true to remove this object from the live world only |
 
-Version-1 rules and the original Collect demo remain compatible. Version-2 rules require a script and an empty or omitted pickups list. The Rust Program/Rule/Trigger/Action types are deserialized from bounded JSON, validated against scene node IDs, and executed by Game after each fixed physics tick. No external language runtime or arbitrary code evaluation.
+Use the dynamic velocity fields for Rigidbody-like movement and let physics advance positions. Direct x/y/z writes teleport a body. Static bodies require zero velocity. Scripts cannot animate a parent hierarchy or camera in this release. Use current world-space collider sizes; visual yaw does not rotate the physical box. Script errors abort the tick and are surfaced by the host. A script may leave a partially advanced live tick on error; Stop restores the original authoring scene. Runtime session save/restore is rejected for scripted games until behavior state serialization is implemented.
 
-Each rule has a unique name, a trigger, optional min_score, and up to 16 ordered actions. Near compares the world-space centers of two existing nodes using a radius (0.05..100); physics bodies use live positions, non-body nodes use authored world positions. AfterTicks becomes true at or after a specified tick (1..216000). Conditions are level-based, one-shot, not enter/exit callbacks. Empty actions are valid observation-only rules. Remove despawns a non-player leaf, including its physics body, and is idempotent. AddScore increments and saturates at target (1..100000). Win explicitly finishes the game; score alone does not win in version 2. Conditions/actions run in declared order, later rules see earlier actions in the same tick, and a winning rule stops further rule evaluation after its actions. No recursive dispatch. Up to 128 rules; each produces at most one structured Event with tick, name, score and won state. Game::events exposes the bounded history to native hosts. Reset restores the world checkpoint and clears rule history, fired flags, score and victory.
+The engine disables external modules, timestamps and eval, exposes no file/network/process API, and bounds source, number of instances, functions, variables, call depth, operations and scalar state. Rhai is in-process; this is a constrained script interface, not a claim of process isolation for hostile scripts. Do not mix scripts with explicit legacy gameplay/native hooks. Convert legacy gameplay only after confirmation: physics bodies remain, old goal bindings do not. New projects do not need Game Rules. The original legacy example remains for compatibility; `assets/projects/orb-run-scripted.ascene` uses separate player, orb and exit scripts with portable physics.
 
-Example rule:
-
-```json
-{"name":"key_collected","when":{"type":"near","a":1,"b":8,"radius":1},
- "actions":[{"type":"remove","node":8},{"type":"remove","node":7},{"type":"add_score","amount":1}]}
-```
-
-This is the initial data-driven scripting foundation, not a general-purpose language. No repeatable triggers, spawn actions, variable expressions, arbitrary callbacks, script authoring UI, reflected script commands, audio or animation actions, or hot reload yet. Rule names are bounded, source scene is unchanged, and the game still requires a dynamic player body. No new dependencies. Tests cover validation, rule order, timers, deleted nodes, full gate progression and reset. Visual interaction requires desktop verification.
+See the [Rhai language book](https://rhai.rs/book/) for language syntax. Not all library features are enabled by AXIOM.

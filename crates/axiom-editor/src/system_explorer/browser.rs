@@ -54,7 +54,7 @@ impl Kind {
             "png" | "jpg" | "jpeg" | "bmp" | "tga" | "webp" | "gif" | "dds" | "ppm" => Self::Image,
             "obj" | "gltf" | "glb" | "fbx" | "dae" | "blend" => Self::Model,
             "wav" | "ogg" | "mp3" | "flac" => Self::Audio,
-            "rs" | "wgsl" | "glsl" | "hlsl" | "lua" | "py" => Self::Code,
+            "rs" | "wgsl" | "glsl" | "hlsl" | "lua" | "py" | "rhai" => Self::Code,
             "json" | "toml" | "yaml" | "yml" | "ron" | "txt" => Self::Data,
             _ => Self::Other,
         }
@@ -165,6 +165,7 @@ impl Navigation {
 
 pub(super) struct Explorer {
     generation: Option<u64>,
+    script_paths: std::collections::BTreeMap<u32, String>,
     listing: Listing,
     navigation: Navigation,
     collapsed: BTreeSet<PathBuf>,
@@ -183,6 +184,7 @@ impl Default for Explorer {
     fn default() -> Self {
         Self {
             generation: None,
+            script_paths: Default::default(),
             listing: Listing::default(),
             navigation: Navigation::default(),
             collapsed: BTreeSet::new(),
@@ -527,6 +529,10 @@ impl Explorer {
 
 impl ExplorerView for Explorer {
     fn ui(&mut self, ui: &mut Ui, session: &mut ProjectSession) {
+        if self.script_paths != session.project().scripts {
+            self.script_paths = session.project().scripts.clone();
+            self.refresh(session.root());
+        }
         if self.generation != Some(session.document_generation()) {
             self.generation = Some(session.document_generation());
             self.navigation = Navigation::default();

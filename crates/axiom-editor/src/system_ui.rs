@@ -7,6 +7,7 @@ use crate::shell::{
 use crate::system_builder::{BuildJob, BuilderDriver, BUILDER_ROLE};
 use crate::system_camera::{CameraDriver, CAMERA_ROLE};
 use crate::system_colliders::{ColliderDriver, COLLIDER_ROLE};
+use crate::system_scripts::{ScriptDriver, SCRIPTS_ROLE};
 use crate::system_explorer::{ExplorerDriver, ExplorerView, EXPLORER_ROLE};
 use crate::system_hierarchy::{HierarchyDriver, HierarchyView, HIERARCHY_ROLE};
 use crate::system_inspector::{InspectorDriver, InspectorView, INSPECTOR_ROLE};
@@ -44,7 +45,7 @@ impl Plugin for SystemUi {
 }
 
 pub fn provider() -> Result<Provider<'static>> {
-    Provider::new(SystemUi, UI_REVISION, "system_ui", 15, UI_REQUIREMENTS)
+    Provider::new(SystemUi, UI_REVISION, "system_ui", 16, UI_REQUIREMENTS)
 }
 
 enum UiEvent {
@@ -79,6 +80,12 @@ fn run(app: &mut Application) -> Result<()> {
         app.engine().services().get::<ColliderDriver>().copied(),
     ) {
         inspector.set_collider_driver(collider);
+    }
+    if let (Some(inspector), Some(scripts)) = (
+        &mut inspector,
+        app.engine().services().get::<ScriptDriver>().copied(),
+    ) {
+        inspector.set_script_driver(scripts);
     }
     let explorer = app
         .engine()
@@ -466,6 +473,7 @@ impl Menu {
                                         BUILDER_ROLE => "Builder",
                                         CAMERA_ROLE => "Camera",
                                         COLLIDER_ROLE => "Colliders",
+                                        SCRIPTS_ROLE => "Scripts",
                                         role => role,
                                     };
                                     ui.strong(name);

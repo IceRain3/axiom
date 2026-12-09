@@ -2,6 +2,7 @@
 use crate::shell::{ProjectSession, PROJECT_REVISION, PROJECT_ROLE};
 use crate::system_camera::CameraDriver;
 use crate::system_colliders::ColliderDriver;
+use crate::system_scripts::ScriptDriver;
 use axiom_core::{Plugin, PluginContext, Provider, Requirement, Result};
 
 pub const INSPECTOR_ROLE: &str = "inspector";
@@ -13,6 +14,7 @@ pub trait InspectorView {
     fn ui(&mut self, ui: &mut egui::Ui, session: &mut ProjectSession);
     fn set_camera_driver(&mut self, _driver: CameraDriver) {}
     fn set_collider_driver(&mut self, _driver: ColliderDriver) {}
+    fn set_script_driver(&mut self, _driver: ScriptDriver) {}
 }
 
 #[derive(Clone, Copy)]
@@ -42,7 +44,7 @@ pub fn provider() -> Result<Provider<'static>> {
         SystemInspector,
         INSPECTOR_REVISION,
         "system_inspector",
-        3,
+        4,
         &INSPECTOR_REQUIREMENTS,
     )
 }
@@ -55,6 +57,7 @@ struct Inspector {
     error: String,
     camera: Option<CameraDriver>,
     collider: Option<ColliderDriver>,
+    scripts: Option<ScriptDriver>,
 }
 
 fn vector(ui: &mut egui::Ui, label: &str, values: &mut [f32; 3], speed: f64) -> bool {
@@ -83,6 +86,10 @@ impl InspectorView for Inspector {
         self.collider = Some(driver);
     }
 
+    fn set_script_driver(&mut self, driver: ScriptDriver) {
+        self.scripts = Some(driver);
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, session: &mut ProjectSession) {
         let node = session
             .selected()
@@ -107,6 +114,12 @@ impl InspectorView for Inspector {
                 );
                 ui.label(file.relative_path.display().to_string());
                 ui.label(format!("{} bytes", file.size));
+                let path = file.relative_path.clone();
+                if let Some(driver) = self.scripts {
+                    if let Err(error) = (driver.inspect_file)(ui, session, &path) {
+                        ui.colored_label(ui.visuals().error_fg_color, error.to_string());
+                    }
+                }
             }
             return;
         };
@@ -187,6 +200,11 @@ impl InspectorView for Inspector {
                         });
                 }
                 if let Some(driver) = self.collider {
+                    if let Err(error) = (driver.inspect)(ui, session, node.id) {
+                        self.error = error.to_string();
+                    }
+                }
+                if let Some(driver) = self.scripts {
                     if let Err(error) = (driver.inspect)(ui, session, node.id) {
                         self.error = error.to_string();
                     }

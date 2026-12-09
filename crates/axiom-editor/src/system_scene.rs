@@ -419,7 +419,7 @@ impl SceneView for Viewport {
                 if let Some(preview) = &self.preview {
                     let game = preview.runtime.game();
                     if game.native_mode() {
-                        ui.label("Playing");
+                        ui.label(game.behavior_status().unwrap_or_else(|| "Playing".into()));
                     } else {
                         ui.label(format!(
                             "{}/{}{}",

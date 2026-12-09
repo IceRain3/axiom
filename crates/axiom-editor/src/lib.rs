@@ -24,6 +24,8 @@ pub mod system_inspector;
 #[cfg(feature = "desktop")]
 pub mod system_scene;
 #[cfg(feature = "desktop")]
+pub mod system_scripts;
+#[cfg(feature = "desktop")]
 pub mod system_ui;
 
 #[cfg(feature = "desktop")]
