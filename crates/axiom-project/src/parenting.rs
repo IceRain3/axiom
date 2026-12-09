@@ -29,17 +29,71 @@ mod tests {
     #[test]
     fn staged_reparent_is_atomic_and_keeps_project_components_attached_to_ids() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
-        let scene = Scene::new(Document { version: 1, nodes: vec![
-            Node { id: 1, name: "Group A".into(), parent: None, transform: Transform { translation: [4.0,0.0,0.0], ..Default::default() }, asset: None },
-            Node { id: 2, name: "Group B".into(), parent: None, transform: Transform { translation: [-2.0,0.0,0.0], ..Default::default() }, asset: None },
-            Node { id: 3, name: "Child".into(), parent: Some(1), transform: Transform { translation: [1.0,0.0,0.0], ..Default::default() }, asset: None },
-        ]}).unwrap();
+        let scene = Scene::new(Document {
+            version: 1,
+            nodes: vec![
+                Node {
+                    id: 1,
+                    name: "Group A".into(),
+                    parent: None,
+                    transform: Transform {
+                        translation: [4.0, 0.0, 0.0],
+                        ..Default::default()
+                    },
+                    asset: None,
+                },
+                Node {
+                    id: 2,
+                    name: "Group B".into(),
+                    parent: None,
+                    transform: Transform {
+                        translation: [-2.0, 0.0, 0.0],
+                        ..Default::default()
+                    },
+                    asset: None,
+                },
+                Node {
+                    id: 3,
+                    name: "Child".into(),
+                    parent: Some(1),
+                    transform: Transform {
+                        translation: [1.0, 0.0, 0.0],
+                        ..Default::default()
+                    },
+                    asset: None,
+                },
+            ],
+        })
+        .unwrap();
         let project = Project::from_scene(&root, &scene, None, None).unwrap();
         let before = scene.world_matrix(3).unwrap();
         let candidate = project.stage_reparent(3, Some(2)).unwrap();
-        assert_eq!(candidate.scene.nodes.iter().find(|n| n.id == 3).unwrap().parent, Some(2));
-        assert!(candidate.validated_scene().unwrap().world_matrix(3).unwrap().abs_diff_eq(before, 1.0e-5));
-        assert_eq!(project.scene.nodes.iter().find(|n| n.id == 3).unwrap().parent, Some(1));
+        assert_eq!(
+            candidate
+                .scene
+                .nodes
+                .iter()
+                .find(|n| n.id == 3)
+                .unwrap()
+                .parent,
+            Some(2)
+        );
+        assert!(candidate
+            .validated_scene()
+            .unwrap()
+            .world_matrix(3)
+            .unwrap()
+            .abs_diff_eq(before, 1.0e-5));
+        assert_eq!(
+            project
+                .scene
+                .nodes
+                .iter()
+                .find(|n| n.id == 3)
+                .unwrap()
+                .parent,
+            Some(1)
+        );
         assert!(project.stage_reparent(1, Some(3)).is_err());
     }
 }
