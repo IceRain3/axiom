@@ -294,6 +294,15 @@ impl Scene {
         }
 
         let mut document = self.document.clone();
+        let mut children = BTreeMap::<Option<u32>, Vec<u32>>::new();
+        for node in &document.nodes {
+            children.entry(node.parent).or_default().push(node.id);
+        }
+        if let Some(siblings) = children.get_mut(&old_parent) {
+            siblings.retain(|child| *child != id);
+        }
+        children.entry(parent).or_default().push(id);
+
         let moved = document
             .nodes
             .iter_mut()
@@ -301,17 +310,7 @@ impl Scene {
             .ok_or_else(|| Error("unknown scene node".into()))?;
         moved.parent = parent;
         moved.transform = transform;
-
-        let mut children = BTreeMap::<Option<u32>, Vec<u32>>::new();
-        let mut nodes = BTreeMap::<u32, Node>::new();
-        for node in &document.nodes {
-            children.entry(node.parent).or_default().push(node.id);
-            nodes.insert(node.id, node.clone());
-        }
-        if let Some(siblings) = children.get_mut(&old_parent) {
-            siblings.retain(|child| *child != id);
-        }
-        children.entry(parent).or_default().push(id);
+        let nodes: BTreeMap<u32, Node> = document.nodes.iter().map(|node| (node.id, node.clone())).collect();
 
         let roots = children.get(&None).cloned().unwrap_or_default();
         let mut visited = BTreeSet::new();
