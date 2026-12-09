@@ -270,6 +270,24 @@ impl ProjectSession {
         Ok(id)
     }
 
+    /// Move an object in the hierarchy. The payload is guarded against stale project
+    /// revisions and the candidate preserves world transforms before validation.
+    pub fn reparent_object(&mut self, id: u32, parent: Option<u32>, generation: u64, revision: u64) -> Result<()> {
+        if generation != self.document_generation || revision != self.revision {
+            return Err(Error("the project changed; drag the object again".into()));
+        }
+        let candidate = self.project.stage_reparent(id, parent)?;
+        if candidate.scene == self.project.scene {
+            self.selected = Some(id);
+            self.selected_file = None;
+            return Ok(());
+        }
+        self.commit_component(candidate)?;
+        self.selected = Some(id);
+        self.selected_file = None;
+        Ok(())
+    }
+
     /// Edit camera settings through the same validated document transaction.
     pub fn edit_camera(&mut self, id: u32, settings: CameraSettings, main: bool) -> Result<()> {
         let mut candidate = self.project.clone();
@@ -961,6 +979,38 @@ mod tests {
         assert!(session.delete_object(request).is_err());
         let app = build(&root.0, None).unwrap();
         assert!(app.engine().services().get::<CameraDriver>().is_some());
+    }
+
+    #[test]
+    fn hierarchy_reparent_is_revision_guarded_preserves_world_and_rejects_cycles() {
+        let root = Temp::new();
+        let mut session = ProjectSession::new(&root.0).unwrap();
+        session.request_add_object(None);
+        let a = session.add_object(session.take_add_request().unwrap(), ObjectType::Empty).unwrap();
+        session.request_add_object(None);
+        let b = session.add_object(session.take_add_request().unwrap(), ObjectType::Empty).unwrap();
+        session.request_add_object(Some(a));
+        let child = session.add_object(session.take_add_request().unwrap(), ObjectType::Empty).unwrap();
+        session.request_add_object(Some(child));
+        let leaf = session.add_object(session.take_add_request().unwrap(), ObjectType::Empty).unwrap();
+        session.edit_node(a, "Group A".into(), Transform { translation: [7.0,1.0,0.0], rotation: [0.0,0.4,0.0], scale: 2.0 }).unwrap();
+        session.edit_node(b, "Group B".into(), Transform { translation: [-3.0,0.0,2.0], rotation: [0.0,-0.6,0.0], scale: 0.5 }).unwrap();
+        session.edit_node(child, "Child".into(), Transform { translation: [1.0,2.0,3.0], rotation: [0.2,0.0,0.1], scale: 1.25 }).unwrap();
+        let before = session.project().validated_scene().unwrap().world_matrix(child).unwrap();
+        let before_leaf = session.project().validated_scene().unwrap().world_matrix(leaf).unwrap();
+        let generation = session.document_generation();
+        let revision = session.revision();
+        session.reparent_object(child, Some(b), generation, revision).unwrap();
+        assert_eq!(session.project().scene.nodes.iter().find(|n| n.id == child).unwrap().parent, Some(b));
+        let scene = session.project().validated_scene().unwrap();
+        assert!(scene.world_matrix(child).unwrap().abs_diff_eq(before, 2.0e-4));
+        assert!(scene.world_matrix(leaf).unwrap().abs_diff_eq(before_leaf, 2.0e-4));
+        assert!(session.reparent_object(b, Some(leaf), generation, revision).is_err());
+        assert!(session.reparent_object(child, None, generation, revision).is_err());
+        let revision = session.revision();
+        session.reparent_object(child, None, generation, revision).unwrap();
+        assert_eq!(session.project().scene.nodes.iter().find(|n| n.id == child).unwrap().parent, None);
+        assert!(session.project().validated_scene().is_ok());
     }
 
     #[test]

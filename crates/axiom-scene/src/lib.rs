@@ -6,7 +6,7 @@ mod commands;
 use axiom_core::{Error, Result};
 use glam::{EulerRot, Mat4, Quat, Vec3};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Write};
 use std::path::{Component, Path};
 
@@ -94,6 +94,30 @@ pub struct Scene {
     document: Document,
     indices: BTreeMap<u32, usize>,
     matrices: Vec<Mat4>,
+}
+
+fn append_parent_first(
+    id: u32,
+    nodes: &BTreeMap<u32, Node>,
+    children: &BTreeMap<Option<u32>, Vec<u32>>,
+    visited: &mut BTreeSet<u32>,
+    output: &mut Vec<Node>,
+) -> Result<()> {
+    if !visited.insert(id) {
+        return Err(Error("hierarchy contains a cycle".into()));
+    }
+    output.push(
+        nodes
+            .get(&id)
+            .cloned()
+            .ok_or_else(|| Error("hierarchy references an unknown node".into()))?,
+    );
+    if let Some(descendants) = children.get(&Some(id)) {
+        for &child in descendants {
+            append_parent_first(child, nodes, children, visited, output)?;
+        }
+    }
+    Ok(())
 }
 
 impl Scene {
@@ -199,6 +223,92 @@ impl Scene {
         self.replace(document)
     }
 
+    /// Reparent an object while preserving its complete world pose. The
+    /// document is reordered into stable parent-first depth-first order so
+    /// moved nodes and their descendants remain valid serialized children.
+    pub fn reparent_preserving_world(&mut self, id: u32, parent: Option<u32>) -> Result<()> {
+        let index = self.index(id)?;
+        let old_parent = self.document.nodes[index].parent;
+        if old_parent == parent {
+            return Ok(());
+        }
+        if parent == Some(id) {
+            return Err(Error("an object cannot parent itself".into()));
+        }
+        let mut ancestor = parent;
+        while let Some(ancestor_id) = ancestor {
+            if ancestor_id == id {
+                return Err(Error("cannot reparent an object beneath its descendant".into()));
+            }
+            ancestor = self.document.nodes
+                .get(self.index(ancestor_id)?)
+                .and_then(|node| node.parent);
+        }
+
+        let world = self.world_matrix(id)?;
+        let local = if let Some(parent_id) = parent {
+            self.world_matrix(parent_id)?.inverse() * world
+        } else {
+            world
+        };
+        if !local.is_finite() {
+            return Err(Error("reparent produced a non-finite local transform".into()));
+        }
+        let (scale, rotation, translation) = local.to_scale_rotation_translation();
+        let tolerance = 1.0e-4 * scale.x.abs().max(scale.y.abs()).max(scale.z.abs()).max(1.0);
+        if !scale.is_finite()
+            || scale.min_element() <= 0.0
+            || (scale.x - scale.y).abs() > tolerance
+            || (scale.x - scale.z).abs() > tolerance
+            || !(0.001..=1000.0).contains(&scale.x)
+            || !rotation.is_finite()
+            || !translation.is_finite()
+        {
+            return Err(Error("reparent requires a positive uniform local scale".into()));
+        }
+        let [rx, ry, rz] = rotation.to_euler(EulerRot::XYZ);
+        let transform = Transform {
+            translation: translation.to_array(),
+            rotation: [rx, ry, rz],
+            scale: scale.x,
+        };
+        let reconstructed = transform.matrix()?;
+        let expected = local.to_cols_array();
+        let actual = reconstructed.to_cols_array();
+        if expected.iter().zip(actual).any(|(a, b)| (a - b).abs() > 2.0e-4 * a.abs().max(1.0)) {
+            return Err(Error("reparent cannot represent the resulting local transform".into()));
+        }
+
+        let mut document = self.document.clone();
+        let moved = document.nodes.iter_mut().find(|node| node.id == id)
+            .ok_or_else(|| Error("unknown scene node".into()))?;
+        moved.parent = parent;
+        moved.transform = transform;
+
+        let mut children = BTreeMap::<Option<u32>, Vec<u32>>::new();
+        let mut nodes = BTreeMap::<u32, Node>::new();
+        for node in &document.nodes {
+            children.entry(node.parent).or_default().push(node.id);
+            nodes.insert(node.id, node.clone());
+        }
+        if let Some(siblings) = children.get_mut(&old_parent) {
+            siblings.retain(|child| *child != id);
+        }
+        children.entry(parent).or_default().push(id);
+
+        let roots = children.get(&None).cloned().unwrap_or_default();
+        let mut visited = BTreeSet::new();
+        let mut ordered = Vec::with_capacity(document.nodes.len());
+        for root in roots {
+            append_parent_first(root, &nodes, &children, &mut visited, &mut ordered)?;
+        }
+        if ordered.len() != document.nodes.len() {
+            return Err(Error("reparent would orphan nodes or create a cycle".into()));
+        }
+        document.nodes = ordered;
+        self.replace(document)
+    }
+
     pub fn from_json(bytes: &[u8]) -> Result<Self> {
         if bytes.len() as u64 > MAX_BYTES {
             return Err(Error("scene file exceeds byte limit".into()));
@@ -262,6 +372,45 @@ mod tests {
             version: 1,
             nodes: vec![root, child],
         }
+    }
+
+    #[test]
+    fn reparent_preserves_world_pose_for_entire_subtree_and_reorders_document() {
+        let mut a = node(1, None);
+        a.transform = Transform { translation: [8.0, 1.0, -2.0], rotation: [0.2, 0.7, -0.1], scale: 2.0 };
+        let mut b = node(2, None);
+        b.transform = Transform { translation: [-3.0, 4.0, 2.0], rotation: [-0.4, 0.1, 0.8], scale: 0.5 };
+        let mut child = node(3, Some(1));
+        child.transform = Transform { translation: [1.0, 2.0, 3.0], rotation: [0.4, -0.3, 0.2], scale: 1.25 };
+        let mut leaf = node(4, Some(3));
+        leaf.transform.translation = [-2.0, 0.5, 1.0];
+        let mut scene = Scene::new(Document { version: 1, nodes: vec![a, child, leaf, b] }).unwrap();
+        let before = [scene.world_matrix(3).unwrap(), scene.world_matrix(4).unwrap()];
+        scene.reparent_preserving_world(3, Some(2)).unwrap();
+        assert_eq!(scene.document().nodes.iter().map(|n| n.id).collect::<Vec<_>>(), vec![1, 2, 3, 4]);
+        assert_eq!(scene.document().nodes[2].parent, Some(2));
+        for (id, expected) in [(3, before[0]), (4, before[1])] {
+            let actual = scene.world_matrix(id).unwrap().to_cols_array();
+            let expected = expected.to_cols_array();
+            assert!(actual.iter().zip(expected).all(|(a, b)| (a - b).abs() < 2.0e-4));
+        }
+        scene.reparent_preserving_world(3, None).unwrap();
+        assert_eq!(scene.document().nodes[2].parent, None);
+        let actual = scene.world_matrix(4).unwrap().to_cols_array();
+        let expected = before[1].to_cols_array();
+        assert!(actual.iter().zip(expected).all(|(a, b)| (a - b).abs() < 2.0e-4));
+    }
+
+    #[test]
+    fn reparent_rejects_self_descendant_and_invalid_operations_atomically() {
+        let mut scene = Scene::new(Document { version: 1, nodes: vec![node(1, None), node(2, Some(1)), node(3, Some(2))] }).unwrap();
+        let original = scene.document().clone();
+        assert!(scene.reparent_preserving_world(1, Some(1)).is_err());
+        assert!(scene.reparent_preserving_world(1, Some(3)).is_err());
+        assert_eq!(scene.document(), &original);
+        scene.reparent_preserving_world(3, Some(1)).unwrap();
+        assert_eq!(scene.document().nodes[2].parent, Some(1));
+        assert_eq!(scene.document().nodes.iter().map(|n| n.id).collect::<Vec<_>>(), vec![1, 2, 3]);
     }
 
     #[test]

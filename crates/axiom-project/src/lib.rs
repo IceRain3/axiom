@@ -5,6 +5,7 @@ mod cameras;
 mod colliders;
 mod deletion;
 mod materials;
+mod parenting;
 mod scripts;
 pub use cameras::{CameraRig, CameraSettings};
 pub use deletion::DeletionImpact;
