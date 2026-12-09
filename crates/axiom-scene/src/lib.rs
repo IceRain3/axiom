@@ -274,7 +274,7 @@ impl Scene {
                 "reparent requires a positive uniform local scale".into(),
             ));
         }
-        let [rx, ry, rz] = rotation.to_euler(EulerRot::XYZ);
+        let (rx, ry, rz) = rotation.to_euler(EulerRot::XYZ);
         let transform = Transform {
             translation: translation.to_array(),
             rotation: [rx, ry, rz],
