@@ -16,8 +16,9 @@ use axiom_animation::{Clip, RuntimePose};
 use axiom_core::{Error, Result};
 use axiom_physics::{
     contacts::{ContactConfig, ContactTracker},
-    initialize, Body3d, ColliderShape, CollisionFilter, BODY_COMPONENT,
+    initialize, Body3d, BODY_COMPONENT,
 };
+pub use axiom_physics::{ColliderShape, CollisionFilter};
 use axiom_runtime::{Component, SystemFn, SystemSpec, World};
 use axiom_scene::Scene;
 use glam::{Mat4, Vec2, Vec3, Vec4};
@@ -40,7 +41,7 @@ pub fn create_renderer(
 const MAX_BODIES: usize = 256;
 const MAX_RULE_BYTES: u64 = 1024 * 1024;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BodySpec {
     pub node: u32,

@@ -1,6 +1,7 @@
 //! Replaceable Scene View provider. Native rendering and camera navigation.
 use crate::shell::{ProjectSession, PROJECT_REVISION, PROJECT_ROLE};
 use crate::viewport::{project, Bounds, Ray};
+use crate::system_colliders::{ColliderDriver, Wireframe};
 use axiom_assets::AssetStore;
 use axiom_core::{Error, Plugin, PluginContext, Provider, Requirement, Result};
 use axiom_game::runtime::GameRuntime;
@@ -30,6 +31,7 @@ pub trait SceneView {
     fn ui(&mut self, ui: &mut egui::Ui, session: &mut ProjectSession);
     /// The host may hide the Scene tab behind another tool.
     fn hidden(&mut self, _session: &ProjectSession) {}
+    fn set_collider_driver(&mut self, _driver: ColliderDriver) {}
     fn device(&self) -> &wgpu::Device;
     fn queue(&self) -> &wgpu::Queue;
     fn format(&self) -> wgpu::TextureFormat;
@@ -63,7 +65,7 @@ pub fn provider() -> Result<Provider<'static>> {
         SystemScene,
         SCENE_REVISION,
         "system_scene",
-        6,
+        7,
         &SCENE_REQUIREMENTS,
     )
 }
@@ -137,6 +139,9 @@ struct Viewport {
     renderer: Renderer3d,
     orbit: Orbit,
     grid: bool,
+    show_all_colliders: bool,
+    collider_driver: Option<ColliderDriver>,
+    collider_lines: Vec<(u32, Wireframe)>,
     grid_instances: Vec<Instance3d>,
     batches: BTreeMap<u32, Vec<Instance3d>>,
     objects: Vec<(u32, Mat4, Bounds)>,
@@ -196,6 +201,9 @@ impl Viewport {
             renderer,
             orbit: Orbit::default(),
             grid: true,
+            show_all_colliders: false,
+            collider_driver: None,
+            collider_lines: Vec::new(),
             grid_instances: grid_instances(),
             batches: BTreeMap::new(),
             objects: Vec::new(),
@@ -216,6 +224,7 @@ impl Viewport {
     fn clear_assets(&mut self) {
         self.batches.clear();
         self.objects.clear();
+        self.collider_lines.clear();
         self.cameras.clear();
         self.main_camera = None;
         self.asset_handles.clear();
@@ -261,6 +270,18 @@ impl Viewport {
                 .insert(path.clone(), (handle, settings.tint));
         }
         for (node, matrix) in scene.iter() {
+            if let (Some(driver), Some(spec)) = (self.collider_driver, project.collider(node.id)) {
+                let center = matrix.w_axis.truncate();
+                self.collider_lines.push((node.id, (driver.wireframe)(spec, center)));
+                if project.empty_nodes.contains(&node.id) {
+                    let model = Mat4::from_scale_rotation_translation(
+                        Vec3::from_array(spec.half_extents) * 2.0,
+                        glam::Quat::IDENTITY,
+                        center,
+                    );
+                    self.objects.push((node.id, model, Bounds::CUBE));
+                }
+            }
             if project.cameras.components.contains_key(&node.id) {
                 let camera = project.cameras.resolve(&scene, node.id)?;
                 if project.cameras.main == Some(node.id) {
@@ -338,12 +359,7 @@ impl Viewport {
             batch.clear();
         }
         for object in preview.runtime.game().render_objects() {
-            if session
-                .project()
-                .cameras
-                .components
-                .contains_key(&object.node)
-            {
+            if session.project().empty_nodes.contains(&object.node) {
                 continue;
             }
             let (handle, tint) = match object.asset {
@@ -380,6 +396,11 @@ impl Viewport {
 }
 
 impl SceneView for Viewport {
+    fn set_collider_driver(&mut self, driver: ColliderDriver) {
+        self.collider_driver = Some(driver);
+        self.revision = None;
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, session: &mut ProjectSession) {
         self.sync(session);
         if std::mem::take(&mut self.hidden) {
@@ -409,6 +430,7 @@ impl SceneView for Viewport {
                 }
             } else {
                 ui.checkbox(&mut self.grid, "Grid");
+                ui.checkbox(&mut self.show_all_colliders, "All Colliders");
                 if self.main_camera.is_none() {
                     self.camera_view = false;
                 }
@@ -495,6 +517,26 @@ impl SceneView for Viewport {
                 }
                 response.request_focus();
                 ui.ctx().request_repaint();
+            }
+            for (id, lines) in &self.collider_lines {
+                let selected = session.selected() == Some(*id);
+                if selected || self.show_all_colliders {
+                    let color = if selected {
+                        egui::Color32::from_rgb(90, 255, 115)
+                    } else {
+                        egui::Color32::from_rgb(65, 155, 90)
+                    };
+                    let stroke = egui::Stroke::new(if selected { 1.7_f32 } else { 1.0 }, color);
+                    let screen = |point| {
+                        let uv = project(vp, point)?;
+                        Some(rect.min + egui::vec2(uv.x * rect.width(), uv.y * rect.height()))
+                    };
+                    for &[a, b] in lines {
+                        if let (Some(a), Some(b)) = (screen(a), screen(b)) {
+                            painter.line_segment([a, b], stroke);
+                        }
+                    }
+                }
             }
             for &(id, camera) in &self.cameras {
                 draw_camera_marker(&painter, rect, vp, camera, session.selected() == Some(id));

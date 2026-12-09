@@ -3,6 +3,7 @@ use crate::object_catalog::{AddRequest, DeleteRequest, ObjectType};
 use crate::plugins::{OptionalProvider, PluginSettings};
 use crate::system_builder::BuilderDriver;
 use crate::system_camera::CameraDriver;
+use crate::system_colliders::ColliderDriver;
 use crate::system_explorer::ExplorerDriver;
 use crate::system_hierarchy::HierarchyDriver;
 use crate::system_inspector::InspectorDriver;
@@ -10,6 +11,7 @@ use crate::system_scene::SceneDriver;
 use axiom_core::{
     Application, Composition, Error, Plugin, PluginContext, Provider, Requirement, Result, RoleInfo,
 };
+use axiom_game::BodySpec;
 use axiom_project::{CameraSettings, DeletionImpact, Project};
 use axiom_scene::{Document, Node, Scene, Transform};
 use std::path::{Path, PathBuf};
@@ -287,6 +289,34 @@ impl ProjectSession {
         Ok(())
     }
 
+    /// Add or edit the authoritative collider, retaining the object itself.
+    pub fn set_collider(&mut self, id: u32, spec: BodySpec) -> Result<()> {
+        if self.project.collider(id) == Some(&spec) {
+            return Ok(());
+        }
+        let candidate = self.project.stage_collider(id, Some(spec))?;
+        self.commit_collider(candidate)
+    }
+
+    /// Removal is bound to the exact revision confirmed in Inspector.
+    pub fn remove_collider(&mut self, id: u32, generation: u64, revision: u64) -> Result<()> {
+        if generation != self.document_generation || revision != self.revision {
+            return Err(Error("the project changed; confirm collider removal again".into()));
+        }
+        let candidate = self.project.stage_collider(id, None)?;
+        self.commit_collider(candidate)
+    }
+
+    fn commit_collider(&mut self, candidate: Project) -> Result<()> {
+        let revision = self
+            .revision
+            .checked_add(1)
+            .ok_or_else(|| Error("project revision exhausted".into()))?;
+        self.project = candidate;
+        self.revision = revision;
+        Ok(())
+    }
+
     pub fn request_delete(&mut self, id: u32) {
         self.delete_request = Some(DeleteRequest {
             id,
@@ -506,6 +536,7 @@ pub fn build_with_authoring_plugins(
         crate::system_explorer::provider()?,
         crate::system_builder::provider()?,
         crate::system_camera::provider()?,
+        crate::system_colliders::provider()?,
     ];
     let mut seen = std::collections::BTreeSet::new();
     for replacement in replacements {
@@ -578,6 +609,9 @@ pub fn build_with_authoring_plugins(
         return Err(Error(
             "camera provider did not register CameraDriver".into(),
         ));
+    }
+    if engine.services().get::<ColliderDriver>().is_none() {
+        return Err(Error("collider provider did not register ColliderDriver".into()));
     }
     Ok(Application::new(engine))
 }
@@ -706,6 +740,47 @@ mod tests {
         );
         assert!(session.add_object(request, ObjectType::Empty).is_err());
         assert_eq!(session.project().scene.nodes.len(), 2);
+    }
+
+    #[test]
+    fn collider_component_roundtrip_and_confirmed_removal() {
+        use axiom_assets::builtin::Primitive;
+        use axiom_game::{ColliderShape, CollisionFilter};
+        let root = Temp::new();
+        let mut session = ProjectSession::new(&root.0).unwrap();
+        session.request_add_object(None);
+        let request = session.take_add_request().unwrap();
+        let id = session.add_object(request, ObjectType::Mesh(Primitive::Cube)).unwrap();
+        let spec = BodySpec {
+            node: id,
+            half_extents: [0.5; 3],
+            shape: ColliderShape::Box,
+            collision: CollisionFilter::default(),
+            dynamic: true,
+        };
+        session.set_collider(id, spec.clone()).unwrap();
+        let revision = session.revision();
+        assert!(session.set_collider(id, BodySpec { half_extents: [0.0; 3], ..spec.clone() }).is_err());
+        assert_eq!(session.revision(), revision);
+        let mut runtime = session.project().start_portable_game(&root.0).unwrap();
+        for _ in 0..12 {
+            runtime.advance(axiom_game::FIXED_DT).unwrap();
+        }
+        assert!(runtime.game().node_position(id).unwrap()[1] < 0.0);
+        runtime.shutdown().unwrap();
+        let path = root.0.join("collider.ascene");
+        session.save_new(&path).unwrap();
+        session.open(&path, &root.0).unwrap();
+        assert_eq!(session.project().collider(id), Some(&spec));
+        let generation = session.document_generation();
+        let revision = session.revision();
+        session.set_collider(id, BodySpec { dynamic: false, ..spec }).unwrap();
+        assert!(session.remove_collider(id, generation, revision).is_err());
+        session.remove_collider(id, generation, session.revision()).unwrap();
+        assert!(session.project().collider(id).is_none());
+        assert_eq!(session.project().scene.nodes.len(), 1);
+        assert!(session.project().scene.nodes[0].asset.is_some());
+        assert!(build(&root.0, None).unwrap().engine().services().get::<ColliderDriver>().is_some());
     }
 
     #[test]
@@ -950,7 +1025,7 @@ mod tests {
             .services_mut()
             .get_mut::<PluginSettings>()
             .unwrap();
-        assert_eq!(settings.entries().len(), 10);
+        assert_eq!(settings.entries().len(), 11);
         assert!(settings
             .set_enabled(crate::system_builder::BUILDER_ROLE, false)
             .is_err());

@@ -1,6 +1,7 @@
 //! Replaceable Inspector panel backed by the authoritative project selection.
 use crate::shell::{ProjectSession, PROJECT_REVISION, PROJECT_ROLE};
 use crate::system_camera::CameraDriver;
+use crate::system_colliders::ColliderDriver;
 use axiom_core::{Plugin, PluginContext, Provider, Requirement, Result};
 
 pub const INSPECTOR_ROLE: &str = "inspector";
@@ -11,6 +12,7 @@ pub static INSPECTOR_REQUIREMENTS: [Requirement; 1] =
 pub trait InspectorView {
     fn ui(&mut self, ui: &mut egui::Ui, session: &mut ProjectSession);
     fn set_camera_driver(&mut self, _driver: CameraDriver) {}
+    fn set_collider_driver(&mut self, _driver: ColliderDriver) {}
 }
 
 #[derive(Clone, Copy)]
@@ -40,7 +42,7 @@ pub fn provider() -> Result<Provider<'static>> {
         SystemInspector,
         INSPECTOR_REVISION,
         "system_inspector",
-        2,
+        3,
         &INSPECTOR_REQUIREMENTS,
     )
 }
@@ -52,6 +54,7 @@ struct Inspector {
     committed_name: String,
     error: String,
     camera: Option<CameraDriver>,
+    collider: Option<ColliderDriver>,
 }
 
 fn vector(ui: &mut egui::Ui, label: &str, values: &mut [f32; 3], speed: f64) -> bool {
@@ -74,6 +77,10 @@ fn vector(ui: &mut egui::Ui, label: &str, values: &mut [f32; 3], speed: f64) -> 
 impl InspectorView for Inspector {
     fn set_camera_driver(&mut self, driver: CameraDriver) {
         self.camera = Some(driver);
+    }
+
+    fn set_collider_driver(&mut self, driver: ColliderDriver) {
+        self.collider = Some(driver);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, session: &mut ProjectSession) {
@@ -178,6 +185,11 @@ impl InspectorView for Inspector {
                             .map_or_else(|| asset.as_str(), |primitive| primitive.name());
                             ui.label(name);
                         });
+                }
+                if let Some(driver) = self.collider {
+                    if let Err(error) = (driver.inspect)(ui, session, node.id) {
+                        self.error = error.to_string();
+                    }
                 }
                 if !self.error.is_empty() {
                     ui.colored_label(ui.visuals().error_fg_color, &self.error);

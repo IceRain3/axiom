@@ -6,6 +6,7 @@ use crate::shell::{
 };
 use crate::system_builder::{BuildJob, BuilderDriver, BUILDER_ROLE};
 use crate::system_camera::{CameraDriver, CAMERA_ROLE};
+use crate::system_colliders::{ColliderDriver, COLLIDER_ROLE};
 use crate::system_explorer::{ExplorerDriver, ExplorerView, EXPLORER_ROLE};
 use crate::system_hierarchy::{HierarchyDriver, HierarchyView, HIERARCHY_ROLE};
 use crate::system_inspector::{InspectorDriver, InspectorView, INSPECTOR_ROLE};
@@ -43,7 +44,7 @@ impl Plugin for SystemUi {
 }
 
 pub fn provider() -> Result<Provider<'static>> {
-    Provider::new(SystemUi, UI_REVISION, "system_ui", 14, UI_REQUIREMENTS)
+    Provider::new(SystemUi, UI_REVISION, "system_ui", 15, UI_REQUIREMENTS)
 }
 
 enum UiEvent {
@@ -72,6 +73,12 @@ fn run(app: &mut Application) -> Result<()> {
         app.engine().services().get::<CameraDriver>().copied(),
     ) {
         inspector.set_camera_driver(camera);
+    }
+    if let (Some(inspector), Some(collider)) = (
+        &mut inspector,
+        app.engine().services().get::<ColliderDriver>().copied(),
+    ) {
+        inspector.set_collider_driver(collider);
     }
     let explorer = app
         .engine()
@@ -458,6 +465,7 @@ impl Menu {
                                         EXPLORER_ROLE => "Project Explorer",
                                         BUILDER_ROLE => "Builder",
                                         CAMERA_ROLE => "Camera",
+                                        COLLIDER_ROLE => "Colliders",
                                         role => role,
                                     };
                                     ui.strong(name);
@@ -1245,7 +1253,13 @@ impl ApplicationHandler<UiEvent> for Desktop<'_> {
             self.ui.zoom,
             self.app.engine().services().get::<SceneDriver>().copied(),
         ) {
-            Ok(window) => {
+            Ok(mut window) => {
+                if let (Canvas::Scene(view), Some(driver)) = (
+                    &mut window.canvas,
+                    self.app.engine().services().get::<ColliderDriver>().copied(),
+                ) {
+                    view.set_collider_driver(driver);
+                }
                 self.main_window = Some(window);
                 self.last = Instant::now();
                 self.sync_settings_window(event_loop);

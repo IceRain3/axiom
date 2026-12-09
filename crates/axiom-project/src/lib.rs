@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 mod cameras;
+mod colliders;
 mod deletion;
 pub use cameras::{CameraRig, CameraSettings};
 pub use deletion::DeletionImpact;
@@ -335,7 +336,7 @@ impl Project {
         use axiom_render::shadows::ShadowSettings;
         axiom_game::desktop::DesktopSettings {
             camera: self.game_camera().unwrap_or_else(|_| self.legacy_camera()),
-            hidden_nodes: self.cameras.components.keys().copied().collect(),
+            hidden_nodes: self.empty_nodes.clone(),
             culling: self.view.culling,
             materials: self.visual.materials.clone(),
             lighting: self.visual.lighting.clone(),
