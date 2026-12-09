@@ -310,7 +310,11 @@ impl Scene {
             .ok_or_else(|| Error("unknown scene node".into()))?;
         moved.parent = parent;
         moved.transform = transform;
-        let nodes: BTreeMap<u32, Node> = document.nodes.iter().map(|node| (node.id, node.clone())).collect();
+        let nodes: BTreeMap<u32, Node> = document
+            .nodes
+            .iter()
+            .map(|node| (node.id, node.clone()))
+            .collect();
 
         let roots = children.get(&None).cloned().unwrap_or_default();
         let mut visited = BTreeSet::new();
