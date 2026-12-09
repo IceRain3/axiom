@@ -14,6 +14,7 @@ use serde_json::Value;
 use std::any::{Any, TypeId};
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
+use std::sync::Arc;
 
 pub type Result<T> = std::result::Result<T, Error>;
 
@@ -55,6 +56,80 @@ impl Services {
         let [a, b] = self.entries.get_disjoint_mut([&a, &b]);
         Some((a?.downcast_mut()?, b?.downcast_mut()?))
     }
+
+    /// Invoke a registered command from inside a handler, lifecycle hook or
+    /// sandboxed plugin host. Uses the engine's command bus, so nested calls
+    /// reach the same handlers as external callers. Nesting is bounded by
+    /// MAX_COMMAND_DEPTH to reject accidental recursion.
+    pub fn call(&mut self, name: &str, input: Value) -> Result<Value> {
+        self.dispatch(name, input, CommandAccess::Write)
+    }
+
+    /// Like call, but only read commands are accepted.
+    pub fn observe(&mut self, name: &str, input: Value) -> Result<Value> {
+        self.dispatch(name, input, CommandAccess::Read)
+    }
+
+    /// Describe one command reachable through the bus.
+    pub fn describe(&self, name: &str) -> Result<CommandInfo> {
+        let bus = self
+            .get::<Bus>()
+            .ok_or_else(|| Error("command bus unavailable".into()))?;
+        bus.commands
+            .get(name)
+            .map(|command| command.info.clone())
+            .ok_or_else(|| Error(format!("unknown command: {name}")))
+    }
+
+    /// All command descriptors reachable through the bus.
+    pub fn commands(&self) -> Vec<CommandInfo> {
+        self.get::<Bus>()
+            .map(|bus| {
+                bus.commands
+                    .values()
+                    .map(|command| command.info.clone())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    fn dispatch(&mut self, name: &str, input: Value, access: CommandAccess) -> Result<Value> {
+        let bus = self
+            .get_mut::<Bus>()
+            .ok_or_else(|| Error("command bus unavailable".into()))?;
+        let command = bus
+            .commands
+            .get(name)
+            .cloned()
+            .ok_or_else(|| Error(format!("unknown command: {name}")))?;
+        if access == CommandAccess::Read && command.info.access == CommandAccess::Write {
+            return Err(Error(format!("command requires write access: {name}")));
+        }
+        if bus.depth >= MAX_COMMAND_DEPTH {
+            return Err(Error(format!(
+                "command nesting exceeds {MAX_COMMAND_DEPTH}: {name}"
+            )));
+        }
+        bus.depth += 1;
+        let result = match &command.handler {
+            Handler::Read(handler) => handler(self, input),
+            Handler::Write(handler) => handler(self, input),
+        };
+        if let Some(bus) = self.get_mut::<Bus>() {
+            bus.depth = bus.depth.saturating_sub(1);
+        }
+        result
+    }
+}
+
+/// Maximum nesting of commands invoked through Services::call.
+pub const MAX_COMMAND_DEPTH: u32 = 16;
+
+/// Engine-owned command table visible to handlers through Services. It can
+/// only be constructed by the engine; plugins cannot register or replace it.
+pub struct Bus {
+    commands: Arc<BTreeMap<String, Arc<Command>>>,
+    depth: u32,
 }
 
 /// Read commands receive shared services; write commands receive mutable services.
@@ -226,7 +301,7 @@ pub struct EngineInfo<'a> {
 pub struct Engine {
     plugins: BTreeMap<&'static str, &'static [&'static str]>,
     services: Services,
-    commands: BTreeMap<String, Command>,
+    commands: BTreeMap<String, Arc<Command>>,
     lifecycle: Vec<PluginHooks>,
     sealed: bool,
     roles: BTreeMap<&'static str, RoleInfo>,
@@ -274,7 +349,19 @@ impl Engine {
         }
 
         self.services.entries.extend(context.services.entries);
-        self.commands.extend(context.commands);
+        self.commands.extend(
+            context
+                .commands
+                .into_iter()
+                .map(|(name, command)| (name, Arc::new(command))),
+        );
+        self.services.entries.insert(
+            TypeId::of::<Bus>(),
+            Box::new(Bus {
+                commands: Arc::new(self.commands.clone()),
+                depth: 0,
+            }),
+        );
         self.plugins.insert(name, dependencies);
         self.lifecycle.push(PluginHooks {
             name,
@@ -536,5 +623,115 @@ mod pair_tests {
         assert_eq!(services.get::<u64>(), Some(&4));
         assert!(services.get_pair_mut::<u32, u32>().is_none());
         assert!(services.get_pair_mut::<u32, i32>().is_none());
+    }
+}
+
+#[cfg(test)]
+mod bus_tests {
+    use super::*;
+    use serde_json::json;
+
+    struct Total(i64);
+    struct Store;
+
+    impl Plugin for Store {
+        fn name(&self) -> &'static str {
+            "store"
+        }
+
+        fn build(&self, context: &mut PluginContext) -> Result<()> {
+            context.service(Total(0))?;
+            context.read_command("total", "Read.", json!({}), json!({}), |services, _| {
+                Ok(json!(services.get::<Total>().map(|t| t.0)))
+            })?;
+            context.command("add", "Add.", json!({}), json!({}), |services, input| {
+                let total = services
+                    .get_mut::<Total>()
+                    .ok_or_else(|| Error("missing total".into()))?;
+                total.0 += input.as_i64().unwrap_or(0);
+                Ok(json!(total.0))
+            })
+        }
+    }
+
+    struct Caller;
+
+    impl Plugin for Caller {
+        fn name(&self) -> &'static str {
+            "caller"
+        }
+
+        fn dependencies(&self) -> &'static [&'static str] {
+            &["store"]
+        }
+
+        fn build(&self, context: &mut PluginContext) -> Result<()> {
+            context.command(
+                "twice",
+                "Add twice.",
+                json!({}),
+                json!({}),
+                |services, input| {
+                    services.call("store.add", input.clone())?;
+                    services.call("store.add", input)
+                },
+            )?;
+            context.command(
+                "sneaky",
+                "Write via observe.",
+                json!({}),
+                json!({}),
+                |services, _| services.observe("store.add", json!(1)),
+            )?;
+            context.command(
+                "loop",
+                "Recurse forever.",
+                json!({}),
+                json!({}),
+                |services, _| services.call("caller.loop", json!({})),
+            )
+        }
+    }
+
+    fn engine() -> Engine {
+        let mut engine = Engine::new();
+        engine.add(Store).unwrap().add(Caller).unwrap();
+        engine
+    }
+
+    #[test]
+    fn handlers_call_other_commands_through_bus() {
+        let mut engine = engine();
+        assert_eq!(engine.invoke("caller.twice", json!(5)).unwrap(), json!(10));
+        assert_eq!(engine.observe("store.total", json!({})).unwrap(), json!(10));
+        assert_eq!(
+            engine
+                .services_mut()
+                .observe("store.total", json!({}))
+                .unwrap(),
+            json!(10)
+        );
+        assert_eq!(
+            engine.services().describe("store.add").unwrap().access,
+            CommandAccess::Write
+        );
+        assert_eq!(engine.services().commands().len(), 5);
+    }
+
+    #[test]
+    fn bus_enforces_read_access_and_depth() {
+        let mut engine = engine();
+        let error = engine.invoke("caller.sneaky", json!({})).unwrap_err();
+        assert!(error.0.contains("requires write access"));
+        assert_eq!(engine.observe("store.total", json!({})).unwrap(), json!(0));
+        let error = engine.invoke("caller.loop", json!({})).unwrap_err();
+        assert!(error.0.contains("nesting exceeds"));
+        // Depth is restored after a failed chain.
+        assert_eq!(engine.invoke("caller.twice", json!(1)).unwrap(), json!(2));
+        assert!(engine
+            .services_mut()
+            .call("missing.cmd", json!({}))
+            .is_err());
+        assert!(Services::default().call("store.add", json!(1)).is_err());
     }
 }
