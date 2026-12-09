@@ -5,7 +5,11 @@ use axiom_game::{BodySpec, Rules};
 
 impl Project {
     pub fn collider(&self, id: u32) -> Option<&BodySpec> {
-        self.rules.as_ref()?.bodies.iter().find(|body| body.node == id)
+        self.rules
+            .as_ref()?
+            .bodies
+            .iter()
+            .find(|body| body.node == id)
     }
 
     /// Stage a single body-component edit. No mesh, transform, asset file,
@@ -27,7 +31,9 @@ impl Project {
                 .rules
                 .get_or_insert_with(|| Rules::physics_only(Vec::new()));
             if rules.pickups.contains(&id) {
-                return Err(Error("a legacy pickup cannot also have a physics body".into()));
+                return Err(Error(
+                    "a legacy pickup cannot also have a physics body".into(),
+                ));
             }
             if let Some(body) = rules.bodies.iter_mut().find(|body| body.node == id) {
                 *body = spec;
@@ -82,7 +88,10 @@ mod tests {
         assert_eq!(removed.rules.as_ref().unwrap().version, 2);
         let mut runtime = removed.start_portable_game(&root).unwrap();
         assert!(runtime.game().entity_for_node(7).is_some());
-        assert!(runtime.game().render_objects().any(|object| object.node == 7));
+        assert!(runtime
+            .game()
+            .render_objects()
+            .any(|object| object.node == 7));
         runtime.shutdown().unwrap();
         let player_removed = project.stage_collider(1, None).unwrap();
         assert_eq!(player_removed.scene, project.scene);

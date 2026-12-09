@@ -1,7 +1,7 @@
 //! Replaceable Scene View provider. Native rendering and camera navigation.
 use crate::shell::{ProjectSession, PROJECT_REVISION, PROJECT_ROLE};
-use crate::viewport::{project, Bounds, Ray};
 use crate::system_colliders::{ColliderDriver, Wireframe};
+use crate::viewport::{project, Bounds, Ray};
 use axiom_assets::AssetStore;
 use axiom_core::{Error, Plugin, PluginContext, Provider, Requirement, Result};
 use axiom_game::runtime::GameRuntime;
@@ -272,7 +272,8 @@ impl Viewport {
         for (node, matrix) in scene.iter() {
             if let (Some(driver), Some(spec)) = (self.collider_driver, project.collider(node.id)) {
                 let center = matrix.w_axis.truncate();
-                self.collider_lines.push((node.id, (driver.wireframe)(spec, center)));
+                self.collider_lines
+                    .push((node.id, (driver.wireframe)(spec, center)));
                 if project.empty_nodes.contains(&node.id) {
                     let model = Mat4::from_scale_rotation_translation(
                         Vec3::from_array(spec.half_extents) * 2.0,

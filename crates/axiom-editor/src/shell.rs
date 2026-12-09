@@ -301,7 +301,9 @@ impl ProjectSession {
     /// Removal is bound to the exact revision confirmed in Inspector.
     pub fn remove_collider(&mut self, id: u32, generation: u64, revision: u64) -> Result<()> {
         if generation != self.document_generation || revision != self.revision {
-            return Err(Error("the project changed; confirm collider removal again".into()));
+            return Err(Error(
+                "the project changed; confirm collider removal again".into(),
+            ));
         }
         let candidate = self.project.stage_collider(id, None)?;
         self.commit_collider(candidate)
@@ -611,7 +613,9 @@ pub fn build_with_authoring_plugins(
         ));
     }
     if engine.services().get::<ColliderDriver>().is_none() {
-        return Err(Error("collider provider did not register ColliderDriver".into()));
+        return Err(Error(
+            "collider provider did not register ColliderDriver".into(),
+        ));
     }
     Ok(Application::new(engine))
 }
@@ -750,7 +754,9 @@ mod tests {
         let mut session = ProjectSession::new(&root.0).unwrap();
         session.request_add_object(None);
         let request = session.take_add_request().unwrap();
-        let id = session.add_object(request, ObjectType::Mesh(Primitive::Cube)).unwrap();
+        let id = session
+            .add_object(request, ObjectType::Mesh(Primitive::Cube))
+            .unwrap();
         let spec = BodySpec {
             node: id,
             half_extents: [0.5; 3],
@@ -760,7 +766,15 @@ mod tests {
         };
         session.set_collider(id, spec.clone()).unwrap();
         let revision = session.revision();
-        assert!(session.set_collider(id, BodySpec { half_extents: [0.0; 3], ..spec.clone() }).is_err());
+        assert!(session
+            .set_collider(
+                id,
+                BodySpec {
+                    half_extents: [0.0; 3],
+                    ..spec.clone()
+                }
+            )
+            .is_err());
         assert_eq!(session.revision(), revision);
         let mut runtime = session.project().start_portable_game(&root.0).unwrap();
         for _ in 0..12 {
@@ -774,13 +788,28 @@ mod tests {
         assert_eq!(session.project().collider(id), Some(&spec));
         let generation = session.document_generation();
         let revision = session.revision();
-        session.set_collider(id, BodySpec { dynamic: false, ..spec }).unwrap();
+        session
+            .set_collider(
+                id,
+                BodySpec {
+                    dynamic: false,
+                    ..spec
+                },
+            )
+            .unwrap();
         assert!(session.remove_collider(id, generation, revision).is_err());
-        session.remove_collider(id, generation, session.revision()).unwrap();
+        session
+            .remove_collider(id, generation, session.revision())
+            .unwrap();
         assert!(session.project().collider(id).is_none());
         assert_eq!(session.project().scene.nodes.len(), 1);
         assert!(session.project().scene.nodes[0].asset.is_some());
-        assert!(build(&root.0, None).unwrap().engine().services().get::<ColliderDriver>().is_some());
+        assert!(build(&root.0, None)
+            .unwrap()
+            .engine()
+            .services()
+            .get::<ColliderDriver>()
+            .is_some());
     }
 
     #[test]

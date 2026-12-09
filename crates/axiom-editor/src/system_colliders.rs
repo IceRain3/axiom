@@ -49,7 +49,11 @@ pub fn provider() -> Result<Provider<'static>> {
 /// This is explicit authoring I/O, not frame-loop asset loading.
 fn fit(session: &ProjectSession, spec: &mut BodySpec) -> Result<()> {
     let scene = Scene::new(session.project().scene.clone())?;
-    let node = scene.document().nodes.iter().find(|node| node.id == spec.node)
+    let node = scene
+        .document()
+        .nodes
+        .iter()
+        .find(|node| node.id == spec.node)
         .ok_or_else(|| Error("unknown collider object".into()))?;
     let matrix = scene.world_matrix(spec.node)?;
     let center = matrix.w_axis.truncate();
@@ -121,8 +125,16 @@ fn inspect(ui: &mut egui::Ui, session: &mut ProjectSession, id: u32) -> Result<(
     let original = spec.clone();
     let mut refit = false;
     let mut remove = false;
-    let player = session.project().rules.as_ref().is_some_and(|rules| rules.player == id);
-    let native = session.project().rules.as_ref().is_some_and(|rules| rules.version == 3);
+    let player = session
+        .project()
+        .rules
+        .as_ref()
+        .is_some_and(|rules| rules.player == id);
+    let native = session
+        .project()
+        .rules
+        .as_ref()
+        .is_some_and(|rules| rules.version == 3);
     let title = match spec.shape {
         ColliderShape::Box => "Box Collider",
         ColliderShape::Sphere => "Sphere Collider",
@@ -168,13 +180,22 @@ fn inspect(ui: &mut egui::Ui, session: &mut ProjectSession, id: u32) -> Result<(
                     let mut radius = spec.half_extents[0];
                     ui.horizontal(|ui| {
                         ui.label("Radius");
-                        ui.add(egui::DragValue::new(&mut radius).speed(0.025).range(0.005..=500.0));
+                        ui.add(
+                            egui::DragValue::new(&mut radius)
+                                .speed(0.025)
+                                .range(0.005..=500.0),
+                        );
                     });
                     spec.half_extents = [radius; 3];
                 }
             }
-            ui.add_enabled(!player, egui::Checkbox::new(&mut spec.dynamic, "Dynamic body"))
-                .on_hover_text("Static when unchecked; dynamic bodies respond to gravity and collisions");
+            ui.add_enabled(
+                !player,
+                egui::Checkbox::new(&mut spec.dynamic, "Dynamic body"),
+            )
+            .on_hover_text(
+                "Static when unchecked; dynamic bodies respond to gravity and collisions",
+            );
             if player {
                 ui.small("The gameplay player requires a dynamic body.");
             }
@@ -183,7 +204,9 @@ fn inspect(ui: &mut egui::Ui, session: &mut ProjectSession, id: u32) -> Result<(
                 .show(ui, |ui| {
                     ui.horizontal_wrapped(|ui| {
                         ui.label("Layers (bit mask)");
-                        ui.add(egui::DragValue::new(&mut spec.collision.layers).range(1..=u32::MAX));
+                        ui.add(
+                            egui::DragValue::new(&mut spec.collision.layers).range(1..=u32::MAX),
+                        );
                     });
                     ui.horizontal_wrapped(|ui| {
                         ui.label("Mask");
@@ -231,7 +254,9 @@ fn inspect(ui: &mut egui::Ui, session: &mut ProjectSession, id: u32) -> Result<(
                 }
             }).inner
         });
-        let choice = dialog.inner.or_else(|| dialog.should_close().then_some(false));
+        let choice = dialog
+            .inner
+            .or_else(|| dialog.should_close().then_some(false));
         if let Some(confirmed) = choice {
             ctx.data_mut(|data| data.remove::<(u64, u64, u32)>(key));
             if confirmed {
@@ -249,11 +274,24 @@ fn wireframe(spec: &BodySpec, center: Vec3) -> Wireframe {
     match spec.shape {
         ColliderShape::Box => {
             let corners: [Vec3; 8] = std::array::from_fn(|index| {
-                center + Vec3::new(
-                    if index & 1 == 0 { -extents.x } else { extents.x },
-                    if index & 2 == 0 { -extents.y } else { extents.y },
-                    if index & 4 == 0 { -extents.z } else { extents.z },
-                )
+                center
+                    + Vec3::new(
+                        if index & 1 == 0 {
+                            -extents.x
+                        } else {
+                            extents.x
+                        },
+                        if index & 2 == 0 {
+                            -extents.y
+                        } else {
+                            extents.y
+                        },
+                        if index & 4 == 0 {
+                            -extents.z
+                        } else {
+                            extents.z
+                        },
+                    )
             });
             let mut lines = Vec::with_capacity(12);
             for (index, &corner) in corners.iter().enumerate() {
@@ -305,6 +343,9 @@ mod tests {
         spec.half_extents = [2.0; 3];
         let lines = wireframe(&spec, center);
         assert_eq!(lines.len(), 96);
-        assert!(lines.into_iter().flatten().all(|point| ((point - center).length() - 2.0).abs() < 1e-5));
+        assert!(lines
+            .into_iter()
+            .flatten()
+            .all(|point| ((point - center).length() - 2.0).abs() < 1e-5));
     }
 }

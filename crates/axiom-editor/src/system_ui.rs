@@ -1256,7 +1256,11 @@ impl ApplicationHandler<UiEvent> for Desktop<'_> {
             Ok(mut window) => {
                 if let (Canvas::Scene(view), Some(driver)) = (
                     &mut window.canvas,
-                    self.app.engine().services().get::<ColliderDriver>().copied(),
+                    self.app
+                        .engine()
+                        .services()
+                        .get::<ColliderDriver>()
+                        .copied(),
                 ) {
                     view.set_collider_driver(driver);
                 }
