@@ -117,14 +117,14 @@ pub(crate) const TOOL_ROLES: [ToolRole; 7] = [
         role: SCRIPT_TOOL,
         native: crate::system_scripts::SCRIPTS_ROLE,
         panel: "section",
-        context: "project_session.object",
+        context: "project_session.script",
         kind: ToolKind::Section,
     },
     ToolRole {
         role: MATERIAL_TOOL,
         native: crate::system_materials::MATERIALS_ROLE,
         panel: "section",
-        context: "project_session.object",
+        context: "project_session.material",
         kind: ToolKind::Section,
     },
 ];
@@ -143,6 +143,8 @@ struct ActiveTool {
 #[derive(Default)]
 struct ToolState {
     active: BTreeMap<&'static str, ActiveTool>,
+    /// Active provider id per tool role, whether or not it drew this frame.
+    providers: BTreeMap<&'static str, String>,
     events: Vec<Event>,
 }
 
@@ -175,7 +177,7 @@ fn tool_active(role: &str) -> bool {
 fn draw_tool(ui: &mut egui::Ui, role: &'static str, subject: Option<u32>) -> bool {
     let shared = tools();
     let mut state = shared.borrow_mut();
-    let ToolState { active, events } = &mut *state;
+    let ToolState { active, events, .. } = &mut *state;
     let Some(provider) = active.get(role) else {
         return false;
     };
@@ -338,8 +340,8 @@ fn wrap_material(native: MaterialDriver) -> MaterialDriver {
 /// Settings note for a native system role: replaced, replaceable or native-only.
 pub(crate) fn role_note(native: &str) -> Option<(String, bool)> {
     if let Some(tool) = TOOL_ROLES.iter().find(|tool| tool.native == native) {
-        return Some(match tools().borrow().active.get(tool.role) {
-            Some(active) => (format!("Заменён WASM-плагином {}", active.provider), true),
+        return Some(match tools().borrow().providers.get(tool.role) {
+            Some(provider) => (format!("Заменён WASM-плагином {provider}"), true),
             None => (
                 format!("Можно заменить WASM-плагином роли {}", tool.role),
                 false,
@@ -379,6 +381,7 @@ impl WasmPanels {
         let shared = tools();
         let mut state = shared.borrow_mut();
         state.active.clear();
+        state.providers.clear();
         let Some(host) = engine.services().get::<WasmHost>() else {
             self.plugins.clear();
             self.available.clear();
@@ -418,6 +421,7 @@ impl WasmPanels {
             }) else {
                 continue;
             };
+            state.providers.insert(tool.role, provider.id.clone());
             let (subject, input) = match tool.kind {
                 ToolKind::Tab => (None, json!({})),
                 ToolKind::Section => match selected {
@@ -798,6 +802,53 @@ fn render(ui: &mut egui::Ui, tree: &Ui, key: &PanelKey, events: &mut Vec<Event>,
                 }
                 ui.data_mut(|data| data.remove::<String>(id));
             }
+        }
+        Ui::TextArea {
+            text,
+            value,
+            rows,
+            code,
+            action,
+        } => {
+            let id = ui.id().with(("wasm_text_area", action));
+            let mut buffer = ui
+                .data(|data| data.get_temp::<String>(id))
+                .unwrap_or_else(|| value.clone());
+            ui.label(text);
+            let mut editor = egui::TextEdit::multiline(&mut buffer)
+                .desired_rows((*rows).clamp(1, 60) as usize)
+                .desired_width(f32::INFINITY);
+            if *code {
+                editor = editor.code_editor();
+            }
+            let response = ui.add(editor);
+            if response.has_focus() {
+                ui.data_mut(|data| data.insert_temp(id, buffer));
+            } else {
+                if response.lost_focus() && &buffer != value {
+                    push(events, key, action, json!(buffer));
+                }
+                ui.data_mut(|data| data.remove::<String>(id));
+            }
+        }
+        Ui::Color {
+            text,
+            value,
+            action,
+        } => {
+            let mut color = value.map(|channel| {
+                if channel.is_finite() {
+                    channel.clamp(0.0, 1.0)
+                } else {
+                    0.0
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label(text);
+                if ui.color_edit_button_rgba_unmultiplied(&mut color).changed() {
+                    push(events, key, action, json!(color));
+                }
+            });
         }
         Ui::Number {
             text,
@@ -1320,6 +1371,9 @@ mod tests {
             Ui::slider("Speed", 1.0, 0.0, 2.0, "speed"),
             Ui::slider("Broken", 1.0, 2.0, 0.0, "broken"),
             Ui::text_input("Name", "x", "rename"),
+            Ui::text_area("Source", "fn start(ctx) { ctx }", 4, true, "source"),
+            Ui::color("Tint", [1.0, 0.5, 0.0, 1.0], "tint"),
+            Ui::number("Scale", 1.0, 0.1, "scale"),
             Ui::select("Mode", "a", ["a".to_string(), "b".to_string()], "mode"),
             Ui::tree(Tree {
                 id: "nodes".into(),
@@ -1391,6 +1445,9 @@ mod tests {
             "inspector_basic",
             "file_list",
             "camera_basic",
+            "collider_basic",
+            "script_basic",
+            "material_basic",
         ] {
             let plugin = root.join("plugins").join(id);
             std::fs::create_dir_all(&plugin).unwrap();
@@ -1450,10 +1507,10 @@ mod tests {
             role_note("hierarchy").unwrap(),
             ("Заменён WASM-плагином hierarchy_tree".to_string(), true)
         );
-        assert!(role_note("colliders")
-            .unwrap()
-            .0
-            .starts_with("Можно заменить"));
+        assert_eq!(
+            role_note("colliders").unwrap().0,
+            "Заменён WASM-плагином collider_basic"
+        );
         assert!(role_note("builder")
             .unwrap()
             .0
@@ -1523,7 +1580,85 @@ mod tests {
             session.selected_file().unwrap().relative_path,
             std::path::PathBuf::from("notes.txt")
         );
+
+        // Collider and script sections on the wheel.
+        engine
+            .services_mut()
+            .get_mut::<ProjectSession>()
+            .unwrap()
+            .select(Some(wheel))
+            .unwrap();
+        panels.refresh(engine);
+        for role in [COLLIDER_TOOL, SCRIPT_TOOL, MATERIAL_TOOL] {
+            let state = tools();
+            let state = state.borrow();
+            let active = &state.active[role];
+            assert_eq!(active.subject, Some(wheel), "{role}");
+            assert!(active.tree.is_ok(), "{role}: {:?}", active.tree);
+        }
+        tool_event(
+            COLLIDER_TOOL,
+            "section",
+            format!("add/{wheel}/box"),
+            Value::Null,
+        );
+        tool_event(
+            SCRIPT_TOOL,
+            "section",
+            format!("create/{wheel}"),
+            json!("Spin"),
+        );
+        assert!(panels.apply(engine));
+        assert_eq!(panels.status, None);
+        tool_event(
+            COLLIDER_TOOL,
+            "section",
+            format!("size/{wheel}/0"),
+            json!(3.0),
+        );
+        panels.refresh(engine);
+        let save = {
+            let state = tools();
+            let state = state.borrow();
+            let Ok(tree) = &state.active[SCRIPT_TOOL].tree else {
+                panic!("script tree")
+            };
+            let text = serde_json::to_string(tree).unwrap();
+            let start = text.find("save/").expect("save action");
+            text[start..start + text[start..].find('"').unwrap()].to_owned()
+        };
+        let session = engine.services().get::<ProjectSession>().unwrap();
+        let script = session.project().scripts[&wheel].clone();
+        let original = axiom_project::Project::read_script(&root, &script).unwrap();
+        let edited = original.replace("45.0", "90.0");
+        assert_ne!(edited, original);
+        tool_event(SCRIPT_TOOL, "section", save, json!(edited));
+        assert!(panels.apply(engine));
+        assert_eq!(panels.status, None);
+        let session = engine.services().get::<ProjectSession>().unwrap();
+        assert_eq!(
+            session.project().collider(wheel).unwrap().half_extents[0],
+            1.5
+        );
+        assert_eq!(
+            axiom_project::Project::read_script(&root, &script).unwrap(),
+            edited
+        );
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn settings_notes_without_providers() {
+        tools().borrow_mut().providers.clear();
+        assert!(role_note("inspector")
+            .unwrap()
+            .0
+            .starts_with("Можно заменить"));
+        assert!(role_note("scene_view")
+            .unwrap()
+            .0
+            .starts_with("Только встроенный"));
+        assert!(role_note("unknown").is_none());
     }
 
     #[test]

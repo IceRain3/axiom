@@ -23,7 +23,7 @@ The roster, replacement contracts and lifecycle policy are planned, not implemen
 - [ ] Physical verification of editor panels and graph interaction on maintainer hardware
 - [x] Replaceable editor tools: `hierarchy_view` role with project commands, host-drawn tree and WASM example (pilot)
 - [x] Same pattern for inspector, explorer and the camera, collider, script and material sections; plugin management in Settings
-- [ ] WASM examples for the collider, script and material sections
+- [x] WASM examples for the collider, script and material sections
 - [ ] Optional wasmtime backend if interpreter performance becomes a measured limit
 
 ## Foundation

@@ -1,7 +1,7 @@
 {
   "role": "script_section",
   "revision": 1,
-  "description": "Inspector section for the script of the selected object. ui_panel receives {panel: \"section\", context: <project_session.object result or null>} and returns a UI tree; ui_event applies edits through project_session.* commands. An active provider replaces the built-in Scripts section.",
+  "description": "Inspector section for the script of the selected object. ui_panel receives {panel: \"section\", context: <project_session.script result or null>}: {id, path, source, error, scripts, attach_blocked}. ui_event uses project_session.create_script, attach_script, write_script and set_script. An active provider replaces the built-in Scripts section.",
   "commands": [
     {
       "name": "ui_panel",
@@ -22,48 +22,16 @@
             "panel": "section",
             "context": {
               "generation": 1,
-              "revision": 4,
+              "revision": 2,
               "id": 2,
-              "name": "Player",
-              "parent": null,
-              "asset": "models/cube.json",
-              "transform": {
-                "translation": [
-                  0,
-                  1,
-                  0
-                ],
-                "rotation": [
-                  0,
-                  0.5,
-                  0
-                ],
-                "scale": 1
-              },
-              "camera": {
-                "settings": {
-                  "fov_degrees": 60
-                },
-                "main": true
-              },
-              "collider": {
-                "node": 2,
-                "half_extents": [
-                  0.5,
-                  0.5,
-                  0.5
-                ],
-                "dynamic": true
-              },
-              "script": "scripts/player.rhai",
-              "material": {
-                "name": "Red",
-                "definition": null
-              },
-              "materials": [
-                "Red",
-                "Blue"
-              ]
+              "path": "Scripts/player.rhai",
+              "source": "fn start(ctx) {\n    ctx\n}\n",
+              "error": null,
+              "scripts": [
+                "Scripts/player.rhai",
+                "Scripts/enemy.rhai"
+              ],
+              "attach_blocked": "Object already has a script"
             }
           }
         }

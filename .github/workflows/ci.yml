@@ -43,7 +43,7 @@ jobs:
           ./target/debug/axiom plugin build examples/plugins/state_graph "$plugins"
           ./target/debug/axiom plugin check "$plugins/counter_basic"
           ./target/debug/axiom plugin check "$plugins/state_graph"
-          for tool in hierarchy_tree inspector_basic file_list camera_basic; do
+          for tool in hierarchy_tree inspector_basic file_list camera_basic collider_basic script_basic material_basic; do
             ./target/debug/axiom plugin build "examples/plugins/$tool" "$plugins"
             ./target/debug/axiom plugin check "$plugins/$tool"
           done

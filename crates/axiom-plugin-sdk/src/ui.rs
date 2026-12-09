@@ -46,6 +46,23 @@ pub enum Ui {
         value: String,
         action: String,
     },
+    /// Multi-line text; sent when the field loses focus. `code` uses a
+    /// monospace font and keeps tabs.
+    TextArea {
+        text: String,
+        value: String,
+        #[serde(default = "default_rows")]
+        rows: u32,
+        #[serde(default)]
+        code: bool,
+        action: String,
+    },
+    /// RGBA colour (0..1, unmultiplied); sent on change as [r, g, b, a].
+    Color {
+        text: String,
+        value: [f32; 4],
+        action: String,
+    },
     /// Draggable number field without a fixed range (positions, sizes).
     Number {
         text: String,
@@ -76,6 +93,10 @@ pub struct Graph {
     /// Canvas height in points.
     #[serde(default = "default_height")]
     pub height: f32,
+}
+
+fn default_rows() -> u32 {
+    8
 }
 
 fn default_speed() -> f64 {
@@ -191,6 +212,30 @@ impl Ui {
             value,
             min,
             max,
+            action: action.into(),
+        }
+    }
+
+    pub fn text_area(
+        text: impl Into<String>,
+        value: impl Into<String>,
+        rows: u32,
+        code: bool,
+        action: &str,
+    ) -> Self {
+        Self::TextArea {
+            text: text.into(),
+            value: value.into(),
+            rows,
+            code,
+            action: action.into(),
+        }
+    }
+
+    pub fn color(text: impl Into<String>, value: [f32; 4], action: &str) -> Self {
+        Self::Color {
+            text: text.into(),
+            value,
             action: action.into(),
         }
     }

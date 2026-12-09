@@ -145,7 +145,7 @@ Loading checks the command set (structural check). Behavioural tests run in a fr
 
 ## Editor panels
 
-A plugin declares panels in `describe` and implements two commands: `ui_panel` (read, returns a UI tree) and `ui_event` (write, receives `{panel, action, value}`). The tree types are `axiom_plugin_sdk::ui::Ui`: `column`, `row`, `heading`, `label`, `separator`, `button`, `checkbox`, `slider`, `number`, `text_input`, `select`, `graph` and `tree`. Extension panels open as floating windows from **Файл → Настройки → Плагины**.
+A plugin declares panels in `describe` and implements two commands: `ui_panel` (read, returns a UI tree) and `ui_event` (write, receives `{panel, action, value}`). The tree types are `axiom_plugin_sdk::ui::Ui`: `column`, `row`, `heading`, `label`, `separator`, `button`, `checkbox`, `slider`, `number`, `text_input`, `text_area` (with a code mode), `color`, `select`, `graph` and `tree`. Extension panels open as floating windows from **Файл → Настройки → Плагины**.
 
 ### Settings → Plugins
 
@@ -163,9 +163,9 @@ The editor's system plugins stay native and compiled in; they are the defaults. 
 | `inspector_view` | inspector (with its sections) | Inspector tab | `project_session.inspect` | `inspector_basic` |
 | `explorer_view` | explorer | Project Explorer tab | `project_session.files` | `file_list` |
 | `camera_section` | camera | Inspector section | `project_session.object` for the selected object | `camera_basic` |
-| `collider_section` | colliders | Inspector section | `project_session.object` | — |
-| `script_section` | scripts | Inspector section | `project_session.object` | — |
-| `material_section` | materials | Inspector section | `project_session.object` | — |
+| `collider_section` | colliders | Inspector section | `project_session.object` | `collider_basic` |
+| `script_section` | scripts | Inspector section | `project_session.script` | `script_basic` |
+| `material_section` | materials | Inspector section | `project_session.material` | `material_basic` |
 
 Contracts are in `contracts/<role>.v1.json`. Section providers are drawn by the native Inspector in place of the matching section; an `inspector_view` provider replaces the whole Inspector. Native-only roles: `ui` (owns the window and event loop), `scene_view` (draws on the GPU), `project_session` (owns the project) and `builder` (needs file and process access, which the sandbox does not grant).
 
@@ -188,6 +188,9 @@ The editor calls `ui_panel` with `{"panel": ..., "context": <context command res
 | `set_collider` / `remove_collider` | write | collider spec or removal with optional guards |
 | `set_script` | write | `{"id", "path"}`; the Rhai source is validated |
 | `new_material` / `assign_material` / `edit_material` | write | material library edits |
+| `script` / `material` | read | section contexts: script path, source and available scripts; material, definition and resources |
+| `create_script` / `attach_script` / `write_script` | write | new script from the template, attach existing, save with a check that the file still matches `original` |
+| `add_collider` / `fit_collider` | write | add a fitted box or sphere collider; refit to the mesh |
 | `request_add` | write | opens the object catalog, optionally under `parent` |
 | `request_delete` | write | opens the usual delete confirmation; nothing is deleted without the person |
 

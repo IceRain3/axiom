@@ -84,6 +84,76 @@ pub fn object(session: &ProjectSession, id: u32) -> Result<Value> {
             "definition": project.surfaces.materials.get(name),
         })),
         "materials": project.surfaces.materials.keys().collect::<Vec<_>>(),
+        "collider_add_blocked": crate::system_colliders::add_reason(session, id),
+    }))
+}
+
+/// Script section context: the attached script and its source.
+pub fn script(session: &ProjectSession, id: u32) -> Result<Value> {
+    if !session
+        .project()
+        .scene
+        .nodes
+        .iter()
+        .any(|node| node.id == id)
+    {
+        return Err(Error(format!("no object {id}")));
+    }
+    let path = session.project().scripts.get(&id).cloned();
+    let (source, error) = match &path {
+        Some(path) => match axiom_project::Project::read_script(session.root(), path) {
+            Ok(source) => (Some(source), None),
+            Err(error) => (None, Some(error.0)),
+        },
+        None => (None, None),
+    };
+    let scripts: Vec<Value> = files(session)["entries"]
+        .as_array()
+        .map(|entries| {
+            entries
+                .iter()
+                .filter(|entry| {
+                    entry["path"]
+                        .as_str()
+                        .is_some_and(|path| path.ends_with(".rhai"))
+                })
+                .map(|entry| entry["path"].clone())
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok(json!({
+        "generation": session.document_generation(),
+        "revision": session.revision(),
+        "id": id,
+        "path": path,
+        "source": source,
+        "error": error,
+        "scripts": scripts,
+        "attach_blocked": crate::system_scripts::add_reason(session, id),
+    }))
+}
+
+/// Material section context: assignment, definition and usable resources.
+pub fn material(session: &ProjectSession, id: u32) -> Result<Value> {
+    let project = session.project();
+    if !project.scene.nodes.iter().any(|node| node.id == id) {
+        return Err(Error(format!("no object {id}")));
+    }
+    let name = project.surfaces.assignments.get(&id);
+    let (resources, error) = match crate::system_explorer::material_resource_paths(session.root()) {
+        Ok(paths) => (paths, None),
+        Err(error) => (Vec::new(), Some(error.0)),
+    };
+    Ok(json!({
+        "generation": session.document_generation(),
+        "revision": session.revision(),
+        "id": id,
+        "name": name,
+        "definition": name.and_then(|name| project.surfaces.materials.get(name)),
+        "materials": project.surfaces.materials.keys().collect::<Vec<_>>(),
+        "resources": resources,
+        "resource_error": error,
+        "has_mesh": project.scene.nodes.iter().any(|node| node.id == id && node.asset.is_some()),
     }))
 }
 
@@ -258,6 +328,35 @@ struct EditMaterial {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct CreateScript {
+    id: u32,
+    name: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AttachScript {
+    id: u32,
+    path: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WriteScript {
+    path: String,
+    original: String,
+    source: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AddCollider {
+    id: u32,
+    shape: axiom_game::ColliderShape,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct FilePath {
     path: String,
 }
@@ -357,6 +456,92 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
             let generation = generation.unwrap_or(session.document_generation());
             let revision = revision.unwrap_or(session.revision());
             session.remove_collider(id, generation, revision)?;
+            Ok(Value::Null)
+        },
+    )?;
+    context.read_command(
+        "script",
+        "Script section context: attached path, its source, available .rhai files and why attaching is blocked.",
+        json!({"type":"object","properties":{"id":{"type":"integer"}},"required":["id"],"additionalProperties":false}),
+        json!({"type":"object"}),
+        |services, input| {
+            let Id { id } = parse(input)?;
+            script(session(services)?, id)
+        },
+    )?;
+    context.read_command(
+        "material",
+        "Material section context: assigned material, its definition, all material names and usable resources.",
+        json!({"type":"object","properties":{"id":{"type":"integer"}},"required":["id"],"additionalProperties":false}),
+        json!({"type":"object"}),
+        |services, input| {
+            let Id { id } = parse(input)?;
+            material(session(services)?, id)
+        },
+    )?;
+    context.command(
+        "create_script",
+        "Create Scripts/<name>.rhai from the default template and attach it to the object.",
+        json!({"type":"object","properties":{"id":{"type":"integer"},"name":{"type":"string"}},"required":["id","name"],"additionalProperties":false}),
+        json!({"type":"null"}),
+        |services, input| {
+            let CreateScript { id, name } = parse(input)?;
+            crate::system_scripts::create(session_mut(services)?, id, &name)?;
+            Ok(Value::Null)
+        },
+    )?;
+    context.command(
+        "attach_script",
+        "Attach an existing .rhai script to an object that has none.",
+        json!({"type":"object","properties":{"id":{"type":"integer"},"path":{"type":"string"}},"required":["id","path"],"additionalProperties":false}),
+        json!({"type":"null"}),
+        |services, input| {
+            let AttachScript { id, path } = parse(input)?;
+            crate::system_scripts::attach(session_mut(services)?, id, path)?;
+            Ok(Value::Null)
+        },
+    )?;
+    context.command(
+        "write_script",
+        "Validate and save a script. original must equal the current file, so other edits are never overwritten.",
+        json!({"type":"object","properties":{"path":{"type":"string"},"original":{"type":"string"},"source":{"type":"string"}},"required":["path","original","source"],"additionalProperties":false}),
+        json!({"type":"null"}),
+        |services, input| {
+            let WriteScript {
+                path,
+                original,
+                source,
+            } = parse(input)?;
+            crate::system_scripts::write_source(session_mut(services)?, &path, &original, &source)?;
+            Ok(Value::Null)
+        },
+    )?;
+    context.command(
+        "add_collider",
+        "Add a collider of shape \"box\" or \"sphere\" fitted to the object's mesh.",
+        json!({"type":"object","properties":{"id":{"type":"integer"},"shape":{"enum":["box","sphere"]}},"required":["id","shape"],"additionalProperties":false}),
+        json!({"type":"null"}),
+        |services, input| {
+            let AddCollider { id, shape } = parse(input)?;
+            crate::system_colliders::add(session_mut(services)?, id, shape)?;
+            Ok(Value::Null)
+        },
+    )?;
+    context.command(
+        "fit_collider",
+        "Resize an object's collider to its mesh bounds.",
+        json!({"type":"object","properties":{"id":{"type":"integer"}},"required":["id"],"additionalProperties":false}),
+        json!({"type":"null"}),
+        |services, input| {
+            let Id { id } = parse(input)?;
+            let session = session_mut(services)?;
+            let mut spec = session
+                .project()
+                .collider(id)
+                .cloned()
+                .ok_or_else(|| Error(format!("object {id} has no collider")))?;
+            crate::system_colliders::fit(session, &mut spec)?;
+            session.set_collider(id, spec)?;
             Ok(Value::Null)
         },
     )?;

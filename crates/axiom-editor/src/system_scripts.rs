@@ -53,7 +53,7 @@ fn io(error: std::io::Error) -> Error {
     Error(error.to_string())
 }
 
-fn add_reason(session: &ProjectSession, id: u32) -> Option<&'static str> {
+pub(crate) fn add_reason(session: &ProjectSession, id: u32) -> Option<&'static str> {
     let project = session.project();
     if project.scripts.contains_key(&id) {
         Some("A script is already attached.")
@@ -72,7 +72,7 @@ fn add_reason(session: &ProjectSession, id: u32) -> Option<&'static str> {
     }
 }
 
-fn attach(session: &mut ProjectSession, id: u32, path: String) -> Result<()> {
+pub(crate) fn attach(session: &mut ProjectSession, id: u32, path: String) -> Result<()> {
     if let Some(reason) = add_reason(session, id) {
         return Err(Error(reason.into()));
     }
@@ -102,7 +102,7 @@ fn script_name(input: &str) -> Result<String> {
     Ok(format!("{name}.rhai"))
 }
 
-fn create(session: &mut ProjectSession, id: u32, name: &str) -> Result<()> {
+pub(crate) fn create(session: &mut ProjectSession, id: u32, name: &str) -> Result<()> {
     if let Some(reason) = add_reason(session, id) {
         return Err(Error(reason.into()));
     }
@@ -148,13 +148,26 @@ fn save(session: &mut ProjectSession, draft: &mut Draft) -> Result<()> {
     if draft.generation != session.document_generation() {
         return Err(Error("project changed; reopen the script".into()));
     }
-    validate_source(&draft.text)?;
-    if Project::read_script(session.root(), &draft.path)? != draft.original {
+    write_source(session, &draft.path, &draft.original, &draft.text)?;
+    draft.original = draft.text.clone();
+    Ok(())
+}
+
+/// Validate and atomically replace a script's source. `original` must match
+/// the file on disk, so edits made elsewhere are never overwritten.
+pub(crate) fn write_source(
+    session: &mut ProjectSession,
+    relative: &str,
+    original: &str,
+    text: &str,
+) -> Result<()> {
+    validate_source(text)?;
+    if Project::read_script(session.root(), relative)? != original {
         return Err(Error(
             "file changed outside editor; reload before saving".into(),
         ));
     }
-    let path = Project::script_asset_path(session.root(), &draft.path)?;
+    let path = Project::script_asset_path(session.root(), relative)?;
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(|error| Error(error.to_string()))?
@@ -166,7 +179,7 @@ fn save(session: &mut ProjectSession, draft: &mut Draft) -> Result<()> {
         .open(&temporary)
         .map_err(io)?;
     let written = file
-        .write_all(draft.text.as_bytes())
+        .write_all(text.as_bytes())
         .and_then(|_| file.sync_all())
         .map_err(io);
     drop(file);
@@ -175,7 +188,6 @@ fn save(session: &mut ProjectSession, draft: &mut Draft) -> Result<()> {
         let _ = std::fs::remove_file(temporary);
     }
     result?;
-    draft.original = draft.text.clone();
     session.script_source_changed()
 }
 

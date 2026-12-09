@@ -1,0 +1,10 @@
+{
+  "abi": 1,
+  "id": "collider_basic",
+  "name": "Collider section (WASM)",
+  "version": "0.1.0",
+  "description": "Replacement for the Colliders section of the Inspector: add, shape, size, dynamics, layers, fit to mesh and confirmed removal.",
+  "module": "plugin.wasm",
+  "role": { "name": "collider_section", "revision": 1 },
+  "capabilities": ["call:project_session.object", "call:project_session.add_collider", "call:project_session.set_collider", "call:project_session.fit_collider", "call:project_session.remove_collider"]
+}

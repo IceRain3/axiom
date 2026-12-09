@@ -53,7 +53,7 @@ pub fn provider() -> Result<Provider<'static>> {
 
 /// Fit a world-axis box or centered sphere to the actual transformed mesh.
 /// This is explicit authoring I/O, not frame-loop asset loading.
-fn fit(session: &ProjectSession, spec: &mut BodySpec) -> Result<()> {
+pub(crate) fn fit(session: &ProjectSession, spec: &mut BodySpec) -> Result<()> {
     let scene = Scene::new(session.project().scene.clone())?;
     let node = scene
         .document()
@@ -85,7 +85,7 @@ fn fit(session: &ProjectSession, spec: &mut BodySpec) -> Result<()> {
     Ok(())
 }
 
-fn add_reason(session: &ProjectSession, id: u32) -> Option<&'static str> {
+pub(crate) fn add_reason(session: &ProjectSession, id: u32) -> Option<&'static str> {
     let project = session.project();
     if project.collider(id).is_some() {
         Some("A collider is already attached. Edit its Shape instead.")
@@ -131,7 +131,7 @@ fn add_menu(ui: &mut egui::Ui, session: &mut ProjectSession, id: u32) -> Result<
     Ok(false)
 }
 
-fn add(session: &mut ProjectSession, id: u32, shape: ColliderShape) -> Result<()> {
+pub(crate) fn add(session: &mut ProjectSession, id: u32, shape: ColliderShape) -> Result<()> {
     if let Some(reason) = add_reason(session, id) {
         return Err(Error(reason.into()));
     }

@@ -1,0 +1,10 @@
+{
+  "abi": 1,
+  "id": "material_basic",
+  "name": "Material section (WASM)",
+  "version": "0.1.0",
+  "description": "Replacement for the Materials section of the Inspector: assign, create and edit materials with apply/revert.",
+  "module": "plugin.wasm",
+  "role": { "name": "material_section", "revision": 1 },
+  "capabilities": ["call:project_session.material", "call:project_session.new_material", "call:project_session.assign_material", "call:project_session.edit_material"]
+}

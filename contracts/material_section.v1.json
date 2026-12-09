@@ -1,7 +1,7 @@
 {
   "role": "material_section",
   "revision": 1,
-  "description": "Inspector section for the material of the selected object. ui_panel receives {panel: \"section\", context: <project_session.object result or null>} and returns a UI tree; ui_event applies edits through project_session.* commands. An active provider replaces the built-in Materials section.",
+  "description": "Inspector section for the material of the selected object. ui_panel receives {panel: \"section\", context: <project_session.material result or null>}: {id, name, definition, materials, resources, resource_error, has_mesh}. ui_event uses project_session.new_material, assign_material and edit_material. An active provider replaces the built-in Materials section.",
   "commands": [
     {
       "name": "ui_panel",
@@ -22,48 +22,44 @@
             "panel": "section",
             "context": {
               "generation": 1,
-              "revision": 4,
+              "revision": 2,
               "id": 2,
-              "name": "Player",
-              "parent": null,
-              "asset": "models/cube.json",
-              "transform": {
-                "translation": [
-                  0,
+              "name": "Red",
+              "definition": {
+                "shader": "standard",
+                "custom_shader": null,
+                "albedo": null,
+                "normal": null,
+                "metallic_map": null,
+                "roughness_map": null,
+                "tint": [
                   1,
-                  0
-                ],
-                "rotation": [
                   0,
-                  0.5,
-                  0
+                  0,
+                  1
                 ],
-                "scale": 1
-              },
-              "camera": {
-                "settings": {
-                  "fov_degrees": 60
+                "pbr": {
+                  "metallic": 0,
+                  "roughness": 0.5,
+                  "emissive": [
+                    0,
+                    0,
+                    0
+                  ]
                 },
-                "main": true
-              },
-              "collider": {
-                "node": 2,
-                "half_extents": [
-                  0.5,
-                  0.5,
-                  0.5
-                ],
-                "dynamic": true
-              },
-              "script": "scripts/player.rhai",
-              "material": {
-                "name": "Red",
-                "definition": null
+                "normal_strength": 1,
+                "normal_flip_y": false
               },
               "materials": [
                 "Red",
                 "Blue"
-              ]
+              ],
+              "resources": [
+                "Textures/brick.png",
+                "Shaders/glow.wgsl"
+              ],
+              "resource_error": null,
+              "has_mesh": true
             }
           }
         }
