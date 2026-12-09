@@ -79,49 +79,45 @@ fn attach(session: &mut ProjectSession, id: u32, path: String) -> Result<()> {
     session.set_script(id, Some(path))
 }
 
-fn create(session: &mut ProjectSession, id: u32) -> Result<()> {
+fn script_name(input: &str) -> Result<String> {
+    let name = input.trim().strip_suffix(".rhai").unwrap_or(input.trim());
+    if name.is_empty() || name.len() > 64
+        || !name.chars().all(|c| c.is_alphanumeric() || matches!(c, '_' | '-'))
+    {
+        return Err(Error("Use a script name containing letters, digits, _ or -".into()));
+    }
+    let upper = name.to_ascii_uppercase();
+    if matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || (upper.len() == 4 && (upper.starts_with("COM") || upper.starts_with("LPT")) && upper.as_bytes()[3].is_ascii_digit())
+    {
+        return Err(Error("Reserved filename".into()));
+    }
+    Ok(format!("{name}.rhai"))
+}
+
+fn create(session: &mut ProjectSession, id: u32, name: &str) -> Result<()> {
     if let Some(reason) = add_reason(session, id) {
         return Err(Error(reason.into()));
     }
+    let name = script_name(name)?;
     let root = session.root().canonicalize().map_err(io)?;
     let directory = root.join("Scripts");
     if !directory.exists() {
         std::fs::create_dir(&directory).map_err(io)?;
     }
     if directory.canonicalize().map_err(io)? != directory || !directory.is_dir() {
-        return Err(Error(
-            "Scripts directory must be inside the project root".into(),
-        ));
+        return Err(Error("Scripts directory must be inside the project root".into()));
     }
     validate_source(TEMPLATE)?;
-    for index in 0..100 {
-        let name = if index == 0 {
-            format!("Behavior_{id}.rhai")
-        } else {
-            format!("Behavior_{id}_{index}.rhai")
-        };
-        let relative = format!("Scripts/{name}");
-        session.project().stage_script(id, Some(relative.clone()))?;
-        let path = directory.join(name);
-        let file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path);
-        match file {
-            Ok(mut file) => {
-                let written = file.write_all(TEMPLATE.as_bytes()).map_err(io);
-                drop(file);
-                let result = written.and_then(|_| session.set_script(id, Some(relative)));
-                if result.is_err() {
-                    let _ = std::fs::remove_file(path);
-                }
-                return result;
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(error) => return Err(io(error)),
-        }
-    }
-    Err(Error("no unused script filename".into()))
+    let relative = format!("Scripts/{name}");
+    session.project().stage_script(id, Some(relative.clone()))?;
+    let path = directory.join(name);
+    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&path).map_err(io)?;
+    let written = file.write_all(TEMPLATE.as_bytes()).map_err(io);
+    drop(file);
+    let result = written.and_then(|_| session.set_script(id, Some(relative)));
+    if result.is_err() { let _ = std::fs::remove_file(path); }
+    result
 }
 
 #[derive(Clone)]
@@ -237,6 +233,7 @@ type Stamp = (u64, u64, u32);
 #[derive(Clone)]
 struct PendingAttach {
     stamp: Stamp,
+    create_new: bool,
     path: String,
     error: String,
 }
@@ -263,20 +260,17 @@ fn add_menu(ui: &mut egui::Ui, session: &mut ProjectSession, id: u32) -> Result<
         };
         if response.clicked() {
             ui.close_menu();
-            if create_new {
-                create(session, id)?;
-            } else {
-                ctx.data_mut(|data| {
-                    data.insert_temp(
-                        attachment_key(),
-                        PendingAttach {
-                            stamp,
-                            path: String::new(),
-                            error: String::new(),
-                        },
-                    );
-                });
-            }
+            ctx.data_mut(|data| {
+                data.insert_temp(
+                    attachment_key(),
+                    PendingAttach {
+                        stamp,
+                        create_new,
+                        path: String::new(),
+                        error: String::new(),
+                    },
+                );
+            });
             return Ok(true);
         }
     }
@@ -326,11 +320,9 @@ fn dialogs(ui: &mut egui::Ui, session: &mut ProjectSession, id: u32) -> Result<(
         }
         let dialog = egui::Modal::new(key).show(&ctx, |ui| {
             ui.set_max_width(360.0);
-            ui.heading("Attach Existing Script");
-            ui.label("Relative .rhai asset path");
-            ui.add(
-                egui::TextEdit::singleline(&mut pending.path).hint_text("Scripts/Behavior.rhai"),
-            );
+            ui.heading(if pending.create_new { "New Script" } else { "Attach Existing Script" });
+            ui.label(if pending.create_new { "Script name (.rhai is added automatically)" } else { "Relative .rhai asset path" });
+            ui.add(egui::TextEdit::singleline(&mut pending.path).hint_text(if pending.create_new { "PlayerMovement" } else { "Scripts/Behavior.rhai" }));
             if !pending.error.is_empty() {
                 ui.colored_label(ui.visuals().error_fg_color, &pending.error);
             }
@@ -338,7 +330,7 @@ fn dialogs(ui: &mut egui::Ui, session: &mut ProjectSession, id: u32) -> Result<(
                 if ui.button("Cancel").clicked() {
                     Some(false)
                 } else if ui
-                    .add_enabled(!pending.path.trim().is_empty(), egui::Button::new("Attach"))
+                    .add_enabled(!pending.path.trim().is_empty(), egui::Button::new(if pending.create_new { "Create" } else { "Attach" }))
                     .clicked()
                 {
                     Some(true)
@@ -352,7 +344,12 @@ fn dialogs(ui: &mut egui::Ui, session: &mut ProjectSession, id: u32) -> Result<(
             .inner
             .or_else(|| dialog.should_close().then_some(false));
         if choice == Some(true) {
-            match attach(session, id, pending.path.trim().replace('\\', "/")) {
+            let result = if pending.create_new {
+                create(session, id, &pending.path)
+            } else {
+                attach(session, id, pending.path.trim().replace('\\', "/"))
+            };
+            match result {
                 Ok(()) => ctx.data_mut(|data| data.remove::<PendingAttach>(key)),
                 Err(error) => {
                     pending.error = error.to_string();
@@ -397,6 +394,15 @@ fn inspect(ui: &mut egui::Ui, session: &mut ProjectSession, id: u32) -> Result<(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn script_names_are_root_confined_and_portable() {
+        assert_eq!(script_name("PlayerMovement").unwrap(), "PlayerMovement.rhai");
+        assert_eq!(script_name("Rotate.rhai").unwrap(), "Rotate.rhai");
+        for invalid in ["", "../Escape", "a/b", "CON", "COM1", "x:foo"] {
+            assert!(script_name(invalid).is_err());
+        }
+    }
 
     #[test]
     fn component_menu_attachment_preserves_existing_script() {

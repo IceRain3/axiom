@@ -1,5 +1,6 @@
 //! Validated fragment shading extensions for the native mesh pipeline.
 use axiom_core::{Error, Result};
+use axiom_assets::surfaces::{resource_path, SurfaceMaterial, SurfaceShader};
 use std::io::Read;
 use std::path::Path;
 
@@ -33,14 +34,14 @@ impl CustomShader {
         let source = format!("{BUILTIN}\n{extension}\n{WRAPPERS}");
         let module = naga::front::wgsl::parse_str(&source)
             .map_err(|error| Error(error.emit_to_string(&source)))?;
-        // The fixed ABI has six camera and four material bindings. Extra
+        // The fixed ABI has six camera and six material bindings. Extra
         // resources and entry points are outside this extension contract.
         if module
             .global_variables
             .iter()
             .filter(|(_, variable)| variable.binding.is_some())
             .count()
-            != 10
+            != 12
             || module.entry_points.len() != 5
         {
             return Err(Error(
@@ -73,6 +74,21 @@ impl CustomShader {
 
     pub fn source(&self) -> &str {
         &self.source
+    }
+}
+
+/// Resolve a built-in or explicit host-selected fragment extension.
+pub fn surface_shader(root: &Path, material: &SurfaceMaterial) -> Result<Option<CustomShader>> {
+    material.validate()?;
+    match material.shader {
+        SurfaceShader::Standard | SurfaceShader::Legacy => Ok(None),
+        SurfaceShader::Unlit => CustomShader::new(
+            "fn custom_shade(in: VertexOut, hdr: bool) -> vec4<f32> { return vec4<f32>(textureSample(base_color, base_sampler, in.uv).rgb * in.color.rgb, 1.0); }"
+        ).map(Some),
+        SurfaceShader::Custom => {
+            let path = material.custom_shader.as_deref().ok_or_else(|| Error("missing custom shader".into()))?;
+            CustomShader::load(&resource_path(root, path)?).map(Some)
+        }
     }
 }
 

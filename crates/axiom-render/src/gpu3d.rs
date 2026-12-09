@@ -216,6 +216,7 @@ impl GpuMesh {
         gpu: &GpuSurface,
         pipeline: &wgpu::RenderPipeline,
         asset: Option<&Asset>,
+        maps: [Option<&Texture>; 2],
     ) -> Result<Self> {
         // Public native assets can bypass file importers. Validate before
         // allocating or submitting any GPU resources.
@@ -257,6 +258,7 @@ impl GpuMesh {
             + asset
                 .and_then(|asset| asset.normal_texture.as_ref())
                 .map_or(4, |texture| texture.rgba.len())
+            + maps.iter().map(|map| map.map_or(4, |texture| texture.rgba.len())).sum::<usize>()
             + std::mem::size_of::<MaterialUniform>();
         let vertices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("Axiom mesh vertices"),
@@ -313,6 +315,8 @@ impl GpuMesh {
         };
         let normal = asset.and_then(|asset| asset.normal_texture.as_ref());
         let normal_view = upload(normal.unwrap_or(&neutral), wgpu::TextureFormat::Rgba8Unorm)?;
+        let metallic_view = upload(maps[0].unwrap_or(&white), wgpu::TextureFormat::Rgba8Unorm)?;
+        let roughness_view = upload(maps[1].unwrap_or(&white), wgpu::TextureFormat::Rgba8Unorm)?;
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             address_mode_u: wgpu::AddressMode::Repeat,
             address_mode_v: wgpu::AddressMode::Repeat,
@@ -356,6 +360,14 @@ impl GpuMesh {
                 wgpu::BindGroupEntry {
                     binding: 3,
                     resource: wgpu::BindingResource::TextureView(&normal_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: wgpu::BindingResource::TextureView(&metallic_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: wgpu::BindingResource::TextureView(&roughness_view),
                 },
             ],
         });
@@ -533,6 +545,7 @@ pub struct Renderer3d {
     hdr_pipeline: wgpu::RenderPipeline,
     pipeline_layout: wgpu::PipelineLayout,
     custom_pipelines: Option<(wgpu::RenderPipeline, wgpu::RenderPipeline)>,
+    surface_pipelines: BTreeMap<u32, (wgpu::RenderPipeline, wgpu::RenderPipeline)>,
     post: Option<PostProcess>,
     post_settings: PostSettings,
     meshes: MeshPool<GpuMesh>,
@@ -628,6 +641,8 @@ impl Renderer3d {
                 sampler(1, wgpu::SamplerBindingType::Filtering),
                 uniform(2, wgpu::ShaderStages::FRAGMENT),
                 texture(3, wgpu::TextureSampleType::Float { filterable: true }),
+                texture(4, wgpu::TextureSampleType::Float { filterable: true }),
+                texture(5, wgpu::TextureSampleType::Float { filterable: true }),
             ],
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -687,7 +702,7 @@ impl Renderer3d {
                 },
             ],
         });
-        let mesh = GpuMesh::new(&gpu, &pipeline, asset)?;
+        let mesh = GpuMesh::new(&gpu, &pipeline, asset, [None; 2])?;
         let depth = depth(&gpu);
         let timer = GpuTimer::new(&gpu.device, &gpu.queue);
         Ok(Self {
@@ -697,6 +712,7 @@ impl Renderer3d {
             hdr_pipeline,
             pipeline_layout,
             custom_pipelines: None,
+            surface_pipelines: BTreeMap::new(),
             post: None,
             post_settings: PostSettings::default(),
             meshes: MeshPool::new(mesh),
@@ -725,6 +741,11 @@ impl Renderer3d {
     /// failures leave the previous custom or built-in pair active. Call from
     /// an explicit host-controlled compilation boundary, not the frame loop.
     pub async fn set_custom_shader(&mut self, shader: &CustomShader) -> Result<()> {
+        self.custom_pipelines = Some(self.compile_shader(shader).await?);
+        Ok(())
+    }
+
+    async fn compile_shader(&self, shader: &CustomShader) -> Result<(wgpu::RenderPipeline, wgpu::RenderPipeline)> {
         let device = &self.gpu.device;
         device.push_error_scope(wgpu::ErrorFilter::Validation);
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -750,7 +771,16 @@ impl Renderer3d {
                 "custom mesh pipeline validation failed: {error}"
             )));
         }
-        self.custom_pipelines = Some((direct, hdr));
+        Ok((direct, hdr))
+    }
+
+    /// Assign a validated shader only to this mesh/material batch.
+    pub async fn set_surface_shader(&mut self, handle: u32, shader: &CustomShader) -> Result<()> {
+        if handle == 0 || self.meshes.get(handle).is_none() {
+            return Err(Error("unknown surface shader batch".into()));
+        }
+        let pipelines = self.compile_shader(shader).await?;
+        self.surface_pipelines.insert(handle, pipelines);
         Ok(())
     }
 
@@ -936,13 +966,23 @@ impl Renderer3d {
         let gpu = &self.gpu;
         let pipeline = &self.pipeline;
         self.meshes
-            .insert_with(|| GpuMesh::new(gpu, pipeline, Some(asset)))
+            .insert_with(|| GpuMesh::new(gpu, pipeline, Some(asset), [None; 2]))
+    }
+
+    pub fn upload_surface(&mut self, surface: &axiom_assets::surfaces::ResolvedSurface) -> Result<u32> {
+        let gpu = &self.gpu;
+        let pipeline = &self.pipeline;
+        self.meshes.insert_with(|| GpuMesh::new(
+            gpu, pipeline, Some(&surface.asset), [surface.metallic.as_ref(), surface.roughness.as_ref()],
+        ))
     }
 
     /// Drop renderer ownership of a nondefault mesh. Previously submitted
     /// GPU work retains its resources through wgpu. Stale handles are rejected.
     pub fn unload_asset(&mut self, handle: u32) -> Result<()> {
-        self.meshes.remove(handle)
+        self.meshes.remove(handle)?;
+        self.surface_pipelines.remove(&handle);
+        Ok(())
     }
 
     /// Prepare a replacement before publishing it under the same handle.
@@ -952,8 +992,9 @@ impl Renderer3d {
             .meshes
             .get_mut(handle)
             .ok_or_else(|| Error("unknown GPU mesh handle".into()))?;
-        let replacement = GpuMesh::new(&self.gpu, &self.pipeline, Some(asset))?;
+        let replacement = GpuMesh::new(&self.gpu, &self.pipeline, Some(asset), [None; 2])?;
         *mesh = replacement;
+        self.surface_pipelines.remove(&handle);
         Ok(())
     }
 
@@ -1237,16 +1278,13 @@ impl Renderer3d {
                             1.0,
                         );
                         pass.set_scissor_rect(x, y, width, height);
-                        let (direct, hdr) = self
-                            .custom_pipelines
-                            .as_ref()
-                            .map_or((&self.pipeline, &self.hdr_pipeline), |(direct, hdr)| {
-                                (direct, hdr)
-                            });
-                        pass.set_pipeline(if post.is_some() { hdr } else { direct });
                         pass.set_bind_group(0, &self.camera_group, &[]);
                         pass.set_vertex_buffer(1, self.instances.slice(..));
                         for &(id, first, end) in &self.draws {
+                            let (direct, hdr) = self.surface_pipelines.get(&id)
+                                .or(self.custom_pipelines.as_ref())
+                                .map_or((&self.pipeline, &self.hdr_pipeline), |(direct, hdr)| (direct, hdr));
+                            pass.set_pipeline(if post.is_some() { hdr } else { direct });
                             let mesh = self.meshes.get(id).expect("validated mesh handle");
                             pass.set_bind_group(1, &mesh.material_group, &[]);
                             pass.set_vertex_buffer(0, mesh.vertices.slice(..));

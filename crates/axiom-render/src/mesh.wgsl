@@ -30,6 +30,8 @@ struct Material {
 }
 @group(1) @binding(2) var<uniform> material: Material;
 @group(1) @binding(3) var normal_texture: texture_2d<f32>;
+@group(1) @binding(4) var metallic_texture: texture_2d<f32>;
+@group(1) @binding(5) var roughness_texture: texture_2d<f32>;
 
 struct VertexOut {
     @builtin(position) clip: vec4<f32>,
@@ -98,9 +100,11 @@ fn shadow_visibility(world: vec3<f32>, nl: f32) -> f32 {
 }
 
 fn pbr_direct(albedo: vec3<f32>, n: vec3<f32>, l: vec3<f32>, v: vec3<f32>, radiance: vec3<f32>) -> vec3<f32> {
+    return pbr_direct_surface(albedo, n, l, v, radiance, material.parameters.y, material.parameters.z);
+}
+
+fn pbr_direct_surface(albedo: vec3<f32>, n: vec3<f32>, l: vec3<f32>, v: vec3<f32>, radiance: vec3<f32>, metallic: f32, roughness: f32) -> vec3<f32> {
     let pi = 3.14159265;
-    let metallic = material.parameters.y;
-    let roughness = material.parameters.z;
     let h = safe_normalize(l + v);
     let nl = max(dot(n, l), 0.0);
     let nv = max(dot(n, v), 0.0);
@@ -145,8 +149,10 @@ fn rotate_environment(d: vec3<f32>) -> vec3<f32> {
 }
 
 fn ambient_pbr(albedo: vec3<f32>, n: vec3<f32>, v: vec3<f32>) -> vec3<f32> {
-    let metallic = material.parameters.y;
-    let roughness = material.parameters.z;
+    return ambient_pbr_surface(albedo, n, v, material.parameters.y, material.parameters.z);
+}
+
+fn ambient_pbr_surface(albedo: vec3<f32>, n: vec3<f32>, v: vec3<f32>, metallic: f32, roughness: f32) -> vec3<f32> {
     let f0 = mix(vec3<f32>(0.04), albedo, metallic);
     if camera.environment.x < 0.5 {
         return albedo * (1.0 - metallic) * 0.15 + f0 * 0.06;
@@ -203,11 +209,13 @@ fn shade(in: VertexOut, hdr: bool) -> vec4<f32> {
     let albedo = textureSample(base_color, base_sampler, in.uv).rgb * in.color.rgb;
     let visibility = shadow_visibility(in.world, max(dot(geometric_normal, light), 0.0));
     let pbr = material.parameters.x > 0.5;
+    let metallic = clamp(material.parameters.y * textureSample(metallic_texture, base_sampler, in.uv).r, 0.0, 1.0);
+    let roughness = clamp(material.parameters.z * textureSample(roughness_texture, base_sampler, in.uv).r, 0.045, 1.0);
     let directional = camera.light_color.rgb * camera.light_direction_intensity.w;
     var linear: vec3<f32>;
     if pbr {
-        linear = ambient_pbr(albedo, n, view)
-               + pbr_direct(albedo, n, light, view, directional) * visibility
+        linear = ambient_pbr_surface(albedo, n, view, metallic, roughness)
+               + pbr_direct_surface(albedo, n, light, view, directional, metallic, roughness) * visibility
                + material.emissive.rgb;
     } else {
         // Preserve the original untinted directional specular highlight.
@@ -227,7 +235,7 @@ fn shade(in: VertexOut, hdr: bool) -> vec4<f32> {
             let l = safe_normalize(delta);
             let radiance = local_radiance(source, l, distance_squared);
             if pbr {
-                linear += pbr_direct(albedo, n, l, view, radiance);
+                linear += pbr_direct_surface(albedo, n, l, view, radiance, metallic, roughness);
             } else {
                 linear += legacy_direct(albedo, n, l, view, radiance);
             }
