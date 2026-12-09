@@ -44,7 +44,7 @@ pub fn provider() -> Result<Provider<'static>> {
         SystemInspector,
         INSPECTOR_REVISION,
         "system_inspector",
-        4,
+        5,
         &INSPECTOR_REQUIREMENTS,
     )
 }
@@ -75,6 +75,53 @@ fn vector(ui: &mut egui::Ui, label: &str, values: &mut [f32; 3], speed: f64) -> 
         }
     });
     changed
+}
+
+impl Inspector {
+    /// The only component-add entry point. Provider hooks contribute menu
+    /// entries, never separate add controls in their component inspectors.
+    fn add_component(&mut self, ui: &mut egui::Ui, session: &mut ProjectSession, id: u32) {
+        ui.separator();
+        ui.vertical_centered(|ui| {
+            ui.menu_button("Add Component", |ui| {
+                ui.set_min_width(180.0);
+                if let Some(driver) = self.collider {
+                    match (driver.add_menu)(ui, session, id) {
+                        Ok(true) => {
+                            self.error.clear();
+                            ui.ctx().request_repaint();
+                            return;
+                        }
+                        Ok(false) => {}
+                        Err(error) => {
+                            self.error = error.to_string();
+                            ui.ctx().request_repaint();
+                            return;
+                        }
+                    }
+                }
+                if let Some(driver) = self.scripts {
+                    if self.collider.is_some() {
+                        ui.separator();
+                    }
+                    match (driver.add_menu)(ui, session, id) {
+                        Ok(true) => {
+                            self.error.clear();
+                            ui.ctx().request_repaint();
+                        }
+                        Ok(false) => {}
+                        Err(error) => {
+                            self.error = error.to_string();
+                            ui.ctx().request_repaint();
+                        }
+                    }
+                }
+                if self.collider.is_none() && self.scripts.is_none() {
+                    ui.label("No component providers available");
+                }
+            });
+        });
+    }
 }
 
 impl InspectorView for Inspector {
@@ -121,6 +168,11 @@ impl InspectorView for Inspector {
                     }
                 }
             }
+            ui.separator();
+            ui.vertical_centered(|ui| {
+                ui.add_enabled(false, egui::Button::new("Add Component"))
+                    .on_disabled_hover_text("Select a scene object to add a component");
+            });
             return;
         };
         let key = (session.document_generation(), node.id);
@@ -212,6 +264,7 @@ impl InspectorView for Inspector {
                 if !self.error.is_empty() {
                     ui.colored_label(ui.visuals().error_fg_color, &self.error);
                 }
+                self.add_component(ui, session, node.id);
             });
     }
 }

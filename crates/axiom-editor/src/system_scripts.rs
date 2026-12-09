@@ -8,7 +8,7 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const SCRIPTS_ROLE: &str = "scripts";
-pub const SCRIPTS_REVISION: u32 = 1;
+pub const SCRIPTS_REVISION: u32 = 2;
 pub static SCRIPTS_REQUIREMENTS: [Requirement; 1] =
     [Requirement::new(PROJECT_ROLE, PROJECT_REVISION)];
 
@@ -17,6 +17,8 @@ const TEMPLATE: &str = "// AXIOM object behavior. Return the updated context.\nf
 #[derive(Clone, Copy)]
 pub struct ScriptDriver {
     pub inspect: fn(&mut egui::Ui, &mut ProjectSession, u32) -> Result<()>,
+    /// Append entries to the Inspector-owned component menu; true on action.
+    pub add_menu: fn(&mut egui::Ui, &mut ProjectSession, u32) -> Result<bool>,
     pub inspect_file: fn(&mut egui::Ui, &mut ProjectSession, &Path) -> Result<()>,
 }
 
@@ -31,6 +33,7 @@ impl Plugin for SystemScripts {
     fn build(&self, context: &mut PluginContext) -> Result<()> {
         context.service(ScriptDriver {
             inspect,
+            add_menu,
             inspect_file,
         })
     }
@@ -41,7 +44,7 @@ pub fn provider() -> Result<Provider<'static>> {
         SystemScripts,
         SCRIPTS_REVISION,
         "system_scripts",
-        1,
+        2,
         &SCRIPTS_REQUIREMENTS,
     )
 }
@@ -50,7 +53,32 @@ fn io(error: std::io::Error) -> Error {
     Error(error.to_string())
 }
 
+fn add_reason(session: &ProjectSession, id: u32) -> Option<&'static str> {
+    let project = session.project();
+    if project.scripts.contains_key(&id) {
+        Some("A script is already attached.")
+    } else if project.has_legacy_gameplay() {
+        Some("Convert legacy Game Rules first.")
+    } else if project.cameras.components.contains_key(&id)
+        || project.scene.nodes.iter().any(|node| node.parent == Some(id))
+    {
+        Some("Scripts currently require a non-camera leaf object.")
+    } else {
+        None
+    }
+}
+
+fn attach(session: &mut ProjectSession, id: u32, path: String) -> Result<()> {
+    if let Some(reason) = add_reason(session, id) {
+        return Err(Error(reason.into()));
+    }
+    session.set_script(id, Some(path))
+}
+
 fn create(session: &mut ProjectSession, id: u32) -> Result<()> {
+    if let Some(reason) = add_reason(session, id) {
+        return Err(Error(reason.into()));
+    }
     let root = session.root().canonicalize().map_err(io)?;
     let directory = root.join("Scripts");
     if !directory.exists() {
@@ -200,42 +228,139 @@ fn inspect_file(ui: &mut egui::Ui, session: &mut ProjectSession, relative: &Path
     Ok(())
 }
 
-fn inspect(ui: &mut egui::Ui, session: &mut ProjectSession, id: u32) -> Result<()> {
-    ui.separator();
+type Stamp = (u64, u64, u32);
+
+#[derive(Clone)]
+struct PendingAttach {
+    stamp: Stamp,
+    path: String,
+    error: String,
+}
+
+fn conversion_key() -> egui::Id {
+    egui::Id::new("legacy_script_conversion")
+}
+
+fn attachment_key() -> egui::Id {
+    egui::Id::new("attach_script_dialog")
+}
+
+fn add_menu(ui: &mut egui::Ui, session: &mut ProjectSession, id: u32) -> Result<bool> {
+    ui.small("Scripts");
+    let stamp = (session.document_generation(), session.revision(), id);
+    let ctx = ui.ctx().clone();
+    let reason = add_reason(session, id);
+    for (create_new, label) in [(true, "New Script"), (false, "Existing Script...")] {
+        let response = ui.add_enabled(reason.is_none(), egui::Button::new(label));
+        let response = if let Some(reason) = reason {
+            response.on_disabled_hover_text(reason)
+        } else {
+            response
+        };
+        if response.clicked() {
+            ui.close_menu();
+            if create_new {
+                create(session, id)?;
+            } else {
+                ctx.data_mut(|data| {
+                    data.insert_temp(
+                        attachment_key(),
+                        PendingAttach {
+                            stamp,
+                            path: String::new(),
+                            error: String::new(),
+                        },
+                    );
+                });
+            }
+            return Ok(true);
+        }
+    }
+    if session.project().has_legacy_gameplay() && ui.button("Convert to Scripts...").clicked() {
+        ctx.data_mut(|data| data.insert_temp(conversion_key(), stamp));
+        ui.close_menu();
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+fn dialogs(ui: &mut egui::Ui, session: &mut ProjectSession, id: u32) -> Result<()> {
     let ctx = ui.ctx().clone();
     let stamp = (session.document_generation(), session.revision(), id);
-    let confirmation = egui::Id::new("legacy_script_conversion");
-    if session.project().has_legacy_gameplay() {
-        ui.small("Legacy Game Rules");
-        if ui.button("Convert to Scripts").clicked() {
-            ctx.data_mut(|data| data.insert_temp(confirmation, stamp));
-        }
-        if ctx.data(|data| data.get_temp::<(u64, u64, u32)>(confirmation)) == Some(stamp) {
-            let dialog = egui::Modal::new(confirmation).show(&ctx, |ui| {
-                ui.set_max_width(360.0);
-                ui.heading("Convert legacy gameplay?");
-                ui.label("The old player, goals, pickup and rule bindings will be removed. Objects and all physics bodies stay. You can then attach scripts.");
-                ui.label("External native hooks are not automatically translated.");
-                ui.horizontal(|ui| {
-                    if ui.button("Cancel").clicked() { Some(false) }
-                    else if ui.button("Convert").clicked() { Some(true) }
-                    else { None }
-                }).inner
-            });
-            let choice = dialog
-                .inner
-                .or_else(|| dialog.should_close().then_some(false));
-            if let Some(confirm) = choice {
-                ctx.data_mut(|data| data.remove::<(u64, u64, u32)>(confirmation));
-                if confirm {
-                    session.convert_legacy_gameplay(stamp.0, stamp.1)?;
-                }
-                ctx.request_repaint();
+    let confirmation = conversion_key();
+    let pending = ctx.data(|data| data.get_temp::<Stamp>(confirmation));
+    if pending.is_some() && (pending != Some(stamp) || !session.project().has_legacy_gameplay()) {
+        ctx.data_mut(|data| data.remove::<Stamp>(confirmation));
+    } else if pending == Some(stamp) {
+        let dialog = egui::Modal::new(confirmation).show(&ctx, |ui| {
+            ui.set_max_width(360.0);
+            ui.heading("Convert legacy gameplay?");
+            ui.label("The old player, goals, pickup and rule bindings will be removed. Objects and all physics bodies stay. You can then attach scripts.");
+            ui.label("External native hooks are not automatically translated.");
+            ui.horizontal(|ui| {
+                if ui.button("Cancel").clicked() { Some(false) }
+                else if ui.button("Convert").clicked() { Some(true) }
+                else { None }
+            }).inner
+        });
+        let choice = dialog.inner.or_else(|| dialog.should_close().then_some(false));
+        if let Some(confirm) = choice {
+            ctx.data_mut(|data| data.remove::<Stamp>(confirmation));
+            if confirm {
+                session.convert_legacy_gameplay(stamp.0, stamp.1)?;
             }
+            ctx.request_repaint();
         }
-        return Ok(());
     }
+    let key = attachment_key();
+    if let Some(mut pending) = ctx.data(|data| data.get_temp::<PendingAttach>(key)) {
+        if pending.stamp != stamp || add_reason(session, id).is_some() {
+            ctx.data_mut(|data| data.remove::<PendingAttach>(key));
+            return Ok(());
+        }
+        let dialog = egui::Modal::new(key).show(&ctx, |ui| {
+            ui.set_max_width(360.0);
+            ui.heading("Attach Existing Script");
+            ui.label("Relative .rhai asset path");
+            ui.add(egui::TextEdit::singleline(&mut pending.path).hint_text("Scripts/Behavior.rhai"));
+            if !pending.error.is_empty() {
+                ui.colored_label(ui.visuals().error_fg_color, &pending.error);
+            }
+            ui.horizontal(|ui| {
+                if ui.button("Cancel").clicked() {
+                    Some(false)
+                } else if ui.add_enabled(!pending.path.trim().is_empty(), egui::Button::new("Attach")).clicked() {
+                    Some(true)
+                } else {
+                    None
+                }
+            }).inner
+        });
+        let choice = dialog.inner.or_else(|| dialog.should_close().then_some(false));
+        if choice == Some(true) {
+            match attach(session, id, pending.path.trim().replace('\\', "/")) {
+                Ok(()) => ctx.data_mut(|data| data.remove::<PendingAttach>(key)),
+                Err(error) => {
+                    pending.error = error.to_string();
+                    ctx.data_mut(|data| data.insert_temp(key, pending));
+                }
+            }
+        } else if choice == Some(false) {
+            ctx.data_mut(|data| data.remove::<PendingAttach>(key));
+        } else {
+            ctx.data_mut(|data| data.insert_temp(key, pending));
+        }
+        if choice.is_some() {
+            ctx.request_repaint();
+        }
+    }
+    Ok(())
+}
+
+fn inspect(ui: &mut egui::Ui, session: &mut ProjectSession, id: u32) -> Result<()> {
+    dialogs(ui, session, id)?;
     if let Some(path) = session.project().scripts.get(&id).cloned() {
+        ui.separator();
         egui::CollapsingHeader::new("Script (Rhai)")
             .default_open(true)
             .show(ui, |ui| {
@@ -244,41 +369,35 @@ fn inspect(ui: &mut egui::Ui, session: &mut ProjectSession, id: u32) -> Result<(
                 }
                 if ui.button("Detach Script").clicked() {
                     match session.set_script(id, None) {
-                        Ok(()) => ctx.request_repaint(),
+                        Ok(()) => ui.ctx().request_repaint(),
                         Err(error) => {
                             ui.colored_label(ui.visuals().error_fg_color, error.to_string());
                         }
                     }
                 }
             });
-        return Ok(());
-    }
-    if session.project().cameras.components.contains_key(&id)
-        || session
-            .project()
-            .scene
-            .nodes
-            .iter()
-            .any(|node| node.parent == Some(id))
-    {
-        ui.small("Scripts currently require a non-camera leaf object.");
-        return Ok(());
-    }
-    ui.strong("Script");
-    if ui.button("Create Script").clicked() {
-        create(session, id)?;
-        ctx.request_repaint();
-        return Ok(());
-    }
-    let key = egui::Id::new(("attach_script_path", stamp.0, id));
-    let mut path = ctx
-        .data(|data| data.get_temp::<String>(key))
-        .unwrap_or_default();
-    ui.add(egui::TextEdit::singleline(&mut path).hint_text("Scripts/Behavior.rhai"));
-    ctx.data_mut(|data| data.insert_temp(key, path.clone()));
-    if ui.button("Attach Existing Script").clicked() {
-        session.set_script(id, Some(path.trim().replace('\\', "/")))?;
-        ctx.request_repaint();
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn component_menu_attachment_preserves_existing_script() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+        let mut session = ProjectSession::new(&root).unwrap();
+        let id = session.add_cube().unwrap();
+        assert!(add_reason(&session, id).is_none());
+        attach(&mut session, id, "Scripts/orb-player.rhai".into()).unwrap();
+        assert!(add_reason(&session, id).is_some());
+        assert!(attach(&mut session, id, "Scripts/orb-exit.rhai".into()).is_err());
+        assert_eq!(
+            session.project().scripts.get(&id).map(String::as_str),
+            Some("Scripts/orb-player.rhai")
+        );
+        session.set_script(id, None).unwrap();
+        assert!(add_reason(&session, id).is_none());
+    }
 }

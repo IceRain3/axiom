@@ -8,7 +8,7 @@ use glam::Vec3;
 use std::path::Path;
 
 pub const COLLIDER_ROLE: &str = "colliders";
-pub const COLLIDER_REVISION: u32 = 1;
+pub const COLLIDER_REVISION: u32 = 2;
 pub static COLLIDER_REQUIREMENTS: [Requirement; 1] =
     [Requirement::new(PROJECT_ROLE, PROJECT_REVISION)];
 
@@ -17,6 +17,8 @@ pub type Wireframe = Vec<[Vec3; 2]>;
 #[derive(Clone, Copy)]
 pub struct ColliderDriver {
     pub inspect: fn(&mut egui::Ui, &mut ProjectSession, u32) -> Result<()>,
+    /// Append entries to the Inspector-owned component menu; true on action.
+    pub add_menu: fn(&mut egui::Ui, &mut ProjectSession, u32) -> Result<bool>,
     pub wireframe: fn(&BodySpec, Vec3) -> Wireframe,
 }
 
@@ -31,7 +33,7 @@ impl Plugin for SystemColliders {
     }
 
     fn build(&self, context: &mut PluginContext) -> Result<()> {
-        context.service(ColliderDriver { inspect, wireframe })
+        context.service(ColliderDriver { inspect, add_menu, wireframe })
     }
 }
 
@@ -40,7 +42,7 @@ pub fn provider() -> Result<Provider<'static>> {
         SystemColliders,
         COLLIDER_REVISION,
         "system_colliders",
-        1,
+        2,
         &COLLIDER_REQUIREMENTS,
     )
 }
@@ -79,7 +81,47 @@ fn fit(session: &ProjectSession, spec: &mut BodySpec) -> Result<()> {
     Ok(())
 }
 
+fn add_reason(session: &ProjectSession, id: u32) -> Option<&'static str> {
+    let project = session.project();
+    if project.collider(id).is_some() {
+        Some("A collider is already attached. Edit its Shape instead.")
+    } else if project.cameras.components.contains_key(&id) {
+        Some("Camera objects do not support colliders yet.")
+    } else if project.scene.nodes.iter().any(|node| node.parent == Some(id)) {
+        Some("Colliders currently require a leaf object.")
+    } else if project.rules.as_ref().is_some_and(|rules| rules.pickups.contains(&id)) {
+        Some("Legacy pickups cannot have a physics body.")
+    } else {
+        None
+    }
+}
+
+fn add_menu(ui: &mut egui::Ui, session: &mut ProjectSession, id: u32) -> Result<bool> {
+    ui.small("Physics");
+    let reason = add_reason(session, id);
+    for (shape, label) in [
+        (ColliderShape::Box, "Box Collider"),
+        (ColliderShape::Sphere, "Sphere Collider"),
+    ] {
+        let response = ui.add_enabled(reason.is_none(), egui::Button::new(label));
+        let response = if let Some(reason) = reason {
+            response.on_disabled_hover_text(reason)
+        } else {
+            response
+        };
+        if response.clicked() {
+            ui.close_menu();
+            add(session, id, shape)?;
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 fn add(session: &mut ProjectSession, id: u32, shape: ColliderShape) -> Result<()> {
+    if let Some(reason) = add_reason(session, id) {
+        return Err(Error(reason.into()));
+    }
     let mut spec = BodySpec {
         node: id,
         half_extents: [0.5; 3],
@@ -99,28 +141,10 @@ fn inspect(ui: &mut egui::Ui, session: &mut ProjectSession, id: u32) -> Result<(
     if pending.is_some() && pending != Some(stamp) {
         ctx.data_mut(|data| data.remove::<(u64, u64, u32)>(key));
     }
-    ui.separator();
     let Some(mut spec) = session.project().collider(id).cloned() else {
-        if session.project().cameras.components.contains_key(&id) {
-            return Ok(());
-        }
-        let mut shape = None;
-        ui.menu_button("Add Component", |ui| {
-            if ui.button("Box Collider").clicked() {
-                shape = Some(ColliderShape::Box);
-                ui.close_menu();
-            }
-            if ui.button("Sphere Collider").clicked() {
-                shape = Some(ColliderShape::Sphere);
-                ui.close_menu();
-            }
-        });
-        if let Some(shape) = shape {
-            add(session, id, shape)?;
-            ctx.request_repaint();
-        }
         return Ok(());
     };
+    ui.separator();
 
     let original = spec.clone();
     let mut refit = false;
@@ -323,6 +347,21 @@ fn wireframe(spec: &BodySpec, center: Vec3) -> Wireframe {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn component_menu_addition_does_not_replace_an_existing_collider() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+        let mut session = ProjectSession::new(&root).unwrap();
+        let id = session.add_cube().unwrap();
+        assert!(add_reason(&session, id).is_none());
+        add(&mut session, id, ColliderShape::Box).unwrap();
+        assert!(add_reason(&session, id).is_some());
+        assert!(add(&mut session, id, ColliderShape::Sphere).is_err());
+        assert_eq!(
+            session.project().collider(id).unwrap().shape,
+            ColliderShape::Box
+        );
+    }
 
     #[test]
     fn wireframes_match_physics_shape_and_world_center() {
