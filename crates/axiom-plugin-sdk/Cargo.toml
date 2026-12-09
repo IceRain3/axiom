@@ -1,0 +1,11 @@
+[package]
+name = "axiom-plugin-sdk"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Guest SDK for Axiom WASM plugins: exports, host calls, plugin data and declarative UI."
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true

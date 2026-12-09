@@ -1,0 +1,267 @@
+//! `axiom plugin ...`: scaffold, build, check, list and approve WASM plugins.
+use crate::CliResult;
+use axiom_wasm::{LoadOptions, Manifest, MANIFEST_FILE};
+use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+pub const USAGE: &str = "usage: axiom plugin new <crate-dir> <id> | axiom plugin build <crate-dir> [<plugins-dir>] | axiom plugin check <plugin-dir> | axiom plugin list [<plugins-dir>] | axiom plugin approve <plugins-dir> <id>";
+
+pub fn run(args: &[String]) -> CliResult<Value> {
+    match args {
+        [mode, dir, id] if mode == "new" => scaffold(Path::new(dir), id),
+        [mode, dir] if mode == "build" => build(Path::new(dir), Path::new("plugins")),
+        [mode, dir, plugins] if mode == "build" => build(Path::new(dir), Path::new(plugins)),
+        [mode, dir] if mode == "check" => check(Path::new(dir)),
+        [mode] if mode == "list" => list(Path::new("plugins")),
+        [mode, dir] if mode == "list" => list(Path::new(dir)),
+        [mode, dir, id] if mode == "approve" => {
+            let capabilities = axiom_wasm::approve(Path::new(dir), id)?;
+            Ok(json!({"approved": id, "capabilities": capabilities}))
+        }
+        _ => Err(USAGE.into()),
+    }
+}
+
+/// Load plugins into an engine for serve/inspect/call/agent. Diagnostics go
+/// to stderr so stdout stays machine-readable.
+pub fn install(engine: &mut axiom::Engine, dir: &Path) -> CliResult<()> {
+    let report = axiom_wasm::load(engine, options(dir))?;
+    for plugin in &report.plugins {
+        if let Some(reason) = &plugin.reason {
+            eprintln!(
+                "{}",
+                json!({"plugin": plugin.id, "state": plugin.state, "reason": reason})
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Contracts are searched in `<plugins>/contracts`, `<plugins>/../contracts`
+/// and `./contracts` (the engine repository's published contracts).
+fn options(dir: &Path) -> LoadOptions {
+    let mut options = LoadOptions::new(dir).verify_with(crate::engine);
+    options.contract_dirs.push(PathBuf::from("contracts"));
+    options
+}
+
+fn contract_dirs(plugin_dir: &Path) -> Vec<PathBuf> {
+    options(plugin_dir.parent().unwrap_or(Path::new("."))).contract_dirs
+}
+
+fn check(dir: &Path) -> CliResult<Value> {
+    Ok(axiom_wasm::check(dir, contract_dirs(dir), crate::engine)?)
+}
+
+fn list(dir: &Path) -> CliResult<Value> {
+    let mut engine = crate::engine()?;
+    let report = axiom_wasm::load(&mut engine, options(dir))?;
+    Ok(serde_json::to_value(report.plugins)?)
+}
+
+fn cargo_metadata(dir: &Path) -> CliResult<(PathBuf, String)> {
+    let output = Command::new("cargo")
+        .args(["metadata", "--format-version", "1", "--no-deps"])
+        .current_dir(dir)
+        .stderr(Stdio::inherit())
+        .output()?;
+    if !output.status.success() {
+        return Err("cargo metadata failed".into());
+    }
+    let metadata: Value = serde_json::from_slice(&output.stdout)?;
+    let target = metadata["target_directory"]
+        .as_str()
+        .ok_or("cargo metadata has no target_directory")?;
+    let manifest = std::fs::canonicalize(dir.join("Cargo.toml"))?;
+    let package = metadata["packages"]
+        .as_array()
+        .and_then(|packages| {
+            packages.iter().find(|package| {
+                package["manifest_path"]
+                    .as_str()
+                    .and_then(|path| std::fs::canonicalize(path).ok())
+                    .is_some_and(|path| path == manifest)
+            })
+        })
+        .ok_or("no package in this directory")?;
+    let library = package["targets"]
+        .as_array()
+        .and_then(|targets| {
+            targets.iter().find(|target| {
+                target["crate_types"]
+                    .as_array()
+                    .is_some_and(|types| types.iter().any(|kind| kind == "cdylib"))
+            })
+        })
+        .and_then(|target| target["name"].as_str())
+        .ok_or("the crate needs [lib] crate-type = [\"cdylib\"]")?;
+    Ok((PathBuf::from(target), library.replace('-', "_")))
+}
+
+/// Build a plugin crate for wasm32 and install it into the plugins directory.
+fn build(dir: &Path, plugins: &Path) -> CliResult<Value> {
+    let manifest = Manifest::load(&dir.join(MANIFEST_FILE))?;
+    let status = Command::new("cargo")
+        .args([
+            "build",
+            "--release",
+            "--target",
+            "wasm32-unknown-unknown",
+            "--lib",
+        ])
+        .current_dir(dir)
+        .stdout(Stdio::null())
+        .stderr(Stdio::inherit())
+        .status()?;
+    if !status.success() {
+        return Err(
+            "cargo build failed (install the target with `rustup target add wasm32-unknown-unknown`)"
+                .into(),
+        );
+    }
+    let (target, library) = cargo_metadata(dir)?;
+    let wasm = target
+        .join("wasm32-unknown-unknown/release")
+        .join(format!("{library}.wasm"));
+    let destination = plugins.join(&manifest.id);
+    std::fs::create_dir_all(&destination)?;
+    std::fs::copy(&wasm, destination.join(&manifest.module))?;
+    std::fs::copy(dir.join(MANIFEST_FILE), destination.join(MANIFEST_FILE))?;
+    let bytes = std::fs::metadata(destination.join(&manifest.module))?.len();
+    let mut result = json!({
+        "built": manifest.id,
+        "installed": destination.display().to_string(),
+        "bytes": bytes,
+    });
+    let unapproved = axiom_wasm::HostConfig::load(plugins)?.unapproved(&manifest);
+    if !unapproved.is_empty() {
+        result["needs_approval"] = json!(unapproved);
+        result["next"] = json!(format!(
+            "axiom plugin approve {} {}",
+            plugins.display(),
+            manifest.id
+        ));
+    }
+    Ok(result)
+}
+
+fn find_sdk() -> Option<PathBuf> {
+    let mut dir = std::env::current_dir().ok()?;
+    loop {
+        let candidate = dir.join("crates/axiom-plugin-sdk");
+        if candidate.join("Cargo.toml").is_file() {
+            return std::fs::canonicalize(candidate).ok();
+        }
+        if !dir.pop() {
+            return None;
+        }
+    }
+}
+
+fn scaffold(dir: &Path, id: &str) -> CliResult<Value> {
+    let manifest = Manifest::parse(&json!({"abi": 1, "id": id, "version": "0.1.0"}).to_string())?;
+    if dir.exists() && std::fs::read_dir(dir)?.next().is_some() {
+        return Err(format!("{} is not empty", dir.display()).into());
+    }
+    std::fs::create_dir_all(dir.join("src"))?;
+    let sdk = match find_sdk() {
+        Some(path) => format!("{{ path = {:?} }}", path.display().to_string()),
+        None => "{ git = \"https://github.com/IceRain3/axiom\" }".into(),
+    };
+    std::fs::write(
+        dir.join("Cargo.toml"),
+        format!(
+            r#"[package]
+name = "{id}"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+axiom-plugin-sdk = {sdk}
+
+# Standalone: not part of any enclosing workspace.
+[workspace]
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+"#
+        ),
+    )?;
+    std::fs::write(
+        dir.join(MANIFEST_FILE),
+        serde_json::to_string_pretty(&json!({
+            "abi": 1,
+            "id": manifest.id,
+            "name": id,
+            "version": "0.1.0",
+            "description": "",
+            "module": "plugin.wasm",
+            "capabilities": [],
+        }))? + "\n",
+    )?;
+    std::fs::write(dir.join(".gitignore"), "/target\n")?;
+    std::fs::write(
+        dir.join("src/lib.rs"),
+        r#"use axiom_plugin_sdk::prelude::*;
+
+#[derive(Default)]
+struct MyPlugin {
+    greeted: u32,
+}
+
+impl Plugin for MyPlugin {
+    fn describe() -> Description {
+        Description::new()
+            .command(
+                Command::write("greet")
+                    .describe("Return a greeting for {\"name\": string}.")
+                    .input(json!({"type":"object","properties":{"name":{"type":"string"}},"required":["name"]})),
+            )
+            .command(Command::read("count").describe("How many greetings were sent."))
+    }
+
+    fn invoke(&mut self, name: &str, input: Value) -> PluginResult {
+        match name {
+            "greet" => {
+                let who = input["name"]
+                    .as_str()
+                    .ok_or_else(|| PluginError::invalid("expected {\"name\": string}"))?;
+                self.greeted += 1;
+                Ok(json!(format!("Hello, {who}!")))
+            }
+            "count" => Ok(json!(self.greeted)),
+            _ => Err(PluginError::unknown_command(name)),
+        }
+    }
+}
+
+axiom_plugin!(MyPlugin);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn greets() {
+        let mut plugin = MyPlugin::default();
+        assert_eq!(plugin.invoke("greet", json!({"name": "Axiom"})).unwrap(), json!("Hello, Axiom!"));
+        assert_eq!(plugin.invoke("count", Value::Null).unwrap(), json!(1));
+    }
+}
+"#,
+    )?;
+    Ok(json!({
+        "created": dir.display().to_string(),
+        "id": id,
+        "next": format!("axiom plugin build {} plugins", dir.display()),
+    }))
+}

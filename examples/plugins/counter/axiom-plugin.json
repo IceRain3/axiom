@@ -1,0 +1,11 @@
+{
+  "abi": 1,
+  "id": "counter_basic",
+  "name": "Counter",
+  "version": "0.1.0",
+  "description": "Minimal role provider: counts, persists its value and reads world status.",
+  "module": "plugin.wasm",
+  "role": { "name": "counter", "revision": 1 },
+  "capabilities": ["observe:world.*", "data"],
+  "data_schema": 1
+}

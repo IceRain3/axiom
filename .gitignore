@@ -10,3 +10,4 @@
 /.axiom/plugin-settings.json.tmp-*
 
 /builds/
+/examples/plugins/target/

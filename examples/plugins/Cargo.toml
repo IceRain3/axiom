@@ -1,0 +1,17 @@
+# Example WASM plugins. Separate workspace: build with
+#   cargo build --release --target wasm32-unknown-unknown
+# or `axiom plugin build examples/plugins/<name> plugins`.
+[workspace]
+members = ["counter", "state_graph"]
+resolver = "2"
+
+[workspace.dependencies]
+axiom-plugin-sdk = { path = "../../crates/axiom-plugin-sdk" }
+serde = { version = "1", features = ["derive"] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

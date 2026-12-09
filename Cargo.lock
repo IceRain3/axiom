@@ -207,6 +207,7 @@ dependencies = [
  "axiom-project",
  "axiom-render",
  "axiom-scene",
+ "axiom-wasm",
  "serde",
  "serde_json",
 ]
@@ -293,6 +294,14 @@ dependencies = [
  "axiom-core",
  "axiom-runtime",
  "glam",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "axiom-plugin-sdk"
+version = "0.84.0"
+dependencies = [
  "serde",
  "serde_json",
 ]

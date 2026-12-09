@@ -1,4 +1,5 @@
 mod agent;
+mod plugin;
 
 use axiom::prelude::*;
 use serde::Deserialize;
@@ -102,7 +103,32 @@ fn serve(engine: &mut Engine, input: impl BufRead, mut output: impl Write) -> Cl
     Ok(())
 }
 
+/// Remove `--plugins <dir>` from the arguments.
+fn split_plugins(args: &[String]) -> CliResult<(Option<std::path::PathBuf>, Vec<String>)> {
+    let mut plugins = None;
+    let mut rest = Vec::new();
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        if arg == "--plugins" {
+            let dir = iter.next().ok_or("--plugins needs a directory")?;
+            plugins = Some(std::path::PathBuf::from(dir));
+        } else {
+            rest.push(arg.clone());
+        }
+    }
+    Ok((plugins, rest))
+}
+
 fn run(args: &[String]) -> CliResult<()> {
+    let (plugins, args) = split_plugins(args)?;
+    let args = args.as_slice();
+    if let [command, rest @ ..] = args {
+        if command == "plugin" {
+            let value = plugin::run(rest)?;
+            println!("{value:#}");
+            return Ok(());
+        }
+    }
     #[cfg(feature = "animation")]
     if let [command, mode, scene, clip_a, time_a, clip_b, time_b, weight] = args {
         if command == "animation" && mode == "blend" {
@@ -218,6 +244,9 @@ fn run(args: &[String]) -> CliResult<()> {
         }
     }
     let mut engine = engine()?;
+    if let Some(dir) = &plugins {
+        plugin::install(&mut engine, dir)?;
+    }
     if let [command, rest @ ..] = args {
         if command == "agent" {
             return agent::run(&mut engine, rest);
@@ -235,7 +264,7 @@ fn run(args: &[String]) -> CliResult<()> {
                 engine.invoke(name, serde_json::from_str(input)?)?
             }
             _ => return Err(
-                "usage: axiom inspect | axiom describe <command> | axiom observe <command> <json> | axiom call <command> <json> | axiom serve | axiom agent"
+                format!("usage: axiom [--plugins <dir>] inspect | describe <command> | observe <command> <json> | call <command> <json> | serve | agent\n{}", plugin::USAGE)
                     .into(),
             ),
         };
@@ -319,5 +348,25 @@ mod tests {
         assert_eq!(replies[2]["result"]["tick"], 3);
         assert_eq!(replies[3]["result"]["position"], json!([3.0, 0.0]));
         assert_eq!(replies[4]["result"]["protocol_version"], 1);
+    }
+}
+
+#[cfg(test)]
+mod plugin_args_tests {
+    use super::*;
+
+    #[test]
+    fn plugins_flag_is_removed_anywhere() {
+        let args: Vec<String> = ["--plugins", "p", "call", "x", "{}"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let (dir, rest) = split_plugins(&args).unwrap();
+        assert_eq!(dir.unwrap(), std::path::PathBuf::from("p"));
+        assert_eq!(rest, ["call", "x", "{}"]);
+        assert!(split_plugins(&["--plugins".to_string()]).is_err());
+        let (dir, rest) = split_plugins(&["inspect".to_string()]).unwrap();
+        assert!(dir.is_none());
+        assert_eq!(rest, ["inspect"]);
     }
 }

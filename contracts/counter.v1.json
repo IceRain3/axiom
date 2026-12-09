@@ -1,0 +1,22 @@
+{
+  "role": "counter",
+  "revision": 1,
+  "description": "A counter that adds integers. Example role for WASM providers.",
+  "commands": [
+    { "name": "add", "access": "write" },
+    { "name": "value", "access": "read" },
+    { "name": "reset", "access": "write" }
+  ],
+  "tests": [
+    {
+      "name": "add accumulates and reset clears",
+      "steps": [
+        { "command": "add", "input": {}, "expect": { "equals": { "": 1 } } },
+        { "command": "add", "input": { "amount": 4 }, "expect": { "equals": { "": 5 } } },
+        { "command": "value", "input": {}, "expect": { "equals": { "/value": 5 } } },
+        { "command": "reset", "input": {}, "expect": { "equals": { "": 0 } } },
+        { "command": "add", "input": { "amount": "x" }, "expect": { "ok": false, "error_contains": "invalid_input" } }
+      ]
+    }
+  ]
+}

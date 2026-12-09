@@ -25,6 +25,7 @@ axiom.workspace = true
 serde_json.workspace = true
 serde.workspace = true
 axiom-harness.workspace = true
+axiom-wasm.workspace = true
 axiom-render = { workspace = true, optional = true }
 axiom-physics = { workspace = true, optional = true }
 axiom-scene = { workspace = true, optional = true }
