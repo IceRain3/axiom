@@ -2,7 +2,9 @@
 #![forbid(unsafe_code)]
 
 mod cameras;
+mod deletion;
 pub use cameras::{CameraRig, CameraSettings};
+pub use deletion::DeletionImpact;
 
 use axiom_animation::{Clip, Player};
 use axiom_assets::{AssetStore, MaterialSettings};
@@ -233,10 +235,10 @@ impl Project {
     }
 
     /// The generic player and editor preview support rule-free scenes and
-    /// serialized rules v1/v2. Explicit native games require a linked host.
+    /// serialized rules v1/v2/v4. Explicit native games require a linked host.
     pub fn start_portable_game(&self, root: &Path) -> Result<GameRuntime> {
         match self.rules.as_ref().map(|rules| rules.version) {
-            None | Some(1 | 2) => self.start_game(root),
+            None | Some(1 | 2 | 4) => self.start_game(root),
             Some(_) => Err(Error(
                 "native game rules require a custom linked player".into(),
             )),
@@ -278,12 +280,12 @@ impl Project {
             rules,
             map,
             |setup| {
-                if rules.version == 3 {
+                if matches!(rules.version, 3 | 4) {
                     for path in self.visual.materials.keys() {
                         setup.allow_spawn_asset(path)?;
                     }
                 }
-                if self.rules.is_none() {
+                if self.rules.is_none() || rules.version == 4 {
                     for node in &self.scene.nodes {
                         if node.asset.is_none() && !self.empty_nodes.contains(&node.id) {
                             setup.render_static_proxy(node.id)?;
@@ -563,6 +565,72 @@ mod tests {
         }
         assert!(runtime.game().won());
         runtime.shutdown().unwrap();
+    }
+
+    #[test]
+    fn deleting_sample_obstacle_preserves_rules_and_removes_only_its_body() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+        let project = Project::load(&root.join("projects/orb-run.ascene")).unwrap();
+        let (candidate, impact) = project.stage_delete(7).unwrap();
+        assert_eq!(impact.bodies, 1);
+        assert!(!impact.requires_confirmation());
+        assert_eq!(candidate.high_id, project.high_id);
+        assert_eq!(candidate.visual, project.visual);
+        let before = project.rules.as_ref().unwrap();
+        let after = candidate.rules.as_ref().unwrap();
+        assert_eq!(after.bodies.len() + 1, before.bodies.len());
+        assert_eq!(after.player, before.player);
+        assert_eq!(
+            serde_json::to_value(&after.script).unwrap(),
+            serde_json::to_value(&before.script).unwrap()
+        );
+        let mut runtime = candidate.start_portable_game(&root).unwrap();
+        assert!(runtime.game().entity_for_node(7).is_none());
+        runtime.advance(axiom_game::FIXED_DT).unwrap();
+        runtime.shutdown().unwrap();
+    }
+
+    #[test]
+    fn deleting_sample_goal_or_player_reports_gameplay_changes() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+        let project = Project::load(&root.join("projects/orb-run.ascene")).unwrap();
+        let (candidate, impact) = project.stage_delete(3).unwrap();
+        assert!(impact.requires_confirmation());
+        assert_eq!(impact.script_rules, ["orb_1"]);
+        let program = candidate.rules.as_ref().unwrap().script.as_ref().unwrap();
+        assert_eq!(program.target, 3);
+        assert_eq!(program.rules.len(), 3);
+        let (candidate, impact) = project.stage_delete(1).unwrap();
+        assert!(impact.player_removed && impact.physics_only);
+        let rules = candidate.rules.as_ref().unwrap();
+        assert_eq!(rules.version, 4);
+        assert_eq!(rules.player, 0);
+        assert_eq!(rules.bodies.len() + 1, project.rules.as_ref().unwrap().bodies.len());
+        assert!(rules.script.is_none());
+        let mut runtime = candidate.start_portable_game(&root).unwrap();
+        assert!(runtime.game().player_entity().is_none());
+        assert!(!runtime.game().won());
+        runtime.advance(axiom_game::FIXED_DT).unwrap();
+        runtime.shutdown().unwrap();
+        let reopened = Project::from_json(&serde_json::to_vec(&candidate).unwrap()).unwrap();
+        assert_eq!(reopened.rules.unwrap().version, 4);
+    }
+
+    #[test]
+    fn deleting_animated_nodes_removes_tracks_without_changing_other_nodes() {
+        let scene =
+            Scene::from_json(include_bytes!("../../../assets/scenes/animation.json")).unwrap();
+        let mut project = fixture(scene);
+        let mut clip =
+            Clip::from_json(include_bytes!("../../../assets/animations/demo.json")).unwrap();
+        let target = clip.tracks[0].node;
+        clip.tracks.retain(|track| track.node == target);
+        project.animation = Some(clip);
+        let (candidate, impact) = project.stage_delete(target).unwrap();
+        assert_eq!(impact.animation_tracks, 1);
+        assert!(candidate.animation.is_none());
+        assert!(!impact.requires_confirmation());
+        assert!(project.animation.is_some());
     }
 
     #[test]

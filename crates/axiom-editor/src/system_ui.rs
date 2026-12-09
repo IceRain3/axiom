@@ -1,7 +1,9 @@
 //! First replaceable system plugin: native window, menu and dialogs.
 use crate::object_catalog::ObjectCatalog;
 use crate::plugins::PluginSettings;
-use crate::shell::{ProjectSession, UiDriver, PROJECT_ROLE, UI_REQUIREMENTS, UI_REVISION, UI_ROLE};
+use crate::shell::{
+    PreparedDeletion, ProjectSession, UiDriver, PROJECT_ROLE, UI_REQUIREMENTS, UI_REVISION, UI_ROLE,
+};
 use crate::system_builder::{BuildJob, BuilderDriver, BUILDER_ROLE};
 use crate::system_camera::{CameraDriver, CAMERA_ROLE};
 use crate::system_explorer::{ExplorerDriver, ExplorerView, EXPLORER_ROLE};
@@ -41,7 +43,7 @@ impl Plugin for SystemUi {
 }
 
 pub fn provider() -> Result<Provider<'static>> {
-    Provider::new(SystemUi, UI_REVISION, "system_ui", 13, UI_REQUIREMENTS)
+    Provider::new(SystemUi, UI_REVISION, "system_ui", 14, UI_REQUIREMENTS)
 }
 
 enum UiEvent {
@@ -165,6 +167,7 @@ enum SettingsPage {
 struct Menu {
     build_job: Option<BuildJob>,
     pending_dialog: Option<FileMode>,
+    pending_delete: Option<PreparedDeletion>,
     settings: bool,
     settings_page: SettingsPage,
     plugin_error: String,
@@ -178,6 +181,7 @@ impl Default for Menu {
         Self {
             build_job: None,
             pending_dialog: None,
+            pending_delete: None,
             settings: false,
             settings_page: SettingsPage::General,
             plugin_error: String::new(),
@@ -304,6 +308,74 @@ impl Menu {
                 &mut panels.explorer,
             );
         });
+        self.delete_confirmation(ctx, session);
+    }
+
+    fn delete_confirmation(&mut self, ctx: &egui::Context, session: &mut ProjectSession) {
+        let Some(prepared) = &self.pending_delete else {
+            return;
+        };
+        if !prepared.is_current(session) {
+            self.pending_delete = None;
+            self.status = "Проект изменился. Повторите удаление.".into();
+            ctx.request_repaint();
+            return;
+        }
+        let impact = prepared.impact();
+        let dialog = egui::Modal::new(egui::Id::new("confirm_gameplay_deletion")).show(ctx, |ui| {
+            ui.set_max_width(420.0);
+            ui.heading("Удаление изменит игровые правила");
+            ui.label(format!(
+                "Объектов: {} · Физических тел: {} · Дорожек: {}",
+                impact.nodes.len(), impact.bodies, impact.animation_tracks
+            ));
+            if impact.player_removed {
+                ui.label("Будет удалён игровой персонаж.");
+            }
+            if impact.pickups != 0 {
+                ui.label(format!("Удаляемые игровые цели: {}", impact.pickups));
+            }
+            if !impact.script_rules.is_empty() {
+                ui.label(format!("Удаляемые правила: {}", impact.script_rules.len()));
+                egui::ScrollArea::vertical().max_height(100.0).show(ui, |ui| {
+                    for rule in &impact.script_rules {
+                        ui.label(rule);
+                    }
+                });
+            }
+            if impact.physics_only {
+                ui.label("Сцена перейдёт в обычный режим с оставшейся физикой, без прежней игровой цели.");
+            } else {
+                ui.label("Оставшиеся цели и пороги очков не изменятся. Победа может стать недостижимой.");
+            }
+            if impact.native_bindings {
+                ui.label("Внешний нативный код может ссылаться на удаляемые объекты.");
+            }
+            ui.label("Файлы ресурсов не удаляются.");
+            ui.horizontal(|ui| {
+                if ui.button("Отмена").clicked() {
+                    Some(false)
+                } else if ui.button("Удалить").clicked() {
+                    Some(true)
+                } else {
+                    None
+                }
+            }).inner
+        });
+        let choice = dialog.inner.or_else(|| dialog.should_close().then_some(false));
+        if let Some(confirm) = choice {
+            if let Some(prepared) = self.pending_delete.take() {
+                self.status = if confirm {
+                    match session.commit_delete(prepared) {
+                        Ok(()) => "Объект удалён; игровые правила изменены".into(),
+                        Err(error) => format!("Ошибка удаления: {error}"),
+                    }
+                } else {
+                    "Удаление отменено".into()
+                };
+            }
+            ctx.request_repaint();
+        }
     }
 
     /// The settings window has its own native surface and egui context.
@@ -793,16 +865,25 @@ fn local_point(window: &NativeUiWindow, point: PhysicalPosition<i32>) -> Option<
     rect.contains(point).then_some(point)
 }
 
-fn apply_delete_request(session: &mut ProjectSession, status: &mut String) -> bool {
-    if let Some(request) = session.take_delete_request() {
-        *status = match session.delete_object(request) {
+fn apply_delete_request(session: &mut ProjectSession, menu: &mut Menu) -> bool {
+    let Some(request) = session.take_delete_request() else {
+        return false;
+    };
+    if menu.pending_delete.is_some() {
+        return false;
+    }
+    menu.status = match session.prepare_delete(request) {
+        Ok(prepared) if prepared.impact().requires_confirmation() => {
+            menu.pending_delete = Some(prepared);
+            "Подтвердите изменение игровых правил".into()
+        }
+        Ok(prepared) => match session.commit_delete(prepared) {
             Ok(()) => "Объект удалён".into(),
             Err(error) => format!("Ошибка удаления: {error}"),
-        };
-        true
-    } else {
-        false
-    }
+        },
+        Err(error) => format!("Ошибка удаления: {error}"),
+    };
+    true
 }
 
 fn session_stamp(session: &ProjectSession) -> (u64, Option<u32>, Option<PathBuf>) {
@@ -930,8 +1011,13 @@ impl Desktop<'_> {
                 drop_at = None;
             }
         }
-        let deleted = apply_delete_request(session, &mut self.ui.status);
+        let deleted = apply_delete_request(session, &mut self.ui);
         let changed = deleted || previous != session_stamp(session);
+        if deleted && self.ui.pending_delete.is_some() {
+            if let Some(main) = &self.main_window {
+                main.window.focus_window();
+            }
+        }
         if let Some(request) = session.take_add_request() {
             self.object_catalog = Some(ObjectCatalog::new(request));
             if let Some(window) = &self.object_window {
@@ -1056,7 +1142,7 @@ impl Desktop<'_> {
                 }
             }
         }
-        let deleted = apply_delete_request(session, &mut self.ui.status);
+        let deleted = apply_delete_request(session, &mut self.ui);
         if deleted || previous != session_stamp(session) {
             self.redraw_authoring();
         }

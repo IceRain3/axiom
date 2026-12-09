@@ -77,6 +77,14 @@ impl Rules {
         }
     }
 
+    /// Portable physics-only scene: no required player, objective or native code.
+    pub fn physics_only(bodies: Vec<BodySpec>) -> Self {
+        Self {
+            version: 4,
+            ..Self::native(bodies)
+        }
+    }
+
     pub fn load(path: &Path) -> Result<Self> {
         let mut bytes = Vec::new();
         std::fs::File::open(path)
@@ -335,6 +343,7 @@ impl Game {
             1 => rules.script.is_none() && !rules.pickups.is_empty(),
             2 => rules.script.is_some() && rules.pickups.is_empty(),
             3 => rules.script.is_none() && rules.pickups.is_empty(),
+            4 => rules.player == 0 && rules.script.is_none() && rules.pickups.is_empty(),
             _ => false,
         };
         if !valid_mode
@@ -359,7 +368,7 @@ impl Game {
                 return Err(Error("body must reference a unique leaf node".into()));
             }
         }
-        let native_mode = rules.version == 3;
+        let native_mode = matches!(rules.version, 3 | 4);
         if !(native_mode && rules.player == 0)
             && !specs.get(&rules.player).is_some_and(|spec| spec.dynamic)
         {

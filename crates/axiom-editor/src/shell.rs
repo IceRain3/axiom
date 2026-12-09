@@ -10,9 +10,8 @@ use crate::system_scene::SceneDriver;
 use axiom_core::{
     Application, Composition, Error, Plugin, PluginContext, Provider, Requirement, Result, RoleInfo,
 };
-use axiom_project::{CameraSettings, Project};
+use axiom_project::{CameraSettings, DeletionImpact, Project};
 use axiom_scene::{Document, Node, Scene, Transform};
-use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 pub const UI_ROLE: &str = "ui";
@@ -33,6 +32,24 @@ pub struct ProjectSession {
     selected_file: Option<FileSelection>,
     add_request: Option<AddRequest>,
     delete_request: Option<DeleteRequest>,
+}
+
+/// A validated deletion bound to the exact source document revision.
+pub struct PreparedDeletion {
+    candidate: Project,
+    impact: DeletionImpact,
+    generation: u64,
+    revision: u64,
+}
+
+impl PreparedDeletion {
+    pub fn impact(&self) -> &DeletionImpact {
+        &self.impact
+    }
+
+    pub fn is_current(&self, session: &ProjectSession) -> bool {
+        self.generation == session.document_generation && self.revision == session.revision
+    }
 }
 
 /// Read-only metadata from a file in the project's resource root.
@@ -281,57 +298,39 @@ impl ProjectSession {
         self.delete_request.take()
     }
 
-    pub fn delete_object(&mut self, request: DeleteRequest) -> Result<()> {
+    pub fn prepare_delete(&self, request: DeleteRequest) -> Result<PreparedDeletion> {
         if request.generation != self.document_generation {
             return Err(Error("the project changed; select the object again".into()));
         }
-        if !self
-            .project
-            .scene
-            .nodes
-            .iter()
-            .any(|node| node.id == request.id)
-        {
-            return Err(Error("unknown object".into()));
+        let (candidate, impact) = self.project.stage_delete(request.id)?;
+        Ok(PreparedDeletion {
+            candidate,
+            impact,
+            generation: self.document_generation,
+            revision: self.revision,
+        })
+    }
+
+    /// The non-interactive path must not silently discard gameplay logic.
+    pub fn delete_object(&mut self, request: DeleteRequest) -> Result<()> {
+        let prepared = self.prepare_delete(request)?;
+        if prepared.impact().requires_confirmation() {
+            return Err(Error("deletion changes gameplay; confirmation required".into()));
         }
-        // Collect the entire subtree before staging a new validated document.
-        let mut removed = BTreeSet::from([request.id]);
-        loop {
-            let previous = removed.len();
-            for node in &self.project.scene.nodes {
-                if node.parent.is_some_and(|parent| removed.contains(&parent)) {
-                    removed.insert(node.id);
-                }
-            }
-            if previous == removed.len() {
-                break;
-            }
+        self.commit_delete(prepared)
+    }
+
+    /// Publish the exact staged candidate after any necessary confirmation.
+    pub fn commit_delete(&mut self, prepared: PreparedDeletion) -> Result<()> {
+        if !prepared.is_current(self) {
+            return Err(Error("the project changed; retry deletion".into()));
         }
-        let mut candidate = self.project.clone();
-        candidate
-            .scene
-            .nodes
-            .retain(|node| !removed.contains(&node.id));
-        candidate.empty_nodes.retain(|id| !removed.contains(id));
-        candidate
-            .cameras
-            .components
-            .retain(|id, _| !removed.contains(id));
-        if candidate
-            .cameras
-            .main
-            .is_some_and(|id| removed.contains(&id))
-        {
-            candidate.cameras.main = candidate.cameras.components.keys().next().copied();
-        }
-        // Rules and animation references must remain valid. No asset files are
-        // deleted, and the node ID high-water mark is never reduced.
-        candidate.validated_scene()?;
         let revision = self
             .revision
             .checked_add(1)
             .ok_or_else(|| Error("project revision exhausted".into()))?;
-        self.project = candidate;
+        let removed = prepared.impact.nodes;
+        self.project = prepared.candidate;
         self.revision = revision;
         if self.selected.is_some_and(|id| removed.contains(&id)) {
             self.selected = None;
@@ -705,6 +704,30 @@ mod tests {
         );
         assert!(session.add_object(request, ObjectType::Empty).is_err());
         assert_eq!(session.project().scene.nodes.len(), 2);
+    }
+
+    #[test]
+    fn gameplay_deletion_is_explicit_and_revision_bound() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+        let mut session = ProjectSession::new(&root).unwrap();
+        session.open(&root.join("projects/orb-run.ascene"), &root).unwrap();
+        session.select(Some(3)).unwrap();
+        let request = DeleteRequest {
+            id: 3,
+            generation: session.document_generation(),
+        };
+        let revision = session.revision();
+        assert!(session.delete_object(request).is_err());
+        assert_eq!(session.revision(), revision);
+        let pending = session.prepare_delete(request).unwrap();
+        assert!(pending.impact().requires_confirmation());
+        session.add_cube().unwrap();
+        assert!(session.commit_delete(pending).is_err());
+        assert!(session.project().scene.nodes.iter().any(|node| node.id == 3));
+        let pending = session.prepare_delete(request).unwrap();
+        session.commit_delete(pending).unwrap();
+        assert!(session.selected().is_none());
+        assert!(!session.project().scene.nodes.iter().any(|node| node.id == 3));
     }
 
     #[test]
