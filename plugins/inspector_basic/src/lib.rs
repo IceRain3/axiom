@@ -58,15 +58,57 @@ fn panel(context: &Value) -> Ui {
         return Ui::column(object_panel(object));
     }
     if let Some(file) = context.get("file").filter(|value| value.is_object()) {
-        return Ui::column([
-            Ui::heading(file["path"].as_str().unwrap_or_default().to_string()),
-            Ui::label(format!(
-                "Размер: {} байт",
-                file["size"].as_u64().unwrap_or(0)
-            )),
-        ]);
+        return Ui::column(file_panel(file));
     }
     Ui::label("Ничего не выбрано")
+}
+
+fn kind_name(kind: &str) -> &'static str {
+    match kind {
+        "folder" => "Папка",
+        "scene" => "Сцена",
+        "script" => "Скрипт",
+        "shader" => "Шейдер",
+        "image" => "Изображение",
+        "model" => "Модель",
+        "audio" => "Аудио",
+        "data" => "Данные",
+        "text" => "Текст",
+        _ => "Файл",
+    }
+}
+
+/// A selected resource: name, kind, size, uses by the scene and a preview.
+fn file_panel(file: &Value) -> Vec<Ui> {
+    let path = file["path"].as_str().unwrap_or_default();
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let kind = file["kind"].as_str().unwrap_or("file");
+    let mut info = kind_name(kind).to_string();
+    if file["dir"] != true {
+        info = format!("{info} · {} байт", file["size"].as_u64().unwrap_or(0));
+    }
+    let mut children = vec![
+        Ui::heading(name.to_string()),
+        Ui::hint(format!("Assets/{path}")),
+        Ui::label(info),
+    ];
+    let uses: Vec<&str> = file["uses"]
+        .as_array()
+        .map(|uses| uses.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    if !uses.is_empty() {
+        children.push(Ui::label(format!("Используется: {}", uses.join(", "))));
+    }
+    if kind == "image" {
+        children.push(Ui::separator());
+        children.push(Ui::image(path, 220.0));
+    }
+    if let Some(text) = file["text"].as_str() {
+        children.push(Ui::separator());
+        let rows = text.lines().count().clamp(3, 24) as u32;
+        children.push(Ui::text_area("", text, rows, kind != "text", "preview").read_only());
+    }
+    children
 }
 
 fn parse_id(text: &str) -> PluginResult<u64> {
@@ -261,6 +303,22 @@ mod tests {
             .invoke("ui_panel", json!({"panel": PANEL, "context": {"object": null, "file": {"path": "a.txt", "size": 3}}}))
             .unwrap();
         assert_eq!(tree["children"][0]["text"], "a.txt");
+        let tree = plugin
+            .invoke(
+                "ui_panel",
+                json!({"panel": PANEL, "context": {"object": null, "file": {
+                "path": "Art/sky.png", "size": 9, "dir": false, "kind": "image", "text": null,
+                "uses": ["материал «Sky»"]}}}),
+            )
+            .unwrap();
+        assert_eq!(tree["children"][0]["text"], "sky.png");
+        assert_eq!(tree["children"][5]["type"], "image");
+        let tree = plugin
+            .invoke("ui_panel", json!({"panel": PANEL, "context": {"object": null, "file": {
+                "path": "Scripts/a.rhai", "size": 9, "dir": false, "kind": "script", "text": "fn start(ctx) { ctx }",
+                "uses": []}}}))
+            .unwrap();
+        assert_eq!(tree["children"][4]["read_only"], true);
         let tree = plugin
             .invoke("ui_panel", json!({"panel": PANEL, "context": null}))
             .unwrap();

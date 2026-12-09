@@ -29,6 +29,14 @@ pub struct ProjectSession {
     selected_file: Option<FileSelection>,
     add_request: Option<AddRequest>,
     delete_request: Option<DeleteRequest>,
+    /// Revision of the last open or save; other revisions are unsaved.
+    saved_revision: u64,
+    /// Scene file the user asked to open (Project browser), absolute.
+    open_request: Option<PathBuf>,
+    /// Resource the user asked to delete, relative to the asset root.
+    file_delete_request: Option<String>,
+    /// Cached resource listing for `project_session.files`.
+    files: std::sync::Mutex<Option<crate::project_commands::FileListing>>,
 }
 
 /// A validated deletion bound to the exact source document revision.
@@ -49,11 +57,12 @@ impl PreparedDeletion {
     }
 }
 
-/// Read-only metadata from a file in the project's resource root.
+/// Read-only metadata from a file or folder in the project's resource root.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FileSelection {
     pub relative_path: PathBuf,
     pub size: u64,
+    pub directory: bool,
 }
 
 fn asset_root(root: &Path) -> Result<PathBuf> {
@@ -80,6 +89,10 @@ impl ProjectSession {
             selected_file: None,
             add_request: None,
             delete_request: None,
+            saved_revision: 0,
+            open_request: None,
+            file_delete_request: None,
+            files: Default::default(),
         })
     }
 
@@ -121,6 +134,88 @@ impl ProjectSession {
         self.selected_file.as_ref()
     }
 
+    /// Whether the project changed since it was last opened or saved.
+    pub fn is_dirty(&self) -> bool {
+        self.revision != self.saved_revision
+    }
+
+    /// Ask the editor to open a scene file of the asset root. The UI asks
+    /// about unsaved changes first.
+    pub fn request_open(&mut self, relative: &str) -> Result<()> {
+        let path = crate::authoring::files::resolve(&self.root, relative, false)?;
+        if !path.is_file() || crate::authoring::files::kind(relative, false) != "scene" {
+            return Err(Error("not a scene file (.ascene, .axiom.json)".into()));
+        }
+        self.open_request = Some(path);
+        Ok(())
+    }
+
+    pub fn take_open_request(&mut self) -> Option<PathBuf> {
+        self.open_request.take()
+    }
+
+    /// Ask the editor to delete a resource; the UI shows a confirmation.
+    pub fn request_delete_file(&mut self, relative: &str) -> Result<()> {
+        crate::authoring::files::resolve(&self.root, relative, false)?;
+        self.file_delete_request = Some(relative.to_owned());
+        Ok(())
+    }
+
+    pub fn take_file_delete_request(&mut self) -> Option<String> {
+        self.file_delete_request.take()
+    }
+
+    pub(crate) fn file_listing(
+        &self,
+    ) -> std::sync::MutexGuard<'_, Option<crate::project_commands::FileListing>> {
+        self.files
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Forget the cached listing after a file operation.
+    pub(crate) fn files_changed(&self) {
+        *self.file_listing() = None;
+    }
+
+    /// Publish the project after a resource moved from `from` to `to`
+    /// (both relative); the active scene path and selection follow it.
+    pub(crate) fn relocated(
+        &mut self,
+        candidate: Option<Project>,
+        from: &Path,
+        to: &Path,
+    ) -> Result<()> {
+        if let Some(candidate) = candidate {
+            self.commit_component(candidate)?;
+        }
+        let (old, new) = (self.root.join(from), self.root.join(to));
+        if let Some(path) = &self.path {
+            if let Ok(rest) = path.strip_prefix(&old) {
+                self.path = Some(new.join(rest));
+            }
+        }
+        if let Some(file) = &mut self.selected_file {
+            if let Ok(rest) = file.relative_path.strip_prefix(from) {
+                file.relative_path = to.join(rest);
+            }
+        }
+        self.files_changed();
+        Ok(())
+    }
+
+    /// A resource (relative path) was deleted.
+    pub(crate) fn file_removed(&mut self, relative: &Path) {
+        if self
+            .selected_file
+            .as_ref()
+            .is_some_and(|file| file.relative_path.starts_with(relative))
+        {
+            self.selected_file = None;
+        }
+        self.files_changed();
+    }
+
     /// Select a real resource without opening, parsing or executing it.
     pub fn select_file(&mut self, relative: &Path) -> Result<()> {
         if relative.as_os_str().is_empty()
@@ -142,13 +237,18 @@ impl ProjectSession {
         let metadata = canonical
             .metadata()
             .map_err(|error| Error(error.to_string()))?;
-        if !metadata.is_file() {
-            return Err(Error("resource is not a regular file".into()));
+        if !metadata.is_file() && !metadata.is_dir() {
+            return Err(Error("resource is not a file or folder".into()));
         }
         self.selected = None;
         self.selected_file = Some(FileSelection {
             relative_path,
-            size: metadata.len(),
+            size: if metadata.is_file() {
+                metadata.len()
+            } else {
+                0
+            },
+            directory: metadata.is_dir(),
         });
         Ok(())
     }
@@ -512,6 +612,10 @@ impl ProjectSession {
             selected_file: None,
             add_request: None,
             delete_request: None,
+            saved_revision: revision,
+            open_request: None,
+            file_delete_request: None,
+            files: Default::default(),
         };
         Ok(())
     }
@@ -553,6 +657,8 @@ impl ProjectSession {
         let assets = self.project.validate_assets(&self.root)?;
         self.project.save_new(&path, &assets)?;
         self.path = Some(path);
+        self.saved_revision = self.revision;
+        self.files_changed();
         Ok(())
     }
 }

@@ -24,3 +24,5 @@ pub mod system_scene;
 pub mod system_ui;
 #[cfg(feature = "desktop")]
 pub(crate) mod wasm_panels;
+#[cfg(feature = "desktop")]
+pub(crate) mod wasm_widgets;

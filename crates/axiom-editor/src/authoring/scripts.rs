@@ -7,7 +7,7 @@ use axiom_project::Project;
 use std::io::Write;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-const TEMPLATE: &str = "// AXIOM object behavior. Return the updated context.\nfn start(ctx) {\n    ctx\n}\n\nfn update(ctx) {\n    ctx.yaw += 45.0 * ctx.dt;\n    ctx\n}\n";
+pub(crate) const TEMPLATE: &str = "// AXIOM object behavior. Return the updated context.\nfn start(ctx) {\n    ctx\n}\n\nfn update(ctx) {\n    ctx.yaw += 45.0 * ctx.dt;\n    ctx\n}\n";
 
 fn io(error: std::io::Error) -> Error {
     Error(error.to_string())

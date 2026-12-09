@@ -5,7 +5,7 @@
 members = [
     "hierarchy_tree",
     "inspector_basic",
-    "file_list",
+    "project_browser",
     "camera_basic",
     "collider_basic",
     "script_basic",

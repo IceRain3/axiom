@@ -1,6 +1,7 @@
 //! Authoring rules without UI, used by `project_session.*` commands and the
 //! scene view. Editor tools themselves are WASM plugins.
 pub mod colliders;
+pub mod files;
 pub mod scripts;
 
 use crate::shell::ProjectSession;

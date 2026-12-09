@@ -1,7 +1,7 @@
 {
   "role": "explorer_view",
   "revision": 1,
-  "description": "Editor Project Explorer tab. ui_panel receives {panel: \"explorer\", context: <project_session.files result or null>}: {entries: [{path, dir, size}], truncated, selected}. ui_event selects resources through project_session.select_file. An active provider replaces the built-in explorer.",
+  "description": "Editor Project window (Explorer tab). ui_panel receives {panel: \"explorer\", context: <project_session.files result or null>}: {root, entries: [{path, dir, size, kind}], truncated, selected, scene, dirty}. ui_event changes selection and files only through project_session.* commands (select_file, create_folder, create_file, rename_file, move_file, duplicate_file, request_delete_file, request_open, reveal, open_external, refresh_files). An active provider fills the Explorer tab.",
   "commands": [
     {
       "name": "ui_panel",
@@ -21,6 +21,50 @@
           "input": {
             "panel": "explorer",
             "context": {
+              "root": "Assets",
+              "entries": [
+                {
+                  "path": "Scripts",
+                  "dir": true,
+                  "size": 0,
+                  "kind": "folder"
+                },
+                {
+                  "path": "Scripts/orb.rhai",
+                  "dir": false,
+                  "size": 120,
+                  "kind": "script"
+                },
+                {
+                  "path": "sky.png",
+                  "dir": false,
+                  "size": 4096,
+                  "kind": "image"
+                },
+                {
+                  "path": "level.ascene",
+                  "dir": false,
+                  "size": 900,
+                  "kind": "scene"
+                }
+              ],
+              "truncated": false,
+              "selected": "Scripts/orb.rhai",
+              "scene": "level.ascene",
+              "dirty": false
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "renders a context from an older host",
+      "steps": [
+        {
+          "command": "ui_panel",
+          "input": {
+            "panel": "explorer",
+            "context": {
               "entries": [
                 {
                   "path": "models",
@@ -31,15 +75,10 @@
                   "path": "models/cube.json",
                   "dir": false,
                   "size": 120
-                },
-                {
-                  "path": "readme.txt",
-                  "dir": false,
-                  "size": 10
                 }
               ],
               "truncated": false,
-              "selected": "models/cube.json"
+              "selected": null
             }
           }
         }
@@ -68,6 +107,105 @@
           },
           "expect": {
             "ok": false
+          }
+        }
+      ]
+    },
+    {
+      "name": "view settings need no host",
+      "steps": [
+        {
+          "command": "ui_panel",
+          "input": {
+            "panel": "explorer",
+            "context": {
+              "root": "Assets",
+              "entries": [
+                {
+                  "path": "Scripts",
+                  "dir": true,
+                  "size": 0,
+                  "kind": "folder"
+                },
+                {
+                  "path": "Scripts/orb.rhai",
+                  "dir": false,
+                  "size": 120,
+                  "kind": "script"
+                },
+                {
+                  "path": "sky.png",
+                  "dir": false,
+                  "size": 4096,
+                  "kind": "image"
+                },
+                {
+                  "path": "level.ascene",
+                  "dir": false,
+                  "size": 900,
+                  "kind": "scene"
+                }
+              ],
+              "truncated": false,
+              "selected": "Scripts/orb.rhai",
+              "scene": "level.ascene",
+              "dirty": false
+            }
+          }
+        },
+        {
+          "command": "ui_event",
+          "input": {
+            "panel": "explorer",
+            "action": "list",
+            "value": null
+          }
+        },
+        {
+          "command": "ui_event",
+          "input": {
+            "panel": "explorer",
+            "action": "search",
+            "value": "orb"
+          }
+        },
+        {
+          "command": "ui_panel",
+          "input": {
+            "panel": "explorer",
+            "context": {
+              "root": "Assets",
+              "entries": [
+                {
+                  "path": "Scripts",
+                  "dir": true,
+                  "size": 0,
+                  "kind": "folder"
+                },
+                {
+                  "path": "Scripts/orb.rhai",
+                  "dir": false,
+                  "size": 120,
+                  "kind": "script"
+                },
+                {
+                  "path": "sky.png",
+                  "dir": false,
+                  "size": 4096,
+                  "kind": "image"
+                },
+                {
+                  "path": "level.ascene",
+                  "dir": false,
+                  "size": 900,
+                  "kind": "scene"
+                }
+              ],
+              "truncated": false,
+              "selected": "Scripts/orb.rhai",
+              "scene": "level.ascene",
+              "dirty": false
+            }
           }
         }
       ]

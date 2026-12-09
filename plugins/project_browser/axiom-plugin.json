@@ -1,0 +1,23 @@
+{
+  "abi": 1,
+  "id": "project_browser",
+  "name": "Project browser",
+  "version": "0.1.0",
+  "description": "Unity-style Project window: folder tree, asset grid or list with previews, search and type filter, breadcrumbs and history, create, rename, move by drag and drop, duplicate, delete and open scenes.",
+  "module": "plugin.wasm",
+  "role": { "name": "explorer_view", "revision": 1 },
+  "capabilities": [
+    "call:project_session.select",
+    "call:project_session.select_file",
+    "call:project_session.create_folder",
+    "call:project_session.create_file",
+    "call:project_session.rename_file",
+    "call:project_session.move_file",
+    "call:project_session.duplicate_file",
+    "call:project_session.request_delete_file",
+    "call:project_session.request_open",
+    "call:project_session.reveal",
+    "call:project_session.open_external",
+    "call:project_session.refresh_files"
+  ]
+}

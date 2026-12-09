@@ -5,7 +5,15 @@
 //!
 //! Graph widgets are drawn and edited by the host. Their actions are
 //! `"<graph id>:connect"`, `":disconnect"`, `":move"`, `":select"` and
-//! `":delete"`; parse them with [`graph_action`].
+//! `":delete"`; parse them with [`graph_action`]. Trees ([`tree_action`])
+//! and asset grids ([`assets_action`]) work the same way.
+//!
+//! Drag and drop: rows of trees and items of asset grids are draggable.
+//! Dropping on the same widget is a `move`; dropping an item of another
+//! widget of the same plugin is a `drop` when the target lists that widget
+//! id in `accept`. Items with an `asset` path can also be dropped onto any
+//! plugin's widget that accepts [`ASSET`] (Unity-style drag of project
+//! files onto objects).
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -28,6 +36,15 @@ pub enum Ui {
     Button {
         text: String,
         action: String,
+        /// Drawn as pressed (toggle buttons, tabs).
+        #[serde(default, skip_serializing_if = "is_false")]
+        selected: bool,
+        #[serde(default, skip_serializing_if = "is_false")]
+        disabled: bool,
+    },
+    /// Small dimmed text (hints, status lines).
+    Hint {
+        text: String,
     },
     Checkbox {
         text: String,
@@ -41,10 +58,16 @@ pub enum Ui {
         max: f64,
         action: String,
     },
+    /// Single-line text. Sent when the field loses focus, or on every
+    /// change when `live` (search fields). `hint` is shown while empty.
     TextInput {
         text: String,
         value: String,
         action: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        hint: String,
+        #[serde(default, skip_serializing_if = "is_false")]
+        live: bool,
     },
     /// Multi-line text; sent when the field loses focus. `code` uses a
     /// monospace font and keeps tabs.
@@ -56,6 +79,9 @@ pub enum Ui {
         #[serde(default)]
         code: bool,
         action: String,
+        /// Shown but not editable; no events.
+        #[serde(default, skip_serializing_if = "is_false")]
+        read_only: bool,
     },
     /// RGBA colour (0..1, unmultiplied); sent on change as [r, g, b, a].
     Color {
@@ -79,6 +105,252 @@ pub enum Ui {
     },
     Graph(Graph),
     Tree(Tree),
+    /// Two panes side by side with a draggable divider; fills the height
+    /// available to it. The host remembers the divider per `id`.
+    Split {
+        id: String,
+        left: Box<Ui>,
+        right: Box<Ui>,
+        /// Initial width of the left pane in points.
+        #[serde(default = "default_split")]
+        width: f32,
+    },
+    /// Grid or list of files and folders with icons and image previews,
+    /// selection, inline rename, drag and drop and a context menu.
+    Assets(Assets),
+    /// Clickable path; sends `action` with the clicked item id.
+    Breadcrumbs {
+        items: Vec<Crumb>,
+        action: String,
+    },
+    /// Drop-down button; each entry sends its `action` with no value.
+    Menu {
+        text: String,
+        items: Vec<MenuItem>,
+    },
+    /// Preview of an image file of the project (path relative to the
+    /// asset root), at most `size` points on its longer side.
+    Image {
+        path: String,
+        #[serde(default = "default_image")]
+        size: f32,
+    },
+}
+
+/// Accept value for project file drops from any plugin (see module docs).
+pub const ASSET: &str = "asset";
+
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+fn default_split() -> f32 {
+    200.0
+}
+
+fn default_image() -> f32 {
+    160.0
+}
+
+fn default_tile() -> f32 {
+    72.0
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Crumb {
+    pub id: String,
+    pub label: String,
+}
+
+impl Crumb {
+    pub fn new(id: impl Into<String>, label: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            label: label.into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AssetView {
+    #[default]
+    Grid,
+    List,
+}
+
+/// A host-drawn asset browser. Events are `"<id>:select"`, `":open"`
+/// (double click or Enter), `":menu"`, `":move"` (an item dropped on a
+/// folder item), `":drop"` (see module docs), `":delete"` (Delete key),
+/// `":rename"`, `":rename_cancel"` (inline rename; F2 starts it) and
+/// `":duplicate"` (Ctrl+D). Parse them with [`assets_action`].
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Assets {
+    pub id: String,
+    pub items: Vec<AssetItem>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selected: Option<String>,
+    #[serde(default)]
+    pub view: AssetView,
+    /// Grid tile size in points.
+    #[serde(default = "default_tile")]
+    pub size: f32,
+    /// Context menu entries; also shown on the empty area with no item.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub menu: Vec<MenuItem>,
+    /// Text shown when there are no items.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub empty: String,
+    /// Status line under the items.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub footer: String,
+    /// Start inline rename of this item (e.g. right after creating it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub renaming: Option<String>,
+    /// Widget ids of this plugin (or [`ASSET`]) whose items may be dropped
+    /// onto folder items.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub accept: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AssetItem {
+    pub id: String,
+    pub label: String,
+    /// Icon kind: folder, scene, script, image, model, audio, shader,
+    /// material, data, text or file.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub icon: String,
+    /// Secondary text (type, size) shown in the list view and tooltip.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub detail: String,
+    /// Project image drawn instead of the icon (path under the asset root).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview: Option<String>,
+    /// Project file path carried when the item is dragged to other plugins.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asset: Option<String>,
+    /// Accepts dropped items (`move` / `drop` events).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub folder: bool,
+    #[serde(default = "yes")]
+    pub draggable: bool,
+}
+
+impl AssetItem {
+    pub fn new(id: impl Into<String>, label: impl Into<String>, icon: &str) -> Self {
+        Self {
+            id: id.into(),
+            label: label.into(),
+            icon: icon.into(),
+            draggable: true,
+            ..Self::default()
+        }
+    }
+
+    pub fn detail(mut self, detail: impl Into<String>) -> Self {
+        self.detail = detail.into();
+        self
+    }
+
+    pub fn preview(mut self, path: impl Into<String>) -> Self {
+        self.preview = Some(path.into());
+        self
+    }
+
+    pub fn asset(mut self, path: impl Into<String>) -> Self {
+        self.asset = Some(path.into());
+        self
+    }
+
+    pub fn folder(mut self) -> Self {
+        self.folder = true;
+        self
+    }
+}
+
+/// An interaction with a host-drawn asset browser.
+#[derive(Debug, Clone, PartialEq)]
+pub enum AssetsAction {
+    Select(Option<String>),
+    Open(String),
+    Menu {
+        action: String,
+        id: Option<String>,
+    },
+    /// Own item `id` dropped on folder item `to`.
+    Move {
+        id: String,
+        to: String,
+    },
+    /// `item` of widget `source` (or an [`ASSET`] path) dropped on `to`.
+    Drop {
+        to: String,
+        source: String,
+        item: String,
+    },
+    Delete(String),
+    Rename {
+        id: String,
+        name: String,
+    },
+    RenameCancel(String),
+    Duplicate(String),
+}
+
+impl AssetsAction {
+    pub fn to_event(&self, assets: &str) -> (String, Value) {
+        use serde_json::json;
+        let (kind, value) = match self {
+            Self::Select(id) => ("select", json!({ "id": id })),
+            Self::Open(id) => ("open", json!({ "id": id })),
+            Self::Menu { action, id } => ("menu", json!({"action": action, "id": id})),
+            Self::Move { id, to } => ("move", json!({"id": id, "to": to})),
+            Self::Drop { to, source, item } => {
+                ("drop", json!({"to": to, "source": source, "item": item}))
+            }
+            Self::Delete(id) => ("delete", json!({ "id": id })),
+            Self::Rename { id, name } => ("rename", json!({"id": id, "name": name})),
+            Self::RenameCancel(id) => ("rename_cancel", json!({ "id": id })),
+            Self::Duplicate(id) => ("duplicate", json!({ "id": id })),
+        };
+        (format!("{assets}:{kind}"), value)
+    }
+}
+
+/// Parse an asset browser event: `(widget id, action)`.
+pub fn assets_action(action: &str, value: &Value) -> Option<(String, AssetsAction)> {
+    let (assets, kind) = action.split_once(':')?;
+    let text = |key: &str| value.get(key).and_then(Value::as_str).map(str::to_owned);
+    let parsed = match kind {
+        "select" => AssetsAction::Select(text("id")),
+        "open" => AssetsAction::Open(text("id")?),
+        "menu" => AssetsAction::Menu {
+            action: text("action")?,
+            id: text("id"),
+        },
+        "move" => AssetsAction::Move {
+            id: text("id")?,
+            to: text("to")?,
+        },
+        "drop" => AssetsAction::Drop {
+            to: text("to")?,
+            source: text("source")?,
+            item: text("item")?,
+        },
+        "delete" => AssetsAction::Delete(text("id")?),
+        "rename" => AssetsAction::Rename {
+            id: text("id")?,
+            name: text("name")?,
+        },
+        "rename_cancel" => AssetsAction::RenameCancel(text("id")?),
+        "duplicate" => AssetsAction::Duplicate(text("id")?),
+        _ => return None,
+    };
+    Some((assets.to_owned(), parsed))
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -195,7 +467,87 @@ impl Ui {
         Self::Button {
             text: text.into(),
             action: action.into(),
+            selected: false,
+            disabled: false,
         }
+    }
+
+    pub fn hint(text: impl Into<String>) -> Self {
+        Self::Hint { text: text.into() }
+    }
+
+    pub fn split(id: &str, width: f32, left: Ui, right: Ui) -> Self {
+        Self::Split {
+            id: id.into(),
+            left: Box::new(left),
+            right: Box::new(right),
+            width,
+        }
+    }
+
+    pub fn assets(assets: Assets) -> Self {
+        Self::Assets(assets)
+    }
+
+    pub fn breadcrumbs(items: impl IntoIterator<Item = Crumb>, action: &str) -> Self {
+        Self::Breadcrumbs {
+            items: items.into_iter().collect(),
+            action: action.into(),
+        }
+    }
+
+    pub fn menu(text: impl Into<String>, items: impl IntoIterator<Item = MenuItem>) -> Self {
+        Self::Menu {
+            text: text.into(),
+            items: items.into_iter().collect(),
+        }
+    }
+
+    pub fn image(path: impl Into<String>, size: f32) -> Self {
+        Self::Image {
+            path: path.into(),
+            size,
+        }
+    }
+
+    /// Mark a button as pressed; no effect on other widgets.
+    pub fn selected(mut self, on: bool) -> Self {
+        if let Self::Button { selected, .. } = &mut self {
+            *selected = on;
+        }
+        self
+    }
+
+    /// Disable a button; no effect on other widgets.
+    pub fn disabled(mut self, off: bool) -> Self {
+        if let Self::Button { disabled, .. } = &mut self {
+            *disabled = off;
+        }
+        self
+    }
+
+    /// Placeholder of a text input; no effect on other widgets.
+    pub fn with_hint(mut self, text: impl Into<String>) -> Self {
+        if let Self::TextInput { hint, .. } = &mut self {
+            *hint = text.into();
+        }
+        self
+    }
+
+    /// Send a text input on every change; no effect on other widgets.
+    pub fn live(mut self) -> Self {
+        if let Self::TextInput { live, .. } = &mut self {
+            *live = true;
+        }
+        self
+    }
+
+    /// Make a text area read-only; no effect on other widgets.
+    pub fn read_only(mut self) -> Self {
+        if let Self::TextArea { read_only, .. } = &mut self {
+            *read_only = true;
+        }
+        self
     }
 
     pub fn checkbox(text: impl Into<String>, value: bool, action: &str) -> Self {
@@ -229,6 +581,7 @@ impl Ui {
             rows,
             code,
             action: action.into(),
+            read_only: false,
         }
     }
 
@@ -254,6 +607,8 @@ impl Ui {
             text: text.into(),
             value: value.into(),
             action: action.into(),
+            hint: String::new(),
+            live: false,
         }
     }
 
@@ -344,6 +699,10 @@ pub struct Tree {
     /// Context menu entries; also shown on the empty area with no item.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub menu: Vec<MenuItem>,
+    /// Widget ids of this plugin (or [`ASSET`]) whose items may be dropped
+    /// onto rows or the root zone (`drop` events).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub accept: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -361,6 +720,10 @@ pub struct TreeRow {
     /// Whether the row can be dragged onto another row or the root zone.
     #[serde(default = "yes")]
     pub draggable: bool,
+    /// Icon kind drawn before the label (see [`AssetItem::icon`]; also
+    /// camera and object).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub icon: String,
 }
 
 fn yes() -> bool {
@@ -376,12 +739,18 @@ impl TreeRow {
             expandable: false,
             expanded: false,
             draggable: true,
+            icon: String::new(),
         }
     }
 
     pub fn expandable(mut self, expanded: bool) -> Self {
         self.expandable = true;
         self.expanded = expanded;
+        self
+    }
+
+    pub fn icon(mut self, icon: &str) -> Self {
+        self.icon = icon.into();
         self
     }
 }
@@ -423,6 +792,13 @@ pub enum TreeAction {
     },
     /// The Delete key on the selected item.
     Delete(String),
+    /// `item` of widget `source` (or an [`ASSET`] path) dropped on row
+    /// `id` (None: the root zone).
+    Drop {
+        id: Option<String>,
+        source: String,
+        item: String,
+    },
 }
 
 impl TreeAction {
@@ -434,6 +810,9 @@ impl TreeAction {
             Self::Move { id, parent } => ("move", json!({"id": id, "parent": parent})),
             Self::Menu { action, id } => ("menu", json!({"action": action, "id": id})),
             Self::Delete(id) => ("delete", json!({ "id": id })),
+            Self::Drop { id, source, item } => {
+                ("drop", json!({"id": id, "source": source, "item": item}))
+            }
         };
         (format!("{tree}:{kind}"), value)
     }
@@ -455,6 +834,11 @@ pub fn tree_action(action: &str, value: &Value) -> Option<(String, TreeAction)> 
             id: text("id"),
         },
         "delete" => TreeAction::Delete(text("id")?),
+        "drop" => TreeAction::Drop {
+            id: text("id"),
+            source: text("source")?,
+            item: text("item")?,
+        },
         _ => return None,
     };
     Some((tree.to_owned(), parsed))
@@ -464,6 +848,71 @@ pub fn tree_action(action: &str, value: &Value) -> Option<(String, TreeAction)> 
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn asset_browser_round_trips() {
+        for action in [
+            AssetsAction::Select(None),
+            AssetsAction::Select(Some("a.png".into())),
+            AssetsAction::Open("Scenes".into()),
+            AssetsAction::Menu {
+                action: "new_folder".into(),
+                id: None,
+            },
+            AssetsAction::Move {
+                id: "a.png".into(),
+                to: "Textures".into(),
+            },
+            AssetsAction::Drop {
+                to: "Textures".into(),
+                source: "folders".into(),
+                item: "Old".into(),
+            },
+            AssetsAction::Delete("a.png".into()),
+            AssetsAction::Rename {
+                id: "a.png".into(),
+                name: "b".into(),
+            },
+            AssetsAction::RenameCancel("a.png".into()),
+            AssetsAction::Duplicate("a.png".into()),
+        ] {
+            let (name, value) = action.to_event("files");
+            assert_eq!(assets_action(&name, &value), Some(("files".into(), action)));
+        }
+        let ui = Ui::column([
+            Ui::split(
+                "split",
+                180.0,
+                Ui::hint("left"),
+                Ui::assets(Assets {
+                    id: "files".into(),
+                    items: vec![
+                        AssetItem::new("Textures", "Textures", "folder").folder(),
+                        AssetItem::new("a.png", "a", "image")
+                            .preview("a.png")
+                            .asset("a.png")
+                            .detail("PNG"),
+                    ],
+                    view: AssetView::List,
+                    ..Assets::default()
+                }),
+            ),
+            Ui::breadcrumbs([Crumb::new("", "Assets")], "go"),
+            Ui::menu("Create", [MenuItem::new("Folder", "new_folder", false)]),
+            Ui::image("a.png", 96.0),
+            Ui::button("Grid", "grid").selected(true).disabled(true),
+            Ui::text_input("", "", "search").with_hint("Search").live(),
+            Ui::text_area("", "x", 2, true, "src").read_only(),
+        ]);
+        let value = serde_json::to_value(&ui).unwrap();
+        assert_eq!(value["children"][0]["right"]["view"], "list");
+        assert_eq!(value["children"][4]["selected"], true);
+        assert_eq!(serde_json::from_value::<Ui>(value).unwrap(), ui);
+        let item: AssetItem = serde_json::from_value(json!({"id":"a","label":"a"})).unwrap();
+        assert!(item.draggable && !item.folder);
+        let assets: Assets = serde_json::from_value(json!({"id":"f","items":[]})).unwrap();
+        assert_eq!((assets.view, assets.size), (AssetView::Grid, 72.0));
+    }
 
     #[test]
     fn ui_tree_is_tagged_json() {
@@ -534,6 +983,11 @@ mod tests {
                 id: None,
             },
             TreeAction::Delete("3".into()),
+            TreeAction::Drop {
+                id: Some("1".into()),
+                source: ASSET.into(),
+                item: "Scripts/a.rhai".into(),
+            },
         ] {
             let (name, value) = action.to_event("nodes");
             assert_eq!(tree_action(&name, &value), Some(("nodes".into(), action)));

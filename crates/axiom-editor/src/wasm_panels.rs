@@ -14,7 +14,7 @@
 //! providers for the selected object.
 use crate::shell::ProjectSession;
 use axiom_core::Engine;
-use axiom_plugin_sdk::ui::{Edge, Graph, GraphAction, Tree, TreeAction, Ui};
+use axiom_plugin_sdk::ui::{Edge, Graph, GraphAction, Ui};
 use axiom_wasm::{HostConfig, PluginStatus, State, WasmHost};
 use serde_json::{json, Value};
 use std::cell::RefCell;
@@ -40,7 +40,7 @@ struct OpenPanel {
     tree: std::result::Result<Ui, String>,
 }
 
-type Event = (PanelKey, String, Value);
+use crate::wasm_widgets::Event;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ToolKind {
@@ -192,22 +192,49 @@ fn scroll(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
         .show(ui, add);
 }
 
-/// The Hierarchy tab.
-pub(crate) fn hierarchy_tab(ui: &mut egui::Ui) {
+/// Trees that manage their own scrolling (split panes, asset grids) fill
+/// the tab instead of sitting in a scroll area.
+fn fills(tree: &Ui) -> bool {
+    match tree {
+        Ui::Split { .. } | Ui::Assets(_) => true,
+        Ui::Column { children } => children
+            .iter()
+            .any(|child| matches!(child, Ui::Split { .. } | Ui::Assets(_))),
+        _ => false,
+    }
+}
+
+fn tool_fills(role: &str) -> bool {
+    let shared = tools();
+    let state = shared.borrow();
+    state
+        .active
+        .get(role)
+        .and_then(|active| active.tree.as_ref().ok())
+        .is_some_and(fills)
+}
+
+/// A tab showing one tool role.
+fn tool_tab(ui: &mut egui::Ui, role: &'static str) {
+    if tool_fills(role) {
+        draw_tool(ui, role, None);
+        return;
+    }
     scroll(ui, |ui| {
-        if !draw_tool(ui, HIERARCHY_TOOL, None) {
-            missing(ui, HIERARCHY_TOOL);
+        if !draw_tool(ui, role, None) {
+            missing(ui, role);
         }
     });
 }
 
+/// The Hierarchy tab.
+pub(crate) fn hierarchy_tab(ui: &mut egui::Ui) {
+    tool_tab(ui, HIERARCHY_TOOL);
+}
+
 /// The Project Explorer tab.
 pub(crate) fn explorer_tab(ui: &mut egui::Ui) {
-    scroll(ui, |ui| {
-        if !draw_tool(ui, EXPLORER_TOOL, None) {
-            missing(ui, EXPLORER_TOOL);
-        }
-    });
+    tool_tab(ui, EXPLORER_TOOL);
 }
 
 /// The Inspector tab: the `inspector_view` provider, then each section
@@ -299,10 +326,9 @@ impl WasmPanels {
                 )
             })
             .collect();
-        let selected = engine
-            .services()
-            .get::<ProjectSession>()
-            .and_then(ProjectSession::selected);
+        let session = engine.services().get::<ProjectSession>();
+        crate::wasm_widgets::set_asset_root(session.map(|session| session.root().to_path_buf()));
+        let selected = session.and_then(ProjectSession::selected);
         for tool in &TOOL_ROLES {
             let Some(provider) = self.plugins.iter().find(|plugin| {
                 plugin.state == State::Active && plugin.role.as_deref() == Some(tool.role)
@@ -652,10 +678,21 @@ fn render(ui: &mut egui::Ui, tree: &Ui, key: &PanelKey, events: &mut Vec<Event>,
         Ui::Separator => {
             ui.separator();
         }
-        Ui::Button { text, action } => {
-            if ui.button(text).clicked() {
+        Ui::Button {
+            text,
+            action,
+            selected,
+            disabled,
+        } => {
+            if ui
+                .add_enabled(!*disabled, egui::Button::new(text).selected(*selected))
+                .clicked()
+            {
                 push(events, key, action, Value::Null);
             }
+        }
+        Ui::Hint { text } => {
+            ui.label(egui::RichText::new(text).small().weak());
         }
         Ui::Checkbox {
             text,
@@ -690,6 +727,8 @@ fn render(ui: &mut egui::Ui, tree: &Ui, key: &PanelKey, events: &mut Vec<Event>,
             text,
             value,
             action,
+            hint,
+            live,
         } => {
             let id = ui.id().with(("wasm_text", action));
             let mut buffer = ui
@@ -697,14 +736,23 @@ fn render(ui: &mut egui::Ui, tree: &Ui, key: &PanelKey, events: &mut Vec<Event>,
                 .unwrap_or_else(|| value.clone());
             let response = ui
                 .horizontal(|ui| {
-                    ui.label(text);
-                    ui.text_edit_singleline(&mut buffer)
+                    if !text.is_empty() {
+                        ui.label(text);
+                    }
+                    let mut edit = egui::TextEdit::singleline(&mut buffer).hint_text(hint.as_str());
+                    if *live {
+                        edit = edit.desired_width(ui.available_width().clamp(80.0, 220.0));
+                    }
+                    ui.add(edit)
                 })
                 .inner;
+            if *live && response.changed() {
+                push(events, key, action, json!(buffer));
+            }
             if response.has_focus() {
                 ui.data_mut(|data| data.insert_temp(id, buffer));
             } else {
-                if response.lost_focus() && &buffer != value {
+                if !*live && response.lost_focus() && &buffer != value {
                     push(events, key, action, json!(buffer));
                 }
                 ui.data_mut(|data| data.remove::<String>(id));
@@ -715,7 +763,28 @@ fn render(ui: &mut egui::Ui, tree: &Ui, key: &PanelKey, events: &mut Vec<Event>,
             value,
             rows,
             code,
+            read_only: true,
+            ..
+        } => {
+            if !text.is_empty() {
+                ui.label(text);
+            }
+            let mut shown = value.as_str();
+            let mut viewer = egui::TextEdit::multiline(&mut shown)
+                .desired_rows((*rows).clamp(1, 60) as usize)
+                .desired_width(f32::INFINITY);
+            if *code {
+                viewer = viewer.code_editor();
+            }
+            ui.add(viewer);
+        }
+        Ui::TextArea {
+            text,
+            value,
+            rows,
+            code,
             action,
+            ..
         } => {
             let id = ui.id().with(("wasm_text_area", action));
             let mut buffer = ui
@@ -800,158 +869,30 @@ fn render(ui: &mut egui::Ui, tree: &Ui, key: &PanelKey, events: &mut Vec<Event>,
             });
         }
         Ui::Graph(graph) => graph_widget(ui, graph, key, events),
-        Ui::Tree(tree) => tree_widget(ui, tree, key, events),
-    }
-}
-
-/// Drag payload of a host-drawn tree row.
-#[derive(Clone)]
-struct TreeDrag {
-    tree: String,
-    id: String,
-}
-
-fn tree_send(events: &mut Vec<Event>, key: &PanelKey, tree: &str, action: TreeAction) {
-    let (name, value) = action.to_event(tree);
-    push(events, key, &name, value);
-}
-
-fn tree_widget(ui: &mut egui::Ui, tree: &Tree, key: &PanelKey, events: &mut Vec<Event>) {
-    let background = ui.interact(
-        ui.max_rect(),
-        ui.id().with(("wasm_tree_background", &tree.id)),
-        egui::Sense::click(),
-    );
-    if let Some(root) = &tree.root {
-        let (_, dropped) = ui.dnd_drop_zone::<TreeDrag, _>(
-            egui::Frame::group(ui.style()).inner_margin(egui::Margin::same(3)),
-            |ui| {
-                ui.set_min_width(ui.available_width());
-                ui.label(root);
-            },
-        );
-        if let Some(payload) = dropped {
-            if payload.tree == tree.id {
-                tree_send(
-                    events,
-                    key,
-                    &tree.id,
-                    TreeAction::Move {
-                        id: payload.id.clone(),
-                        parent: None,
-                    },
-                );
-            }
+        Ui::Tree(tree) => crate::wasm_widgets::tree(ui, tree, key, events),
+        Ui::Split {
+            id,
+            left,
+            right,
+            width,
+        } => {
+            let (mut left_events, mut right_events) = (Vec::new(), Vec::new());
+            crate::wasm_widgets::split(
+                ui,
+                id,
+                *width,
+                |ui| render(ui, left, key, &mut left_events, depth + 1),
+                |ui| render(ui, right, key, &mut right_events, depth + 1),
+            );
+            events.extend(left_events);
+            events.extend(right_events);
         }
-    }
-    for row in tree.rows.iter().take(MAX_CHILDREN * 8) {
-        let selected = tree.selected.as_deref() == Some(row.id.as_str());
-        let (_, dropped) = ui.dnd_drop_zone::<TreeDrag, _>(
-            egui::Frame::default().inner_margin(egui::Margin::same(1)),
-            |ui| {
-                let mut body = |ui: &mut egui::Ui| {
-                    ui.set_min_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        ui.add_space(row.depth.min(64) as f32 * 14.0);
-                        if row.expandable {
-                            let arrow = if row.expanded { "▼" } else { "▶" };
-                            if ui.small_button(arrow).clicked() {
-                                tree_send(
-                                    events,
-                                    key,
-                                    &tree.id,
-                                    TreeAction::Toggle(row.id.clone()),
-                                );
-                            }
-                        } else {
-                            ui.add_space(19.0);
-                        }
-                        let response = ui.add_sized(
-                            [ui.available_width(), 22.0],
-                            egui::Button::new(&row.label)
-                                .selected(selected)
-                                .frame(false),
-                        );
-                        if response.clicked() {
-                            response.request_focus();
-                            tree_send(
-                                events,
-                                key,
-                                &tree.id,
-                                TreeAction::Select(Some(row.id.clone())),
-                            );
-                        }
-                        if !tree.menu.is_empty() {
-                            response.context_menu(|ui| {
-                                for item in &tree.menu {
-                                    if ui.button(&item.label).clicked() {
-                                        tree_send(
-                                            events,
-                                            key,
-                                            &tree.id,
-                                            TreeAction::Menu {
-                                                action: item.action.clone(),
-                                                id: Some(row.id.clone()),
-                                            },
-                                        );
-                                        ui.close_menu();
-                                    }
-                                }
-                            });
-                        }
-                        if selected
-                            && response.has_focus()
-                            && ui.input(|input| input.key_pressed(egui::Key::Delete))
-                        {
-                            tree_send(events, key, &tree.id, TreeAction::Delete(row.id.clone()));
-                        }
-                    });
-                };
-                if row.draggable {
-                    ui.dnd_drag_source(
-                        ui.id().with(("wasm_tree_drag", &tree.id, &row.id)),
-                        TreeDrag {
-                            tree: tree.id.clone(),
-                            id: row.id.clone(),
-                        },
-                        body,
-                    );
-                } else {
-                    body(ui);
-                }
-            },
-        );
-        if let Some(payload) = dropped {
-            if payload.tree == tree.id && payload.id != row.id {
-                tree_send(
-                    events,
-                    key,
-                    &tree.id,
-                    TreeAction::Move {
-                        id: payload.id.clone(),
-                        parent: Some(row.id.clone()),
-                    },
-                );
-            }
+        Ui::Assets(assets) => crate::wasm_widgets::assets(ui, assets, key, events),
+        Ui::Breadcrumbs { items, action } => {
+            crate::wasm_widgets::breadcrumbs(ui, items, action, key, events)
         }
-    }
-    if tree.menu.iter().any(|item| !item.item_only) {
-        background.context_menu(|ui| {
-            for item in tree.menu.iter().filter(|item| !item.item_only) {
-                if ui.button(&item.label).clicked() {
-                    tree_send(
-                        events,
-                        key,
-                        &tree.id,
-                        TreeAction::Menu {
-                            action: item.action.clone(),
-                            id: None,
-                        },
-                    );
-                    ui.close_menu();
-                }
-            }
-        });
+        Ui::Menu { text, items } => crate::wasm_widgets::menu(ui, text, items, key, events),
+        Ui::Image { path, size } => crate::wasm_widgets::image(ui, path, *size),
     }
 }
 
@@ -1251,7 +1192,7 @@ fn graph_widget(ui: &mut egui::Ui, graph: &Graph, key: &PanelKey, events: &mut V
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axiom_plugin_sdk::ui::GraphNode;
+    use axiom_plugin_sdk::ui::{AssetsAction, GraphNode, Tree, TreeAction};
 
     fn key() -> PanelKey {
         PanelKey {
@@ -1291,7 +1232,43 @@ mod tests {
                 selected: Some("2".into()),
                 root: Some("Scene".into()),
                 menu: vec![axiom_plugin_sdk::ui::MenuItem::new("Add", "add", false)],
+                ..Tree::default()
             }),
+            Ui::hint("hint"),
+            Ui::button("On", "on").selected(true).disabled(true),
+            Ui::text_input("", "", "search").with_hint("Search").live(),
+            Ui::text_area("", "read only", 2, true, "view").read_only(),
+            Ui::breadcrumbs(
+                [
+                    axiom_plugin_sdk::ui::Crumb::new("", "Assets"),
+                    axiom_plugin_sdk::ui::Crumb::new("A", "A"),
+                ],
+                "go",
+            ),
+            Ui::menu(
+                "Create",
+                [axiom_plugin_sdk::ui::MenuItem::new("Folder", "new", false)],
+            ),
+            Ui::image("missing.png", 64.0),
+            Ui::split(
+                "split",
+                120.0,
+                Ui::label("left"),
+                Ui::assets(axiom_plugin_sdk::ui::Assets {
+                    id: "files".into(),
+                    items: vec![
+                        axiom_plugin_sdk::ui::AssetItem::new("A", "A", "folder").folder(),
+                        axiom_plugin_sdk::ui::AssetItem::new("a.rhai", "a", "script")
+                            .detail("Script"),
+                        axiom_plugin_sdk::ui::AssetItem::new("b.png", "b", "image")
+                            .preview("b.png"),
+                    ],
+                    selected: Some("a.rhai".into()),
+                    renaming: Some("A".into()),
+                    footer: "Assets/a.rhai".into(),
+                    ..Default::default()
+                }),
+            ),
             Ui::graph(Graph {
                 id: "g".into(),
                 nodes: vec![
@@ -1325,7 +1302,7 @@ mod tests {
     }
 
     /// End-to-end with real modules: set AXIOM_TEST_PLUGINS to a directory
-    /// with installed hierarchy_tree, inspector_basic, file_list and
+    /// with installed hierarchy_tree, inspector_basic, project_browser and
     /// camera_basic plugins (CI builds them in plugins/).
     #[test]
     fn wasm_tools_replace_native_views_and_edit_the_project() {
@@ -1350,7 +1327,7 @@ mod tests {
         for id in [
             "hierarchy_tree",
             "inspector_basic",
-            "file_list",
+            "project_browser",
             "camera_basic",
             "collider_basic",
             "script_basic",
@@ -1393,7 +1370,7 @@ mod tests {
             for (role, provider) in [
                 (HIERARCHY_TOOL, "hierarchy_tree"),
                 (INSPECTOR_TOOL, "inspector_basic"),
-                (EXPLORER_TOOL, "file_list"),
+                (EXPLORER_TOOL, "project_browser"),
             ] {
                 let active = state
                     .active
@@ -1468,7 +1445,7 @@ mod tests {
         assert_eq!(tools().borrow().active[CAMERA_TOOL].subject, Some(camera));
         tool_event(CAMERA_TOOL, "section", format!("fov/{camera}"), json!(80.0));
         // Explorer: select a resource.
-        let (action, value) = TreeAction::Select(Some("notes.txt".into())).to_event("files");
+        let (action, value) = AssetsAction::Select(Some("notes.txt".into())).to_event("files");
         tool_event(EXPLORER_TOOL, "explorer", action, value);
         assert!(panels.apply(engine));
         assert_eq!(panels.status, None);
@@ -1481,6 +1458,65 @@ mod tests {
             session.selected_file().unwrap().relative_path,
             std::path::PathBuf::from("notes.txt")
         );
+
+        // Explorer: create a folder (inline rename starts), name it, move a
+        // file into it by drag and drop.
+        tool_event(EXPLORER_TOOL, "explorer", "new_folder".into(), Value::Null);
+        assert!(panels.apply(engine));
+        assert_eq!(panels.status, None);
+        assert!(root.join("New Folder").is_dir());
+        panels.refresh(engine);
+        {
+            let state = tools();
+            let state = state.borrow();
+            let text =
+                serde_json::to_string(state.active[EXPLORER_TOOL].tree.as_ref().unwrap()).unwrap();
+            assert!(text.contains(r#""renaming":"New Folder""#), "{text}");
+            assert!(fills(state.active[EXPLORER_TOOL].tree.as_ref().unwrap()));
+        }
+        let (action, value) = AssetsAction::Rename {
+            id: "New Folder".into(),
+            name: "Docs".into(),
+        }
+        .to_event("files");
+        tool_event(EXPLORER_TOOL, "explorer", action, value);
+        assert!(panels.apply(engine));
+        panels.refresh(engine);
+        let (action, value) = AssetsAction::Select(Some("notes.txt".into())).to_event("files");
+        tool_event(EXPLORER_TOOL, "explorer", action, value);
+        let (action, value) = AssetsAction::Move {
+            id: "notes.txt".into(),
+            to: "Docs".into(),
+        }
+        .to_event("files");
+        tool_event(EXPLORER_TOOL, "explorer", action, value);
+        assert!(panels.apply(engine));
+        assert_eq!(panels.status, None);
+        assert!(root.join("Docs/notes.txt").is_file());
+        let session = engine.services().get::<ProjectSession>().unwrap();
+        assert_eq!(
+            session.selected_file().unwrap().relative_path,
+            std::path::PathBuf::from("Docs/notes.txt")
+        );
+        // Deleting goes through the editor's confirmation.
+        let (action, value) = AssetsAction::Delete("Docs/notes.txt".into()).to_event("files");
+        tool_event(EXPLORER_TOOL, "explorer", action, value);
+        assert!(panels.apply(engine));
+        assert_eq!(
+            engine
+                .services_mut()
+                .get_mut::<ProjectSession>()
+                .unwrap()
+                .take_file_delete_request()
+                .as_deref(),
+            Some("Docs/notes.txt")
+        );
+        // The explorer tab draws its split view.
+        panels.refresh(engine);
+        let ctx = egui::Context::default();
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, explorer_tab);
+        });
 
         // Collider and script sections on the wheel.
         engine
@@ -1546,6 +1582,238 @@ mod tests {
             edited
         );
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Render `draw` offscreen (wgpu GL/software) and save a PNG.
+    fn screenshot(path: &std::path::Path, size: [u32; 2], mut draw: impl FnMut(&egui::Context)) {
+        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
+            backends: wgpu::Backends::all(),
+            ..Default::default()
+        });
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            force_fallback_adapter: false,
+            ..Default::default()
+        }))
+        .expect("no adapter");
+        let (device, queue) =
+            pollster::block_on(adapter.request_device(&Default::default(), None)).unwrap();
+        let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d {
+                width: size[0],
+                height: size[1],
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let view = texture.create_view(&Default::default());
+        let mut renderer = egui_wgpu::Renderer::new(&device, format, None, 1, false);
+        let ctx = egui::Context::default();
+        ctx.set_visuals(egui::Visuals::dark());
+        let mut output = None;
+        for _ in 0..12 {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(size[0] as f32, size[1] as f32),
+                )),
+                ..Default::default()
+            };
+            output = Some(ctx.run(input, &mut draw));
+            for (id, delta) in &output.as_ref().unwrap().textures_delta.set {
+                renderer.update_texture(&device, &queue, *id, delta);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(40));
+        }
+        let output = output.unwrap();
+        let jobs = ctx.tessellate(output.shapes, 1.0);
+        let screen = egui_wgpu::ScreenDescriptor {
+            size_in_pixels: size,
+            pixels_per_point: 1.0,
+        };
+        let mut encoder = device.create_command_encoder(&Default::default());
+        let extra = renderer.update_buffers(&device, &queue, &mut encoder, &jobs, &screen);
+        queue.submit(extra);
+        {
+            let pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: None,
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+            renderer.render(&mut pass.forget_lifetime(), &jobs, &screen);
+        }
+        let row = (size[0] * 4).div_ceil(256) * 256;
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: (row * size[1]) as u64,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        encoder.copy_texture_to_buffer(
+            texture.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(row),
+                    rows_per_image: None,
+                },
+            },
+            texture.size(),
+        );
+        queue.submit([encoder.finish()]);
+        buffer.slice(..).map_async(wgpu::MapMode::Read, |_| {});
+        device.poll(wgpu::Maintain::Wait);
+        let data = buffer.slice(..).get_mapped_range();
+        let mut pixels = Vec::with_capacity((size[0] * size[1] * 4) as usize);
+        for y in 0..size[1] {
+            let start = (y * row) as usize;
+            pixels.extend_from_slice(&data[start..start + (size[0] * 4) as usize]);
+        }
+        image::RgbaImage::from_raw(size[0], size[1], pixels)
+            .unwrap()
+            .save(path)
+            .unwrap();
+    }
+
+    /// Screenshots of the WASM tools for review: AXIOM_TEST_PLUGINS (built
+    /// plugins) and AXIOM_SCREENSHOTS (output folder).
+    #[test]
+    #[ignore]
+    fn screenshot_tools() {
+        let source = std::path::PathBuf::from(std::env::var_os("AXIOM_TEST_PLUGINS").unwrap());
+        let out = std::path::PathBuf::from(std::env::var_os("AXIOM_SCREENSHOTS").unwrap());
+        let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let root = std::env::temp_dir().join(format!("axiom-shots-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let copy = |from: &std::path::Path, to: &std::path::Path| {
+            std::fs::create_dir_all(to).unwrap();
+            for entry in std::fs::read_dir(from).unwrap() {
+                let entry = entry.unwrap();
+                if entry.file_type().unwrap().is_file() {
+                    std::fs::copy(entry.path(), to.join(entry.file_name())).unwrap();
+                }
+            }
+        };
+        copy(&repo.join("contracts"), &root.join("contracts"));
+        copy(&repo.join("assets/Scripts"), &root.join("Scripts"));
+        copy(&repo.join("assets/Templates"), &root.join("Scenes"));
+        copy(&repo.join("testdata/models"), &root.join("Models"));
+        copy(&repo.join("testdata/textures"), &root.join("Textures"));
+        copy(&repo.join("testdata/shaders"), &root.join("Shaders"));
+        std::fs::create_dir_all(root.join("Audio")).unwrap();
+        std::fs::write(root.join("Audio/click.wav"), [0u8; 64]).unwrap();
+        let mut sky = image::RgbaImage::new(64, 64);
+        for (x, y, pixel) in sky.enumerate_pixels_mut() {
+            *pixel = image::Rgba([40 + x as u8 * 2, 90 + y as u8, 200, 255]);
+        }
+        sky.save(root.join("Textures/sky.png")).unwrap();
+        std::fs::write(root.join("readme.txt"), "Project notes").unwrap();
+        for id in ["hierarchy_tree", "inspector_basic", "project_browser"] {
+            let plugin = root.join("plugins").join(id);
+            std::fs::create_dir_all(&plugin).unwrap();
+            for file in ["axiom-plugin.json", "plugin.wasm"] {
+                std::fs::copy(source.join(id).join(file), plugin.join(file)).unwrap();
+            }
+            axiom_wasm::approve(&root.join("plugins"), id).unwrap();
+        }
+        let mut app = crate::shell::build_with_wasm_plugins(
+            &root,
+            Vec::new(),
+            Vec::new(),
+            None,
+            Some(&root.join("plugins")),
+        )
+        .unwrap();
+        let engine = app.engine_mut();
+        {
+            let session = engine.services_mut().get_mut::<ProjectSession>().unwrap();
+            let car = session.add_cube().unwrap();
+            let wheel = session.add_cube().unwrap();
+            session
+                .reparent_object(
+                    wheel,
+                    Some(car),
+                    session.document_generation(),
+                    session.revision(),
+                )
+                .unwrap();
+            session.request_add_object(None);
+            let request = session.take_add_request().unwrap();
+            session
+                .add_object(request, crate::object_catalog::ObjectType::Camera)
+                .unwrap();
+        }
+        let mut panels = WasmPanels::default();
+        let mut event = |engine: &mut Engine, action: AssetsAction| {
+            let (name, value) = action.to_event("files");
+            tool_event(EXPLORER_TOOL, "explorer", name, value);
+            panels.apply(engine);
+            panels.refresh(engine);
+        };
+        panels_refresh(engine);
+        event(engine, AssetsAction::Open("Textures".into()));
+        event(
+            engine,
+            AssetsAction::Select(Some("Textures/sky.png".into())),
+        );
+        let shot = |name: &str, size: [u32; 2], tab: fn(&mut egui::Ui)| {
+            screenshot(&out.join(name), size, |ctx| {
+                egui::CentralPanel::default().show(ctx, tab);
+            });
+        };
+        shot("explorer-grid.png", [1100, 380], explorer_tab);
+        shot("inspector-image.png", [360, 420], inspector_tab);
+        shot("hierarchy.png", [300, 200], hierarchy_tab);
+        tool_event(EXPLORER_TOOL, "explorer", "up".into(), Value::Null);
+        tool_event(EXPLORER_TOOL, "explorer", "list".into(), Value::Null);
+        event(engine, AssetsAction::Open("Scripts".into()));
+        event(
+            engine,
+            AssetsAction::Select(Some("Scripts/orb-player.rhai".into())),
+        );
+        shot("explorer-list.png", [1100, 300], explorer_tab);
+        shot("inspector-script.png", [420, 460], inspector_tab);
+        tool_event(EXPLORER_TOOL, "explorer", "grid".into(), Value::Null);
+        tool_event(EXPLORER_TOOL, "explorer", "search".into(), json!("e"));
+        event(engine, AssetsAction::Select(None));
+        shot("explorer-search.png", [1100, 420], explorer_tab);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    #[ignore]
+    fn screenshot_glyphs() {
+        let out = std::path::PathBuf::from(std::env::var_os("AXIOM_SCREENSHOTS").unwrap());
+        let glyphs = "◀ ▶ ▲ ⬅ ➡ ⬆ ⏴ ⏵ ⏶ ↑ ← → ＋ + ➕ ▦ ☰ ⊞ ▤ ⟳ ↻ 🔄 🔍 🔎 🗀 📁 📂 ⏷ ✚ ⛶ ⊟ ☷ ⚙ 🗋";
+        screenshot(&out.join("glyphs.png"), [900, 60], |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    for glyph in glyphs.split(' ') {
+                        let _ = ui.button(glyph);
+                    }
+                });
+            });
+        });
+    }
+
+    fn panels_refresh(engine: &Engine) {
+        WasmPanels::default().refresh(engine);
     }
 
     #[test]

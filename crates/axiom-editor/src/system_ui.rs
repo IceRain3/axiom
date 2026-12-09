@@ -46,6 +46,8 @@ enum UiEvent {
     Repaint(WindowId, Instant),
     Wake(WindowId),
     ProjectDialog(FileMode),
+    /// Open a scene file the user chose in the Project browser.
+    OpenScene(PathBuf),
     /// A request from the `--control-stdio` bridge is waiting.
     Control,
 }
@@ -153,6 +155,12 @@ struct Menu {
     build_job: Option<BuildJob>,
     pending_dialog: Option<FileMode>,
     pending_delete: Option<PreparedDeletion>,
+    /// Resource deletion waiting for confirmation.
+    pending_file_delete: Option<crate::authoring::files::FileDeletion>,
+    /// Scene to open once the user accepts losing unsaved changes.
+    pending_open: Option<PathBuf>,
+    /// Scene to open after this frame.
+    open_now: Option<PathBuf>,
     settings: bool,
     settings_page: SettingsPage,
     plugin_error: String,
@@ -167,6 +175,9 @@ impl Default for Menu {
             build_job: None,
             pending_dialog: None,
             pending_delete: None,
+            pending_file_delete: None,
+            pending_open: None,
+            open_now: None,
             settings: false,
             settings_page: SettingsPage::General,
             plugin_error: String::new(),
@@ -288,6 +299,99 @@ impl Menu {
         });
         panels.wasm.windows(ctx);
         self.delete_confirmation(ctx, session);
+        self.file_delete_confirmation(ctx, session);
+        self.open_confirmation(ctx);
+    }
+
+    fn file_delete_confirmation(&mut self, ctx: &egui::Context, session: &mut ProjectSession) {
+        let Some(deletion) = &self.pending_file_delete else {
+            return;
+        };
+        let name = deletion
+            .path
+            .rsplit('/')
+            .next()
+            .unwrap_or(&deletion.path)
+            .to_owned();
+        let dialog = egui::Modal::new(egui::Id::new("confirm_file_deletion")).show(ctx, |ui| {
+            ui.set_max_width(420.0);
+            ui.heading(if deletion.directory {
+                "Удалить папку?"
+            } else {
+                "Удалить файл?"
+            });
+            ui.label(format!("«{}»", deletion.path));
+            if deletion.directory {
+                ui.label(format!("Вместе с содержимым: файлов — {}.", deletion.files));
+            }
+            ui.label("Это действие нельзя отменить.");
+            ui.horizontal(|ui| {
+                if ui.button("Отмена").clicked() {
+                    Some(false)
+                } else if ui.button("Удалить").clicked() {
+                    Some(true)
+                } else {
+                    None
+                }
+            })
+            .inner
+        });
+        let choice = dialog
+            .inner
+            .or_else(|| dialog.should_close().then_some(false));
+        if let Some(confirm) = choice {
+            if let Some(deletion) = self.pending_file_delete.take() {
+                self.status = if confirm {
+                    match crate::authoring::files::commit_delete(session, &deletion) {
+                        Ok(()) => format!("Удалено: {name}"),
+                        Err(error) => format!("Ошибка удаления: {error}"),
+                    }
+                } else {
+                    "Удаление отменено".into()
+                };
+            }
+            ctx.request_repaint();
+        }
+    }
+
+    fn open_confirmation(&mut self, ctx: &egui::Context) {
+        let Some(path) = &self.pending_open else {
+            return;
+        };
+        let name = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let dialog = egui::Modal::new(egui::Id::new("confirm_scene_open")).show(ctx, |ui| {
+            ui.set_max_width(420.0);
+            ui.heading("Несохранённые изменения");
+            ui.label(format!(
+                "Открыть «{name}»? Изменения текущей сцены не сохранены и будут потеряны."
+            ));
+            ui.horizontal(|ui| {
+                if ui.button("Отмена").clicked() {
+                    Some(false)
+                } else if ui.button("Открыть без сохранения").clicked() {
+                    Some(true)
+                } else {
+                    None
+                }
+            })
+            .inner
+        });
+        let choice = dialog
+            .inner
+            .or_else(|| dialog.should_close().then_some(false));
+        if let Some(open) = choice {
+            if let Some(path) = self.pending_open.take() {
+                if open {
+                    self.open_now = Some(path);
+                } else {
+                    self.status = "Открытие отменено".into();
+                }
+            }
+            ctx.request_repaint();
+        }
     }
 
     fn delete_confirmation(&mut self, ctx: &egui::Context, session: &mut ProjectSession) {
@@ -865,6 +969,29 @@ fn apply_delete_request(session: &mut ProjectSession, menu: &mut Menu) -> bool {
     true
 }
 
+/// File deletion and scene opening requested through `project_session.*`.
+fn apply_file_requests(session: &mut ProjectSession, menu: &mut Menu) -> bool {
+    let mut changed = false;
+    if let Some(path) = session.take_file_delete_request() {
+        changed = true;
+        if menu.pending_file_delete.is_none() {
+            match crate::authoring::files::prepare_delete(session, &path) {
+                Ok(deletion) => menu.pending_file_delete = Some(deletion),
+                Err(error) => menu.status = format!("Нельзя удалить: {error}"),
+            }
+        }
+    }
+    if let Some(path) = session.take_open_request() {
+        changed = true;
+        if session.is_dirty() {
+            menu.pending_open = Some(path);
+        } else {
+            menu.open_now = Some(path);
+        }
+    }
+    changed
+}
+
 fn session_stamp(session: &ProjectSession) -> (u64, Option<u32>, Option<PathBuf>) {
     (
         session.revision(),
@@ -993,7 +1120,16 @@ impl Desktop<'_> {
             }
         }
         let deleted = apply_delete_request(session, &mut self.ui);
-        let changed = deleted || previous != session_stamp(session);
+        let requested = apply_file_requests(session, &mut self.ui);
+        let changed = deleted || requested || previous != session_stamp(session);
+        if let Some(path) = self.ui.open_now.take() {
+            let _ = self.proxy.send_event(UiEvent::OpenScene(path));
+        }
+        if requested && (self.ui.pending_file_delete.is_some() || self.ui.pending_open.is_some()) {
+            if let Some(main) = &self.main_window {
+                main.window.focus_window();
+            }
+        }
         if deleted && self.ui.pending_delete.is_some() {
             if let Some(main) = &self.main_window {
                 main.window.focus_window();
@@ -1130,8 +1266,12 @@ impl Desktop<'_> {
             }
         }
         let deleted = apply_delete_request(session, &mut self.ui);
-        if deleted || previous != session_stamp(session) {
+        let requested = apply_file_requests(session, &mut self.ui);
+        if deleted || requested || previous != session_stamp(session) {
             self.redraw_authoring();
+        }
+        if let Some(path) = self.ui.open_now.take() {
+            let _ = self.proxy.send_event(UiEvent::OpenScene(path));
         }
         if self.panels.wasm.apply(self.app.engine_mut()) {
             if let Some(main) = &self.main_window {
@@ -1185,6 +1325,29 @@ impl ApplicationHandler<UiEvent> for Desktop<'_> {
                     if mode == FileMode::Open && generation != session_stamp(session) {
                         opened = Some(session.plugin_data().clone());
                     }
+                }
+                if let Some(data) = opened {
+                    if let Some(message) = crate::wasm_panels::import_data(engine, &data) {
+                        self.ui.status = message;
+                    }
+                }
+                self.redraw_authoring();
+            }
+            UiEvent::OpenScene(path) => {
+                let engine = self.app.engine_mut();
+                let mut opened = None;
+                if let Some(session) = engine.services_mut().get_mut::<ProjectSession>() {
+                    let root = session.root().to_path_buf();
+                    self.ui.status = match session.open(&path, &root) {
+                        Ok(()) => {
+                            opened = Some(session.plugin_data().clone());
+                            format!(
+                                "Открыта сцена {}",
+                                path.file_name().unwrap_or_default().to_string_lossy()
+                            )
+                        }
+                        Err(error) => format!("Ошибка открытия сцены: {error}"),
+                    };
                 }
                 if let Some(data) = opened {
                     if let Some(message) = crate::wasm_panels::import_data(engine, &data) {

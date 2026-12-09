@@ -11,9 +11,6 @@
       "call:project_session.fit_collider",
       "call:project_session.remove_collider"
     ],
-    "file_list": [
-      "call:project_session.select_file"
-    ],
     "hierarchy_tree": [
       "call:project_session.*"
     ],
@@ -25,6 +22,20 @@
       "call:project_session.new_material",
       "call:project_session.assign_material",
       "call:project_session.edit_material"
+    ],
+    "project_browser": [
+      "call:project_session.select",
+      "call:project_session.select_file",
+      "call:project_session.create_folder",
+      "call:project_session.create_file",
+      "call:project_session.rename_file",
+      "call:project_session.move_file",
+      "call:project_session.duplicate_file",
+      "call:project_session.request_delete_file",
+      "call:project_session.request_open",
+      "call:project_session.reveal",
+      "call:project_session.open_external",
+      "call:project_session.refresh_files"
     ],
     "script_basic": [
       "call:project_session.script",

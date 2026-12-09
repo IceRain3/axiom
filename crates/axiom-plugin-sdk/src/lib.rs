@@ -328,7 +328,9 @@ macro_rules! axiom_plugin {
 
 pub mod prelude {
     pub use crate::host::{self, log};
-    pub use crate::ui::{self, Edge, GraphNode, MenuItem, Tree, TreeRow, Ui};
+    pub use crate::ui::{
+        self, AssetItem, AssetView, Assets, Crumb, Edge, GraphNode, MenuItem, Tree, TreeRow, Ui,
+    };
     pub use crate::{
         axiom_plugin, json, load_json, parse, save_json, serde_json, Access, Command, Description,
         Plugin, PluginError, PluginResult, UiEvent, Value,

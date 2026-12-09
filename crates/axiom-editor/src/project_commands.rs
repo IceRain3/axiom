@@ -164,24 +164,32 @@ pub fn inspect(session: &ProjectSession) -> Value {
             return json!({"object": object, "file": null});
         }
     }
-    let file = session.selected_file().map(|file| {
-        json!({"path": file.relative_path.to_string_lossy().replace('\\', "/"), "size": file.size})
-    });
+    let file = session
+        .selected_file()
+        .map(|file| file_context(session, file));
     json!({"object": null, "file": file})
 }
 
 const MAX_FILES: usize = 4000;
 const MAX_FILE_DEPTH: usize = 8;
+/// How long a listing is reused before the disk is scanned again.
+const LISTING_TTL: std::time::Duration = std::time::Duration::from_millis(1500);
+const MAX_PREVIEW_TEXT: u64 = 32 * 1024;
 
-/// Project resources (files and folders under the asset root), sorted,
-/// bounded in count and depth. Hidden entries are skipped.
-pub fn files(session: &ProjectSession) -> Value {
+/// Cached result of a resource scan.
+pub(crate) struct FileListing {
+    scanned: std::time::Instant,
+    entries: Vec<Value>,
+    truncated: bool,
+}
+
+fn scan(root: &Path) -> FileListing {
     fn walk(root: &Path, dir: &Path, depth: usize, out: &mut Vec<Value>, truncated: &mut bool) {
         let Ok(entries) = std::fs::read_dir(dir) else {
             return;
         };
         let mut entries: Vec<_> = entries.filter_map(|entry| entry.ok()).collect();
-        entries.sort_by_key(|entry| entry.file_name());
+        entries.sort_by_key(|entry| entry.file_name().to_string_lossy().to_lowercase());
         for entry in entries {
             if out.len() >= MAX_FILES {
                 *truncated = true;
@@ -202,30 +210,72 @@ pub fn files(session: &ProjectSession) -> Value {
                 .strip_prefix(root)
                 .map(|path| path.to_string_lossy().replace('\\', "/"))
                 .unwrap_or_default();
+            let file_kind = crate::authoring::files::kind(&relative, kind.is_dir());
             if kind.is_dir() {
-                out.push(json!({"path": relative, "dir": true, "size": 0}));
+                out.push(json!({"path": relative, "dir": true, "size": 0, "kind": file_kind}));
                 if depth < MAX_FILE_DEPTH {
                     walk(root, &path, depth + 1, out, truncated);
+                } else {
+                    *truncated = true;
                 }
             } else if kind.is_file() {
                 let size = entry.metadata().map(|meta| meta.len()).unwrap_or(0);
-                out.push(json!({"path": relative, "dir": false, "size": size}));
+                out.push(json!({"path": relative, "dir": false, "size": size, "kind": file_kind}));
             }
         }
     }
     let mut entries = Vec::new();
     let mut truncated = false;
-    walk(
-        session.root(),
-        session.root(),
-        0,
-        &mut entries,
-        &mut truncated,
-    );
+    walk(root, root, 0, &mut entries, &mut truncated);
+    FileListing {
+        scanned: std::time::Instant::now(),
+        entries,
+        truncated,
+    }
+}
+
+/// Project resources (files and folders under the asset root) in name
+/// order, bounded in count and depth; hidden entries and links are skipped.
+/// The scan is cached briefly and refreshed after file operations.
+pub fn files(session: &ProjectSession) -> Value {
+    let (entries, truncated) = {
+        let mut listing = session.file_listing();
+        if listing
+            .as_ref()
+            .is_none_or(|listing| listing.scanned.elapsed() > LISTING_TTL)
+        {
+            *listing = Some(scan(session.root()));
+        }
+        let listing = listing.as_ref().expect("listing was just scanned");
+        (listing.entries.clone(), listing.truncated)
+    };
     json!({
+        "root": "Assets",
         "entries": entries,
         "truncated": truncated,
         "selected": session.selected_file().map(|file| file.relative_path.to_string_lossy().replace('\\', "/")),
+        "scene": session.path().and_then(|path| crate::authoring::files::under_root(session, path)),
+        "dirty": session.is_dirty(),
+    })
+}
+
+/// Inspector context of a selected resource: kind, size, and a text
+/// preview of small text files.
+fn file_context(session: &ProjectSession, file: &crate::shell::FileSelection) -> Value {
+    let path = file.relative_path.to_string_lossy().replace('\\', "/");
+    let kind = crate::authoring::files::kind(&path, file.directory);
+    let text = (matches!(kind, "script" | "shader" | "data" | "text" | "scene")
+        && file.size <= MAX_PREVIEW_TEXT)
+        .then(|| std::fs::read(session.root().join(&file.relative_path)).ok())
+        .flatten()
+        .and_then(|bytes| String::from_utf8(bytes).ok());
+    json!({
+        "path": path,
+        "size": file.size,
+        "dir": file.directory,
+        "kind": kind,
+        "text": text,
+        "uses": crate::authoring::files::references(session.project(), &path),
     })
 }
 
@@ -361,6 +411,159 @@ struct FilePath {
     path: String,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CreateFolder {
+    #[serde(default)]
+    parent: String,
+    name: String,
+    #[serde(default)]
+    unique: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CreateFile {
+    #[serde(default)]
+    parent: String,
+    name: String,
+    template: String,
+    #[serde(default)]
+    unique: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RenameFile {
+    path: String,
+    name: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MoveFile {
+    path: String,
+    #[serde(default)]
+    to: String,
+}
+
+fn register_files(context: &mut PluginContext) -> Result<()> {
+    use crate::authoring::files;
+    let path_schema = |description: &str| json!({"type":"object","properties":{"path":{"type":"string","description":description}},"required":["path"],"additionalProperties":false});
+    let path_out = json!({"type":"object","properties":{"path":{"type":"string"}}});
+    context.command(
+        "create_folder",
+        "Create a folder {parent (\"\" = root), name, unique}; unique picks \"name 1\" etc. when taken. Returns {path}.",
+        json!({"type":"object","properties":{"parent":{"type":"string"},"name":{"type":"string"},"unique":{"type":"boolean"}},"required":["name"],"additionalProperties":false}),
+        path_out.clone(),
+        |services, input| {
+            let CreateFolder { parent, name, unique } = parse(input)?;
+            let path = files::create_folder(session(services)?, &parent, &name, unique)?;
+            Ok(json!({ "path": path }))
+        },
+    )?;
+    context.command(
+        "create_file",
+        "Create a file {parent, name, template: script (.rhai behaviour) | scene (empty .ascene) | text, unique}. Returns {path}.",
+        json!({"type":"object","properties":{"parent":{"type":"string"},"name":{"type":"string"},"template":{"enum":["script","scene","text"]},"unique":{"type":"boolean"}},"required":["name","template"],"additionalProperties":false}),
+        path_out.clone(),
+        |services, input| {
+            let CreateFile { parent, name, template, unique } = parse(input)?;
+            let path = files::create_file(session(services)?, &parent, &name, &template, unique)?;
+            Ok(json!({ "path": path }))
+        },
+    )?;
+    context.command(
+        "rename_file",
+        "Rename a file or folder {path, name (with extension)}; references of the open scene follow. Returns {path}.",
+        json!({"type":"object","properties":{"path":{"type":"string"},"name":{"type":"string"}},"required":["path","name"],"additionalProperties":false}),
+        path_out.clone(),
+        |services, input| {
+            let RenameFile { path, name } = parse(input)?;
+            let path = files::rename(session_mut(services)?, &path, &name)?;
+            Ok(json!({ "path": path }))
+        },
+    )?;
+    context.command(
+        "move_file",
+        "Move a file or folder {path, to (folder, \"\" = root)}; references of the open scene follow. Returns {path}.",
+        json!({"type":"object","properties":{"path":{"type":"string"},"to":{"type":"string"}},"required":["path"],"additionalProperties":false}),
+        path_out.clone(),
+        |services, input| {
+            let MoveFile { path, to } = parse(input)?;
+            let path = files::move_to(session_mut(services)?, &path, &to)?;
+            Ok(json!({ "path": path }))
+        },
+    )?;
+    context.command(
+        "duplicate_file",
+        "Copy a file or folder next to itself as \"name 1\". Returns {path}.",
+        path_schema("resource to copy"),
+        path_out,
+        |services, input| {
+            let FilePath { path } = parse(input)?;
+            let path = files::duplicate(session(services)?, &path)?;
+            Ok(json!({ "path": path }))
+        },
+    )?;
+    context.command(
+        "request_delete_file",
+        "Ask the editor to delete a file or folder; the user confirms in a dialog. Files used by the open scene are refused.",
+        path_schema("resource to delete"),
+        json!({"type":"null"}),
+        |services, input| {
+            let FilePath { path } = parse(input)?;
+            let session = session_mut(services)?;
+            files::prepare_delete(session, &path)?;
+            session.request_delete_file(&path)?;
+            Ok(Value::Null)
+        },
+    )?;
+    context.command(
+        "request_open",
+        "Ask the editor to open a scene file (.ascene, .axiom.json) of the asset root; the user confirms if the current scene has unsaved changes.",
+        path_schema("scene file"),
+        json!({"type":"null"}),
+        |services, input| {
+            let FilePath { path } = parse(input)?;
+            session_mut(services)?.request_open(&path)?;
+            Ok(Value::Null)
+        },
+    )?;
+    context.command(
+        "reveal",
+        "Show a resource in the OS file manager (\"\" = the asset root).",
+        path_schema("resource"),
+        json!({"type":"null"}),
+        |services, input| {
+            let FilePath { path } = parse(input)?;
+            files::reveal(session(services)?, &path)?;
+            Ok(Value::Null)
+        },
+    )?;
+    context.command(
+        "open_external",
+        "Open a script, shader, image, model, audio, data or text file with the OS default application.",
+        path_schema("resource"),
+        json!({"type":"null"}),
+        |services, input| {
+            let FilePath { path } = parse(input)?;
+            files::open_external(session(services)?, &path)?;
+            Ok(Value::Null)
+        },
+    )?;
+    context.command(
+        "refresh_files",
+        "Scan the asset root again now (the listing is otherwise refreshed every 1.5 s).",
+        json!({"type":"object","additionalProperties":false}),
+        json!({"type":"null"}),
+        |services, _| {
+            session(services)?.files_changed();
+            Ok(Value::Null)
+        },
+    )
+}
+
 fn register_components(context: &mut PluginContext) -> Result<()> {
     let id = json!({"type":"object","properties":{"id":{"type":"integer","minimum":0}},"required":["id"],"additionalProperties":false});
     let empty = json!({"type":"object","additionalProperties":false});
@@ -383,14 +586,14 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
     )?;
     context.read_command(
         "files",
-        "Project resources under the asset root: {entries: [{path, dir, size}], truncated, selected}.",
+        "Project resources under the asset root: {root, entries: [{path, dir, size, kind}], truncated, selected, scene (open scene path or null), dirty}. kind: folder, scene, script, shader, image, model, audio, data, text, file.",
         empty,
         json!({"type":"object"}),
         |services, _| Ok(files(session(services)?)),
     )?;
     context.command(
         "select_file",
-        "Select a resource by path relative to the asset root (clears object selection).",
+        "Select a file or folder by path relative to the asset root (clears object selection).",
         json!({"type":"object","properties":{"path":{"type":"string"}},"required":["path"],"additionalProperties":false}),
         json!({"type":"null"}),
         |services, input| {
@@ -593,6 +796,7 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
 
 pub(crate) fn register(context: &mut PluginContext) -> Result<()> {
     register_components(context)?;
+    register_files(context)?;
     let empty = json!({"type":"object","additionalProperties":false});
     let id = json!({"type":"object","properties":{"id":{"type":"integer","minimum":0}},"required":["id"],"additionalProperties":false});
     context.read_command(

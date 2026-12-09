@@ -146,7 +146,7 @@ Loading checks the command set (structural check). Behavioural tests run in a fr
 
 ## Editor panels
 
-A plugin declares panels in `describe` and implements two commands: `ui_panel` (read, returns a UI tree) and `ui_event` (write, receives `{panel, action, value}`). The tree types are `axiom_plugin_sdk::ui::Ui`: `column`, `row`, `heading`, `label`, `separator`, `button`, `checkbox`, `slider`, `number`, `text_input`, `text_area` (with a code mode), `color`, `select`, `graph` and `tree`. Extension panels open as floating windows from **Файл → Настройки → Плагины**.
+A plugin declares panels in `describe` and implements two commands: `ui_panel` (read, returns a UI tree) and `ui_event` (write, receives `{panel, action, value}`). The tree types are `axiom_plugin_sdk::ui::Ui`: `column`, `row`, `heading`, `label`, `separator`, `button`, `checkbox`, `slider`, `number`, `text_input` (optionally live, with a placeholder), `text_area` (code mode, read-only), `color`, `select`, `hint`, `menu`, `breadcrumbs`, `image` (a project image), `split` (resizable two-pane layout), `assets` (asset browser), `graph` and `tree`; buttons can be `selected` or `disabled`. Extension panels open as floating windows from **Файл → Настройки → Плагины**.
 
 ### Settings → Plugins
 
@@ -162,7 +162,7 @@ The editor compiles in only the system plugins that need native access: `ui` (wi
 | --- | --- | --- | --- | --- |
 | `hierarchy_view` | hierarchy | Hierarchy tab | `project_session.nodes` | `hierarchy_tree` |
 | `inspector_view` | inspector (with its sections) | Inspector tab | `project_session.inspect` | `inspector_basic` |
-| `explorer_view` | explorer | Project Explorer tab | `project_session.files` | `file_list` |
+| `explorer_view` | explorer | Project window (Explorer tab) | `project_session.files` | `project_browser` |
 | `camera_section` | camera | Inspector section | `project_session.object` for the selected object | `camera_basic` |
 | `collider_section` | colliders | Inspector section | `project_session.object` | `collider_basic` |
 | `script_section` | scripts | Inspector section | `project_session.script` | `script_basic` |
@@ -179,9 +179,9 @@ The editor calls `ui_panel` with `{"panel": ..., "context": <context command res
 | `nodes` | read | objects in document order (id, name, parent, camera, asset), selection, generation/revision guards |
 | `object` | read | one object: name, parent, transform, camera, collider, script, material, material names |
 | `inspect` | read | `{object, file}` for the current selection |
-| `files` | read | resources under the asset root `{entries: [{path, dir, size}], truncated, selected}` |
+| `files` | read | resources under the asset root `{root, entries: [{path, dir, size, kind}], truncated, selected, scene, dirty}`; cached for 1.5 s and refreshed after file operations |
 | `select` | write | `{"id": n}` or `{"id": null}` |
-| `select_file` | write | `{"path"}` relative to the asset root |
+| `select_file` | write | `{"path"}` of a file or folder relative to the asset root |
 | `rename` | write | `{"id", "name"}` |
 | `set_transform` | write | `{"id", "transform": {translation, rotation (radians), scale}}` |
 | `reparent` | write | `{"id", "parent", "generation"?, "revision"?}`; keeps world transform; stale guards are rejected |
@@ -194,12 +194,28 @@ The editor calls `ui_panel` with `{"panel": ..., "context": <context command res
 | `add_collider` / `fit_collider` | write | add a fitted box or sphere collider; refit to the mesh |
 | `request_add` | write | opens the object catalog, optionally under `parent` |
 | `request_delete` | write | opens the usual delete confirmation; nothing is deleted without the person |
+| `create_folder` / `create_file` | write | `{parent, name, unique}`; templates `script` (.rhai), `scene` (empty .ascene) and `text`; return `{path}` |
+| `rename_file` / `move_file` / `duplicate_file` | write | rename (`name` with extension), move (`to` folder, `""` = root), copy as "name 1"; references of the open scene (scripts, meshes, textures, shaders) follow, and a change that would break the scene is undone |
+| `request_delete_file` | write | the editor asks for confirmation; files used by the open scene and the open scene itself are refused |
+| `request_open` | write | open a scene file; the editor asks first when the current scene has unsaved changes |
+| `reveal` / `open_external` | write | show in the OS file manager; open scripts, shaders, images, models, audio, data and text with the default application (never executables) |
+| `refresh_files` | write | rescan the asset root now |
 
 The same commands are available to agents through the editor's live control and to any plugin with matching `call:` capabilities.
 
 ### Tree widget
 
-`Ui::Tree` is drawn by the host like graphs: rows with depth, expand arrows, selection, drag-and-drop onto rows or an optional root zone, and a context menu. Events: `"<tree>:select"`, `":toggle"`, `":move"` (`{id, parent}`), `":menu"` (`{action, id}`) and `":delete"`; parse with `ui::tree_action`.
+`Ui::Tree` is drawn by the host like graphs: rows with depth, icons, expand arrows, selection, drag-and-drop onto rows or an optional root zone, and a context menu. Events: `"<tree>:select"`, `":toggle"`, `":move"` (`{id, parent}`), `":drop"` (`{id, source, item}`, see below), `":menu"` (`{action, id}`) and `":delete"`; parse with `ui::tree_action`.
+
+### Asset browser widget
+
+`Ui::Assets` is a grid (adjustable tile size) or list of items with icons by kind (folder, scene, script, shader, image, model, audio, data, text, file), image previews decoded by the host off the UI thread, selection, inline rename (F2, or the plugin's `renaming` right after creating an item), arrow-key navigation, Enter, Delete, Ctrl+D, drag and drop onto folder items, a context menu with "Копировать путь" and a footer line. Events: `"<id>:select"`, `":open"`, `":menu"`, `":move"` (`{id, to}`), `":drop"`, `":delete"`, `":rename"` (`{id, name}`), `":rename_cancel"` and `":duplicate"`; parse with `ui::assets_action`.
+
+Drag and drop between widgets: dropping on the same widget is a move. Items of another widget of the same plugin are accepted when the target lists that widget id in `accept` (`drop` event with `source` and `item`). Items with an `asset` path can be dropped onto widgets of **any** plugin that accept `"asset"` — the Hierarchy accepts `.rhai` scripts from the Project window and attaches them to the object.
+
+### Project window (`project_browser`)
+
+A Unity-style Project window: folder tree and an asset grid or list side by side with a draggable divider, breadcrumbs and back/forward/up history, live search across all folders with a type filter, **➕ Создать** (folder, script, scene, text file) with inline naming, rename, drag files and folders onto folders in the grid or tree, duplicate, delete with confirmation, double-click to open folders and scenes (other files open in the OS application), show in the OS file manager, and the selected path in the footer. The Inspector shows the selected file: kind, size, where the open scene uses it, an image preview or the text of small text files.
 
 ## Agent workflow
 

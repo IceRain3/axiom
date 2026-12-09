@@ -1,0 +1,1400 @@
+//! Host-drawn widgets of the declarative plugin UI that need native access
+//! or rich interaction: the asset browser, file icons and image previews,
+//! trees, split panes and breadcrumbs. Plugins describe the model; every
+//! interaction becomes an event for `ui_event` (see `axiom_plugin_sdk::ui`).
+use crate::wasm_panels::PanelKey;
+use axiom_plugin_sdk::ui::{
+    AssetItem, AssetView, Assets, AssetsAction, Crumb, MenuItem, Tree, TreeAction, ASSET,
+};
+use egui::{Color32, Pos2, Rect, Sense, Stroke, Vec2};
+use serde_json::Value;
+use std::cell::RefCell;
+use std::collections::{HashMap, VecDeque};
+use std::io::{Cursor, Read};
+use std::path::{Path, PathBuf};
+use std::sync::{mpsc, Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime};
+
+pub(crate) type Event = (PanelKey, String, Value);
+
+const MAX_ITEMS: usize = 4096;
+
+thread_local! {
+    // Asset root of the open project, for previews; set before each frame.
+    static ASSET_ROOT: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
+}
+
+pub(crate) fn set_asset_root(root: Option<PathBuf>) {
+    ASSET_ROOT.with(|cell| *cell.borrow_mut() = root);
+}
+
+fn asset_root() -> Option<PathBuf> {
+    ASSET_ROOT.with(|cell| cell.borrow().clone())
+}
+
+fn push(events: &mut Vec<Event>, key: &PanelKey, action: String, value: Value) {
+    events.push((key.clone(), action, value));
+}
+
+/// Drag payload shared by trees and asset browsers.
+#[derive(Clone, Debug)]
+pub(crate) struct ItemDrag {
+    /// Plugin (panel namespace) that owns the widget.
+    pub namespace: String,
+    /// Widget id.
+    pub source: String,
+    pub id: String,
+    pub label: String,
+    pub icon: String,
+    /// Project file path, droppable on widgets of any plugin.
+    pub asset: Option<String>,
+}
+
+/// What a drop on widget `own` of `key` means, if it is accepted.
+enum Dropped {
+    Move(String),
+    Drop { source: String, item: String },
+}
+
+fn accept(payload: &ItemDrag, key: &PanelKey, own: &str, accept: &[String]) -> Option<Dropped> {
+    if payload.namespace == key.namespace {
+        if payload.source == own {
+            return Some(Dropped::Move(payload.id.clone()));
+        }
+        if accept.iter().any(|source| source == &payload.source) {
+            return Some(Dropped::Drop {
+                source: payload.source.clone(),
+                item: payload.id.clone(),
+            });
+        }
+    }
+    let asset = payload.asset.as_ref()?;
+    accept
+        .iter()
+        .any(|source| source == ASSET)
+        .then(|| Dropped::Drop {
+            source: ASSET.into(),
+            item: asset.clone(),
+        })
+}
+
+/// Floating label under the pointer while an item is dragged.
+fn paint_drag_preview(ctx: &egui::Context) {
+    let Some(payload) = egui::DragAndDrop::payload::<ItemDrag>(ctx) else {
+        return;
+    };
+    let Some(pointer) = ctx.pointer_latest_pos() else {
+        return;
+    };
+    let painter = ctx.layer_painter(egui::LayerId::new(
+        egui::Order::Tooltip,
+        egui::Id::new("axiom_item_drag"),
+    ));
+    let visuals = ctx.style().visuals.clone();
+    let galley = painter.layout_no_wrap(
+        payload.label.clone(),
+        egui::FontId::proportional(13.0),
+        visuals.text_color(),
+    );
+    let rect = Rect::from_min_size(
+        pointer + Vec2::new(14.0, 8.0),
+        Vec2::new(galley.size().x + 34.0, 24.0),
+    );
+    painter.rect_filled(rect, 4.0, visuals.window_fill);
+    painter.rect_stroke(rect, 4.0, visuals.window_stroke, egui::StrokeKind::Inside);
+    paint_icon(
+        &painter,
+        Rect::from_center_size(
+            Pos2::new(rect.left() + 14.0, rect.center().y),
+            Vec2::splat(18.0),
+        ),
+        &payload.icon,
+        &visuals,
+    );
+    painter.galley(
+        Pos2::new(rect.left() + 28.0, rect.center().y - galley.size().y / 2.0),
+        galley,
+        visuals.text_color(),
+    );
+}
+
+// ---------------------------------------------------------------- icons
+
+fn kind_color(kind: &str) -> Color32 {
+    match kind {
+        "folder" => Color32::from_rgb(222, 178, 86),
+        "scene" => Color32::from_rgb(92, 160, 230),
+        "script" => Color32::from_rgb(86, 190, 170),
+        "shader" => Color32::from_rgb(178, 128, 226),
+        "image" => Color32::from_rgb(112, 186, 120),
+        "model" => Color32::from_rgb(120, 170, 235),
+        "audio" => Color32::from_rgb(220, 120, 180),
+        "material" => Color32::from_rgb(236, 130, 90),
+        "data" => Color32::from_rgb(200, 176, 128),
+        "camera" => Color32::from_rgb(140, 190, 240),
+        "object" => Color32::from_rgb(180, 186, 196),
+        _ => Color32::from_rgb(160, 166, 176),
+    }
+}
+
+/// Vector icon of a resource or object kind filling `rect`.
+pub(crate) fn paint_icon(painter: &egui::Painter, rect: Rect, kind: &str, visuals: &egui::Visuals) {
+    let size = rect.width().min(rect.height());
+    let r = Rect::from_center_size(rect.center(), Vec2::splat(size * 0.86));
+    let color = kind_color(kind);
+    let line = Stroke::new((size / 14.0).clamp(1.0, 2.5), color);
+    match kind {
+        "folder" => {
+            let tab = Rect::from_min_size(
+                r.min + Vec2::new(0.0, r.height() * 0.08),
+                Vec2::new(r.width() * 0.45, r.height() * 0.22),
+            );
+            painter.rect_filled(tab, size * 0.05, color.gamma_multiply(0.75));
+            let body = Rect::from_min_max(
+                Pos2::new(r.left(), r.top() + r.height() * 0.2),
+                Pos2::new(r.right(), r.bottom() - r.height() * 0.08),
+            );
+            painter.rect_filled(body, size * 0.07, color);
+            painter.line_segment(
+                [
+                    Pos2::new(body.left() + size * 0.05, body.top() + size * 0.1),
+                    Pos2::new(body.right() - size * 0.05, body.top() + size * 0.1),
+                ],
+                Stroke::new(line.width * 0.6, Color32::from_white_alpha(70)),
+            );
+        }
+        "camera" => {
+            let body = Rect::from_min_max(
+                Pos2::new(r.left(), r.top() + r.height() * 0.28),
+                Pos2::new(r.left() + r.width() * 0.66, r.bottom() - r.height() * 0.22),
+            );
+            painter.rect_filled(body, size * 0.06, color);
+            painter.add(egui::Shape::convex_polygon(
+                vec![
+                    Pos2::new(body.right(), body.center().y),
+                    Pos2::new(r.right(), body.top()),
+                    Pos2::new(r.right(), body.bottom()),
+                ],
+                color,
+                Stroke::NONE,
+            ));
+        }
+        "object" | "model" => {
+            // Isometric cube.
+            let c = r.center();
+            let w = r.width() * 0.42;
+            let h = r.height() * 0.24;
+            let top = Pos2::new(c.x, c.y - h * 1.7);
+            let left = Pos2::new(c.x - w, c.y - h * 0.7);
+            let right = Pos2::new(c.x + w, c.y - h * 0.7);
+            let center = Pos2::new(c.x, c.y + h * 0.3);
+            let bottom = Pos2::new(c.x, c.y + h * 2.0);
+            let left_bottom = Pos2::new(c.x - w, c.y + h);
+            let right_bottom = Pos2::new(c.x + w, c.y + h);
+            painter.add(egui::Shape::convex_polygon(
+                vec![top, right, center, left],
+                color.gamma_multiply(1.0),
+                Stroke::NONE,
+            ));
+            painter.add(egui::Shape::convex_polygon(
+                vec![left, center, bottom, left_bottom],
+                color.gamma_multiply(0.7),
+                Stroke::NONE,
+            ));
+            painter.add(egui::Shape::convex_polygon(
+                vec![center, right, right_bottom, bottom],
+                color.gamma_multiply(0.5),
+                Stroke::NONE,
+            ));
+        }
+        _ => {
+            // A page with a folded corner and a kind mark.
+            let page = Rect::from_center_size(r.center(), Vec2::new(r.width() * 0.74, r.height()));
+            let fold = page.width() * 0.3;
+            let paper = if visuals.dark_mode {
+                Color32::from_rgb(214, 218, 226)
+            } else {
+                Color32::from_rgb(246, 247, 250)
+            };
+            painter.add(egui::Shape::convex_polygon(
+                vec![
+                    page.left_top(),
+                    Pos2::new(page.right() - fold, page.top()),
+                    Pos2::new(page.right(), page.top() + fold),
+                    page.right_bottom(),
+                    page.left_bottom(),
+                ],
+                paper,
+                Stroke::new(1.0_f32, Color32::from_black_alpha(60)),
+            ));
+            painter.add(egui::Shape::convex_polygon(
+                vec![
+                    Pos2::new(page.right() - fold, page.top()),
+                    Pos2::new(page.right(), page.top() + fold),
+                    Pos2::new(page.right() - fold, page.top() + fold),
+                ],
+                Color32::from_gray(170),
+                Stroke::NONE,
+            ));
+            let mark = Rect::from_min_max(
+                Pos2::new(page.left(), page.bottom() - page.height() * 0.42),
+                Pos2::new(page.right(), page.bottom()),
+            );
+            let badge = |text: &str| {
+                painter.rect_filled(mark.shrink(size * 0.04), size * 0.05, color);
+                painter.text(
+                    mark.center(),
+                    egui::Align2::CENTER_CENTER,
+                    text,
+                    egui::FontId::proportional((size * 0.24).clamp(6.0, 22.0)),
+                    Color32::WHITE,
+                );
+            };
+            match kind {
+                "scene" => badge("SCN"),
+                "script" => badge("</>"),
+                "shader" => badge("FX"),
+                "audio" => badge("♪"),
+                "data" => badge("{ }"),
+                "material" => badge("MAT"),
+                "image" => {
+                    let area = page.shrink2(Vec2::new(page.width() * 0.14, page.height() * 0.2));
+                    painter.add(egui::Shape::convex_polygon(
+                        vec![
+                            area.left_bottom(),
+                            Pos2::new(
+                                area.left() + area.width() * 0.4,
+                                area.top() + area.height() * 0.35,
+                            ),
+                            Pos2::new(area.left() + area.width() * 0.7, area.bottom()),
+                        ],
+                        color,
+                        Stroke::NONE,
+                    ));
+                    painter.add(egui::Shape::convex_polygon(
+                        vec![
+                            Pos2::new(area.left() + area.width() * 0.45, area.bottom()),
+                            Pos2::new(
+                                area.left() + area.width() * 0.72,
+                                area.top() + area.height() * 0.55,
+                            ),
+                            area.right_bottom(),
+                        ],
+                        color.gamma_multiply(0.7),
+                        Stroke::NONE,
+                    ));
+                    painter.circle_filled(
+                        Pos2::new(
+                            area.right() - area.width() * 0.18,
+                            area.top() + area.height() * 0.15,
+                        ),
+                        area.width() * 0.1,
+                        Color32::from_rgb(240, 200, 90),
+                    );
+                }
+                _ => {
+                    for row in 0..3 {
+                        let y = page.top() + page.height() * (0.42 + row as f32 * 0.17);
+                        painter.line_segment(
+                            [
+                                Pos2::new(page.left() + page.width() * 0.18, y),
+                                Pos2::new(page.right() - page.width() * 0.18, y),
+                            ],
+                            Stroke::new(line.width * 0.7, Color32::from_gray(140)),
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------- thumbnails
+
+const MAX_IMAGE_BYTES: u64 = 8 * 1024 * 1024;
+const MAX_TEXTURES: usize = 128;
+const PREVIEW_PIXELS: u32 = 256;
+const RECHECK: Duration = Duration::from_secs(2);
+
+type Stamp = (u64, Option<SystemTime>);
+
+struct Thumbnail {
+    texture: Option<egui::TextureHandle>,
+    stamp: Stamp,
+    checked: Instant,
+}
+
+struct Job {
+    path: String,
+    stamp: Stamp,
+    result: mpsc::Receiver<Option<egui::ColorImage>>,
+}
+
+#[derive(Default)]
+struct Thumbnails {
+    root: Option<PathBuf>,
+    entries: HashMap<String, Thumbnail>,
+    order: VecDeque<String>,
+    pending: Option<Job>,
+}
+
+fn stamp(root: &Path, path: &str) -> Option<Stamp> {
+    let target = crate::authoring::files::resolve(root, path, false).ok()?;
+    let meta = target.metadata().ok()?;
+    meta.is_file().then(|| (meta.len(), meta.modified().ok()))
+}
+
+fn decode(root: &Path, path: &str) -> Option<egui::ColorImage> {
+    let format = match path.rsplit_once('.')?.1.to_ascii_lowercase().as_str() {
+        "png" => image::ImageFormat::Png,
+        "jpg" | "jpeg" => image::ImageFormat::Jpeg,
+        "ppm" | "pnm" => image::ImageFormat::Pnm,
+        _ => return None,
+    };
+    let target = crate::authoring::files::resolve(root, path, false).ok()?;
+    let file = std::fs::File::open(target).ok()?;
+    if file.metadata().ok()?.len() > MAX_IMAGE_BYTES {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_IMAGE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    let mut reader = image::ImageReader::with_format(Cursor::new(bytes), format);
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(8192);
+    limits.max_image_height = Some(8192);
+    limits.max_alloc = Some(128 * 1024 * 1024);
+    reader.limits(limits);
+    let rgba = reader
+        .decode()
+        .ok()?
+        .thumbnail(PREVIEW_PIXELS, PREVIEW_PIXELS)
+        .to_rgba8();
+    Some(egui::ColorImage::from_rgba_unmultiplied(
+        [rgba.width() as usize, rgba.height() as usize],
+        rgba.as_raw(),
+    ))
+}
+
+impl Thumbnails {
+    fn poll(&mut self, ctx: &egui::Context) {
+        let Some(job) = &self.pending else {
+            return;
+        };
+        let image = match job.result.try_recv() {
+            Ok(image) => image,
+            Err(mpsc::TryRecvError::Empty) => {
+                ctx.request_repaint_after(Duration::from_millis(30));
+                return;
+            }
+            Err(mpsc::TryRecvError::Disconnected) => None,
+        };
+        let Some(job) = self.pending.take() else {
+            return;
+        };
+        let texture = image.map(|image| {
+            ctx.load_texture(
+                format!("axiom-preview:{}", job.path),
+                image,
+                egui::TextureOptions::LINEAR,
+            )
+        });
+        if self.entries.len() >= MAX_TEXTURES {
+            if let Some(old) = self.order.pop_front() {
+                self.entries.remove(&old);
+            }
+        }
+        self.order.retain(|path| path != &job.path);
+        self.order.push_back(job.path.clone());
+        self.entries.insert(
+            job.path,
+            Thumbnail {
+                texture,
+                stamp: job.stamp,
+                checked: Instant::now(),
+            },
+        );
+        ctx.request_repaint();
+    }
+
+    fn get(&mut self, ctx: &egui::Context, path: &str) -> Option<egui::TextureHandle> {
+        let root = asset_root()?;
+        if self.root.as_ref() != Some(&root) {
+            self.entries.clear();
+            self.order.clear();
+            self.root = Some(root.clone());
+        }
+        self.poll(ctx);
+        if let Some(entry) = self.entries.get_mut(path) {
+            if entry.checked.elapsed() < RECHECK {
+                return entry.texture.clone();
+            }
+            entry.checked = Instant::now();
+            if stamp(&root, path) == Some(entry.stamp) {
+                return entry.texture.clone();
+            }
+        }
+        let current = self
+            .entries
+            .get(path)
+            .and_then(|entry| entry.texture.clone());
+        if self.pending.is_none() {
+            let stamp = stamp(&root, path)?;
+            let (sender, receiver) = mpsc::channel();
+            let worker = ctx.clone();
+            let owned = path.to_owned();
+            let started = std::thread::Builder::new()
+                .name("axiom-preview".into())
+                .spawn(move || {
+                    let _ = sender.send(decode(&root, &owned));
+                    worker.request_repaint();
+                });
+            if started.is_ok() {
+                self.pending = Some(Job {
+                    path: path.to_owned(),
+                    stamp,
+                    result: receiver,
+                });
+            }
+        } else {
+            ctx.request_repaint_after(Duration::from_millis(30));
+        }
+        current
+    }
+}
+
+/// Preview texture of a project image, decoded off the UI thread. Each
+/// egui context (detached windows) has its own cache.
+fn preview(ctx: &egui::Context, path: &str) -> Option<egui::TextureHandle> {
+    let cache = ctx.data_mut(|data| {
+        data.get_temp_mut_or_default::<Arc<Mutex<Thumbnails>>>(egui::Id::new("axiom_previews"))
+            .clone()
+    });
+    let mut cache = cache
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    cache.get(ctx, path)
+}
+
+fn paint_texture(painter: &egui::Painter, rect: Rect, texture: &egui::TextureHandle) {
+    let size = texture.size_vec2();
+    let scale = (rect.width() / size.x).min(rect.height() / size.y);
+    painter.image(
+        texture.id(),
+        Rect::from_center_size(rect.center(), size * scale),
+        Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+        Color32::WHITE,
+    );
+}
+
+/// `Ui::Image`: a project image preview.
+pub(crate) fn image(ui: &mut egui::Ui, path: &str, size: f32) {
+    let size = size.clamp(16.0, 1024.0);
+    match preview(ui.ctx(), path) {
+        Some(texture) => {
+            let natural = texture.size_vec2();
+            let scale = (size / natural.x.max(natural.y)).min(4.0);
+            let (rect, _) = ui.allocate_exact_size(natural * scale, Sense::hover());
+            paint_texture(ui.painter(), rect, &texture);
+        }
+        None => {
+            let (rect, _) = ui.allocate_exact_size(Vec2::splat(size.min(96.0)), Sense::hover());
+            paint_icon(ui.painter(), rect, "image", ui.visuals());
+        }
+    }
+}
+
+// --------------------------------------------------------- simple ones
+
+/// `Ui::Split`: two panes with a draggable divider filling the height.
+pub(crate) fn split(
+    ui: &mut egui::Ui,
+    id: &str,
+    width: f32,
+    left: impl FnOnce(&mut egui::Ui),
+    right: impl FnOnce(&mut egui::Ui),
+) {
+    let memory = ui.id().with(("wasm_split", id));
+    let available = ui.available_size();
+    let height = available.y.max(80.0);
+    let stored = ui.data(|data| data.get_temp::<f32>(memory));
+    let width = stored
+        .unwrap_or(width)
+        .clamp(60.0, (available.x - 120.0).max(60.0));
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        ui.allocate_ui_with_layout(
+            Vec2::new(width, height),
+            egui::Layout::top_down(egui::Align::Min),
+            |ui| {
+                ui.set_min_size(Vec2::new(width, height));
+                ui.set_max_width(width);
+                egui::ScrollArea::both()
+                    .id_salt(memory.with("left"))
+                    .auto_shrink([false, false])
+                    .drag_to_scroll(false)
+                    .show(ui, left);
+            },
+        );
+        let (rect, response) = ui.allocate_exact_size(Vec2::new(6.0, height), Sense::drag());
+        let color = if response.hovered() || response.dragged() {
+            ui.visuals().widgets.hovered.bg_stroke.color
+        } else {
+            ui.visuals().widgets.noninteractive.bg_stroke.color
+        };
+        ui.painter()
+            .vline(rect.center().x, rect.y_range(), Stroke::new(1.0_f32, color));
+        let response = response.on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
+        if response.dragged() {
+            let width = width + response.drag_delta().x;
+            ui.data_mut(|data| data.insert_temp(memory, width));
+        }
+        ui.allocate_ui_with_layout(
+            Vec2::new(ui.available_width(), height),
+            egui::Layout::top_down(egui::Align::Min),
+            |ui| {
+                ui.set_min_size(Vec2::new(ui.available_width(), height));
+                egui::Frame::NONE
+                    .inner_margin(egui::Margin {
+                        left: 6,
+                        top: 2,
+                        ..Default::default()
+                    })
+                    .show(ui, |ui| {
+                        ui.set_min_size(Vec2::new(ui.available_width(), height - 2.0));
+                        right(ui);
+                    });
+            },
+        );
+    });
+}
+
+/// `Ui::Breadcrumbs`.
+pub(crate) fn breadcrumbs(
+    ui: &mut egui::Ui,
+    items: &[Crumb],
+    action: &str,
+    key: &PanelKey,
+    events: &mut Vec<Event>,
+) {
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 2.0;
+        let last = items.len().saturating_sub(1);
+        for (index, item) in items.iter().take(64).enumerate() {
+            if index > 0 {
+                ui.weak("›");
+            }
+            let text = if index == last {
+                egui::RichText::new(&item.label).strong()
+            } else {
+                egui::RichText::new(&item.label)
+            };
+            if ui.add(egui::Button::new(text).frame(false)).clicked() {
+                push(
+                    events,
+                    key,
+                    action.to_owned(),
+                    Value::String(item.id.clone()),
+                );
+            }
+        }
+    });
+}
+
+/// `Ui::Menu`: a drop-down button.
+pub(crate) fn menu(
+    ui: &mut egui::Ui,
+    text: &str,
+    items: &[MenuItem],
+    key: &PanelKey,
+    events: &mut Vec<Event>,
+) {
+    ui.menu_button(text, |ui| {
+        for item in items.iter().take(64) {
+            if ui.button(&item.label).clicked() {
+                push(events, key, item.action.clone(), Value::Null);
+                ui.close_menu();
+            }
+        }
+    });
+}
+
+// --------------------------------------------------------------- trees
+
+fn tree_send(events: &mut Vec<Event>, key: &PanelKey, tree: &str, action: TreeAction) {
+    let (name, value) = action.to_event(tree);
+    push(events, key, name, value);
+}
+
+fn tree_drop(
+    events: &mut Vec<Event>,
+    key: &PanelKey,
+    tree: &Tree,
+    payload: &ItemDrag,
+    target: Option<&str>,
+) {
+    match accept(payload, key, &tree.id, &tree.accept) {
+        Some(Dropped::Move(id)) if target != Some(id.as_str()) => tree_send(
+            events,
+            key,
+            &tree.id,
+            TreeAction::Move {
+                id,
+                parent: target.map(str::to_owned),
+            },
+        ),
+        Some(Dropped::Drop { source, item }) => tree_send(
+            events,
+            key,
+            &tree.id,
+            TreeAction::Drop {
+                id: target.map(str::to_owned),
+                source,
+                item,
+            },
+        ),
+        _ => {}
+    }
+}
+
+/// `Ui::Tree`: rows with expand arrows, icons, selection, drag and drop,
+/// a context menu and the Delete key.
+pub(crate) fn tree(ui: &mut egui::Ui, tree: &Tree, key: &PanelKey, events: &mut Vec<Event>) {
+    let background = ui.interact(
+        ui.max_rect(),
+        ui.id().with(("wasm_tree_background", &tree.id)),
+        Sense::click(),
+    );
+    if let Some(root) = &tree.root {
+        let (_, dropped) = ui.dnd_drop_zone::<ItemDrag, _>(
+            egui::Frame::group(ui.style()).inner_margin(egui::Margin::same(3)),
+            |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.label(root);
+            },
+        );
+        if let Some(payload) = dropped {
+            tree_drop(events, key, tree, &payload, None);
+        }
+    }
+    let visuals = ui.visuals().clone();
+    for row in tree.rows.iter().take(MAX_ITEMS) {
+        let selected = tree.selected.as_deref() == Some(row.id.as_str());
+        let height = 22.0;
+        let (rect, response) = ui.allocate_exact_size(
+            Vec2::new(ui.available_width().max(80.0), height),
+            Sense::click_and_drag(),
+        );
+        let row_id = ui.id().with(("wasm_tree_row", &tree.id, &row.id));
+        if !ui.is_rect_visible(rect) {
+            continue;
+        }
+        let hovered_drop = response
+            .dnd_hover_payload::<ItemDrag>()
+            .is_some_and(|payload| accept(&payload, key, &tree.id, &tree.accept).is_some());
+        let fill = if selected {
+            visuals.selection.bg_fill
+        } else if hovered_drop || response.hovered() {
+            visuals.widgets.hovered.weak_bg_fill
+        } else {
+            Color32::TRANSPARENT
+        };
+        ui.painter().rect_filled(rect, 3.0, fill);
+        if hovered_drop {
+            ui.painter().rect_stroke(
+                rect,
+                3.0,
+                visuals.selection.stroke,
+                egui::StrokeKind::Inside,
+            );
+        }
+        let mut x = rect.left() + 4.0 + row.depth.min(64) as f32 * 14.0;
+        if row.expandable {
+            let arrow =
+                Rect::from_center_size(Pos2::new(x + 7.0, rect.center().y), Vec2::splat(14.0));
+            let arrow_response = ui.interact(arrow, row_id.with("arrow"), Sense::click());
+            let color = if arrow_response.hovered() {
+                visuals.strong_text_color()
+            } else {
+                visuals.weak_text_color()
+            };
+            let c = arrow.center();
+            let points = if row.expanded {
+                vec![
+                    Pos2::new(c.x - 4.0, c.y - 2.0),
+                    Pos2::new(c.x + 4.0, c.y - 2.0),
+                    Pos2::new(c.x, c.y + 3.0),
+                ]
+            } else {
+                vec![
+                    Pos2::new(c.x - 2.0, c.y - 4.0),
+                    Pos2::new(c.x + 3.0, c.y),
+                    Pos2::new(c.x - 2.0, c.y + 4.0),
+                ]
+            };
+            ui.painter()
+                .add(egui::Shape::convex_polygon(points, color, Stroke::NONE));
+            if arrow_response.clicked() {
+                tree_send(events, key, &tree.id, TreeAction::Toggle(row.id.clone()));
+            }
+        }
+        x += 16.0;
+        if !row.icon.is_empty() {
+            paint_icon(
+                ui.painter(),
+                Rect::from_center_size(Pos2::new(x + 8.0, rect.center().y), Vec2::splat(16.0)),
+                &row.icon,
+                &visuals,
+            );
+            x += 20.0;
+        }
+        let text_color = if selected {
+            visuals.selection.stroke.color
+        } else {
+            visuals.text_color()
+        };
+        ui.painter().with_clip_rect(rect).text(
+            Pos2::new(x, rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            &row.label,
+            egui::FontId::proportional(13.0),
+            text_color,
+        );
+        if response.clicked() {
+            ui.memory_mut(|memory| memory.request_focus(row_id));
+            tree_send(
+                events,
+                key,
+                &tree.id,
+                TreeAction::Select(Some(row.id.clone())),
+            );
+        }
+        if response.double_clicked() && row.expandable {
+            tree_send(events, key, &tree.id, TreeAction::Toggle(row.id.clone()));
+        }
+        if row.draggable {
+            response.dnd_set_drag_payload(ItemDrag {
+                namespace: key.namespace.clone(),
+                source: tree.id.clone(),
+                id: row.id.clone(),
+                label: row.label.clone(),
+                icon: row.icon.clone(),
+                asset: None,
+            });
+        }
+        if let Some(payload) = response.dnd_release_payload::<ItemDrag>() {
+            tree_drop(events, key, tree, &payload, Some(&row.id));
+        }
+        if !tree.menu.is_empty() {
+            response.context_menu(|ui| {
+                for item in &tree.menu {
+                    if ui.button(&item.label).clicked() {
+                        tree_send(
+                            events,
+                            key,
+                            &tree.id,
+                            TreeAction::Menu {
+                                action: item.action.clone(),
+                                id: Some(row.id.clone()),
+                            },
+                        );
+                        ui.close_menu();
+                    }
+                }
+            });
+        }
+        if selected
+            && ui.memory(|memory| memory.has_focus(row_id))
+            && ui.input(|input| input.key_pressed(egui::Key::Delete))
+        {
+            tree_send(events, key, &tree.id, TreeAction::Delete(row.id.clone()));
+        }
+    }
+    if tree.menu.iter().any(|item| !item.item_only) {
+        background.context_menu(|ui| {
+            for item in tree.menu.iter().filter(|item| !item.item_only) {
+                if ui.button(&item.label).clicked() {
+                    tree_send(
+                        events,
+                        key,
+                        &tree.id,
+                        TreeAction::Menu {
+                            action: item.action.clone(),
+                            id: None,
+                        },
+                    );
+                    ui.close_menu();
+                }
+            }
+        });
+    }
+    paint_drag_preview(ui.ctx());
+}
+
+// -------------------------------------------------------------- assets
+
+/// Inline rename and plugin rename requests of one asset browser.
+#[derive(Clone, Default)]
+struct AssetsState {
+    /// (item, edited text, whether the editor got focus yet)
+    editing: Option<(String, String, bool)>,
+    /// The plugin's last `renaming` request that was started.
+    started: Option<String>,
+}
+
+fn assets_send(events: &mut Vec<Event>, key: &PanelKey, assets: &str, action: AssetsAction) {
+    let (name, value) = action.to_event(assets);
+    push(events, key, name, value);
+}
+
+struct ItemResponse {
+    response: egui::Response,
+    /// Rect of the label, where the inline rename editor goes.
+    label: Rect,
+}
+
+fn tile(
+    ui: &mut egui::Ui,
+    item: &AssetItem,
+    size: f32,
+    selected: bool,
+    drop_hover: bool,
+) -> ItemResponse {
+    let label_height = 30.0;
+    let (rect, response) = ui.allocate_exact_size(
+        Vec2::new(size + 12.0, size + label_height + 8.0),
+        Sense::click_and_drag(),
+    );
+    let icon = Rect::from_min_size(rect.min + Vec2::new(6.0, 4.0), Vec2::splat(size));
+    let label = Rect::from_min_max(
+        Pos2::new(rect.left() + 1.0, icon.bottom() + 2.0),
+        Pos2::new(rect.right() - 1.0, rect.bottom() - 2.0),
+    );
+    if ui.is_rect_visible(rect) {
+        let visuals = ui.visuals();
+        if response.hovered() || drop_hover {
+            ui.painter()
+                .rect_filled(rect, 4.0, visuals.widgets.hovered.weak_bg_fill);
+        }
+        if drop_hover {
+            ui.painter().rect_stroke(
+                rect,
+                4.0,
+                visuals.selection.stroke,
+                egui::StrokeKind::Inside,
+            );
+        }
+        if selected {
+            ui.painter().rect_filled(
+                icon.expand(3.0),
+                4.0,
+                visuals.selection.bg_fill.gamma_multiply(0.45),
+            );
+        }
+        let texture = item
+            .preview
+            .as_deref()
+            .and_then(|path| preview(ui.ctx(), path));
+        match texture {
+            Some(texture) => paint_texture(ui.painter(), icon.shrink(size * 0.06), &texture),
+            None => paint_icon(ui.painter(), icon, &item.icon, visuals),
+        }
+        let font = egui::FontId::proportional(12.0);
+        let color = if selected {
+            visuals.selection.stroke.color
+        } else {
+            visuals.text_color()
+        };
+        let mut job = egui::text::LayoutJob::simple(item.label.clone(), font, color, label.width());
+        job.wrap.max_rows = 2;
+        job.wrap.break_anywhere = true;
+        job.halign = egui::Align::Center;
+        let galley = ui.painter().layout_job(job);
+        let text_rect = Rect::from_center_size(
+            Pos2::new(label.center().x, label.top() + galley.size().y / 2.0 + 1.0),
+            galley.size() + Vec2::new(8.0, 2.0),
+        );
+        if selected {
+            ui.painter()
+                .rect_filled(text_rect, 3.0, visuals.selection.bg_fill);
+        }
+        ui.painter().galley(
+            Pos2::new(label.center().x, text_rect.top() + 1.0),
+            galley,
+            color,
+        );
+    }
+    ItemResponse { response, label }
+}
+
+fn list_row(ui: &mut egui::Ui, item: &AssetItem, selected: bool, drop_hover: bool) -> ItemResponse {
+    let (rect, response) = ui.allocate_exact_size(
+        Vec2::new(ui.available_width().max(120.0), 22.0),
+        Sense::click_and_drag(),
+    );
+    let label = Rect::from_min_max(
+        Pos2::new(rect.left() + 26.0, rect.top()),
+        Pos2::new(rect.left() + (rect.width() * 0.6).max(140.0), rect.bottom()),
+    );
+    if ui.is_rect_visible(rect) {
+        let visuals = ui.visuals();
+        let fill = if selected {
+            visuals.selection.bg_fill
+        } else if response.hovered() || drop_hover {
+            visuals.widgets.hovered.weak_bg_fill
+        } else {
+            Color32::TRANSPARENT
+        };
+        ui.painter().rect_filled(rect, 3.0, fill);
+        if drop_hover {
+            ui.painter().rect_stroke(
+                rect,
+                3.0,
+                visuals.selection.stroke,
+                egui::StrokeKind::Inside,
+            );
+        }
+        let icon = Rect::from_center_size(
+            Pos2::new(rect.left() + 12.0, rect.center().y),
+            Vec2::splat(18.0),
+        );
+        match item
+            .preview
+            .as_deref()
+            .and_then(|path| preview(ui.ctx(), path))
+        {
+            Some(texture) => paint_texture(ui.painter(), icon, &texture),
+            None => paint_icon(ui.painter(), icon, &item.icon, visuals),
+        }
+        let color = if selected {
+            visuals.selection.stroke.color
+        } else {
+            visuals.text_color()
+        };
+        let painter = ui.painter().with_clip_rect(rect);
+        painter.text(
+            Pos2::new(label.left(), rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            &item.label,
+            egui::FontId::proportional(13.0),
+            color,
+        );
+        if !item.detail.is_empty() {
+            painter.text(
+                Pos2::new(rect.right() - 8.0, rect.center().y),
+                egui::Align2::RIGHT_CENTER,
+                &item.detail,
+                egui::FontId::proportional(12.0),
+                if selected {
+                    color.gamma_multiply(0.75)
+                } else {
+                    visuals.weak_text_color()
+                },
+            );
+        }
+    }
+    ItemResponse { response, label }
+}
+
+/// The inline rename editor; returns the finished edit.
+fn rename_editor(
+    ui: &mut egui::Ui,
+    rect: Rect,
+    id: egui::Id,
+    state: &mut (String, String, bool),
+) -> Option<bool> {
+    let edit_id = id.with(("rename", &state.0));
+    let mut child = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(Rect::from_min_size(rect.min, Vec2::new(rect.width(), 20.0)))
+            .layout(egui::Layout::top_down(egui::Align::Min)),
+    );
+    let output = egui::TextEdit::singleline(&mut state.1)
+        .id(edit_id)
+        .desired_width(rect.width())
+        .font(egui::FontId::proportional(12.0))
+        .show(&mut child);
+    if !state.2 {
+        state.2 = true;
+        output.response.request_focus();
+        let mut text_state = output.state.clone();
+        text_state
+            .cursor
+            .set_char_range(Some(egui::text::CCursorRange::two(
+                egui::text::CCursor::new(0),
+                egui::text::CCursor::new(state.1.chars().count()),
+            )));
+        text_state.store(ui.ctx(), edit_id);
+        return None;
+    }
+    if output.response.lost_focus() {
+        let cancelled = ui.input(|input| input.key_pressed(egui::Key::Escape));
+        return Some(!cancelled);
+    }
+    None
+}
+
+/// `Ui::Assets`: the asset browser.
+pub(crate) fn assets(ui: &mut egui::Ui, assets: &Assets, key: &PanelKey, events: &mut Vec<Event>) {
+    let id = ui.id().with(("wasm_assets", &assets.id));
+    let mut state = ui
+        .data(|data| data.get_temp::<AssetsState>(id))
+        .unwrap_or_default();
+    match &assets.renaming {
+        Some(target) if state.started.as_ref() != Some(target) => {
+            state.started = Some(target.clone());
+            if let Some(item) = assets.items.iter().find(|item| &item.id == target) {
+                state.editing = Some((item.id.clone(), item.label.clone(), false));
+            }
+        }
+        None => state.started = None,
+        _ => {}
+    }
+    let items = &assets.items[..assets.items.len().min(MAX_ITEMS)];
+    let footer = if assets.footer.is_empty() { 0.0 } else { 22.0 };
+    let height = (ui.available_height() - footer).max(60.0);
+    let focused = ui.memory(|memory| memory.has_focus(id));
+    let mut clicked_any = false;
+    egui::ScrollArea::vertical()
+        .id_salt(id.with("scroll"))
+        .max_height(height)
+        .auto_shrink([false, false])
+        .drag_to_scroll(false)
+        .show(ui, |ui| {
+            ui.set_min_height(height);
+            let background = ui.interact(ui.max_rect(), id.with("background"), Sense::click());
+            if items.is_empty() && !assets.empty.is_empty() {
+                ui.add_space(12.0);
+                ui.vertical_centered(|ui| ui.weak(&assets.empty));
+            }
+            let size = assets.size.clamp(32.0, 192.0);
+            let cell = size + 12.0 + ui.spacing().item_spacing.x;
+            let columns = match assets.view {
+                AssetView::Grid => ((ui.available_width() + ui.spacing().item_spacing.x) / cell)
+                    .floor()
+                    .max(1.0) as usize,
+                AssetView::List => 1,
+            };
+            let mut index = 0;
+            while index < items.len() {
+                let row = &items[index..(index + columns).min(items.len())];
+                let mut draw = |ui: &mut egui::Ui| {
+                    for item in row {
+                        let selected = assets.selected.as_deref() == Some(item.id.as_str());
+                        let payload = egui::DragAndDrop::payload::<ItemDrag>(ui.ctx());
+                        let accepted = item.folder
+                            && payload.as_deref().is_some_and(|payload| {
+                                payload.id != item.id
+                                    && accept(payload, key, &assets.id, &assets.accept).is_some()
+                            });
+                        let mut shown = match assets.view {
+                            AssetView::Grid => tile(ui, item, size, selected, false),
+                            AssetView::List => list_row(ui, item, selected, false),
+                        };
+                        let drop_hover = accepted && shown.response.contains_pointer();
+                        if drop_hover {
+                            ui.painter().rect_stroke(
+                                shown.response.rect,
+                                4.0,
+                                ui.visuals().selection.stroke,
+                                egui::StrokeKind::Inside,
+                            );
+                        }
+                        let response = &mut shown.response;
+                        if response.clicked() || response.secondary_clicked() {
+                            clicked_any = true;
+                            ui.memory_mut(|memory| memory.request_focus(id));
+                            if !selected {
+                                assets_send(
+                                    events,
+                                    key,
+                                    &assets.id,
+                                    AssetsAction::Select(Some(item.id.clone())),
+                                );
+                            }
+                        }
+                        if response.double_clicked() {
+                            assets_send(
+                                events,
+                                key,
+                                &assets.id,
+                                AssetsAction::Open(item.id.clone()),
+                            );
+                        }
+                        if item.draggable {
+                            response.dnd_set_drag_payload(ItemDrag {
+                                namespace: key.namespace.clone(),
+                                source: assets.id.clone(),
+                                id: item.id.clone(),
+                                label: item.label.clone(),
+                                icon: item.icon.clone(),
+                                asset: item.asset.clone(),
+                            });
+                        }
+                        if item.folder {
+                            if let Some(payload) = response.dnd_release_payload::<ItemDrag>() {
+                                match accept(&payload, key, &assets.id, &assets.accept) {
+                                    Some(Dropped::Move(moved)) if moved != item.id => assets_send(
+                                        events,
+                                        key,
+                                        &assets.id,
+                                        AssetsAction::Move {
+                                            id: moved,
+                                            to: item.id.clone(),
+                                        },
+                                    ),
+                                    Some(Dropped::Drop {
+                                        source,
+                                        item: dropped,
+                                    }) => assets_send(
+                                        events,
+                                        key,
+                                        &assets.id,
+                                        AssetsAction::Drop {
+                                            to: item.id.clone(),
+                                            source,
+                                            item: dropped,
+                                        },
+                                    ),
+                                    _ => {}
+                                }
+                            }
+                        }
+                        if !item.detail.is_empty() && assets.view == AssetView::Grid {
+                            *response = response
+                                .clone()
+                                .on_hover_text(format!("{}\n{}", item.label, item.detail));
+                        }
+                        if !assets.menu.is_empty() {
+                            response.context_menu(|ui| {
+                                for entry in &assets.menu {
+                                    if ui.button(&entry.label).clicked() {
+                                        assets_send(
+                                            events,
+                                            key,
+                                            &assets.id,
+                                            AssetsAction::Menu {
+                                                action: entry.action.clone(),
+                                                id: Some(item.id.clone()),
+                                            },
+                                        );
+                                        ui.close_menu();
+                                    }
+                                }
+                                ui.separator();
+                                if ui.button("Копировать путь").clicked() {
+                                    ui.ctx().copy_text(
+                                        item.asset.clone().unwrap_or_else(|| item.id.clone()),
+                                    );
+                                    ui.close_menu();
+                                }
+                            });
+                        }
+                        if let Some(editing) = state
+                            .editing
+                            .as_mut()
+                            .filter(|(target, _, _)| target == &item.id)
+                        {
+                            if let Some(commit) = rename_editor(ui, shown.label, id, editing) {
+                                let (target, name, _) = editing.clone();
+                                let action = if commit
+                                    && name.trim() != item.label
+                                    && !name.trim().is_empty()
+                                {
+                                    AssetsAction::Rename {
+                                        id: target,
+                                        name: name.trim().to_owned(),
+                                    }
+                                } else {
+                                    AssetsAction::RenameCancel(target)
+                                };
+                                assets_send(events, key, &assets.id, action);
+                                state.editing = None;
+                                ui.memory_mut(|memory| memory.request_focus(id));
+                            }
+                        }
+                    }
+                };
+                match assets.view {
+                    AssetView::Grid => {
+                        ui.horizontal(|ui| draw(ui));
+                    }
+                    AssetView::List => draw(ui),
+                }
+                index += columns;
+            }
+            if background.clicked() && !clicked_any {
+                ui.memory_mut(|memory| memory.request_focus(id));
+                if assets.selected.is_some() {
+                    assets_send(events, key, &assets.id, AssetsAction::Select(None));
+                }
+            }
+            if assets.menu.iter().any(|item| !item.item_only) {
+                background.context_menu(|ui| {
+                    for entry in assets.menu.iter().filter(|item| !item.item_only) {
+                        if ui.button(&entry.label).clicked() {
+                            assets_send(
+                                events,
+                                key,
+                                &assets.id,
+                                AssetsAction::Menu {
+                                    action: entry.action.clone(),
+                                    id: None,
+                                },
+                            );
+                            ui.close_menu();
+                        }
+                    }
+                });
+            }
+            // Keyboard: arrows move the selection; Enter opens; F2 renames;
+            // Delete deletes; Ctrl+D duplicates.
+            if focused && state.editing.is_none() {
+                ui.memory_mut(|memory| {
+                    memory.set_focus_lock_filter(
+                        id,
+                        egui::EventFilter {
+                            horizontal_arrows: true,
+                            vertical_arrows: true,
+                            ..Default::default()
+                        },
+                    )
+                });
+                let position = assets
+                    .selected
+                    .as_ref()
+                    .and_then(|selected| items.iter().position(|item| &item.id == selected));
+                let (step, open, rename, delete, duplicate) = ui.input(|input| {
+                    let step: isize = if input.key_pressed(egui::Key::ArrowRight) {
+                        1
+                    } else if input.key_pressed(egui::Key::ArrowLeft) {
+                        -1
+                    } else if input.key_pressed(egui::Key::ArrowDown) {
+                        columns as isize
+                    } else if input.key_pressed(egui::Key::ArrowUp) {
+                        -(columns as isize)
+                    } else {
+                        0
+                    };
+                    (
+                        step,
+                        input.key_pressed(egui::Key::Enter),
+                        input.key_pressed(egui::Key::F2),
+                        input.key_pressed(egui::Key::Delete),
+                        input.modifiers.command && input.key_pressed(egui::Key::D),
+                    )
+                });
+                if step != 0 && !items.is_empty() {
+                    let next = match position {
+                        Some(current) => {
+                            (current as isize + step).clamp(0, items.len() as isize - 1) as usize
+                        }
+                        None => 0,
+                    };
+                    if Some(next) != position {
+                        assets_send(
+                            events,
+                            key,
+                            &assets.id,
+                            AssetsAction::Select(Some(items[next].id.clone())),
+                        );
+                    }
+                }
+                if let Some(item) = position.map(|index| &items[index]) {
+                    if open {
+                        assets_send(events, key, &assets.id, AssetsAction::Open(item.id.clone()));
+                    } else if rename {
+                        state.editing = Some((item.id.clone(), item.label.clone(), false));
+                    } else if delete {
+                        assets_send(
+                            events,
+                            key,
+                            &assets.id,
+                            AssetsAction::Delete(item.id.clone()),
+                        );
+                    } else if duplicate {
+                        assets_send(
+                            events,
+                            key,
+                            &assets.id,
+                            AssetsAction::Duplicate(item.id.clone()),
+                        );
+                    }
+                }
+            }
+        });
+    if !assets.footer.is_empty() {
+        ui.separator();
+        ui.horizontal(|ui| {
+            ui.add(egui::Label::new(egui::RichText::new(&assets.footer).small().weak()).truncate());
+        });
+    }
+    ui.data_mut(|data| data.insert_temp(id, state));
+    paint_drag_preview(ui.ctx());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn key(namespace: &str) -> PanelKey {
+        PanelKey {
+            namespace: namespace.into(),
+            id: "p".into(),
+        }
+    }
+
+    fn payload(namespace: &str, source: &str, asset: Option<&str>) -> ItemDrag {
+        ItemDrag {
+            namespace: namespace.into(),
+            source: source.into(),
+            id: "x".into(),
+            label: "x".into(),
+            icon: String::new(),
+            asset: asset.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn drops_follow_the_accept_list() {
+        let none: Vec<String> = Vec::new();
+        let folders = vec!["folders".to_string()];
+        let assets = vec![ASSET.to_string()];
+        assert!(matches!(
+            accept(&payload("a", "files", None), &key("a"), "files", &none),
+            Some(Dropped::Move(_))
+        ));
+        assert!(accept(&payload("a", "folders", None), &key("a"), "files", &none).is_none());
+        assert!(matches!(
+            accept(&payload("a", "folders", None), &key("a"), "files", &folders),
+            Some(Dropped::Drop { .. })
+        ));
+        // Another plugin's widget with the same id is not a move.
+        assert!(accept(&payload("b", "files", None), &key("a"), "files", &none).is_none());
+        assert!(accept(&payload("b", "files", None), &key("a"), "tree", &assets).is_none());
+        match accept(
+            &payload("b", "files", Some("S/a.rhai")),
+            &key("a"),
+            "tree",
+            &assets,
+        ) {
+            Some(Dropped::Drop { source, item }) => {
+                assert_eq!((source.as_str(), item.as_str()), (ASSET, "S/a.rhai"));
+            }
+            _ => panic!("asset drop expected"),
+        }
+    }
+
+    #[test]
+    fn previews_stay_inside_the_root() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../testdata")
+            .canonicalize()
+            .unwrap();
+        assert!(decode(&root, "missing.png").is_none());
+        assert!(decode(&root, "../README.md").is_none());
+        assert!(decode(&root, "demo.json").is_none());
+        assert!(stamp(&root, "../Cargo.toml").is_none());
+    }
+}

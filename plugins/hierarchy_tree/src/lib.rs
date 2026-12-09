@@ -59,12 +59,8 @@ impl Hierarchy {
             }
             let kids = children.get(&Some(node.id));
             let expanded = !self.collapsed.contains(&node.id);
-            let label = if node.camera {
-                format!("Camera · {}", node.name)
-            } else {
-                node.name.clone()
-            };
-            let mut row = TreeRow::new(node.id.to_string(), label, depth);
+            let icon = if node.camera { "camera" } else { "object" };
+            let mut row = TreeRow::new(node.id.to_string(), node.name.clone(), depth).icon(icon);
             if kids.is_some() {
                 row = row.expandable(expanded);
             }
@@ -91,6 +87,8 @@ impl Hierarchy {
                 MenuItem::new("Добавить объект", "add", false),
                 MenuItem::new("Удалить", "delete", true),
             ],
+            // Scripts dragged from the Project browser attach to objects.
+            accept: vec![axiom_plugin_sdk::ui::ASSET.into()],
         })];
         if let Some(node) = snapshot
             .selected
@@ -152,6 +150,18 @@ impl Hierarchy {
                     host::call("project_session.request_delete", json!({"id": id(&node)?}))
                         .map(|_| ())
                 }
+                TreeAction::Drop {
+                    id: Some(node),
+                    item,
+                    ..
+                } if item.ends_with(".rhai") => host::call(
+                    "project_session.attach_script",
+                    json!({"id": id(&node)?, "path": item}),
+                )
+                .map(|_| ()),
+                TreeAction::Drop { item, .. } => Err(PluginError::invalid(format!(
+                    "drop a .rhai script onto an object to attach it ({item})"
+                ))),
             };
         }
         if let Some(node) = event.action.strip_prefix("rename/") {
@@ -255,7 +265,7 @@ mod tests {
                 json!({"panel": "hierarchy", "context": snapshot()}),
             )
             .unwrap();
-        assert_eq!(labels(&panel), ["Car", "Wheel", "Camera · View"]);
+        assert_eq!(labels(&panel), ["Car", "Wheel", "View"]);
         assert_eq!(panel["children"][0]["rows"][1]["depth"], 1);
         assert_eq!(panel["children"][2]["action"], "rename/2");
 
@@ -272,7 +282,7 @@ mod tests {
                 json!({"panel": "hierarchy", "context": snapshot()}),
             )
             .unwrap();
-        assert_eq!(labels(&panel), ["Car", "Camera · View"]);
+        assert_eq!(labels(&panel), ["Car", "View"]);
 
         plugin
             .invoke(
@@ -301,7 +311,34 @@ mod tests {
                 }),
             )
             .unwrap();
+        plugin
+            .invoke(
+                "ui_event",
+                event(TreeAction::Drop {
+                    id: Some("2".into()),
+                    source: "asset".into(),
+                    item: "Scripts/spin.rhai".into(),
+                }),
+            )
+            .unwrap();
+        assert!(plugin
+            .invoke(
+                "ui_event",
+                event(TreeAction::Drop {
+                    id: Some("2".into()),
+                    source: "asset".into(),
+                    item: "sky.png".into(),
+                }),
+            )
+            .is_err());
         let calls = calls.borrow();
+        assert_eq!(
+            calls[4],
+            (
+                "project_session.attach_script".into(),
+                json!({"id": 2, "path": "Scripts/spin.rhai"})
+            )
+        );
         assert_eq!(
             calls[0],
             (
