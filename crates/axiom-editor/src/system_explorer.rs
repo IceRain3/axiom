@@ -76,13 +76,22 @@ struct Listing {
 
 pub(crate) fn material_resource_paths(root: &Path) -> Result<Vec<String>> {
     let listing = Listing::scan(root)?;
-    let mut paths: Vec<_> = listing.directories.values().flatten()
+    let mut paths: Vec<_> = listing
+        .directories
+        .values()
+        .flatten()
         .filter(|entry| !entry.directory)
         .filter_map(|entry| {
             let extension = entry.path.extension()?.to_str()?.to_ascii_lowercase();
-            if !matches!(extension.as_str(), "png" | "jpg" | "jpeg" | "ppm" | "pnm" | "wgsl") { return None; }
+            if !matches!(
+                extension.as_str(),
+                "png" | "jpg" | "jpeg" | "ppm" | "pnm" | "wgsl"
+            ) {
+                return None;
+            }
             Some(entry.path.to_str()?.replace('\\', "/"))
-        }).collect();
+        })
+        .collect();
     paths.sort();
     Ok(paths)
 }

@@ -7,9 +7,9 @@ use crate::system_colliders::ColliderDriver;
 use crate::system_explorer::ExplorerDriver;
 use crate::system_hierarchy::HierarchyDriver;
 use crate::system_inspector::InspectorDriver;
+use crate::system_materials::MaterialDriver;
 use crate::system_scene::SceneDriver;
 use crate::system_scripts::ScriptDriver;
-use crate::system_materials::MaterialDriver;
 use axiom_core::{
     Application, Composition, Error, Plugin, PluginContext, Provider, Requirement, Result, RoleInfo,
 };
@@ -244,9 +244,13 @@ impl ProjectSession {
             }
             ObjectType::Mesh(primitive) => {
                 let path = primitive.path().to_owned();
-                candidate.visual.materials.entry(path.clone()).or_insert_with(|| {
-                    axiom_assets::surfaces::SurfaceMaterial::default().settings()
-                });
+                candidate
+                    .visual
+                    .materials
+                    .entry(path.clone())
+                    .or_insert_with(|| {
+                        axiom_assets::surfaces::SurfaceMaterial::default().settings()
+                    });
                 Some(path)
             }
         };
@@ -349,7 +353,11 @@ impl ProjectSession {
     }
 
     pub fn new_material(&mut self, id: u32, name: String) -> Result<()> {
-        let candidate = self.project.stage_new_material(id, name, axiom_assets::surfaces::SurfaceMaterial::default())?;
+        let candidate = self.project.stage_new_material(
+            id,
+            name,
+            axiom_assets::surfaces::SurfaceMaterial::default(),
+        )?;
         candidate.validate_assets(&self.root)?;
         self.commit_component(candidate)
     }
@@ -360,7 +368,11 @@ impl ProjectSession {
         self.commit_component(candidate)
     }
 
-    pub fn edit_material(&mut self, name: &str, material: axiom_assets::surfaces::SurfaceMaterial) -> Result<()> {
+    pub fn edit_material(
+        &mut self,
+        name: &str,
+        material: axiom_assets::surfaces::SurfaceMaterial,
+    ) -> Result<()> {
         let candidate = self.project.stage_edit_material(name, material)?;
         if candidate.surfaces == self.project.surfaces {
             return Ok(());
@@ -675,7 +687,9 @@ pub fn build_with_authoring_plugins(
         ));
     }
     if engine.services().get::<MaterialDriver>().is_none() {
-        return Err(Error("materials provider did not register MaterialDriver".into()));
+        return Err(Error(
+            "materials provider did not register MaterialDriver".into(),
+        ));
     }
     Ok(Application::new(engine))
 }

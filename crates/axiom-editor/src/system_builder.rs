@@ -238,15 +238,24 @@ mod tests {
         use axiom_assets::surfaces::{SurfaceMaterial, SurfaceShader};
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
         let project = Project::load(&root.join("projects/orb-run.ascene")).unwrap();
-        let node = project.scene.nodes.iter().find(|node| node.asset.is_some()).unwrap().id;
+        let node = project
+            .scene
+            .nodes
+            .iter()
+            .find(|node| node.asset.is_some())
+            .unwrap()
+            .id;
         let material = SurfaceMaterial {
             shader: SurfaceShader::Custom,
             custom_shader: Some("shaders/toon.wgsl".into()),
             metallic_map: Some("textures/checker.ppm".into()),
             ..Default::default()
         };
-        let project = project.stage_new_material(node, "Toon".into(), material).unwrap();
-        let directory = std::env::temp_dir().join(format!("axiom-surface-package-{}", std::process::id()));
+        let project = project
+            .stage_new_material(node, "Toon".into(), material)
+            .unwrap();
+        let directory =
+            std::env::temp_dir().join(format!("axiom-surface-package-{}", std::process::id()));
         std::fs::create_dir(&directory).unwrap();
         let result = stage(&project, &root, &directory);
         assert!(directory.join("assets/shaders/toon.wgsl").is_file());

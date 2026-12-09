@@ -3,8 +3,8 @@
 
 pub mod builtin;
 pub mod catalog;
-pub mod surfaces;
 mod import;
+pub mod surfaces;
 
 #[cfg(feature = "gltf-import")]
 pub mod gltf_import;

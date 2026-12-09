@@ -2,9 +2,9 @@
 use super::{import, Asset, MaterialSettings, Mesh, NormalMap, PbrMaterial, Texture, MAX_ASSETS};
 use axiom_core::{Error, Result};
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path};
-use std::borrow::Cow;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -41,7 +41,11 @@ impl Default for SurfaceMaterial {
             metallic_map: None,
             roughness_map: None,
             tint: [1.0; 4],
-            pbr: PbrMaterial { metallic: 0.0, roughness: 0.5, emissive: [0.0; 3] },
+            pbr: PbrMaterial {
+                metallic: 0.0,
+                roughness: 0.5,
+                emissive: [0.0; 3],
+            },
             normal_strength: 1.0,
             normal_flip_y: false,
         }
@@ -49,8 +53,12 @@ impl Default for SurfaceMaterial {
 }
 
 pub fn validate_name(name: &str) -> Result<()> {
-    if name.is_empty() || name.len() > 80 || name.trim() != name
-        || name.chars().any(|c| c.is_control() || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|'))
+    if name.is_empty()
+        || name.len() > 80
+        || name.trim() != name
+        || name.chars().any(|c| {
+            c.is_control() || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
+        })
     {
         return Err(Error("invalid material name".into()));
     }
@@ -58,10 +66,16 @@ pub fn validate_name(name: &str) -> Result<()> {
 }
 
 pub fn validate_path(path: &str) -> Result<()> {
-    if path.is_empty() || path.len() > 256 || path.contains(['\\', ':', '\0'])
-        || Path::new(path).components().any(|part| !matches!(part, Component::Normal(_)))
+    if path.is_empty()
+        || path.len() > 256
+        || path.contains(['\\', ':', '\0'])
+        || Path::new(path)
+            .components()
+            .any(|part| !matches!(part, Component::Normal(_)))
     {
-        return Err(Error("material resource must be a relative asset path".into()));
+        return Err(Error(
+            "material resource must be a relative asset path".into(),
+        ));
     }
     Ok(())
 }
@@ -88,15 +102,27 @@ impl SurfaceMaterial {
     pub fn settings(&self) -> MaterialSettings {
         MaterialSettings {
             tint: self.tint,
-            pbr: matches!(self.shader, SurfaceShader::Standard | SurfaceShader::Custom).then_some(self.pbr),
-            normal_strength: if self.normal.is_some() { self.normal_strength } else { 0.0 },
+            pbr: matches!(self.shader, SurfaceShader::Standard | SurfaceShader::Custom)
+                .then_some(self.pbr),
+            normal_strength: if self.normal.is_some() {
+                self.normal_strength
+            } else {
+                0.0
+            },
             normal_flip_y: self.normal.is_some() && self.normal_flip_y,
         }
     }
 
     pub fn dependencies(&self) -> impl Iterator<Item = &str> {
-        [&self.albedo, &self.normal, &self.metallic_map, &self.roughness_map, &self.custom_shader]
-            .into_iter().filter_map(|path| path.as_deref())
+        [
+            &self.albedo,
+            &self.normal,
+            &self.metallic_map,
+            &self.roughness_map,
+            &self.custom_shader,
+        ]
+        .into_iter()
+        .filter_map(|path| path.as_deref())
     }
 
     pub fn validate(&self) -> Result<()> {
@@ -111,7 +137,11 @@ impl SurfaceMaterial {
         for path in self.dependencies() {
             validate_path(path)?;
         }
-        if self.custom_shader.as_ref().is_some_and(|path| !path.ends_with(".wgsl")) {
+        if self
+            .custom_shader
+            .as_ref()
+            .is_some_and(|path| !path.ends_with(".wgsl"))
+        {
             return Err(Error("expected a .wgsl shader extension".into()));
         }
         Ok(())
@@ -119,7 +149,11 @@ impl SurfaceMaterial {
 
     pub fn load_textures(&self, root: &Path) -> Result<SurfaceTextures> {
         self.validate()?;
-        let read = |path: &Option<String>| path.as_deref().map(|path| read_texture(root, path)).transpose();
+        let read = |path: &Option<String>| {
+            path.as_deref()
+                .map(|path| read_texture(root, path))
+                .transpose()
+        };
         Ok(SurfaceTextures {
             albedo: read(&self.albedo)?.unwrap_or_else(Texture::white),
             normal: read(&self.normal)?,
@@ -133,21 +167,33 @@ impl SurfaceMaterial {
         let textures = self.load_textures(root)?;
         let settings = self.settings();
         let asset = Asset {
-            mesh: Mesh { vertices: mesh_asset.mesh.vertices.clone(), indices: mesh_asset.mesh.indices.clone() },
+            mesh: Mesh {
+                vertices: mesh_asset.mesh.vertices.clone(),
+                indices: mesh_asset.mesh.indices.clone(),
+            },
             texture: textures.albedo,
             normal_texture: textures.normal,
             material: super::Manifest {
                 mesh: mesh_asset.material.mesh.clone(),
-                texture: self.albedo.clone().unwrap_or_else(|| "builtin-white".into()),
+                texture: self
+                    .albedo
+                    .clone()
+                    .unwrap_or_else(|| "builtin-white".into()),
                 tint: settings.tint,
                 pbr: settings.pbr,
                 normal_map: self.normal.as_ref().map(|texture| NormalMap {
-                    texture: texture.clone(), strength: self.normal_strength, flip_y: self.normal_flip_y,
+                    texture: texture.clone(),
+                    strength: self.normal_strength,
+                    flip_y: self.normal_flip_y,
                 }),
             },
         };
         asset.validate()?;
-        Ok(ResolvedSurface { asset, metallic: textures.metallic, roughness: textures.roughness })
+        Ok(ResolvedSurface {
+            asset,
+            metallic: textures.metallic,
+            roughness: textures.roughness,
+        })
     }
 }
 
@@ -177,7 +223,11 @@ impl MaterialLibrary {
             validate_name(name)?;
             material.validate()?;
         }
-        if self.assignments.values().any(|name| !self.materials.contains_key(name)) {
+        if self
+            .assignments
+            .values()
+            .any(|name| !self.materials.contains_key(name))
+        {
             return Err(Error("unknown assigned material".into()));
         }
         Ok(())
@@ -195,9 +245,15 @@ impl MaterialLibrary {
         }
     }
 
-    pub fn validate_batches<'a>(&self, base: usize, nodes: impl Iterator<Item = (u32, &'a str)>) -> Result<()> {
-        let variants: BTreeSet<_> = nodes.filter(|(id, _)| self.assignments.contains_key(id))
-            .map(|(id, path)| self.key(path, id).into_owned()).collect();
+    pub fn validate_batches<'a>(
+        &self,
+        base: usize,
+        nodes: impl Iterator<Item = (u32, &'a str)>,
+    ) -> Result<()> {
+        let variants: BTreeSet<_> = nodes
+            .filter(|(id, _)| self.assignments.contains_key(id))
+            .map(|(id, path)| self.key(path, id).into_owned())
+            .collect();
         if base + variants.len() > MAX_ASSETS {
             return Err(Error("mesh/material batch limit exceeded".into()));
         }
@@ -212,7 +268,11 @@ mod tests {
     fn surface_replaces_appearance_not_geometry() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
         let base = super::super::builtin::Primitive::Cube.asset().unwrap();
-        let material = SurfaceMaterial { tint: [0.3, 0.4, 0.5, 1.0], metallic_map: Some("textures/checker.ppm".into()), ..Default::default() };
+        let material = SurfaceMaterial {
+            tint: [0.3, 0.4, 0.5, 1.0],
+            metallic_map: Some("textures/checker.ppm".into()),
+            ..Default::default()
+        };
         let resolved = material.resolve(&root, &base).unwrap();
         assert_eq!(resolved.asset.mesh.indices, base.mesh.indices);
         assert_eq!(resolved.asset.mesh.vertices.len(), base.mesh.vertices.len());

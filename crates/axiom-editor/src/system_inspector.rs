@@ -2,8 +2,8 @@
 use crate::shell::{ProjectSession, PROJECT_REVISION, PROJECT_ROLE};
 use crate::system_camera::CameraDriver;
 use crate::system_colliders::ColliderDriver;
-use crate::system_scripts::ScriptDriver;
 use crate::system_materials::MaterialDriver;
+use crate::system_scripts::ScriptDriver;
 use axiom_core::{Plugin, PluginContext, Provider, Requirement, Result};
 
 pub const INSPECTOR_ROLE: &str = "inspector";

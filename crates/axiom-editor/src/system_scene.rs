@@ -274,7 +274,9 @@ impl Viewport {
         }
         let mut variants = BTreeMap::new();
         for (node, matrix) in scene.iter() {
-            if let (Some(path), Some(material)) = (node.asset.as_deref(), project.surfaces.for_node(node.id)) {
+            if let (Some(path), Some(material)) =
+                (node.asset.as_deref(), project.surfaces.for_node(node.id))
+            {
                 let key = project.surfaces.key(path, node.id).into_owned();
                 let variant = if let Some(variant) = variants.get(&key) {
                     *variant
@@ -285,10 +287,15 @@ impl Viewport {
                     let handle = self.renderer.upload_surface(&surface)?;
                     self.handles.push(handle);
                     self.renderer.set_material(handle, material.settings())?;
-                    if let Some(shader) = axiom_render::shader::surface_shader(session.root(), material)? {
+                    if let Some(shader) =
+                        axiom_render::shader::surface_shader(session.root(), material)?
+                    {
                         pollster::block_on(self.renderer.set_surface_shader(handle, &shader))?;
                     }
-                    let bounds = loaded.get(path).ok_or_else(|| Error("missing surface mesh".into()))?.2;
+                    let bounds = loaded
+                        .get(path)
+                        .ok_or_else(|| Error("missing surface mesh".into()))?
+                        .2;
                     let variant = (handle, material.tint, bounds);
                     variants.insert(key, variant);
                     variant
@@ -322,12 +329,14 @@ impl Viewport {
             }
             let (handle, color, bounds) = if let Some(variant) = self.node_surfaces.get(&node.id) {
                 *variant
-            } else { match node.asset.as_deref() {
-                Some(path) => *loaded
-                    .get(path)
-                    .ok_or_else(|| Error("missing scene mesh".into()))?,
-                None => (0, [0.76, 0.79, 0.84, 1.0], Bounds::CUBE),
-            }};
+            } else {
+                match node.asset.as_deref() {
+                    Some(path) => *loaded
+                        .get(path)
+                        .ok_or_else(|| Error("missing scene mesh".into()))?,
+                    None => (0, [0.76, 0.79, 0.84, 1.0], Bounds::CUBE),
+                }
+            };
             self.objects.push((node.id, *matrix, bounds));
             self.batches.entry(handle).or_default().push(Instance3d {
                 model: matrix.to_cols_array_2d(),
@@ -390,15 +399,18 @@ impl Viewport {
             if session.project().empty_nodes.contains(&object.node) {
                 continue;
             }
-            let (handle, tint) = if let Some(&(handle, tint, _)) = self.node_surfaces.get(&object.node) {
-                (handle, tint)
-            } else { match object.asset {
-                Some(path) => *self
-                    .asset_handles
-                    .get(path)
-                    .ok_or_else(|| Error("missing preview asset".into()))?,
-                None => (0, [1.0; 4]),
-            }};
+            let (handle, tint) =
+                if let Some(&(handle, tint, _)) = self.node_surfaces.get(&object.node) {
+                    (handle, tint)
+                } else {
+                    match object.asset {
+                        Some(path) => *self
+                            .asset_handles
+                            .get(path)
+                            .ok_or_else(|| Error("missing preview asset".into()))?,
+                        None => (0, [1.0; 4]),
+                    }
+                };
             let color = std::array::from_fn(|i| object.tint[i] * tint[i]);
             self.batches.entry(handle).or_default().push(Instance3d {
                 model: object.matrix.to_cols_array_2d(),
