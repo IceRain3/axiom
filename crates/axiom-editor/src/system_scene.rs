@@ -392,15 +392,20 @@ impl SceneView for Viewport {
             if self.preview.is_some() {
                 if ui.button("Stop").clicked() {
                     self.stop_preview(session);
+                    ui.ctx().request_repaint();
                 }
                 if let Some(preview) = &self.preview {
                     let game = preview.runtime.game();
-                    ui.label(format!(
-                        "{}/{}{}",
-                        game.score(),
-                        game.target(),
-                        if game.won() { " — Victory" } else { "" }
-                    ));
+                    if game.native_mode() {
+                        ui.label("Playing");
+                    } else {
+                        ui.label(format!(
+                            "{}/{}{}",
+                            game.score(),
+                            game.target(),
+                            if game.won() { " — Victory" } else { "" }
+                        ));
+                    }
                 }
             } else {
                 ui.checkbox(&mut self.grid, "Grid");
@@ -416,6 +421,7 @@ impl SceneView for Viewport {
                         Ok(()) => {
                             self.error.clear();
                             started = true;
+                            ui.ctx().request_repaint();
                         }
                         Err(error) => self.error = error.to_string(),
                     }

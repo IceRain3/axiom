@@ -232,15 +232,14 @@ impl Project {
         Ok(assets)
     }
 
-    /// The generic player and editor preview support the serialized rule
-    /// formats. Native game code requires an explicitly linked host.
+    /// The generic player and editor preview support rule-free scenes and
+    /// serialized rules v1/v2. Explicit native games require a linked host.
     pub fn start_portable_game(&self, root: &Path) -> Result<GameRuntime> {
         match self.rules.as_ref().map(|rules| rules.version) {
-            Some(1 | 2) => self.start_game(root),
+            None | Some(1 | 2) => self.start_game(root),
             Some(_) => Err(Error(
                 "native game rules require a custom linked player".into(),
             )),
-            None => Err(Error("project has no game rules".into())),
         }
     }
 
@@ -269,10 +268,10 @@ impl Project {
         configure: impl for<'w> Fn(&mut GameSetup<'w>) -> Result<()>,
         plugins: impl FnOnce(&mut axiom_core::Engine) -> Result<()>,
     ) -> Result<GameRuntime> {
-        let rules = self
-            .rules
-            .as_ref()
-            .ok_or_else(|| Error("project has no game rules".into()))?;
+        // A missing rules document means a regular scene with no built-in
+        // objective, player or physics bodies, not an invalid game.
+        let default_rules = Rules::native(Vec::new());
+        let rules = self.rules.as_ref().unwrap_or(&default_rules);
         self.validate_assets(root)?;
         GameRuntime::with_plugins(
             &self.validated_scene()?,
@@ -282,6 +281,13 @@ impl Project {
                 if rules.version == 3 {
                     for path in self.visual.materials.keys() {
                         setup.allow_spawn_asset(path)?;
+                    }
+                }
+                if self.rules.is_none() {
+                    for node in &self.scene.nodes {
+                        if node.asset.is_none() && !self.empty_nodes.contains(&node.id) {
+                            setup.render_static_proxy(node.id)?;
+                        }
                     }
                 }
                 if let Some(clip) = &self.animation {
@@ -544,7 +550,10 @@ mod tests {
         let scene = Scene::from_json(include_bytes!("../../../assets/scenes/gate.json")).unwrap();
         let mut project = fixture(scene);
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
-        assert!(project.start_game(&root).is_err());
+        let mut neutral = project.start_game(&root).unwrap();
+        assert!(neutral.game().native_mode());
+        assert!(!neutral.game().won());
+        neutral.shutdown().unwrap();
         project.rules =
             Some(serde_json::from_str(include_str!("../../../assets/games/gate.json")).unwrap());
         let mut runtime = project.start_game(&root).unwrap();
@@ -554,6 +563,72 @@ mod tests {
         }
         assert!(runtime.game().won());
         runtime.shutdown().unwrap();
+    }
+
+    #[test]
+    fn rule_free_empty_scene_runs_and_resets() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+        let project = fixture(Scene::new(Document::default()).unwrap());
+        let mut runtime = project.start_portable_game(&root).unwrap();
+        assert!(runtime.game().native_mode());
+        assert!(runtime.game().player_entity().is_none());
+        assert!(!runtime.game().won());
+        assert_eq!(runtime.game().render_objects().count(), 0);
+        runtime.advance(axiom_game::FIXED_DT).unwrap();
+        assert_eq!(runtime.game().world().tick(), 1);
+        runtime.reset().unwrap();
+        assert_eq!(runtime.game().world().tick(), 0);
+        runtime.shutdown().unwrap();
+        assert!(project.rules.is_none());
+    }
+
+    #[test]
+    fn rule_free_scene_renders_meshes_and_legacy_proxies_but_not_empty_nodes() {
+        use axiom_assets::builtin::Primitive;
+        use axiom_scene::{Node, Transform};
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+        let scene = Scene::new(Document {
+            version: 1,
+            nodes: (1..=4)
+                .map(|id| Node {
+                    id,
+                    name: format!("Object {id}"),
+                    parent: None,
+                    transform: Transform {
+                        translation: [id as f32, 2.0, 8.0],
+                        ..Default::default()
+                    },
+                    asset: (id == 1).then(|| Primitive::Cube.path().to_owned()),
+                })
+                .collect(),
+        })
+        .unwrap();
+        let mut project = Project::from_scene(&root, &scene, None, None).unwrap();
+        project.empty_nodes.extend([3, 4]);
+        project
+            .cameras
+            .components
+            .insert(4, CameraSettings::default());
+        project.cameras.main = Some(4);
+        let mut runtime = project.start_portable_game(&root).unwrap();
+        runtime.advance(axiom_game::FIXED_DT).unwrap();
+        assert_eq!(
+            runtime
+                .game()
+                .render_objects()
+                .map(|object| object.node)
+                .collect::<Vec<_>>(),
+            [1, 2]
+        );
+        assert_eq!(runtime.game().node_position(1), Some([1.0, 2.0, 8.0]));
+        assert_eq!(project.game_camera().unwrap().eye, [4.0, 2.0, 8.0]);
+        runtime.reset().unwrap();
+        assert_eq!(runtime.game().render_objects().count(), 2);
+        runtime.shutdown().unwrap();
+        assert_eq!(project.scene, *scene.document());
+        assert!(project.rules.is_none());
+        project.rules = Some(Rules::native(Vec::new()));
+        assert!(project.start_portable_game(&root).is_err());
     }
 
     #[test]

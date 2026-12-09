@@ -192,6 +192,39 @@ fn build(project: &Project, root: &Path) -> Result<PathBuf> {
 mod tests {
     use super::*;
     #[test]
+    fn package_stages_empty_and_rule_free_cube_projects() {
+        use crate::object_catalog::ObjectType;
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+        let mut session = ProjectSession::new(&root).unwrap();
+        let directory = std::env::temp_dir()
+            .join(format!("axiom-builder-neutral-{}", std::process::id()));
+        std::fs::create_dir(&directory).unwrap();
+        for name in ["empty", "cube"] {
+            if name == "cube" {
+                session.request_add_object(None);
+                let request = session.take_add_request().unwrap();
+                session
+                    .add_object(request, ObjectType::Mesh(Primitive::Cube))
+                    .unwrap();
+            }
+            let package = directory.join(name);
+            std::fs::create_dir(&package).unwrap();
+            stage(session.project(), &root, &package).unwrap();
+            let loaded = Project::load(&package.join("project.ascene")).unwrap();
+            assert!(loaded.rules.is_none());
+            assert_eq!(loaded.scene, session.project().scene);
+            let mut runtime = loaded.start_portable_game(&package.join("assets")).unwrap();
+            runtime.advance(axiom_game::FIXED_DT).unwrap();
+            assert_eq!(
+                runtime.game().render_objects().count(),
+                usize::from(name == "cube")
+            );
+            runtime.shutdown().unwrap();
+        }
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
     fn package_preserves_edited_snapshot_and_builtin_assets() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
         let mut project = Project::load(&root.join("projects/orb-run.ascene")).unwrap();

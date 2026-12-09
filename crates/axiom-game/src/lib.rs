@@ -115,6 +115,7 @@ struct Object {
     asset: Option<String>,
     matrix: Mat4,
     pickup: bool,
+    render_proxy: bool,
 }
 
 pub struct RenderObject<'a> {
@@ -137,6 +138,7 @@ pub struct GameSetup<'a> {
     native_mode: bool,
     native_logic: &'a mut Option<NativeLogic>,
     spawn_assets: &'a mut BTreeSet<String>,
+    render_proxies: &'a mut BTreeSet<u32>,
 }
 
 impl GameSetup<'_> {
@@ -154,6 +156,23 @@ impl GameSetup<'_> {
         }
         logic.validate()?;
         *self.native_logic = Some(logic);
+        Ok(())
+    }
+
+    /// Keep a legacy authored proxy visible without inventing a physics body.
+    /// This is a trusted host opt-in, not a default for empty scene nodes.
+    pub fn render_static_proxy(&mut self, node: u32) -> Result<()> {
+        if !self.native_mode
+            || !self
+                .scene
+                .document()
+                .nodes
+                .iter()
+                .any(|candidate| candidate.id == node && candidate.asset.is_none())
+        {
+            return Err(Error("proxy requires a native unmeshed scene node".into()));
+        }
+        self.render_proxies.insert(node);
         Ok(())
     }
 
@@ -396,6 +415,7 @@ impl Game {
                 asset: node.asset.clone(),
                 matrix: *matrix,
                 pickup: pickups.contains(&node.id),
+                render_proxy: false,
             });
         }
         let player = if native_mode && rules.player == 0 {
@@ -406,6 +426,7 @@ impl Game {
         let mut animation = None;
         let mut contacts = None;
         let mut native_logic = None;
+        let mut render_proxies = BTreeSet::new();
         configure(&mut GameSetup {
             world: &mut world,
             entities: &entities,
@@ -415,7 +436,11 @@ impl Game {
             native_mode,
             native_logic: &mut native_logic,
             spawn_assets: &mut spawn_assets,
+            render_proxies: &mut render_proxies,
         })?;
+        for object in &mut objects {
+            object.render_proxy = render_proxies.contains(&object.node);
+        }
         let mut session_definition = serde_json::json!({
             "scene": scene.document(),
             "rules": rules,
@@ -427,6 +452,9 @@ impl Game {
             session_definition["native_logic"] = native_logic
                 .map(|logic| serde_json::json!({"id":logic.id,"version":logic.version}))
                 .unwrap_or(serde_json::Value::Null);
+        }
+        if !render_proxies.is_empty() {
+            session_definition["render_proxies"] = serde_json::json!(render_proxies);
         }
         let body_entities = specs.keys().map(|node| entities[node]).collect();
         let checkpoint = world.checkpoint()?;
@@ -701,7 +729,11 @@ impl Game {
                     return None;
                 }
                 let body = bodies.get(object.entity);
-                if body.is_none() && object.asset.is_none() && !object.pickup {
+                if body.is_none()
+                    && object.asset.is_none()
+                    && !object.pickup
+                    && !object.render_proxy
+                {
                     return None;
                 }
                 let mut matrix = self
