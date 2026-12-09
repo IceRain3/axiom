@@ -1,0 +1,167 @@
+# WASM plugins
+
+Sandboxed plugins that people and agents add without rebuilding the engine. A plugin is a directory with a manifest and a WebAssembly module. The host installs it as an ordinary engine plugin: its commands appear in `inspect`, the stdio protocol, the agent harness and the editor exactly like native commands, and the same commands drive its editor panels.
+
+## Extension layers
+
+| Layer | Use for | Rebuild needed | Trust |
+| --- | --- | --- | --- |
+| Native Rust plugins | Core services, frame-critical systems (physics, render), system tools | Engine rebuild | Trusted |
+| WASM plugins (`axiom-wasm`) | Tools and extensions: graph editors, block programming, importers, validators, editor panels | Only the plugin (`.wasm`) | Sandboxed |
+| Rhai object scripts | Per-object gameplay behaviour | None | Bounded interpreter |
+
+WASM plugins reach the engine only through commands. They do not get typed native services, so hot paths stay native, as required by `AGENTS.md`.
+
+## Quick start
+
+```sh
+rustup target add wasm32-unknown-unknown
+cargo run -p axiom-cli -- plugin build examples/plugins/counter plugins
+cargo run -p axiom-cli -- plugin approve plugins counter_basic
+cargo run -p axiom-cli -- plugin check plugins/counter_basic
+echo '{"id":1,"method":"call","command":"counter.add","input":{"amount":2}}' | cargo run -p axiom-cli -- --plugins plugins serve
+```
+
+New plugin: `axiom plugin new my_tool my_tool`, edit `my_tool/src/lib.rs`, then `axiom plugin build my_tool plugins`. The editor (`axiom-editor`) loads `./plugins` at start.
+
+## Directory layout
+
+```
+plugins/
+  axiom-plugins.json        host config: approvals, provider selection, disabled ids
+  counter_basic/
+    axiom-plugin.json       manifest
+    plugin.wasm             module
+contracts/
+  counter.v1.json           role contract (also searched in plugins/contracts)
+```
+
+## Manifest (`axiom-plugin.json`)
+
+```json
+{
+  "abi": 1,
+  "id": "counter_basic",
+  "version": "0.1.0",
+  "name": "Counter",
+  "description": "…",
+  "module": "plugin.wasm",
+  "role": { "name": "counter", "revision": 1 },
+  "requires": ["world"],
+  "capabilities": ["observe:world.*", "data"],
+  "limits": { "fuel": 200000000, "memory_mb": 64 },
+  "data_schema": 1
+}
+```
+
+- `id`: implementation identity, lowercase identifier.
+- `role`: optional. A role provider uses the role name as its command namespace and must satisfy the published contract. Without a role the plugin is an extension and uses `id` as namespace.
+- `requires`: namespaces (native or WASM) that must be installed first.
+- `capabilities`: allowlist; everything else is denied.
+  - `observe:<pattern>` read commands; `call:<pattern>` read and write commands. Patterns: `ns.command`, `ns.*`, `*`.
+  - `data`: the plugin's own persistent data block.
+- `limits`: fuel per entry call (default 200M, max 5G) and memory ceiling (default 64 MiB, max 1 GiB).
+- Unknown fields are rejected.
+
+## Approval and selection (`axiom-plugins.json`)
+
+```json
+{
+  "approved": { "counter_basic": ["observe:world.*", "data"] },
+  "select":   { "counter": "counter_basic" },
+  "disabled": ["old_tool"]
+}
+```
+
+A plugin with capabilities loads only when every capability is approved for its id (`axiom plugin approve <dir> <id>`). A version that asks for more must be approved again, also for hot reload. The file is host configuration; no engine command can change it, so an agent cannot approve its own plugin. When several plugins provide one namespace, the host loads none until `select` names one. A namespace already provided by a native plugin is not replaced.
+
+## Sandbox
+
+- Interpreter: wasmi; no WASI. Imports other than the five `axiom.*` functions are rejected at load, so there is no file, clock, network, thread or process access.
+- Fuel is refilled before each entry call. Exhaustion, traps and ABI violations **fault** the plugin: further calls fail with a clear message until `wasm.reload` or `wasm.restart`. A plugin error (`{"error":…}`) is an ordinary command failure and does not fault it.
+- Messages are limited to 1 MiB; nested command calls to 16 levels (`MAX_COMMAND_DEPTH`).
+- Calls never block: a reentrant chain into a plugin that is already running is rejected instead of deadlocking.
+- Read commands and UI panels run without engine access (`host_unavailable`), so observations cannot change engine state through a plugin.
+
+## ABI revision 1
+
+Guest exports:
+
+| Export | Signature | Notes |
+| --- | --- | --- |
+| `memory` | memory | |
+| `axiom_abi` | `() -> i32` | must return 1 |
+| `axiom_alloc` | `(len) -> ptr` | exact buffer, owned by the guest after the call |
+| `axiom_describe` | `() -> packed` | `{"commands":[…], "panels":[…]}` |
+| `axiom_invoke` | `(name_ptr, name_len, input_ptr, input_len) -> packed` | `{"ok": value}` or `{"error": {"code", "message"}}` |
+| `axiom_on_start` / `axiom_on_stop` | `() -> i64` | optional; 0 or packed error |
+| `axiom_on_fixed` | `(tick: i64) -> i64` | optional |
+| `axiom_on_frame` | `(frame: i64, delta: f64) -> i64` | optional |
+| `axiom_save_state` | `() -> packed` | optional; bytes for hot reload |
+| `axiom_load_state` | `(ptr, len) -> i64` | optional |
+
+`packed` is `ptr << 32 | len` of a guest buffer valid until the next entry call.
+
+Host imports (module `axiom`): `call(name_ptr, name_len, input_ptr, input_len) -> len`, `data_get() -> len`, `data_set(ptr, len) -> len`, `result(ptr) -> len` (copies the pending response) and `log(level, ptr, len)`. Responses are JSON envelopes with stable error codes: `capability_denied`, `unknown_command`, `command_failed`, `host_unavailable`, `too_large`.
+
+The SDK (`crates/axiom-plugin-sdk`) implements all of this; plugin code writes a `Plugin` impl and `axiom_plugin!(Type)`. Outside wasm32, `host::mock` replaces the engine for unit tests.
+
+## Management commands (`wasm.*`)
+
+| Command | Access | Purpose |
+| --- | --- | --- |
+| `wasm.plugins` | read | state (active, faulted, skipped), reason, commands, panels, capabilities |
+| `wasm.logs` | read | recent log lines of one plugin |
+| `wasm.panels` | read | editor panels of active plugins |
+| `wasm.reload` | write | hot-swap one plugin from disk |
+| `wasm.reload_changed` | write | hot-swap every plugin whose files changed |
+| `wasm.restart` | write | fresh instance from disk + start hook, no state transfer |
+| `wasm.data_export` / `wasm.data_import` | read / write | all plugin data blocks |
+
+## Hot reload
+
+`wasm.reload` loads the manifest and module again, verifies them, and swaps the instance between commands. The previous version stays active if anything fails: invalid module, unapproved new capabilities, contract violation, or a changed command set (names and access). Changing id, role or requires needs a restart. When both versions export save/load state, the state bytes are handed over (`state_transferred: true`); the start hook is not run again. A faulted plugin is reloaded without state transfer.
+
+## Plugin data and projects
+
+A plugin with the `data` capability owns one block `{"schema": data_schema, "value": …}`. Blocks are engine data, exported with `wasm.data_export` and stored in the project file under `plugin_data`. Blocks of plugins that are not installed are kept verbatim. When the editor opens a project it imports the blocks and restarts plugins, which re-read their block in `on_start`; on save it exports them into the project.
+
+## Role contracts
+
+`contracts/<role>.v<revision>.json`:
+
+```json
+{
+  "role": "counter", "revision": 1,
+  "commands": [{"name": "add", "access": "write"}, {"name": "value", "access": "read"}],
+  "tests": [{"name": "adds", "steps": [
+    {"command": "add", "input": {"amount": 4}, "expect": {"equals": {"": 4}}},
+    {"command": "add", "input": {"amount": "x"}, "expect": {"ok": false, "error_contains": "invalid_input"}}
+  ]}]
+}
+```
+
+Loading checks the command set (structural check). Behavioural tests run in a fresh engine with only the plugin added when the host supplies an engine factory: `axiom plugin check`, `axiom --plugins` and the CLI listing do; the editor runs the structural check. A role without a published contract is refused, so a plugin cannot invent a role to look official.
+
+## Editor panels
+
+A plugin declares panels in `describe` and implements two commands: `ui_panel` (read, returns a UI tree) and `ui_event` (write, receives `{panel, action, value}`). The tree types are `axiom_plugin_sdk::ui::Ui`: `column`, `row`, `heading`, `label`, `separator`, `button`, `checkbox`, `slider`, `text_input`, `select` and `graph`. The editor draws them in floating windows (menu **Плагины**), with hot reload in the same menu.
+
+Graphs are drawn and edited by the host: nodes with input and output pins, bezier edges, panning, dragging and wiring. The plugin owns the model and receives `"<graph>:connect"`, `":disconnect"`, `":move"`, `":select"` and `":delete"` events (`ui::graph_action` parses them). One widget serves animator state machines, shader graphs and block programming. Agents can read the same tree and send the same events, or use the plugin's own commands. See `examples/plugins/state_graph`.
+
+## Agent workflow
+
+1. `axiom plugin new <dir> <id>` and write the plugin.
+2. `cargo test` in the plugin crate (native, with `host::mock`).
+3. `axiom plugin build <dir> plugins`.
+4. A person runs `axiom plugin approve plugins <id>` if capabilities are requested.
+5. `axiom plugin check plugins/<id>` runs the contract tests.
+6. In a running session: `wasm.reload_changed`, then use the new commands; `wasm.plugins` and `wasm.logs` explain failures.
+
+## Limitations
+
+- Plugins cannot register typed native services or run inside frame-critical native systems; their lifecycle hooks are per-frame JSON-free calls but still cross the sandbox boundary.
+- No Component Model / WIT yet; ABI 1 is a small core-wasm JSON protocol. Revisions are explicit; an ABI change gets a new number.
+- wasmi is an interpreter: correct and portable, slower than a JIT. A wasmtime backend can sit behind the same ABI if measurements require it.
+- Fuel bounds work per call, not wall time. The host does not limit total CPU per frame.
+- Native role providers in hosts built with `Engine::add` are not replaceable by WASM; replacement applies to namespaces nobody native provides.

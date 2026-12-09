@@ -57,6 +57,19 @@ Get-Content examples/agent/move-ship.jsonl | cargo run -p axiom-cli -- agent ser
 
 The Harness remains optional; no model is required for development. See [Agent Harness](docs/harness.md) for the deferred live-model integration.
 
+## WASM plugins
+
+Extend the engine without rebuilding it. A plugin is a sandboxed WebAssembly module with a manifest; its commands become ordinary engine commands for the CLI, agents and the editor, it can add editor panels (including node graphs) and it can be hot-swapped while the engine runs.
+
+```sh
+rustup target add wasm32-unknown-unknown
+cargo run -p axiom-cli -- plugin build examples/plugins/state_graph plugins
+cargo run -p axiom-cli -- plugin approve plugins state_graph
+cargo run -p axiom-cli -- --plugins plugins call state_graph.add_state '{"name":"Idle"}'
+```
+
+`axiom plugin new <dir> <id>` scaffolds a plugin. See [WASM plugins](docs/wasm-plugins.md) for the manifest, capabilities, contracts, ABI and UI panels.
+
 ## GPU sandbox
 
 ```sh

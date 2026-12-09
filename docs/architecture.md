@@ -22,7 +22,7 @@ The control plane handles model sessions, discovery, permissions, observations a
 
 Runtime hot paths use native typed data and do not require JSON, reflection or dynamic agent calls. Reflection and command schemas describe selected interfaces, not arbitrary memory. Native plugins are trusted code. Untrusted extensions need a separate sandbox, capability checks and resource limits.
 
-Static Rust plugins are the initial extension mechanism. Dynamic ABI and hot reload are separate future specifications. The harness is optional and model-independent.
+Static Rust plugins are the trusted extension mechanism. Sandboxed WebAssembly plugins (`axiom-wasm`) are the dynamic, hot-reloadable layer for untrusted extensions; see [wasm-plugins.md](wasm-plugins.md). The harness is optional and model-independent.
 
 ## First vertical slice
 
@@ -71,6 +71,10 @@ The axiom-scene crate owns versioned authoring documents, stable document-local 
 ## Editor foundation
 
 The optional axiom-editor application edits Scene documents through a bounded undo/redo transaction layer. It uses egui 0.31 and the existing wgpu 24 backend: the renderer draws to a clipped viewport and a trusted overlay callback encodes the UI into the same surface. Editor dependencies are outside the engine core. The editor does not run the gameplay simulation or a model. See [editor.md](editor.md).
+
+## WASM extension foundation
+
+`axiom-wasm` loads plugin directories (manifest + `.wasm`) into an engine before it is sealed. Each module runs in its own wasmi store with per-call fuel, a memory ceiling and no WASI, and is registered as an ordinary plugin whose commands and lifecycle hooks enter the sandbox. Engine access goes through the core command bus (`Services::call` / `Services::observe`) and is filtered by the manifest's approved capability allowlist; read commands get no engine access. Role providers must satisfy published contracts (`contracts/<role>.v<n>.json`). The `wasm` management plugin reports skipped and faulted plugins and hot-swaps modules between commands, transferring state when both versions support it. Editor panels are declarative UI trees, including host-drawn graphs, driven by the same commands agents use. `axiom-plugin-sdk` is the guest side. See [wasm-plugins.md](wasm-plugins.md).
 
 ## Current limitations
 

@@ -11,6 +11,19 @@ Milestones are goals, not release dates.
 
 The roster, replacement contracts and lifecycle policy are planned, not implemented. Prioritize a working end-to-end game runtime before expanding the authoring tool suite. Advanced features should be driven by demonstrated engine needs rather than version targets. Further UI feature expansion is deferred until the core review.
 
+## Sandboxed extensions (new_core)
+- [x] Core command bus: handlers and plugin hosts call other commands with bounded nesting
+- [x] `axiom-wasm`: manifests, wasmi sandbox (fuel, memory, no WASI), capability allowlist with host approval
+- [x] Provider selection per namespace, dependency order, skipped/faulted reporting without stopping the engine
+- [x] Role contracts with structural checks and behavioural tests
+- [x] Hot reload with state transfer and rollback; restart; per-plugin persistent data stored in projects
+- [x] Guest SDK with native mock host; example plugins (counter role provider, state graph tool)
+- [x] CLI: `plugin new/build/check/list/approve`, `--plugins` for serve/inspect/call/agent
+- [x] Editor: plugin menu, declarative panels, host-drawn node graphs, hot reload
+- [ ] Physical verification of editor panels and graph interaction on maintainer hardware
+- [ ] Contracts for editor tool roles (inspector sections, asset importers, graph-based animator)
+- [ ] Optional wasmtime backend if interpreter performance becomes a measured limit
+
 ## Foundation
 - [x] Cargo workspace and public engine facade
 - [x] Static plugin registration and dependency checks
