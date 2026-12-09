@@ -196,8 +196,8 @@ mod tests {
         use crate::object_catalog::ObjectType;
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
         let mut session = ProjectSession::new(&root).unwrap();
-        let directory = std::env::temp_dir()
-            .join(format!("axiom-builder-neutral-{}", std::process::id()));
+        let directory =
+            std::env::temp_dir().join(format!("axiom-builder-neutral-{}", std::process::id()));
         std::fs::create_dir(&directory).unwrap();
         for name in ["empty", "cube"] {
             if name == "cube" {
