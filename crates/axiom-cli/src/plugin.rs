@@ -15,10 +15,7 @@ pub fn run(args: &[String]) -> CliResult<Value> {
         [mode, dir] if mode == "check" => check(Path::new(dir)),
         [mode] if mode == "list" => list(Path::new("plugins")),
         [mode, dir] if mode == "list" => list(Path::new(dir)),
-        [mode, dir, id] if mode == "approve" => {
-            let capabilities = axiom_wasm::approve(Path::new(dir), id)?;
-            Ok(json!({"approved": id, "capabilities": capabilities}))
-        }
+        [mode, dir, id] if mode == "approve" => approve(Path::new(dir), id),
         _ => Err(USAGE.into()),
     }
 }
@@ -99,9 +96,76 @@ fn cargo_metadata(dir: &Path) -> CliResult<(PathBuf, String)> {
     Ok((PathBuf::from(target), library.replace('-', "_")))
 }
 
+fn approve(dir: &Path, id: &str) -> CliResult<Value> {
+    if !dir.is_dir() {
+        return Err(format!(
+            "plugin directory {} does not exist; install a plugin first with `axiom plugin build <crate-dir> {}`",
+            dir.display(),
+            dir.display()
+        )
+        .into());
+    }
+    match axiom_wasm::approve(dir, id) {
+        Ok(capabilities) => Ok(json!({"approved": id, "capabilities": capabilities})),
+        Err(error) => Err(format!(
+            "{error}; installed plugins: [{}]",
+            installed_ids(dir).join(", ")
+        )
+        .into()),
+    }
+}
+
+fn installed_ids(dir: &Path) -> Vec<String> {
+    axiom_wasm::discover(dir)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|(_, manifest)| manifest.ok().map(|manifest| manifest.id))
+        .collect()
+}
+
+/// Missing-target message, checked before cargo so the failure is explicit.
+/// `rustup` runs in the crate directory, so a pinned rust-toolchain.toml
+/// (Axiom pins one) selects the toolchain that needs the target.
+fn check_wasm_target(dir: &Path) -> CliResult<()> {
+    let Ok(output) = Command::new("rustup")
+        .args(["target", "list", "--installed"])
+        .current_dir(dir)
+        .stderr(Stdio::null())
+        .output()
+    else {
+        return Ok(()); // No rustup: let cargo report the problem.
+    };
+    let installed = String::from_utf8_lossy(&output.stdout);
+    if output.status.success()
+        && !installed
+            .lines()
+            .any(|line| line.trim() == "wasm32-unknown-unknown")
+    {
+        let toolchain = Command::new("rustup")
+            .args(["show", "active-toolchain"])
+            .current_dir(dir)
+            .stderr(Stdio::null())
+            .output()
+            .ok()
+            .and_then(|output| {
+                String::from_utf8_lossy(&output.stdout)
+                    .split_whitespace()
+                    .next()
+                    .map(str::to_owned)
+            })
+            .unwrap_or_else(|| "the active toolchain".into());
+        return Err(format!(
+            "the wasm32-unknown-unknown target is not installed for {toolchain}; run once: rustup target add wasm32-unknown-unknown --toolchain {toolchain}"
+        )
+        .into());
+    }
+    Ok(())
+}
+
 /// Build a plugin crate for wasm32 and install it into the plugins directory.
 fn build(dir: &Path, plugins: &Path) -> CliResult<Value> {
     let manifest = Manifest::load(&dir.join(MANIFEST_FILE))?;
+    check_wasm_target(dir)?;
     let status = Command::new("cargo")
         .args([
             "build",
