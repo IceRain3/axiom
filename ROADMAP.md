@@ -21,7 +21,8 @@ The roster, replacement contracts and lifecycle policy are planned, not implemen
 - [x] CLI: `plugin new/build/check/list/approve`, `--plugins` for serve/inspect/call/agent
 - [x] Editor: plugin menu, declarative panels, host-drawn node graphs, hot reload
 - [ ] Physical verification of editor panels and graph interaction on maintainer hardware
-- [ ] Contracts for editor tool roles (inspector sections, asset importers, graph-based animator)
+- [x] Replaceable editor tools: `hierarchy_view` role with project commands, host-drawn tree and WASM example (pilot)
+- [ ] Same pattern for inspector, camera, colliders, materials, scripts, explorer and builder
 - [ ] Optional wasmtime backend if interpreter performance becomes a measured limit
 
 ## Foundation

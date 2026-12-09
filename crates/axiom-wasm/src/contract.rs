@@ -15,7 +15,7 @@ pub struct ContractCommand {
     pub access: CommandAccess,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Expect {
     /// Whether the step must succeed (default) or fail.
@@ -31,6 +31,33 @@ pub struct Expect {
 
 fn yes() -> bool {
     true
+}
+
+/// A step without `expect` must succeed.
+impl Default for Expect {
+    fn default() -> Self {
+        Self {
+            ok: true,
+            equals: BTreeMap::new(),
+            error_contains: None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn steps_without_expect_must_succeed() {
+        let step: Step = serde_json::from_str(r#"{"command": "ping"}"#).unwrap();
+        assert!(step.expect.ok);
+        let step: Step =
+            serde_json::from_str(r#"{"command": "ping", "expect": {"ok": false}}"#).unwrap();
+        assert!(!step.expect.ok);
+        let step: Step = serde_json::from_str(r#"{"command": "ping", "expect": {}}"#).unwrap();
+        assert!(step.expect.ok);
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

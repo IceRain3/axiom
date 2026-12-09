@@ -53,6 +53,7 @@ pub enum Ui {
         action: String,
     },
     Graph(Graph),
+    Tree(Tree),
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -207,6 +208,10 @@ impl Ui {
     pub fn graph(graph: Graph) -> Self {
         Self::Graph(graph)
     }
+
+    pub fn tree(tree: Tree) -> Self {
+        Self::Tree(tree)
+    }
 }
 
 /// An edit requested on a host-drawn graph.
@@ -252,6 +257,141 @@ pub fn graph_action(action: &str, value: &Value) -> Option<(String, GraphAction)
         _ => return None,
     };
     Some((graph.to_owned(), parsed))
+}
+
+/// A host-drawn tree (hierarchy, outline, file list). The plugin supplies
+/// visible rows in display order with their depth; the host draws rows,
+/// expand arrows, selection, drag and drop and a context menu, and sends
+/// `"<tree id>:select"`, `":toggle"`, `":move"`, `":menu"` and `":delete"`
+/// events (parse them with [`tree_action`]).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Tree {
+    pub id: String,
+    pub rows: Vec<TreeRow>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selected: Option<String>,
+    /// Label of a drop zone above the rows that moves an item to the root.
+    /// Without it, items cannot be moved to the root.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root: Option<String>,
+    /// Context menu entries; also shown on the empty area with no item.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub menu: Vec<MenuItem>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TreeRow {
+    pub id: String,
+    pub label: String,
+    #[serde(default)]
+    pub depth: u32,
+    /// Shows an expand arrow.
+    #[serde(default)]
+    pub expandable: bool,
+    #[serde(default)]
+    pub expanded: bool,
+    /// Whether the row can be dragged onto another row or the root zone.
+    #[serde(default = "yes")]
+    pub draggable: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+impl TreeRow {
+    pub fn new(id: impl Into<String>, label: impl Into<String>, depth: u32) -> Self {
+        Self {
+            id: id.into(),
+            label: label.into(),
+            depth,
+            expandable: false,
+            expanded: false,
+            draggable: true,
+        }
+    }
+
+    pub fn expandable(mut self, expanded: bool) -> Self {
+        self.expandable = true;
+        self.expanded = expanded;
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MenuItem {
+    pub label: String,
+    pub action: String,
+    /// Only offered on an item (true) or also on the empty area (false).
+    #[serde(default)]
+    pub item_only: bool,
+}
+
+impl MenuItem {
+    pub fn new(label: impl Into<String>, action: &str, item_only: bool) -> Self {
+        Self {
+            label: label.into(),
+            action: action.into(),
+            item_only,
+        }
+    }
+}
+
+/// An interaction with a host-drawn tree.
+#[derive(Debug, Clone, PartialEq)]
+pub enum TreeAction {
+    Select(Option<String>),
+    Toggle(String),
+    /// Drop `id` onto `parent` (None: the root zone).
+    Move {
+        id: String,
+        parent: Option<String>,
+    },
+    /// Context menu entry on an item (or the empty area when None).
+    Menu {
+        action: String,
+        id: Option<String>,
+    },
+    /// The Delete key on the selected item.
+    Delete(String),
+}
+
+impl TreeAction {
+    pub fn to_event(&self, tree: &str) -> (String, Value) {
+        use serde_json::json;
+        let (kind, value) = match self {
+            Self::Select(id) => ("select", json!({ "id": id })),
+            Self::Toggle(id) => ("toggle", json!({ "id": id })),
+            Self::Move { id, parent } => ("move", json!({"id": id, "parent": parent})),
+            Self::Menu { action, id } => ("menu", json!({"action": action, "id": id})),
+            Self::Delete(id) => ("delete", json!({ "id": id })),
+        };
+        (format!("{tree}:{kind}"), value)
+    }
+}
+
+/// Parse a tree event: returns `(tree id, action)` for `"<tree>:<kind>"`.
+pub fn tree_action(action: &str, value: &Value) -> Option<(String, TreeAction)> {
+    let (tree, kind) = action.split_once(':')?;
+    let text = |key: &str| value.get(key).and_then(Value::as_str).map(str::to_owned);
+    let parsed = match kind {
+        "select" => TreeAction::Select(text("id")),
+        "toggle" => TreeAction::Toggle(text("id")?),
+        "move" => TreeAction::Move {
+            id: text("id")?,
+            parent: text("parent"),
+        },
+        "menu" => TreeAction::Menu {
+            action: text("action")?,
+            id: text("id"),
+        },
+        "delete" => TreeAction::Delete(text("id")?),
+        _ => return None,
+    };
+    Some((tree.to_owned(), parsed))
 }
 
 #[cfg(test)]
@@ -307,5 +447,42 @@ mod tests {
             assert_eq!(graph_action(&name, &value), Some(("states".into(), action)));
         }
         assert_eq!(graph_action("add", &json!({})), None);
+    }
+
+    #[test]
+    fn tree_actions_round_trip_and_rows_default_to_draggable() {
+        for action in [
+            TreeAction::Select(None),
+            TreeAction::Select(Some("3".into())),
+            TreeAction::Toggle("3".into()),
+            TreeAction::Move {
+                id: "3".into(),
+                parent: None,
+            },
+            TreeAction::Move {
+                id: "3".into(),
+                parent: Some("1".into()),
+            },
+            TreeAction::Menu {
+                action: "add".into(),
+                id: None,
+            },
+            TreeAction::Delete("3".into()),
+        ] {
+            let (name, value) = action.to_event("nodes");
+            assert_eq!(tree_action(&name, &value), Some(("nodes".into(), action)));
+        }
+        let row: TreeRow = serde_json::from_value(json!({"id":"1","label":"A"})).unwrap();
+        assert!(row.draggable && !row.expandable);
+        let tree = Ui::tree(Tree {
+            id: "nodes".into(),
+            rows: vec![TreeRow::new("1", "A", 0).expandable(true)],
+            root: Some("Scene".into()),
+            menu: vec![MenuItem::new("Delete", "delete", true)],
+            ..Tree::default()
+        });
+        let value = serde_json::to_value(&tree).unwrap();
+        assert_eq!(value["type"], "tree");
+        assert_eq!(serde_json::from_value::<Ui>(value).unwrap(), tree);
     }
 }

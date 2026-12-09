@@ -1,0 +1,360 @@
+//! A WASM provider of the editor's `hierarchy_view` role. It renders the
+//! project snapshot the editor passes as context with the host-drawn tree
+//! and edits the project only through `project_session.*` commands, so the
+//! native hierarchy, this plugin and an agent all change the same data.
+use axiom_plugin_sdk::prelude::*;
+use axiom_plugin_sdk::ui::{tree_action, TreeAction};
+use serde::Deserialize;
+use std::collections::{BTreeMap, BTreeSet};
+
+const PANEL: &str = "hierarchy";
+const TREE: &str = "nodes";
+
+#[derive(Debug, Clone, Deserialize)]
+struct Node {
+    id: u32,
+    name: String,
+    parent: Option<u32>,
+    #[serde(default)]
+    camera: bool,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+struct Snapshot {
+    #[serde(default)]
+    selected: Option<u32>,
+    #[serde(default)]
+    nodes: Vec<Node>,
+}
+
+#[derive(Default)]
+struct Hierarchy {
+    collapsed: BTreeSet<u32>,
+}
+
+fn id(text: &str) -> PluginResult<u32> {
+    text.parse()
+        .map_err(|_| PluginError::invalid(format!("not an object id: {text}")))
+}
+
+impl Hierarchy {
+    /// Visible rows in display order: children follow their parent in
+    /// document order; collapsed subtrees are hidden.
+    fn rows(&self, snapshot: &Snapshot) -> Vec<TreeRow> {
+        let known: BTreeSet<u32> = snapshot.nodes.iter().map(|node| node.id).collect();
+        let mut children: BTreeMap<Option<u32>, Vec<&Node>> = BTreeMap::new();
+        for node in &snapshot.nodes {
+            let parent = node.parent.filter(|parent| known.contains(parent));
+            children.entry(parent).or_default().push(node);
+        }
+        let mut rows = Vec::new();
+        let mut stack: Vec<(&Node, u32)> = children
+            .get(&None)
+            .map(|roots| roots.iter().rev().map(|node| (*node, 0)).collect())
+            .unwrap_or_default();
+        let mut visited = BTreeSet::new();
+        while let Some((node, depth)) = stack.pop() {
+            if !visited.insert(node.id) {
+                continue;
+            }
+            let kids = children.get(&Some(node.id));
+            let expanded = !self.collapsed.contains(&node.id);
+            let label = if node.camera {
+                format!("Camera · {}", node.name)
+            } else {
+                node.name.clone()
+            };
+            let mut row = TreeRow::new(node.id.to_string(), label, depth);
+            if kids.is_some() {
+                row = row.expandable(expanded);
+            }
+            rows.push(row);
+            if expanded {
+                if let Some(kids) = kids {
+                    stack.extend(kids.iter().rev().map(|kid| (*kid, depth + 1)));
+                }
+            }
+        }
+        rows
+    }
+
+    fn panel(&self, snapshot: Option<Snapshot>) -> Ui {
+        let Some(snapshot) = snapshot else {
+            return Ui::label("Нет открытого проекта");
+        };
+        let mut children = vec![Ui::tree(Tree {
+            id: TREE.into(),
+            rows: self.rows(&snapshot),
+            selected: snapshot.selected.map(|id| id.to_string()),
+            root: Some("Scene  ·  перетащите сюда, чтобы отцепить".into()),
+            menu: vec![
+                MenuItem::new("Добавить объект", "add", false),
+                MenuItem::new("Удалить", "delete", true),
+            ],
+        })];
+        if let Some(node) = snapshot
+            .selected
+            .and_then(|id| snapshot.nodes.iter().find(|node| node.id == id))
+        {
+            children.push(Ui::separator());
+            children.push(Ui::text_input(
+                "Имя",
+                node.name.clone(),
+                &format!("rename/{}", node.id),
+            ));
+        }
+        Ui::column(children)
+    }
+
+    fn event(&mut self, event: UiEvent) -> PluginResult<()> {
+        if event.panel != PANEL {
+            return Err(PluginError::invalid(format!("no panel {}", event.panel)));
+        }
+        if let Some((_, action)) = tree_action(&event.action, &event.value) {
+            return match action {
+                TreeAction::Select(selected) => {
+                    let selected = selected.as_deref().map(id).transpose()?;
+                    host::call("project_session.select", json!({ "id": selected })).map(|_| ())
+                }
+                TreeAction::Toggle(node) => {
+                    let node = id(&node)?;
+                    if !self.collapsed.remove(&node) {
+                        self.collapsed.insert(node);
+                    }
+                    Ok(())
+                }
+                TreeAction::Move { id: node, parent } => {
+                    let parent = parent.as_deref().map(id).transpose()?;
+                    if let Some(parent) = parent {
+                        self.collapsed.remove(&parent);
+                    }
+                    host::call(
+                        "project_session.reparent",
+                        json!({"id": id(&node)?, "parent": parent}),
+                    )
+                    .map(|_| ())
+                }
+                TreeAction::Menu { action, id: node } => match action.as_str() {
+                    "add" => {
+                        let parent = node.as_deref().map(id).transpose()?;
+                        host::call("project_session.request_add", json!({ "parent": parent }))
+                            .map(|_| ())
+                    }
+                    "delete" => {
+                        let node =
+                            node.ok_or_else(|| PluginError::invalid("delete needs an item"))?;
+                        host::call("project_session.request_delete", json!({"id": id(&node)?}))
+                            .map(|_| ())
+                    }
+                    other => Err(PluginError::invalid(format!("unknown menu action {other}"))),
+                },
+                TreeAction::Delete(node) => {
+                    host::call("project_session.request_delete", json!({"id": id(&node)?}))
+                        .map(|_| ())
+                }
+            };
+        }
+        if let Some(node) = event.action.strip_prefix("rename/") {
+            let name = event
+                .value
+                .as_str()
+                .ok_or_else(|| PluginError::invalid("rename expects a string"))?;
+            return host::call(
+                "project_session.rename",
+                json!({"id": id(node)?, "name": name}),
+            )
+            .map(|_| ());
+        }
+        Err(PluginError::invalid(format!(
+            "unknown action {}",
+            event.action
+        )))
+    }
+}
+
+impl Plugin for Hierarchy {
+    fn describe() -> Description {
+        Description::new().panel(PANEL, "Иерархия (WASM)")
+    }
+
+    fn invoke(&mut self, name: &str, input: Value) -> PluginResult {
+        match name {
+            "ui_panel" => {
+                let panel = input.get("panel").and_then(Value::as_str).unwrap_or(PANEL);
+                if panel != PANEL {
+                    return Err(PluginError::invalid(format!("no panel {panel}")));
+                }
+                let snapshot = match input.get("context") {
+                    None | Some(Value::Null) => None,
+                    Some(context) => Some(parse::<Snapshot>(context.clone())?),
+                };
+                serde_json::to_value(self.panel(snapshot))
+                    .map_err(|error| PluginError::invalid(error.to_string()))
+            }
+            "ui_event" => {
+                self.event(parse(input)?)?;
+                Ok(Value::Null)
+            }
+            _ => Err(PluginError::unknown_command(name)),
+        }
+    }
+
+    fn save_state(&self) -> Vec<u8> {
+        save_json(&self.collapsed)
+    }
+
+    fn load_state(&mut self, state: &[u8]) -> PluginResult<()> {
+        if let Some(collapsed) = load_json(state)? {
+            self.collapsed = collapsed;
+        }
+        Ok(())
+    }
+}
+
+axiom_plugin!(Hierarchy);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axiom_plugin_sdk::host::mock;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    fn snapshot() -> Value {
+        json!({
+            "generation": 1, "revision": 1, "selected": 2,
+            "nodes": [
+                {"id": 1, "name": "Car", "parent": null, "camera": false},
+                {"id": 2, "name": "Wheel", "parent": 1, "camera": false},
+                {"id": 3, "name": "View", "parent": null, "camera": true}
+            ]
+        })
+    }
+
+    fn labels(panel: &Value) -> Vec<String> {
+        panel["children"][0]["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["label"].as_str().unwrap().to_owned())
+            .collect()
+    }
+
+    #[test]
+    fn renders_rows_and_edits_through_project_commands() {
+        let calls = Rc::new(RefCell::new(Vec::new()));
+        let log = calls.clone();
+        mock::install(move |name, input| {
+            log.borrow_mut().push((name.to_owned(), input));
+            Ok(Value::Null)
+        });
+        let mut plugin = Hierarchy::default();
+        let panel = plugin
+            .invoke(
+                "ui_panel",
+                json!({"panel": "hierarchy", "context": snapshot()}),
+            )
+            .unwrap();
+        assert_eq!(labels(&panel), ["Car", "Wheel", "Camera · View"]);
+        assert_eq!(panel["children"][0]["rows"][1]["depth"], 1);
+        assert_eq!(panel["children"][2]["action"], "rename/2");
+
+        let event = |action: TreeAction| {
+            let (action, value) = action.to_event(TREE);
+            json!({"panel": PANEL, "action": action, "value": value})
+        };
+        plugin
+            .invoke("ui_event", event(TreeAction::Toggle("1".into())))
+            .unwrap();
+        let panel = plugin
+            .invoke(
+                "ui_panel",
+                json!({"panel": "hierarchy", "context": snapshot()}),
+            )
+            .unwrap();
+        assert_eq!(labels(&panel), ["Car", "Camera · View"]);
+
+        plugin
+            .invoke(
+                "ui_event",
+                event(TreeAction::Move {
+                    id: "3".into(),
+                    parent: Some("1".into()),
+                }),
+            )
+            .unwrap();
+        plugin
+            .invoke("ui_event", event(TreeAction::Delete("2".into())))
+            .unwrap();
+        plugin
+            .invoke(
+                "ui_event",
+                json!({"panel": PANEL, "action": "rename/2", "value": "Tyre"}),
+            )
+            .unwrap();
+        plugin
+            .invoke(
+                "ui_event",
+                event(TreeAction::Menu {
+                    action: "add".into(),
+                    id: None,
+                }),
+            )
+            .unwrap();
+        let calls = calls.borrow();
+        assert_eq!(
+            calls[0],
+            (
+                "project_session.reparent".into(),
+                json!({"id": 3, "parent": 1})
+            )
+        );
+        assert_eq!(
+            calls[1],
+            ("project_session.request_delete".into(), json!({"id": 2}))
+        );
+        assert_eq!(
+            calls[2],
+            (
+                "project_session.rename".into(),
+                json!({"id": 2, "name": "Tyre"})
+            )
+        );
+        assert_eq!(
+            calls[3],
+            (
+                "project_session.request_add".into(),
+                json!({"parent": null})
+            )
+        );
+        // Moving into a collapsed parent expands it.
+        assert!(!plugin.collapsed.contains(&1));
+        mock::clear();
+    }
+
+    #[test]
+    fn handles_missing_context_and_bad_input() {
+        let mut plugin = Hierarchy::default();
+        let panel = plugin
+            .invoke("ui_panel", json!({"panel": "hierarchy", "context": null}))
+            .unwrap();
+        assert_eq!(panel["type"], "label");
+        assert!(plugin
+            .invoke("ui_panel", json!({"panel": "other"}))
+            .is_err());
+        assert!(plugin
+            .invoke(
+                "ui_event",
+                json!({"panel": PANEL, "action": "nodes:toggle", "value": {"id": "x"}})
+            )
+            .is_err());
+        // Cycles in a malformed snapshot never loop forever.
+        let cyclic = json!({"nodes": [
+            {"id": 1, "name": "A", "parent": 2},
+            {"id": 2, "name": "B", "parent": 1}
+        ]});
+        assert!(plugin
+            .invoke("ui_panel", json!({"panel": "hierarchy", "context": cyclic}))
+            .is_ok());
+    }
+}

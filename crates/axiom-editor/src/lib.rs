@@ -8,6 +8,8 @@ pub mod object_catalog;
 #[cfg(feature = "desktop")]
 pub mod plugins;
 #[cfg(feature = "desktop")]
+pub mod project_commands;
+#[cfg(feature = "desktop")]
 pub mod shell;
 #[cfg(feature = "desktop")]
 pub mod system_builder;

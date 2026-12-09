@@ -2,12 +2,21 @@
 //! (`axiom_plugin_sdk::ui::Ui`) fetched from `<ns>.ui_panel` before each
 //! frame; user actions are queued during the frame and sent to
 //! `<ns>.ui_event` afterwards, the same commands an agent would use.
-//! Graphs are drawn and edited here; plugins only own the model.
+//! Graphs and trees are drawn and edited here; plugins only own the model.
+//!
+//! Editor tool roles ([`TOOL_ROLES`]) can be provided by a WASM plugin
+//! instead of the built-in native view: the editor passes the role's
+//! context (from a native read command) to `ui_panel` and draws the result
+//! in the tool's own tab.
+use crate::shell::ProjectSession;
+use crate::system_hierarchy::HierarchyView;
 use axiom_core::Engine;
-use axiom_plugin_sdk::ui::{Edge, Graph, GraphAction, Ui};
+use axiom_plugin_sdk::ui::{Edge, Graph, GraphAction, Tree, TreeAction, Ui};
 use axiom_wasm::{PluginStatus, State, WasmHost};
 use serde_json::{json, Value};
+use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::rc::Rc;
 
 const NODE_WIDTH: f32 = 160.0;
 const HEADER: f32 = 24.0;
@@ -29,6 +38,36 @@ struct OpenPanel {
 
 type Event = (PanelKey, String, Value);
 
+/// An editor tool role that a WASM plugin may provide.
+pub(crate) struct ToolRole {
+    /// Role name in the plugin manifest and contract.
+    pub role: &'static str,
+    /// Panel id passed to `ui_panel` / `ui_event`.
+    pub panel: &'static str,
+    /// Native read command whose result is passed as `context`.
+    pub context: &'static str,
+    pub title: &'static str,
+}
+
+pub(crate) const HIERARCHY_TOOL: &str = "hierarchy_view";
+
+pub(crate) const TOOL_ROLES: [ToolRole; 1] = [ToolRole {
+    role: HIERARCHY_TOOL,
+    panel: "hierarchy",
+    context: "project_session.nodes",
+    title: "Иерархия",
+}];
+
+/// Trees of active tool providers and their queued events, shared with the
+/// tool views drawn inside the dock.
+#[derive(Default)]
+pub(crate) struct ToolState {
+    trees: BTreeMap<&'static str, (String, std::result::Result<Ui, String>)>,
+    events: Vec<Event>,
+}
+
+type SharedTools = Rc<RefCell<ToolState>>;
+
 #[derive(Default)]
 pub(crate) struct WasmPanels {
     plugins: Vec<PluginStatus>,
@@ -36,17 +75,64 @@ pub(crate) struct WasmPanels {
     open: BTreeMap<PanelKey, OpenPanel>,
     events: Vec<Event>,
     reload_requested: bool,
+    tools: SharedTools,
     /// Message for the editor status bar.
     pub status: Option<String>,
 }
 
+/// The Hierarchy tab: a WASM `hierarchy_view` provider when one is active,
+/// otherwise the built-in native view.
+struct SwitchingHierarchy {
+    native: Box<dyn HierarchyView>,
+    tools: SharedTools,
+}
+
+impl HierarchyView for SwitchingHierarchy {
+    fn ui(&mut self, ui: &mut egui::Ui, session: &mut ProjectSession) {
+        if !self.tools.borrow().trees.contains_key(HIERARCHY_TOOL) {
+            self.native.ui(ui, session);
+            return;
+        }
+        let mut tools = self.tools.borrow_mut();
+        let ToolState { trees, events } = &mut *tools;
+        let Some((provider, tree)) = trees.get(HIERARCHY_TOOL) else {
+            return;
+        };
+        let key = PanelKey {
+            namespace: HIERARCHY_TOOL.into(),
+            id: "hierarchy".into(),
+        };
+        egui::ScrollArea::both()
+            .drag_to_scroll(false)
+            .auto_shrink([false, false])
+            .show(ui, |ui| match tree {
+                Ok(tree) => render(ui, tree, &key, events, 0),
+                Err(error) => {
+                    ui.colored_label(
+                        ui.visuals().error_fg_color,
+                        format!("Плагин иерархии {provider}: {error}"),
+                    );
+                }
+            });
+    }
+}
+
 impl WasmPanels {
+    /// Wrap the native hierarchy so a WASM provider can replace it.
+    pub fn wrap_hierarchy(&self, native: Box<dyn HierarchyView>) -> Box<dyn HierarchyView> {
+        Box::new(SwitchingHierarchy {
+            native,
+            tools: self.tools.clone(),
+        })
+    }
+
     /// Read plugin status and render trees of open panels. Read commands
     /// cannot change engine state, so this is safe before every frame.
     pub fn refresh(&mut self, engine: &Engine) {
         let Some(host) = engine.services().get::<WasmHost>() else {
             self.plugins.clear();
             self.available.clear();
+            self.tools.borrow_mut().trees.clear();
             return;
         };
         self.plugins = host.status();
@@ -62,7 +148,32 @@ impl WasmPanels {
                     panel.title,
                 )
             })
+            .filter(|(key, _)| !TOOL_ROLES.iter().any(|tool| tool.role == key.namespace))
             .collect();
+        let mut tools = self.tools.borrow_mut();
+        tools.trees.clear();
+        for tool in &TOOL_ROLES {
+            let Some(provider) = self.plugins.iter().find(|plugin| {
+                plugin.state == State::Active && plugin.role.as_deref() == Some(tool.role)
+            }) else {
+                continue;
+            };
+            let context = engine
+                .observe(tool.context, json!({}))
+                .unwrap_or(Value::Null);
+            let tree = engine
+                .observe(
+                    &format!("{}.ui_panel", tool.role),
+                    json!({"panel": tool.panel, "context": context}),
+                )
+                .map_err(|error| error.0)
+                .and_then(|value| {
+                    serde_json::from_value::<Ui>(value)
+                        .map_err(|error| format!("invalid UI tree: {error}"))
+                });
+            tools.trees.insert(tool.role, (provider.id.clone(), tree));
+        }
+        drop(tools);
         for (key, panel) in &mut self.open {
             panel.tree = axiom_wasm::panel(engine, &key.namespace, &key.id)
                 .map_err(|error| error.0)
@@ -93,6 +204,19 @@ impl WasmPanels {
                     } else {
                         self.open.remove(key);
                     }
+                }
+            }
+            ui.separator();
+            {
+                let tools = self.tools.borrow();
+                for tool in &TOOL_ROLES {
+                    let provider = tools
+                        .trees
+                        .get(tool.role)
+                        .map_or("встроенная".to_string(), |(id, _)| {
+                            format!("WASM {id}")
+                        });
+                    ui.label(format!("{}: {provider}", tool.title));
                 }
             }
             ui.separator();
@@ -175,7 +299,9 @@ impl WasmPanels {
                 Err(error) => format!("Ошибка перезагрузки плагинов: {error}"),
             });
         }
-        for (key, action, value) in std::mem::take(&mut self.events) {
+        let tool_events = std::mem::take(&mut self.tools.borrow_mut().events);
+        let events = std::mem::take(&mut self.events);
+        for (key, action, value) in events.into_iter().chain(tool_events) {
             ran = true;
             if let Err(error) =
                 axiom_wasm::panel_event(engine, &key.namespace, &key.id, &action, value)
@@ -324,6 +450,158 @@ fn render(ui: &mut egui::Ui, tree: &Ui, key: &PanelKey, events: &mut Vec<Event>,
             });
         }
         Ui::Graph(graph) => graph_widget(ui, graph, key, events),
+        Ui::Tree(tree) => tree_widget(ui, tree, key, events),
+    }
+}
+
+/// Drag payload of a host-drawn tree row.
+#[derive(Clone)]
+struct TreeDrag {
+    tree: String,
+    id: String,
+}
+
+fn tree_send(events: &mut Vec<Event>, key: &PanelKey, tree: &str, action: TreeAction) {
+    let (name, value) = action.to_event(tree);
+    push(events, key, &name, value);
+}
+
+fn tree_widget(ui: &mut egui::Ui, tree: &Tree, key: &PanelKey, events: &mut Vec<Event>) {
+    let background = ui.interact(
+        ui.max_rect(),
+        ui.id().with(("wasm_tree_background", &tree.id)),
+        egui::Sense::click(),
+    );
+    if let Some(root) = &tree.root {
+        let (_, dropped) = ui.dnd_drop_zone::<TreeDrag, _>(
+            egui::Frame::group(ui.style()).inner_margin(egui::Margin::same(3)),
+            |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.label(root);
+            },
+        );
+        if let Some(payload) = dropped {
+            if payload.tree == tree.id {
+                tree_send(
+                    events,
+                    key,
+                    &tree.id,
+                    TreeAction::Move {
+                        id: payload.id.clone(),
+                        parent: None,
+                    },
+                );
+            }
+        }
+    }
+    for row in tree.rows.iter().take(MAX_CHILDREN * 8) {
+        let selected = tree.selected.as_deref() == Some(row.id.as_str());
+        let (_, dropped) = ui.dnd_drop_zone::<TreeDrag, _>(
+            egui::Frame::default().inner_margin(egui::Margin::same(1)),
+            |ui| {
+                let mut body = |ui: &mut egui::Ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        ui.add_space(row.depth.min(64) as f32 * 14.0);
+                        if row.expandable {
+                            let arrow = if row.expanded { "▼" } else { "▶" };
+                            if ui.small_button(arrow).clicked() {
+                                tree_send(
+                                    events,
+                                    key,
+                                    &tree.id,
+                                    TreeAction::Toggle(row.id.clone()),
+                                );
+                            }
+                        } else {
+                            ui.add_space(19.0);
+                        }
+                        let response = ui.add_sized(
+                            [ui.available_width(), 22.0],
+                            egui::Button::new(&row.label)
+                                .selected(selected)
+                                .frame(false),
+                        );
+                        if response.clicked() {
+                            response.request_focus();
+                            tree_send(
+                                events,
+                                key,
+                                &tree.id,
+                                TreeAction::Select(Some(row.id.clone())),
+                            );
+                        }
+                        if !tree.menu.is_empty() {
+                            response.context_menu(|ui| {
+                                for item in &tree.menu {
+                                    if ui.button(&item.label).clicked() {
+                                        tree_send(
+                                            events,
+                                            key,
+                                            &tree.id,
+                                            TreeAction::Menu {
+                                                action: item.action.clone(),
+                                                id: Some(row.id.clone()),
+                                            },
+                                        );
+                                        ui.close_menu();
+                                    }
+                                }
+                            });
+                        }
+                        if selected
+                            && response.has_focus()
+                            && ui.input(|input| input.key_pressed(egui::Key::Delete))
+                        {
+                            tree_send(events, key, &tree.id, TreeAction::Delete(row.id.clone()));
+                        }
+                    });
+                };
+                if row.draggable {
+                    ui.dnd_drag_source(
+                        ui.id().with(("wasm_tree_drag", &tree.id, &row.id)),
+                        TreeDrag {
+                            tree: tree.id.clone(),
+                            id: row.id.clone(),
+                        },
+                        body,
+                    );
+                } else {
+                    body(ui);
+                }
+            },
+        );
+        if let Some(payload) = dropped {
+            if payload.tree == tree.id && payload.id != row.id {
+                tree_send(
+                    events,
+                    key,
+                    &tree.id,
+                    TreeAction::Move {
+                        id: payload.id.clone(),
+                        parent: Some(row.id.clone()),
+                    },
+                );
+            }
+        }
+    }
+    if tree.menu.iter().any(|item| !item.item_only) {
+        background.context_menu(|ui| {
+            for item in tree.menu.iter().filter(|item| !item.item_only) {
+                if ui.button(&item.label).clicked() {
+                    tree_send(
+                        events,
+                        key,
+                        &tree.id,
+                        TreeAction::Menu {
+                            action: item.action.clone(),
+                            id: None,
+                        },
+                    );
+                    ui.close_menu();
+                }
+            }
+        });
     }
 }
 
@@ -651,6 +929,16 @@ mod tests {
             Ui::slider("Broken", 1.0, 2.0, 0.0, "broken"),
             Ui::text_input("Name", "x", "rename"),
             Ui::select("Mode", "a", ["a".to_string(), "b".to_string()], "mode"),
+            Ui::tree(Tree {
+                id: "nodes".into(),
+                rows: vec![
+                    axiom_plugin_sdk::ui::TreeRow::new("1", "Root", 0).expandable(true),
+                    axiom_plugin_sdk::ui::TreeRow::new("2", "Child", 1),
+                ],
+                selected: Some("2".into()),
+                root: Some("Scene".into()),
+                menu: vec![axiom_plugin_sdk::ui::MenuItem::new("Add", "add", false)],
+            }),
             Ui::graph(Graph {
                 id: "g".into(),
                 nodes: vec![
@@ -670,6 +958,93 @@ mod tests {
         // Two frames: layout, then a frame with no input.
         assert!(run(&tree, egui::RawInput::default()).is_empty());
         assert!(run(&tree, egui::RawInput::default()).is_empty());
+    }
+
+    /// End-to-end with a real module: set AXIOM_TEST_HIERARCHY_PLUGIN to an
+    /// installed `hierarchy_tree` directory (CI does after building it).
+    #[test]
+    fn wasm_hierarchy_replaces_native_view_and_edits_the_project() {
+        let Some(source) = std::env::var_os("AXIOM_TEST_HIERARCHY_PLUGIN") else {
+            eprintln!("skipped: AXIOM_TEST_HIERARCHY_PLUGIN not set");
+            return;
+        };
+        let source = std::path::PathBuf::from(source);
+        let root = std::env::temp_dir().join(format!("axiom-hierarchy-e2e-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let plugin = root.join("plugins/hierarchy_tree");
+        std::fs::create_dir_all(&plugin).unwrap();
+        std::fs::create_dir_all(root.join("contracts")).unwrap();
+        for file in ["axiom-plugin.json", "plugin.wasm"] {
+            std::fs::copy(source.join(file), plugin.join(file)).unwrap();
+        }
+        std::fs::copy(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../contracts/hierarchy_view.v1.json"),
+            root.join("contracts/hierarchy_view.v1.json"),
+        )
+        .unwrap();
+        axiom_wasm::approve(&root.join("plugins"), "hierarchy_tree").unwrap();
+        let mut app = crate::shell::build_with_wasm_plugins(
+            &root,
+            Vec::new(),
+            Vec::new(),
+            None,
+            Some(&root.join("plugins")),
+        )
+        .unwrap();
+        let engine = app.engine_mut();
+        let session = engine.services_mut().get_mut::<ProjectSession>().unwrap();
+        let car = session.add_cube().unwrap();
+        let wheel = session.add_cube().unwrap();
+
+        let mut panels = WasmPanels::default();
+        panels.refresh(engine);
+        assert!(
+            panels.available.is_empty(),
+            "tool panels are not floating windows"
+        );
+        {
+            let tools = panels.tools.borrow();
+            let (provider, tree) = tools
+                .trees
+                .get(HIERARCHY_TOOL)
+                .expect("wasm provider active");
+            assert_eq!(provider, "hierarchy_tree");
+            let Ok(Ui::Column { children }) = tree else {
+                panic!("unexpected tree {tree:?}")
+            };
+            let Ui::Tree(rows) = &children[0] else {
+                panic!("first child must be the tree")
+            };
+            assert_eq!(rows.rows.len(), 2);
+        }
+
+        let (action, value) = TreeAction::Move {
+            id: wheel.to_string(),
+            parent: Some(car.to_string()),
+        }
+        .to_event("nodes");
+        panels.tools.borrow_mut().events.push((
+            PanelKey {
+                namespace: HIERARCHY_TOOL.into(),
+                id: "hierarchy".into(),
+            },
+            action,
+            value,
+        ));
+        assert!(panels.apply(engine));
+        assert_eq!(panels.status, None);
+        let session = engine.services().get::<ProjectSession>().unwrap();
+        let moved = session
+            .project()
+            .scene
+            .nodes
+            .iter()
+            .find(|node| node.id == wheel)
+            .unwrap();
+        assert_eq!(moved.parent, Some(car));
+        assert_eq!(session.selected(), Some(wheel));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

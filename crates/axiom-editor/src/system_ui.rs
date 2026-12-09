@@ -100,6 +100,8 @@ fn run(app: &mut Application) -> Result<()> {
         .get::<ExplorerDriver>()
         .map(|driver| (driver.create)());
     let builder = app.engine().services().get::<BuilderDriver>().copied();
+    let wasm = crate::wasm_panels::WasmPanels::default();
+    let hierarchy = hierarchy.map(|native| wasm.wrap_hierarchy(native));
     let mut desktop = Desktop {
         app,
         proxy,
@@ -110,7 +112,7 @@ fn run(app: &mut Application) -> Result<()> {
             hierarchy,
             inspector,
             explorer,
-            wasm: Default::default(),
+            wasm,
         },
         main_window: None,
         settings_window: None,
@@ -1000,6 +1002,7 @@ impl Desktop<'_> {
         self.app
             .advance(now.duration_since(self.last).as_secs_f64())?;
         self.last = now;
+        self.panels.wasm.refresh(self.app.engine());
         let session = self
             .app
             .engine_mut()
@@ -1054,9 +1057,13 @@ impl Desktop<'_> {
                 window.window.focus_window();
             }
         }
+        let plugins_ran = self.panels.wasm.apply(self.app.engine_mut());
+        if let Some(status) = self.panels.wasm.status.take() {
+            self.ui.status = status;
+        }
         if dock_back {
             self.dock_tool(tab, drop_at);
-        } else if changed {
+        } else if changed || plugins_ran {
             self.redraw_authoring();
         }
         Ok(())

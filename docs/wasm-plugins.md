@@ -149,6 +149,33 @@ A plugin declares panels in `describe` and implements two commands: `ui_panel` (
 
 Graphs are drawn and edited by the host: nodes with input and output pins, bezier edges, panning, dragging and wiring. The plugin owns the model and receives `"<graph>:connect"`, `":disconnect"`, `":move"`, `":select"` and `":delete"` events (`ui::graph_action` parses them). One widget serves animator state machines, shader graphs and block programming. Agents can read the same tree and send the same events, or use the plugin's own commands. See `examples/plugins/state_graph`.
 
+## Replacing editor tools
+
+The editor's system plugins stay native and compiled in; they are the defaults. A tool role listed below can be provided by a WASM plugin instead. When an approved plugin with that role is active, the editor shows it in the tool's own tab; remove or disable the plugin to get the built-in view back. The plugin menu shows which provider is in use.
+
+| Tool role | Tab | `ui_panel` context | Contract |
+| --- | --- | --- | --- |
+| `hierarchy_view` | Hierarchy | `project_session.nodes` | `contracts/hierarchy_view.v1.json` |
+
+The editor calls `ui_panel` with `{"panel": ..., "context": <context command result>}` before each frame, because read commands cannot query the engine themselves. Edits go through `ui_event`, where the plugin calls engine commands allowed by its capabilities. Example: `examples/plugins/hierarchy_tree` (tree with expand/collapse, drag-and-drop reparenting, context menu, Delete and rename).
+
+### Project commands (`project_session.*`)
+
+| Command | Access | Purpose |
+| --- | --- | --- |
+| `nodes` | read | objects in document order (id, name, parent, camera, asset), selection, generation/revision guards |
+| `select` | write | `{"id": n}` or `{"id": null}` |
+| `rename` | write | `{"id", "name"}` |
+| `reparent` | write | `{"id", "parent", "generation"?, "revision"?}`; keeps world transform; stale guards are rejected |
+| `request_add` | write | opens the object catalog, optionally under `parent` |
+| `request_delete` | write | opens the usual delete confirmation; nothing is deleted without the person |
+
+The same commands are available to agents through the editor's live control and to any plugin with `call:project_session.*`.
+
+### Tree widget
+
+`Ui::Tree` is drawn by the host like graphs: rows with depth, expand arrows, selection, drag-and-drop onto rows or an optional root zone, and a context menu. Events: `"<tree>:select"`, `":toggle"`, `":move"` (`{id, parent}`), `":menu"` (`{action, id}`) and `":delete"`; parse with `ui::tree_action`.
+
 ## Agent workflow
 
 1. `axiom plugin new <dir> <id>` and write the plugin.

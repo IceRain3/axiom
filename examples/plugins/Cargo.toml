@@ -2,7 +2,7 @@
 #   cargo build --release --target wasm32-unknown-unknown
 # or `axiom plugin build examples/plugins/<name> plugins`.
 [workspace]
-members = ["counter", "state_graph"]
+members = ["counter", "state_graph", "hierarchy_tree"]
 resolver = "2"
 
 [workspace.dependencies]

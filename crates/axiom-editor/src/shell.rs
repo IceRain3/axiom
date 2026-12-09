@@ -582,6 +582,7 @@ impl Plugin for ProjectProvider<'_> {
     }
     fn build(&self, context: &mut PluginContext) -> Result<()> {
         context.service(ProjectSession::new(self.root)?)?;
+        crate::project_commands::register(context)?;
         context.service(
             self.settings
                 .borrow_mut()
@@ -836,6 +837,68 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn project_commands_drive_the_same_session_as_native_tools() {
+        use serde_json::json;
+        let root = Temp::new();
+        let mut app = build(&root.0, None).unwrap();
+        let engine = app.engine_mut();
+        let session = engine.services_mut().get_mut::<ProjectSession>().unwrap();
+        let parent = session.add_cube().unwrap();
+        let child = session.add_cube().unwrap();
+        let listed = engine.observe("project_session.nodes", json!({})).unwrap();
+        assert_eq!(listed["nodes"].as_array().unwrap().len(), 2);
+        engine
+            .invoke("project_session.select", json!({"id": child}))
+            .unwrap();
+        engine
+            .invoke(
+                "project_session.rename",
+                json!({"id": child, "name": "Wheel"}),
+            )
+            .unwrap();
+        // Stale guards are rejected; current ones (or none) succeed.
+        assert!(engine
+            .invoke(
+                "project_session.reparent",
+                json!({"id": child, "parent": parent, "generation": 999, "revision": 0})
+            )
+            .is_err());
+        engine
+            .invoke(
+                "project_session.reparent",
+                json!({"id": child, "parent": parent}),
+            )
+            .unwrap();
+        let listed = engine.observe("project_session.nodes", json!({})).unwrap();
+        let wheel = listed["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|node| node["id"] == child)
+            .unwrap();
+        assert_eq!(wheel["name"], "Wheel");
+        assert_eq!(wheel["parent"], parent);
+        assert_eq!(listed["selected"], child);
+        // Deletion and adding only raise requests for the editor's dialogs.
+        engine
+            .invoke("project_session.request_delete", json!({"id": child}))
+            .unwrap();
+        assert!(engine
+            .invoke("project_session.request_delete", json!({"id": 9999}))
+            .is_err());
+        engine
+            .invoke("project_session.request_add", json!({"parent": parent}))
+            .unwrap();
+        let session = engine.services_mut().get_mut::<ProjectSession>().unwrap();
+        assert!(session.take_delete_request().is_some());
+        assert!(session.take_add_request().is_some());
+        assert_eq!(session.project().scene.nodes.len(), 2);
+        assert!(engine
+            .invoke("project_session.select", json!({"id": "x"}))
+            .is_err());
     }
 
     #[test]

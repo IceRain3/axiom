@@ -19,6 +19,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "hierarchy_tree"
+version = "0.1.0"
+dependencies = [
+ "axiom-plugin-sdk",
+ "serde",
+]
+
+[[package]]
 name = "itoa"
 version = "1.0.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"

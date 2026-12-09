@@ -1,0 +1,48 @@
+{
+  "role": "hierarchy_view",
+  "revision": 1,
+  "description": "Editor Hierarchy tab. ui_panel receives {panel: \"hierarchy\", context: <project_session.nodes result or null>} and returns a UI tree; ui_event applies actions, normally through project_session.* commands. An active provider replaces the built-in native hierarchy.",
+  "commands": [
+    { "name": "ui_panel", "access": "read" },
+    { "name": "ui_event", "access": "write" }
+  ],
+  "tests": [
+    {
+      "name": "renders a project snapshot",
+      "steps": [
+        {
+          "command": "ui_panel",
+          "input": {
+            "panel": "hierarchy",
+            "context": {
+              "generation": 1,
+              "revision": 3,
+              "selected": 2,
+              "nodes": [
+                { "id": 1, "name": "Car", "parent": null, "camera": false, "asset": null },
+                { "id": 2, "name": "Wheel", "parent": 1, "camera": false, "asset": null },
+                { "id": 3, "name": "Main camera", "parent": null, "camera": true, "asset": null }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "renders without a project",
+      "steps": [
+        { "command": "ui_panel", "input": { "panel": "hierarchy", "context": null } }
+      ]
+    },
+    {
+      "name": "rejects unknown panels",
+      "steps": [
+        {
+          "command": "ui_panel",
+          "input": { "panel": "missing", "context": null },
+          "expect": { "ok": false }
+        }
+      ]
+    }
+  ]
+}
