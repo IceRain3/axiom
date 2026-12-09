@@ -53,13 +53,20 @@ impl Project {
         }
         let removed = &impact.nodes;
         let mut candidate = self.clone();
-        candidate.scene.nodes.retain(|node| !removed.contains(&node.id));
+        candidate
+            .scene
+            .nodes
+            .retain(|node| !removed.contains(&node.id));
         candidate.empty_nodes.retain(|id| !removed.contains(id));
         candidate
             .cameras
             .components
             .retain(|id, _| !removed.contains(id));
-        if candidate.cameras.main.is_some_and(|id| removed.contains(&id)) {
+        if candidate
+            .cameras
+            .main
+            .is_some_and(|id| removed.contains(&id))
+        {
             candidate.cameras.main = candidate.cameras.components.keys().next().copied();
         }
         if let Some(clip) = &mut candidate.animation {
@@ -100,8 +107,13 @@ impl Project {
             // objective is gone, retain all remaining bodies in portable mode.
             let lost_gameplay = match rules.version {
                 1 => impact.player_removed || rules.pickups.is_empty(),
-                2 => impact.player_removed
-                    || rules.script.as_ref().is_some_and(|program| program.rules.is_empty()),
+                2 => {
+                    impact.player_removed
+                        || rules
+                            .script
+                            .as_ref()
+                            .is_some_and(|program| program.rules.is_empty())
+                }
                 _ => false,
             };
             if lost_gameplay {

@@ -346,7 +346,7 @@ impl Menu {
             if impact.physics_only {
                 ui.label("Сцена перейдёт в обычный режим с оставшейся физикой, без прежней игровой цели.");
             } else {
-                ui.label("Оставшиеся цели и пороги очков не изменятся. Победа может стать недостижимой.");
+                ui.label("Заданные вручную цели и пороги очков не изменятся. Победа может стать недостижимой.");
             }
             if impact.native_bindings {
                 ui.label("Внешний нативный код может ссылаться на удаляемые объекты.");
@@ -362,7 +362,9 @@ impl Menu {
                 }
             }).inner
         });
-        let choice = dialog.inner.or_else(|| dialog.should_close().then_some(false));
+        let choice = dialog
+            .inner
+            .or_else(|| dialog.should_close().then_some(false));
         if let Some(confirm) = choice {
             if let Some(prepared) = self.pending_delete.take() {
                 self.status = if confirm {

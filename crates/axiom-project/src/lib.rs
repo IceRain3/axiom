@@ -605,7 +605,10 @@ mod tests {
         let rules = candidate.rules.as_ref().unwrap();
         assert_eq!(rules.version, 4);
         assert_eq!(rules.player, 0);
-        assert_eq!(rules.bodies.len() + 1, project.rules.as_ref().unwrap().bodies.len());
+        assert_eq!(
+            rules.bodies.len() + 1,
+            project.rules.as_ref().unwrap().bodies.len()
+        );
         assert!(rules.script.is_none());
         let mut runtime = candidate.start_portable_game(&root).unwrap();
         assert!(runtime.game().player_entity().is_none());

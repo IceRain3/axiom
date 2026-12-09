@@ -315,7 +315,9 @@ impl ProjectSession {
     pub fn delete_object(&mut self, request: DeleteRequest) -> Result<()> {
         let prepared = self.prepare_delete(request)?;
         if prepared.impact().requires_confirmation() {
-            return Err(Error("deletion changes gameplay; confirmation required".into()));
+            return Err(Error(
+                "deletion changes gameplay; confirmation required".into(),
+            ));
         }
         self.commit_delete(prepared)
     }
@@ -710,7 +712,9 @@ mod tests {
     fn gameplay_deletion_is_explicit_and_revision_bound() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
         let mut session = ProjectSession::new(&root).unwrap();
-        session.open(&root.join("projects/orb-run.ascene"), &root).unwrap();
+        session
+            .open(&root.join("projects/orb-run.ascene"), &root)
+            .unwrap();
         session.select(Some(3)).unwrap();
         let request = DeleteRequest {
             id: 3,
@@ -723,11 +727,21 @@ mod tests {
         assert!(pending.impact().requires_confirmation());
         session.add_cube().unwrap();
         assert!(session.commit_delete(pending).is_err());
-        assert!(session.project().scene.nodes.iter().any(|node| node.id == 3));
+        assert!(session
+            .project()
+            .scene
+            .nodes
+            .iter()
+            .any(|node| node.id == 3));
         let pending = session.prepare_delete(request).unwrap();
         session.commit_delete(pending).unwrap();
         assert!(session.selected().is_none());
-        assert!(!session.project().scene.nodes.iter().any(|node| node.id == 3));
+        assert!(!session
+            .project()
+            .scene
+            .nodes
+            .iter()
+            .any(|node| node.id == 3));
     }
 
     #[test]
