@@ -37,6 +37,23 @@ pub struct ProjectSession {
     file_delete_request: Option<String>,
     /// Cached resource listing for `project_session.files`.
     files: std::sync::Mutex<Option<crate::project_commands::FileListing>>,
+    history: History,
+    /// Bumped by every change except object transforms, names and
+    /// parents, so views can rebuild instances without reloading assets.
+    content_revision: u64,
+}
+
+const MAX_UNDO: usize = 128;
+
+/// Undo and redo stacks of whole project states (projects are small).
+#[derive(Default)]
+struct History {
+    undo: Vec<Project>,
+    redo: Vec<Project>,
+    /// Inside an edit group (e.g. a gizmo drag) only the first change is
+    /// recorded, so the whole drag is one undo step.
+    grouping: bool,
+    grouped: bool,
 }
 
 /// A validated deletion bound to the exact source document revision.
@@ -93,6 +110,8 @@ impl ProjectSession {
             open_request: None,
             file_delete_request: None,
             files: Default::default(),
+            history: History::default(),
+            content_revision: 0,
         })
     }
 
@@ -137,6 +156,96 @@ impl ProjectSession {
     /// Whether the project changed since it was last opened or saved.
     pub fn is_dirty(&self) -> bool {
         self.revision != self.saved_revision
+    }
+
+    /// Changes only on edits other than object transforms, names and
+    /// parents (components, materials, added or deleted objects, undo).
+    pub fn content_revision(&self) -> u64 {
+        self.content_revision
+    }
+
+    /// Publish a validated candidate as a new revision and record the
+    /// previous state for undo.
+    fn publish(&mut self, candidate: Project, content: bool) -> Result<()> {
+        let revision = self
+            .revision
+            .checked_add(1)
+            .ok_or_else(|| Error("project revision exhausted".into()))?;
+        let previous = std::mem::replace(&mut self.project, candidate);
+        let history = &mut self.history;
+        if !(history.grouping && history.grouped) {
+            history.grouped = history.grouping;
+            history.undo.push(previous);
+            if history.undo.len() > MAX_UNDO {
+                history.undo.remove(0);
+            }
+        }
+        history.redo.clear();
+        self.revision = revision;
+        if content {
+            self.content_revision = self.content_revision.wrapping_add(1);
+        }
+        Ok(())
+    }
+
+    /// Start an edit group: following changes undo as one step (a gizmo
+    /// drag). Groups do not nest; `end_edit_group` closes it.
+    pub fn begin_edit_group(&mut self) {
+        self.history.grouping = true;
+        self.history.grouped = false;
+    }
+
+    pub fn end_edit_group(&mut self) {
+        self.history.grouping = false;
+        self.history.grouped = false;
+    }
+
+    pub fn can_undo(&self) -> bool {
+        !self.history.undo.is_empty()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        !self.history.redo.is_empty()
+    }
+
+    fn restore(&mut self, project: Project) -> Result<()> {
+        self.revision = self
+            .revision
+            .checked_add(1)
+            .ok_or_else(|| Error("project revision exhausted".into()))?;
+        self.project = project;
+        self.content_revision = self.content_revision.wrapping_add(1);
+        let exists = |id: u32| self.project.scene.nodes.iter().any(|node| node.id == id);
+        if self.selected.is_some_and(|id| !exists(id)) {
+            self.selected = None;
+        }
+        self.add_request = None;
+        self.delete_request = None;
+        Ok(())
+    }
+
+    /// Undo the last project change; false when there is nothing to undo.
+    pub fn undo(&mut self) -> Result<bool> {
+        self.end_edit_group();
+        let Some(previous) = self.history.undo.pop() else {
+            return Ok(false);
+        };
+        let current = std::mem::replace(&mut self.project, previous.clone());
+        self.history.redo.push(current);
+        self.restore(previous)?;
+        Ok(true)
+    }
+
+    /// Redo the last undone change; false when there is nothing to redo.
+    pub fn redo(&mut self) -> Result<bool> {
+        self.end_edit_group();
+        let Some(next) = self.history.redo.pop() else {
+            return Ok(false);
+        };
+        let current = std::mem::replace(&mut self.project, next.clone());
+        self.history.undo.push(current);
+        self.restore(next)?;
+        Ok(true)
     }
 
     /// Ask the editor to open a scene file of the asset root. The UI asks
@@ -188,6 +297,8 @@ impl ProjectSession {
     ) -> Result<()> {
         if let Some(candidate) = candidate {
             self.commit_component(candidate)?;
+            // Earlier states refer to files that no longer exist there.
+            self.history = History::default();
         }
         let (old, new) = (self.root.join(from), self.root.join(to));
         if let Some(path) = &self.path {
@@ -266,10 +377,6 @@ impl ProjectSession {
         if node.name == name && node.transform == transform {
             return Ok(());
         }
-        let revision = self
-            .revision
-            .checked_add(1)
-            .ok_or_else(|| Error("project revision exhausted".into()))?;
         let mut candidate = self.project.clone();
         let node = candidate
             .scene
@@ -280,8 +387,7 @@ impl ProjectSession {
         node.name = name;
         node.transform = transform;
         candidate.validated_scene()?;
-        self.project = candidate;
-        self.revision = revision;
+        self.publish(candidate, false)?;
         Ok(())
     }
 
@@ -312,10 +418,6 @@ impl ProjectSession {
             .high_id
             .checked_add(1)
             .ok_or_else(|| Error("node IDs exhausted".into()))?;
-        let revision = self
-            .revision
-            .checked_add(1)
-            .ok_or_else(|| Error("project revision exhausted".into()))?;
         let mut candidate = self.project.clone();
         let mut transform = Transform::default();
         let asset = match kind {
@@ -356,8 +458,7 @@ impl ProjectSession {
             asset,
         });
         candidate.validate_assets(&self.root)?;
-        self.project = candidate;
-        self.revision = revision;
+        self.publish(candidate, true)?;
         self.selected = Some(id);
         self.selected_file = None;
         Ok(id)
@@ -381,7 +482,7 @@ impl ProjectSession {
             self.selected_file = None;
             return Ok(());
         }
-        self.commit_component(candidate)?;
+        self.publish(candidate, false)?;
         self.selected = Some(id);
         self.selected_file = None;
         Ok(())
@@ -405,12 +506,7 @@ impl ProjectSession {
             return Ok(());
         }
         candidate.validated_scene()?;
-        let revision = self
-            .revision
-            .checked_add(1)
-            .ok_or_else(|| Error("project revision exhausted".into()))?;
-        self.project = candidate;
-        self.revision = revision;
+        self.publish(candidate, false)?;
         Ok(())
     }
 
@@ -435,12 +531,7 @@ impl ProjectSession {
     }
 
     fn commit_component(&mut self, candidate: Project) -> Result<()> {
-        let revision = self
-            .revision
-            .checked_add(1)
-            .ok_or_else(|| Error("project revision exhausted".into()))?;
-        self.project = candidate;
-        self.revision = revision;
+        self.publish(candidate, true)?;
         Ok(())
     }
 
@@ -538,13 +629,8 @@ impl ProjectSession {
         if !prepared.is_current(self) {
             return Err(Error("the project changed; retry deletion".into()));
         }
-        let revision = self
-            .revision
-            .checked_add(1)
-            .ok_or_else(|| Error("project revision exhausted".into()))?;
         let removed = prepared.impact.nodes;
-        self.project = prepared.candidate;
-        self.revision = revision;
+        self.publish(prepared.candidate, true)?;
         if self.selected.is_some_and(|id| removed.contains(&id)) {
             self.selected = None;
         }
@@ -564,10 +650,6 @@ impl ProjectSession {
             .high_id
             .checked_add(1)
             .ok_or_else(|| Error("node IDs exhausted".into()))?;
-        let revision = self
-            .revision
-            .checked_add(1)
-            .ok_or_else(|| Error("project revision exhausted".into()))?;
         let mut candidate = self.project.clone();
         candidate.high_id = id;
         candidate.scene.nodes.push(Node {
@@ -581,8 +663,7 @@ impl ProjectSession {
             asset: None,
         });
         candidate.validated_scene()?;
-        self.project = candidate;
-        self.revision = revision;
+        self.publish(candidate, true)?;
         Ok(id)
     }
 
@@ -616,6 +697,8 @@ impl ProjectSession {
             open_request: None,
             file_delete_request: None,
             files: Default::default(),
+            history: History::default(),
+            content_revision: self.content_revision.wrapping_add(1),
         };
         Ok(())
     }
@@ -896,6 +979,55 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn undo_redo_and_grouped_drags() {
+        let root = Temp::new();
+        let mut session = ProjectSession::new(&root.0).unwrap();
+        assert!(!session.can_undo() && !session.undo().unwrap());
+        let id = session.add_cube().unwrap();
+        let content = session.content_revision();
+        let name = |session: &ProjectSession| session.project().scene.nodes[0].name.clone();
+        let mut transform = session.project().scene.nodes[0].transform;
+        // A drag of many edits undoes as one step and keeps the content
+        // revision (no asset reload).
+        session.begin_edit_group();
+        for step in 1..=5 {
+            transform.translation[0] = step as f32;
+            session.edit_node(id, name(&session), transform).unwrap();
+        }
+        session.end_edit_group();
+        assert_eq!(session.content_revision(), content);
+        session.edit_node(id, "Box".into(), transform).unwrap();
+        assert!(session.undo().unwrap());
+        assert_eq!(name(&session), format!("Cube {id}"));
+        assert_eq!(
+            session.project().scene.nodes[0].transform.translation[0],
+            5.0
+        );
+        assert!(session.undo().unwrap());
+        assert_eq!(
+            session.project().scene.nodes[0].transform.translation[0],
+            0.0
+        );
+        assert!(session.content_revision() > content);
+        session.select(Some(id)).unwrap();
+        assert!(session.undo().unwrap());
+        assert!(session.project().scene.nodes.is_empty());
+        assert_eq!(
+            session.selected(),
+            None,
+            "selection of a removed object clears"
+        );
+        assert!(session.redo().unwrap() && session.redo().unwrap());
+        assert_eq!(
+            session.project().scene.nodes[0].transform.translation[0],
+            5.0
+        );
+        // A new change drops the redo stack.
+        session.edit_node(id, "Other".into(), transform).unwrap();
+        assert!(!session.can_redo());
     }
 
     #[test]

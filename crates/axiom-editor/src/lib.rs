@@ -9,6 +9,8 @@ pub mod authoring;
 #[cfg(feature = "desktop")]
 pub(crate) mod control;
 #[cfg(feature = "desktop")]
+pub(crate) mod gizmo;
+#[cfg(feature = "desktop")]
 pub mod object_catalog;
 #[cfg(feature = "desktop")]
 pub mod plugins;

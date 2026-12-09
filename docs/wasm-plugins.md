@@ -200,6 +200,7 @@ The editor calls `ui_panel` with `{"panel": ..., "context": <context command res
 | `request_open` | write | open a scene file; the editor asks first when the current scene has unsaved changes |
 | `reveal` / `open_external` | write | show in the OS file manager; open scripts, shaders, images, models, audio, data and text with the default application (never executables) |
 | `refresh_files` | write | rescan the asset root now |
+| `undo` / `redo` | write | step through project history (whole gizmo drags are one step); return `{changed, can_undo, can_redo}`. File operations clear the history because older states refer to the old paths |
 
 The same commands are available to agents through the editor's live control and to any plugin with matching `call:` capabilities.
 

@@ -181,7 +181,7 @@ fn draw_tool(ui: &mut egui::Ui, role: &'static str, subject: Option<u32>) -> boo
 
 fn missing(ui: &mut egui::Ui, role: &str) {
     ui.weak(format!(
-        "Нет WASM-плагина роли {role}. Установите его в папку plugins и разрешите в Файл → Настройки → Плагины."
+        "Нет WASM-плагина роли {role}. Установите его в папку plugins и разрешите в «Файл › Настройки › Плагины»."
     ));
 }
 
@@ -1800,7 +1800,8 @@ mod tests {
     #[ignore]
     fn screenshot_glyphs() {
         let out = std::path::PathBuf::from(std::env::var_os("AXIOM_SCREENSHOTS").unwrap());
-        let glyphs = "◀ ▶ ▲ ⬅ ➡ ⬆ ⏴ ⏵ ⏶ ↑ ← → ＋ + ➕ ▦ ☰ ⊞ ▤ ⟳ ↻ 🔄 🔍 🔎 🗀 📁 📂 ⏷ ✚ ⛶ ⊟ ☷ ⚙ 🗋";
+        let glyphs =
+            std::env::var("AXIOM_GLYPHS").unwrap_or_else(|_| "◀ ▶ ⏴ ⏵ ⏶ ➕ ⊞ ☰ ⟳ 🔍".into());
         screenshot(&out.join("glyphs.png"), [900, 60], |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 ui.horizontal_wrapped(|ui| {

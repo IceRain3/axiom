@@ -447,6 +447,34 @@ struct MoveFile {
     to: String,
 }
 
+fn register_history(context: &mut PluginContext) -> Result<()> {
+    let empty = json!({"type":"object","additionalProperties":false});
+    let result = json!({"type":"object","properties":{"changed":{"type":"boolean"},"can_undo":{"type":"boolean"},"can_redo":{"type":"boolean"}}});
+    let report = |session: &ProjectSession, changed: bool| json!({"changed": changed, "can_undo": session.can_undo(), "can_redo": session.can_redo()});
+    context.command(
+        "undo",
+        "Undo the last project change (a gizmo drag is one step). Returns {changed, can_undo, can_redo}.",
+        empty.clone(),
+        result.clone(),
+        move |services, _| {
+            let session = session_mut(services)?;
+            let changed = session.undo()?;
+            Ok(report(session, changed))
+        },
+    )?;
+    context.command(
+        "redo",
+        "Redo the last undone project change. Returns {changed, can_undo, can_redo}.",
+        empty,
+        result,
+        move |services, _| {
+            let session = session_mut(services)?;
+            let changed = session.redo()?;
+            Ok(report(session, changed))
+        },
+    )
+}
+
 fn register_files(context: &mut PluginContext) -> Result<()> {
     use crate::authoring::files;
     let path_schema = |description: &str| json!({"type":"object","properties":{"path":{"type":"string","description":description}},"required":["path"],"additionalProperties":false});
@@ -797,6 +825,7 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
 pub(crate) fn register(context: &mut PluginContext) -> Result<()> {
     register_components(context)?;
     register_files(context)?;
+    register_history(context)?;
     let empty = json!({"type":"object","additionalProperties":false});
     let id = json!({"type":"object","properties":{"id":{"type":"integer","minimum":0}},"required":["id"],"additionalProperties":false});
     context.read_command(

@@ -4,6 +4,28 @@
 
 The editor (`cargo run -p axiom-editor --features desktop --release`) composes only the native **system** plugins that need native access: `ui` (window, menus, dialogs, docking), `scene_view` (GPU viewport, picking, gizmos), `project_session` (the authoritative project) and `builder` (packages a standalone game). The Hierarchy, Inspector (with its Camera, Collider, Script and Material sections) and Project Explorer tabs are drawn from sandboxed WASM plugins in `plugins/` for the roles listed in [wasm-plugins.md](wasm-plugins.md); a tab without a plugin explains which role to install. **Файл → Настройки → Плагины** shows system plugins, the provider of every tool role and all WASM plugins with their state, rights, switches and hot reload. `--control-stdio` lets an agent drive the running editor (see [architecture.md](architecture.md)).
 
+## Scene View
+
+Unity-style editing of the open scene:
+
+| Action | Input |
+| --- | --- |
+| Tools: Hand, Move, Rotate, Scale | toolbar or **Q W E R** (pointer over the view) |
+| Select / deselect | left click on an object / on empty space; right click opens the object menu |
+| Move | drag an axis arrow, a plane square (two axes) or the centre ring (screen plane) |
+| Rotate | drag an axis ring or the outer view ring; the far half of a ring is dimmed |
+| Scale | drag an axis cube or the centre cube; scale is uniform because the scene format stores one scale value |
+| Snapping | **Привязка** toggle, or hold **Ctrl** while dragging: 0.25 units, 15°, 0.1 |
+| Gizmo axes | **🌐 Global / Local** or **X** |
+| Look around / fly | hold the right button and move; **W A S D**, **Q E** down/up, **Shift** faster |
+| Orbit / zoom | **Alt** + left drag / **Alt** + right drag or the wheel |
+| Pan | middle drag, or left drag with the Hand tool |
+| Frame selection | **F**; **Home** resets the view |
+| Look along an axis | click an axis end of the indicator in the top-right corner |
+| Undo / redo | **Ctrl+Z**, **Ctrl+Y** or **Ctrl+Shift+Z**, or **Правка**; a whole gizmo drag is one step |
+
+Moves are applied in the parent's space, so children keep their hierarchy. While dragging, the Inspector shows live values and a readout follows the pointer. Transform edits rebuild only the instances in the view; meshes and materials are uploaded again only when they change. Agents use `project_session.set_transform`, `undo` and `redo`.
+
 The sections below are the history of earlier increments; native hierarchy, inspector, explorer and component tools described there were replaced by WASM plugins.
 
 

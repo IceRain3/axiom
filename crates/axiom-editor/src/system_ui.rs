@@ -231,6 +231,7 @@ impl Menu {
                 }
             }
         }
+        self.history_shortcuts(ctx, session);
         egui::TopBottomPanel::top("main_menu").show(ctx, |ui| {
             egui::menu::bar(ui, |ui| {
                 ui.menu_button("Файл", |ui| {
@@ -264,6 +265,24 @@ impl Menu {
                     ui.separator();
                     if ui.button("Настройки").clicked() {
                         self.settings = true;
+                        ui.close_menu();
+                    }
+                });
+                ui.menu_button("Правка", |ui| {
+                    let undo = ui.add_enabled(
+                        session.can_undo(),
+                        egui::Button::new("Отменить").shortcut_text("Ctrl+Z"),
+                    );
+                    if undo.clicked() {
+                        self.history(session, true);
+                        ui.close_menu();
+                    }
+                    let redo = ui.add_enabled(
+                        session.can_redo(),
+                        egui::Button::new("Повторить").shortcut_text("Ctrl+Y"),
+                    );
+                    if redo.clicked() {
+                        self.history(session, false);
                         ui.close_menu();
                     }
                 });
@@ -391,6 +410,37 @@ impl Menu {
                 }
             }
             ctx.request_repaint();
+        }
+    }
+
+    fn history(&mut self, session: &mut ProjectSession, undo: bool) {
+        let result = if undo { session.undo() } else { session.redo() };
+        self.status = match (undo, result) {
+            (true, Ok(true)) => "Отменено".into(),
+            (false, Ok(true)) => "Повторено".into(),
+            (true, Ok(false)) => "Нечего отменять".into(),
+            (false, Ok(false)) => "Нечего повторять".into(),
+            (_, Err(error)) => format!("Ошибка: {error}"),
+        };
+    }
+
+    /// Ctrl+Z, Ctrl+Y and Ctrl+Shift+Z outside text fields.
+    fn history_shortcuts(&mut self, ctx: &egui::Context, session: &mut ProjectSession) {
+        if typing(ctx) {
+            return;
+        }
+        let shortcut = |modifiers, key| egui::KeyboardShortcut::new(modifiers, key);
+        let command_shift = egui::Modifiers::COMMAND | egui::Modifiers::SHIFT;
+        let (redo, undo) = ctx.input_mut(|input| {
+            let redo = input.consume_shortcut(&shortcut(command_shift, egui::Key::Z))
+                || input.consume_shortcut(&shortcut(egui::Modifiers::COMMAND, egui::Key::Y));
+            let undo = input.consume_shortcut(&shortcut(egui::Modifiers::COMMAND, egui::Key::Z));
+            (redo, undo)
+        });
+        if redo {
+            self.history(session, false);
+        } else if undo {
+            self.history(session, true);
         }
     }
 
@@ -636,6 +686,13 @@ impl Menu {
             Err(error) => format!("Ошибка: {error}"),
         };
     }
+}
+
+/// Whether a text field has keyboard focus (other focused widgets, such as
+/// the Scene View, still let editor shortcuts through).
+pub(crate) fn typing(ctx: &egui::Context) -> bool {
+    ctx.memory(|memory| memory.focused())
+        .is_some_and(|id| egui::TextEdit::load_state(ctx, id).is_some())
 }
 
 /// A real on/off switch; disabled controls do not mutate their value.
