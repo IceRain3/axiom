@@ -74,6 +74,19 @@ struct Listing {
     inaccessible: bool,
 }
 
+pub(crate) fn material_resource_paths(root: &Path) -> Result<Vec<String>> {
+    let listing = Listing::scan(root)?;
+    let mut paths: Vec<_> = listing.directories.values().flatten()
+        .filter(|entry| !entry.directory)
+        .filter_map(|entry| {
+            let extension = entry.path.extension()?.to_str()?.to_ascii_lowercase();
+            if !matches!(extension.as_str(), "png" | "jpg" | "jpeg" | "ppm" | "pnm" | "wgsl") { return None; }
+            Some(entry.path.to_str()?.replace('\\', "/"))
+        }).collect();
+    paths.sort();
+    Ok(paths)
+}
+
 impl Listing {
     /// Bounded host-side directory snapshot. Do not follow symlinks or
     /// directory aliases outside the canonical resource root.

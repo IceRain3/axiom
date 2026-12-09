@@ -22,6 +22,8 @@ pub mod system_hierarchy;
 #[cfg(feature = "desktop")]
 pub mod system_inspector;
 #[cfg(feature = "desktop")]
+pub mod system_materials;
+#[cfg(feature = "desktop")]
 pub mod system_scene;
 #[cfg(feature = "desktop")]
 pub mod system_scripts;

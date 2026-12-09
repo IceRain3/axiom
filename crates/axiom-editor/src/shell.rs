@@ -9,6 +9,7 @@ use crate::system_hierarchy::HierarchyDriver;
 use crate::system_inspector::InspectorDriver;
 use crate::system_scene::SceneDriver;
 use crate::system_scripts::ScriptDriver;
+use crate::system_materials::MaterialDriver;
 use axiom_core::{
     Application, Composition, Error, Plugin, PluginContext, Provider, Requirement, Result, RoleInfo,
 };
@@ -589,6 +590,7 @@ pub fn build_with_authoring_plugins(
         crate::system_camera::provider()?,
         crate::system_colliders::provider()?,
         crate::system_scripts::provider()?,
+        crate::system_materials::provider()?,
     ];
     let mut seen = std::collections::BTreeSet::new();
     for replacement in replacements {
@@ -671,6 +673,9 @@ pub fn build_with_authoring_plugins(
         return Err(Error(
             "scripts provider did not register ScriptDriver".into(),
         ));
+    }
+    if engine.services().get::<MaterialDriver>().is_none() {
+        return Err(Error("materials provider did not register MaterialDriver".into()));
     }
     Ok(Application::new(engine))
 }
@@ -1109,7 +1114,7 @@ mod tests {
             .services_mut()
             .get_mut::<PluginSettings>()
             .unwrap();
-        assert_eq!(settings.entries().len(), 12);
+        assert_eq!(settings.entries().len(), 13);
         assert!(settings
             .set_enabled(crate::system_builder::BUILDER_ROLE, false)
             .is_err());

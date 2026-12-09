@@ -12,6 +12,7 @@ use crate::system_hierarchy::{HierarchyDriver, HierarchyView, HIERARCHY_ROLE};
 use crate::system_inspector::{InspectorDriver, InspectorView, INSPECTOR_ROLE};
 use crate::system_scene::{Overlay, SceneDriver, SceneView, SCENE_ROLE};
 use crate::system_scripts::{ScriptDriver, SCRIPTS_ROLE};
+use crate::system_materials::{MaterialDriver, MATERIALS_ROLE};
 use axiom_core::{Application, Error, Plugin, PluginContext, Provider, Result};
 use axiom_render::gpu::WindowSurface;
 use std::collections::BTreeMap;
@@ -45,7 +46,7 @@ impl Plugin for SystemUi {
 }
 
 pub fn provider() -> Result<Provider<'static>> {
-    Provider::new(SystemUi, UI_REVISION, "system_ui", 16, UI_REQUIREMENTS)
+    Provider::new(SystemUi, UI_REVISION, "system_ui", 17, UI_REQUIREMENTS)
 }
 
 enum UiEvent {
@@ -86,6 +87,12 @@ fn run(app: &mut Application) -> Result<()> {
         app.engine().services().get::<ScriptDriver>().copied(),
     ) {
         inspector.set_script_driver(scripts);
+    }
+    if let (Some(inspector), Some(materials)) = (
+        &mut inspector,
+        app.engine().services().get::<MaterialDriver>().copied(),
+    ) {
+        inspector.set_material_driver(materials);
     }
     let explorer = app
         .engine()
@@ -474,6 +481,7 @@ impl Menu {
                                         CAMERA_ROLE => "Camera",
                                         COLLIDER_ROLE => "Colliders",
                                         SCRIPTS_ROLE => "Scripts",
+                                        MATERIALS_ROLE => "Materials",
                                         role => role,
                                     };
                                     ui.strong(name);

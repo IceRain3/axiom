@@ -37,3 +37,5 @@ Use the dynamic velocity fields for Rigidbody-like movement and let physics adva
 The engine disables external modules, timestamps and eval, exposes no file/network/process API, and bounds source, number of instances, functions, variables, call depth, operations and scalar state. Rhai is in-process; this is a constrained script interface, not a claim of process isolation for hostile scripts. Do not mix scripts with explicit legacy gameplay/native hooks. Convert legacy gameplay only after confirmation: physics bodies remain, old goal bindings do not. New projects do not need Game Rules. The original legacy example remains for compatibility; `assets/projects/orb-run-scripted.ascene` uses separate player, orb and exit scripts with portable physics.
 
 See the [Rhai language book](https://rhai.rs/book/) for language syntax. Not all library features are enabled by AXIOM.
+
+New Script now opens a filename dialog. Enter a name such as PlayerMovement (the .rhai extension is appended); existing files are not overwritten, and Cancel makes no changes.

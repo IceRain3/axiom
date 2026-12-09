@@ -3,6 +3,7 @@ use crate::shell::{ProjectSession, PROJECT_REVISION, PROJECT_ROLE};
 use crate::system_camera::CameraDriver;
 use crate::system_colliders::ColliderDriver;
 use crate::system_scripts::ScriptDriver;
+use crate::system_materials::MaterialDriver;
 use axiom_core::{Plugin, PluginContext, Provider, Requirement, Result};
 
 pub const INSPECTOR_ROLE: &str = "inspector";
@@ -15,6 +16,7 @@ pub trait InspectorView {
     fn set_camera_driver(&mut self, _driver: CameraDriver) {}
     fn set_collider_driver(&mut self, _driver: ColliderDriver) {}
     fn set_script_driver(&mut self, _driver: ScriptDriver) {}
+    fn set_material_driver(&mut self, _driver: MaterialDriver) {}
 }
 
 #[derive(Clone, Copy)]
@@ -44,7 +46,7 @@ pub fn provider() -> Result<Provider<'static>> {
         SystemInspector,
         INSPECTOR_REVISION,
         "system_inspector",
-        5,
+        6,
         &INSPECTOR_REQUIREMENTS,
     )
 }
@@ -58,6 +60,7 @@ struct Inspector {
     camera: Option<CameraDriver>,
     collider: Option<ColliderDriver>,
     scripts: Option<ScriptDriver>,
+    materials: Option<MaterialDriver>,
 }
 
 fn vector(ui: &mut egui::Ui, label: &str, values: &mut [f32; 3], speed: f64) -> bool {
@@ -135,6 +138,10 @@ impl InspectorView for Inspector {
 
     fn set_script_driver(&mut self, driver: ScriptDriver) {
         self.scripts = Some(driver);
+    }
+
+    fn set_material_driver(&mut self, driver: MaterialDriver) {
+        self.materials = Some(driver);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, session: &mut ProjectSession) {
@@ -250,6 +257,11 @@ impl InspectorView for Inspector {
                             .map_or_else(|| asset.as_str(), |primitive| primitive.name());
                             ui.label(name);
                         });
+                }
+                if let Some(driver) = self.materials {
+                    if let Err(error) = (driver.inspect)(ui, session, node.id) {
+                        self.error = error.to_string();
+                    }
                 }
                 if let Some(driver) = self.collider {
                     if let Err(error) = (driver.inspect)(ui, session, node.id) {
