@@ -84,7 +84,7 @@ pub fn object(session: &ProjectSession, id: u32) -> Result<Value> {
             "definition": project.surfaces.materials.get(name),
         })),
         "materials": project.surfaces.materials.keys().collect::<Vec<_>>(),
-        "collider_add_blocked": crate::system_colliders::add_reason(session, id),
+        "collider_add_blocked": crate::authoring::colliders::add_reason(session, id),
     }))
 }
 
@@ -129,7 +129,7 @@ pub fn script(session: &ProjectSession, id: u32) -> Result<Value> {
         "source": source,
         "error": error,
         "scripts": scripts,
-        "attach_blocked": crate::system_scripts::add_reason(session, id),
+        "attach_blocked": crate::authoring::scripts::add_reason(session, id),
     }))
 }
 
@@ -140,7 +140,7 @@ pub fn material(session: &ProjectSession, id: u32) -> Result<Value> {
         return Err(Error(format!("no object {id}")));
     }
     let name = project.surfaces.assignments.get(&id);
-    let (resources, error) = match crate::system_explorer::material_resource_paths(session.root()) {
+    let (resources, error) = match crate::authoring::material_resources(session) {
         Ok(paths) => (paths, None),
         Err(error) => (Vec::new(), Some(error.0)),
     };
@@ -486,7 +486,7 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
         json!({"type":"null"}),
         |services, input| {
             let CreateScript { id, name } = parse(input)?;
-            crate::system_scripts::create(session_mut(services)?, id, &name)?;
+            crate::authoring::scripts::create(session_mut(services)?, id, &name)?;
             Ok(Value::Null)
         },
     )?;
@@ -497,7 +497,7 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
         json!({"type":"null"}),
         |services, input| {
             let AttachScript { id, path } = parse(input)?;
-            crate::system_scripts::attach(session_mut(services)?, id, path)?;
+            crate::authoring::scripts::attach(session_mut(services)?, id, path)?;
             Ok(Value::Null)
         },
     )?;
@@ -512,7 +512,7 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
                 original,
                 source,
             } = parse(input)?;
-            crate::system_scripts::write_source(session_mut(services)?, &path, &original, &source)?;
+            crate::authoring::scripts::write_source(session_mut(services)?, &path, &original, &source)?;
             Ok(Value::Null)
         },
     )?;
@@ -523,7 +523,7 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
         json!({"type":"null"}),
         |services, input| {
             let AddCollider { id, shape } = parse(input)?;
-            crate::system_colliders::add(session_mut(services)?, id, shape)?;
+            crate::authoring::colliders::add(session_mut(services)?, id, shape)?;
             Ok(Value::Null)
         },
     )?;
@@ -540,7 +540,7 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
                 .collider(id)
                 .cloned()
                 .ok_or_else(|| Error(format!("object {id} has no collider")))?;
-            crate::system_colliders::fit(session, &mut spec)?;
+            crate::authoring::colliders::fit(session, &mut spec)?;
             session.set_collider(id, spec)?;
             Ok(Value::Null)
         },

@@ -1,9 +1,6 @@
 //! Dock placement belongs to the UI host, never to the tool providers.
 use super::Canvas;
 use crate::shell::ProjectSession;
-use crate::system_explorer::ExplorerView;
-use crate::system_hierarchy::HierarchyView;
-use crate::system_inspector::InspectorView;
 use egui_dock::{
     DockArea, DockState, NodeIndex, OverlayType, Split, Style, SurfaceIndex, TabInsert, TabViewer,
 };
@@ -132,9 +129,6 @@ impl Workspace {
         ui: &mut egui::Ui,
         session: &mut ProjectSession,
         canvas: &mut Canvas,
-        hierarchy: &mut Option<Box<dyn HierarchyView>>,
-        inspector: &mut Option<Box<dyn InspectorView>>,
-        explorer: &mut Option<Box<dyn ExplorerView>>,
     ) {
         let bounds = ui.available_rect_before_wrap();
         let release_hint = self.release_hint.take();
@@ -150,9 +144,6 @@ impl Workspace {
         let mut viewer = Viewer {
             session,
             canvas,
-            hierarchy,
-            inspector,
-            explorer,
             scene_visible: false,
             dragged: &mut self.dragged,
             grouped,
@@ -217,9 +208,6 @@ impl Workspace {
 struct Viewer<'a> {
     session: &'a mut ProjectSession,
     canvas: &'a mut Canvas,
-    hierarchy: &'a mut Option<Box<dyn HierarchyView>>,
-    inspector: &'a mut Option<Box<dyn InspectorView>>,
-    explorer: &'a mut Option<Box<dyn ExplorerView>>,
     scene_visible: bool,
     dragged: &'a mut Option<EditorTab>,
     grouped: Vec<EditorTab>,
@@ -247,21 +235,9 @@ impl TabViewer for Viewer<'_> {
                     ui.label("Scene View недоступен.");
                 }
             }
-            EditorTab::Hierarchy => {
-                if let Some(view) = self.hierarchy {
-                    view.ui(ui, self.session);
-                }
-            }
-            EditorTab::Inspector => {
-                if let Some(view) = self.inspector {
-                    view.ui(ui, self.session);
-                }
-            }
-            EditorTab::Explorer => {
-                if let Some(view) = self.explorer {
-                    view.ui(ui, self.session);
-                }
-            }
+            EditorTab::Hierarchy => crate::wasm_panels::hierarchy_tab(ui),
+            EditorTab::Inspector => crate::wasm_panels::inspector_tab(ui),
+            EditorTab::Explorer => crate::wasm_panels::explorer_tab(ui),
         }
     }
 

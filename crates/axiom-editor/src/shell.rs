@@ -2,14 +2,7 @@
 use crate::object_catalog::{AddRequest, DeleteRequest, ObjectType};
 use crate::plugins::{OptionalProvider, PluginSettings};
 use crate::system_builder::BuilderDriver;
-use crate::system_camera::CameraDriver;
-use crate::system_colliders::ColliderDriver;
-use crate::system_explorer::ExplorerDriver;
-use crate::system_hierarchy::HierarchyDriver;
-use crate::system_inspector::InspectorDriver;
-use crate::system_materials::MaterialDriver;
 use crate::system_scene::SceneDriver;
-use crate::system_scripts::ScriptDriver;
 use axiom_core::{
     Application, Composition, Error, Plugin, PluginContext, Provider, Requirement, Result, RoleInfo,
 };
@@ -652,17 +645,13 @@ pub fn build_with_wasm_plugins(
     preferences: Option<&Path>,
     wasm: Option<&Path>,
 ) -> Result<Application> {
+    // Only the system plugins that need native access stay compiled in.
+    // Editor tools (hierarchy, inspector and its sections, explorer) are
+    // sandboxed WASM plugins loaded from `wasm`.
     let mut defaults = vec![
         crate::system_ui::provider()?,
         crate::system_scene::provider()?,
-        crate::system_hierarchy::provider()?,
-        crate::system_inspector::provider()?,
-        crate::system_explorer::provider()?,
         crate::system_builder::provider()?,
-        crate::system_camera::provider()?,
-        crate::system_colliders::provider()?,
-        crate::system_scripts::provider()?,
-        crate::system_materials::provider()?,
     ];
     let mut seen = std::collections::BTreeSet::new();
     for replacement in replacements {
@@ -723,44 +712,9 @@ pub fn build_with_wasm_plugins(
     if engine.services().get::<SceneDriver>().is_none() {
         return Err(Error("scene provider did not register SceneDriver".into()));
     }
-    if engine.services().get::<HierarchyDriver>().is_none() {
-        return Err(Error(
-            "hierarchy provider did not register HierarchyDriver".into(),
-        ));
-    }
-    if engine.services().get::<InspectorDriver>().is_none() {
-        return Err(Error(
-            "inspector provider did not register InspectorDriver".into(),
-        ));
-    }
-    if engine.services().get::<ExplorerDriver>().is_none() {
-        return Err(Error(
-            "explorer provider did not register ExplorerDriver".into(),
-        ));
-    }
     if engine.services().get::<BuilderDriver>().is_none() {
         return Err(Error(
             "builder provider did not register BuilderDriver".into(),
-        ));
-    }
-    if engine.services().get::<CameraDriver>().is_none() {
-        return Err(Error(
-            "camera provider did not register CameraDriver".into(),
-        ));
-    }
-    if engine.services().get::<ColliderDriver>().is_none() {
-        return Err(Error(
-            "collider provider did not register ColliderDriver".into(),
-        ));
-    }
-    if engine.services().get::<ScriptDriver>().is_none() {
-        return Err(Error(
-            "scripts provider did not register ScriptDriver".into(),
-        ));
-    }
-    if engine.services().get::<MaterialDriver>().is_none() {
-        return Err(Error(
-            "materials provider did not register MaterialDriver".into(),
         ));
     }
     Ok(Application::new(engine))
@@ -816,7 +770,6 @@ fn launch(mut app: Application) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::system_hierarchy::{HIERARCHY_REVISION, HIERARCHY_ROLE};
     use crate::system_scene::SCENE_ROLE;
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -973,9 +926,7 @@ mod tests {
         assert!(session.selected_file().unwrap().size > 0);
         session.select(Some(id)).unwrap();
         assert!(session.selected_file().is_none());
-        let app = build(&root.0, None).unwrap();
-        assert!(app.engine().services().get::<InspectorDriver>().is_some());
-        assert!(app.engine().services().get::<ExplorerDriver>().is_some());
+        build(&root.0, None).unwrap();
     }
 
     #[test]
@@ -1063,12 +1014,6 @@ mod tests {
         assert!(session.project().collider(id).is_none());
         assert_eq!(session.project().scene.nodes.len(), 1);
         assert!(session.project().scene.nodes[0].asset.is_some());
-        assert!(build(&root.0, None)
-            .unwrap()
-            .engine()
-            .services()
-            .get::<ColliderDriver>()
-            .is_some());
     }
 
     #[test]
@@ -1144,8 +1089,7 @@ mod tests {
         assert!(session.selected().is_none());
         assert!(session.add_cube().unwrap() > camera);
         assert!(session.delete_object(request).is_err());
-        let app = build(&root.0, None).unwrap();
-        assert!(app.engine().services().get::<CameraDriver>().is_some());
+        build(&root.0, None).unwrap();
     }
 
     #[test]
@@ -1275,11 +1219,8 @@ mod tests {
         assert_eq!(session.selected(), None);
         assert_eq!(session.document_generation(), 1);
         let app = build(&root.0, None).unwrap();
-        assert_eq!(
-            app.engine().role(HIERARCHY_ROLE).unwrap().revision,
-            HIERARCHY_REVISION
-        );
-        assert!(app.engine().services().get::<HierarchyDriver>().is_some());
+        // Editor tools are WASM plugins; the native host has no hierarchy role.
+        assert!(app.engine().role("hierarchy").is_none());
     }
 
     #[test]
@@ -1423,17 +1364,10 @@ mod tests {
             .services_mut()
             .get_mut::<PluginSettings>()
             .unwrap();
-        assert_eq!(settings.entries().len(), 13);
+        assert_eq!(settings.entries().len(), 6);
         assert!(settings
             .set_enabled(crate::system_builder::BUILDER_ROLE, false)
             .is_err());
-        assert!(settings
-            .set_enabled(crate::system_inspector::INSPECTOR_ROLE, false)
-            .is_err());
-        assert!(settings
-            .set_enabled(crate::system_explorer::EXPLORER_ROLE, false)
-            .is_err());
-        assert!(settings.set_enabled(HIERARCHY_ROLE, false).is_err());
         assert!(settings.set_enabled(SCENE_ROLE, false).is_err());
         assert!(settings
             .entries()

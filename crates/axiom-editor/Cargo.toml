@@ -39,7 +39,3 @@ name = "axiom-editor"
 path = "src/shell_main.rs"
 required-features = ["desktop"]
 
-[[bin]]
-name = "axiom-editor-legacy"
-path = "src/main.rs"
-required-features = ["desktop"]

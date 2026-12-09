@@ -7,19 +7,13 @@
 //! would use. Graphs and trees are drawn and edited here; plugins only own
 //! the model.
 //!
-//! The native system plugins stay the defaults. Each role in [`TOOL_ROLES`]
-//! can be provided by an approved WASM plugin instead: the editor passes the
-//! role's context (from a native `project_session.*` read command) to
-//! `ui_panel` and draws the result in the tool's tab or Inspector section.
+//! Editor tools are WASM plugins for the roles in [`TOOL_ROLES`]: the
+//! editor passes each role's context (from a native `project_session.*`
+//! read command) to `ui_panel` and draws the result in the tool's tab; the
+//! Inspector tab is the `inspector_view` provider followed by the section
+//! providers for the selected object.
 use crate::shell::ProjectSession;
-use crate::system_camera::CameraDriver;
-use crate::system_colliders::ColliderDriver;
-use crate::system_explorer::ExplorerView;
-use crate::system_hierarchy::HierarchyView;
-use crate::system_inspector::InspectorView;
-use crate::system_materials::MaterialDriver;
-use crate::system_scripts::ScriptDriver;
-use axiom_core::{Engine, Result};
+use axiom_core::Engine;
 use axiom_plugin_sdk::ui::{Edge, Graph, GraphAction, Tree, TreeAction, Ui};
 use axiom_wasm::{HostConfig, PluginStatus, State, WasmHost};
 use serde_json::{json, Value};
@@ -56,12 +50,12 @@ pub(crate) enum ToolKind {
     Section,
 }
 
-/// An editor tool role that a WASM plugin may provide.
+/// An editor tool role provided by a WASM plugin.
 pub(crate) struct ToolRole {
     /// Role name in the plugin manifest and contract.
     pub role: &'static str,
-    /// Native system plugin role it replaces.
-    pub native: &'static str,
+    /// Name shown in Settings.
+    pub title: &'static str,
     /// Panel id passed to `ui_panel` / `ui_event`.
     pub panel: &'static str,
     /// Native read command whose result is passed as `context`.
@@ -80,49 +74,49 @@ const MATERIAL_TOOL: &str = "material_section";
 pub(crate) const TOOL_ROLES: [ToolRole; 7] = [
     ToolRole {
         role: HIERARCHY_TOOL,
-        native: crate::system_hierarchy::HIERARCHY_ROLE,
+        title: "Иерархия",
         panel: "hierarchy",
         context: "project_session.nodes",
         kind: ToolKind::Tab,
     },
     ToolRole {
         role: INSPECTOR_TOOL,
-        native: crate::system_inspector::INSPECTOR_ROLE,
+        title: "Инспектор",
         panel: "inspector",
         context: "project_session.inspect",
         kind: ToolKind::Tab,
     },
     ToolRole {
         role: EXPLORER_TOOL,
-        native: crate::system_explorer::EXPLORER_ROLE,
+        title: "Проводник",
         panel: "explorer",
         context: "project_session.files",
         kind: ToolKind::Tab,
     },
     ToolRole {
         role: CAMERA_TOOL,
-        native: crate::system_camera::CAMERA_ROLE,
+        title: "Инспектор · Камера",
         panel: "section",
         context: "project_session.object",
         kind: ToolKind::Section,
     },
     ToolRole {
         role: COLLIDER_TOOL,
-        native: crate::system_colliders::COLLIDER_ROLE,
+        title: "Инспектор · Коллайдер",
         panel: "section",
         context: "project_session.object",
         kind: ToolKind::Section,
     },
     ToolRole {
         role: SCRIPT_TOOL,
-        native: crate::system_scripts::SCRIPTS_ROLE,
+        title: "Инспектор · Скрипт",
         panel: "section",
         context: "project_session.script",
         kind: ToolKind::Section,
     },
     ToolRole {
         role: MATERIAL_TOOL,
-        native: crate::system_materials::MATERIALS_ROLE,
+        title: "Инспектор · Материал",
         panel: "section",
         context: "project_session.material",
         kind: ToolKind::Section,
@@ -148,29 +142,14 @@ struct ToolState {
     events: Vec<Event>,
 }
 
-type InspectFn = fn(&mut egui::Ui, &mut ProjectSession, u32) -> Result<()>;
-
-#[derive(Default)]
-struct NativeSections {
-    camera: Option<InspectFn>,
-    collider: Option<InspectFn>,
-    script: Option<InspectFn>,
-    material: Option<InspectFn>,
-}
-
 thread_local! {
-    // The editor UI runs on one thread; native drivers are plain function
-    // pointers, so the active tool trees and native fallbacks live here.
+    // The editor UI runs on one thread; the dock draws tool tabs through
+    // plain functions, so the active tool trees live here.
     static TOOLS: Rc<RefCell<ToolState>> = Rc::default();
-    static NATIVE_SECTIONS: RefCell<NativeSections> = RefCell::default();
 }
 
 fn tools() -> Rc<RefCell<ToolState>> {
     TOOLS.with(Rc::clone)
-}
-
-fn tool_active(role: &str) -> bool {
-    tools().borrow().active.contains_key(role)
 }
 
 /// Draw the WASM provider of `role`; false means the native view draws.
@@ -200,154 +179,63 @@ fn draw_tool(ui: &mut egui::Ui, role: &'static str, subject: Option<u32>) -> boo
     true
 }
 
-fn draw_tab(ui: &mut egui::Ui, role: &'static str) {
+fn missing(ui: &mut egui::Ui, role: &str) {
+    ui.weak(format!(
+        "Нет WASM-плагина роли {role}. Установите его в папку plugins и разрешите в Файл → Настройки → Плагины."
+    ));
+}
+
+fn scroll(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
     egui::ScrollArea::both()
         .drag_to_scroll(false)
         .auto_shrink([false, false])
-        .show(ui, |ui| {
-            draw_tool(ui, role, None);
-        });
+        .show(ui, add);
 }
 
-struct SwitchingHierarchy(Box<dyn HierarchyView>);
-
-impl HierarchyView for SwitchingHierarchy {
-    fn ui(&mut self, ui: &mut egui::Ui, session: &mut ProjectSession) {
-        if tool_active(HIERARCHY_TOOL) {
-            draw_tab(ui, HIERARCHY_TOOL);
-        } else {
-            self.0.ui(ui, session);
+/// The Hierarchy tab.
+pub(crate) fn hierarchy_tab(ui: &mut egui::Ui) {
+    scroll(ui, |ui| {
+        if !draw_tool(ui, HIERARCHY_TOOL, None) {
+            missing(ui, HIERARCHY_TOOL);
         }
-    }
+    });
 }
 
-struct SwitchingInspector(Box<dyn InspectorView>);
-
-impl InspectorView for SwitchingInspector {
-    fn ui(&mut self, ui: &mut egui::Ui, session: &mut ProjectSession) {
-        if tool_active(INSPECTOR_TOOL) {
-            draw_tab(ui, INSPECTOR_TOOL);
-        } else {
-            self.0.ui(ui, session);
+/// The Project Explorer tab.
+pub(crate) fn explorer_tab(ui: &mut egui::Ui) {
+    scroll(ui, |ui| {
+        if !draw_tool(ui, EXPLORER_TOOL, None) {
+            missing(ui, EXPLORER_TOOL);
         }
-    }
-
-    fn set_camera_driver(&mut self, driver: CameraDriver) {
-        self.0.set_camera_driver(wrap_camera(driver));
-    }
-
-    fn set_collider_driver(&mut self, driver: ColliderDriver) {
-        self.0.set_collider_driver(wrap_collider(driver));
-    }
-
-    fn set_script_driver(&mut self, driver: ScriptDriver) {
-        self.0.set_script_driver(wrap_script(driver));
-    }
-
-    fn set_material_driver(&mut self, driver: MaterialDriver) {
-        self.0.set_material_driver(wrap_material(driver));
-    }
+    });
 }
 
-struct SwitchingExplorer(Box<dyn ExplorerView>);
-
-impl ExplorerView for SwitchingExplorer {
-    fn ui(&mut self, ui: &mut egui::Ui, session: &mut ProjectSession) {
-        if tool_active(EXPLORER_TOOL) {
-            draw_tab(ui, EXPLORER_TOOL);
-        } else {
-            self.0.ui(ui, session);
+/// The Inspector tab: the `inspector_view` provider, then each section
+/// provider for the selected object.
+pub(crate) fn inspector_tab(ui: &mut egui::Ui) {
+    scroll(ui, |ui| {
+        if !draw_tool(ui, INSPECTOR_TOOL, None) {
+            missing(ui, INSPECTOR_TOOL);
         }
-    }
+        let sections: Vec<(&'static str, Option<u32>)> = {
+            let shared = tools();
+            let state = shared.borrow();
+            SECTIONS
+                .iter()
+                .filter_map(|role| state.active.get(role).map(|active| (*role, active.subject)))
+                .collect()
+        };
+        for (role, subject) in sections {
+            ui.separator();
+            draw_tool(ui, role, subject);
+        }
+    });
 }
 
-/// Wrap the native view so a WASM `hierarchy_view` provider can replace it.
-pub(crate) fn wrap_hierarchy(native: Box<dyn HierarchyView>) -> Box<dyn HierarchyView> {
-    Box::new(SwitchingHierarchy(native))
-}
+const SECTIONS: [&str; 4] = [CAMERA_TOOL, COLLIDER_TOOL, SCRIPT_TOOL, MATERIAL_TOOL];
 
-/// Wrap the native Inspector; its section drivers are wrapped as they are set.
-pub(crate) fn wrap_inspector(native: Box<dyn InspectorView>) -> Box<dyn InspectorView> {
-    Box::new(SwitchingInspector(native))
-}
-
-pub(crate) fn wrap_explorer(native: Box<dyn ExplorerView>) -> Box<dyn ExplorerView> {
-    Box::new(SwitchingExplorer(native))
-}
-
-fn section(
-    ui: &mut egui::Ui,
-    session: &mut ProjectSession,
-    id: u32,
-    role: &'static str,
-    native: fn(&NativeSections) -> Option<InspectFn>,
-) -> Result<()> {
-    if draw_tool(ui, role, Some(id)) {
-        return Ok(());
-    }
-    match NATIVE_SECTIONS.with(|sections| native(&sections.borrow())) {
-        Some(inspect) => inspect(ui, session, id),
-        None => Ok(()),
-    }
-}
-
-fn camera_section(ui: &mut egui::Ui, session: &mut ProjectSession, id: u32) -> Result<()> {
-    section(ui, session, id, CAMERA_TOOL, |native| native.camera)
-}
-
-fn collider_section(ui: &mut egui::Ui, session: &mut ProjectSession, id: u32) -> Result<()> {
-    section(ui, session, id, COLLIDER_TOOL, |native| native.collider)
-}
-
-fn script_section(ui: &mut egui::Ui, session: &mut ProjectSession, id: u32) -> Result<()> {
-    section(ui, session, id, SCRIPT_TOOL, |native| native.script)
-}
-
-fn material_section(ui: &mut egui::Ui, session: &mut ProjectSession, id: u32) -> Result<()> {
-    section(ui, session, id, MATERIAL_TOOL, |native| native.material)
-}
-
-fn wrap_camera(native: CameraDriver) -> CameraDriver {
-    NATIVE_SECTIONS.with(|sections| sections.borrow_mut().camera = Some(native.inspect));
-    CameraDriver {
-        inspect: camera_section,
-    }
-}
-
-fn wrap_collider(native: ColliderDriver) -> ColliderDriver {
-    NATIVE_SECTIONS.with(|sections| sections.borrow_mut().collider = Some(native.inspect));
-    ColliderDriver {
-        inspect: collider_section,
-        ..native
-    }
-}
-
-fn wrap_script(native: ScriptDriver) -> ScriptDriver {
-    NATIVE_SECTIONS.with(|sections| sections.borrow_mut().script = Some(native.inspect));
-    ScriptDriver {
-        inspect: script_section,
-        ..native
-    }
-}
-
-fn wrap_material(native: MaterialDriver) -> MaterialDriver {
-    NATIVE_SECTIONS.with(|sections| sections.borrow_mut().material = Some(native.inspect));
-    MaterialDriver {
-        inspect: material_section,
-    }
-}
-
-/// Settings note for a native system role: replaced, replaceable or native-only.
-pub(crate) fn role_note(native: &str) -> Option<(String, bool)> {
-    if let Some(tool) = TOOL_ROLES.iter().find(|tool| tool.native == native) {
-        return Some(match tools().borrow().providers.get(tool.role) {
-            Some(provider) => (format!("Заменён WASM-плагином {provider}"), true),
-            None => (
-                format!("Можно заменить WASM-плагином роли {}", tool.role),
-                false,
-            ),
-        });
-    }
+/// Settings note for a native system role.
+pub(crate) fn role_note(native: &str) -> Option<String> {
     let reason = match native {
         crate::system_builder::BUILDER_ROLE => "нужен доступ к файлам и процессам",
         crate::system_scene::SCENE_ROLE => "рисует сцену на GPU",
@@ -355,7 +243,7 @@ pub(crate) fn role_note(native: &str) -> Option<(String, bool)> {
         crate::shell::PROJECT_ROLE => "хранит данные проекта",
         _ => return None,
     };
-    Some((format!("Только встроенный: {reason}"), false))
+    Some(format!("Системный, только встроенный: {reason}"))
 }
 
 #[derive(Default)]
@@ -500,6 +388,25 @@ impl WasmPanels {
             ui.colored_label(ui.visuals().error_fg_color, &self.config_error);
         }
         ui.add_space(8.0);
+        ui.strong("Инструменты редактора");
+        {
+            let shared = tools();
+            let state = shared.borrow();
+            for tool in &TOOL_ROLES {
+                match state.providers.get(tool.role) {
+                    Some(provider) => ui.small(format!("{}: {provider}", tool.title)),
+                    None => ui.colored_label(
+                        ui.visuals().warn_fg_color,
+                        egui::RichText::new(format!(
+                            "{}: нет плагина роли {}",
+                            tool.title, tool.role
+                        ))
+                        .small(),
+                    ),
+                };
+            }
+        }
+        ui.add_space(8.0);
         ui.separator();
         if self.plugins.is_empty() {
             ui.small("Плагины не найдены. Соберите: axiom plugin build <папка-плагина> plugins");
@@ -518,7 +425,7 @@ impl WasmPanels {
                             ui.set_width(details_width);
                             ui.strong(&plugin.id);
                             let kind = match plugin.role.as_deref().and_then(tool) {
-                                Some(tool) => format!("замена роли {}", tool.native),
+                                Some(tool) => format!("инструмент «{}»", tool.title),
                                 None => match &plugin.role {
                                     Some(role) => format!("роль {role}"),
                                     None => "расширение".into(),
@@ -1503,20 +1410,14 @@ mod tests {
             };
             assert_eq!(rows.rows.len(), 3);
         }
-        assert_eq!(
-            role_note("hierarchy").unwrap(),
-            ("Заменён WASM-плагином hierarchy_tree".to_string(), true)
-        );
-        assert_eq!(
-            role_note("colliders").unwrap().0,
-            "Заменён WASM-плагином collider_basic"
-        );
-        assert!(role_note("builder")
-            .unwrap()
-            .0
-            .starts_with("Только встроенный"));
+        {
+            let shared = tools();
+            let state = shared.borrow();
+            assert_eq!(state.providers[HIERARCHY_TOOL], "hierarchy_tree");
+            assert_eq!(state.providers[COLLIDER_TOOL], "collider_basic");
+        }
 
-        // Every tool view draws its provider instead of the native view.
+        // Every tool tab draws its WASM provider.
         let ctx = egui::Context::default();
         let _ = ctx.run(egui::RawInput::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
@@ -1648,17 +1549,23 @@ mod tests {
     }
 
     #[test]
-    fn settings_notes_without_providers() {
-        tools().borrow_mut().providers.clear();
-        assert!(role_note("inspector")
-            .unwrap()
-            .0
-            .starts_with("Можно заменить"));
-        assert!(role_note("scene_view")
-            .unwrap()
-            .0
-            .starts_with("Только встроенный"));
-        assert!(role_note("unknown").is_none());
+    fn settings_notes_for_system_roles() {
+        assert!(role_note("builder").unwrap().contains("только встроенный"));
+        assert!(role_note("scene_view").unwrap().contains("GPU"));
+        assert!(role_note("hierarchy").is_none());
+    }
+
+    #[test]
+    fn tabs_explain_missing_tool_plugins() {
+        tools().borrow_mut().active.clear();
+        let ctx = egui::Context::default();
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                hierarchy_tab(ui);
+                inspector_tab(ui);
+                explorer_tab(ui);
+            });
+        });
     }
 
     #[test]

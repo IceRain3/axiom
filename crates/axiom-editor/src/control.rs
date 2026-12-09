@@ -1,20 +1,18 @@
-//! Opt-in trusted local JSONL transport. The worker owns blocking I/O.
-//! The window thread processes at most one outstanding request per wake.
-use super::Desktop;
+//! Opt-in local control of the running editor for agents (`--control-stdio`).
+//! The same JSONL protocol as `axiom serve`: inspect, describe, observe and
+//! call. A worker thread owns blocking stdin/stdout; requests run on the
+//! window thread between frames, one at a time, against the editor's engine
+//! (project commands, WASM tools, `wasm.*`). stdout carries only replies;
+//! diagnostics go to stderr. It is a trusted local channel, not a network
+//! service.
 use axiom_core::{Engine, Error, Result};
-use axiom_editor::{
-    live::{self, LiveState},
-    live_game::GameState,
-    live_scene::SceneState,
-    Editor,
-};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::io::{self, BufRead, Read, Write};
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
-use winit::event_loop::EventLoopProxy;
 
 const MAX_LINE: u64 = 65536;
+pub(crate) const FLAG: &str = "--control-stdio";
 
 #[derive(Deserialize)]
 #[serde(tag = "method", rename_all = "snake_case", deny_unknown_fields)]
@@ -43,13 +41,13 @@ struct Envelope {
     reply: SyncSender<Value>,
 }
 
-pub(super) struct Control {
-    engine: Engine,
+/// Window-thread side of the bridge.
+pub(crate) struct Control {
     incoming: Receiver<Envelope>,
 }
 
 fn error(id: Value, message: impl ToString) -> Value {
-    json!({"id":id,"error":{"message":message.to_string()}})
+    json!({"id": id, "error": {"message": message.to_string()}})
 }
 
 fn dispatch(engine: &mut Engine, request: Request) -> Value {
@@ -68,7 +66,7 @@ fn dispatch(engine: &mut Engine, request: Request) -> Value {
         Request::Call { id, command, input } => (id, engine.invoke(&command, input)),
     };
     match result {
-        Ok(value) => json!({"id":id,"result":value}),
+        Ok(value) => json!({"id": id, "result": value}),
         Err(e) => error(id, e),
     }
 }
@@ -79,6 +77,7 @@ fn parse(line: &[u8]) -> std::result::Result<Request, Value> {
     serde_json::from_value(value).map_err(|e| error(id, e))
 }
 
+/// Read bounded lines, forward each request and write one reply per line.
 fn transport(
     mut input: impl BufRead,
     mut output: impl Write,
@@ -123,8 +122,9 @@ fn transport(
 }
 
 impl Control {
-    pub(super) fn start(proxy: EventLoopProxy<()>) -> Result<Self> {
-        let engine = live::engine()?;
+    /// Start the stdin/stdout worker. `wake` asks the window thread to call
+    /// [`Control::service`].
+    pub(crate) fn start(wake: impl Fn() -> bool + Send + 'static) -> Result<Self> {
         let (sender, incoming) = sync_channel::<Envelope>(1);
         std::thread::Builder::new()
             .name("axiom-control".into())
@@ -132,91 +132,27 @@ impl Control {
                 let result = transport(io::stdin().lock(), io::stdout().lock(), |request| {
                     let (reply, receiver) = sync_channel(1);
                     sender.send(Envelope { request, reply }).ok()?;
-                    proxy.send_event(()).ok()?;
+                    if !wake() {
+                        return None;
+                    }
                     receiver.recv().ok()
                 });
                 if let Err(error) = result {
-                    eprintln!("Control transport: {error}");
+                    eprintln!("control transport: {error}");
                 }
             })
             .map_err(|error| Error(error.to_string()))?;
-        Ok(Self { engine, incoming })
+        Ok(Self { incoming })
     }
-}
 
-impl Desktop {
-    pub(super) fn service_control(&mut self) {
-        if self.renderer.is_none() {
-            return;
+    /// Answer pending requests; true if any ran (the UI should redraw).
+    pub(crate) fn service(&self, engine: &mut Engine) -> bool {
+        let mut ran = false;
+        while let Ok(envelope) = self.incoming.try_recv() {
+            let _ = envelope.reply.send(dispatch(engine, envelope.request));
+            ran = true;
         }
-        let Some(mut control) = self.control.take() else {
-            return;
-        };
-        if let Ok(envelope) = control.incoming.try_recv() {
-            let visual = self.visual();
-            let editable =
-                self.play.is_none() && self.animation_pose.is_none() && self.drag.is_none();
-            control
-                .engine
-                .services_mut()
-                .get_mut::<LiveState>()
-                .expect("live state")
-                .sync(visual.clone(), self.appearance_assets(), editable);
-            let revision = self.editor.revision();
-            let state = control
-                .engine
-                .services_mut()
-                .get_mut::<SceneState>()
-                .expect("scene state");
-            state.editor = Some(std::mem::replace(
-                &mut self.editor,
-                Editor::new(axiom_scene::Scene::default()),
-            ));
-            state.assets = self.assets.keys().cloned().collect();
-            state.editable = editable;
-            control
-                .engine
-                .services_mut()
-                .get_mut::<GameState>()
-                .expect("game state")
-                .rules = self.rules.take();
-            let reply = dispatch(&mut control.engine, envelope.request);
-            self.rules = control
-                .engine
-                .services_mut()
-                .get_mut::<GameState>()
-                .expect("game state")
-                .rules
-                .take();
-            self.editor = control
-                .engine
-                .services_mut()
-                .get_mut::<SceneState>()
-                .expect("scene state")
-                .editor
-                .take()
-                .expect("attached editor");
-            if self.editor.revision() != revision {
-                self.select(self.selected);
-                self.status = "External scene transaction applied".into();
-            }
-            let next = control
-                .engine
-                .services()
-                .get::<LiveState>()
-                .expect("live state")
-                .visual();
-            if next != &visual {
-                self.apply_visual(next);
-                self.status = "External visual transaction applied".into();
-            }
-            // Capacity one and one reply per request: never wait for the worker.
-            let _ = envelope.reply.try_send(reply);
-            if let Some(window) = &self.window {
-                window.request_redraw();
-            }
-        }
-        self.control = Some(control);
+        ran
     }
 }
 
@@ -225,12 +161,32 @@ mod tests {
     use super::*;
     use std::io::Cursor;
 
+    struct Echo;
+    impl axiom_core::Plugin for Echo {
+        fn name(&self) -> &'static str {
+            "echo"
+        }
+        fn build(&self, context: &mut axiom_core::PluginContext) -> Result<()> {
+            context.command("say", "Echo.", json!({}), json!({}), |_, input| Ok(input))?;
+            context.read_command("ping", "Ping.", json!({}), json!({}), |_, _| {
+                Ok(json!("pong"))
+            })
+        }
+    }
+
     #[test]
-    fn transport_recovers_and_bounds_input() {
-        let mut input = b"not json\n{\"id\":1,\"method\":\"inspect\"}\n".to_vec();
-        input.extend(vec![b'x'; MAX_LINE as usize + 1]);
+    fn transport_dispatches_and_recovers_from_bad_lines() {
+        let mut engine = Engine::new();
+        engine.add(Echo).unwrap();
+        let input = concat!(
+            "{\"id\":1,\"method\":\"call\",\"command\":\"echo.say\",\"input\":[1]}\n",
+            "not json\n",
+            "\n",
+            "{\"id\":2,\"method\":\"observe\",\"command\":\"echo.say\",\"input\":{}}\n",
+            "{\"id\":3,\"method\":\"observe\",\"command\":\"echo.ping\",\"input\":{}}\n",
+            "{\"id\":4,\"method\":\"describe\",\"command\":\"echo.ping\"}\n",
+        );
         let mut output = Vec::new();
-        let mut engine = live::engine().unwrap();
         transport(Cursor::new(input), &mut output, |request| {
             Some(dispatch(&mut engine, request))
         })
@@ -240,12 +196,23 @@ mod tests {
             .lines()
             .map(|line| serde_json::from_str(line).unwrap())
             .collect();
-        assert_eq!(replies.len(), 3);
-        assert!(replies[0]["error"].is_object());
-        assert_eq!(replies[1]["result"]["plugins"], json!(["live"]));
+        assert_eq!(replies.len(), 5);
+        assert_eq!(replies[0]["result"], json!([1]));
+        assert!(replies[1]["error"].is_object());
         assert!(replies[2]["error"]["message"]
             .as_str()
             .unwrap()
-            .contains("exceeds"));
+            .contains("write access"));
+        assert_eq!(replies[3]["result"], "pong");
+        assert_eq!(replies[4]["result"]["access"], "read");
+    }
+
+    #[test]
+    fn oversized_lines_close_the_channel() {
+        let mut line = vec![b' '; MAX_LINE as usize + 10];
+        line.push(b'\n');
+        let mut output = Vec::new();
+        transport(Cursor::new(line), &mut output, |_| Some(Value::Null)).unwrap();
+        assert!(String::from_utf8(output).unwrap().contains("exceeds"));
     }
 }

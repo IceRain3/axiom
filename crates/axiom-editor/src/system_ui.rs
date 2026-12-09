@@ -5,14 +5,7 @@ use crate::shell::{
     PreparedDeletion, ProjectSession, UiDriver, PROJECT_ROLE, UI_REQUIREMENTS, UI_REVISION, UI_ROLE,
 };
 use crate::system_builder::{BuildJob, BuilderDriver, BUILDER_ROLE};
-use crate::system_camera::{CameraDriver, CAMERA_ROLE};
-use crate::system_colliders::{ColliderDriver, COLLIDER_ROLE};
-use crate::system_explorer::{ExplorerDriver, ExplorerView, EXPLORER_ROLE};
-use crate::system_hierarchy::{HierarchyDriver, HierarchyView, HIERARCHY_ROLE};
-use crate::system_inspector::{InspectorDriver, InspectorView, INSPECTOR_ROLE};
-use crate::system_materials::{MaterialDriver, MATERIALS_ROLE};
 use crate::system_scene::{Overlay, SceneDriver, SceneView, SCENE_ROLE};
-use crate::system_scripts::{ScriptDriver, SCRIPTS_ROLE};
 use axiom_core::{Application, Error, Plugin, PluginContext, Provider, Result};
 use axiom_render::gpu::WindowSurface;
 use std::collections::BTreeMap;
@@ -53,6 +46,8 @@ enum UiEvent {
     Repaint(WindowId, Instant),
     Wake(WindowId),
     ProjectDialog(FileMode),
+    /// A request from the `--control-stdio` bridge is waiting.
+    Control,
 }
 
 fn run(app: &mut Application) -> Result<()> {
@@ -60,46 +55,14 @@ fn run(app: &mut Application) -> Result<()> {
         .build()
         .map_err(|error| Error(error.to_string()))?;
     let proxy = event_loop.create_proxy();
-    let hierarchy = app
-        .engine()
-        .services()
-        .get::<HierarchyDriver>()
-        .map(|driver| (driver.create)());
-    let hierarchy = hierarchy.map(crate::wasm_panels::wrap_hierarchy);
-    let mut inspector = app
-        .engine()
-        .services()
-        .get::<InspectorDriver>()
-        .map(|driver| crate::wasm_panels::wrap_inspector((driver.create)()));
-    if let (Some(inspector), Some(camera)) = (
-        &mut inspector,
-        app.engine().services().get::<CameraDriver>().copied(),
-    ) {
-        inspector.set_camera_driver(camera);
-    }
-    if let (Some(inspector), Some(collider)) = (
-        &mut inspector,
-        app.engine().services().get::<ColliderDriver>().copied(),
-    ) {
-        inspector.set_collider_driver(collider);
-    }
-    if let (Some(inspector), Some(scripts)) = (
-        &mut inspector,
-        app.engine().services().get::<ScriptDriver>().copied(),
-    ) {
-        inspector.set_script_driver(scripts);
-    }
-    if let (Some(inspector), Some(materials)) = (
-        &mut inspector,
-        app.engine().services().get::<MaterialDriver>().copied(),
-    ) {
-        inspector.set_material_driver(materials);
-    }
-    let explorer = app
-        .engine()
-        .services()
-        .get::<ExplorerDriver>()
-        .map(|driver| crate::wasm_panels::wrap_explorer((driver.create)()));
+    let control = if std::env::args().any(|arg| arg == crate::control::FLAG) {
+        let wake = event_loop.create_proxy();
+        Some(crate::control::Control::start(move || {
+            wake.send_event(UiEvent::Control).is_ok()
+        })?)
+    } else {
+        None
+    };
     let builder = app.engine().services().get::<BuilderDriver>().copied();
     let wasm = crate::wasm_panels::WasmPanels::default();
     let mut desktop = Desktop {
@@ -109,9 +72,6 @@ fn run(app: &mut Application) -> Result<()> {
         ui: Menu::default(),
         panels: Panels {
             workspace: docking::Workspace::default(),
-            hierarchy,
-            inspector,
-            explorer,
             wasm,
         },
         main_window: None,
@@ -119,6 +79,7 @@ fn run(app: &mut Application) -> Result<()> {
         object_window: None,
         tool_windows: BTreeMap::new(),
         object_catalog: None,
+        control,
         last: Instant::now(),
         error: None,
     };
@@ -323,14 +284,7 @@ impl Menu {
             egui::Frame::central_panel(&ctx.style()).inner_margin(0.0)
         };
         egui::CentralPanel::default().frame(frame).show(ctx, |ui| {
-            panels.workspace.show(
-                ui,
-                session,
-                canvas,
-                &mut panels.hierarchy,
-                &mut panels.inspector,
-                &mut panels.explorer,
-            );
+            panels.workspace.show(ui, session, canvas);
         });
         panels.wasm.windows(ctx);
         self.delete_confirmation(ctx, session);
@@ -488,14 +442,7 @@ impl Menu {
                                         UI_ROLE => "UI",
                                         PROJECT_ROLE => "Служба проекта",
                                         SCENE_ROLE => "Scene View",
-                                        HIERARCHY_ROLE => "Hierarchy",
-                                        INSPECTOR_ROLE => "Inspector",
-                                        EXPLORER_ROLE => "Project Explorer",
                                         BUILDER_ROLE => "Builder",
-                                        CAMERA_ROLE => "Camera",
-                                        COLLIDER_ROLE => "Colliders",
-                                        SCRIPTS_ROLE => "Scripts",
-                                        MATERIALS_ROLE => "Materials",
                                         role => role,
                                     };
                                     ui.strong(name);
@@ -514,17 +461,10 @@ impl Menu {
                                     } else {
                                         "Пользовательский · отключён"
                                     });
-                                    if let Some((note, replaced)) =
+                                    if let Some(note) =
                                         crate::wasm_panels::role_note(entry.info.role)
                                     {
-                                        if replaced {
-                                            ui.colored_label(
-                                                ui.visuals().selection.stroke.color,
-                                                egui::RichText::new(note).small(),
-                                            );
-                                        } else {
-                                            ui.small(note);
-                                        }
+                                        ui.small(note);
                                     }
                                 },
                             );
@@ -867,30 +807,15 @@ impl NativeUiWindow {
 
 struct Panels {
     workspace: docking::Workspace,
-    hierarchy: Option<Box<dyn HierarchyView>>,
-    inspector: Option<Box<dyn InspectorView>>,
-    explorer: Option<Box<dyn ExplorerView>>,
     wasm: crate::wasm_panels::WasmPanels,
 }
 
 impl Panels {
-    fn tool_ui(&mut self, tab: EditorTab, ui: &mut egui::Ui, session: &mut ProjectSession) {
+    fn tool_ui(&mut self, tab: EditorTab, ui: &mut egui::Ui, _session: &mut ProjectSession) {
         match tab {
-            EditorTab::Hierarchy => {
-                if let Some(view) = &mut self.hierarchy {
-                    view.ui(ui, session);
-                }
-            }
-            EditorTab::Inspector => {
-                if let Some(view) = &mut self.inspector {
-                    view.ui(ui, session);
-                }
-            }
-            EditorTab::Explorer => {
-                if let Some(view) = &mut self.explorer {
-                    view.ui(ui, session);
-                }
-            }
+            EditorTab::Hierarchy => crate::wasm_panels::hierarchy_tab(ui),
+            EditorTab::Inspector => crate::wasm_panels::inspector_tab(ui),
+            EditorTab::Explorer => crate::wasm_panels::explorer_tab(ui),
             EditorTab::Scene => {}
         }
     }
@@ -961,6 +886,7 @@ struct Desktop<'a> {
     object_window: Option<NativeUiWindow>,
     tool_windows: BTreeMap<EditorTab, NativeUiWindow>,
     object_catalog: Option<ObjectCatalog>,
+    control: Option<crate::control::Control>,
     last: Instant,
     error: Option<Error>,
 }
@@ -1237,6 +1163,13 @@ impl Desktop<'_> {
 impl ApplicationHandler<UiEvent> for Desktop<'_> {
     fn user_event(&mut self, _: &ActiveEventLoop, event: UiEvent) {
         match event {
+            UiEvent::Control => {
+                if let Some(control) = &self.control {
+                    if control.service(self.app.engine_mut()) {
+                        self.redraw_authoring();
+                    }
+                }
+            }
             UiEvent::ProjectDialog(mode) => {
                 let engine = self.app.engine_mut();
                 let exported = crate::wasm_panels::export_data(engine);
@@ -1324,17 +1257,7 @@ impl ApplicationHandler<UiEvent> for Desktop<'_> {
             self.ui.zoom,
             self.app.engine().services().get::<SceneDriver>().copied(),
         ) {
-            Ok(mut window) => {
-                if let (Canvas::Scene(view), Some(driver)) = (
-                    &mut window.canvas,
-                    self.app
-                        .engine()
-                        .services()
-                        .get::<ColliderDriver>()
-                        .copied(),
-                ) {
-                    view.set_collider_driver(driver);
-                }
+            Ok(window) => {
                 self.main_window = Some(window);
                 self.last = Instant::now();
                 self.sync_settings_window(event_loop);

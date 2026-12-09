@@ -1,6 +1,6 @@
 //! Replaceable Scene View provider. Native rendering and camera navigation.
+use crate::authoring::colliders::{wireframe, Wireframe};
 use crate::shell::{ProjectSession, PROJECT_REVISION, PROJECT_ROLE};
-use crate::system_colliders::{ColliderDriver, Wireframe};
 use crate::viewport::{project, Bounds, Ray};
 use axiom_assets::AssetStore;
 use axiom_core::{Error, Plugin, PluginContext, Provider, Requirement, Result};
@@ -31,7 +31,6 @@ pub trait SceneView {
     fn ui(&mut self, ui: &mut egui::Ui, session: &mut ProjectSession);
     /// The host may hide the Scene tab behind another tool.
     fn hidden(&mut self, _session: &ProjectSession) {}
-    fn set_collider_driver(&mut self, _driver: ColliderDriver) {}
     fn device(&self) -> &wgpu::Device;
     fn queue(&self) -> &wgpu::Queue;
     fn format(&self) -> wgpu::TextureFormat;
@@ -140,7 +139,6 @@ struct Viewport {
     orbit: Orbit,
     grid: bool,
     show_all_colliders: bool,
-    collider_driver: Option<ColliderDriver>,
     collider_lines: Vec<(u32, Wireframe)>,
     grid_instances: Vec<Instance3d>,
     batches: BTreeMap<u32, Vec<Instance3d>>,
@@ -203,7 +201,6 @@ impl Viewport {
             orbit: Orbit::default(),
             grid: true,
             show_all_colliders: false,
-            collider_driver: None,
             collider_lines: Vec::new(),
             grid_instances: grid_instances(),
             batches: BTreeMap::new(),
@@ -302,10 +299,9 @@ impl Viewport {
                 };
                 self.node_surfaces.insert(node.id, variant);
             }
-            if let (Some(driver), Some(spec)) = (self.collider_driver, project.collider(node.id)) {
+            if let Some(spec) = project.collider(node.id) {
                 let center = matrix.w_axis.truncate();
-                self.collider_lines
-                    .push((node.id, (driver.wireframe)(spec, center)));
+                self.collider_lines.push((node.id, wireframe(spec, center)));
                 if project.empty_nodes.contains(&node.id) {
                     let model = Mat4::from_scale_rotation_translation(
                         Vec3::from_array(spec.half_extents) * 2.0,
@@ -438,11 +434,6 @@ impl Viewport {
 }
 
 impl SceneView for Viewport {
-    fn set_collider_driver(&mut self, driver: ColliderDriver) {
-        self.collider_driver = Some(driver);
-        self.revision = None;
-    }
-
     fn ui(&mut self, ui: &mut egui::Ui, session: &mut ProjectSession) {
         self.sync(session);
         if std::mem::take(&mut self.hidden) {
