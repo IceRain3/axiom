@@ -275,6 +275,28 @@ impl WasmHost {
     /// anything fails. Commands must keep the same names and access; state is
     /// handed over when both versions export save/load state.
     pub fn reload(&self, id: &str) -> Result<Value> {
+        self.swap(id, true)
+    }
+
+    /// Start a fresh instance from disk without transferring state and run
+    /// its start hook, as at application launch. Hosts use it after opening
+    /// a project so plugins re-read their data blocks.
+    pub fn restart(&self, id: &str, services: &mut Services) -> Result<Value> {
+        let result = self.swap(id, false)?;
+        crate::plugin::enter(&self.slot(id)?, Some(services), Loaded::start)?;
+        Ok(result)
+    }
+
+    /// Active plugin ids.
+    pub fn ids(&self) -> Vec<String> {
+        self.0
+            .slots
+            .lock()
+            .map(|slots| slots.keys().cloned().collect())
+            .unwrap_or_default()
+    }
+
+    fn swap(&self, id: &str, keep_state: bool) -> Result<Value> {
         let slot = self.slot(id)?;
         let mut guard = slot
             .try_lock()
@@ -315,8 +337,10 @@ impl WasmHost {
                 added.join(", ")
             )));
         }
-        let transfer =
-            slot.faulted.is_none() && slot.loaded.can_transfer_state() && loaded.accepts_state();
+        let transfer = keep_state
+            && slot.faulted.is_none()
+            && slot.loaded.can_transfer_state()
+            && loaded.accepts_state();
         if transfer {
             let guest = |error: CallError| match error {
                 CallError::Guest(error) | CallError::Fault(error) => error,
@@ -808,6 +832,16 @@ impl Plugin for Management {
             id_schema,
             json!({"type":"object"}),
             |services, input| host(services)?.reload(&id_input(&input)?),
+        )?;
+        context.command(
+            "restart",
+            "Replace one plugin with a fresh instance from disk (no state transfer) and run its start hook, e.g. after opening a project.",
+            json!({"type":"object","properties":{"id":{"type":"string"}},"required":["id"],"additionalProperties":false}),
+            json!({"type":"object"}),
+            |services, input| {
+                let id = id_input(&input)?;
+                host(services)?.restart(&id, services)
+            },
         )?;
         context.command(
             "reload_changed",

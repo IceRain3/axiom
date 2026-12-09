@@ -110,6 +110,7 @@ fn run(app: &mut Application) -> Result<()> {
             hierarchy,
             inspector,
             explorer,
+            wasm: Default::default(),
         },
         main_window: None,
         settings_window: None,
@@ -292,6 +293,7 @@ impl Menu {
                         ui.close_menu();
                     }
                 });
+                panels.wasm.menu(ui);
                 ui.menu_button("О программе", |ui| {
                     ui.label(concat!("AXIOM Engine ", env!("CARGO_PKG_VERSION")));
                     if ui.link(GITHUB).clicked() {
@@ -329,6 +331,7 @@ impl Menu {
                 &mut panels.explorer,
             );
         });
+        panels.wasm.windows(ctx);
         self.delete_confirmation(ctx, session);
     }
 
@@ -843,6 +846,7 @@ struct Panels {
     hierarchy: Option<Box<dyn HierarchyView>>,
     inspector: Option<Box<dyn InspectorView>>,
     explorer: Option<Box<dyn ExplorerView>>,
+    wasm: crate::wasm_panels::WasmPanels,
 }
 
 impl Panels {
@@ -1126,6 +1130,7 @@ impl Desktop<'_> {
         self.app
             .advance(now.duration_since(self.last).as_secs_f64())?;
         self.last = now;
+        self.panels.wasm.refresh(self.app.engine());
         let (session, plugins) = self
             .app
             .engine_mut()
@@ -1172,6 +1177,14 @@ impl Desktop<'_> {
         if deleted || previous != session_stamp(session) {
             self.redraw_authoring();
         }
+        if self.panels.wasm.apply(self.app.engine_mut()) {
+            if let Some(main) = &self.main_window {
+                main.window.request_redraw();
+            }
+        }
+        if let Some(status) = self.panels.wasm.status.take() {
+            self.ui.status = status;
+        }
         if appearance != (self.ui.dark, self.ui.zoom) {
             for window in [
                 &self.main_window,
@@ -1195,13 +1208,25 @@ impl ApplicationHandler<UiEvent> for Desktop<'_> {
     fn user_event(&mut self, _: &ActiveEventLoop, event: UiEvent) {
         match event {
             UiEvent::ProjectDialog(mode) => {
-                if let Some(session) = self
-                    .app
-                    .engine_mut()
-                    .services_mut()
-                    .get_mut::<ProjectSession>()
-                {
+                let engine = self.app.engine_mut();
+                let exported = crate::wasm_panels::export_data(engine);
+                let mut opened = None;
+                if let Some(session) = engine.services_mut().get_mut::<ProjectSession>() {
+                    if let (FileMode::Save, Some(data)) = (mode, exported) {
+                        if let Err(error) = session.set_plugin_data(data) {
+                            self.ui.status = format!("Ошибка данных плагинов: {error}");
+                        }
+                    }
+                    let generation = session_stamp(session);
                     self.ui.project_dialog(mode, session);
+                    if mode == FileMode::Open && generation != session_stamp(session) {
+                        opened = Some(session.plugin_data().clone());
+                    }
+                }
+                if let Some(data) = opened {
+                    if let Some(message) = crate::wasm_panels::import_data(engine, &data) {
+                        self.ui.status = message;
+                    }
                 }
                 self.redraw_authoring();
             }

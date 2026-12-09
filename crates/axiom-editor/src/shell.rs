@@ -523,6 +523,26 @@ impl ProjectSession {
         Ok(())
     }
 
+    /// Persistent WASM plugin data stored with the project.
+    pub fn plugin_data(&self) -> &std::collections::BTreeMap<String, serde_json::Value> {
+        &self.project.plugin_data
+    }
+
+    /// Replace the project's plugin data blocks (validated like a load).
+    pub fn set_plugin_data(
+        &mut self,
+        data: std::collections::BTreeMap<String, serde_json::Value>,
+    ) -> Result<()> {
+        if data == self.project.plugin_data {
+            return Ok(());
+        }
+        let mut candidate = self.project.clone();
+        candidate.plugin_data = data;
+        candidate.validated_scene()?;
+        self.project = candidate;
+        Ok(())
+    }
+
     /// First-shell save uses the engine's non-overwriting snapshot contract.
     /// The active path changes only after a successful new-file save.
     pub fn save_new(&mut self, path: &Path) -> Result<()> {
@@ -616,6 +636,21 @@ pub fn build_with_authoring_plugins(
     optional: Vec<OptionalProvider<'_>>,
     preferences: Option<&Path>,
 ) -> Result<Application> {
+    build_with_wasm_plugins(root, replacements, optional, preferences, None)
+}
+
+/// Like build_with_authoring_plugins, then installs sandboxed WASM plugins
+/// from `wasm` before the engine is sealed. Plugins that fail checks are
+/// skipped and reported on stderr and in the editor's plugin menu; role
+/// contracts are checked structurally here (run `axiom plugin check` for
+/// behavioural contract tests).
+pub fn build_with_wasm_plugins(
+    root: &Path,
+    replacements: Vec<Provider<'_>>,
+    optional: Vec<OptionalProvider<'_>>,
+    preferences: Option<&Path>,
+    wasm: Option<&Path>,
+) -> Result<Application> {
     let mut defaults = vec![
         crate::system_ui::provider()?,
         crate::system_scene::provider()?,
@@ -668,7 +703,19 @@ pub fn build_with_authoring_plugins(
         PROJECT_INFO.requires,
     )?;
     composition.select(project)?;
-    let engine = composition.build()?;
+    let mut engine = composition.build()?;
+    if let Some(dir) = wasm {
+        let mut options = axiom_wasm::LoadOptions::new(dir);
+        if let Some(parent) = dir.parent() {
+            options.contract_dirs.push(parent.join("contracts"));
+        }
+        let report = axiom_wasm::load(&mut engine, options)?;
+        for plugin in &report.plugins {
+            if let Some(reason) = &plugin.reason {
+                eprintln!("wasm plugin {}: {reason}", plugin.id);
+            }
+        }
+    }
     if engine.services().get::<UiDriver>().is_none() {
         return Err(Error("UI provider did not register UiDriver".into()));
     }
@@ -736,6 +783,22 @@ pub fn run_with_plugins(
     )?)
 }
 
+/// Launch the editor with sandboxed WASM plugins from `wasm` (if it exists).
+pub fn run_with_wasm_plugins(
+    root: PathBuf,
+    optional: Vec<OptionalProvider<'_>>,
+    preferences: &Path,
+    wasm: &Path,
+) -> Result<()> {
+    launch(build_with_wasm_plugins(
+        &root,
+        Vec::new(),
+        optional,
+        Some(preferences),
+        Some(wasm),
+    )?)
+}
+
 fn launch(mut app: Application) -> Result<()> {
     let driver = *app
         .engine()
@@ -773,6 +836,41 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn editor_hosts_wasm_plugins_and_project_plugin_data() {
+        let root = Temp::new();
+        let plugins = root.0.join("plugins");
+        std::fs::create_dir_all(&plugins).unwrap();
+        let mut app =
+            build_with_wasm_plugins(&root.0, Vec::new(), Vec::new(), None, Some(&plugins)).unwrap();
+        let engine = app.engine_mut();
+        assert_eq!(
+            engine
+                .observe("wasm.plugins", serde_json::json!({}))
+                .unwrap(),
+            serde_json::json!([])
+        );
+        let data: std::collections::BTreeMap<String, serde_json::Value> = [(
+            "absent_tool".to_string(),
+            serde_json::json!({"schema": 1, "value": {"kept": true}}),
+        )]
+        .into();
+        engine
+            .invoke("wasm.data_import", serde_json::json!(data))
+            .unwrap();
+        let exported = crate::wasm_panels::export_data(engine).unwrap();
+        let session = engine.services_mut().get_mut::<ProjectSession>().unwrap();
+        session.set_plugin_data(exported).unwrap();
+        let path = root.0.join("with-data.ascene");
+        session.save_new(&path).unwrap();
+        let loaded = Project::load(&path).unwrap();
+        assert_eq!(loaded.plugin_data, data);
+        let mut invalid = data.clone();
+        invalid.insert("Bad".into(), serde_json::json!({"schema": 1, "value": 0}));
+        assert!(session.set_plugin_data(invalid).is_err());
+        assert_eq!(session.plugin_data(), &data);
     }
 
     #[test]
