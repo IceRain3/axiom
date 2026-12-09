@@ -38,6 +38,7 @@ mod tests {
             view: View::default(),
             rules: None,
             animation: None,
+            plugin_data: Default::default(),
         }
     }
 

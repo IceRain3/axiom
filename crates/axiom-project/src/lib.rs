@@ -112,6 +112,41 @@ pub struct Project {
     pub rules: Option<Rules>,
     #[serde(default)]
     pub animation: Option<Clip>,
+    /// Persistent WASM plugin data blocks by plugin id: `{"schema": n,
+    /// "value": ...}`. Kept verbatim when the plugin is not installed, so a
+    /// project never loses another tool's data. Hosts exchange it with the
+    /// engine through `wasm.data_import` / `wasm.data_export`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub plugin_data: BTreeMap<String, serde_json::Value>,
+}
+
+const MAX_PLUGIN_DATA_BLOCKS: usize = 256;
+
+fn validate_plugin_data(blocks: &BTreeMap<String, serde_json::Value>) -> Result<()> {
+    if blocks.len() > MAX_PLUGIN_DATA_BLOCKS {
+        return Err(Error("too many plugin data blocks".into()));
+    }
+    for (id, block) in blocks {
+        let valid_id = !id.is_empty()
+            && id.len() <= 64
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_');
+        let valid_block = block.as_object().is_some_and(|object| {
+            object.len() == 2
+                && object.contains_key("value")
+                && object
+                    .get("schema")
+                    .and_then(serde_json::Value::as_u64)
+                    .is_some_and(|schema| schema > 0 && schema <= u32::MAX as u64)
+        });
+        if !valid_id || !valid_block {
+            return Err(Error(format!(
+                "invalid plugin data block {id:?}; expected {{\"schema\": positive integer, \"value\": any}}"
+            )));
+        }
+    }
+    Ok(())
 }
 
 impl Project {
@@ -159,6 +194,7 @@ impl Project {
             view: View::default(),
             rules,
             animation,
+            plugin_data: BTreeMap::new(),
         };
         project.validated_scene()?;
         Ok(project)
@@ -170,6 +206,7 @@ impl Project {
         if self.version != 1 || self.visual.materials.len() > axiom_assets::MAX_ASSETS {
             return Err(Error("invalid project version or asset limit".into()));
         }
+        validate_plugin_data(&self.plugin_data)?;
         self.view.validate()?;
         self.visual.lighting.validate()?;
         self.visual.post.validate()?;
@@ -462,6 +499,7 @@ mod tests {
             view: View::default(),
             rules: None,
             animation: None,
+            plugin_data: BTreeMap::new(),
         }
     }
 
@@ -864,5 +902,52 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), original);
         assert_eq!(Project::load(&path).unwrap().scene, project.scene);
         std::fs::remove_dir_all(directory).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod plugin_data_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn plugin_data_round_trips_and_is_validated() {
+        let scene = Scene::from_json(include_bytes!("../../../assets/scenes/gate.json")).unwrap();
+        let mut project = tests_fixture(scene);
+        assert!(!serde_json::to_string(&project)
+            .unwrap()
+            .contains("plugin_data"));
+        project.plugin_data.insert(
+            "state_graph".into(),
+            json!({"schema": 2, "value": {"states": []}}),
+        );
+        project.plugin_data.insert(
+            "not_installed".into(),
+            json!({"schema": 1, "value": [1, 2, 3]}),
+        );
+        project.validated_scene().unwrap();
+        let text = serde_json::to_vec(&project).unwrap();
+        let reopened: Project = serde_json::from_slice(&text).unwrap();
+        assert_eq!(reopened.plugin_data, project.plugin_data);
+        for bad in [
+            json!({"schema": 0, "value": 1}),
+            json!({"schema": 1}),
+            json!({"schema": 1, "value": 1, "extra": 2}),
+            json!([1]),
+        ] {
+            let mut broken = project.clone();
+            broken.plugin_data.insert("x".into(), bad.clone());
+            assert!(broken.validated_scene().is_err(), "{bad}");
+        }
+        let mut broken = project.clone();
+        broken
+            .plugin_data
+            .insert("Bad Id".into(), json!({"schema": 1, "value": 1}));
+        assert!(broken.validated_scene().is_err());
+    }
+
+    fn tests_fixture(scene: Scene) -> Project {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+        Project::from_scene(&root, &scene, None, None).unwrap()
     }
 }

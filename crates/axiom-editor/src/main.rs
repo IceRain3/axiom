@@ -338,6 +338,7 @@ impl Desktop {
             },
             rules: self.rules.clone(),
             animation: self.animation.as_ref().map(|player| player.clip().clone()),
+            plugin_data: Default::default(),
         }
     }
 
