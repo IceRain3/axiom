@@ -9,7 +9,9 @@ pub mod native;
 pub mod probe;
 pub mod runtime;
 pub mod script;
+pub mod behaviors;
 mod session;
+use behaviors::{Behaviors, ScriptSource};
 use script::{Event, Program, Script};
 
 use axiom_animation::{Clip, RuntimePose};
@@ -148,11 +150,24 @@ pub struct GameSetup<'a> {
     native_logic: &'a mut Option<NativeLogic>,
     spawn_assets: &'a mut BTreeSet<String>,
     render_proxies: &'a mut BTreeSet<u32>,
+    behaviors: &'a mut Option<Behaviors>,
 }
 
 impl GameSetup<'_> {
     pub fn entity_for_node(&self, node: u32) -> Option<u32> {
         self.entities.get(&node).copied()
+    }
+
+    /// Compile file-backed behavior components before entering the runtime.
+    pub fn set_behaviors(&mut self, sources: &[ScriptSource]) -> Result<()> {
+        if sources.is_empty() {
+            return Ok(());
+        }
+        if !self.native_mode || self.behaviors.is_some() {
+            return Err(Error("scripts require an unused portable scene runtime".into()));
+        }
+        *self.behaviors = Some(Behaviors::new(self.scene, sources)?);
+        Ok(())
     }
 
     /// Install the host-selected native gameplay implementation before play.
@@ -325,6 +340,7 @@ pub struct Game {
     body_entities: BTreeSet<u32>,
     pickup_count: usize,
     script: Option<Script>,
+    behaviors: Option<Behaviors>,
     animation: Option<RuntimePose>,
     contacts: Option<ContactTracker>,
 }
@@ -437,6 +453,7 @@ impl Game {
         let mut contacts = None;
         let mut native_logic = None;
         let mut render_proxies = BTreeSet::new();
+        let mut behaviors = None;
         configure(&mut GameSetup {
             world: &mut world,
             entities: &entities,
@@ -447,7 +464,11 @@ impl Game {
             native_logic: &mut native_logic,
             spawn_assets: &mut spawn_assets,
             render_proxies: &mut render_proxies,
+            behaviors: &mut behaviors,
         })?;
+        if behaviors.is_some() && native_logic.is_some() {
+            return Err(Error("script components and native gameplay hooks cannot be mixed".into()));
+        }
         for object in &mut objects {
             object.render_proxy = render_proxies.contains(&object.node);
         }
@@ -483,6 +504,7 @@ impl Game {
             body_entities,
             pickup_count: pickups.len(),
             script,
+            behaviors,
             animation,
             contacts,
         })
@@ -528,6 +550,9 @@ impl Game {
         if let Some(body) = bodies.get(entity) {
             return Some(body.position);
         }
+        if let Some(matrix) = self.behaviors.as_ref().and_then(|scripts| scripts.matrix(node)) {
+            return Some(matrix.w_axis.truncate().to_array());
+        }
         if let Some(matrix) = self
             .animation
             .as_ref()
@@ -547,6 +572,14 @@ impl Game {
 
     pub fn animation(&self) -> Option<&RuntimePose> {
         self.animation.as_ref()
+    }
+
+    pub fn has_behaviors(&self) -> bool {
+        self.behaviors.is_some()
+    }
+
+    pub fn behavior_status(&self) -> Option<String> {
+        self.behaviors.as_ref()?.status()
     }
 
     pub fn native_mode(&self) -> bool {
@@ -614,6 +647,9 @@ impl Game {
             animation.reset()?;
         }
         self.world.rollback(self.checkpoint)?;
+        if let Some(behaviors) = &mut self.behaviors {
+            behaviors.reset();
+        }
         self.reset_epoch = next_epoch;
         self.event_baseline = 0;
         if let Some(script) = &mut self.script {
@@ -660,7 +696,12 @@ impl Game {
                 input,
             ))?;
         }
-        self.advance_world(Vec2::ZERO)?;
+        let direction = if self.behaviors.is_some() {
+            Vec2::new(input.action("move_x")?.value, input.action("move_z")?.value)
+        } else {
+            Vec2::ZERO
+        };
+        self.advance_world(direction)?;
         if let Some(after) = logic.and_then(|logic| logic.after) {
             after(&mut NativeTick::new(
                 &mut self.world,
@@ -697,6 +738,9 @@ impl Game {
                 .ok_or_else(|| Error("missing player body".into()))?;
             body.velocity[0] = direction.x;
             body.velocity[2] = direction.y;
+        }
+        if let Some(behaviors) = &mut self.behaviors {
+            behaviors.step(&mut self.world, &self.objects, self.animation.as_ref(), direction)?;
         }
         self.world.step(1)?;
         if let Some(script) = &mut self.script {
@@ -747,9 +791,10 @@ impl Game {
                     return None;
                 }
                 let mut matrix = self
-                    .animation
+                    .behaviors
                     .as_ref()
-                    .and_then(|pose| pose.matrix_at(index))
+                    .and_then(|scripts| scripts.matrix(object.node))
+                    .or_else(|| self.animation.as_ref().and_then(|pose| pose.matrix_at(index)))
                     .unwrap_or(object.matrix);
                 let tint = if self.native_mode {
                     [1.0; 4]

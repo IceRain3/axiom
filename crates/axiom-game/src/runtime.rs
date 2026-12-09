@@ -15,7 +15,7 @@ fn validate_actions(services: &Services) -> Result<()> {
     let input = services
         .get::<InputState>()
         .ok_or_else(|| Error("missing input service".into()))?;
-    if !game.native_mode() {
+    if !game.native_mode() || game.has_behaviors() {
         input.action("move_x")?;
         input.action("move_z")?;
     }

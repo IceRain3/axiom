@@ -31,6 +31,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "df3ca8d1551af9c10613a1d38022524dc2ea76206f87b36e9d273bbe8e3e8d05"
 dependencies = [
  "cfg-if",
+ "const-random",
  "getrandom 0.4.4",
  "once_cell",
  "serde",
@@ -144,7 +145,7 @@ checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 
 [[package]]
 name = "axiom"
-version = "0.81.0"
+version = "0.82.0"
 dependencies = [
  "axiom-core",
  "axiom-input",
@@ -154,7 +155,7 @@ dependencies = [
 
 [[package]]
 name = "axiom-animation"
-version = "0.81.0"
+version = "0.82.0"
 dependencies = [
  "axiom-assets",
  "axiom-core",
@@ -167,7 +168,7 @@ dependencies = [
 
 [[package]]
 name = "axiom-assets"
-version = "0.81.0"
+version = "0.82.0"
 dependencies = [
  "axiom-core",
  "axiom-scene",
@@ -182,7 +183,7 @@ dependencies = [
 
 [[package]]
 name = "axiom-audio"
-version = "0.81.0"
+version = "0.82.0"
 dependencies = [
  "axiom-core",
  "axiom-scene",
@@ -195,7 +196,7 @@ dependencies = [
 
 [[package]]
 name = "axiom-cli"
-version = "0.81.0"
+version = "0.82.0"
 dependencies = [
  "axiom",
  "axiom-animation",
@@ -212,7 +213,7 @@ dependencies = [
 
 [[package]]
 name = "axiom-core"
-version = "0.81.0"
+version = "0.82.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -220,7 +221,7 @@ dependencies = [
 
 [[package]]
 name = "axiom-editor"
-version = "0.81.0"
+version = "0.82.0"
 dependencies = [
  "axiom-animation",
  "axiom-assets",
@@ -245,7 +246,7 @@ dependencies = [
 
 [[package]]
 name = "axiom-game"
-version = "0.81.0"
+version = "0.82.0"
 dependencies = [
  "axiom-animation",
  "axiom-assets",
@@ -259,6 +260,7 @@ dependencies = [
  "gilrs",
  "glam",
  "pollster",
+ "rhai",
  "serde",
  "serde_json",
  "winit",
@@ -266,7 +268,7 @@ dependencies = [
 
 [[package]]
 name = "axiom-harness"
-version = "0.81.0"
+version = "0.82.0"
 dependencies = [
  "axiom",
  "axiom-core",
@@ -277,7 +279,7 @@ dependencies = [
 
 [[package]]
 name = "axiom-input"
-version = "0.81.0"
+version = "0.82.0"
 dependencies = [
  "axiom-core",
  "serde",
@@ -286,7 +288,7 @@ dependencies = [
 
 [[package]]
 name = "axiom-physics"
-version = "0.81.0"
+version = "0.82.0"
 dependencies = [
  "axiom-core",
  "axiom-runtime",
@@ -297,7 +299,7 @@ dependencies = [
 
 [[package]]
 name = "axiom-project"
-version = "0.81.0"
+version = "0.82.0"
 dependencies = [
  "axiom-animation",
  "axiom-assets",
@@ -314,7 +316,7 @@ dependencies = [
 
 [[package]]
 name = "axiom-render"
-version = "0.81.0"
+version = "0.82.0"
 dependencies = [
  "axiom-assets",
  "axiom-core",
@@ -333,7 +335,7 @@ dependencies = [
 
 [[package]]
 name = "axiom-runtime"
-version = "0.81.0"
+version = "0.82.0"
 dependencies = [
  "axiom-core",
  "serde",
@@ -342,7 +344,7 @@ dependencies = [
 
 [[package]]
 name = "axiom-scene"
-version = "0.81.0"
+version = "0.82.0"
 dependencies = [
  "axiom-core",
  "glam",
@@ -586,6 +588,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "const-random"
+version = "0.1.18"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "87e00182fe74b066627d63b85fd550ac2998d4b0bd86bfed477a0ae4c7c71359"
+dependencies = [
+ "const-random-macro",
+]
+
+[[package]]
+name = "const-random-macro"
+version = "0.1.16"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f9d839f2a20b0aee515dc581a6172f2321f96cab76c1a38a4c584a194955390e"
+dependencies = [
+ "getrandom 0.2.17",
+ "once_cell",
+ "tiny-keccak",
+]
+
+[[package]]
 name = "core-foundation"
 version = "0.9.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -691,6 +713,12 @@ name = "crossbeam-utils"
 version = "0.8.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a31eee39dddec8330830986fcd7625edb5a24ec90ea038215273bbc3adb08ac6"
+
+[[package]]
+name = "crunchy"
+version = "0.2.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "460fbee9c2c2f33933d720630a6a0bac33ba7053db5344fac858d4b8952d77d5"
 
 [[package]]
 name = "cursor-icon"
@@ -1506,6 +1534,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "instant"
+version = "0.1.13"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e0242819d153cba4b4b05a5a8f2a7e9bbf97b6055b2a002b395c96b5ff3c0222"
+dependencies = [
+ "cfg-if",
+]
+
+[[package]]
 name = "ipnet"
 version = "2.12.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2227,6 +2264,9 @@ name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
+dependencies = [
+ "portable-atomic",
+]
 
 [[package]]
 name = "orbclient"
@@ -2361,6 +2401,12 @@ name = "pollster"
 version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2f3a9f18d041e6d0e102a0a46750538147e5e8992d3b4873aaafee2520b00ce3"
+
+[[package]]
+name = "portable-atomic"
+version = "1.13.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c33a9471896f1c69cecef8d20cbe2f7accd12527ce60845ff44c153bb2a21b49"
 
 [[package]]
 name = "potential_utf"
@@ -2640,6 +2686,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "rhai"
+version = "1.23.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "527390cc333a8d2cd8237890e15c36518c26f8b54c903d86fc59f42f08d25594"
+dependencies = [
+ "ahash",
+ "bitflags 2.13.2",
+ "instant",
+ "num-traits",
+ "once_cell",
+ "rhai_codegen",
+ "smallvec",
+ "smartstring",
+ "thin-vec",
+]
+
+[[package]]
+name = "rhai_codegen"
+version = "3.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d4322a2a4e8cf30771dd9f27f7f37ca9ac8fe812dddd811096a98483080dabe6"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "ring"
 version = "0.17.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2897,6 +2971,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3244542535d5de959d90ec55d1b5ff0fd2bb7b1310223907d5f11932847f7b59"
 
 [[package]]
+name = "smartstring"
+version = "1.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3fb72c633efbaa2dd666986505016c32c3044395ceaf881518399d2f4127ee29"
+dependencies = [
+ "autocfg",
+ "static_assertions",
+ "version_check",
+]
+
+[[package]]
 name = "smithay-client-toolkit"
 version = "0.19.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3047,6 +3132,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "thin-vec"
+version = "0.2.14"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "144f754d318415ac792f9d69fc87abbbfc043ce2ef041c60f16ad828f638717d"
+
+[[package]]
 name = "thiserror"
 version = "1.0.69"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3084,6 +3175,15 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+]
+
+[[package]]
+name = "tiny-keccak"
+version = "2.0.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2c9d3793400a45f954c52e73d068316d76b6f4e36977e3fcebb13a2721e80237"
+dependencies = [
+ "crunchy",
 ]
 
 [[package]]

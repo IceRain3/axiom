@@ -25,6 +25,7 @@ axiom-scene.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 glam = "0.29"
+rhai = { version = "=1.23.4", default-features = false, features = ["std", "sync", "f32_float", "no_module", "no_time", "no_custom_syntax", "no_closure"] }
 axiom-assets = { workspace = true, optional = true }
 axiom-render = { workspace = true, features = ["gpu"], optional = true }
 winit = { version = "0.30", optional = true }

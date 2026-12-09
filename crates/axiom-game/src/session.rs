@@ -98,6 +98,9 @@ impl Game {
 
     /// Capture the current session at a host boundary, not from a fixed hook.
     pub fn encode_session(&self) -> Result<Vec<u8>> {
+        if self.has_behaviors() {
+            return Err(Error("scripted runtime session snapshots are not yet supported".into()));
+        }
         let removed = if let Some(mut script) = self.script.clone() {
             script.restore_events(self.events().to_vec(), self.world.tick())?
         } else {
@@ -123,6 +126,9 @@ impl Game {
     /// Validate every candidate before publishing any live state. Preserve
     /// the original authored reset checkpoint and native registrations.
     pub fn restore_session(&mut self, bytes: &[u8]) -> Result<()> {
+        if self.has_behaviors() {
+            return Err(Error("scripted runtime session snapshots are not yet supported".into()));
+        }
         if bytes.len() > MAX_SESSION_BYTES {
             return Err(Error("game session exceeds byte limit".into()));
         }
