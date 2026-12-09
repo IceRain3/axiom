@@ -9,7 +9,7 @@ pub use lifecycle::{
 };
 use lifecycle::{Hook, PluginHooks};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::any::{Any, TypeId};
 use std::collections::{BTreeMap, HashMap};
@@ -133,7 +133,7 @@ pub struct Bus {
 }
 
 /// Read commands receive shared services; write commands receive mutable services.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CommandAccess {
     Read,

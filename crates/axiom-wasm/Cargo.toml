@@ -1,0 +1,16 @@
+[package]
+name = "axiom-wasm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Sandboxed WebAssembly plugin host: manifests, capability allowlists, limits, contracts and hot reload."
+
+[dependencies]
+axiom-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+wasmi = { version = "1", default-features = false, features = ["std"] }
+
+[dev-dependencies]
+wat = "1"
