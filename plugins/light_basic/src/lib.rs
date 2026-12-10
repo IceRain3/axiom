@@ -217,24 +217,43 @@ impl Plugin for LightSection {
                 let id: u64 = id
                     .parse()
                     .map_err(|_| PluginError::invalid("bad object id"))?;
-                let object = host::call("project_session.object", json!({ "id": id }))?;
-                let mut settings = object
-                    .pointer("/light/settings")
-                    .filter(|light| light.is_object())
-                    .cloned()
-                    .ok_or_else(|| PluginError::invalid("the object has no light"))?;
-                apply(&mut settings, field, &event.value)?;
-                host::call(
-                    "project_session.edit_light",
-                    json!({"id": id, "settings": settings}),
-                )
-                .map(|_| Value::Null)
+                let primary = host::call("project_session.object", json!({ "id": id }))?;
+                for id in targets(&primary, id) {
+                    let object = host::call("project_session.object", json!({ "id": id }))?;
+                    let mut settings = object
+                        .pointer("/light/settings")
+                        .filter(|light| light.is_object())
+                        .cloned()
+                        .ok_or_else(|| PluginError::invalid("the object has no light"))?;
+                    apply(&mut settings, field, &event.value)?;
+                    host::call(
+                        "project_session.edit_light",
+                        json!({"id": id, "settings": settings}),
+                    )?;
+                }
+                Ok(Value::Null)
             }
             _ => Err(PluginError::new(
                 "unknown_command",
                 format!("no command {name}"),
             )),
         }
+    }
+}
+
+/// The object and, when it is part of a multi-selection, every selected
+/// object (from a context's `selection`): edits apply to all of them.
+fn targets(context: &Value, id: u64) -> Vec<u64> {
+    let selection: Vec<u64> = context["selection"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_u64)
+        .collect();
+    if selection.contains(&id) {
+        selection
+    } else {
+        vec![id]
     }
 }
 

@@ -210,8 +210,123 @@ fn with_free_name(
     Err(last.unwrap_or_else(|| PluginError::invalid("no free name")))
 }
 
+/// Several selected objects: their shared transform (differing values
+/// show "—"; an edit sets that value on all of them), the components all
+/// of them have, and components that can be added to all.
+fn multi_panel(object: &Value, multi: &Value) -> Vec<Ui> {
+    let objects = multi["objects"].as_array().cloned().unwrap_or_default();
+    let count = objects.len();
+    let names: Vec<&str> = objects
+        .iter()
+        .filter_map(|object| object["name"].as_str())
+        .take(6)
+        .collect();
+    let mut list = names.join(", ");
+    if count > names.len() {
+        list.push_str(", …");
+    }
+    let column = |field: &str, axis: Option<usize>| -> (f64, bool) {
+        let pointer = match axis {
+            Some(axis) => format!("/transform/{field}/{axis}"),
+            None => format!("/transform/{field}"),
+        };
+        let values: Vec<f64> = objects
+            .iter()
+            .map(|object| number(object, &pointer))
+            .collect();
+        let first = values.first().copied().unwrap_or(0.0);
+        let mixed = values.iter().any(|value| (value - first).abs() > 1e-6);
+        let primary = number(object, &pointer);
+        (primary, mixed)
+    };
+    let vector = |field: &str, degrees: bool, speed: f64, action: &str| {
+        let axes: Vec<(f64, bool)> = (0..3).map(|axis| column(field, Some(axis))).collect();
+        Ui::vector(
+            axes.iter().map(
+                |(value, _)| {
+                    if degrees {
+                        value.to_degrees()
+                    } else {
+                        *value
+                    }
+                },
+            ),
+            speed,
+            action,
+        )
+        .mixed(axes.iter().map(|(_, mixed)| *mixed))
+    };
+    let (scale, scale_mixed) = column("scale", None);
+    vec![
+        Ui::property(
+            "",
+            [
+                Ui::icon("object"),
+                Ui::label(format!("{count} {}", objects_word(count))),
+            ],
+        ),
+        Ui::hint(list),
+        Ui::component(
+            "transform/multi",
+            "Transform",
+            "transform",
+            [MenuItem::new("Сбросить у всех", "m_reset", false)],
+            [
+                Ui::property(
+                    "Позиция",
+                    [vector("translation", false, 0.05, "m_translation")],
+                ),
+                Ui::property("Поворот", [vector("rotation", true, 1.0, "m_rotation")]),
+                Ui::property(
+                    "Масштаб",
+                    [Ui::number("", scale, 0.01, "m_scale").mixed([scale_mixed])],
+                ),
+            ],
+        ),
+        Ui::slot("inspector.components"),
+        Ui::separator(),
+        Ui::search_menu("Добавить компонент всем", multi_add_items(object)),
+        Ui::hint("Показаны компоненты, которые есть у всех выбранных объектов; изменения применяются ко всем."),
+    ]
+}
+
+fn objects_word(count: usize) -> &'static str {
+    match (count % 10, count % 100) {
+        (1, n) if n != 11 => "объект",
+        (2..=4, n) if !(12..=14).contains(&n) => "объекта",
+        _ => "объектов",
+    }
+}
+
+/// Components that can be added to every selected object at once.
+fn multi_add_items(object: &Value) -> Vec<MenuItem> {
+    let mut items = vec![
+        MenuItem::new("Box Collider", "m_add/box", false),
+        MenuItem::new("Sphere Collider", "m_add/sphere", false),
+        MenuItem::new("Rigidbody", "m_add/rigidbody", false),
+        MenuItem::new("Audio Source", "m_add/audio", false),
+    ];
+    for name in object["materials"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .take(32)
+    {
+        items.push(MenuItem::new(
+            format!("Материал: {name}"),
+            &format!("m_assign/{name}"),
+            false,
+        ));
+    }
+    items
+}
+
 fn panel(context: &Value) -> Ui {
     if let Some(object) = context.get("object").filter(|value| value.is_object()) {
+        if let Some(multi) = context.get("multi").filter(|value| value.is_object()) {
+            return Ui::column(multi_panel(object, multi));
+        }
         return Ui::column(object_panel(object));
     }
     if let Some(file) = context.get("file").filter(|value| value.is_object()) {
@@ -268,6 +383,105 @@ fn file_panel(file: &Value) -> Vec<Ui> {
     children
 }
 
+/// Apply to each object where possible: objects that cannot take the
+/// change (a camera, one that already has the component) are skipped; it
+/// fails only when no object accepted it.
+fn each(ids: &[u64], mut apply: impl FnMut(u64) -> PluginResult<Value>) -> PluginResult<()> {
+    let mut last_error = None;
+    let mut applied = false;
+    for &id in ids {
+        match apply(id) {
+            Ok(_) => applied = true,
+            Err(error) => last_error = Some(error),
+        }
+    }
+    match (applied, last_error) {
+        (false, Some(error)) => Err(error),
+        _ => Ok(()),
+    }
+}
+
+/// An edit of several selected objects; the host undoes it as one step.
+fn multi_event(parts: &[&str], value: &Value) -> PluginResult<()> {
+    let context = host::call("project_session.inspect", json!({}))?;
+    let objects = context["multi"]["objects"]
+        .as_array()
+        .cloned()
+        .ok_or_else(|| PluginError::invalid("several objects are not selected"))?;
+    let ids: Vec<u64> = objects
+        .iter()
+        .filter_map(|object| object["id"].as_u64())
+        .collect();
+    let set_all = |edit: &dyn Fn(&mut Value)| -> PluginResult<()> {
+        let transforms: Vec<Value> = objects
+            .iter()
+            .map(|object| {
+                let mut transform = object["transform"].clone();
+                edit(&mut transform);
+                json!({"id": object["id"], "transform": transform})
+            })
+            .collect();
+        host::call(
+            "project_session.set_transforms",
+            json!({ "transforms": transforms }),
+        )
+        .map(|_| ())
+    };
+    match parts {
+        [field @ ("m_translation" | "m_rotation")] => {
+            let axis = value["axis"]
+                .as_u64()
+                .filter(|axis| *axis < 3)
+                .ok_or_else(|| PluginError::invalid("axis must be 0, 1 or 2"))?
+                as usize;
+            let number = value["value"]
+                .as_f64()
+                .filter(|number| number.is_finite())
+                .ok_or_else(|| PluginError::invalid("expected a number"))?;
+            let (field, number) = if *field == "m_rotation" {
+                ("rotation", number.to_radians())
+            } else {
+                ("translation", number)
+            };
+            set_all(&|transform| transform[field][axis] = json!(number))
+        }
+        ["m_scale"] => {
+            let number = value
+                .as_f64()
+                .filter(|number| number.is_finite())
+                .ok_or_else(|| PluginError::invalid("expected a number"))?;
+            set_all(&|transform| transform["scale"] = json!(number))
+        }
+        ["m_reset"] => set_all(&|transform| {
+            *transform =
+                json!({"translation": [0.0, 0.0, 0.0], "rotation": [0.0, 0.0, 0.0], "scale": 1.0})
+        }),
+        ["m_add", kind] => {
+            if !matches!(*kind, "audio" | "rigidbody" | "box" | "sphere") {
+                return Err(PluginError::invalid(format!("unknown component {kind}")));
+            }
+            each(&ids, |id| match *kind {
+                "audio" => host::call("project_session.add_audio", json!({ "id": id })),
+                "rigidbody" => host::call("project_session.add_rigidbody", json!({ "id": id })),
+                shape => host::call(
+                    "project_session.add_collider",
+                    json!({"id": id, "shape": shape}),
+                ),
+            })
+        }
+        ["m_assign", name @ ..] if !name.is_empty() => each(&ids, |id| {
+            host::call(
+                "project_session.assign_material",
+                json!({"id": id, "name": name.join("/")}),
+            )
+        }),
+        _ => Err(PluginError::invalid(format!(
+            "unknown action {}",
+            parts.join("/")
+        ))),
+    }
+}
+
 fn parse_id(text: &str) -> PluginResult<u64> {
     text.parse()
         .map_err(|_| PluginError::invalid(format!("not an object id: {text}")))
@@ -285,6 +499,9 @@ fn event(event: UiEvent) -> PluginResult<()> {
             .ok_or_else(|| PluginError::invalid("expected a number"))
     };
     let object = |id: u64| host::call("project_session.object", json!({ "id": id }));
+    if parts[0].starts_with("m_") {
+        return multi_event(&parts, value);
+    }
     match parts.as_slice() {
         ["rename", id] => {
             let name = value
@@ -465,6 +682,74 @@ mod tests {
     use axiom_plugin_sdk::host::mock;
     use std::cell::RefCell;
     use std::rc::Rc;
+
+    fn multi_context() -> Value {
+        let transform = |x: f64, scale: f64| json!({"translation": [x, 1.0, 0.0], "rotation": [0.0, 0.0, 0.0], "scale": scale});
+        json!({
+            "object": {"id": 3, "name": "B", "transform": transform(2.0, 1.0), "materials": ["Steel"]},
+            "multi": {"count": 2, "objects": [
+                {"id": 2, "name": "A", "transform": transform(1.0, 1.0)},
+                {"id": 3, "name": "B", "transform": transform(2.0, 1.0)}
+            ]},
+            "file": null
+        })
+    }
+
+    #[test]
+    fn edits_several_objects_at_once() {
+        let panel = serde_json::to_value(panel(&multi_context())).unwrap();
+        let text = panel.to_string();
+        assert!(text.contains("2 объекта"), "{text}");
+        assert!(text.contains(r#""mixed":[true,false,false]"#), "{text}");
+        assert!(!text.contains(r#""mixed":true"#), "scale is shared: {text}");
+        assert!(text.contains("m_add/rigidbody") && text.contains("m_assign/Steel"));
+        let calls = Rc::new(RefCell::new(Vec::new()));
+        let log = calls.clone();
+        mock::install(move |name, input| {
+            log.borrow_mut().push((name.to_owned(), input.clone()));
+            match name {
+                "project_session.inspect" => Ok(multi_context()),
+                "project_session.add_audio" if input["id"] == 2 => {
+                    Err(PluginError::invalid("already has one"))
+                }
+                _ => Ok(Value::Null),
+            }
+        });
+        let mut plugin = Inspector;
+        let send = |plugin: &mut Inspector, action: &str, value: Value| {
+            plugin.invoke(
+                "ui_event",
+                json!({"panel": PANEL, "action": action, "value": value}),
+            )
+        };
+        send(
+            &mut plugin,
+            "m_translation",
+            json!({"axis": 1, "value": 5.0}),
+        )
+        .unwrap();
+        send(&mut plugin, "m_rotation", json!({"axis": 0, "value": 90.0})).unwrap();
+        send(&mut plugin, "m_add/audio", Value::Null).unwrap();
+        assert!(send(&mut plugin, "m_add/engine", Value::Null).is_err());
+        let calls = calls.borrow();
+        let writes: Vec<_> = calls
+            .iter()
+            .filter(|(name, _)| name == "project_session.set_transforms")
+            .collect();
+        let moved = &writes[0].1["transforms"];
+        assert_eq!(moved[0]["transform"]["translation"], json!([1.0, 5.0, 0.0]));
+        assert_eq!(moved[1]["transform"]["translation"], json!([2.0, 5.0, 0.0]));
+        let turned = writes[1].1["transforms"][1]["transform"]["rotation"][0]
+            .as_f64()
+            .unwrap();
+        assert!((turned - std::f64::consts::FRAC_PI_2).abs() < 1e-9);
+        let audio = calls
+            .iter()
+            .filter(|(name, _)| name == "project_session.add_audio")
+            .count();
+        assert_eq!(audio, 2, "tried on both; one already had a source");
+        mock::clear();
+    }
 
     fn object() -> Value {
         json!({

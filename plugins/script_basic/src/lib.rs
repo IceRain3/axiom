@@ -85,6 +85,22 @@ fn panel(context: Option<&Value>) -> Ui {
     )
 }
 
+/// The object and, when it is part of a multi-selection, every selected
+/// object (from a context's `selection`): edits apply to all of them.
+fn targets(context: &Value, id: u64) -> Vec<u64> {
+    let selection: Vec<u64> = context["selection"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_u64)
+        .collect();
+    if selection.contains(&id) {
+        selection
+    } else {
+        vec![id]
+    }
+}
+
 fn event(event: UiEvent) -> PluginResult<()> {
     if event.panel != PANEL {
         return Err(PluginError::invalid(format!("no panel {}", event.panel)));
@@ -120,11 +136,16 @@ fn event(event: UiEvent) -> PluginResult<()> {
                 )?;
             }
         }
+        // Switching or detaching applies to every selected object.
         ["switch", id] => {
-            host::call(
-                "project_session.set_script",
-                json!({"id": parse_id(id)?, "path": text()?}),
-            )?;
+            let id = parse_id(id)?;
+            let context = host::call("project_session.script", json!({ "id": id }))?;
+            for id in targets(&context, id) {
+                host::call(
+                    "project_session.set_script",
+                    json!({"id": id, "path": text()?}),
+                )?;
+            }
         }
         [action @ ("open" | "reveal"), id] => {
             let current = host::call("project_session.script", json!({ "id": parse_id(id)? }))?;
@@ -139,10 +160,14 @@ fn event(event: UiEvent) -> PluginResult<()> {
             host::call(command, json!({ "path": path }))?;
         }
         ["detach", id] => {
-            host::call(
-                "project_session.set_script",
-                json!({"id": parse_id(id)?, "path": null}),
-            )?;
+            let id = parse_id(id)?;
+            let context = host::call("project_session.script", json!({ "id": id }))?;
+            for id in targets(&context, id) {
+                host::call(
+                    "project_session.set_script",
+                    json!({"id": id, "path": null}),
+                )?;
+            }
         }
         ["save", id, shown] => {
             let current = host::call("project_session.script", json!({ "id": parse_id(id)? }))?;

@@ -565,6 +565,28 @@ const SECTIONS: [&str; 8] = [
     MATERIAL_TOOL,
 ];
 
+/// Whether every selected object has the component a section edits.
+fn section_shared(project: &axiom_project::Project, role: &str, ids: &[u32]) -> bool {
+    let all = |has: &dyn Fn(u32) -> bool| ids.iter().all(|&id| has(id));
+    match role {
+        CAMERA_TOOL => all(&|id| project.cameras.components.contains_key(&id)),
+        LIGHT_TOOL => all(&|id| project.lights.components.contains_key(&id)),
+        AUDIO_TOOL => all(&|id| project.audio.components.contains_key(&id)),
+        COLLIDER_TOOL => all(&|id| project.collider(id).is_some()),
+        RIGIDBODY_TOOL => all(&|id| project.collider(id).is_some_and(|spec| spec.dynamic)),
+        SCRIPT_TOOL => all(&|id| project.scripts.contains_key(&id)),
+        MATERIAL_TOOL => all(&|id| {
+            project
+                .scene
+                .nodes
+                .iter()
+                .any(|node| node.id == id && node.asset.is_some())
+        }),
+        // A prefab instance's apply/revert stays per object.
+        _ => false,
+    }
+}
+
 /// Settings note for a native system role.
 pub(crate) fn role_note(native: &str) -> Option<String> {
     let reason = match native {
@@ -663,6 +685,8 @@ impl WasmPanels {
         let session = engine.services().get::<ProjectSession>();
         crate::wasm_widgets::set_asset_root(session.map(|session| session.root().to_path_buf()));
         let selected = session.and_then(ProjectSession::selected);
+        let selection: Vec<u32> =
+            session.map_or_else(Vec::new, |session| session.selection().to_vec());
         for tool in &TOOL_ROLES {
             let Some(provider) = self.plugins.iter().find(|plugin| {
                 plugin.state == State::Active && plugin.role.as_deref() == Some(tool.role)
@@ -673,6 +697,16 @@ impl WasmPanels {
             let (subject, input) = match tool.kind {
                 ToolKind::Tab => (None, json!({})),
                 ToolKind::Section => match selected {
+                    // Several objects: only components all of them have
+                    // (edits in the section apply to every one).
+                    Some(_)
+                        if selection.len() > 1
+                            && !session.is_some_and(|session| {
+                                section_shared(session.project(), tool.role, &selection)
+                            }) =>
+                    {
+                        continue
+                    }
                     Some(id) => (Some(id), json!({ "id": id })),
                     None => continue,
                 },
@@ -965,10 +999,23 @@ impl WasmPanels {
         }
         for (key, action, value) in events {
             ran = true;
+            // Everything one event changes (an edit applied to several
+            // selected objects) undoes as one step.
+            let single = !self.grouping;
+            if single {
+                if let Some(session) = engine.services_mut().get_mut::<ProjectSession>() {
+                    session.begin_edit_group();
+                }
+            }
             if let Err(error) =
                 axiom_wasm::panel_event(engine, &key.namespace, &key.id, &action, value)
             {
                 self.status = Some(format!("{}: {error}", key.namespace));
+            }
+            if single {
+                if let Some(session) = engine.services_mut().get_mut::<ProjectSession>() {
+                    session.end_edit_group();
+                }
             }
         }
         if !held && self.grouping {
@@ -1194,6 +1241,7 @@ fn render(ui: &mut egui::Ui, tree: &Ui, key: &PanelKey, events: &mut Vec<Event>,
             value,
             speed,
             action,
+            mixed,
         } => {
             if !value.is_finite() || !speed.is_finite() {
                 ui.colored_label(ui.visuals().error_fg_color, "invalid number");
@@ -1203,7 +1251,10 @@ fn render(ui: &mut egui::Ui, tree: &Ui, key: &PanelKey, events: &mut Vec<Event>,
             ui.horizontal(|ui| {
                 ui.label(text);
                 if ui
-                    .add(egui::DragValue::new(&mut current).speed(*speed))
+                    .add(crate::wasm_widgets::mixed_drag(
+                        egui::DragValue::new(&mut current).speed(*speed),
+                        *mixed,
+                    ))
                     .changed()
                 {
                     push(events, key, action, json!(current));
@@ -1292,7 +1343,8 @@ fn render(ui: &mut egui::Ui, tree: &Ui, key: &PanelKey, events: &mut Vec<Event>,
             values,
             speed,
             action,
-        } => crate::wasm_widgets::vector(ui, values, *speed, action, key, events),
+            mixed,
+        } => crate::wasm_widgets::vector(ui, values, mixed, *speed, action, key, events),
         Ui::Slot { name } => slot(ui, name, depth),
         Ui::Icon { kind } => crate::wasm_widgets::icon(ui, kind),
     }
@@ -1306,15 +1358,19 @@ fn field(ui: &mut egui::Ui, tree: &Ui, key: &PanelKey, events: &mut Vec<Event>, 
             value,
             speed,
             action,
+            mixed,
             ..
         } if value.is_finite() && speed.is_finite() => {
             let mut current = *value;
             if ui
                 .add_sized(
                     [width, 18.0],
-                    egui::DragValue::new(&mut current)
-                        .speed(*speed)
-                        .max_decimals(3),
+                    crate::wasm_widgets::mixed_drag(
+                        egui::DragValue::new(&mut current)
+                            .speed(*speed)
+                            .max_decimals(3),
+                        *mixed,
+                    ),
                 )
                 .changed()
             {
@@ -2529,6 +2585,73 @@ mod tests {
             .unwrap()
             .shutdown()
             .unwrap();
+
+        // Several objects: the Inspector edits their transforms together,
+        // shows only shared components and each edit undoes as one step.
+        let session = engine.services_mut().get_mut::<ProjectSession>().unwrap();
+        session
+            .select_with(&[car, wheel], crate::shell::SelectMode::Replace)
+            .unwrap();
+        // The car has a sound: only the wheel gets one.
+        tool_event(
+            INSPECTOR_TOOL,
+            "inspector",
+            "m_add/audio".into(),
+            Value::Null,
+        );
+        tool_event(
+            INSPECTOR_TOOL,
+            "inspector",
+            "m_translation".into(),
+            json!({"axis": 1, "value": 7.0}),
+        );
+        assert!(panels.apply(engine));
+        assert_eq!(panels.status, None);
+        panels.refresh(engine);
+        {
+            let state = tools();
+            let state = state.borrow();
+            let text =
+                serde_json::to_string(state.active[INSPECTOR_TOOL].tree.as_ref().unwrap()).unwrap();
+            assert!(text.contains("2 объекта"), "{text}");
+            assert!(state.active.contains_key(COLLIDER_TOOL));
+            assert!(
+                state.active.contains_key(AUDIO_TOOL),
+                "both have a sound now"
+            );
+            assert!(!state.active.contains_key(PREFAB_TOOL));
+        }
+        tool_event(
+            COLLIDER_TOOL,
+            "section",
+            format!("trigger/{wheel}"),
+            json!(true),
+        );
+        assert!(panels.apply(engine));
+        assert_eq!(panels.status, None);
+        let session = engine.services_mut().get_mut::<ProjectSession>().unwrap();
+        for id in [car, wheel] {
+            assert!(session.project().collider(id).unwrap().physics.trigger);
+            let node = session
+                .project()
+                .scene
+                .nodes
+                .iter()
+                .find(|node| node.id == id);
+            assert_eq!(node.unwrap().transform.translation[1], 7.0);
+        }
+        session.undo().unwrap();
+        // The car was a trigger before (Rigidbody step above).
+        assert!(!session.project().collider(wheel).unwrap().physics.trigger);
+        assert!(session.project().collider(car).unwrap().physics.trigger);
+        session.undo().unwrap();
+        assert!(session
+            .project()
+            .scene
+            .nodes
+            .iter()
+            .filter(|node| [car, wheel].contains(&node.id))
+            .all(|node| node.transform.translation[1] != 7.0));
         let _ = std::fs::remove_dir_all(&root);
     }
 

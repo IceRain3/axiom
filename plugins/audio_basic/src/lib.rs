@@ -191,25 +191,48 @@ impl Plugin for AudioSection {
                     host::call(&format!("project_session.{command}"), input).map(|_| Value::Null)
                 };
                 match field {
-                    "remove" => return call("remove_audio", json!({ "id": id })),
                     "preview" => return call("preview_audio", json!({ "id": id })),
                     "stop" => return call("preview_audio", json!({ "id": null })),
                     _ => {}
                 }
-                let context = host::call("project_session.audio", json!({ "id": id }))?;
-                let mut settings = context
-                    .get("source")
-                    .filter(|source| source.is_object())
-                    .cloned()
-                    .ok_or_else(|| PluginError::invalid("the object has no audio source"))?;
-                apply(&mut settings, field, &event.value)?;
-                call("set_audio", json!({"id": id, "settings": settings}))
+                let primary = host::call("project_session.audio", json!({ "id": id }))?;
+                for id in targets(&primary, id) {
+                    if field == "remove" {
+                        call("remove_audio", json!({ "id": id }))?;
+                        continue;
+                    }
+                    let context = host::call("project_session.audio", json!({ "id": id }))?;
+                    let mut settings = context
+                        .get("source")
+                        .filter(|source| source.is_object())
+                        .cloned()
+                        .ok_or_else(|| PluginError::invalid("the object has no audio source"))?;
+                    apply(&mut settings, field, &event.value)?;
+                    call("set_audio", json!({"id": id, "settings": settings}))?;
+                }
+                Ok(Value::Null)
             }
             _ => Err(PluginError::new(
                 "unknown_command",
                 format!("no command {name}"),
             )),
         }
+    }
+}
+
+/// The object and, when it is part of a multi-selection, every selected
+/// object (from a context's `selection`): edits apply to all of them.
+fn targets(context: &Value, id: u64) -> Vec<u64> {
+    let selection: Vec<u64> = context["selection"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_u64)
+        .collect();
+    if selection.contains(&id) {
+        selection
+    } else {
+        vec![id]
     }
 }
 

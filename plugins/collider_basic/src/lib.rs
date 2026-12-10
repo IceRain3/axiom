@@ -19,6 +19,23 @@ fn number(value: &Value, pointer: &str, default: f64) -> f64 {
         .unwrap_or(default)
 }
 
+/// The object and, when it is part of a multi-selection, every selected
+/// object: an edit applies to all of them (one undo step).
+fn targets(id: u64) -> PluginResult<Vec<u64>> {
+    let object = host::call("project_session.object", json!({ "id": id }))?;
+    let selection: Vec<u64> = object["selection"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_u64)
+        .collect();
+    Ok(if selection.contains(&id) {
+        selection
+    } else {
+        vec![id]
+    })
+}
+
 /// The spec's physics settings object, created when missing.
 fn physics(spec: &mut Value) -> &mut Value {
     if !spec["physics"].is_object() {
@@ -155,97 +172,100 @@ impl ColliderSection {
                 )?;
             }
             ["fit", object] => {
-                host::call("project_session.fit_collider", json!({"id": id(object)?}))?;
+                for object in targets(id(object)?)? {
+                    host::call("project_session.fit_collider", json!({ "id": object }))?;
+                }
             }
             ["remove", object] => self.confirm_remove = Some(id(object)?),
             ["cancel_remove"] => self.confirm_remove = None,
             ["confirm_remove", object] => {
-                let object = id(object)?;
-                let current = host::call("project_session.object", json!({ "id": object }))?;
                 self.confirm_remove = None;
-                host::call(
-                    "project_session.remove_collider",
-                    json!({"id": object, "generation": current["generation"], "revision": current["revision"]}),
-                )?;
+                for object in targets(id(object)?)? {
+                    let current = host::call("project_session.object", json!({ "id": object }))?;
+                    host::call(
+                        "project_session.remove_collider",
+                        json!({"id": object, "generation": current["generation"], "revision": current["revision"]}),
+                    )?;
+                }
             }
             [field, object, rest @ ..] => {
-                let object = id(object)?;
-                let current = host::call("project_session.object", json!({ "id": object }))?;
-                let mut spec = current["collider"].clone();
-                if spec.is_null() {
-                    return Err(PluginError::invalid("the object has no collider"));
-                }
-                if spec["collision"].is_null() {
-                    spec["collision"] = json!({"layers": 1, "mask": u32::MAX});
-                }
-                match (*field, rest) {
-                    ("shape", []) => {
-                        let shape = event
-                            .value
-                            .as_str()
-                            .filter(|shape| matches!(*shape, "box" | "sphere"))
-                            .ok_or_else(|| PluginError::invalid("shape is box or sphere"))?;
-                        spec["shape"] = json!(shape);
-                        if shape == "sphere" {
-                            let radius = number(&spec, "/half_extents/0", 0.5);
+                for object in targets(id(object)?)? {
+                    let current = host::call("project_session.object", json!({ "id": object }))?;
+                    let mut spec = current["collider"].clone();
+                    if spec.is_null() {
+                        return Err(PluginError::invalid("the object has no collider"));
+                    }
+                    if spec["collision"].is_null() {
+                        spec["collision"] = json!({"layers": 1, "mask": u32::MAX});
+                    }
+                    match (*field, rest) {
+                        ("shape", []) => {
+                            let shape = event
+                                .value
+                                .as_str()
+                                .filter(|shape| matches!(*shape, "box" | "sphere"))
+                                .ok_or_else(|| PluginError::invalid("shape is box or sphere"))?;
+                            spec["shape"] = json!(shape);
+                            if shape == "sphere" {
+                                let radius = number(&spec, "/half_extents/0", 0.5);
+                                spec["half_extents"] = json!([radius, radius, radius]);
+                            }
+                        }
+                        ("size", []) => {
+                            let axis = event.value["axis"]
+                                .as_u64()
+                                .filter(|axis| *axis < 3)
+                                .ok_or_else(|| PluginError::invalid("axis must be 0, 1 or 2"))?
+                                as usize;
+                            let size = event.value["value"]
+                                .as_f64()
+                                .filter(|value| value.is_finite())
+                                .ok_or_else(|| PluginError::invalid("expected a number"))?;
+                            spec["half_extents"][axis] = json!((size / 2.0).max(0.005));
+                        }
+                        ("size", [axis]) => {
+                            let axis: usize =
+                                axis.parse().ok().filter(|axis| *axis < 3).ok_or_else(|| {
+                                    PluginError::invalid("axis must be 0, 1 or 2")
+                                })?;
+                            spec["half_extents"][axis] = json!((float()? / 2.0).max(0.005));
+                        }
+                        ("radius", []) => {
+                            let radius = float()?.max(0.005);
                             spec["half_extents"] = json!([radius, radius, radius]);
                         }
+                        ("dynamic", []) => {
+                            spec["dynamic"] = json!(event
+                                .value
+                                .as_bool()
+                                .ok_or_else(|| PluginError::invalid("expected true or false"))?);
+                        }
+                        ("trigger", []) => {
+                            let trigger = event
+                                .value
+                                .as_bool()
+                                .ok_or_else(|| PluginError::invalid("expected true or false"))?;
+                            physics(&mut spec)["trigger"] = json!(trigger);
+                        }
+                        (material @ ("friction" | "bounciness"), []) => {
+                            physics(&mut spec)[material] = json!(float()?.clamp(0.0, 1.0));
+                        }
+                        (layer @ ("layers" | "mask"), []) => {
+                            let value = float()?.round().clamp(0.0, u32::MAX as f64) as u32;
+                            spec["collision"][layer] = json!(value);
+                        }
+                        _ => {
+                            return Err(PluginError::invalid(format!(
+                                "unknown action {}",
+                                event.action
+                            )))
+                        }
                     }
-                    ("size", []) => {
-                        let axis = event.value["axis"]
-                            .as_u64()
-                            .filter(|axis| *axis < 3)
-                            .ok_or_else(|| PluginError::invalid("axis must be 0, 1 or 2"))?
-                            as usize;
-                        let size = event.value["value"]
-                            .as_f64()
-                            .filter(|value| value.is_finite())
-                            .ok_or_else(|| PluginError::invalid("expected a number"))?;
-                        spec["half_extents"][axis] = json!((size / 2.0).max(0.005));
-                    }
-                    ("size", [axis]) => {
-                        let axis: usize = axis
-                            .parse()
-                            .ok()
-                            .filter(|axis| *axis < 3)
-                            .ok_or_else(|| PluginError::invalid("axis must be 0, 1 or 2"))?;
-                        spec["half_extents"][axis] = json!((float()? / 2.0).max(0.005));
-                    }
-                    ("radius", []) => {
-                        let radius = float()?.max(0.005);
-                        spec["half_extents"] = json!([radius, radius, radius]);
-                    }
-                    ("dynamic", []) => {
-                        spec["dynamic"] = json!(event
-                            .value
-                            .as_bool()
-                            .ok_or_else(|| PluginError::invalid("expected true or false"))?);
-                    }
-                    ("trigger", []) => {
-                        let trigger = event
-                            .value
-                            .as_bool()
-                            .ok_or_else(|| PluginError::invalid("expected true or false"))?;
-                        physics(&mut spec)["trigger"] = json!(trigger);
-                    }
-                    (material @ ("friction" | "bounciness"), []) => {
-                        physics(&mut spec)[material] = json!(float()?.clamp(0.0, 1.0));
-                    }
-                    (layer @ ("layers" | "mask"), []) => {
-                        let value = float()?.round().clamp(0.0, u32::MAX as f64) as u32;
-                        spec["collision"][layer] = json!(value);
-                    }
-                    _ => {
-                        return Err(PluginError::invalid(format!(
-                            "unknown action {}",
-                            event.action
-                        )))
-                    }
+                    host::call(
+                        "project_session.set_collider",
+                        json!({"id": object, "spec": spec}),
+                    )?;
                 }
-                host::call(
-                    "project_session.set_collider",
-                    json!({"id": object, "spec": spec}),
-                )?;
             }
             _ => {
                 return Err(PluginError::invalid(format!(

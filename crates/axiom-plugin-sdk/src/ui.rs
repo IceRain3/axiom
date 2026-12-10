@@ -96,6 +96,9 @@ pub enum Ui {
         #[serde(default = "default_speed")]
         speed: f64,
         action: String,
+        /// The selected objects differ: shown as "—" until edited.
+        #[serde(default, skip_serializing_if = "is_false")]
+        mixed: bool,
     },
     Select {
         text: String,
@@ -160,6 +163,9 @@ pub enum Ui {
         values: Vec<f64>,
         speed: f64,
         action: String,
+        /// Per axis: the selected objects differ ("—" until edited).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        mixed: Vec<bool>,
     },
     /// Where the host inserts its own content: `inspector.components` is
     /// the component sections of the selected object (the Inspector).
@@ -595,7 +601,26 @@ impl Ui {
             values: values.into_iter().collect(),
             speed,
             action: action.into(),
+            mixed: Vec::new(),
         }
+    }
+
+    /// Mark a number, or the axes of a vector, as differing between the
+    /// selected objects; no effect on other widgets.
+    pub fn mixed(mut self, flags: impl IntoIterator<Item = bool>) -> Self {
+        let flags: Vec<bool> = flags.into_iter().collect();
+        match &mut self {
+            Self::Number { mixed, .. } => *mixed = flags.iter().any(|flag| *flag),
+            Self::Vector { mixed, .. } => {
+                *mixed = if flags.iter().any(|flag| *flag) {
+                    flags
+                } else {
+                    Vec::new()
+                }
+            }
+            _ => {}
+        }
+        self
     }
 
     pub fn slot(name: &str) -> Self {
@@ -702,6 +727,7 @@ impl Ui {
             value,
             speed,
             action: action.into(),
+            mixed: false,
         }
     }
 

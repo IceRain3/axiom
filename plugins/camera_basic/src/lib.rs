@@ -69,8 +69,26 @@ impl Plugin for CameraSection {
                 let id: u64 = id
                     .parse()
                     .map_err(|_| PluginError::invalid("bad object id"))?;
-                let camera =
-                    host::call("project_session.object", json!({ "id": id }))?["camera"].clone();
+                let primary = host::call("project_session.object", json!({ "id": id }))?;
+                // The field of view applies to every selected camera; only
+                // one camera can be the main one.
+                if field == "fov" {
+                    for other in targets(&primary, id)
+                        .into_iter()
+                        .filter(|other| *other != id)
+                    {
+                        let camera = host::call("project_session.object", json!({ "id": other }))?
+                            ["camera"]
+                            .clone();
+                        let mut settings = camera["settings"].clone();
+                        settings["fov_degrees"] = event.value.clone();
+                        host::call(
+                            "project_session.edit_camera",
+                            json!({"id": other, "settings": settings, "main": camera["main"]}),
+                        )?;
+                    }
+                }
+                let camera = primary["camera"].clone();
                 if camera.is_null() {
                     return Err(PluginError::invalid("the object has no camera"));
                 }
@@ -99,6 +117,22 @@ impl Plugin for CameraSection {
             }
             _ => Err(PluginError::unknown_command(name)),
         }
+    }
+}
+
+/// The object and, when it is part of a multi-selection, every selected
+/// object (from a context's `selection`): edits apply to all of them.
+fn targets(context: &Value, id: u64) -> Vec<u64> {
+    let selection: Vec<u64> = context["selection"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_u64)
+        .collect();
+    if selection.contains(&id) {
+        selection
+    } else {
+        vec![id]
     }
 }
 

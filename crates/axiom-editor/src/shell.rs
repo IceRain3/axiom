@@ -672,6 +672,30 @@ impl ProjectSession {
         Ok(())
     }
 
+    /// Set several objects' local transforms as one change.
+    pub fn edit_transforms(&mut self, items: Vec<(u32, Transform)>) -> Result<()> {
+        if items.is_empty() || items.len() > 4096 {
+            return Err(Error("expected 1 to 4096 transforms".into()));
+        }
+        let mut candidate = self.project.clone();
+        let mut changed = false;
+        for (id, transform) in items {
+            let node = candidate
+                .scene
+                .nodes
+                .iter_mut()
+                .find(|node| node.id == id)
+                .ok_or_else(|| Error(format!("no object {id}")))?;
+            changed |= node.transform != transform;
+            node.transform = transform;
+        }
+        if !changed {
+            return Ok(());
+        }
+        candidate.validated_scene()?;
+        self.publish(candidate, false)
+    }
+
     /// One transient action queue shared by the scene and hierarchy.
     pub fn request_add_object(&mut self, parent: Option<u32>) {
         self.add_request = Some(AddRequest {

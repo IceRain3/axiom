@@ -59,6 +59,16 @@ pub fn nodes(session: &ProjectSession) -> Value {
     })
 }
 
+/// The object and, when it is part of a multi-selection, every selected
+/// object: section edits apply to all of them.
+fn selection_of(session: &ProjectSession, id: u32) -> Vec<u32> {
+    if session.selection().len() > 1 && session.selection().contains(&id) {
+        session.selection().to_vec()
+    } else {
+        vec![id]
+    }
+}
+
 /// Everything the Inspector and its sections show for one object.
 pub fn object(session: &ProjectSession, id: u32) -> Result<Value> {
     let project = session.project();
@@ -98,6 +108,9 @@ pub fn object(session: &ProjectSession, id: u32) -> Result<Value> {
         "materials": project.surfaces.materials.keys().collect::<Vec<_>>(),
         "collider_add_blocked": crate::authoring::colliders::add_reason(session, id),
         "rigidbody_add_blocked": crate::authoring::colliders::rigidbody_reason(session, id),
+        // Every selected object when this one is part of a multi-selection:
+        // section edits apply to all of them.
+        "selection": selection_of(session, id),
     }))
 }
 
@@ -143,6 +156,7 @@ pub fn script(session: &ProjectSession, id: u32) -> Result<Value> {
         "error": error,
         "scripts": scripts,
         "attach_blocked": crate::authoring::scripts::add_reason(session, id),
+        "selection": selection_of(session, id),
     }))
 }
 
@@ -174,6 +188,7 @@ pub fn audio(session: &ProjectSession, id: u32) -> Result<Value> {
         "clips": clips,
         "previewing": session.audio().previewing() == Some(id),
         "playing": session.audio().playing(),
+        "selection": selection_of(session, id),
     }))
 }
 
@@ -198,6 +213,7 @@ pub fn material(session: &ProjectSession, id: u32) -> Result<Value> {
         "resources": resources,
         "resource_error": error,
         "has_mesh": project.scene.nodes.iter().any(|node| node.id == id && node.asset.is_some()),
+        "selection": selection_of(session, id),
     }))
 }
 
@@ -205,7 +221,17 @@ pub fn material(session: &ProjectSession, id: u32) -> Result<Value> {
 pub fn inspect(session: &ProjectSession) -> Value {
     if let Some(id) = session.selected() {
         if let Ok(object) = object(session, id) {
-            return json!({"object": object, "file": null});
+            let selection = session.selection();
+            let multi = (selection.len() > 1).then(|| {
+                let project = session.project();
+                let objects: Vec<Value> = selection
+                    .iter()
+                    .filter_map(|id| project.scene.nodes.iter().find(|node| node.id == *id))
+                    .map(|node| json!({"id": node.id, "name": node.name, "transform": node.transform}))
+                    .collect();
+                json!({"count": objects.len(), "objects": objects})
+            });
+            return json!({"object": object, "multi": multi, "file": null});
         }
     }
     let file = session
@@ -803,6 +829,30 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
         |services, input| {
             let FilePath { path } = parse(input)?;
             session_mut(services)?.select_file(Path::new(&path))?;
+            Ok(Value::Null)
+        },
+    )?;
+    context.command(
+        "set_transforms",
+        "Set several objects' local transforms in one undo step: {transforms: [{id, transform}]}.",
+        json!({"type":"object","properties":{"transforms":{"type":"array","maxItems":4096,"items":{"type":"object"}}},"required":["transforms"],"additionalProperties":false}),
+        json!({"type":"null"}),
+        |services, input| {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Item {
+                id: u32,
+                transform: Transform,
+            }
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Input {
+                transforms: Vec<Item>,
+            }
+            let Input { transforms } = parse(input)?;
+            session_mut(services)?.edit_transforms(
+                transforms.into_iter().map(|item| (item.id, item.transform)).collect(),
+            )?;
             Ok(Value::Null)
         },
     )?;

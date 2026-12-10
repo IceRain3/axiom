@@ -1,7 +1,7 @@
 {
   "role": "inspector_view",
   "revision": 1,
-  "description": "Editor Inspector tab. ui_panel receives {panel: \"inspector\", context: <project_session.inspect result or null>}: {object, file} where object is a project_session.object result. ui_event applies edits through project_session.* commands. An active provider replaces the whole built-in Inspector including its sections.",
+  "description": "Editor Inspector tab. ui_panel receives {panel: \"inspector\", context: <project_session.inspect result or null>}: {object, file} where object is a project_session.object result. ui_event applies edits through project_session.* commands. An active provider replaces the whole built-in Inspector including its sections. With several objects selected the context also has multi: {count, objects: [{id, name, transform}]}; project_session.set_transforms edits them in one step, and section contexts list the selection so their edits apply to every selected object.",
   "commands": [
     {
       "name": "ui_panel",

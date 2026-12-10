@@ -106,6 +106,30 @@ fn event(event: UiEvent) -> PluginResult<()> {
     let id: u64 = id
         .parse()
         .map_err(|_| PluginError::invalid(format!("bad object id {id}")))?;
+    for id in targets(id)? {
+        edit(&event, field, id)?;
+    }
+    Ok(())
+}
+
+/// The object and, when it is part of a multi-selection, every selected
+/// object: an edit applies to all of them (one undo step).
+fn targets(id: u64) -> PluginResult<Vec<u64>> {
+    let object = host::call("project_session.object", json!({ "id": id }))?;
+    let selection: Vec<u64> = object["selection"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_u64)
+        .collect();
+    Ok(if selection.contains(&id) {
+        selection
+    } else {
+        vec![id]
+    })
+}
+
+fn edit(event: &UiEvent, field: &str, id: u64) -> PluginResult<()> {
     if field == "remove" {
         host::call("project_session.remove_rigidbody", json!({ "id": id }))?;
         return Ok(());

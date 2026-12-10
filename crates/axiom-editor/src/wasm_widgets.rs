@@ -1336,9 +1336,19 @@ pub(crate) fn property(
 }
 
 /// `Ui::Vector`: X/Y/Z(/W) fields with coloured axis labels.
+/// A drag value that shows "—" while the selected objects differ.
+pub(crate) fn mixed_drag(drag: egui::DragValue<'_>, mixed: bool) -> egui::DragValue<'_> {
+    if mixed {
+        drag.custom_formatter(|_, _| "—".to_owned())
+    } else {
+        drag
+    }
+}
+
 pub(crate) fn vector(
     ui: &mut egui::Ui,
     values: &[f64],
+    mixed: &[bool],
     speed: f64,
     action: &str,
     key: &PanelKey,
@@ -1386,9 +1396,12 @@ pub(crate) fn vector(
                     let mut current = *value;
                     let response = ui.add_sized(
                         [(width - 13.0).max(14.0), 18.0],
-                        egui::DragValue::new(&mut current)
-                            .speed(speed)
-                            .max_decimals(3),
+                        mixed_drag(
+                            egui::DragValue::new(&mut current)
+                                .speed(speed)
+                                .max_decimals(3),
+                            mixed.get(axis).copied().unwrap_or(false),
+                        ),
                     );
                     if response.changed() {
                         push(
