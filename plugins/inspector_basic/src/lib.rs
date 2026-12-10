@@ -148,7 +148,7 @@ fn add_items(object: &Value) -> Vec<MenuItem> {
     let mesh = object["asset"].is_string() && object["camera"].is_null();
     if mesh && object["material"].is_null() {
         items.push(MenuItem::new(
-            "Материал (новый)",
+            "Материал (новый файл)",
             &format!("add/{id}/material"),
             false,
         ));
@@ -344,6 +344,8 @@ fn kind_name(kind: &str) -> &'static str {
         "image" => "Изображение",
         "model" => "Модель",
         "audio" => "Аудио",
+        "material" => "Материал",
+        "prefab" => "Префаб",
         "data" => "Данные",
         "text" => "Текст",
         _ => "Файл",
@@ -371,6 +373,8 @@ fn file_panel(file: &Value) -> Vec<Ui> {
     if !uses.is_empty() {
         children.push(Ui::label(format!("Используется: {}", uses.join(", "))));
     }
+    // The asset inspector (asset_section role) draws the file's details.
+    children.push(Ui::slot("inspector.components"));
     if kind == "image" {
         children.push(Ui::separator());
         children.push(Ui::image(path, 220.0));
@@ -575,10 +579,11 @@ fn event(event: UiEvent) -> PluginResult<()> {
                         "{} Material",
                         object(id)?["name"].as_str().unwrap_or("Object")
                     );
-                    with_free_name(&name, |name| {
+                    // A material file in Materials/, assigned to the object.
+                    with_free_name(&base_name(&name), |name| {
                         host::call(
-                            "project_session.new_material",
-                            json!({"id": id, "name": name}),
+                            "project_session.create_material",
+                            json!({"folder": "Materials", "name": name, "id": id}),
                         )
                     })?;
                 }
@@ -868,13 +873,14 @@ mod tests {
             )
             .unwrap();
         assert_eq!(tree["children"][0]["text"], "sky.png");
-        assert_eq!(tree["children"][5]["type"], "image");
+        assert_eq!(tree["children"][4]["name"], "inspector.components");
+        assert_eq!(tree["children"][6]["type"], "image");
         let tree = plugin
             .invoke("ui_panel", json!({"panel": PANEL, "context": {"object": null, "file": {
                 "path": "Scripts/a.rhai", "size": 9, "dir": false, "kind": "script", "text": "fn start(ctx) { ctx }",
                 "uses": []}}}))
             .unwrap();
-        assert_eq!(tree["children"][4]["read_only"], true);
+        assert_eq!(tree["children"][5]["read_only"], true);
         let tree = plugin
             .invoke("ui_panel", json!({"panel": PANEL, "context": null}))
             .unwrap();

@@ -28,6 +28,9 @@ pub fn kind(path: &str, dir: bool) -> &'static str {
     if lower.ends_with(".aprefab") {
         return "prefab";
     }
+    if lower.ends_with(".amat") {
+        return "material";
+    }
     match lower.rsplit_once('.').map_or("", |(_, ext)| ext) {
         "rhai" => "script",
         "wgsl" | "glsl" | "hlsl" => "shader",
@@ -206,8 +209,13 @@ pub fn create_file(
             format!("{name}{extension}")
         }
     };
+    let material = serde_json::to_vec_pretty(&axiom_assets::surfaces::MaterialFile::new(
+        axiom_assets::surfaces::SurfaceMaterial::default(),
+    ))
+    .map_err(|error| Error(error.to_string()))?;
     let (name, contents) = match template {
         "script" => (with(".rhai"), Some(super::scripts::TEMPLATE.as_bytes())),
+        "material" => (with(".amat"), Some(&material[..])),
         "scene" => (with(".ascene"), None),
         "text" => (name.trim().to_owned(), Some(&b""[..])),
         other => return Err(Error(format!("unknown template {other}"))),
@@ -272,6 +280,13 @@ fn remap(project: &Project, from: &str, to: &str) -> Option<Project> {
         .into_iter()
         .map(|(path, settings)| (moved(&path, from, to).unwrap_or(path), settings))
         .collect();
+    // Material files: library keys and assignments are asset paths.
+    let files: Vec<String> = candidate.material_files().map(str::to_owned).collect();
+    for path in files {
+        if let Some(new) = moved(&path, from, to) {
+            candidate.remap_material_file(&path, &new);
+        }
+    }
     for material in candidate.surfaces.materials.values_mut() {
         for value in [
             &mut material.custom_shader,
@@ -329,6 +344,11 @@ pub fn references(project: &Project, path: &str) -> Vec<String> {
             .any(|node| node.asset.as_ref() == Some(path));
         if hits(path) && !used_by_node {
             uses.push(format!("настройки меша «{path}»"));
+        }
+    }
+    for (&id, material) in &project.surfaces.assignments {
+        if axiom_assets::surfaces::is_material_file(material) && hits(material) {
+            uses.push(format!("материал объекта «{}»", name(id)));
         }
     }
     for (material_name, material) in &project.surfaces.materials {

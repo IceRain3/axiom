@@ -1241,6 +1241,8 @@ impl Viewport {
         } else if let Some(id) = target {
             if lower.ends_with(".rhai") {
                 crate::authoring::scripts::attach(session, id, path.clone())
+            } else if axiom_assets::surfaces::is_material_file(&path) {
+                session.assign_material(id, Some(path.clone()))
             } else if axiom_project::check_audio_path(&path).is_ok() {
                 let mut settings = session
                     .project()
@@ -1255,7 +1257,9 @@ impl Viewport {
                 Err(Error(format!("{path} cannot be dropped onto an object")))
             }
         } else {
-            Err(Error("drop scripts and sounds onto an object".into()))
+            Err(Error(
+                "drop scripts, sounds and materials onto an object".into(),
+            ))
         };
         match result {
             Ok(()) => self.error.clear(),

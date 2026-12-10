@@ -19,6 +19,7 @@ members = [
     "prefab_basic",
     "rigidbody_basic",
     "project_settings",
+    "asset_inspector",
 ]
 resolver = "2"
 

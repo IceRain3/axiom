@@ -249,8 +249,18 @@ impl Hierarchy {
                     json!({"id": id(&node)?, "clip": item}),
                 )
                 .map(|_| ()),
+                // A material file is assigned to the object's mesh.
+                TreeAction::Drop {
+                    id: Some(node),
+                    item,
+                    ..
+                } if item.to_ascii_lowercase().ends_with(".amat") => host::call(
+                    "project_session.assign_material",
+                    json!({"id": id(&node)?, "name": item}),
+                )
+                .map(|_| ()),
                 TreeAction::Drop { item, .. } => Err(PluginError::invalid(format!(
-                    "drop a .rhai script, a sound (wav, ogg, mp3, flac) or a prefab onto an object ({item})"
+                    "drop a .rhai script, a sound (wav, ogg, mp3, flac), a material (.amat) or a prefab onto an object ({item})"
                 ))),
             };
         }

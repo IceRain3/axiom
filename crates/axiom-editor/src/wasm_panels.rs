@@ -43,6 +43,9 @@ pub(crate) enum ToolKind {
     Tab,
     /// An Inspector section; context is fetched for the selected object.
     Section,
+    /// An Inspector section for the selected resource (asset inspector);
+    /// context is fetched with `{path}`.
+    FileSection,
 }
 
 /// An editor tool role provided by a WASM plugin.
@@ -69,9 +72,10 @@ const COLLIDER_TOOL: &str = "collider_section";
 const RIGIDBODY_TOOL: &str = "rigidbody_section";
 const SCRIPT_TOOL: &str = "script_section";
 const MATERIAL_TOOL: &str = "material_section";
+const ASSET_TOOL: &str = "asset_section";
 const CONSOLE_TOOL: &str = "console_view";
 
-pub(crate) const TOOL_ROLES: [ToolRole; 12] = [
+pub(crate) const TOOL_ROLES: [ToolRole; 13] = [
     ToolRole {
         role: HIERARCHY_TOOL,
         title: "Иерархия",
@@ -155,6 +159,13 @@ pub(crate) const TOOL_ROLES: [ToolRole; 12] = [
         panel: "section",
         context: "project_session.material",
         kind: ToolKind::Section,
+    },
+    ToolRole {
+        role: ASSET_TOOL,
+        title: "Инспектор · Ассет",
+        panel: "section",
+        context: "project_session.asset",
+        kind: ToolKind::FileSection,
     },
 ];
 
@@ -554,7 +565,7 @@ fn draw_sections(ui: &mut egui::Ui) {
     }
 }
 
-const SECTIONS: [&str; 8] = [
+const SECTIONS: [&str; 9] = [
     PREFAB_TOOL,
     CAMERA_TOOL,
     LIGHT_TOOL,
@@ -563,6 +574,7 @@ const SECTIONS: [&str; 8] = [
     RIGIDBODY_TOOL,
     SCRIPT_TOOL,
     MATERIAL_TOOL,
+    ASSET_TOOL,
 ];
 
 /// Whether every selected object has the component a section edits.
@@ -687,6 +699,10 @@ impl WasmPanels {
         let selected = session.and_then(ProjectSession::selected);
         let selection: Vec<u32> =
             session.map_or_else(Vec::new, |session| session.selection().to_vec());
+        let selected_file = session
+            .filter(|_| selected.is_none())
+            .and_then(ProjectSession::selected_file)
+            .map(|file| file.relative_path.to_string_lossy().replace('\\', "/"));
         for tool in &TOOL_ROLES {
             let Some(provider) = self.plugins.iter().find(|plugin| {
                 plugin.state == State::Active && plugin.role.as_deref() == Some(tool.role)
@@ -708,6 +724,10 @@ impl WasmPanels {
                         continue
                     }
                     Some(id) => (Some(id), json!({ "id": id })),
+                    None => continue,
+                },
+                ToolKind::FileSection => match &selected_file {
+                    Some(path) => (None, json!({ "path": path })),
                     None => continue,
                 },
             };
@@ -1956,6 +1976,7 @@ mod tests {
             "prefab_basic",
             "rigidbody_basic",
             "project_settings",
+            "asset_inspector",
         ] {
             let plugin = root.join("plugins").join(id);
             std::fs::create_dir_all(&plugin).unwrap();
@@ -2652,6 +2673,59 @@ mod tests {
             .iter()
             .filter(|node| [car, wheel].contains(&node.id))
             .all(|node| node.transform.translation[1] != 7.0));
+
+        // Materials as files: created for the car from the Inspector, then
+        // edited in the asset inspector when the file is selected.
+        let session = engine.services_mut().get_mut::<ProjectSession>().unwrap();
+        session.request_add_object(None);
+        let request = session.take_add_request().unwrap();
+        let car = session
+            .add_object(
+                request,
+                ObjectType::Mesh(axiom_assets::builtin::Primitive::Cube),
+            )
+            .unwrap();
+        session.select(Some(car)).unwrap();
+        tool_event(
+            INSPECTOR_TOOL,
+            "inspector",
+            format!("add/{car}/material"),
+            Value::Null,
+        );
+        assert!(panels.apply(engine));
+        assert_eq!(panels.status, None);
+        let session = engine.services_mut().get_mut::<ProjectSession>().unwrap();
+        let path = session.project().surfaces.assignments[&car].clone();
+        assert!(
+            path.starts_with("Materials/") && path.ends_with(".amat"),
+            "{path}"
+        );
+        session.select_file(std::path::Path::new(&path)).unwrap();
+        panels.refresh(engine);
+        {
+            let state = tools();
+            let state = state.borrow();
+            assert_eq!(state.providers[ASSET_TOOL], "asset_inspector");
+            let text =
+                serde_json::to_string(state.active[ASSET_TOOL].tree.as_ref().unwrap()).unwrap();
+            assert!(text.contains("(Material)"), "{text}");
+        }
+        tool_event(ASSET_TOOL, "section", "metallic".into(), json!(0.75));
+        assert!(panels.apply(engine));
+        assert_eq!(panels.status, None);
+        let session = engine.services().get::<ProjectSession>().unwrap();
+        assert_eq!(
+            session
+                .project()
+                .surfaces
+                .for_node(car)
+                .unwrap()
+                .pbr
+                .metallic,
+            0.75
+        );
+        let saved = axiom_assets::surfaces::MaterialFile::load(&root, &path).unwrap();
+        assert_eq!(saved.pbr.metallic, 0.75);
         let _ = std::fs::remove_dir_all(&root);
     }
 

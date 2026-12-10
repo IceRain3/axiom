@@ -1,5 +1,10 @@
 {
   "approved": {
+    "asset_inspector": [
+      "call:project_session.asset",
+      "call:project_session.edit_material",
+      "call:project_session.preview_clip"
+    ],
     "audio_basic": [
       "call:project_session.audio",
       "call:project_session.set_audio",
@@ -51,10 +56,12 @@
       "call:project_session.add_object"
     ],
     "material_basic": [
-      "call:project_session.material",
-      "call:project_session.new_material",
       "call:project_session.assign_material",
-      "call:project_session.edit_material"
+      "call:project_session.create_material",
+      "call:project_session.edit_material",
+      "call:project_session.export_material",
+      "call:project_session.material",
+      "call:project_session.new_material"
     ],
     "prefab_basic": [
       "call:project_session.prefab",

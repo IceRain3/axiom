@@ -6,5 +6,5 @@
   "description": "Replacement for the Materials section of the Inspector: assign, create and edit materials with apply/revert.",
   "module": "plugin.wasm",
   "role": { "name": "material_section", "revision": 1 },
-  "capabilities": ["call:project_session.material", "call:project_session.new_material", "call:project_session.assign_material", "call:project_session.edit_material"]
+  "capabilities": ["call:project_session.material", "call:project_session.new_material", "call:project_session.assign_material", "call:project_session.edit_material", "call:project_session.create_material", "call:project_session.export_material"]
 }

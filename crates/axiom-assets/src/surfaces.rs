@@ -52,6 +52,77 @@ impl Default for SurfaceMaterial {
     }
 }
 
+/// Extension of material files; a library key ending in `.amat` is the
+/// asset path of the file its definition was read from.
+pub const MATERIAL_EXTENSION: &str = "amat";
+
+pub fn is_material_file(name: &str) -> bool {
+    name.len() > MATERIAL_EXTENSION.len() + 1
+        && name
+            .get(name.len() - MATERIAL_EXTENSION.len() - 1..)
+            .is_some_and(|tail| tail.eq_ignore_ascii_case(".amat"))
+}
+
+/// A material file on disk.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MaterialFile {
+    pub version: u32,
+    pub material: SurfaceMaterial,
+}
+
+pub const MATERIAL_FILE_VERSION: u32 = 1;
+const MAX_MATERIAL_FILE_BYTES: u64 = 64 * 1024;
+
+impl MaterialFile {
+    pub fn new(material: SurfaceMaterial) -> Self {
+        Self {
+            version: MATERIAL_FILE_VERSION,
+            material,
+        }
+    }
+
+    /// Read and validate `path` (relative to `root`).
+    pub fn load(root: &Path, path: &str) -> Result<SurfaceMaterial> {
+        if !is_material_file(path) {
+            return Err(Error(format!("{path} is not a .amat material file")));
+        }
+        let file = resource_path(root, path)?;
+        let bytes = import::read(&file, MAX_MATERIAL_FILE_BYTES)?;
+        let parsed: Self =
+            serde_json::from_slice(&bytes).map_err(|error| Error(format!("{path}: {error}")))?;
+        if parsed.version != MATERIAL_FILE_VERSION {
+            return Err(Error(format!("{path}: unsupported material file version")));
+        }
+        parsed.material.validate()?;
+        Ok(parsed.material)
+    }
+
+    /// Write `path` (relative to `root`) atomically.
+    pub fn save(root: &Path, path: &str, material: &SurfaceMaterial) -> Result<()> {
+        if !is_material_file(path) {
+            return Err(Error(format!("{path} is not a .amat material file")));
+        }
+        validate_path(path)?;
+        material.validate()?;
+        let file = root.join(path);
+        let text = serde_json::to_string_pretty(&Self::new(material.clone()))
+            .map_err(|error| Error(error.to_string()))?;
+        let temporary = file.with_extension("amat.tmp");
+        std::fs::write(&temporary, text + "\n").map_err(import::io_error)?;
+        std::fs::rename(&temporary, &file).map_err(import::io_error)
+    }
+}
+
+/// A material key: a plain name, or the asset path of a material file.
+pub fn validate_key(name: &str) -> Result<()> {
+    if is_material_file(name) {
+        validate_path(name)
+    } else {
+        validate_name(name)
+    }
+}
+
 pub fn validate_name(name: &str) -> Result<()> {
     if name.is_empty()
         || name.len() > 80
@@ -220,7 +291,7 @@ impl MaterialLibrary {
             return Err(Error("material library limit exceeded".into()));
         }
         for (name, material) in &self.materials {
-            validate_name(name)?;
+            validate_key(name)?;
             material.validate()?;
         }
         if self
@@ -264,6 +335,28 @@ impl MaterialLibrary {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn material_files_round_trip_and_reject_bad_paths() {
+        let root = std::env::temp_dir().join(format!("axiom-amat-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("Materials")).unwrap();
+        let material = SurfaceMaterial {
+            tint: [0.2, 0.4, 0.6, 1.0],
+            ..Default::default()
+        };
+        MaterialFile::save(&root, "Materials/Blue.amat", &material).unwrap();
+        assert_eq!(
+            MaterialFile::load(&root, "Materials/Blue.amat").unwrap(),
+            material
+        );
+        assert!(MaterialFile::load(&root, "Materials/Missing.amat").is_err());
+        assert!(MaterialFile::save(&root, "../Blue.amat", &material).is_err());
+        assert!(MaterialFile::save(&root, "Materials/Blue.json", &material).is_err());
+        assert!(is_material_file("A/B.AMAT") && !is_material_file(".amat"));
+        assert!(validate_key("Materials/Blue.amat").is_ok());
+        assert!(validate_key("Steel").is_ok() && validate_key("a/b").is_err());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
     #[test]
     fn surface_replaces_appearance_not_geometry() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata");

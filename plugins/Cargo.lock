@@ -3,6 +3,14 @@
 version = 4
 
 [[package]]
+name = "asset_inspector"
+version = "0.1.0"
+dependencies = [
+ "axiom-plugin-sdk",
+ "serde",
+]
+
+[[package]]
 name = "audio_basic"
 version = "0.1.0"
 dependencies = [

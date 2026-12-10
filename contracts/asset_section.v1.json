@@ -1,0 +1,90 @@
+{
+  "role": "asset_section",
+  "revision": 1,
+  "description": "Inspector section for the selected resource (asset inspector). ui_panel receives {panel: \"section\", context: <project_session.asset result or null>}: {path, kind, size, dir, uses, material (a .amat definition), resources, image: {width, height}, audio: {seconds, sample_rate}, previewing, model: {vertices, triangles}, error}. ui_event uses project_session.edit_material (with the file path as name) and preview_clip. Kinds without details render nothing.",
+  "commands": [
+    {
+      "name": "ui_panel",
+      "access": "read"
+    },
+    {
+      "name": "ui_event",
+      "access": "write"
+    }
+  ],
+  "tests": [
+    {
+      "name": "renders a sample context",
+      "steps": [
+        {
+          "command": "ui_panel",
+          "input": {
+            "panel": "section",
+            "context": {
+              "path": "Materials/Red.amat",
+              "kind": "material",
+              "size": 120,
+              "dir": false,
+              "uses": [],
+              "material": {
+                "shader": "standard",
+                "custom_shader": null,
+                "albedo": null,
+                "normal": null,
+                "metallic_map": null,
+                "roughness_map": null,
+                "tint": [
+                  1,
+                  0,
+                  0,
+                  1
+                ],
+                "pbr": {
+                  "metallic": 0,
+                  "roughness": 0.5,
+                  "emissive": [
+                    0,
+                    0,
+                    0
+                  ]
+                },
+                "normal_strength": 1,
+                "normal_flip_y": false
+              },
+              "resources": [
+                "textures/checker.ppm"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "renders without context",
+      "steps": [
+        {
+          "command": "ui_panel",
+          "input": {
+            "panel": "section",
+            "context": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "rejects unknown panels",
+      "steps": [
+        {
+          "command": "ui_panel",
+          "input": {
+            "panel": "missing",
+            "context": null
+          },
+          "expect": {
+            "ok": false
+          }
+        }
+      ]
+    }
+  ]
+}

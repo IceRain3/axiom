@@ -514,6 +514,7 @@ impl ProjectSession {
         let current = std::mem::replace(&mut self.project, previous.clone());
         self.history.redo.push(current);
         self.restore(previous)?;
+        self.write_material_files();
         Ok(true)
     }
 
@@ -526,7 +527,76 @@ impl ProjectSession {
         let current = std::mem::replace(&mut self.project, next.clone());
         self.history.undo.push(current);
         self.restore(next)?;
+        self.write_material_files();
         Ok(true)
+    }
+
+    /// After undo/redo: material files used by the scene get the restored
+    /// definitions, so a file and its objects never disagree.
+    fn write_material_files(&mut self) {
+        use axiom_assets::surfaces::MaterialFile;
+        let mut written = false;
+        let mut errors = Vec::new();
+        for path in self.project.material_files() {
+            let Some(material) = self.project.surfaces.materials.get(path) else {
+                continue;
+            };
+            if MaterialFile::load(&self.root, path).ok().as_ref() == Some(material) {
+                continue;
+            }
+            if let Err(error) = MaterialFile::save(&self.root, path, material) {
+                errors.push((path.to_owned(), error));
+            }
+            written = true;
+        }
+        for (path, error) in errors {
+            self.log(
+                LogLevel::Error,
+                "editor",
+                format!("Материал {path} не записан: {error}"),
+                Some(path),
+                None,
+            );
+        }
+        if written {
+            self.files_changed();
+        }
+    }
+
+    /// Create a material file with default settings; returns its path.
+    pub fn create_material_file(&mut self, folder: &str, name: &str) -> Result<String> {
+        use axiom_assets::surfaces::{validate_name, MaterialFile, SurfaceMaterial};
+        validate_name(name)?;
+        let folder = folder.trim_matches('/');
+        let path = if folder.is_empty() {
+            format!("{name}.amat")
+        } else {
+            format!("{folder}/{name}.amat")
+        };
+        axiom_assets::surfaces::validate_path(&path)?;
+        std::fs::create_dir_all(self.root.join(folder))
+            .map_err(|error| Error(error.to_string()))?;
+        crate::authoring::files::resolve(&self.root, folder, true)?;
+        if self.root.join(&path).exists() {
+            return Err(Error(format!("{path} already exists")));
+        }
+        MaterialFile::save(&self.root, &path, &SurfaceMaterial::default())?;
+        self.files_changed();
+        Ok(path)
+    }
+
+    /// Save a named material as `Materials/<name>.amat`; its objects use the
+    /// file from now on.
+    pub fn export_material(&mut self, name: &str) -> Result<String> {
+        std::fs::create_dir_all(self.root.join("Materials"))
+            .map_err(|error| Error(error.to_string()))?;
+        let path = format!("Materials/{name}.amat");
+        let candidate = self
+            .project
+            .stage_export_material(&self.root, name, &path)?;
+        self.files_changed();
+        self.commit_component(candidate)?;
+        Ok(path)
     }
 
     /// Ask the editor to open a scene file of the asset root. The UI asks
@@ -919,17 +989,51 @@ impl ProjectSession {
         self.commit_component(candidate)
     }
 
+    /// Assign a named material or a material file (`.amat` path, read now).
     pub fn assign_material(&mut self, id: u32, name: Option<String>) -> Result<()> {
-        let candidate = self.project.stage_assign_material(id, name)?;
+        use axiom_assets::surfaces::{is_material_file, MaterialFile};
+        let candidate = match name {
+            Some(path) if is_material_file(&path) => {
+                let material = MaterialFile::load(&self.root, &path)?;
+                self.project
+                    .stage_assign_material_file(id, &path, material)?
+            }
+            name => self.project.stage_assign_material(id, name)?,
+        };
         candidate.validate_assets(&self.root)?;
         self.commit_component(candidate)
     }
 
+    /// Edit a material by name. A material file (`.amat` path) is written
+    /// at once; objects using it update in the same undo step.
     pub fn edit_material(
         &mut self,
         name: &str,
         material: axiom_assets::surfaces::SurfaceMaterial,
     ) -> Result<()> {
+        use axiom_assets::surfaces::{is_material_file, MaterialFile};
+        if is_material_file(name) {
+            crate::authoring::files::resolve(&self.root, name, false)?;
+            let candidate = match self.project.stage_edit_material(name, material.clone()) {
+                Ok(candidate) => Some(candidate),
+                // Not used by this scene: only the file changes.
+                Err(_) if !self.project.surfaces.materials.contains_key(name) => None,
+                Err(error) => return Err(error),
+            };
+            if let Some(candidate) = &candidate {
+                candidate.validate_assets(&self.root)?;
+            } else {
+                material.load_textures(&self.root)?;
+            }
+            MaterialFile::save(&self.root, name, &material)?;
+            self.files_changed();
+            return match candidate {
+                Some(candidate) if candidate.surfaces != self.project.surfaces => {
+                    self.commit_component(candidate)
+                }
+                _ => Ok(()),
+            };
+        }
         let candidate = self.project.stage_edit_material(name, material)?;
         if candidate.surfaces == self.project.surfaces {
             return Ok(());
@@ -1055,6 +1159,8 @@ impl ProjectSession {
             .canonicalize()
             .map_err(|error| Error(error.to_string()))?;
         let project = Project::load(&path)?;
+        // Material files may have changed since the scene was saved.
+        let (project, material_errors) = project.refresh_material_files(&root);
         project.validate_assets(&root)?;
         let revision = self
             .revision
@@ -1092,6 +1198,15 @@ impl ProjectSession {
                 audio
             },
         };
+        for error in material_errors {
+            self.log(
+                LogLevel::Warning,
+                "editor",
+                format!("Материал из файла не обновлён: {error}"),
+                None,
+                None,
+            );
+        }
         Ok(())
     }
 
@@ -2128,6 +2243,60 @@ mod tests {
         let request = session.take_delete_request().unwrap();
         session.delete_object(request).unwrap();
         assert!(session.project().lights.is_empty());
+    }
+
+    #[test]
+    fn material_files_are_created_assigned_edited_undone_and_renamed() {
+        use axiom_assets::surfaces::MaterialFile;
+        let root = Temp::new();
+        let mut session = ProjectSession::new(&root.0).unwrap();
+        let mesh = |session: &mut ProjectSession| {
+            let request = AddRequest {
+                parent: None,
+                generation: session.document_generation(),
+            };
+            session
+                .add_object(
+                    request,
+                    crate::object_catalog::ObjectType::Mesh(axiom_assets::builtin::Primitive::Cube),
+                )
+                .unwrap()
+        };
+        let cube = mesh(&mut session);
+        let path = session.create_material_file("Materials", "Red").unwrap();
+        assert_eq!(path, "Materials/Red.amat");
+        assert!(session.create_material_file("Materials", "Red").is_err());
+        assert!(session.create_material_file("../x", "Red").is_err());
+        session.assign_material(cube, Some(path.clone())).unwrap();
+        let mut red = MaterialFile::load(&root.0, &path).unwrap();
+        red.tint = [1.0, 0.0, 0.0, 1.0];
+        session.edit_material(&path, red.clone()).unwrap();
+        assert_eq!(MaterialFile::load(&root.0, &path).unwrap(), red);
+        assert_eq!(session.project().surfaces.for_node(cube), Some(&red));
+        // Undo restores the file too.
+        session.undo().unwrap();
+        assert_eq!(MaterialFile::load(&root.0, &path).unwrap().tint, [1.0; 4]);
+        session.redo().unwrap();
+        assert_eq!(MaterialFile::load(&root.0, &path).unwrap(), red);
+        // Renaming the file keeps the assignment.
+        crate::authoring::files::rename(&mut session, &path, "Crimson.amat").unwrap();
+        assert_eq!(
+            session.project().surfaces.assignments[&cube],
+            "Materials/Crimson.amat"
+        );
+        // An unused file is edited on disk only.
+        let blue = session.create_material_file("", "Blue").unwrap();
+        let mut material = MaterialFile::load(&root.0, &blue).unwrap();
+        material.pbr.metallic = 1.0;
+        let revision = session.revision();
+        session.edit_material(&blue, material.clone()).unwrap();
+        assert_eq!(session.revision(), revision);
+        assert_eq!(MaterialFile::load(&root.0, &blue).unwrap(), material);
+        // A named material becomes a file.
+        let other = mesh(&mut session);
+        session.new_material(other, "Steel".into()).unwrap();
+        let exported = session.export_material("Steel").unwrap();
+        assert_eq!(session.project().surfaces.assignments[&other], exported);
     }
 
     #[test]

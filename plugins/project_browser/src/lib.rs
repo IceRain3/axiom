@@ -12,12 +12,13 @@ const PANEL: &str = "explorer";
 const FOLDERS: &str = "folders";
 const FILES: &str = "files";
 
-const FILTERS: [(&str, &str); 11] = [
+const FILTERS: [(&str, &str); 12] = [
     ("Все типы", ""),
     ("Папки", "folder"),
     ("Сцены", "scene"),
     ("Префабы", "prefab"),
     ("Скрипты", "script"),
+    ("Материалы", "material"),
     ("Изображения", "image"),
     ("Модели", "model"),
     ("Аудио", "audio"),
@@ -348,6 +349,7 @@ impl Browser {
                     MenuItem::new("Папку", "new_folder", false),
                     MenuItem::new("Скрипт", "new_script", false),
                     MenuItem::new("Сцену", "new_scene", false),
+                    MenuItem::new("Материал", "new_material", false),
                     MenuItem::new("Текстовый файл", "new_text", false),
                 ],
             ),
@@ -406,6 +408,7 @@ impl Browser {
                 MenuItem::new("Создать папку", "new_folder", false),
                 MenuItem::new("Создать скрипт", "new_script", false),
                 MenuItem::new("Создать сцену", "new_scene", false),
+                MenuItem::new("Создать материал", "new_material", false),
                 MenuItem::new("Обновить", "refresh", false),
             ],
             empty: empty.into(),
@@ -465,6 +468,10 @@ impl Browser {
             "new_scene" => host::call(
                 "project_session.create_file",
                 json!({"parent": parent, "name": "New Scene", "template": "scene", "unique": true}),
+            ),
+            "new_material" => host::call(
+                "project_session.create_file",
+                json!({"parent": parent, "name": "New Material", "template": "material", "unique": true}),
             ),
             _ => host::call(
                 "project_session.create_file",
@@ -607,7 +614,7 @@ impl Browser {
             "refresh" => {
                 return host::call("project_session.refresh_files", json!({})).map(|_| ());
             }
-            "new_folder" | "new_script" | "new_scene" | "new_text" => {
+            "new_folder" | "new_script" | "new_scene" | "new_material" | "new_text" => {
                 return self.create(&event.action.clone());
             }
             _ => {}
@@ -699,7 +706,7 @@ impl Browser {
                     ("refresh", _) => {
                         host::call("project_session.refresh_files", json!({})).map(|_| ())
                     }
-                    (create @ ("new_folder" | "new_script" | "new_scene"), _) => {
+                    (create @ ("new_folder" | "new_script" | "new_scene" | "new_material"), _) => {
                         let create = create.to_owned();
                         self.create(&create)
                     }

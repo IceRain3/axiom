@@ -1,6 +1,6 @@
 //! Transactions for mesh-independent surface material assignments.
 use super::Project;
-use axiom_assets::surfaces::{validate_name, SurfaceMaterial};
+use axiom_assets::surfaces::{is_material_file, validate_name, MaterialFile, SurfaceMaterial};
 use axiom_core::{Error, Result};
 use std::path::Path;
 
@@ -70,8 +70,108 @@ impl Project {
         } else {
             candidate.surfaces.assignments.remove(&id);
         }
+        candidate.prune_material_files();
         candidate.validated_scene()?;
         Ok(candidate)
+    }
+
+    /// Assign a material file, keeping a copy of its definition in the
+    /// scene (built games and the renderer read that copy).
+    pub fn stage_assign_material_file(
+        &self,
+        id: u32,
+        path: &str,
+        material: SurfaceMaterial,
+    ) -> Result<Self> {
+        if !is_material_file(path) {
+            return Err(Error(format!("{path} is not a .amat material file")));
+        }
+        let mut candidate = self.clone();
+        candidate
+            .surfaces
+            .materials
+            .insert(path.to_owned(), material);
+        candidate.stage_assign_material(id, Some(path.to_owned()))
+    }
+
+    /// Material files no object uses are not kept in the scene.
+    fn prune_material_files(&mut self) {
+        let used: std::collections::BTreeSet<String> =
+            self.surfaces.assignments.values().cloned().collect();
+        self.surfaces
+            .materials
+            .retain(|name, _| !is_material_file(name) || used.contains(name));
+    }
+
+    /// Material files used by the scene, by asset path.
+    pub fn material_files(&self) -> impl Iterator<Item = &str> {
+        self.surfaces
+            .materials
+            .keys()
+            .map(String::as_str)
+            .filter(|name| is_material_file(name))
+    }
+
+    /// Re-read every used material file. A file that cannot be read keeps
+    /// its last copy; the errors are returned beside the refreshed project.
+    pub fn refresh_material_files(&self, root: &Path) -> (Self, Vec<String>) {
+        let mut candidate = self.clone();
+        let mut errors = Vec::new();
+        let paths: Vec<String> = self.material_files().map(str::to_owned).collect();
+        for path in paths {
+            match MaterialFile::load(root, &path) {
+                Ok(material) => {
+                    candidate.surfaces.materials.insert(path, material);
+                }
+                Err(error) => errors.push(error.0),
+            }
+        }
+        if candidate.validated_scene().is_err() {
+            return (self.clone(), errors);
+        }
+        (candidate, errors)
+    }
+
+    /// Save an embedded material as a file and point its objects at it.
+    pub fn stage_export_material(&self, root: &Path, name: &str, path: &str) -> Result<Self> {
+        if is_material_file(name) {
+            return Err(Error(format!("{name} is already a file")));
+        }
+        let material = self
+            .surfaces
+            .materials
+            .get(name)
+            .cloned()
+            .ok_or_else(|| Error("unknown material".into()))?;
+        if root.join(path).exists() {
+            return Err(Error(format!("{path} already exists")));
+        }
+        let mut candidate = self.clone();
+        candidate.surfaces.materials.remove(name);
+        candidate
+            .surfaces
+            .materials
+            .insert(path.to_owned(), material.clone());
+        for assigned in candidate.surfaces.assignments.values_mut() {
+            if assigned == name {
+                *assigned = path.to_owned();
+            }
+        }
+        candidate.validated_scene()?;
+        MaterialFile::save(root, path, &material)?;
+        Ok(candidate)
+    }
+
+    /// Point uses of a renamed or moved material file at its new path.
+    pub fn remap_material_file(&mut self, from: &str, to: &str) {
+        if let Some(material) = self.surfaces.materials.remove(from) {
+            self.surfaces.materials.insert(to.to_owned(), material);
+        }
+        for assigned in self.surfaces.assignments.values_mut() {
+            if assigned == from {
+                *assigned = to.to_owned();
+            }
+        }
     }
 
     /// Edit one shared material, leaving every mesh and other material unchanged.
@@ -92,6 +192,65 @@ mod tests {
     use super::*;
     use axiom_assets::builtin::Primitive;
     use axiom_scene::{Document, Node, Scene, Transform};
+
+    #[test]
+    fn material_files_are_assigned_refreshed_exported_and_pruned() {
+        let root = std::env::temp_dir().join(format!("axiom-matfiles-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("Materials")).unwrap();
+        let scene = Scene::new(Document {
+            version: 1,
+            nodes: (1..=2)
+                .map(|id| Node {
+                    id,
+                    name: format!("Cube {id}"),
+                    parent: None,
+                    transform: Transform::default(),
+                    asset: Some(Primitive::Cube.path().into()),
+                })
+                .collect(),
+        })
+        .unwrap();
+        let project = Project::from_scene(&root, &scene, None, None).unwrap();
+        let red = SurfaceMaterial {
+            tint: [1.0, 0.0, 0.0, 1.0],
+            ..Default::default()
+        };
+        MaterialFile::save(&root, "Materials/Red.amat", &red).unwrap();
+        let path = "Materials/Red.amat";
+        let assigned = project
+            .stage_assign_material_file(1, path, MaterialFile::load(&root, path).unwrap())
+            .unwrap();
+        assert_eq!(assigned.surfaces.for_node(1), Some(&red));
+        assert_eq!(assigned.material_files().collect::<Vec<_>>(), [path]);
+        // An outside edit of the file is picked up on refresh.
+        let darker = SurfaceMaterial {
+            tint: [0.5, 0.0, 0.0, 1.0],
+            ..red.clone()
+        };
+        MaterialFile::save(&root, path, &darker).unwrap();
+        let (refreshed, errors) = assigned.refresh_material_files(&root);
+        assert!(errors.is_empty());
+        assert_eq!(refreshed.surfaces.for_node(1), Some(&darker));
+        // Unassigned file materials leave the scene.
+        let cleared = refreshed.stage_assign_material(1, None).unwrap();
+        assert!(cleared.material_files().next().is_none());
+        // An embedded material becomes a file used by the same objects.
+        let named = project
+            .stage_new_material(2, "Steel".into(), SurfaceMaterial::default())
+            .unwrap();
+        let exported = named
+            .stage_export_material(&root, "Steel", "Materials/Steel.amat")
+            .unwrap();
+        assert_eq!(exported.surfaces.assignments[&2], "Materials/Steel.amat");
+        assert!(root.join("Materials/Steel.amat").is_file());
+        assert!(named
+            .stage_export_material(&root, "Steel", "Materials/Steel.amat")
+            .is_err());
+        let mut moved = exported.clone();
+        moved.remap_material_file("Materials/Steel.amat", "Shared/Steel.amat");
+        assert_eq!(moved.surfaces.assignments[&2], "Shared/Steel.amat");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 
     #[test]
     fn named_materials_are_independent_of_meshes_and_roundtrip() {

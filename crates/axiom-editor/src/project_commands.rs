@@ -105,7 +105,7 @@ pub fn object(session: &ProjectSession, id: u32) -> Result<Value> {
             "name": name,
             "definition": project.surfaces.materials.get(name),
         })),
-        "materials": project.surfaces.materials.keys().collect::<Vec<_>>(),
+        "materials": crate::authoring::material_choices(session),
         "collider_add_blocked": crate::authoring::colliders::add_reason(session, id),
         "rigidbody_add_blocked": crate::authoring::colliders::rigidbody_reason(session, id),
         // Every selected object when this one is part of a multi-selection:
@@ -209,7 +209,7 @@ pub fn material(session: &ProjectSession, id: u32) -> Result<Value> {
         "id": id,
         "name": name,
         "definition": name.and_then(|name| project.surfaces.materials.get(name)),
-        "materials": project.surfaces.materials.keys().collect::<Vec<_>>(),
+        "materials": crate::authoring::material_choices(session),
         "resources": resources,
         "resource_error": error,
         "has_mesh": project.scene.nodes.iter().any(|node| node.id == id && node.asset.is_some()),
@@ -218,6 +218,9 @@ pub fn material(session: &ProjectSession, id: u32) -> Result<Value> {
 }
 
 /// Inspector context: the selected object, or the selected file.
+/// The editor-audio preview slot used for sound files (no object).
+pub(crate) const FILE_PREVIEW: u32 = u32::MAX;
+
 pub fn inspect(session: &ProjectSession) -> Value {
     if let Some(id) = session.selected() {
         if let Ok(object) = object(session, id) {
@@ -694,8 +697,8 @@ fn register_files(context: &mut PluginContext) -> Result<()> {
     )?;
     context.command(
         "create_file",
-        "Create a file {parent, name, template: script (.rhai behaviour) | scene (empty .ascene) | text, unique}. Returns {path}.",
-        json!({"type":"object","properties":{"parent":{"type":"string"},"name":{"type":"string"},"template":{"enum":["script","scene","text"]},"unique":{"type":"boolean"}},"required":["name","template"],"additionalProperties":false}),
+        "Create a file {parent, name, template: script (.rhai behaviour) | scene (empty .ascene) | material (.amat with default settings) | text, unique}. Returns {path}.",
+        json!({"type":"object","properties":{"parent":{"type":"string"},"name":{"type":"string"},"template":{"enum":["script","scene","material","text"]},"unique":{"type":"boolean"}},"required":["name","template"],"additionalProperties":false}),
         path_out.clone(),
         |services, input| {
             let CreateFile { parent, name, template, unique } = parse(input)?;
@@ -1134,6 +1137,101 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
             }
             session.set_audio(id, None)?;
             Ok(Value::Null)
+        },
+    )?;
+    context.command(
+        "preview_clip",
+        "Play a sound file of the asset root once in the editor (the asset inspector); null stops it.",
+        json!({"type":"object","properties":{"path":{"type":["string","null"]}},"required":["path"],"additionalProperties":false}),
+        json!({"type":"null"}),
+        |services, input| {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Preview {
+                path: Option<String>,
+            }
+            let Preview { path } = parse(input)?;
+            let session = session_mut(services)?;
+            let Some(path) = path else {
+                session.audio_mut().stop_preview();
+                return Ok(Value::Null);
+            };
+            axiom_project::Project::audio_asset_path(session.root(), &path)?;
+            let source = axiom_audio::Source {
+                position: None,
+                gain: 1.0,
+                range: 1.0,
+                looping: false,
+                pitch: 1.0,
+            };
+            let root = session.root().to_path_buf();
+            session.audio_mut().preview(FILE_PREVIEW, root, path, source);
+            Ok(Value::Null)
+        },
+    )?;
+    context.read_command(
+        "asset",
+        "Asset inspector context of a resource: {path, kind, size, uses, material (a .amat definition), resources (textures and shaders for materials), image: {width, height}, audio: {seconds, sample_rate, previewing}, model: {vertices, triangles}, error}.",
+        json!({"type":"object","properties":{"path":{"type":"string"}},"required":["path"],"additionalProperties":false}),
+        json!({"type":"object"}),
+        |services, input| {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Path_ {
+                path: String,
+            }
+            let Path_ { path } = parse(input)?;
+            crate::authoring::assets::context(session(services)?, &path)
+        },
+    )?;
+    context.command(
+        "create_material",
+        "Create a material file (.amat, default settings) in a folder of the asset root; assign it to object id when given. Returns {path}.",
+        json!({"type":"object","properties":{"folder":{"type":"string"},"name":{"type":"string"},"id":{"type":["integer","null"]}},"required":["folder","name"],"additionalProperties":false}),
+        json!({"type":"object"}),
+        |services, input| {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Create {
+                folder: String,
+                name: String,
+                #[serde(default)]
+                id: Option<u32>,
+            }
+            let Create { folder, name, id } = parse(input)?;
+            let session = session_mut(services)?;
+            if let Some(id) = id {
+                if !session
+                    .project()
+                    .scene
+                    .nodes
+                    .iter()
+                    .any(|node| node.id == id && node.asset.is_some())
+                {
+                    return Err(Error("material assignment requires a mesh object".into()));
+                }
+            }
+            let path = session.create_material_file(&folder, &name)?;
+            if let Some(id) = id {
+                session.assign_material(id, Some(path.clone()))?;
+            }
+            Ok(json!({ "path": path }))
+        },
+    )?;
+    context.command(
+        "export_material",
+        "Save a named scene material as Materials/<name>.amat; its objects use the file from then on. Returns {path}.",
+        json!({"type":"object","properties":{"name":{"type":"string"}},"required":["name"],"additionalProperties":false}),
+        json!({"type":"object"}),
+        |services, input| {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Export {
+                name: String,
+            }
+            let Export { name } = parse(input)?;
+            let path = session_mut(services)?.export_material(&name)?;
+            Ok(json!({ "path": path }))
         },
     )?;
     context.command(

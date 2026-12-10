@@ -82,10 +82,18 @@ impl MaterialSection {
             Some((draft_name, draft)) if draft_name == name => (draft, draft != saved),
             _ => (saved, false),
         };
-        let menu = [
+        let file = name.to_ascii_lowercase().ends_with(".amat");
+        let mut menu = vec![
             MenuItem::new("Новый материал", &format!("new_auto/{id}"), false),
             MenuItem::new("Снять материал", &format!("assign/{id}/none"), false),
         ];
+        if !file {
+            menu.push(MenuItem::new(
+                "Сохранить в файл",
+                &format!("export/{id}"),
+                false,
+            ));
+        }
         if definition.is_null() {
             return Ui::component(&format!("material/{id}"), name, "material", menu, children);
         }
@@ -191,7 +199,7 @@ impl MaterialSection {
         ));
         Ui::component(
             &format!("material/{id}"),
-            format!("{name} (Material)"),
+            format!("{} (Material)", name.rsplit('/').next().unwrap_or(name)),
             "material",
             menu,
             children,
@@ -233,11 +241,15 @@ impl MaterialSection {
                     .unwrap_or_default();
                 let name = (1..1000)
                     .map(|number| format!("Material {number}"))
-                    .find(|name| !taken.contains(&name.as_str()))
+                    .find(|name| {
+                        !taken.contains(&name.as_str())
+                            && !taken.contains(&format!("Materials/{name}.amat").as_str())
+                    })
                     .ok_or_else(|| PluginError::invalid("no free material name"))?;
+                // New materials are files (Materials/<name>.amat).
                 host::call(
-                    "project_session.new_material",
-                    json!({"id": parse_id(id)?, "name": name}),
+                    "project_session.create_material",
+                    json!({"folder": "Materials", "name": name, "id": parse_id(id)?}),
                 )?;
                 self.draft = None;
             }
@@ -252,6 +264,14 @@ impl MaterialSection {
                 }
             }
             ["revert", _] => self.draft = None,
+            ["export", id] => {
+                let context = host::call("project_session.material", json!({"id": parse_id(id)?}))?;
+                let name = context["name"]
+                    .as_str()
+                    .ok_or_else(|| PluginError::invalid("no material assigned"))?;
+                host::call("project_session.export_material", json!({ "name": name }))?;
+                self.draft = None;
+            }
             ["apply", _] => {
                 if let Some((name, material)) = self.draft.take() {
                     if let Err(error) = host::call(
