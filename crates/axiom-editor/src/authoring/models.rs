@@ -135,7 +135,16 @@ fn finish(
     let count = nodes.len();
     let scene = Scene::new(Document { version: 1, nodes })?;
     let mut project = axiom_project::Project::from_scene(root, &scene, None, None)?;
-    project.empty_nodes.insert(wrapper);
+    // The wrapper and every node without a mesh (bones, pivots) are empty
+    // objects, not default cubes.
+    project.empty_nodes.extend(
+        scene
+            .document()
+            .nodes
+            .iter()
+            .filter(|node| node.asset.is_none())
+            .map(|node| node.id),
+    );
     project.validate_assets(root)?;
     project.export_prefab(wrapper)?.save(root, prefab)?;
     Ok((count, meshes))
@@ -188,6 +197,15 @@ mod tests {
             .unwrap();
         assert_eq!(root_node.name, "demo");
         assert!(project.empty_nodes.contains(&id));
+        // Nodes without meshes stay empty after placing the prefab.
+        for node in &project.scene.nodes {
+            assert_eq!(
+                node.asset.is_none(),
+                project.empty_nodes.contains(&node.id),
+                "{}",
+                node.name
+            );
+        }
         let meshes: Vec<&String> = project
             .scene
             .nodes
