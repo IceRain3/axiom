@@ -1633,6 +1633,7 @@ pub fn build_with_wasm_plugins(
         crate::system_ui::provider()?,
         crate::system_scene::provider()?,
         crate::system_builder::provider()?,
+        crate::system_agent::provider()?,
     ];
     let mut seen = std::collections::BTreeSet::new();
     for replacement in replacements {
@@ -2917,7 +2918,7 @@ mod tests {
             .services_mut()
             .get_mut::<PluginSettings>()
             .unwrap();
-        assert_eq!(settings.entries().len(), 6);
+        assert_eq!(settings.entries().len(), 7);
         assert!(settings
             .set_enabled(crate::system_builder::BUILDER_ROLE, false)
             .is_err());

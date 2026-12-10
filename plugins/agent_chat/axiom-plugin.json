@@ -1,0 +1,16 @@
+{
+  "abi": 1,
+  "id": "agent_chat",
+  "name": "AI Agent",
+  "version": "0.1.0",
+  "description": "Chat with the built-in AI agent (Окно → ИИ-агент): connect any OpenAI-compatible model (a local server or an HTTPS API); it sees the project and edits it through engine commands, one undo step per answer.",
+  "module": "plugin.wasm",
+  "capabilities": [
+    "observe:agent.status",
+    "call:agent.send",
+    "call:agent.stop",
+    "call:agent.clear",
+    "call:agent.set_settings",
+    "call:agent.refresh_models"
+  ]
+}

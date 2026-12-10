@@ -242,9 +242,11 @@ dependencies = [
  "glam",
  "image",
  "pollster",
+ "reqwest",
  "serde",
  "serde_json",
  "tinyfiledialogs",
+ "url",
  "wgpu",
  "winit",
 ]

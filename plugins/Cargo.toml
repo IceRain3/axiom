@@ -24,6 +24,7 @@ members = [
     "object_catalog",
     "profiler",
     "build_settings",
+    "agent_chat",
 ]
 resolver = "2"
 

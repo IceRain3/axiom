@@ -23,6 +23,8 @@ pub mod project_commands;
 #[cfg(feature = "desktop")]
 pub mod shell;
 #[cfg(feature = "desktop")]
+pub mod system_agent;
+#[cfg(feature = "desktop")]
 pub mod system_builder;
 #[cfg(feature = "desktop")]
 pub mod system_scene;

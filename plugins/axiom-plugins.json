@@ -1,5 +1,13 @@
 {
   "approved": {
+    "agent_chat": [
+      "observe:agent.status",
+      "call:agent.send",
+      "call:agent.stop",
+      "call:agent.clear",
+      "call:agent.set_settings",
+      "call:agent.refresh_models"
+    ],
     "asset_inspector": [
       "call:project_session.asset",
       "call:project_session.edit_material",

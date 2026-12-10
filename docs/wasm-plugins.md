@@ -198,6 +198,10 @@ With several objects selected (Ctrl/Shift+click in the Hierarchy or the Scene), 
 
 **Окно → Сборка** (Unity's Build Settings) builds the game in the background: **Dev-сборка** (Development Build: an unoptimized player that compiles faster and runs slower), **Звук** (the player with Audio Sources) and **Запуск после** (start the game when the build is ready), stored under `build` in `ProjectSettings.json`. **Собрать** and **Собрать и запустить** (also in **Файл**) show progress, the time taken and the executable, or the end of the build log on failure; **Открыть папку сборки** shows the package. Packages go to the engine's `builds` folder; the name, window and controls come from Project Settings. Agents use `project_session.build_status`, `build {run}` and `open_build_folder`; a run starts only the player the builder just produced, without arguments, in its package folder.
 
+### AI agent (`agent_chat`)
+
+**Окно → ИИ-агент** is the chat of the built-in agent: any OpenAI-compatible model (local or HTTPS) sees the project and edits it through engine commands, one undo step per answer. The connection and tool execution are the native `agent` system; see [agent.md](agent.md).
+
 ### Profiler (`profiler`)
 
 **Окно → Профайлер** charts the last 300 editor frames: frame time against the 60 FPS budget, average FPS and maxima, game simulation time (fixed ticks with scripts and physics) and ticks per frame, render statistics of the drawn view (Scene; Game while playing): draw calls, shadow draws, visible and submitted meshes, CPU culling and command encoding, the GPU pass when the adapter reports it, plus scene counts and particles alive. **Пауза** stops recording and **Очистить** drops the samples. The scene host records one plain struct per frame; JSON is made only when the panel reads `project_session.profiler` (`profiler_settings`, `clear_profiler`).

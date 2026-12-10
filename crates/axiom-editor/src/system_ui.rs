@@ -1786,6 +1786,12 @@ impl Desktop<'_> {
                 main.window.request_redraw();
             }
         }
+        // The built-in agent's replies are applied here, on the UI frame.
+        if crate::system_agent::pump(self.app.engine_mut().services_mut()) {
+            if let Some(main) = &self.main_window {
+                main.window.request_redraw();
+            }
+        }
         if let Some(status) = self.panels.wasm.status.take() {
             self.ui.status = status;
         }
