@@ -203,6 +203,24 @@ fn panel(context: &Value) -> Ui {
                 ))],
             )],
         ),
+        Some("model") if context["model_file"].is_object() => {
+            let model = &context["model_file"];
+            let prefab = model["prefab"].as_str().unwrap_or_default();
+            let mut rows = Vec::new();
+            if model["imported"].as_bool().unwrap_or(false) {
+                rows.push(Ui::property("Префаб", [Ui::label(prefab)]));
+                rows.push(Ui::hint(
+                    "Перетащите модель или префаб в Сцену или Иерархию, чтобы поставить её.",
+                ));
+            } else {
+                rows.push(Ui::button("Импортировать", "import"));
+                rows.push(Ui::hint(format!(
+                    "Меши, текстуры и материалы попадут в папку рядом, модель — в {prefab}. \
+                     Перетаскивание в Сцену импортирует автоматически."
+                )));
+            }
+            Ui::component("asset/gltf", "Модель glTF", "model", [], rows)
+        }
         Some(_) if context["model"].is_object() => Ui::component(
             "asset/model",
             "Меш",
@@ -291,6 +309,9 @@ impl AssetSection {
             }
             "stop" => {
                 host::call("project_session.preview_clip", json!({ "path": null }))?;
+            }
+            "import" => {
+                host::call("project_session.import_model", json!({ "path": path }))?;
             }
             field => {
                 let context = host::call("project_session.asset", json!({ "path": path }))?;
@@ -383,6 +404,9 @@ mod tests {
             show(&mut plugin, text),
             r#"{"children":[],"type":"column"}"#
         );
+        let model = json!({"path": "Models/duck.glb", "kind": "model",
+            "model_file": {"prefab": "Models/duck.aprefab", "imported": false}});
+        assert!(show(&mut plugin, model).contains(r#""action":"import""#));
         let broken = json!({"path": "x.amat", "kind": "material", "error": "bad json"});
         assert!(show(&mut plugin, broken).contains("bad json"));
     }

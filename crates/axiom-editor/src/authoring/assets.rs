@@ -40,6 +40,13 @@ pub fn context(session: &ProjectSession, path: &str) -> Result<Value> {
         "material" => {
             context["resources"] = json!(crate::authoring::material_resources(session)?);
         }
+        "model" if crate::authoring::models::is_model(path) => {
+            let prefab = crate::authoring::models::prefab_path(path);
+            let imported = prefab
+                .as_ref()
+                .is_some_and(|prefab| session.root().join(prefab).is_file());
+            context["model_file"] = json!({"prefab": prefab, "imported": imported});
+        }
         "audio" => {
             context["previewing"] =
                 json!(session.audio().previewing() == Some(crate::project_commands::FILE_PREVIEW));

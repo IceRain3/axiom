@@ -227,8 +227,13 @@ impl Hierarchy {
                     json!({"id": id(&node)?, "path": item}),
                 )
                 .map(|_| ()),
-                // A prefab file places an instance (in the root zone: at the root).
-                TreeAction::Drop { id: parent, item, .. } if item.ends_with(".aprefab") => {
+                // A prefab file (or a glTF model, imported once) places an instance
+                // (in the root zone: at the root).
+                TreeAction::Drop { id: parent, item, .. }
+                    if [".aprefab", ".gltf", ".glb"]
+                        .iter()
+                        .any(|extension| item.to_ascii_lowercase().ends_with(extension)) =>
+                {
                     let parent = parent.as_deref().map(id).transpose()?;
                     if let Some(parent) = parent {
                         self.collapsed.remove(&parent);
@@ -260,7 +265,7 @@ impl Hierarchy {
                 )
                 .map(|_| ()),
                 TreeAction::Drop { item, .. } => Err(PluginError::invalid(format!(
-                    "drop a .rhai script, a sound (wav, ogg, mp3, flac), a material (.amat) or a prefab onto an object ({item})"
+                    "drop a .rhai script, a sound (wav, ogg, mp3, flac), a material (.amat), a prefab or a model (.gltf, .glb) onto an object ({item})"
                 ))),
             };
         }

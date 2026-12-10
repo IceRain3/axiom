@@ -2726,6 +2726,54 @@ mod tests {
         );
         let saved = axiom_assets::surfaces::MaterialFile::load(&root, &path).unwrap();
         assert_eq!(saved.pbr.metallic, 0.75);
+
+        // glTF: the asset inspector imports a model; dropping it on the
+        // Hierarchy places its prefab.
+        std::fs::create_dir_all(root.join("Models")).unwrap();
+        std::fs::copy(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/gltf/demo.gltf"),
+            root.join("Models/demo.gltf"),
+        )
+        .unwrap();
+        let session = engine.services_mut().get_mut::<ProjectSession>().unwrap();
+        session.files_changed();
+        session
+            .select_file(std::path::Path::new("Models/demo.gltf"))
+            .unwrap();
+        panels.refresh(engine);
+        {
+            let state = tools();
+            let state = state.borrow();
+            let text =
+                serde_json::to_string(state.active[ASSET_TOOL].tree.as_ref().unwrap()).unwrap();
+            assert!(text.contains(r#""action":"import""#), "{text}");
+        }
+        tool_event(ASSET_TOOL, "section", "import".into(), Value::Null);
+        assert!(panels.apply(engine));
+        assert_eq!(panels.status, None);
+        assert!(root.join("Models/demo.aprefab").is_file());
+        let nodes = engine
+            .services()
+            .get::<ProjectSession>()
+            .unwrap()
+            .project()
+            .scene
+            .nodes
+            .len();
+        tool_event(
+            HIERARCHY_TOOL,
+            "hierarchy",
+            "nodes:drop".into(),
+            json!({"id": null, "item": "Models/demo.gltf", "source": "assets"}),
+        );
+        assert!(panels.apply(engine));
+        assert_eq!(panels.status, None);
+        let session = engine.services().get::<ProjectSession>().unwrap();
+        assert_eq!(
+            session.project().scene.nodes.len(),
+            nodes + 5,
+            "a root and 4 nodes"
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 

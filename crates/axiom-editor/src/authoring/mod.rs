@@ -3,6 +3,7 @@
 pub mod assets;
 pub mod colliders;
 pub mod files;
+pub mod models;
 pub mod prefabs;
 pub mod scripts;
 

@@ -9,7 +9,7 @@ repository.workspace = true
 
 [features]
 default = []
-desktop = ["dep:axiom-game", "dep:axiom-assets", "dep:axiom-render", "dep:egui", "dep:egui-wgpu", "dep:egui-winit", "dep:wgpu", "dep:winit", "dep:pollster", "dep:serde", "dep:serde_json", "dep:axiom-animation", "dep:axiom-project", "dep:tinyfiledialogs", "dep:egui_dock", "dep:image", "dep:axiom-wasm", "dep:axiom-plugin-sdk", "dep:axiom-audio", "axiom-game/device-audio", "axiom-project/audio"]
+desktop = ["dep:axiom-game", "dep:axiom-assets", "dep:axiom-render", "dep:egui", "dep:egui-wgpu", "dep:egui-winit", "dep:wgpu", "dep:winit", "dep:pollster", "dep:serde", "dep:serde_json", "dep:axiom-animation", "dep:axiom-project", "dep:tinyfiledialogs", "dep:egui_dock", "dep:image", "dep:axiom-wasm", "dep:axiom-plugin-sdk", "dep:axiom-audio", "axiom-game/device-audio", "axiom-project/audio", "axiom-assets/gltf-import"]
 
 [dependencies]
 axiom-core.workspace = true

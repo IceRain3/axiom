@@ -1232,12 +1232,20 @@ impl Viewport {
             });
         let target = ray.and_then(|ray| ray.pick(self.objects.iter().copied()));
         let lower = path.to_ascii_lowercase();
-        let result = if lower.ends_with(".aprefab") {
+        let result = if lower.ends_with(".aprefab") || crate::authoring::models::is_model(&path) {
             let at = ray
                 .and_then(Ray::ground)
                 .unwrap_or(self.orbit.target)
                 .to_array();
-            crate::authoring::prefabs::instantiate(session, &path, None, Some(at)).map(|_| ())
+            // A model is imported (once) and placed as its prefab.
+            let prefab = if crate::authoring::models::is_model(&path) {
+                crate::authoring::models::prefab_for(session, &path)
+            } else {
+                Ok(path.clone())
+            };
+            prefab.and_then(|prefab| {
+                crate::authoring::prefabs::instantiate(session, &prefab, None, Some(at)).map(|_| ())
+            })
         } else if let Some(id) = target {
             if lower.ends_with(".rhai") {
                 crate::authoring::scripts::attach(session, id, path.clone())

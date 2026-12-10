@@ -1,0 +1,197 @@
+//! glTF/GLB import: a model file of the asset root is converted once into
+//! native meshes, textures and material manifests in a folder beside it,
+//! plus a prefab (`<folder>.aprefab`) whose root holds the model's node
+//! hierarchy. Dropping a model into the Scene or Hierarchy places that
+//! prefab (importing first when needed). Source files are never modified.
+use crate::shell::ProjectSession;
+use axiom_assets::Manifest;
+use axiom_core::{Error, Result};
+use axiom_scene::{Document, Node, Scene, Transform};
+use serde_json::{json, Value};
+use std::path::Path;
+
+pub fn is_model(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    lower.ends_with(".gltf") || lower.ends_with(".glb")
+}
+
+/// The prefab an import of `path` writes (or wrote): `Models/Duck.glb` →
+/// `Models/Duck.aprefab`.
+pub fn prefab_path(path: &str) -> Option<String> {
+    let (stem, _) = path.rsplit_once('.')?;
+    Some(format!("{stem}.aprefab"))
+}
+
+/// Convert `path` (a .gltf or .glb under the asset root). Returns
+/// `{prefab, folder, nodes, meshes, triangles, warnings}`.
+pub fn import(session: &mut ProjectSession, path: &str) -> Result<Value> {
+    if !is_model(path) {
+        return Err(Error(format!("{path} is not a .gltf or .glb model")));
+    }
+    let root = session.root().to_path_buf();
+    let source = crate::authoring::files::resolve(&root, path, false)?;
+    let prefab = prefab_path(path).ok_or_else(|| Error("bad model path".into()))?;
+    if root.join(&prefab).exists() {
+        return Err(Error(format!(
+            "{prefab} already exists; delete it (and its folder) to import again"
+        )));
+    }
+    let folder = prefab.trim_end_matches(".aprefab").to_owned();
+    if root.join(&folder).exists() {
+        return Err(Error(format!(
+            "{folder} already exists; delete it to import again"
+        )));
+    }
+    let package = axiom_assets::gltf_import::convert(&source)?;
+    package.write_new(&root.join(&folder))?;
+    let result = finish(session, &folder, &prefab, path);
+    if result.is_err() {
+        let _ = std::fs::remove_dir_all(root.join(&folder));
+        let _ = std::fs::remove_file(root.join(&prefab));
+    }
+    session.files_changed();
+    let (nodes, meshes) = result?;
+    Ok(json!({
+        "prefab": prefab,
+        "folder": folder,
+        "nodes": nodes,
+        "meshes": meshes,
+        "triangles": package.report.triangles,
+        "warnings": package.report.warnings,
+    }))
+}
+
+/// Point the package at its folder and save the prefab.
+fn finish(
+    session: &ProjectSession,
+    folder: &str,
+    prefab: &str,
+    source: &str,
+) -> Result<(usize, usize)> {
+    let root = session.root();
+    let directory = root.join(folder);
+    let prefixed = |file: &str| format!("{folder}/{file}");
+    // Manifests name their mesh and textures relative to the asset root.
+    let mut meshes = 0;
+    for entry in std::fs::read_dir(&directory).map_err(|error| Error(error.to_string()))? {
+        let entry = entry.map_err(|error| Error(error.to_string()))?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !(name.starts_with("material-") && name.ends_with(".json")) {
+            continue;
+        }
+        let file = entry.path();
+        let bytes = std::fs::read(&file).map_err(|error| Error(error.to_string()))?;
+        let mut manifest: Manifest =
+            serde_json::from_slice(&bytes).map_err(|error| Error(error.to_string()))?;
+        manifest.mesh = prefixed(&manifest.mesh);
+        manifest.texture = prefixed(&manifest.texture);
+        if let Some(normal) = &mut manifest.normal_map {
+            normal.texture = prefixed(&normal.texture);
+        }
+        let text =
+            serde_json::to_vec_pretty(&manifest).map_err(|error| Error(error.to_string()))?;
+        std::fs::write(&file, text).map_err(|error| Error(error.to_string()))?;
+        meshes += 1;
+    }
+    let scene_file = directory.join("scene.json");
+    let scene =
+        Scene::from_json(&std::fs::read(&scene_file).map_err(|error| Error(error.to_string()))?)?;
+    std::fs::remove_file(&scene_file).map_err(|error| Error(error.to_string()))?;
+    // One root named after the model holds the glTF scene's top nodes.
+    let mut nodes = scene.document().nodes.clone();
+    let wrapper = nodes.iter().map(|node| node.id).max().unwrap_or(0) + 1;
+    for node in &mut nodes {
+        if node.parent.is_none() {
+            node.parent = Some(wrapper);
+        }
+        if let Some(asset) = &mut node.asset {
+            *asset = prefixed(asset);
+        }
+    }
+    let name = Path::new(source).file_stem().map_or_else(
+        || "Model".into(),
+        |stem| stem.to_string_lossy().into_owned(),
+    );
+    nodes.insert(
+        0,
+        Node {
+            id: wrapper,
+            name,
+            parent: None,
+            transform: Transform::default(),
+            asset: None,
+        },
+    );
+    let count = nodes.len();
+    let scene = Scene::new(Document { version: 1, nodes })?;
+    let mut project = axiom_project::Project::from_scene(root, &scene, None, None)?;
+    project.empty_nodes.insert(wrapper);
+    project.validate_assets(root)?;
+    project.export_prefab(wrapper)?.save(root, prefab)?;
+    Ok((count, meshes))
+}
+
+/// The prefab for a dropped model: imported now unless done before.
+pub fn prefab_for(session: &mut ProjectSession, path: &str) -> Result<String> {
+    let prefab = prefab_path(path).ok_or_else(|| Error("bad model path".into()))?;
+    if session.root().join(&prefab).is_file() {
+        return Ok(prefab);
+    }
+    import(session, path)?;
+    Ok(prefab)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn imports_a_gltf_as_a_prefab_once_and_places_it() {
+        let root = std::env::temp_dir().join(format!("axiom-model-import-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("Models")).unwrap();
+        let demo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/gltf");
+        for entry in std::fs::read_dir(&demo).unwrap() {
+            let entry = entry.unwrap();
+            std::fs::copy(entry.path(), root.join("Models").join(entry.file_name())).unwrap();
+        }
+        let mut session = ProjectSession::new(&root).unwrap();
+        let report = import(&mut session, "Models/demo.gltf").unwrap();
+        assert_eq!(report["prefab"], "Models/demo.aprefab");
+        assert_eq!(report["meshes"], 2);
+        assert!(root.join("Models/demo/material-0.json").is_file());
+        assert!(!root.join("Models/demo/scene.json").exists());
+        assert!(
+            import(&mut session, "Models/demo.gltf").is_err(),
+            "imported once"
+        );
+        assert!(import(&mut session, "Models/missing.gltf").is_err());
+        // Dropping the model again reuses the prefab.
+        let prefab = prefab_for(&mut session, "Models/demo.gltf").unwrap();
+        let id = crate::authoring::prefabs::instantiate(&mut session, &prefab, None, None).unwrap();
+        let project = session.project();
+        let root_node = project
+            .scene
+            .nodes
+            .iter()
+            .find(|node| node.id == id)
+            .unwrap();
+        assert_eq!(root_node.name, "demo");
+        assert!(project.empty_nodes.contains(&id));
+        let meshes: Vec<&String> = project
+            .scene
+            .nodes
+            .iter()
+            .filter_map(|node| node.asset.as_ref())
+            .collect();
+        assert_eq!(meshes.len(), 3);
+        assert!(meshes.iter().all(|path| path.starts_with("Models/demo/")));
+        // Mesh colours come from the glTF materials, not the defaults.
+        let settings = &project.visual.materials[meshes[0]];
+        let manifest: Manifest =
+            serde_json::from_slice(&std::fs::read(root.join(meshes[0])).unwrap()).unwrap();
+        assert_eq!(settings.tint, manifest.tint);
+        project.validate_assets(&root).unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+}

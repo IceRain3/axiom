@@ -75,13 +75,43 @@ pub fn instantiate(
     at: Option<[f32; 3]>,
 ) -> Result<u32> {
     let prefab = Prefab::load(session.root(), path)?;
-    let (candidate, root) = session
+    let (mut candidate, root) = session
         .project()
         .stage_instantiate(&prefab, path, parent, at)?;
+    adopt_mesh_settings(&mut candidate, session.project(), session.root())?;
     candidate.validate_assets(session.root())?;
     session.commit_prefab(candidate, true)?;
     session.select(Some(root))?;
     Ok(root)
+}
+
+/// Meshes new to the scene take their colour and PBR values from their
+/// manifests (an imported model's materials), not the defaults.
+fn adopt_mesh_settings(
+    candidate: &mut axiom_project::Project,
+    before: &axiom_project::Project,
+    root: &std::path::Path,
+) -> Result<()> {
+    let mut store = axiom_assets::AssetStore::default();
+    let new: Vec<String> = candidate
+        .visual
+        .materials
+        .keys()
+        .filter(|path| !before.visual.materials.contains_key(*path))
+        .filter(|path| {
+            axiom_assets::builtin::Primitive::from_path(std::path::Path::new(path)).is_none()
+        })
+        .cloned()
+        .collect();
+    for path in new {
+        let id = store.load(root, std::path::Path::new(&path))?;
+        let asset = store.get(id)?;
+        candidate.visual.materials.insert(
+            path,
+            axiom_assets::MaterialSettings::from_manifest(&asset.material),
+        );
+    }
+    Ok(())
 }
 
 /// The instance of an object: (root, path).

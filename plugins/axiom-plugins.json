@@ -3,7 +3,8 @@
     "asset_inspector": [
       "call:project_session.asset",
       "call:project_session.edit_material",
-      "call:project_session.preview_clip"
+      "call:project_session.preview_clip",
+      "call:project_session.import_model"
     ],
     "audio_basic": [
       "call:project_session.audio",

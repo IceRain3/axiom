@@ -1185,6 +1185,21 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
         },
     )?;
     context.command(
+        "import_model",
+        "Import a .gltf/.glb model of the asset root: meshes, textures and materials go to a folder beside it, and <name>.aprefab holds the model (drag it into the scene). Returns {prefab, folder, nodes, meshes, triangles, warnings}.",
+        json!({"type":"object","properties":{"path":{"type":"string"}},"required":["path"],"additionalProperties":false}),
+        json!({"type":"object"}),
+        |services, input| {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Import {
+                path: String,
+            }
+            let Import { path } = parse(input)?;
+            crate::authoring::models::import(session_mut(services)?, &path)
+        },
+    )?;
+    context.command(
         "create_material",
         "Create a material file (.amat, default settings) in a folder of the asset root; assign it to object id when given. Returns {path}.",
         json!({"type":"object","properties":{"folder":{"type":"string"},"name":{"type":"string"},"id":{"type":["integer","null"]}},"required":["folder","name"],"additionalProperties":false}),
@@ -1305,7 +1320,7 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
     )?;
     context.command(
         "instantiate_prefab",
-        "Place an instance of a .aprefab file: optional parent object and a ground point [x, y, z] (the root keeps its authored height above it). Returns {id} of the new root (selected).",
+        "Place an instance of a .aprefab file, or of a .gltf/.glb model (imported first when needed): optional parent object and a ground point [x, y, z] (the root keeps its authored height above it). Returns {id} of the new root (selected).",
         json!({"type":"object","properties":{"path":{"type":"string"},"parent":{"type":["integer","null"]},"at":{"type":"array","items":{"type":"number"}}},"required":["path"],"additionalProperties":false}),
         json!({"type":"object","properties":{"id":{"type":"integer"}}}),
         |services, input| {
@@ -1319,8 +1334,13 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
                 at: Option<[f32; 3]>,
             }
             let Instantiate { path, parent, at } = parse(input)?;
-            let id =
-                crate::authoring::prefabs::instantiate(session_mut(services)?, &path, parent, at)?;
+            let session = session_mut(services)?;
+            let path = if crate::authoring::models::is_model(&path) {
+                crate::authoring::models::prefab_for(session, &path)?
+            } else {
+                path
+            };
+            let id = crate::authoring::prefabs::instantiate(session, &path, parent, at)?;
             Ok(json!({ "id": id }))
         },
     )?;
