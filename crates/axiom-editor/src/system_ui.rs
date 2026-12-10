@@ -1584,6 +1584,7 @@ impl Desktop<'_> {
             }
         }
         if let Some(request) = session.take_add_request() {
+            session.set_catalog_target(Some(request));
             self.object_catalog = Some(ObjectCatalog::new(request));
             if let Some(window) = &self.object_window {
                 window.window.focus_window();
@@ -1679,6 +1680,10 @@ impl Desktop<'_> {
             .get_pair_mut::<ProjectSession, PluginSettings>()
             .ok_or_else(|| Error("missing authoring services".into()))?;
         let previous = session_stamp(session);
+        // However the Add Object window closed, its provider sees it.
+        if self.object_catalog.is_none() && session.catalog_target().is_some() {
+            session.set_catalog_target(None);
+        }
         // The game advances once per main-window frame, whichever tabs
         // (or windows) show it.
         if !settings && !object {
@@ -1771,6 +1776,7 @@ impl Desktop<'_> {
                 let _ = self.proxy.send_event(UiEvent::Save { exit });
             }
             if let Some(request) = session.take_add_request() {
+                session.set_catalog_target(Some(request));
                 self.object_catalog = Some(ObjectCatalog::new(request));
                 if let Some(window) = &self.object_window {
                     window.window.focus_window();

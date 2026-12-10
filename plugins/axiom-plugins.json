@@ -64,6 +64,11 @@
       "call:project_session.material",
       "call:project_session.new_material"
     ],
+    "object_catalog": [
+      "call:project_session.add_object_target",
+      "call:project_session.add_object",
+      "call:project_session.close_add_object"
+    ],
     "particles_basic": [
       "call:project_session.particles",
       "call:project_session.set_particles",

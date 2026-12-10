@@ -46,6 +46,8 @@ pub(crate) enum ToolKind {
     /// An Inspector section for the selected resource (asset inspector);
     /// context is fetched with `{path}`.
     FileSection,
+    /// The Add Object window, drawn only while it is open.
+    Catalog,
 }
 
 /// An editor tool role provided by a WASM plugin.
@@ -75,8 +77,9 @@ const SCRIPT_TOOL: &str = "script_section";
 const MATERIAL_TOOL: &str = "material_section";
 const ASSET_TOOL: &str = "asset_section";
 const CONSOLE_TOOL: &str = "console_view";
+const CATALOG_TOOL: &str = "object_catalog_view";
 
-pub(crate) const TOOL_ROLES: [ToolRole; 14] = [
+pub(crate) const TOOL_ROLES: [ToolRole; 15] = [
     ToolRole {
         role: HIERARCHY_TOOL,
         title: "Иерархия",
@@ -104,6 +107,13 @@ pub(crate) const TOOL_ROLES: [ToolRole; 14] = [
         panel: "console",
         context: "project_session.console",
         kind: ToolKind::Tab,
+    },
+    ToolRole {
+        role: CATALOG_TOOL,
+        title: "Добавить объект",
+        panel: "catalog",
+        context: "project_session.add_object_target",
+        kind: ToolKind::Catalog,
     },
     ToolRole {
         role: PREFAB_TOOL,
@@ -515,6 +525,17 @@ fn tool_tab(ui: &mut egui::Ui, role: &'static str) {
     });
 }
 
+/// The Add Object window's content from its WASM provider; false means
+/// the native catalog draws.
+pub(crate) fn catalog_view(ui: &mut egui::Ui) -> bool {
+    draw_tool(ui, CATALOG_TOOL, None)
+}
+
+/// Whether a WASM provider draws the Add Object window this frame.
+pub(crate) fn catalog_active() -> bool {
+    tools().borrow().active.contains_key(CATALOG_TOOL)
+}
+
 /// The Hierarchy tab.
 pub(crate) fn hierarchy_tab(ui: &mut egui::Ui) {
     tool_tab(ui, HIERARCHY_TOOL);
@@ -740,6 +761,12 @@ impl WasmPanels {
                     Some(path) => (None, json!({ "path": path })),
                     None => continue,
                 },
+                ToolKind::Catalog
+                    if session.is_some_and(|session| session.catalog_target().is_some()) =>
+                {
+                    (None, json!({}))
+                }
+                ToolKind::Catalog => continue,
             };
             let context = engine.observe(tool.context, input).unwrap_or(Value::Null);
             let tree = engine
@@ -1988,6 +2015,7 @@ mod tests {
             "project_settings",
             "asset_inspector",
             "particles_basic",
+            "object_catalog",
         ] {
             let plugin = root.join("plugins").join(id);
             std::fs::create_dir_all(&plugin).unwrap();
@@ -2485,6 +2513,70 @@ mod tests {
         let source = &session.project().audio.components[&car];
         assert_eq!(source.clip.as_deref(), Some("Audio/chime.ogg"));
         assert_eq!((source.volume, source.looping), (0.25, true));
+
+        // Add Object window: drawn by object_catalog only while open; a
+        // tile click creates under the target and closes the window.
+        panels.refresh(engine);
+        assert!(!tools().borrow().active.contains_key(CATALOG_TOOL));
+        {
+            let session = engine.services_mut().get_mut::<ProjectSession>().unwrap();
+            session.request_add_object(Some(car));
+            let request = session.take_add_request().unwrap();
+            session.set_catalog_target(Some(request));
+        }
+        panels.refresh(engine);
+        {
+            let state = tools();
+            let state = state.borrow();
+            assert_eq!(state.providers[CATALOG_TOOL], "object_catalog");
+            let text =
+                serde_json::to_string(state.active[CATALOG_TOOL].tree.as_ref().unwrap()).unwrap();
+            assert!(
+                text.contains("particle_system") && text.contains("внутрь"),
+                "{text}"
+            );
+        }
+        let before = engine
+            .services()
+            .get::<ProjectSession>()
+            .unwrap()
+            .project()
+            .scene
+            .nodes
+            .len();
+        let (action, value) =
+            axiom_plugin_sdk::ui::AssetsAction::Select(Some("point_light".into()))
+                .to_event("items");
+        tool_event(CATALOG_TOOL, "catalog", action, value);
+        assert!(panels.apply(engine));
+        assert_eq!(panels.status, None);
+        {
+            let session = engine.services().get::<ProjectSession>().unwrap();
+            let project = session.project();
+            assert_eq!(project.scene.nodes.len(), before + 1);
+            let light = session.selected().unwrap();
+            assert!(project.lights.components.contains_key(&light));
+            let node = project
+                .scene
+                .nodes
+                .iter()
+                .find(|node| node.id == light)
+                .unwrap();
+            assert_eq!(node.parent, Some(car));
+            assert!(session.catalog_target().is_none(), "the window closes");
+        }
+        engine
+            .services_mut()
+            .get_mut::<ProjectSession>()
+            .unwrap()
+            .undo()
+            .unwrap();
+        engine
+            .services_mut()
+            .get_mut::<ProjectSession>()
+            .unwrap()
+            .select(Some(car))
+            .unwrap();
 
         // Particle System: added from the Inspector, a preset and a field
         // edited in its own section (one undo step each).

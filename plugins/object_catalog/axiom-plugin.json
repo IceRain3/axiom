@@ -1,0 +1,14 @@
+{
+  "abi": 1,
+  "id": "object_catalog",
+  "name": "Add Object catalog (WASM)",
+  "version": "0.1.0",
+  "description": "The Add Object window: categories, search and tiles for empty objects, 3D and 2D shapes, lights, audio sources, particle systems and cameras.",
+  "module": "plugin.wasm",
+  "role": { "name": "object_catalog_view", "revision": 1 },
+  "capabilities": [
+    "call:project_session.add_object_target",
+    "call:project_session.add_object",
+    "call:project_session.close_add_object"
+  ]
+}

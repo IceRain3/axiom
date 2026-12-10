@@ -1,0 +1,61 @@
+{
+  "role": "object_catalog_view",
+  "revision": 1,
+  "description": "The Add Object window. ui_panel receives {panel: \"catalog\", context: <project_session.add_object_target result or null>}: {open, parent, parent_name, generation}. ui_event creates objects with project_session.add_object {type, parent} and closes the window with project_session.close_add_object. The host draws the provider only while the window is open; Esc and the window's close button stay native.",
+  "commands": [
+    {
+      "name": "ui_panel",
+      "access": "read"
+    },
+    {
+      "name": "ui_event",
+      "access": "write"
+    }
+  ],
+  "tests": [
+    {
+      "name": "renders a sample context",
+      "steps": [
+        {
+          "command": "ui_panel",
+          "input": {
+            "panel": "catalog",
+            "context": {
+              "open": true,
+              "parent": 3,
+              "parent_name": "Car",
+              "generation": 1
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "renders without context",
+      "steps": [
+        {
+          "command": "ui_panel",
+          "input": {
+            "panel": "catalog",
+            "context": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "rejects unknown panels",
+      "steps": [
+        {
+          "command": "ui_panel",
+          "input": {
+            "panel": "missing",
+            "context": null
+          },
+          "expect": {
+            "ok": false
+          }
+        }
+      ]
+    }
+  ]
+}

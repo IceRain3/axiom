@@ -29,6 +29,8 @@ pub struct ProjectSession {
     selection: Vec<u32>,
     selected_file: Option<FileSelection>,
     add_request: Option<AddRequest>,
+    /// Where the open Add Object window creates objects (None: closed).
+    catalog_target: Option<AddRequest>,
     delete_request: Option<DeleteRequest>,
     /// Revision of the last open or save; other revisions are unsaved.
     saved_revision: u64,
@@ -207,6 +209,7 @@ impl ProjectSession {
             selection: Vec::new(),
             selected_file: None,
             add_request: None,
+            catalog_target: None,
             delete_request: None,
             saved_revision: 0,
             open_request: None,
@@ -803,6 +806,17 @@ impl ProjectSession {
         self.add_request.take()
     }
 
+    /// The open Add Object window's target, shared with its WASM provider.
+    pub fn catalog_target(&self) -> Option<AddRequest> {
+        self.catalog_target
+    }
+
+    /// Set by the window host on open; cleared on close (also by the
+    /// provider through `project_session.close_add_object`).
+    pub fn set_catalog_target(&mut self, target: Option<AddRequest>) {
+        self.catalog_target = target;
+    }
+
     pub fn add_object(&mut self, request: AddRequest, kind: ObjectType) -> Result<u32> {
         if request.generation != self.document_generation {
             return Err(Error("the project changed; reopen Add Object".into()));
@@ -1213,6 +1227,7 @@ impl ProjectSession {
             selection: Vec::new(),
             selected_file: None,
             add_request: None,
+            catalog_target: None,
             delete_request: None,
             saved_revision: revision,
             open_request: None,

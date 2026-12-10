@@ -338,6 +338,19 @@ impl ObjectCatalog {
         if ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
             return true;
         }
+        // A WASM provider of `object_catalog_view` draws the whole window;
+        // it closes it with `project_session.close_add_object`.
+        if session.catalog_target().is_none() {
+            return true;
+        }
+        if crate::wasm_panels::catalog_active() {
+            egui::CentralPanel::default()
+                .frame(egui::Frame::central_panel(&ctx.style()).inner_margin(12))
+                .show(ctx, |ui| {
+                    crate::wasm_panels::catalog_view(ui);
+                });
+            return false;
+        }
         let accent = ctx.style().visuals.selection.bg_fill;
         let parent = self.request.parent.and_then(|id| {
             session

@@ -170,4 +170,149 @@ Extension panels (plugins without a tool role) are dock tabs: open them from **�
 
 An **Audio Source** component (Unity's AudioSource) plays a clip — WAV, Ogg Vorbis, MP3 or FLAC up to five minutes — with volume, pitch, loop, **При запуске** (play when the game starts) and **3D-звук** (quieter with distance from the listener and panned left/right, fading out at its range; off for music). Add it from **Добавить объект → Аудио → Audio Source**, **Добавить компонент → Audio Source** on any object, or by dragging a sound file from the Project window onto an object in the Hierarchy. The listener is the game camera. **▶ Играть** in the Inspector previews the clip in the editor. Scripts play or stop their object's sound with `ctx.play_sound = true` / `ctx.stop_sound = true` (the orb template plays a chime when an orb is collected and a looping wind sound). Sound runs on its own thread: clips are decoded there before play and cached; nothing is decoded in a frame or the device callback. A scene has at most 32 sources. Without an output device the game runs silent and the Console says why. Built games play the same sources (`axiom-player` with the `desktop-audio` feature).
 
-A **Particle System** component (Unity's Particle System, simplified) emits particles along its object's +Y axis in a cone (**Разброс**, 180° for all around): continuously (**Повтор** with particles per second) and/or as a **Вспышка при старте**. Each particle lives **Время жизни** seconds, starts at **Скорость**, falls or rises with **Гравитация**, and changes size and colour from start to end of its life. Shapes are a camera-facing square, a cube or a sphere; particles are drawn unlit (their colour times **Яркость**, which blooms above 1 with HDR post-processing) and cast no shadows. **В мировых координатах** off makes particles move with their object. Presets (fire, sparks, smoke, magic, snow, explosion) fill everything at once and **⟳ Перезапустить** starts the preview over. Add it from **Добавить объект → Эффекты → Particle System** or **Добавить компонент → Particle System**; the Inspector section is the `particles_basic` WASM plugin (`particles_section` role, commands `project_session.particles`, `add_particles`, `set_particles`, `remove_particles`, `restart_particles`). Like Unity, the Scene view simulates only selected systems (and those under a selected object) in edit mode; in Play and in built games every system runs with game time, pauses with the game and restarts with it. Scripts emit with `ctx.emit_particles = N` and start or stop with `ctx.play_particles` / `ctx.stop_particles`; when a script destroys its object, the remaining particles and a last burst play out (the orb template bursts sparks when an orb is collected). Simulation is CPU-side with a fixed capacity per system and no JSON per frame: at most 64 systems per scene and 2000 particles per system. No alpha blending, textures, sub-emitters, collision or trails yet.
+A **Particle System** component (Unity's Particle System, simplified) emits particles along its object's +Y axis in a cone (**Разброс**, 180° for all around): continuously (**Повтор** with **Частиц/сек**) and/or as a **Вспышка** when it starts. Each particle lives **Жизнь, с** seconds, starts at **Скорость**, falls or rises with **Гравитация**, and changes size (**Размер →**) and colour from start to end of its life. Shapes are a camera-facing square, a cube or a sphere; particles are drawn unlit (their colour times **Яркость**, which blooms above 1 with HDR post-processing) and cast no shadows. **В мире** off makes particles move with their object. Presets (fire, sparks, smoke, magic, snow, explosion) fill everything at once and **⟳ Перезапустить** starts the preview over. Add it from **Добавить объект → Эффекты → Particle System** or **Добавить компонент → Particle System**; the Inspector section is the `particles_basic` WASM plugin (`particles_section` role, commands `project_session.particles`, `add_particles`, `set_particles`, `remove_particles`, `restart_particles`). Like Unity, the Scene view simulates only selected systems (and those under a selected object) in edit mode; in Play and in built games every system runs with game time, pauses with the game and restarts with it. Scripts emit with `ctx.emit_particles = N` and start or stop with `ctx.play_particles` / `ctx.stop_particles`; when a script destroys its object, the remaining particles and a last burst play out (the orb template bursts sparks when an orb is collected). Simulation is CPU-side with a fixed capacity per system and no JSON per frame: at most 64 systems per scene and 2000 particles per system. No alpha blending, textures, sub-emitters, collision or trails yet.
+
+The **Add Object** window is the `object_catalog` plugin (`object_catalog_view` role): categories, live search and a tile per object type; a click calls `project_session.add_object` with the window's target (`add_object_target`: the scene root or the right-clicked parent) and then `close_add_object`; a failure stays in the footer. The host opens and sizes the window and closes it on Esc; the plugin draws only while it is open. Without the plugin the built-in catalog is shown. Object types offered by other plugins can be added to the list without changing the editor.
+
+### Rigidbody and triggers (`rigidbody_basic`)
+
+**Добавить компонент → Rigidbody** makes an object a dynamic body; an object without a collider gets a box fitted to its mesh in the same undo step. The `rigidbody_section` plugin edits **Масса**, **Гравитация** (gravity multiplier: 0 floats, negative falls up), **Затухание** (linear drag) and **Вращение** (spheres roll, boxes tumble); **Удалить компонент** keeps the collider. The collider section (`collider_basic`) edits **Триггер** and the physic material — **Трение** and **Упругость** (bounciness). A trigger never blocks movement and is drawn in amber in the Scene view. Scripts see contacts and trigger overlaps as `ctx.touching`, `ctx.entered`, `ctx.exited` and the optional `on_enter(ctx, other)` / `on_exit(ctx, other)` (see [scripting](scripting.md)). Settings are stored as `physics` on the body in the scene's rules; `project_session.add_rigidbody` / `remove_rigidbody` / `set_collider` are the agent commands.
+
+### Material files and the asset inspector (`asset_inspector`)
+
+Materials are files (`.amat`, JSON `{version, material}`) like other assets. **Создать → Материал** in the Project window, **Новый материал** in the Material section or **Добавить компонент → Материал (новый файл)** create one (the last two in `Materials/` and assign it). Drag a `.amat` onto an object in the Hierarchy or the Scene to assign it. Selecting a resource in the Project window shows the `asset_section` plugin below its name: a material file is edited there directly (shader, colour, textures, metallic, roughness, emission) — the file is saved at once and every object using it changes; images show their size, sounds their length with **▶ Играть**, mesh manifests their vertex and triangle counts. The scene keeps a copy of each used file's definition (built games read it) and refreshes it when the scene is opened; undo and redo write the file back. Renaming or moving a file keeps its assignments; scene-embedded named materials still work and **Сохранить в файл** turns one into a file. Agent commands: `project_session.asset`, `create_material`, `export_material`, `preview_clip`, and `edit_material` / `assign_material` with a `.amat` path as the name.
+
+### glTF import
+
+Put a `.gltf` or `.glb` file into the asset folder (static meshes, PBR materials and textures; skins and animations are not imported here). Dragging it into the Scene or onto the Hierarchy imports it once and places it; selecting it in the Project window shows **Импортировать** in the asset inspector. An import writes meshes (`.obj`), textures and material manifests to a folder beside the model and `<name>.aprefab`, whose root (named after the file) holds the model's node hierarchy; later drags place that prefab again. The source file is never changed; to import again, delete the folder and the prefab. Mesh colours and PBR values come from the glTF materials. `project_session.import_model {path}` does the same for agents; `instantiate_prefab` also accepts a model path. `assets/Models/Cubes.gltf` is a small sample.
+
+### Editing several objects
+
+With several objects selected (Ctrl/Shift+click in the Hierarchy or the Scene), the Inspector shows **N объектов**, their Transform — a value that differs between them shows "—", and editing it sets that value on all of them — and only the component sections every selected object has. Section edits (collider, Rigidbody, light, sound, camera field of view, material, script) apply to all of them; **Добавить компонент всем** adds a collider, Rigidbody, Audio Source or material wherever it fits. Every Inspector edit, however many objects it changes, is one undo step. Section contexts carry `selection` (the ids an edit applies to); `project_session.set_transforms` sets many transforms at once. Widgets take `mixed` flags (`Ui::mixed`) to show differing values.
+
+### Project Settings (`project_settings`)
+
+**Окно → Настройки проекта** opens a tab beside the Inspector with the project-wide settings stored in `ProjectSettings.json` in the asset root (defaults when the file is absent). **Игрок**: the product name (the built game's window title and executable name), window width and height, full screen. **Ввод**: input actions — an axis has − and + keys (−1…1), a button has its keys (0/1); up to eight keys or mouse buttons per action, Escape is reserved. Scripts read `ctx.input.<name>`, `ctx.pressed.<name>` and `ctx.released.<name>`; `move_x`/`move_z` also feed `ctx.input_x`/`ctx.input_z`. Play in the editor and built games use the same actions: the Game view maps them to keys while focused (R restarts and Space pauses in the player only when the game does not bind them). Settings cannot change during Play and are not part of scene undo. Agents use `project_session.project_settings` and `set_project_settings`.
+
+### Lights (`light_basic`)
+
+Lights are objects, like cameras: **Directional Light** (the sun: the whole scene, with shadows), **Point Light** (all directions within a range) and **Spot Light** (a cone), created from **Добавить объект → Свет**, the Lighting window or `project_session.add_object`. A light shines along its object's −Z axis, so rotating the object (E) aims it; point and spot lights sit at the object's position. The `light_section` plugin edits type, colour, intensity, range, cone angle and sun shadows. The scene view shows a light icon with its colour and, when selected, the sun's rays, the point light's range or the spot cone. The renderer uses the first Directional Light and up to 8 point and spot lights; the others are marked "не используется". Once a scene has a light object, the legacy light rig is no longer used; scenes without light objects keep it.
+
+### Settings → Plugins
+
+The editor's plugin page lists the native system plugins (and why each must stay native), the plugin that provides each editor tool role, and then all WASM plugins with state, the reason a plugin was skipped or faulted, requested rights, an on/off switch, an **Разрешить** button for unapproved rights, toggles for extension panels and **Перезагрузить изменённые** for hot reload. Switching and approving edit `plugins/axiom-plugins.json` and take effect after a restart; hot reload applies immediately.
+
+Graphs are drawn and edited by the host: nodes with input and output pins, bezier edges, panning, dragging and wiring. The plugin owns the model and receives `"<graph>:connect"`, `":disconnect"`, `":move"`, `":select"` and `":delete"` events (`ui::graph_action` parses them). One widget serves animator state machines, shader graphs and block programming. Agents can read the same tree and send the same events, or use the plugin's own commands. See `plugins/state_graph`.
+
+## Editor tools
+
+The editor compiles in only the system plugins that need native access: `ui` (window and event loop), `scene_view` (GPU), `project_session` (the project) and `builder` (file and process access for packaging). Every editor tool is a WASM plugin for one of the roles below, loaded from `plugins/`. A tab or section whose role has no active plugin shows which role to install. Settings → Plugins shows the provider of each role.
+
+| Tool role | Replaces | Where | `ui_panel` context | Example |
+| --- | --- | --- | --- | --- |
+| `hierarchy_view` | hierarchy | Hierarchy tab | `project_session.nodes` | `hierarchy_tree` |
+| `inspector_view` | inspector (with its sections) | Inspector tab | `project_session.inspect` | `inspector_basic` |
+| `explorer_view` | explorer | Project window (Explorer tab) | `project_session.files` | `project_browser` |
+| `prefab_section` | prefab instance | Inspector section | `project_session.prefab` | `prefab_basic` |
+| `camera_section` | camera | Inspector section | `project_session.object` for the selected object | `camera_basic` |
+| `light_section` | lights | Inspector section | `project_session.object` | `light_basic` |
+| `audio_section` | audio sources | Inspector section | `project_session.audio` | `audio_basic` |
+| `particles_section` | particle systems | Inspector section | `project_session.particles` | `particles_basic` |
+| `object_catalog_view` | Add Object window | window (while open) | `project_session.add_object_target` | `object_catalog` |
+| `collider_section` | colliders | Inspector section | `project_session.object` | `collider_basic` |
+| `rigidbody_section` | rigidbodies | Inspector section | `project_session.object` | `rigidbody_basic` |
+| `script_section` | scripts | Inspector section | `project_session.script` | `script_basic` |
+| `material_section` | materials | Inspector section | `project_session.material` | `material_basic` |
+| `asset_section` | selected resource | Inspector section for files | `project_session.asset` | `asset_inspector` |
+| `console_view` | console | Console tab | `project_session.console` | `console_basic` |
+
+Contracts are in `contracts/<role>.v1.json`. The Inspector tab is the `inspector_view` provider followed by the section providers for the selected object; section providers show their own add actions (for example, add a collider or create a script).
+
+The editor calls `ui_panel` with `{"panel": ..., "context": <context command result>}` before each frame, because read commands cannot query the engine themselves. Edits go through `ui_event`, where the plugin calls engine commands allowed by its capabilities.
+
+### Project commands (`project_session.*`)
+
+| Command | Access | Purpose |
+| --- | --- | --- |
+| `nodes` | read | objects in document order (id, name, parent, camera, asset), selection, generation/revision guards |
+| `object` | read | one object: name, parent, transform, camera, collider, script, material, material names |
+| `inspect` | read | `{object, file}` for the current selection |
+| `files` | read | resources under the asset root `{root, entries: [{path, dir, size, kind}], truncated, selected, scene, dirty}`; cached for 1.5 s and refreshed after file operations |
+| `select` | write | `{"id": n}` or `{"id": null}`; optional `mode`: `replace` (default), `toggle` (Ctrl+click) or `add` (Shift+click) |
+| `select_many` / `selection` | write / read | select several objects (`{ids, mode?}`, the last is the primary); read `{ids, primary}` |
+| `copy_objects` | read | clip of objects (default: the selection) with children and components |
+| `paste_objects` | write | `{clip, parent?}`: omitted pastes next to the originals, `null` at the scene root and an id under that object (world positions kept); returns `{ids}`, which become the selection |
+| `duplicate` | write | `{ids?}` (default: the selection) next to the originals; returns `{ids}` |
+| `lighting` / `set_lighting` | read / write | sun `directional {direction, color, intensity}`, `environment {enabled, intensity, rotation_degrees}`, `post {enabled, bloom, exposure_ev, threshold, strength}`, `shadows`, `local_lights`, `normal_mapping`; validated and undoable |
+| `select_file` | write | `{"path"}` of a file or folder relative to the asset root |
+| `rename` | write | `{"id", "name"}` |
+| `set_transform` | write | `{"id", "transform": {translation, rotation (radians), scale}}` |
+| `reparent` | write | `{"id", "parent", "generation"?, "revision"?}`; keeps world transform; stale guards are rejected |
+| `edit_camera` | write | `{"id", "settings": {"fov_degrees"}, "main"}` |
+| `add_object` | write | `{"type", "parent"?}` creates and selects an object: `empty`, `camera`, `directional_light`, `point_light`, `spot_light`, `audio_source`, `particle_system`, `cube`, `sphere`, `cylinder`, `capsule`, `plane`, `quad`, `circle`; returns `{id}` |
+| `add_object_target` | read | the open Add Object window: `{open, parent, parent_name, generation}` |
+| `close_add_object` | write | closes the Add Object window |
+| `edit_light` | write | `{"id", "settings": {kind, color, intensity, range, spot_angle, shadows}}`; `object` returns `light: {settings, ignored}` and `nodes` the light `kind` |
+| `prefab` | read | Prefab section context: `{id, instance: {root, path, is_root, exists, modified}}` |
+| `create_prefab` / `instantiate_prefab` | write | save an object as `.aprefab` (`{id, folder?}`, default `Prefabs/`) and link it; place an instance (`{path, parent?, at?}`) |
+| `apply_prefab` / `revert_prefab` / `unpack_prefab` | write | write an instance to its file and update the other instances; restore it from the file; make it ordinary objects |
+| `audio` | read | Audio section context: `{id, source, clips, previewing, playing}` |
+| `add_audio` / `set_audio` / `remove_audio` | write | add an Audio Source (`{id, clip?}`), replace its settings `{clip, volume, pitch, loop, play_on_start, spatial, range}` or remove it; undoable |
+| `preview_audio` | write | `{id}` plays the object's clip in the editor, `{id: null}` stops |
+| `lighting_overview` | read | the Lighting window's context: `{settings, lights: [{id, name, kind, intensity, ignored, selected}], from_objects}` |
+| `set_collider` / `remove_collider` | write | collider spec or removal with optional guards |
+| `set_script` | write | `{"id", "path"}`; the Rhai source is validated |
+| `new_material` / `assign_material` / `edit_material` | write | material library edits |
+| `script` / `material` | read | section contexts: script path, source and available scripts; material, definition and resources |
+| `create_script` / `attach_script` / `write_script` | write | new script from the template, attach existing, save with a check that the file still matches `original` |
+| `add_collider` / `fit_collider` | write | add a fitted box or sphere collider; refit to the mesh |
+| `request_add` | write | opens the object catalog, optionally under `parent` |
+| `request_delete` | write | `{id}`, `{ids}` or nothing (the selection); opens the usual delete confirmation; nothing is deleted without the person |
+| `create_folder` / `create_file` | write | `{parent, name, unique}`; templates `script` (.rhai), `scene` (empty .ascene) and `text`; return `{path}` |
+| `rename_file` / `move_file` / `duplicate_file` | write | rename (`name` with extension), move (`to` folder, `""` = root), copy as "name 1"; references of the open scene (scripts, meshes, textures, shaders) follow, and a change that would break the scene is undone |
+| `request_delete_file` | write | the editor asks for confirmation; files used by the open scene and the open scene itself are refused |
+| `request_open` | write | open a scene file; the editor asks first when the current scene has unsaved changes |
+| `reveal` / `open_external` | write | show in the OS file manager; open scripts, shaders, images, models, audio, data and text with the default application (never executables) |
+| `refresh_files` | write | rescan the asset root now |
+| `save` | write | save the open scene over its file (refused while playing or without a path) |
+| `console` | read | `{entries: [{seq, level, source, text, path, line, time}], counts, playing, clear_on_play}`; script output, errors and editor messages, newest last, at most 1000 |
+| `clear_console` / `console_settings` | write | clear the console; `{clear_on_play}` |
+| `log` | write | `{level?, text, path?, line?}` adds a line from a plugin or agent |
+| `undo` / `redo` | write | step through project history (whole gizmo drags are one step); return `{changed, can_undo, can_redo}`. File operations clear the history because older states refer to the old paths |
+
+The same commands are available to agents through the editor's live control and to any plugin with matching `call:` capabilities.
+
+### Tree widget
+
+`Ui::Tree` is drawn by the host like graphs: rows with depth, icons, expand arrows, selection, drag-and-drop onto rows or an optional root zone, and a context menu. A tree that sets `selection` (all selected row ids; `selected` is the primary) supports multi-selection: Ctrl+click sends `":extend"` with `{id, range: false}` and Shift+click `{id, range: true}`. The Hierarchy (`hierarchy_tree`) toggles with Ctrl, selects the visible range with Shift and deletes the whole selection. Events: `"<tree>:select"`, `":toggle"`, `":move"` (`{id, parent}`), `":drop"` (`{id, source, item}`, see below), `":menu"` (`{action, id}`) and `":delete"`; parse with `ui::tree_action`.
+
+### Inspector (Unity-style)
+
+The Inspector is composed from plugins: `inspector_view` draws the object header (icon, name, ⋮ menu), the **Transform** component, a `slot` named `inspector.components` and **Добавить компонент**, a full-width menu with search listing what the object can get (Box/Sphere Collider, a new script, a new or existing material). The host draws the component sections (`camera_section`, `collider_section`, `script_section`, `material_section`) inside the slot, each as a `component` block with its own ⋮ menu (remove the component, fit the collider to the mesh, open the script in the OS editor, show it in the Project window, detach or create a material). A section with no component on the object renders nothing. Removing a component is undoable (Ctrl+Z). An inspector without the slot gets the sections below it.
+
+### Asset browser widget
+
+`Ui::Assets` is a grid (adjustable tile size) or list of items with icons by kind (folder, scene, script, shader, image, model, audio, data, text, file), image previews decoded by the host off the UI thread, selection, inline rename (F2, or the plugin's `renaming` right after creating an item), arrow-key navigation, Enter, Delete, Ctrl+D, drag and drop onto folder items, a context menu with "Копировать путь" and a footer line. Events: `"<id>:select"`, `":open"`, `":menu"`, `":move"` (`{id, to}`), `":drop"`, `":delete"`, `":rename"` (`{id, name}`), `":rename_cancel"` and `":duplicate"`; parse with `ui::assets_action`.
+
+Drag and drop between widgets: dropping on the same widget is a move. Items of another widget of the same plugin are accepted when the target lists that widget id in `accept` (`drop` event with `source` and `item`). Items with an `asset` path can be dropped onto widgets of **any** plugin that accept `"asset"` — the Hierarchy accepts `.rhai` scripts from the Project window and attaches them to the object.
+
+### Project window (`project_browser`)
+
+A Unity-style Project window: folder tree and an asset grid or list side by side with a draggable divider, breadcrumbs and back/forward/up history, live search across all folders with a type filter, **➕ Создать** (folder, script, scene, text file) with inline naming, rename, drag files and folders onto folders in the grid or tree, duplicate, delete with confirmation, double-click to open folders and scenes (other files open in the OS application), show in the OS file manager, and the selected path in the footer. The Inspector shows the selected file: kind, size, where the open scene uses it, an image preview or the text of small text files.
+
+## Agent workflow
+
+1. `axiom plugin new <dir> <id>` and write the plugin.
+2. `cargo test` in the plugin crate (native, with `host::mock`).
+3. `axiom plugin build <dir> plugins`.
+4. A person runs `axiom plugin approve plugins <id>` if capabilities are requested.
+5. `axiom plugin check plugins/<id>` runs the contract tests.
+6. In a running session: `wasm.reload_changed`, then use the new commands; `wasm.plugins` and `wasm.logs` explain failures.
+
+## Limitations
+
+- Plugins cannot register typed native services or run inside frame-critical native systems; their lifecycle hooks are per-frame JSON-free calls but still cross the sandbox boundary.
+- No Component Model / WIT yet; ABI 1 is a small core-wasm JSON protocol. Revisions are explicit; an ABI change gets a new number.
+- wasmi is an interpreter: correct and portable, slower than a JIT. A wasmtime backend can sit behind the same ABI if measurements require it.
+- Fuel bounds work per call, not wall time. The host does not limit total CPU per frame.
+- Native role providers in hosts built with `Engine::add` are not replaceable by WASM; replacement applies to namespaces nobody native provides.

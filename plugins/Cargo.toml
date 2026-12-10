@@ -21,6 +21,7 @@ members = [
     "project_settings",
     "asset_inspector",
     "particles_basic",
+    "object_catalog",
 ]
 resolver = "2"
 

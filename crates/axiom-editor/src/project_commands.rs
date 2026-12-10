@@ -1097,6 +1097,42 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
         },
     )?;
     context.read_command(
+        "add_object_target",
+        "Add Object window context: {open, parent (id or null), parent_name, generation}. Create with add_object {type, parent}, then close with close_add_object.",
+        json!({"type":"object","additionalProperties":false}),
+        json!({"type":"object"}),
+        |services, _input| {
+            let session = session(services)?;
+            let target = session.catalog_target();
+            let parent = target.and_then(|target| target.parent);
+            let parent_name = parent.and_then(|id| {
+                session
+                    .project()
+                    .scene
+                    .nodes
+                    .iter()
+                    .find(|node| node.id == id)
+                    .map(|node| node.name.clone())
+            });
+            Ok(json!({
+                "open": target.is_some(),
+                "parent": parent,
+                "parent_name": parent_name,
+                "generation": session.document_generation(),
+            }))
+        },
+    )?;
+    context.command(
+        "close_add_object",
+        "Close the Add Object window.",
+        json!({"type":"object","additionalProperties":false}),
+        json!({"type":"null"}),
+        |services, _input| {
+            session_mut(services)?.set_catalog_target(None);
+            Ok(Value::Null)
+        },
+    )?;
+    context.read_command(
         "particles",
         "Particle section context: {id, settings: {shape billboard|cube|sphere, rate, burst, lifetime, speed, spread_degrees, gravity, size [start,end], color_start, color_end, brightness, max_particles, looping, play_on_start, world_space} or null, selection}.",
         json!({"type":"object","properties":{"id":{"type":"integer"}},"required":["id"],"additionalProperties":false}),

@@ -13,7 +13,7 @@ Unity-style editing of the open scene:
 | Tools: Hand, Move, Rotate, Scale | toolbar or **Q W E R** (pointer over the view) |
 | Select / deselect | left click on an object / on empty space; right click opens the object menu |
 | Multi-select | **Ctrl**+click toggles an object, **Shift**+click adds it; every selected object is outlined, and the gizmo of the last one moves, rotates or scales them all together |
-| Add an object | **ПКМ → Добавить объект** in the Scene or Hierarchy: a window with categories (Пустой, 3D, 2D, Свет, Аудио, Камера), icon cards and search; click creates, Enter creates the first match, Esc closes |
+| Add an object | **ПКМ → Добавить объект** in the Scene or Hierarchy: a window with categories (Пустой, 3D, 2D, Свет, Аудио, Эффекты, Камера), icon cards and search; click creates, Esc closes. The window's content is the `object_catalog` WASM plugin (`object_catalog_view` role); without it the built-in catalog is shown (Enter creates the first match there) |
 | Duplicate / copy / paste | **Ctrl+D**, **Ctrl+C**, **Ctrl+X**, **Ctrl+V**, **Ctrl+Shift+V** (as child), **Ctrl+A** — from the `edit_tools` WASM plugin |
 | Move | drag an axis arrow, a plane square (two axes) or the centre ring (screen plane) |
 | Rotate | drag an axis ring or the outer view ring; the far half of a ring is dimmed |
