@@ -51,6 +51,16 @@ pub fn import(session: &mut ProjectSession, path: &str) -> Result<Value> {
     }
     session.files_changed();
     let (nodes, meshes) = result?;
+    // What the static import left out goes to the Console.
+    for warning in &package.report.warnings {
+        session.log(
+            crate::shell::LogLevel::Warning,
+            "import",
+            format!("{path}: {warning}"),
+            Some(path.to_owned()),
+            None,
+        );
+    }
     Ok(json!({
         "prefab": prefab,
         "folder": folder,
