@@ -75,6 +75,10 @@ impl Project {
             .audio
             .components
             .retain(|id, _| !removed.contains(id));
+        candidate
+            .particles
+            .components
+            .retain(|id, _| !removed.contains(id));
         candidate.prefabs.retain(|id, _| !removed.contains(id));
         if candidate
             .cameras

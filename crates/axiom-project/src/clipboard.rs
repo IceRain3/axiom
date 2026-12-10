@@ -49,6 +49,8 @@ pub struct ClipObject {
     pub light: Option<crate::LightSettings>,
     #[serde(default)]
     pub audio: Option<crate::AudioSourceSettings>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub particles: Option<crate::ParticleSettings>,
     /// Prefab file of an instance root.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prefab: Option<String>,
@@ -176,6 +178,7 @@ impl Project {
                 camera: self.cameras.components.get(&id).copied(),
                 light: self.lights.components.get(&id).copied(),
                 audio: self.audio.components.get(&id).cloned(),
+                particles: self.particles.components.get(&id).copied(),
                 prefab: self.prefabs.get(&id).cloned(),
                 script: self.scripts.get(&id).cloned(),
                 collider: self.collider(id).map(|body| ClipCollider {
@@ -269,6 +272,10 @@ impl Project {
             if let Some(audio) = &object.audio {
                 audio.validate()?;
                 candidate.audio.components.insert(id, audio.clone());
+            }
+            if let Some(particles) = object.particles {
+                particles.validate()?;
+                candidate.particles.components.insert(id, particles);
             }
             if let Some(path) = &object.script {
                 candidate.scripts.insert(id, path.clone());

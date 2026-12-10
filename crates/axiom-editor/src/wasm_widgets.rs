@@ -142,6 +142,7 @@ fn kind_color(kind: &str) -> Color32 {
         "sky" => Color32::from_rgb(110, 180, 240),
         "speaker" => Color32::from_rgb(120, 200, 230),
         "rigidbody" => Color32::from_rgb(240, 150, 90),
+        "particles" => Color32::from_rgb(250, 190, 90),
         "keyboard" | "axis" => Color32::from_rgb(150, 200, 120),
         "window" => Color32::from_rgb(130, 170, 230),
         "prefab" => Color32::from_rgb(96, 168, 250),
@@ -376,6 +377,23 @@ pub(crate) fn paint_icon(painter: &egui::Painter, rect: Rect, kind: &str, visual
             let bar =
                 Rect::from_min_size(frame.min, Vec2::new(frame.width(), frame.height() * 0.24));
             painter.rect_filled(bar, size * 0.06, color);
+        }
+        "particles" => {
+            // A burst of dots rising from a point.
+            let base = Pos2::new(r.center().x, r.bottom() - r.height() * 0.12);
+            painter.circle_filled(base, r.width() * 0.07, color);
+            for (dx, dy, radius) in [
+                (-0.3, -0.55, 0.09),
+                (0.0, -0.75, 0.11),
+                (0.3, -0.55, 0.09),
+                (-0.16, -0.33, 0.06),
+                (0.17, -0.36, 0.06),
+                (-0.38, -0.85, 0.05),
+                (0.36, -0.86, 0.05),
+            ] {
+                let center = Pos2::new(base.x + r.width() * dx, base.y + r.height() * dy);
+                painter.circle_filled(center, r.width() * radius, color.gamma_multiply(0.8));
+            }
         }
         "rigidbody" => {
             // A falling ball with a downward arrow.

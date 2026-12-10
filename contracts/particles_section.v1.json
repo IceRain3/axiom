@@ -1,0 +1,94 @@
+{
+  "role": "particles_section",
+  "revision": 1,
+  "description": "Inspector section for the Particle System of the selected object. ui_panel receives {panel: \"section\", context: <project_session.particles result or null>}: {id, settings: {shape, rate, burst, lifetime, speed, spread_degrees, gravity, size, color_start, color_end, brightness, max_particles, looping, play_on_start, world_space} or null, selection, max_particles}. ui_event uses project_session.set_particles, remove_particles and restart_particles. Objects without a Particle System render nothing.",
+  "commands": [
+    {
+      "name": "ui_panel",
+      "access": "read"
+    },
+    {
+      "name": "ui_event",
+      "access": "write"
+    }
+  ],
+  "tests": [
+    {
+      "name": "renders a sample context",
+      "steps": [
+        {
+          "command": "ui_panel",
+          "input": {
+            "panel": "section",
+            "context": {
+              "generation": 1,
+              "revision": 2,
+              "id": 2,
+              "settings": {
+                "shape": "billboard",
+                "rate": 20.0,
+                "burst": 0,
+                "lifetime": 2.0,
+                "speed": 2.0,
+                "spread_degrees": 25.0,
+                "gravity": 0.0,
+                "size": [
+                  0.2,
+                  0.05
+                ],
+                "color_start": [
+                  1.0,
+                  0.85,
+                  0.4,
+                  1.0
+                ],
+                "color_end": [
+                  1.0,
+                  0.3,
+                  0.1,
+                  1.0
+                ],
+                "brightness": 1.0,
+                "max_particles": 300,
+                "looping": true,
+                "play_on_start": true,
+                "world_space": true
+              },
+              "selection": [
+                2
+              ],
+              "max_particles": 2000
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "renders without context",
+      "steps": [
+        {
+          "command": "ui_panel",
+          "input": {
+            "panel": "section",
+            "context": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "rejects unknown panels",
+      "steps": [
+        {
+          "command": "ui_panel",
+          "input": {
+            "panel": "missing",
+            "context": null
+          },
+          "expect": {
+            "ok": false
+          }
+        }
+      ]
+    }
+  ]
+}

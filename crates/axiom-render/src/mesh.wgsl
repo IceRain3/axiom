@@ -207,6 +207,11 @@ fn shade(in: VertexOut, hdr: bool) -> vec4<f32> {
     let light = safe_normalize(camera.light_direction_intensity.xyz);
     let view = safe_normalize(camera.eye.xyz - in.world);
     let albedo = textureSample(base_color, base_sampler, in.uv).rgb * in.color.rgb;
+    let fog = 1.0 - exp(-length(camera.eye.xyz - in.world) * 0.014);
+    // Alpha 2 (UNLIT in scene3d.rs): effects such as particles.
+    if in.color.a > 1.5 {
+        return vec4<f32>(mix(albedo, vec3<f32>(0.012, 0.018, 0.032), fog), 1.0);
+    }
     let visibility = shadow_visibility(in.world, max(dot(geometric_normal, light), 0.0));
     let pbr = material.parameters.x > 0.5;
     let metallic = clamp(material.parameters.y * textureSample(metallic_texture, base_sampler, in.uv).r, 0.0, 1.0);
@@ -244,7 +249,6 @@ fn shade(in: VertexOut, hdr: bool) -> vec4<f32> {
     if pbr && !hdr {
         linear = linear / (vec3<f32>(1.0) + linear);
     }
-    let fog = 1.0 - exp(-length(camera.eye.xyz - in.world) * 0.014);
     return vec4<f32>(mix(linear, vec3<f32>(0.012, 0.018, 0.032), fog), 1.0);
 }
 

@@ -34,6 +34,8 @@ Required update(ctx), optional start(ctx), both return ctx. All executable code 
 | ctx.globals.status | Optional status string shown in game/editor title |
 | ctx.destroy | Set true to remove this object from the live world only |
 | ctx.play_sound / ctx.stop_sound | Set true to play or stop this object's Audio Source |
+| ctx.emit_particles | Integer 0..2000: emit that many particles from this object's Particle System now |
+| ctx.play_particles / ctx.stop_particles | Set true to start (with its burst) or stop emitting; living particles finish their life |
 | ctx.touching | IDs of objects whose colliders touch or overlap this one (triggers included) |
 | ctx.entered / ctx.exited | IDs that started / stopped touching since the previous tick |
 | fn on_enter(ctx, other) / fn on_exit(ctx, other) | Optional; called once per entered / exited object before update, return ctx |

@@ -49,6 +49,7 @@ pub struct ProjectSession {
     play: Option<(Project, u64)>,
     /// Play-mode sound and clip previews.
     audio: crate::audio::EditorAudio,
+    particle_restarts: u64,
     /// Prefab files read for the Inspector, by path: (modified, size, prefab).
     prefab_cache: std::sync::Mutex<std::collections::HashMap<String, CachedPrefab>>,
     /// ProjectSettings.json as read: (modified, size, settings or error).
@@ -218,6 +219,7 @@ impl ProjectSession {
             audio: Default::default(),
             prefab_cache: Default::default(),
             settings_cache: Default::default(),
+            particle_restarts: 0,
         })
     }
 
@@ -328,6 +330,29 @@ impl ProjectSession {
         }
         let candidate = self.project.stage_audio(id, settings)?;
         self.publish(candidate, false)
+    }
+
+    /// Add (Some), replace or remove (None) an object's Particle System.
+    pub fn set_particles(
+        &mut self,
+        id: u32,
+        settings: Option<axiom_project::ParticleSettings>,
+    ) -> Result<()> {
+        if self.project.particles.components.get(&id) == settings.as_ref() {
+            return Ok(());
+        }
+        let candidate = self.project.stage_particles(id, settings)?;
+        self.publish(candidate, false)
+    }
+
+    /// Ask the Scene view to start the Particle Systems over (Restart).
+    pub fn restart_particles(&mut self) {
+        self.particle_restarts = self.particle_restarts.wrapping_add(1);
+    }
+
+    /// Bumped by [`Self::restart_particles`].
+    pub fn particle_restarts(&self) -> u64 {
+        self.particle_restarts
     }
 
     pub fn project(&self) -> &Project {
@@ -829,6 +854,15 @@ impl ProjectSession {
                     .insert(id, axiom_project::LightSettings::new(light));
                 None
             }
+            ObjectType::Particles => {
+                transform.translation = [0.0, 0.5, 0.0];
+                candidate.empty_nodes.insert(id);
+                candidate
+                    .particles
+                    .components
+                    .insert(id, axiom_project::ParticleSettings::default());
+                None
+            }
             ObjectType::Audio => {
                 transform.translation = [0.0, 1.0, 0.0];
                 candidate.empty_nodes.insert(id);
@@ -1190,6 +1224,7 @@ impl ProjectSession {
             play: None,
             prefab_cache: Default::default(),
             settings_cache: Default::default(),
+            particle_restarts: self.particle_restarts,
             // The audio thread stays; a preview of the old scene stops.
             audio: {
                 let mut audio = std::mem::take(&mut self.audio);
@@ -2297,6 +2332,34 @@ mod tests {
         session.new_material(other, "Steel".into()).unwrap();
         let exported = session.export_material("Steel").unwrap();
         assert_eq!(session.project().surfaces.assignments[&other], exported);
+    }
+
+    #[test]
+    fn particle_systems_are_created_edited_copied_and_removed() {
+        use crate::object_catalog::ObjectType;
+        let root = Temp::new();
+        let mut session = ProjectSession::new(&root.0).unwrap();
+        let request = crate::object_catalog::AddRequest {
+            parent: None,
+            generation: session.document_generation(),
+        };
+        let fire = session.add_object(request, ObjectType::Particles).unwrap();
+        assert!(session.project().empty_nodes.contains(&fire));
+        let mut settings = session.project().particles.components[&fire];
+        settings.burst = 50;
+        settings.shape = axiom_project::ParticleShape::Sphere;
+        session.set_particles(fire, Some(settings)).unwrap();
+        let copy = session.duplicate(Some(&[fire])).unwrap()[0];
+        assert_eq!(session.project().particles.components[&copy], settings);
+        settings.rate = -5.0;
+        assert!(session.set_particles(fire, Some(settings)).is_err());
+        session.set_particles(fire, None).unwrap();
+        assert!(!session.project().particles.components.contains_key(&fire));
+        session.undo().unwrap();
+        assert_eq!(session.project().particles.components[&fire].burst, 50);
+        let before = session.particle_restarts();
+        session.restart_particles();
+        assert_eq!(session.particle_restarts(), before + 1);
     }
 
     #[test]

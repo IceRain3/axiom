@@ -996,6 +996,147 @@
     ]
   },
   "high_id": 55,
+  "audio": {
+    "components": {
+      "2": {
+        "clip": "Audio/wind.ogg",
+        "volume": 0.35,
+        "pitch": 1.0,
+        "loop": true,
+        "play_on_start": true,
+        "spatial": false,
+        "range": 20.0
+      },
+      "3": {
+        "clip": "Audio/chime.ogg",
+        "volume": 0.9,
+        "pitch": 1.0,
+        "loop": false,
+        "play_on_start": false,
+        "spatial": true,
+        "range": 25.0
+      },
+      "4": {
+        "clip": "Audio/chime.ogg",
+        "volume": 0.9,
+        "pitch": 1.0,
+        "loop": false,
+        "play_on_start": false,
+        "spatial": true,
+        "range": 25.0
+      },
+      "5": {
+        "clip": "Audio/chime.ogg",
+        "volume": 0.9,
+        "pitch": 1.0,
+        "loop": false,
+        "play_on_start": false,
+        "spatial": true,
+        "range": 25.0
+      }
+    }
+  },
+  "particles": {
+    "components": {
+      "3": {
+        "shape": "sphere",
+        "rate": 10.0,
+        "burst": 0,
+        "lifetime": 1.2,
+        "speed": 0.8,
+        "spread_degrees": 180.0,
+        "gravity": -0.05,
+        "size": [
+          0.16,
+          0.0
+        ],
+        "color_start": [
+          0.55,
+          0.85,
+          1.0,
+          1.0
+        ],
+        "color_end": [
+          0.6,
+          0.4,
+          1.0,
+          1.0
+        ],
+        "brightness": 3.0,
+        "max_particles": 120,
+        "looping": true,
+        "play_on_start": true,
+        "world_space": true
+      },
+      "4": {
+        "shape": "sphere",
+        "rate": 10.0,
+        "burst": 0,
+        "lifetime": 1.2,
+        "speed": 0.8,
+        "spread_degrees": 180.0,
+        "gravity": -0.05,
+        "size": [
+          0.16,
+          0.0
+        ],
+        "color_start": [
+          0.55,
+          0.85,
+          1.0,
+          1.0
+        ],
+        "color_end": [
+          0.6,
+          0.4,
+          1.0,
+          1.0
+        ],
+        "brightness": 3.0,
+        "max_particles": 120,
+        "looping": true,
+        "play_on_start": true,
+        "world_space": true
+      },
+      "5": {
+        "shape": "sphere",
+        "rate": 10.0,
+        "burst": 0,
+        "lifetime": 1.2,
+        "speed": 0.8,
+        "spread_degrees": 180.0,
+        "gravity": -0.05,
+        "size": [
+          0.16,
+          0.0
+        ],
+        "color_start": [
+          0.55,
+          0.85,
+          1.0,
+          1.0
+        ],
+        "color_end": [
+          0.6,
+          0.4,
+          1.0,
+          1.0
+        ],
+        "brightness": 3.0,
+        "max_particles": 120,
+        "looping": true,
+        "play_on_start": true,
+        "world_space": true
+      }
+    }
+  },
+  "scripts": {
+    "1": "Scripts/orb-player.rhai",
+    "3": "Scripts/orb-collect.rhai",
+    "4": "Scripts/orb-collect.rhai",
+    "5": "Scripts/orb-collect.rhai",
+    "6": "Scripts/orb-exit.rhai"
+  },
   "visual": {
     "materials": {
       "__axiom_builtin__/capsule.json": {
@@ -1597,52 +1738,5 @@
       }
     ],
     "pickups": []
-  },
-  "scripts": {
-    "1": "Scripts/orb-player.rhai",
-    "3": "Scripts/orb-collect.rhai",
-    "4": "Scripts/orb-collect.rhai",
-    "5": "Scripts/orb-collect.rhai",
-    "6": "Scripts/orb-exit.rhai"
-  },
-  "audio": {
-    "components": {
-      "2": {
-        "clip": "Audio/wind.ogg",
-        "volume": 0.35,
-        "pitch": 1.0,
-        "loop": true,
-        "play_on_start": true,
-        "spatial": false,
-        "range": 20.0
-      },
-      "3": {
-        "clip": "Audio/chime.ogg",
-        "volume": 0.9,
-        "pitch": 1.0,
-        "loop": false,
-        "play_on_start": false,
-        "spatial": true,
-        "range": 25.0
-      },
-      "4": {
-        "clip": "Audio/chime.ogg",
-        "volume": 0.9,
-        "pitch": 1.0,
-        "loop": false,
-        "play_on_start": false,
-        "spatial": true,
-        "range": 25.0
-      },
-      "5": {
-        "clip": "Audio/chime.ogg",
-        "volume": 0.9,
-        "pitch": 1.0,
-        "loop": false,
-        "play_on_start": false,
-        "spatial": true,
-        "range": 25.0
-      }
-    }
   }
 }

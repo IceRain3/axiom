@@ -45,6 +45,7 @@ pub fn nodes(session: &ProjectSession) -> Value {
                 "camera": project.cameras.components.contains_key(&node.id),
                 "light": project.lights.components.get(&node.id).map(|light| light.kind),
                 "audio": project.audio.components.contains_key(&node.id),
+                "particles": project.particles.components.contains_key(&node.id),
                 "prefab": project.prefabs.get(&node.id),
                 "asset": node.asset,
             })
@@ -99,6 +100,7 @@ pub fn object(session: &ProjectSession, id: u32) -> Result<Value> {
             json!({ "settings": settings, "ignored": ignored })
         }),
         "audio": project.audio.components.get(&id),
+        "particles": project.particles.components.get(&id),
         "collider": project.collider(id),
         "script": project.scripts.get(&id),
         "material": material.map(|name| json!({
@@ -189,6 +191,22 @@ pub fn audio(session: &ProjectSession, id: u32) -> Result<Value> {
         "previewing": session.audio().previewing() == Some(id),
         "playing": session.audio().playing(),
         "selection": selection_of(session, id),
+    }))
+}
+
+/// Particle section context: the object's Particle System and selection.
+pub fn particles(session: &ProjectSession, id: u32) -> Result<Value> {
+    let project = session.project();
+    if !project.scene.nodes.iter().any(|node| node.id == id) {
+        return Err(Error(format!("no object {id}")));
+    }
+    Ok(json!({
+        "generation": session.document_generation(),
+        "revision": session.revision(),
+        "id": id,
+        "settings": project.particles.components.get(&id),
+        "selection": selection_of(session, id),
+        "max_particles": axiom_project::MAX_PARTICLES,
     }))
 }
 
@@ -1005,7 +1023,7 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
     )?;
     context.command(
         "add_object",
-        "Create an object and select it: type empty, camera, directional_light, point_light, spot_light, audio_source, cube, sphere, cylinder, capsule, plane, quad or circle; optional parent id. Returns {id}.",
+        "Create an object and select it: type empty, camera, directional_light, point_light, spot_light, audio_source, particle_system, cube, sphere, cylinder, capsule, plane, quad or circle; optional parent id. Returns {id}.",
         json!({"type":"object","properties":{"type":{"type":"string"},"parent":{"type":["integer","null"]}},"required":["type"],"additionalProperties":false}),
         json!({"type":"object","properties":{"id":{"type":"integer"}}}),
         |services, input| {
@@ -1076,6 +1094,73 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
         |services, input| {
             let Id { id } = parse(input)?;
             audio(session(services)?, id)
+        },
+    )?;
+    context.read_command(
+        "particles",
+        "Particle section context: {id, settings: {shape billboard|cube|sphere, rate, burst, lifetime, speed, spread_degrees, gravity, size [start,end], color_start, color_end, brightness, max_particles, looping, play_on_start, world_space} or null, selection}.",
+        json!({"type":"object","properties":{"id":{"type":"integer"}},"required":["id"],"additionalProperties":false}),
+        json!({"type":"object"}),
+        |services, input| {
+            let Id { id } = parse(input)?;
+            particles(session(services)?, id)
+        },
+    )?;
+    context.command(
+        "add_particles",
+        "Add a Particle System with default settings to an object (undoable). Scripts control it with ctx.play_particles = true, ctx.stop_particles = true and ctx.emit_particles = N.",
+        json!({"type":"object","properties":{"id":{"type":"integer"}},"required":["id"],"additionalProperties":false}),
+        json!({"type":"null"}),
+        |services, input| {
+            let Id { id } = parse(input)?;
+            let session = session_mut(services)?;
+            let settings = session
+                .project()
+                .particles
+                .components
+                .get(&id)
+                .copied()
+                .unwrap_or_default();
+            session.set_particles(id, Some(settings))?;
+            Ok(Value::Null)
+        },
+    )?;
+    context.command(
+        "set_particles",
+        "Replace an object's Particle System settings (all fields optional, defaults otherwise): shape billboard|cube|sphere, rate 0..1000/s, burst 0..2000, lifetime 0.05..30 s, speed 0..100, spread_degrees 0..180 around local +Y, gravity -10..10, size [start, end] 0..10, color_start/color_end RGBA 0..1, brightness 0..20 (unlit glow), max_particles 1..2000, looping, play_on_start, world_space. Validated and undoable.",
+        json!({"type":"object","properties":{"id":{"type":"integer"},"settings":{"type":"object"}},"required":["id","settings"],"additionalProperties":false}),
+        json!({"type":"null"}),
+        |services, input| {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct SetParticles {
+                id: u32,
+                settings: axiom_project::ParticleSettings,
+            }
+            let SetParticles { id, settings } = parse(input)?;
+            session_mut(services)?.set_particles(id, Some(settings))?;
+            Ok(Value::Null)
+        },
+    )?;
+    context.command(
+        "remove_particles",
+        "Remove an object's Particle System (undoable).",
+        json!({"type":"object","properties":{"id":{"type":"integer"}},"required":["id"],"additionalProperties":false}),
+        json!({"type":"null"}),
+        |services, input| {
+            let Id { id } = parse(input)?;
+            session_mut(services)?.set_particles(id, None)?;
+            Ok(Value::Null)
+        },
+    )?;
+    context.command(
+        "restart_particles",
+        "Start the Scene view's particle preview over (edit mode only; nothing is saved).",
+        json!({"type":"object","additionalProperties":false}),
+        json!({"type":"null"}),
+        |services, _input| {
+            session_mut(services)?.restart_particles();
+            Ok(Value::Null)
         },
     )?;
     context.command(

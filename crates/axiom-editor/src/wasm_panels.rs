@@ -67,6 +67,7 @@ const EXPLORER_TOOL: &str = "explorer_view";
 const CAMERA_TOOL: &str = "camera_section";
 const LIGHT_TOOL: &str = "light_section";
 const AUDIO_TOOL: &str = "audio_section";
+const PARTICLES_TOOL: &str = "particles_section";
 const PREFAB_TOOL: &str = "prefab_section";
 const COLLIDER_TOOL: &str = "collider_section";
 const RIGIDBODY_TOOL: &str = "rigidbody_section";
@@ -75,7 +76,7 @@ const MATERIAL_TOOL: &str = "material_section";
 const ASSET_TOOL: &str = "asset_section";
 const CONSOLE_TOOL: &str = "console_view";
 
-pub(crate) const TOOL_ROLES: [ToolRole; 13] = [
+pub(crate) const TOOL_ROLES: [ToolRole; 14] = [
     ToolRole {
         role: HIERARCHY_TOOL,
         title: "Иерархия",
@@ -130,6 +131,13 @@ pub(crate) const TOOL_ROLES: [ToolRole; 13] = [
         title: "Инспектор · Звук",
         panel: "section",
         context: "project_session.audio",
+        kind: ToolKind::Section,
+    },
+    ToolRole {
+        role: PARTICLES_TOOL,
+        title: "Инспектор · Частицы",
+        panel: "section",
+        context: "project_session.particles",
         kind: ToolKind::Section,
     },
     ToolRole {
@@ -565,11 +573,12 @@ fn draw_sections(ui: &mut egui::Ui) {
     }
 }
 
-const SECTIONS: [&str; 9] = [
+const SECTIONS: [&str; 10] = [
     PREFAB_TOOL,
     CAMERA_TOOL,
     LIGHT_TOOL,
     AUDIO_TOOL,
+    PARTICLES_TOOL,
     COLLIDER_TOOL,
     RIGIDBODY_TOOL,
     SCRIPT_TOOL,
@@ -584,6 +593,7 @@ fn section_shared(project: &axiom_project::Project, role: &str, ids: &[u32]) -> 
         CAMERA_TOOL => all(&|id| project.cameras.components.contains_key(&id)),
         LIGHT_TOOL => all(&|id| project.lights.components.contains_key(&id)),
         AUDIO_TOOL => all(&|id| project.audio.components.contains_key(&id)),
+        PARTICLES_TOOL => all(&|id| project.particles.components.contains_key(&id)),
         COLLIDER_TOOL => all(&|id| project.collider(id).is_some()),
         RIGIDBODY_TOOL => all(&|id| project.collider(id).is_some_and(|spec| spec.dynamic)),
         SCRIPT_TOOL => all(&|id| project.scripts.contains_key(&id)),
@@ -1977,6 +1987,7 @@ mod tests {
             "rigidbody_basic",
             "project_settings",
             "asset_inspector",
+            "particles_basic",
         ] {
             let plugin = root.join("plugins").join(id);
             std::fs::create_dir_all(&plugin).unwrap();
@@ -2474,6 +2485,68 @@ mod tests {
         let source = &session.project().audio.components[&car];
         assert_eq!(source.clip.as_deref(), Some("Audio/chime.ogg"));
         assert_eq!((source.volume, source.looping), (0.25, true));
+
+        // Particle System: added from the Inspector, a preset and a field
+        // edited in its own section (one undo step each).
+        tool_event(
+            INSPECTOR_TOOL,
+            "inspector",
+            format!("add/{car}/particles"),
+            Value::Null,
+        );
+        assert!(panels.apply(engine));
+        assert_eq!(panels.status, None);
+        panels.refresh(engine);
+        {
+            let state = tools();
+            let state = state.borrow();
+            assert_eq!(state.providers[PARTICLES_TOOL], "particles_basic");
+            let text =
+                serde_json::to_string(state.active[PARTICLES_TOOL].tree.as_ref().unwrap()).unwrap();
+            assert!(text.contains(&format!("preset/{car}")), "{text}");
+        }
+        tool_event(
+            PARTICLES_TOOL,
+            "section",
+            format!("preset/{car}"),
+            json!("Искры"),
+        );
+        tool_event(
+            PARTICLES_TOOL,
+            "section",
+            format!("speed/{car}"),
+            json!(7.5),
+        );
+        assert!(panels.apply(engine));
+        assert_eq!(panels.status, None);
+        {
+            let session = engine.services().get::<ProjectSession>().unwrap();
+            let particles = &session.project().particles.components[&car];
+            assert_eq!(particles.shape, axiom_project::ParticleShape::Cube);
+            assert_eq!(particles.speed, 7.5);
+            assert!(
+                session.particle_restarts() > 0,
+                "a preset restarts the preview"
+            );
+        }
+        engine
+            .services_mut()
+            .get_mut::<ProjectSession>()
+            .unwrap()
+            .undo()
+            .unwrap();
+        assert_eq!(
+            engine
+                .services()
+                .get::<ProjectSession>()
+                .unwrap()
+                .project()
+                .particles
+                .components[&car]
+                .speed,
+            6.0,
+            "undo reverts only the last edit"
+        );
 
         // Prefabs: «Создать префаб» on the selected car writes the file;
         // the Inspector section shows the instance.

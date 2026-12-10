@@ -7,6 +7,7 @@ pub mod behaviors;
 #[cfg(feature = "desktop")]
 pub mod desktop;
 pub mod native;
+pub mod particles;
 pub mod probe;
 pub mod runtime;
 pub mod script;
@@ -681,6 +682,15 @@ impl Game {
             .unwrap_or_default()
     }
 
+    /// `ctx.play_particles` / `stop_particles` / `emit_particles` requests
+    /// of behavior scripts since the last call.
+    pub fn drain_particle_requests(&self) -> Vec<behaviors::ParticleRequest> {
+        self.behaviors
+            .as_ref()
+            .map(Behaviors::drain_particles)
+            .unwrap_or_default()
+    }
+
     /// `ctx.play_sound` / `ctx.stop_sound` requests of behavior scripts
     /// since the last call.
     pub fn drain_sound_requests(&self) -> Vec<behaviors::SoundRequest> {
@@ -996,6 +1006,19 @@ impl Game {
 
     /// The current world matrix of an authored node (cameras follow their
     /// parents through this).
+    /// World matrices of the listed authored nodes, computed once (unknown
+    /// nodes are left out).
+    pub fn node_worlds(&self, nodes: impl IntoIterator<Item = u32>) -> Vec<(u32, Mat4)> {
+        let worlds = self.world_matrices();
+        nodes
+            .into_iter()
+            .filter_map(|node| {
+                let index = self.objects.iter().position(|object| object.node == node)?;
+                Some((node, *worlds.get(index)?))
+            })
+            .collect()
+    }
+
     pub fn node_world(&self, node: u32) -> Option<Mat4> {
         let index = self.objects.iter().position(|object| object.node == node)?;
         self.world_matrices().get(index).copied()
@@ -1362,6 +1385,51 @@ mod tests {
             ..BodyPhysics::default()
         };
         assert!(weightless.validate().is_err());
+    }
+
+    #[test]
+    fn scripts_request_particles_and_bad_counts_fail() {
+        let scene = Scene::new(Document {
+            version: 1,
+            nodes: vec![Node {
+                id: 1,
+                name: "Orb".into(),
+                parent: None,
+                transform: Transform::default(),
+                asset: None,
+            }],
+        })
+        .unwrap();
+        let rules = Rules::physics_only(Vec::new());
+        let run = |source: &str| {
+            let script = ScriptSource {
+                node: 1,
+                path: "Scripts/fx.rhai".into(),
+                source: source.into(),
+            };
+            let mut game = Game::with_setup(&scene, &rules, |setup| {
+                setup.set_behaviors(std::slice::from_ref(&script))
+            })?;
+            game.step(Input::default())?;
+            Ok::<_, Error>(game.drain_particle_requests())
+        };
+        let requests = run(
+            "fn update(ctx) { ctx.emit_particles = 40; ctx.stop_particles = true; \
+                            ctx.play_particles = true; ctx }",
+        )
+        .unwrap();
+        use behaviors::{ParticleAction, ParticleRequest};
+        let request = |action| ParticleRequest { node: 1, action };
+        assert_eq!(
+            requests,
+            [
+                request(ParticleAction::Stop),
+                request(ParticleAction::Play),
+                request(ParticleAction::Emit(40)),
+            ]
+        );
+        assert!(run("fn update(ctx) { ctx.emit_particles = 5000; ctx }").is_err());
+        assert!(run("fn update(ctx) { ctx.emit_particles = \"x\"; ctx }").is_err());
     }
 
     #[test]

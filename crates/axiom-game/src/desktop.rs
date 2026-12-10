@@ -222,6 +222,8 @@ pub struct DesktopSettings {
     pub normal_mapping: bool,
     pub controls: DesktopControls,
     pub window: DesktopWindow,
+    /// Particle Systems by object id.
+    pub particles: BTreeMap<u32, crate::particles::ParticleSettings>,
 }
 
 /// The player window. With a title the window shows only it (a shipped
@@ -263,6 +265,7 @@ impl Default for DesktopSettings {
             normal_mapping: true,
             controls: DesktopControls::default(),
             window: DesktopWindow::default(),
+            particles: BTreeMap::new(),
         }
     }
 }
@@ -286,6 +289,12 @@ impl DesktopSettings {
         self.shadows.validate()?;
         if self.materials.len() > axiom_assets::MAX_ASSETS {
             return Err(Error("desktop material limit exceeded".into()));
+        }
+        if self.particles.len() > crate::particles::MAX_SYSTEMS {
+            return Err(Error("desktop particle system limit exceeded".into()));
+        }
+        for settings in self.particles.values() {
+            settings.validate()?;
         }
         Ok(())
     }
@@ -318,6 +327,8 @@ pub struct DesktopGame {
     settings: DesktopSettings,
     presentation: Presentation,
     batches: BTreeMap<String, Batch>,
+    particles: crate::particles::SceneParticles,
+    particle_batches: Option<crate::particles::ParticleBatches>,
     window: Option<Arc<Window>>,
     renderer: Option<Renderer3d>,
     last: Instant,
@@ -338,7 +349,11 @@ impl DesktopGame {
     /// Decode assets and validate settings before opening any GPU or window.
     pub fn new(root: &Path, mut runtime: GameRuntime, settings: DesktopSettings) -> Result<Self> {
         let result = Self::prepare(root, &runtime, &settings);
-        let batches = match result {
+        let mut particles = crate::particles::SceneParticles::default();
+        let batches = match result.and_then(|batches| {
+            particles.sync(&settings.particles)?;
+            Ok(batches)
+        }) {
             Ok(batches) => batches,
             Err(error) => {
                 let _ = runtime.shutdown();
@@ -350,6 +365,8 @@ impl DesktopGame {
             settings,
             presentation: Presentation::default(),
             batches,
+            particles,
+            particle_batches: None,
             window: None,
             renderer: None,
             last: Instant::now(),
@@ -646,14 +663,39 @@ impl DesktopGame {
                 color: tint,
             });
         }
-        let batches: Vec<_> = self
+        let mut camera = self.settings.camera;
+        if let Some(update) = self.presentation.camera {
+            update(game, &mut camera)?;
+        }
+        // Particles follow game time (still while paused) and restart
+        // with the game.
+        self.particles.follow_epoch(game.reset_epoch());
+        for request in game.drain_particle_requests() {
+            self.particles.apply(request);
+        }
+        let dt = if self.runtime.state() == ApplicationState::Paused {
+            0.0
+        } else {
+            elapsed as f32
+        };
+        if !self.particles.is_empty() {
+            let emitters = game.node_worlds(self.particles.ids());
+            self.particles.update(
+                dt,
+                |id| emitters.iter().find(|(node, _)| *node == id).map(|e| e.1),
+                |_| true,
+            );
+        }
+        if let Some(particle_batches) = &mut self.particle_batches {
+            particle_batches.fill(&self.particles, glam::Vec3::from_array(camera.eye));
+        }
+        let mut batches: Vec<_> = self
             .batches
             .values()
             .map(|batch| (batch.handle, batch.instances.as_slice()))
             .collect();
-        let mut camera = self.settings.camera;
-        if let Some(update) = self.presentation.camera {
-            update(game, &mut camera)?;
+        if let Some(particle_batches) = &self.particle_batches {
+            batches.extend(particle_batches.batches());
         }
         renderer.render_batches(&batches, &camera)?;
         #[cfg(feature = "device-audio")]
@@ -758,6 +800,10 @@ impl ApplicationHandler for DesktopGame {
             );
             let mut renderer = create_renderer(window.clone())?;
             self.settings.apply(&mut renderer)?;
+            if !self.particles.is_empty() {
+                self.particle_batches =
+                    Some(crate::particles::ParticleBatches::upload(&mut renderer)?);
+            }
             for batch in self.batches.values_mut() {
                 if let Some(asset) = &batch.asset {
                     batch.handle = renderer.upload_asset_maps(

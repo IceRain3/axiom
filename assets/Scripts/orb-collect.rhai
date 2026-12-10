@@ -9,6 +9,7 @@ fn update(ctx) {
             ctx.globals.score += 1;
             ctx.globals.status = "Orbs: " + ctx.globals.score + "/3";
             ctx.play_sound = true;
+            ctx.emit_particles = 40;
             ctx.destroy = true;
         }
     }

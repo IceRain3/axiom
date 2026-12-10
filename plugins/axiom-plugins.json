@@ -64,6 +64,12 @@
       "call:project_session.material",
       "call:project_session.new_material"
     ],
+    "particles_basic": [
+      "call:project_session.particles",
+      "call:project_session.set_particles",
+      "call:project_session.remove_particles",
+      "call:project_session.restart_particles"
+    ],
     "prefab_basic": [
       "call:project_session.prefab",
       "call:project_session.selection",

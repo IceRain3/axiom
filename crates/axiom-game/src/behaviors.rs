@@ -31,6 +31,22 @@ pub const MAX_LOG_LINES: usize = 256;
 /// Sound requests kept between two drains; older ones are dropped.
 pub const MAX_SOUND_REQUESTS: usize = 64;
 
+/// What a script asked its object's Particle System to do:
+/// `ctx.play_particles = true`, `ctx.stop_particles = true` or
+/// `ctx.emit_particles = N`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ParticleAction {
+    Play,
+    Stop,
+    Emit(u32),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ParticleRequest {
+    pub node: u32,
+    pub action: ParticleAction,
+}
+
 /// A script asked its object's Audio Source to play (`ctx.play_sound =
 /// true`) or stop (`ctx.stop_sound = true`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -188,6 +204,7 @@ pub(crate) struct Behaviors {
     shared: Map,
     log: LogSink,
     sounds: std::sync::Mutex<std::collections::VecDeque<SoundRequest>>,
+    particles: std::sync::Mutex<std::collections::VecDeque<ParticleRequest>>,
     /// Touching pairs (triggers included) observed for `ctx.touching`,
     /// `ctx.entered` / `ctx.exited` and `on_enter` / `on_exit`.
     contacts: ContactTracker,
@@ -237,6 +254,7 @@ impl Behaviors {
             shared: Map::new(),
             log,
             sounds: Default::default(),
+            particles: Default::default(),
             contacts: ContactTracker::new(ContactConfig {
                 max_pairs: MAX_SCRIPT_CONTACTS,
                 include_nonresponding: true,
@@ -251,6 +269,14 @@ impl Behaviors {
     /// Script output since the last call.
     pub(crate) fn drain_logs(&self) -> Vec<ScriptLog> {
         self.log.drain()
+    }
+
+    /// Particle requests since the last call, in order.
+    pub(crate) fn drain_particles(&self) -> Vec<ParticleRequest> {
+        self.particles
+            .lock()
+            .map(|mut requests| requests.drain(..).collect())
+            .unwrap_or_default()
     }
 
     /// Sound requests since the last call, in order.
@@ -296,6 +322,9 @@ impl Behaviors {
         self.contacts.clear();
         self.input_tick = None;
         self.input_active.clear();
+        if let Ok(mut requests) = self.particles.lock() {
+            requests.clear();
+        }
         if let Ok(mut sounds) = self.sounds.lock() {
             sounds.clear();
         }
@@ -438,6 +467,9 @@ impl Behaviors {
             ctx.insert("destroy".into(), Dynamic::from(false));
             ctx.insert("play_sound".into(), Dynamic::from(false));
             ctx.insert("stop_sound".into(), Dynamic::from(false));
+            ctx.insert("play_particles".into(), Dynamic::from(false));
+            ctx.insert("stop_particles".into(), Dynamic::from(false));
+            ctx.insert("emit_particles".into(), Dynamic::from(0 as INT));
             ctx.insert("nodes".into(), Dynamic::from(positions.clone()));
             ctx.insert("state".into(), Dynamic::from(instance.state.clone()));
             ctx.insert("globals".into(), Dynamic::from(self.shared.clone()));
@@ -484,6 +516,20 @@ impl Behaviors {
                 }
             };
             let (play_sound, stop_sound) = (flag("play_sound")?, flag("stop_sound")?);
+            let (play_particles, stop_particles) =
+                (flag("play_particles")?, flag("stop_particles")?);
+            let emit = match ctx.get("emit_particles") {
+                None => 0,
+                Some(value) => value
+                    .clone()
+                    .try_cast::<INT>()
+                    .filter(|count| {
+                        (0..=i64::from(crate::particles::MAX_PARTICLES)).contains(count)
+                    })
+                    .ok_or_else(|| {
+                        Error("script emit_particles must be an integer 0..2000".into())
+                    })? as u32,
+            };
             if next_position.iter().any(|value| value.abs() > 100_000.0) {
                 return Err(Error("script position exceeds world limit".into()));
             }
@@ -510,6 +556,20 @@ impl Behaviors {
             instance.started = true;
             self.shared = shared;
             let node = instance.node;
+            for (wanted, action) in [
+                (stop_particles, ParticleAction::Stop),
+                (play_particles, ParticleAction::Play),
+                (emit > 0, ParticleAction::Emit(emit)),
+            ] {
+                if wanted {
+                    if let Ok(mut requests) = self.particles.lock() {
+                        if requests.len() >= MAX_SOUND_REQUESTS {
+                            requests.pop_front();
+                        }
+                        requests.push_back(ParticleRequest { node, action });
+                    }
+                }
+            }
             if stop_sound {
                 request_sound(&self.sounds, node, false);
             }

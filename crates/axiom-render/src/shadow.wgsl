@@ -10,6 +10,12 @@ fn vs_shadow(
     @location(3) b: vec4<f32>,
     @location(4) c: vec4<f32>,
     @location(5) d: vec4<f32>,
+    @location(6) color: vec4<f32>,
 ) -> @builtin(position) vec4<f32> {
+    // Unlit effects (alpha 2, UNLIT in scene3d.rs) cast no shadow: put
+    // them outside the clip volume.
+    if color.a > 1.5 {
+        return vec4<f32>(0.0, 0.0, -2.0, 1.0);
+    }
     return light.view_projection * mat4x4<f32>(a, b, c, d) * vec4<f32>(position, 1.0);
 }

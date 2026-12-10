@@ -1,0 +1,610 @@
+//! Bounded CPU particle systems (Unity's Particle System, simplified):
+//! particles leave an emitter in a cone around its local +Y, fall with
+//! gravity, change size and colour over their life and are drawn as
+//! instanced quads facing the camera, cubes or spheres. Simulation uses a
+//! fixed per-system capacity and a seeded generator; nothing allocates
+//! after creation and no JSON is involved per frame.
+use axiom_core::{Error, Result};
+use glam::{Mat4, Quat, Vec3};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+pub const MAX_PARTICLES: u32 = 2000;
+/// Particle systems per scene.
+pub const MAX_SYSTEMS: usize = 64;
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ParticleShape {
+    /// A square that always faces the camera.
+    #[default]
+    Billboard,
+    Cube,
+    Sphere,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ParticleSettings {
+    pub shape: ParticleShape,
+    /// Particles per second while playing and looping.
+    pub rate: f32,
+    /// Particles emitted at once when the system starts.
+    pub burst: u32,
+    /// Seconds a particle lives.
+    pub lifetime: f32,
+    /// Start speed, metres per second.
+    pub speed: f32,
+    /// Cone half-angle around the emitter's +Y, degrees (180: all around).
+    pub spread_degrees: f32,
+    /// Gravity multiplier (0: none, 1: like bodies).
+    pub gravity: f32,
+    /// Size at birth and at death, metres.
+    pub size: [f32; 2],
+    /// Colour at birth and at death (RGBA, 0..1).
+    pub color_start: [f32; 4],
+    pub color_end: [f32; 4],
+    /// Glow multiplier of the (unlit) colour, 0..20; above 1 blooms.
+    pub brightness: f32,
+    pub max_particles: u32,
+    /// Emit continuously; otherwise only the burst.
+    pub looping: bool,
+    pub play_on_start: bool,
+    /// Particles stay where they were emitted; otherwise they move with
+    /// the emitter.
+    pub world_space: bool,
+}
+
+impl Default for ParticleSettings {
+    fn default() -> Self {
+        Self {
+            shape: ParticleShape::Billboard,
+            rate: 20.0,
+            burst: 0,
+            lifetime: 2.0,
+            speed: 2.0,
+            spread_degrees: 25.0,
+            gravity: 0.0,
+            size: [0.2, 0.05],
+            color_start: [1.0, 0.85, 0.4, 1.0],
+            color_end: [1.0, 0.3, 0.1, 1.0],
+            brightness: 1.0,
+            max_particles: 300,
+            looping: true,
+            play_on_start: true,
+            world_space: true,
+        }
+    }
+}
+
+impl ParticleSettings {
+    pub fn validate(&self) -> Result<()> {
+        let unit = |values: &[f32]| values.iter().all(|value| (0.0..=1.0).contains(value));
+        if !(0.0..=1000.0).contains(&self.rate)
+            || self.burst > MAX_PARTICLES
+            || !(0.05..=30.0).contains(&self.lifetime)
+            || !(0.0..=100.0).contains(&self.speed)
+            || !(0.0..=180.0).contains(&self.spread_degrees)
+            || !(-10.0..=10.0).contains(&self.gravity)
+            || self.size.iter().any(|size| !(0.0..=10.0).contains(size))
+            || !unit(&self.color_start)
+            || !unit(&self.color_end)
+            || !(0.0..=20.0).contains(&self.brightness)
+            || !(1..=MAX_PARTICLES).contains(&self.max_particles)
+        {
+            return Err(Error("invalid particle settings".into()));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Particle {
+    position: Vec3,
+    velocity: Vec3,
+    age: f32,
+}
+
+/// One running system. `update` advances it with the emitter's world
+/// matrix; `instances` writes what to draw.
+#[derive(Clone)]
+pub struct ParticleSystem {
+    settings: ParticleSettings,
+    particles: Vec<Particle>,
+    emitting: bool,
+    carry: f32,
+    pending: u32,
+    seed: u32,
+    /// Emitter of the previous update (local-space systems follow it).
+    emitter: Option<Mat4>,
+}
+
+impl ParticleSystem {
+    pub fn new(settings: ParticleSettings, seed: u32) -> Result<Self> {
+        settings.validate()?;
+        let mut system = Self {
+            settings,
+            particles: Vec::with_capacity(settings.max_particles as usize),
+            emitting: false,
+            carry: 0.0,
+            pending: 0,
+            seed: seed.max(1),
+            emitter: None,
+        };
+        if settings.play_on_start {
+            system.play();
+        }
+        Ok(system)
+    }
+
+    pub fn settings(&self) -> &ParticleSettings {
+        &self.settings
+    }
+
+    /// Start emitting (and emit the burst).
+    pub fn play(&mut self) {
+        self.emitting = self.settings.looping;
+        self.pending = self.pending.saturating_add(self.settings.burst);
+    }
+
+    /// Stop emitting; living particles finish their life.
+    pub fn stop(&mut self) {
+        self.emitting = false;
+        self.pending = 0;
+    }
+
+    /// Emit `count` particles at the next update.
+    pub fn emit(&mut self, count: u32) {
+        self.pending = self.pending.saturating_add(count).min(MAX_PARTICLES);
+    }
+
+    /// Remove every particle and start over (the scene was reset).
+    pub fn restart(&mut self) {
+        self.particles.clear();
+        self.carry = 0.0;
+        self.pending = 0;
+        self.emitting = false;
+        self.emitter = None;
+        if self.settings.play_on_start {
+            self.play();
+        }
+    }
+
+    pub fn is_emitting(&self) -> bool {
+        self.emitting
+    }
+
+    pub fn len(&self) -> usize {
+        self.particles.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.particles.is_empty()
+    }
+
+    fn random(&mut self) -> f32 {
+        // xorshift32
+        let mut x = self.seed;
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        self.seed = x;
+        (x >> 8) as f32 / (1u32 << 24) as f32
+    }
+
+    /// Advance by `dt` seconds (clamped to a quarter second).
+    pub fn update(&mut self, dt: f32, emitter: Mat4) {
+        let dt = dt.clamp(0.0, 0.25);
+        let settings = self.settings;
+        // Local-space particles move with the emitter.
+        if !settings.world_space {
+            if let Some(previous) = self.emitter {
+                let delta = emitter * previous.inverse();
+                for particle in &mut self.particles {
+                    particle.position = delta.transform_point3(particle.position);
+                    particle.velocity = delta.transform_vector3(particle.velocity);
+                }
+            }
+        }
+        self.emitter = Some(emitter);
+        let gravity = Vec3::Y * (axiom_physics::GRAVITY * settings.gravity);
+        self.particles.retain_mut(|particle| {
+            particle.age += dt;
+            particle.velocity += gravity * dt;
+            particle.position += particle.velocity * dt;
+            particle.age < settings.lifetime
+        });
+        if self.emitting {
+            self.carry += settings.rate * dt;
+            let whole = self.carry.floor();
+            self.carry -= whole;
+            self.pending = self.pending.saturating_add(whole as u32);
+        }
+        let (_, rotation, origin) = emitter.to_scale_rotation_translation();
+        let spread = settings.spread_degrees.to_radians();
+        let room = settings.max_particles as usize - self.particles.len();
+        let count = (self.pending as usize).min(room);
+        self.pending = 0;
+        for _ in 0..count {
+            // Uniform direction inside the cone around +Y.
+            let cos = 1.0 - self.random() * (1.0 - spread.cos());
+            let sin = (1.0 - cos * cos).max(0.0).sqrt();
+            let angle = self.random() * std::f32::consts::TAU;
+            let local = Vec3::new(sin * angle.cos(), cos, sin * angle.sin());
+            let direction = rotation * local;
+            let speed = settings.speed * (0.8 + 0.4 * self.random());
+            let age = self.random() * dt;
+            self.particles.push(Particle {
+                position: origin,
+                velocity: direction * speed,
+                age,
+            });
+        }
+    }
+
+    /// Model matrix and colour of every particle; billboards face `eye`.
+    pub fn instances(&self, eye: Vec3, mut out: impl FnMut(Mat4, [f32; 4])) {
+        let settings = &self.settings;
+        for particle in &self.particles {
+            let t = (particle.age / settings.lifetime).clamp(0.0, 1.0);
+            let size = settings.size[0] + (settings.size[1] - settings.size[0]) * t;
+            if size <= 0.0005 {
+                continue;
+            }
+            let mut color = [0.0; 4];
+            for (channel, value) in color.iter_mut().enumerate() {
+                *value = settings.color_start[channel]
+                    + (settings.color_end[channel] - settings.color_start[channel]) * t;
+                if channel < 3 {
+                    *value *= settings.brightness;
+                }
+            }
+            let rotation = match settings.shape {
+                ParticleShape::Billboard => facing(eye - particle.position),
+                _ => Quat::IDENTITY,
+            };
+            out(
+                Mat4::from_scale_rotation_translation(
+                    Vec3::splat(size),
+                    rotation,
+                    particle.position,
+                ),
+                color,
+            );
+        }
+    }
+}
+
+/// The Particle Systems of one scene, keyed by object id. Hosts (the
+/// editor's views and the player) keep one, `sync` it with the authored
+/// components, advance it with emitter matrices and draw its instances.
+#[derive(Default, Clone)]
+pub struct SceneParticles {
+    systems: BTreeMap<u32, ParticleSystem>,
+    /// Game reset epoch the systems belong to.
+    epoch: Option<u64>,
+}
+
+impl SceneParticles {
+    /// Add new systems, restart changed ones and drop removed ones.
+    pub fn sync(&mut self, components: &BTreeMap<u32, ParticleSettings>) -> Result<()> {
+        if components.len() > MAX_SYSTEMS {
+            return Err(Error(format!(
+                "a scene can have at most {MAX_SYSTEMS} particle systems"
+            )));
+        }
+        self.systems.retain(|id, _| components.contains_key(id));
+        for (&id, settings) in components {
+            if self
+                .systems
+                .get(&id)
+                .is_none_or(|system| system.settings() != settings)
+            {
+                let seed = id.wrapping_mul(2_654_435_761).max(1);
+                self.systems
+                    .insert(id, ParticleSystem::new(*settings, seed)?);
+            }
+        }
+        Ok(())
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.systems.is_empty()
+    }
+
+    /// Object ids that have a system.
+    pub fn ids(&self) -> impl Iterator<Item = u32> + '_ {
+        self.systems.keys().copied()
+    }
+
+    /// Particles alive in every system.
+    pub fn count(&self) -> usize {
+        self.systems.values().map(ParticleSystem::len).sum()
+    }
+
+    /// Start every system over (Play started or the game was reset).
+    pub fn restart(&mut self) {
+        for system in self.systems.values_mut() {
+            system.restart();
+        }
+    }
+
+    /// Empty the systems `filter` accepts (and re-arm their burst) unless
+    /// they are already fresh.
+    pub fn restart_where(&mut self, filter: impl Fn(u32) -> bool) {
+        for (&id, system) in &mut self.systems {
+            if filter(id) && (!system.is_empty() || system.emitter.is_some()) {
+                system.restart();
+            }
+        }
+    }
+
+    /// Restart when the game's reset epoch changed (R in Play).
+    pub fn follow_epoch(&mut self, epoch: u64) {
+        if self.epoch.replace(epoch).is_some_and(|old| old != epoch) {
+            self.restart();
+        }
+    }
+
+    /// Apply a script's request (`ctx.play_particles` and friends).
+    pub fn apply(&mut self, request: crate::behaviors::ParticleRequest) {
+        use crate::behaviors::ParticleAction;
+        let Some(system) = self.systems.get_mut(&request.node) else {
+            return;
+        };
+        match request.action {
+            ParticleAction::Play => system.play(),
+            ParticleAction::Stop => system.stop(),
+            ParticleAction::Emit(count) => system.emit(count),
+        }
+    }
+
+    /// Advance the systems `filter` accepts; `emitter` gives the world
+    /// matrix of an object. A system whose object is gone (destroyed by a
+    /// script) stops emitting and lets its particles, and a burst asked
+    /// for on its last frame, play out where it was.
+    pub fn update(
+        &mut self,
+        dt: f32,
+        mut emitter: impl FnMut(u32) -> Option<Mat4>,
+        filter: impl Fn(u32) -> bool,
+    ) {
+        for (&id, system) in &mut self.systems {
+            if !filter(id) {
+                continue;
+            }
+            match (emitter(id), system.emitter) {
+                (Some(matrix), _) => system.update(dt, matrix),
+                (None, Some(last)) => {
+                    system.emitting = false;
+                    system.update(dt, last);
+                }
+                (None, None) => {}
+            }
+        }
+    }
+
+    /// Every particle: shape, model matrix and (unlit) colour.
+    pub fn draw(&self, eye: Vec3, mut out: impl FnMut(ParticleShape, Mat4, [f32; 4])) {
+        for system in self.systems.values() {
+            let shape = system.settings().shape;
+            system.instances(eye, |matrix, color| out(shape, matrix, color));
+        }
+    }
+}
+
+/// GPU meshes and per-frame instance lists for drawing [`SceneParticles`]
+/// with a [`Renderer3d`](axiom_render::gpu3d::Renderer3d): one built-in
+/// mesh per shape, instances unlit and shadowless.
+#[cfg(feature = "render")]
+pub struct ParticleBatches {
+    handles: [u32; 3],
+    instances: [Vec<axiom_render::scene3d::Instance3d>; 3],
+}
+
+#[cfg(feature = "render")]
+impl ParticleBatches {
+    /// Upload the quad, cube and sphere meshes (once per renderer).
+    pub fn upload(renderer: &mut axiom_render::gpu3d::Renderer3d) -> Result<Self> {
+        use axiom_assets::builtin::Primitive;
+        let mut handles = [0; 3];
+        for (handle, primitive) in
+            handles
+                .iter_mut()
+                .zip([Primitive::Quad, Primitive::Cube, Primitive::Sphere])
+        {
+            *handle = renderer.upload_asset(&primitive.asset()?)?;
+        }
+        Ok(Self {
+            handles,
+            instances: Default::default(),
+        })
+    }
+
+    /// Collect this frame's instances; billboards face `eye`.
+    pub fn fill(&mut self, particles: &SceneParticles, eye: Vec3) {
+        for list in &mut self.instances {
+            list.clear();
+        }
+        particles.draw(eye, |shape, matrix, color| {
+            let index = match shape {
+                ParticleShape::Billboard => 0,
+                ParticleShape::Cube => 1,
+                ParticleShape::Sphere => 2,
+            };
+            self.instances[index].push(axiom_render::scene3d::Instance3d {
+                model: matrix.to_cols_array_2d(),
+                color: [color[0], color[1], color[2], axiom_render::scene3d::UNLIT],
+            });
+        });
+    }
+
+    /// Clear the instances (nothing to draw this frame).
+    pub fn clear(&mut self) {
+        for list in &mut self.instances {
+            list.clear();
+        }
+    }
+
+    /// Nonempty `(mesh handle, instances)` batches to render.
+    pub fn batches(&self) -> impl Iterator<Item = (u32, &[axiom_render::scene3d::Instance3d])> {
+        self.handles
+            .iter()
+            .zip(&self.instances)
+            .filter(|(_, list)| !list.is_empty())
+            .map(|(&handle, list)| (handle, list.as_slice()))
+    }
+}
+
+/// Rotation turning +Z towards `direction`, keeping +Y up.
+fn facing(direction: Vec3) -> Quat {
+    let z = direction.normalize_or_zero();
+    if z == Vec3::ZERO {
+        return Quat::IDENTITY;
+    }
+    let up = if z.y.abs() > 0.99 { Vec3::Z } else { Vec3::Y };
+    let x = up.cross(z).normalize();
+    let y = z.cross(x);
+    Quat::from_mat3(&glam::Mat3::from_cols(x, y, z))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn emits_moves_and_retires_particles_within_capacity() {
+        let settings = ParticleSettings {
+            rate: 100.0,
+            lifetime: 1.0,
+            speed: 3.0,
+            spread_degrees: 0.0,
+            max_particles: 50,
+            ..ParticleSettings::default()
+        };
+        let mut system = ParticleSystem::new(settings, 7).unwrap();
+        let emitter = Mat4::from_translation(Vec3::new(1.0, 2.0, 3.0));
+        for _ in 0..30 {
+            system.update(1.0 / 60.0, emitter);
+        }
+        assert_eq!(system.len(), 50, "capped at max_particles");
+        let mut highest = 0.0_f32;
+        system.instances(Vec3::new(0.0, 2.0, 10.0), |matrix, color| {
+            let position = matrix.w_axis.truncate();
+            assert!((position.x - 1.0).abs() < 1e-4 && (position.z - 3.0).abs() < 1e-4);
+            highest = highest.max(position.y);
+            assert!(color[1] <= 0.85 + 1e-6);
+        });
+        assert!(highest > 2.5, "particles rise along +Y: {highest}");
+        system.stop();
+        for _ in 0..90 {
+            system.update(1.0 / 60.0, emitter);
+        }
+        assert!(system.is_empty(), "stopped systems empty out");
+        system.emit(5);
+        system.update(0.01, emitter);
+        assert_eq!(system.len(), 5);
+        system.restart();
+        assert!(system.is_empty() && system.is_emitting());
+    }
+
+    #[test]
+    fn bursts_gravity_local_space_and_billboards() {
+        let settings = ParticleSettings {
+            rate: 0.0,
+            burst: 10,
+            looping: false,
+            gravity: 1.0,
+            speed: 0.0,
+            world_space: false,
+            ..ParticleSettings::default()
+        };
+        let mut system = ParticleSystem::new(settings, 3).unwrap();
+        system.update(0.1, Mat4::IDENTITY);
+        assert_eq!(system.len(), 10);
+        assert!(!system.is_emitting());
+        // The emitter moves: local-space particles follow it.
+        system.update(0.1, Mat4::from_translation(Vec3::X * 5.0));
+        system.instances(Vec3::new(5.0, 0.0, 10.0), |matrix, _| {
+            assert!(matrix.w_axis.x > 4.9);
+            assert!(matrix.w_axis.y < 0.0, "falling");
+            // The quad's +Z points at the eye.
+            let normal = matrix.z_axis.truncate().normalize();
+            assert!(normal.z > 0.9, "{normal}");
+        });
+        let bad = ParticleSettings {
+            lifetime: 0.0,
+            ..ParticleSettings::default()
+        };
+        assert!(ParticleSystem::new(bad, 1).is_err());
+    }
+
+    #[test]
+    fn scene_particles_sync_requests_and_reset_epochs() {
+        use crate::behaviors::{ParticleAction, ParticleRequest};
+        let mut scene = SceneParticles::default();
+        let quiet = ParticleSettings {
+            rate: 0.0,
+            looping: false,
+            play_on_start: false,
+            ..ParticleSettings::default()
+        };
+        let mut components = BTreeMap::from([(4, quiet), (9, ParticleSettings::default())]);
+        scene.sync(&components).unwrap();
+        scene.apply(ParticleRequest {
+            node: 4,
+            action: ParticleAction::Emit(12),
+        });
+        // Unknown objects are ignored.
+        scene.apply(ParticleRequest {
+            node: 77,
+            action: ParticleAction::Play,
+        });
+        scene.update(0.1, |_| Some(Mat4::IDENTITY), |id| id == 4);
+        assert_eq!(scene.count(), 12, "only the filtered system advanced");
+        let mut shapes = 0;
+        scene.draw(Vec3::Z * 5.0, |shape, _, color| {
+            assert_eq!(shape, ParticleShape::Billboard);
+            assert!(color[0] <= 1.0);
+            shapes += 1;
+        });
+        assert_eq!(shapes, 12);
+        // Unchanged settings keep the running system; changed ones restart.
+        scene.sync(&components).unwrap();
+        assert_eq!(scene.count(), 12);
+        components.get_mut(&4).unwrap().speed = 9.0;
+        components.remove(&9);
+        scene.sync(&components).unwrap();
+        assert_eq!(scene.count(), 0);
+        scene.apply(ParticleRequest {
+            node: 4,
+            action: ParticleAction::Emit(3),
+        });
+        scene.update(0.1, |_| Some(Mat4::IDENTITY), |_| true);
+        scene.follow_epoch(1);
+        assert_eq!(scene.count(), 3, "the first epoch only records");
+        scene.follow_epoch(2);
+        assert_eq!(scene.count(), 0, "a reset restarts");
+        // A destroyed emitter: no more emission, the last burst plays out.
+        let mut orphan = SceneParticles::default();
+        orphan
+            .sync(&BTreeMap::from([(1, ParticleSettings::default())]))
+            .unwrap();
+        orphan.update(0.1, |_| Some(Mat4::IDENTITY), |_| true);
+        orphan.apply(ParticleRequest {
+            node: 1,
+            action: ParticleAction::Emit(25),
+        });
+        orphan.update(0.1, |_| None, |_| true);
+        let alive = orphan.count();
+        assert!(alive >= 25, "{alive}");
+        for _ in 0..40 {
+            orphan.update(0.1, |_| None, |_| true);
+        }
+        assert_eq!(orphan.count(), 0, "they expire and none are emitted");
+        let many: BTreeMap<_, _> = (0..=MAX_SYSTEMS as u32)
+            .map(|id| (id, ParticleSettings::default()))
+            .collect();
+        assert!(scene.sync(&many).is_err());
+    }
+}

@@ -10,6 +10,7 @@ mod lighting;
 mod lights;
 mod materials;
 mod parenting;
+mod particles;
 mod prefab;
 mod scripts;
 mod settings;
@@ -22,6 +23,7 @@ pub use clipboard::{ClipCollider, ClipObject, ObjectClip, PasteTarget, CLIP_VERS
 pub use deletion::DeletionImpact;
 pub use lighting::LightingSettings;
 pub use lights::{LightKind, LightSettings, Lights, ResolvedLights};
+pub use particles::{ParticleSettings, ParticleShape, Particles, MAX_PARTICLES, MAX_SYSTEMS};
 pub use prefab::{check_prefab_path, Prefab, PREFAB_EXTENSION, PREFAB_VERSION};
 pub use settings::{
     default_actions, CompiledInput, InputAction, ProjectSettings, WindowSettings, SETTINGS_FILE,
@@ -123,6 +125,8 @@ pub struct Project {
     pub lights: Lights,
     #[serde(default, skip_serializing_if = "AudioSources::is_empty")]
     pub audio: AudioSources,
+    #[serde(default, skip_serializing_if = "Particles::is_empty")]
+    pub particles: Particles,
     /// Prefab instance roots and their `.aprefab` files.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub prefabs: BTreeMap<u32, String>,
@@ -211,6 +215,7 @@ impl Project {
             cameras: CameraRig::default(),
             lights: Lights::default(),
             audio: AudioSources::default(),
+            particles: Particles::default(),
             prefabs: BTreeMap::new(),
             scripts: BTreeMap::new(),
             surfaces: MaterialLibrary::default(),
@@ -281,6 +286,7 @@ impl Project {
         self.cameras.validate(&scene, &self.empty_nodes)?;
         self.lights.validate(&scene, &self.empty_nodes)?;
         self.audio.validate(self)?;
+        self.particles.validate(self)?;
         self.validate_prefab_links()?;
         if self
             .lights
@@ -462,6 +468,7 @@ impl Project {
             normal_mapping: self.visual.normal_mapping,
             controls: Default::default(),
             window: Default::default(),
+            particles: self.particles.components.clone(),
         }
     }
 
@@ -631,6 +638,7 @@ mod tests {
             cameras: CameraRig::default(),
             lights: Lights::default(),
             audio: AudioSources::default(),
+            particles: Particles::default(),
             prefabs: BTreeMap::new(),
             scripts: BTreeMap::new(),
             surfaces: MaterialLibrary::default(),

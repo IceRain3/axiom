@@ -324,6 +324,16 @@ struct Viewport {
     lights: Vec<(u32, Mat4, axiom_project::LightSettings)>,
     /// Audio Sources: world matrix and 3D range (None for 2D sound).
     sounds: Vec<(u32, Mat4, Option<f32>)>,
+    /// Particle System objects (markers).
+    emitters: Vec<(u32, Mat4)>,
+    /// Simulated particles: selected systems in edit mode (like Unity),
+    /// every system while playing.
+    particles: axiom_game::particles::SceneParticles,
+    /// GPU meshes and instances of the particles (uploaded on first use).
+    particle_batches: Option<axiom_game::particles::ParticleBatches>,
+    /// Restart requests seen and the time of the last particle update.
+    particle_restarts: u64,
+    particle_clock: Instant,
     main_camera: Option<Camera3d>,
     /// What Play shows first: the main camera or the project's default view.
     game_camera: Option<Camera3d>,
@@ -422,6 +432,11 @@ impl Viewport {
             cameras: Vec::new(),
             lights: Vec::new(),
             sounds: Vec::new(),
+            emitters: Vec::new(),
+            particles: Default::default(),
+            particle_batches: None,
+            particle_restarts: 0,
+            particle_clock: Instant::now(),
             main_camera: None,
             game_camera: None,
             camera_view: false,
@@ -461,6 +476,7 @@ impl Viewport {
         self.cameras.clear();
         self.lights.clear();
         self.sounds.clear();
+        self.emitters.clear();
         self.main_camera = None;
         self.node_surfaces.clear();
         self.worlds.clear();
@@ -572,6 +588,19 @@ impl Viewport {
                     self.objects.push((node.id, pick, Bounds::CUBE));
                 }
             }
+            if project.particles.components.contains_key(&node.id) {
+                self.emitters.push((node.id, *matrix));
+                // An empty object with only particles is picked by its icon.
+                if project.empty_nodes.contains(&node.id)
+                    && !project.audio.components.contains_key(&node.id)
+                    && !project.lights.components.contains_key(&node.id)
+                    && !project.cameras.components.contains_key(&node.id)
+                    && project.collider(node.id).is_none()
+                {
+                    let pick = *matrix * Mat4::from_scale(Vec3::splat(0.6));
+                    self.objects.push((node.id, pick, Bounds::CUBE));
+                }
+            }
             if let Some(light) = project.lights.components.get(&node.id) {
                 self.lights.push((node.id, *matrix, *light));
                 let pick = *matrix * Mat4::from_scale(Vec3::splat(0.6));
@@ -620,6 +649,7 @@ impl Viewport {
             .cameras
             .main
             .and_then(|id| Some((id, project.cameras.components.get(&id)?.fov_degrees)));
+        self.particles.restart();
         self.preview = Some(Preview {
             runtime,
             last: Instant::now(),
@@ -632,6 +662,7 @@ impl Viewport {
 
     fn stop_preview(&mut self, session: &ProjectSession) {
         self.preview = None;
+        self.particles.restart();
         self.paused = false;
         self.step = false;
         // Restore authored render batches, not simulated transforms.
@@ -744,6 +775,20 @@ impl Viewport {
             .update(preview.runtime.game(), listener, self.paused);
         session.report_audio();
         let preview = &*preview;
+        // Particles follow game time and restart with the game (R).
+        let game = preview.runtime.game();
+        self.particles.follow_epoch(game.reset_epoch());
+        for request in game.drain_particle_requests() {
+            self.particles.apply(request);
+        }
+        if !self.particles.is_empty() {
+            let emitters = game.node_worlds(self.particles.ids());
+            self.particles.update(
+                dt as f32,
+                |id| emitters.iter().find(|(node, _)| *node == id).map(|e| e.1),
+                |_| true,
+            );
+        }
         // Picking in the Scene view follows the simulated objects.
         let mut moved = BTreeMap::new();
         for object in preview.runtime.game().render_objects() {
@@ -1346,6 +1391,9 @@ impl Viewport {
 impl SceneView for Viewport {
     fn ui(&mut self, ui: &mut egui::Ui, session: &mut ProjectSession, views: &mut ViewTextures) {
         self.sync(session);
+        if self.edit_particles(session) {
+            ui.ctx().request_repaint();
+        }
         self.toolbar(ui);
         if !self.error.is_empty() {
             ui.colored_label(ui.visuals().error_fg_color, &self.error);
@@ -1454,6 +1502,9 @@ impl SceneView for Viewport {
         }
         for &(id, matrix, range) in &self.sounds {
             draw_sound_marker(&painter, &view, matrix, range, selection.contains(&id));
+        }
+        for &(id, matrix) in &self.emitters {
+            draw_particles_marker(&painter, &view, matrix, selection.contains(&id));
         }
         for (_, model, bounds) in self
             .objects
@@ -1583,35 +1634,135 @@ impl SceneView for Viewport {
     }
 
     fn render_view(&mut self, kind: ViewKind, size: [u32; 2]) -> Result<&wgpu::TextureView> {
+        // Billboards face the camera of the view being drawn.
+        let camera = self.view_camera(kind);
+        if !self.particles.is_empty() && self.particle_batches.is_none() {
+            self.particle_batches = Some(axiom_game::particles::ParticleBatches::upload(
+                &mut self.renderer,
+            )?);
+        }
+        if let Some(particle_batches) = &mut self.particle_batches {
+            particle_batches.fill(&self.particles, Vec3::from_array(camera.eye));
+        }
         let mut batches: Vec<_> = self
             .batches
             .iter()
             .map(|(&id, instances)| (id, instances.as_slice()))
             .collect();
+        if kind == ViewKind::Scene && self.grid && !(self.camera_view && self.main_camera.is_some())
+        {
+            batches.push((0, self.grid_instances.as_slice()));
+        }
+        let target = match kind {
+            ViewKind::Scene => &mut self.targets.0,
+            ViewKind::Game => &mut self.targets.1,
+        };
+        if let Some(particle_batches) = &self.particle_batches {
+            batches.extend(particle_batches.batches());
+        }
+        self.renderer.render_to(target, size, &batches, &camera)?;
+        Ok(target.as_ref().expect("rendered target").view())
+    }
+}
+
+impl Viewport {
+    /// The camera a view is drawn with.
+    fn view_camera(&self, kind: ViewKind) -> Camera3d {
         let editor = self.orbit.camera();
         let main = self.main_camera.unwrap_or(editor);
-        let camera = match kind {
+        match kind {
             ViewKind::Scene if self.camera_view && self.main_camera.is_some() => main,
-            ViewKind::Scene => {
-                if self.grid {
-                    batches.push((0, self.grid_instances.as_slice()));
-                }
-                editor
-            }
+            ViewKind::Scene => editor,
             ViewKind::Game => self
                 .preview
                 .as_ref()
                 .map(|preview| preview.camera)
                 .or(self.game_camera)
                 .unwrap_or(main),
-        };
-        let target = match kind {
-            ViewKind::Scene => &mut self.targets.0,
-            ViewKind::Game => &mut self.targets.1,
-        };
-        self.renderer.render_to(target, size, &batches, &camera)?;
-        Ok(target.as_ref().expect("rendered target").view())
+        }
     }
+
+    /// Edit mode: keep the particle systems in step with the project and
+    /// simulate the selected ones (and those under a selected object), like
+    /// Unity; the others stay empty. Returns whether any is running.
+    fn edit_particles(&mut self, session: &ProjectSession) -> bool {
+        let now = Instant::now();
+        let dt = now.duration_since(self.particle_clock).as_secs_f32();
+        self.particle_clock = now;
+        if self.preview.is_some() {
+            return false;
+        }
+        let project = session.project();
+        if let Err(error) = self.particles.sync(&project.particles.components) {
+            self.error = error.to_string();
+            return false;
+        }
+        if self.particles.is_empty() {
+            return false;
+        }
+        if std::mem::replace(&mut self.particle_restarts, session.particle_restarts())
+            != session.particle_restarts()
+        {
+            self.particles.restart();
+        }
+        let selection = session.selection();
+        let active = |id: u32| {
+            let mut current = Some(id);
+            let mut steps = 0;
+            while let Some(node) = current {
+                if selection.contains(&node) {
+                    return true;
+                }
+                steps += 1;
+                if steps > 64 {
+                    break;
+                }
+                current = project
+                    .scene
+                    .nodes
+                    .iter()
+                    .find(|item| item.id == node)
+                    .and_then(|item| item.parent);
+            }
+            false
+        };
+        let ids: Vec<u32> = self.particles.ids().collect();
+        let running: Vec<u32> = ids.iter().copied().filter(|&id| active(id)).collect();
+        self.particles.restart_where(|id| !running.contains(&id));
+        let worlds = &self.worlds;
+        self.particles.update(
+            dt,
+            |id| worlds.get(&id).copied(),
+            |id| running.contains(&id),
+        );
+        !running.is_empty()
+    }
+}
+
+/// Particle icon at a Particle System object.
+fn draw_particles_marker(
+    painter: &egui::Painter,
+    view: &gizmo::View,
+    matrix: Mat4,
+    selected: bool,
+) {
+    let Some(center) = view.screen(matrix.w_axis.truncate()) else {
+        return;
+    };
+    let at = center + egui::vec2(-14.0, -14.0);
+    if selected {
+        painter.circle_filled(
+            at,
+            12.0,
+            egui::Color32::from_rgba_unmultiplied(250, 190, 90, 60),
+        );
+    }
+    crate::wasm_widgets::paint_icon(
+        painter,
+        egui::Rect::from_center_size(at, egui::vec2(18.0, 18.0)),
+        "particles",
+        &egui::Visuals::dark(),
+    );
 }
 
 fn parent_world(worlds: &BTreeMap<u32, Mat4>, session: &ProjectSession, id: u32) -> Mat4 {

@@ -21,6 +21,7 @@ pub enum ObjectType {
     Camera,
     Light(LightKind),
     Audio,
+    Particles,
     Mesh(Primitive),
 }
 
@@ -31,6 +32,7 @@ impl ObjectType {
             Self::Camera => "Camera",
             Self::Light(light) => light.name(),
             Self::Audio => "Audio Source",
+            Self::Particles => "Particle System",
             Self::Mesh(primitive) => primitive.name(),
         }
     }
@@ -44,6 +46,7 @@ impl ObjectType {
             "point_light" => Self::Light(LightKind::Point),
             "spot_light" => Self::Light(LightKind::Spot),
             "audio_source" => Self::Audio,
+            "particle_system" => Self::Particles,
             _ => Self::Mesh(
                 Primitive::ALL
                     .into_iter()
@@ -118,6 +121,7 @@ enum Category {
     TwoD,
     Light,
     Audio,
+    Effects,
     Camera,
     Canvas,
 }
@@ -182,6 +186,12 @@ const AUDIO: [Item; 1] = [Item {
     title: "",
     hint: "Звук или музыка: wav, ogg, mp3",
 }];
+const EFFECTS: [Item; 1] = [Item {
+    kind: ObjectType::Particles,
+    icon: "particles",
+    title: "",
+    hint: "Огонь, искры, дым, магия",
+}];
 const CAMERAS: [Item; 1] = [Item {
     kind: ObjectType::Camera,
     icon: "camera",
@@ -200,13 +210,14 @@ impl Item {
 }
 
 impl Category {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 9] = [
         Self::All,
         Self::Empty,
         Self::ThreeD,
         Self::TwoD,
         Self::Light,
         Self::Audio,
+        Self::Effects,
         Self::Camera,
         Self::Canvas,
     ];
@@ -219,6 +230,7 @@ impl Category {
             Self::TwoD => "2D",
             Self::Light => "Свет",
             Self::Audio => "Аудио",
+            Self::Effects => "Эффекты",
             Self::Camera => "Камера",
             Self::Canvas => "UI",
         }
@@ -232,6 +244,7 @@ impl Category {
             Self::TwoD => "quad",
             Self::Light => "light",
             Self::Audio => "speaker",
+            Self::Effects => "particles",
             Self::Camera => "camera",
             Self::Canvas => "canvas",
         }
@@ -239,12 +252,15 @@ impl Category {
 
     fn items(self) -> Vec<&'static Item> {
         let groups: &[&'static [Item]] = match self {
-            Self::All => &[&EMPTY, &THREE_D, &TWO_D, &LIGHTS, &AUDIO, &CAMERAS],
+            Self::All => &[
+                &EMPTY, &THREE_D, &TWO_D, &LIGHTS, &AUDIO, &EFFECTS, &CAMERAS,
+            ],
             Self::Empty => &[&EMPTY],
             Self::ThreeD => &[&THREE_D],
             Self::TwoD => &[&TWO_D],
             Self::Light => &[&LIGHTS],
             Self::Audio => &[&AUDIO],
+            Self::Effects => &[&EFFECTS],
             Self::Camera => &[&CAMERAS],
             Self::Canvas => &[],
         };

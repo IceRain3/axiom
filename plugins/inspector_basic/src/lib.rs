@@ -27,6 +27,7 @@ fn object_panel(object: &Value) -> Vec<Ui> {
         Some(light) => light.as_str(),
         None if object["camera"].is_object() => "camera",
         None if object["audio"].is_object() && object["asset"].is_null() => "speaker",
+        None if object["particles"].is_object() && object["asset"].is_null() => "particles",
         None => "object",
     };
     let vector = |field: &str, degrees: bool| -> Vec<f64> {
@@ -142,6 +143,13 @@ fn add_items(object: &Value) -> Vec<MenuItem> {
         items.push(MenuItem::new(
             "Audio Source",
             &format!("add/{id}/audio"),
+            false,
+        ));
+    }
+    if object["particles"].is_null() {
+        items.push(MenuItem::new(
+            "Particle System",
+            &format!("add/{id}/particles"),
             false,
         ));
     }
@@ -305,6 +313,7 @@ fn multi_add_items(object: &Value) -> Vec<MenuItem> {
         MenuItem::new("Sphere Collider", "m_add/sphere", false),
         MenuItem::new("Rigidbody", "m_add/rigidbody", false),
         MenuItem::new("Audio Source", "m_add/audio", false),
+        MenuItem::new("Particle System", "m_add/particles", false),
     ];
     for name in object["materials"]
         .as_array()
@@ -461,11 +470,15 @@ fn multi_event(parts: &[&str], value: &Value) -> PluginResult<()> {
                 json!({"translation": [0.0, 0.0, 0.0], "rotation": [0.0, 0.0, 0.0], "scale": 1.0})
         }),
         ["m_add", kind] => {
-            if !matches!(*kind, "audio" | "rigidbody" | "box" | "sphere") {
+            if !matches!(
+                *kind,
+                "audio" | "particles" | "rigidbody" | "box" | "sphere"
+            ) {
                 return Err(PluginError::invalid(format!("unknown component {kind}")));
             }
             each(&ids, |id| match *kind {
                 "audio" => host::call("project_session.add_audio", json!({ "id": id })),
+                "particles" => host::call("project_session.add_particles", json!({ "id": id })),
                 "rigidbody" => host::call("project_session.add_rigidbody", json!({ "id": id })),
                 shape => host::call(
                     "project_session.add_collider",
@@ -555,6 +568,9 @@ fn event(event: UiEvent) -> PluginResult<()> {
             match *kind {
                 "audio" => {
                     host::call("project_session.add_audio", json!({ "id": id }))?;
+                }
+                "particles" => {
+                    host::call("project_session.add_particles", json!({ "id": id }))?;
                 }
                 "rigidbody" => {
                     host::call("project_session.add_rigidbody", json!({ "id": id }))?;

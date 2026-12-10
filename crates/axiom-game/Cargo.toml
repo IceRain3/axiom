@@ -9,7 +9,9 @@ repository.workspace = true
 default = []
 audio = ["dep:axiom-audio"]
 device-audio = ["audio", "axiom-audio/output"]
-desktop = ["dep:axiom-assets", "dep:axiom-render", "dep:winit", "dep:pollster", "axiom-animation/skin"]
+# GPU drawing helpers (particles) without the player window.
+render = ["dep:axiom-assets", "dep:axiom-render"]
+desktop = ["render", "dep:winit", "dep:pollster", "axiom-animation/skin"]
 
 gamepad = ["desktop", "dep:gilrs"]
 gltf-skin = ["desktop", "axiom-animation/gltf-skin"]

@@ -20,6 +20,7 @@ members = [
     "rigidbody_basic",
     "project_settings",
     "asset_inspector",
+    "particles_basic",
 ]
 resolver = "2"
 

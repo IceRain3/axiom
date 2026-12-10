@@ -119,8 +119,14 @@ impl Camera3d {
 #[cfg_attr(feature = "gpu", derive(bytemuck::Pod, bytemuck::Zeroable))]
 pub struct Instance3d {
     pub model: [[f32; 4]; 4],
+    /// Tint. An alpha of [`UNLIT`] draws the instance unlit (its colour
+    /// as is, values above 1 bloom) and keeps it out of shadow maps:
+    /// particles and other effects.
     pub color: [f32; 4],
 }
+
+/// Alpha of an [`Instance3d`] colour that marks an unlit, shadowless instance.
+pub const UNLIT: f32 = 2.0;
 
 #[derive(Default)]
 pub struct Frame3d {

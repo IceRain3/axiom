@@ -23,6 +23,9 @@ struct Node {
     /// Has an Audio Source.
     #[serde(default)]
     audio: bool,
+    /// Has a Particle System.
+    #[serde(default)]
+    particles: bool,
     #[serde(default)]
     asset: Option<String>,
     /// Prefab file of an instance root.
@@ -90,6 +93,7 @@ impl Hierarchy {
                 (Some(light), _) => light.as_str(),
                 (None, true) => "camera",
                 (None, false) if node.audio && node.asset.is_none() => "speaker",
+                (None, false) if node.particles && node.asset.is_none() => "particles",
                 (None, false) => "object",
             };
             let mut row = TreeRow::new(node.id.to_string(), node.name.clone(), depth).icon(icon);

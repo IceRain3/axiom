@@ -1,0 +1,15 @@
+{
+  "abi": 1,
+  "id": "particles_basic",
+  "name": "Particle System (WASM)",
+  "version": "0.1.0",
+  "description": "Inspector section for Particle Systems: presets (fire, sparks, smoke, magic, snow, explosion), shape, emission, lifetime, speed, spread, gravity, size and colour over life, glow, looping and restart.",
+  "module": "plugin.wasm",
+  "role": { "name": "particles_section", "revision": 1 },
+  "capabilities": [
+    "call:project_session.particles",
+    "call:project_session.set_particles",
+    "call:project_session.remove_particles",
+    "call:project_session.restart_particles"
+  ]
+}
