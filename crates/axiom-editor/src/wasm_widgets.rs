@@ -1553,7 +1553,9 @@ pub(crate) fn tree(ui: &mut egui::Ui, tree: &Tree, key: &PanelKey, events: &mut 
             text_color,
         );
         if response.clicked() {
-            ui.memory_mut(|memory| memory.request_focus(row_id));
+            // Focus the row's own (focusable) widget: egui drops focus from
+            // ids that no widget registers, so Delete would never arrive.
+            response.request_focus();
             let modifiers = ui.input(|input| input.modifiers);
             let multi = !tree.selection.is_empty();
             let action = if multi && modifiers.command {
@@ -1624,7 +1626,7 @@ pub(crate) fn tree(ui: &mut egui::Ui, tree: &Tree, key: &PanelKey, events: &mut 
             });
         }
         if selected
-            && ui.memory(|memory| memory.has_focus(row_id))
+            && ui.memory(|memory| memory.has_focus(response.id))
             && ui.input(|input| input.key_pressed(egui::Key::Delete))
         {
             tree_send(events, key, &tree.id, TreeAction::Delete(row.id.clone()));
@@ -1889,6 +1891,13 @@ pub(crate) fn assets(ui: &mut egui::Ui, assets: &Assets, key: &PanelKey, events:
     let items = &assets.items[..assets.items.len().min(MAX_ITEMS)];
     let footer = if assets.footer.is_empty() { 0.0 } else { 22.0 };
     let height = (ui.available_height() - footer).max(60.0);
+    // The grid takes keyboard focus under this id; egui drops focus from
+    // ids that no widget uses in a frame, so register an empty one.
+    ui.interact(
+        egui::Rect::from_min_size(ui.max_rect().min, Vec2::ZERO),
+        id,
+        Sense::focusable_noninteractive(),
+    );
     let focused = ui.memory(|memory| memory.has_focus(id));
     let mut clicked_any = false;
     egui::ScrollArea::vertical()
