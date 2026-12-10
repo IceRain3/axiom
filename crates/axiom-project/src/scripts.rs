@@ -65,12 +65,8 @@ impl Project {
         }
         for (&id, path) in &self.scripts {
             check_relative(path)?;
-            if self.cameras.components.contains_key(&id)
-                || self.scene.nodes.iter().any(|node| node.parent == Some(id))
-            {
-                return Err(Error(
-                    "scripts currently require non-camera leaf nodes".into(),
-                ));
+            if self.cameras.components.contains_key(&id) {
+                return Err(Error("scripts cannot be attached to cameras yet".into()));
             }
             let mut current = Some(id);
             let mut visited = 0;

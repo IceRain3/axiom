@@ -28,11 +28,42 @@ impl EditorTab {
     }
 }
 
+/// Draw one tab's content; the same code runs docked and in an OS window.
+pub(super) fn tab_ui(
+    tab: EditorTab,
+    ui: &mut egui::Ui,
+    session: &mut ProjectSession,
+    canvas: &mut Canvas<'_>,
+) {
+    match tab {
+        EditorTab::Scene => match canvas.view.as_deref_mut() {
+            Some(view) => view.ui(ui, session, canvas.textures),
+            None => {
+                ui.label("Scene View недоступен.");
+            }
+        },
+        EditorTab::Game => match canvas.view.as_deref_mut() {
+            Some(view) => view.game_ui(ui, session, canvas.textures),
+            None => {
+                ui.label("Game view недоступен.");
+            }
+        },
+        EditorTab::Hierarchy => crate::wasm_panels::hierarchy_tab(ui),
+        EditorTab::Inspector => crate::wasm_panels::inspector_tab(ui),
+        EditorTab::Explorer => crate::wasm_panels::explorer_tab(ui),
+        EditorTab::Console => crate::wasm_panels::console_tab(ui),
+    }
+}
+
 pub(super) struct Workspace {
     dock: DockState<EditorTab>,
     dragged: Option<EditorTab>,
     pending: Vec<(EditorTab, Option<egui::Pos2>)>,
     release_hint: Option<egui::Pos2>,
+    /// Tabs living in their own OS windows.
+    detached: std::collections::BTreeSet<EditorTab>,
+    /// A detached tab to bring to the front (Window menu, Play).
+    raise: Option<EditorTab>,
 }
 
 impl Default for Workspace {
@@ -48,11 +79,14 @@ impl Default for Workspace {
             vec![EditorTab::Explorer, EditorTab::Console],
         );
         tree.split_left(upper, 0.25, vec![EditorTab::Hierarchy]);
+        dock.translations.tab_context_menu.eject_button = "Открыть в отдельном окне".into();
         Self {
             dock,
             dragged: None,
             pending: Vec::new(),
             release_hint: None,
+            detached: Default::default(),
+            raise: None,
         }
     }
 }
@@ -70,24 +104,30 @@ fn drop_split(rect: egui::Rect, point: egui::Pos2) -> Option<Split> {
 }
 
 impl Workspace {
-    /// Show `tab` (adding it next to the Scene tab if it was missing).
+    /// Show `tab`: activate it in its group, bring its OS window to the
+    /// front, or dock it again if it was missing.
     pub(super) fn focus(&mut self, tab: EditorTab) {
+        if self.detached.contains(&tab) {
+            self.raise = Some(tab);
+            return;
+        }
         if self.dock.find_tab(&tab).is_none() {
-            if let Some((node, _)) = self.dock.find_main_surface_tab(&EditorTab::Scene) {
-                self.dock.main_surface_mut()[node].append_tab(tab);
-            }
+            self.attach(tab, None);
         }
         if let Some(location) = self.dock.find_tab(&tab) {
             self.dock.set_active_tab(location);
         }
     }
 
+    pub(super) fn take_raise(&mut self) -> Option<EditorTab> {
+        self.raise.take()
+    }
+
     fn detach(&mut self, tab: EditorTab, position: Option<egui::Pos2>) {
-        if !matches!(tab, EditorTab::Scene | EditorTab::Game) {
-            if let Some(location) = self.dock.find_tab(&tab) {
-                if self.dock.remove_tab(location).is_some() {
-                    self.pending.push((tab, position));
-                }
+        if let Some(location) = self.dock.find_tab(&tab) {
+            if self.dock.remove_tab(location).is_some() {
+                self.detached.insert(tab);
+                self.pending.push((tab, position));
             }
         }
     }
@@ -101,7 +141,13 @@ impl Workspace {
     }
 
     pub(super) fn attach(&mut self, tab: EditorTab, point: Option<egui::Pos2>) {
+        self.detached.remove(&tab);
         if self.dock.find_tab(&tab).is_some() {
+            return;
+        }
+        if self.dock.main_surface().iter().all(|node| !node.is_leaf()) {
+            // Every tab was in its own window: this one starts a new layout.
+            self.dock.push_to_first_leaf(tab);
             return;
         }
         let target = point.and_then(|point| {
@@ -116,16 +162,26 @@ impl Workspace {
                 })
         });
         let (node, split) = target.unwrap_or_else(|| {
-            let (node, _) = self
-                .dock
-                .find_main_surface_tab(&EditorTab::Scene)
-                .expect("required scene tab");
+            // Next to the Scene (or Game) tab, else beside the first group.
+            let anchor = [EditorTab::Scene, EditorTab::Game]
+                .iter()
+                .find_map(|anchor| self.dock.find_main_surface_tab(anchor))
+                .map(|(node, _)| node)
+                .or_else(|| {
+                    self.dock
+                        .main_surface()
+                        .iter()
+                        .position(|node| node.is_leaf())
+                        .map(NodeIndex)
+                })
+                .expect("a docked group");
             let split = match tab {
-                EditorTab::Hierarchy => Split::Left,
-                EditorTab::Inspector => Split::Right,
-                _ => Split::Below,
+                EditorTab::Scene | EditorTab::Game => None,
+                EditorTab::Hierarchy => Some(Split::Left),
+                EditorTab::Inspector => Some(Split::Right),
+                _ => Some(Split::Below),
             };
-            (node, Some(split))
+            (anchor, split)
         });
         let tree = self.dock.main_surface_mut();
         if let Some(split) = split {
@@ -150,12 +206,26 @@ impl Workspace {
         &mut self,
         ui: &mut egui::Ui,
         session: &mut ProjectSession,
-        canvas: &mut Canvas,
+        canvas: &mut Canvas<'_>,
     ) {
         let bounds = ui.available_rect_before_wrap();
         let release_hint = self.release_hint.take();
         let pointer = release_hint.or_else(|| ui.input(|input| input.pointer.interact_pos()));
         let released = release_hint.is_some() || ui.input(|input| input.pointer.primary_released());
+        // egui_dock drags a tab under its own widget id; remember which tab
+        // it is so releasing it outside the editor opens it in a window.
+        let dock_id = egui::Id::new("axiom_workspace");
+        for (node, leaf) in self.dock.main_surface().iter().enumerate() {
+            for (index, tab) in leaf.tabs().unwrap_or_default().iter().enumerate() {
+                let id = dock_id
+                    .with((SurfaceIndex::main(), "surface"))
+                    .with((NodeIndex(node), "node"))
+                    .with((index, "tab"));
+                if ui.ctx().is_being_dragged(id) {
+                    self.dragged = Some(*tab);
+                }
+            }
+        }
         let grouped: Vec<_> = self
             .dock
             .iter_all_tabs()
@@ -166,14 +236,11 @@ impl Workspace {
         let mut viewer = Viewer {
             session,
             canvas,
-            scene_visible: false,
             dragged: &mut self.dragged,
             grouped,
             split: None,
         };
         let mut style = Style::from_egui(ui.style());
-        // A transparent scene tab exposes the native GPU render beneath egui.
-        // Every other tab must cover the scene with an opaque tool background.
         style.tab.tab_body.bg_fill = ui.visuals().window_fill();
         style.tab.tab_body.corner_radius = egui::CornerRadius::ZERO;
         style.separator.extra = 48.0;
@@ -181,7 +248,7 @@ impl Workspace {
         style.separator.extra_interact_width = 8.0;
         style.overlay.overlay_type = OverlayType::HighlightedAreas;
         DockArea::new(&mut self.dock)
-            .id(egui::Id::new("axiom_workspace"))
+            .id(dock_id)
             .style(style)
             .show_close_buttons(false)
             .show_leaf_close_all_buttons(false)
@@ -191,11 +258,6 @@ impl Workspace {
             .show_secondary_button_hint(false)
             .window_bounds(bounds)
             .show_inside(ui, &mut viewer);
-        if !viewer.scene_visible {
-            if let Canvas::Scene(view) = &mut *viewer.canvas {
-                view.hidden(viewer.session);
-            }
-        }
         let split = viewer.split;
         if let Some((tab, split)) = split {
             self.split_group(tab, split);
@@ -203,7 +265,8 @@ impl Workspace {
         }
         if released {
             if let Some(tab) = self.dragged.take() {
-                if pointer.is_some_and(|point| !bounds.contains(point)) {
+                let screen = ui.ctx().screen_rect();
+                if pointer.is_some_and(|point| !screen.contains(point)) {
                     self.detach(tab, pointer);
                 }
             }
@@ -227,16 +290,15 @@ impl Workspace {
     }
 }
 
-struct Viewer<'a> {
+struct Viewer<'a, 'b> {
     session: &'a mut ProjectSession,
-    canvas: &'a mut Canvas,
-    scene_visible: bool,
+    canvas: &'a mut Canvas<'b>,
     dragged: &'a mut Option<EditorTab>,
     grouped: Vec<EditorTab>,
     split: Option<(EditorTab, Split)>,
 }
 
-impl TabViewer for Viewer<'_> {
+impl TabViewer for Viewer<'_, '_> {
     type Tab = EditorTab;
 
     fn title(&mut self, tab: &mut Self::Tab) -> egui::WidgetText {
@@ -248,34 +310,11 @@ impl TabViewer for Viewer<'_> {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, tab: &mut Self::Tab) {
-        match tab {
-            EditorTab::Scene => {
-                self.scene_visible = true;
-                if let Canvas::Scene(view) = &mut *self.canvas {
-                    view.ui(ui, self.session);
-                } else {
-                    ui.label("Scene View недоступен.");
-                }
-            }
-            EditorTab::Game => {
-                self.scene_visible = true;
-                if let Canvas::Scene(view) = &mut *self.canvas {
-                    view.game_ui(ui, self.session);
-                } else {
-                    ui.label("Game view недоступен.");
-                }
-            }
-            EditorTab::Hierarchy => crate::wasm_panels::hierarchy_tab(ui),
-            EditorTab::Inspector => crate::wasm_panels::inspector_tab(ui),
-            EditorTab::Explorer => crate::wasm_panels::explorer_tab(ui),
-            EditorTab::Console => crate::wasm_panels::console_tab(ui),
-        }
+        tab_ui(*tab, ui, self.session, self.canvas);
     }
 
     fn on_tab_button(&mut self, tab: &mut Self::Tab, response: &egui::Response) {
-        if !matches!(tab, EditorTab::Scene | EditorTab::Game)
-            && (response.drag_started() || response.dragged())
-        {
+        if response.drag_started() || response.dragged() {
             *self.dragged = Some(*tab);
         }
     }
@@ -307,14 +346,9 @@ impl TabViewer for Viewer<'_> {
         false
     }
 
-    fn allowed_in_windows(&self, tab: &mut Self::Tab) -> bool {
-        // Scene and Game use the main native window's GPU surface.
-        !matches!(tab, EditorTab::Scene | EditorTab::Game)
-    }
-
-    fn clear_background(&self, tab: &Self::Tab) -> bool {
-        !matches!(tab, EditorTab::Scene | EditorTab::Game)
-            || !matches!(&*self.canvas, Canvas::Scene(_))
+    fn allowed_in_windows(&self, _: &mut Self::Tab) -> bool {
+        // Scene and Game are textures, so every tab can live in an OS window.
+        true
     }
 
     fn scroll_bars(&self, _: &Self::Tab) -> [bool; 2] {
@@ -366,6 +400,35 @@ mod tests {
             SurfaceIndex::main()
         );
         assert_eq!(workspace.dock.iter_all_tabs().count(), 6);
+    }
+
+    #[test]
+    fn every_tab_can_live_in_a_window_and_come_back() {
+        let mut workspace = Workspace::default();
+        let all = [
+            EditorTab::Scene,
+            EditorTab::Game,
+            EditorTab::Hierarchy,
+            EditorTab::Inspector,
+            EditorTab::Explorer,
+            EditorTab::Console,
+        ];
+        for tab in all {
+            workspace.detach(tab, None);
+            assert!(workspace.dock.find_tab(&tab).is_none(), "{tab:?}");
+        }
+        assert_eq!(workspace.take_pending().len(), all.len());
+        // Focusing a detached tab raises its window instead of duplicating it.
+        workspace.focus(EditorTab::Game);
+        assert_eq!(workspace.take_raise(), Some(EditorTab::Game));
+        assert_eq!(workspace.dock.iter_all_tabs().count(), 0);
+        // Docking back into an empty editor starts a new layout.
+        for tab in all {
+            workspace.attach(tab, None);
+        }
+        assert_eq!(workspace.dock.iter_all_tabs().count(), all.len());
+        workspace.focus(EditorTab::Console);
+        assert_eq!(workspace.take_raise(), None);
     }
 
     #[test]

@@ -1,6 +1,7 @@
 //! Desktop GPU backend. The surface and device are owned by the window host.
 pub(crate) mod surface;
 
+pub use self::surface::GpuContext;
 use self::surface::GpuSurface;
 use crate::{Frame, Instance};
 use axiom_core::{Error, Result};
@@ -140,6 +141,18 @@ impl WindowSurface {
         Ok(Self {
             gpu: GpuSurface::new(window).await?,
         })
+    }
+
+    /// A surface for another window on the same device, so textures
+    /// rendered with `context` can be shown in it.
+    pub fn shared(context: &GpuContext, window: Arc<Window>) -> Result<Self> {
+        Ok(Self {
+            gpu: GpuSurface::shared(context, window)?,
+        })
+    }
+
+    pub fn context(&self) -> &GpuContext {
+        &self.gpu.context
     }
 
     pub fn device(&self) -> &wgpu::Device {

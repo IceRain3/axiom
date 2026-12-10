@@ -7,26 +7,76 @@ use axiom_assets::AssetStore;
 use axiom_core::{Error, Plugin, PluginContext, Provider, Requirement, Result};
 use axiom_game::runtime::GameRuntime;
 use axiom_render::{
-    gpu3d::Renderer3d,
+    gpu3d::{GpuContext, RenderTarget, Renderer3d},
     scene3d::{Camera3d, Instance3d},
     shadows::ShadowSettings,
 };
 use glam::{Mat4, Vec2, Vec3};
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::sync::Arc;
-use std::time::{Duration, Instant};
-use winit::window::Window;
+use std::time::Instant;
 
 pub const SCENE_ROLE: &str = "scene_view";
 pub const SCENE_REVISION: u32 = 1;
 pub static SCENE_REQUIREMENTS: [Requirement; 1] =
     [Requirement::new(PROJECT_ROLE, PROJECT_REVISION)];
 
-pub type Overlay<'a> =
-    dyn FnMut(&wgpu::Device, &wgpu::Queue, &mut wgpu::CommandEncoder, &wgpu::TextureView) + 'a;
+/// The two GPU views a scene provider draws.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ViewKind {
+    /// Editor camera with grid, gizmos and overlays.
+    Scene,
+    /// What the game shows: the running game or the main camera.
+    Game,
+}
 
-/// The native UI hosts a replaceable scene surface. A provider owns its GPU
+/// One window's textures for the Scene and Game views. A tab shows its
+/// view with [`ViewTextures::show`]; after the UI pass the host renders every
+/// requested view at the requested size into that texture, so a view can
+/// live in any docked tab or separate OS window.
+pub struct ViewTextures {
+    ids: BTreeMap<ViewKind, egui::TextureId>,
+    requests: Vec<(ViewKind, [u32; 2])>,
+}
+
+impl ViewTextures {
+    pub fn new(ids: impl IntoIterator<Item = (ViewKind, egui::TextureId)>) -> Self {
+        Self {
+            ids: ids.into_iter().collect(),
+            requests: Vec::new(),
+        }
+    }
+
+    pub fn id(&self, kind: ViewKind) -> Option<egui::TextureId> {
+        self.ids.get(&kind).copied()
+    }
+
+    /// Paint `kind` into `rect` and request it for this frame.
+    pub fn show(&mut self, ui: &egui::Ui, kind: ViewKind, rect: egui::Rect) {
+        let Some(id) = self.id(kind) else {
+            return;
+        };
+        let scale = ui.ctx().pixels_per_point();
+        let size = [
+            (rect.width() * scale).round().max(1.0) as u32,
+            (rect.height() * scale).round().max(1.0) as u32,
+        ];
+        self.requests.retain(|(requested, _)| *requested != kind);
+        self.requests.push((kind, size));
+        ui.painter_at(rect).image(
+            id,
+            rect,
+            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+            egui::Color32::WHITE,
+        );
+    }
+
+    pub fn take_requests(&mut self) -> Vec<(ViewKind, [u32; 2])> {
+        std::mem::take(&mut self.requests)
+    }
+}
+
+/// The native UI hosts a replaceable scene provider. It owns its GPU
 /// resources and view state; project objects live only in ProjectSession.
 /// Play mode of the Game view.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -48,9 +98,15 @@ pub enum PlayCommand {
 }
 
 pub trait SceneView {
-    fn ui(&mut self, ui: &mut egui::Ui, session: &mut ProjectSession);
+    /// The Scene tab: editor camera, selection and gizmos (also while playing).
+    fn ui(&mut self, ui: &mut egui::Ui, session: &mut ProjectSession, views: &mut ViewTextures);
     /// The Game tab: the running game, or the main camera's view.
-    fn game_ui(&mut self, ui: &mut egui::Ui, _session: &mut ProjectSession) {
+    fn game_ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        _session: &mut ProjectSession,
+        _views: &mut ViewTextures,
+    ) {
         ui.label("Game view недоступен.");
     }
     fn play_state(&self) -> PlayState {
@@ -59,19 +115,20 @@ pub trait SceneView {
     fn play(&mut self, _session: &mut ProjectSession, _command: PlayCommand) -> Result<()> {
         Err(Error("play mode is not supported".into()))
     }
-    /// The host may hide the Scene tab behind another tool.
-    fn hidden(&mut self, _session: &ProjectSession) {}
-    fn device(&self) -> &wgpu::Device;
-    fn queue(&self) -> &wgpu::Queue;
-    fn format(&self) -> wgpu::TextureFormat;
-    fn size(&self) -> [u32; 2];
-    fn resize(&mut self, width: u32, height: u32);
-    fn render(&mut self, pixels_per_point: f32, overlay: &mut Overlay<'_>) -> Result<bool>;
+    /// Advance a running game by wall-clock time, once per host frame,
+    /// whichever tabs are visible. An error stopped the game (it is logged).
+    fn tick(&mut self, _session: &mut ProjectSession) -> Result<()> {
+        Ok(())
+    }
+    /// Render `kind` at `size` pixels; the texture lives until the next call.
+    fn render_view(&mut self, kind: ViewKind, size: [u32; 2]) -> Result<&wgpu::TextureView>;
 }
 
+/// Creates the scene provider on the host's shared GPU device; its views
+/// are textures in `format` that any editor window can show.
 #[derive(Clone, Copy)]
 pub struct SceneDriver {
-    pub create: fn(Arc<Window>) -> Result<Box<dyn SceneView>>,
+    pub create: fn(&GpuContext, wgpu::TextureFormat) -> Result<Box<dyn SceneView>>,
 }
 
 pub struct SystemScene;
@@ -84,7 +141,7 @@ impl Plugin for SystemScene {
     }
     fn build(&self, context: &mut PluginContext) -> Result<()> {
         context.service(SceneDriver {
-            create: |window| Ok(Box::new(Viewport::new(window)?)),
+            create: |context, format| Ok(Box::new(Viewport::new(context, format)?)),
         })
     }
 }
@@ -198,6 +255,9 @@ struct Preview {
     runtime: GameRuntime,
     last: Instant,
     camera: Camera3d,
+    /// The main camera node and its field of view: the camera follows its
+    /// node (and parents) while the game runs.
+    camera_node: Option<(u32, f32)>,
 }
 
 impl Drop for Preview {
@@ -217,6 +277,8 @@ struct Viewport {
     objects: Vec<(u32, Mat4, Bounds)>,
     cameras: Vec<(u32, Camera3d)>,
     main_camera: Option<Camera3d>,
+    /// What Play shows first: the main camera or the project's default view.
+    game_camera: Option<Camera3d>,
     camera_view: bool,
     context_target: Option<u32>,
     handles: Vec<u32>,
@@ -236,9 +298,11 @@ struct Viewport {
     snap: bool,
     paused: bool,
     step: bool,
-    /// Tabs drawn this frame (Scene, Game) and in the previous frame.
-    drawn: (Option<egui::Rect>, Option<egui::Rect>),
-    seen: (bool, bool),
+    /// Scene and Game textures.
+    targets: (Option<RenderTarget>, Option<RenderTarget>),
+    /// Game input captured by a focused Game tab: A D W S, reset (R).
+    controls: [bool; 4],
+    reset: bool,
     /// Focus the Game view on its next frame (after Play).
     focus_game: bool,
     frame_times: std::collections::VecDeque<f32>,
@@ -247,7 +311,6 @@ struct Viewport {
     /// The right button is held over the view: look and WASD fly.
     flying: bool,
     rect: egui::Rect,
-    hidden: bool,
     error: String,
 }
 
@@ -288,8 +351,8 @@ fn grid_instances() -> Vec<Instance3d> {
 }
 
 impl Viewport {
-    fn new(window: Arc<Window>) -> Result<Self> {
-        let renderer = pollster::block_on(Renderer3d::new(window))?;
+    fn new(context: &GpuContext, format: wgpu::TextureFormat) -> Result<Self> {
+        let renderer = pollster::block_on(Renderer3d::offscreen(context, format))?;
         Ok(Self {
             renderer,
             orbit: Orbit::default(),
@@ -301,6 +364,7 @@ impl Viewport {
             objects: Vec::new(),
             cameras: Vec::new(),
             main_camera: None,
+            game_camera: None,
             camera_view: false,
             context_target: None,
             handles: Vec::new(),
@@ -316,15 +380,15 @@ impl Viewport {
             snap: false,
             paused: false,
             step: false,
-            drawn: (None, None),
-            seen: (false, false),
+            targets: (None, None),
+            controls: [false; 4],
+            reset: false,
             focus_game: false,
             frame_times: std::collections::VecDeque::new(),
             drag: None,
             hovered: None,
             flying: false,
             rect: egui::Rect::NOTHING,
-            hidden: false,
             error: String::new(),
         })
     }
@@ -420,6 +484,7 @@ impl Viewport {
         let project = session.project();
         let scene = project.validated_scene()?;
         self.clear_instances();
+        self.game_camera = project.game_camera().ok();
         for (node, matrix) in scene.iter() {
             self.worlds.insert(node.id, *matrix);
             if let (Some(path), Some(_)) =
@@ -478,12 +543,18 @@ impl Viewport {
 
     fn begin_preview(&mut self, session: &ProjectSession) -> Result<()> {
         // Start from the current snapshot, not the last saved file.
-        let runtime = session.project().start_portable_game(session.root())?;
-        let camera = session.project().game_camera()?;
+        let project = session.project();
+        let runtime = project.start_portable_game(session.root())?;
+        let camera = project.game_camera()?;
+        let camera_node = project
+            .cameras
+            .main
+            .and_then(|id| Some((id, project.cameras.components.get(&id)?.fov_degrees)));
         self.preview = Some(Preview {
             runtime,
             last: Instant::now(),
             camera,
+            camera_node,
         });
         Ok(())
     }
@@ -537,12 +608,7 @@ impl Viewport {
         }
     }
 
-    fn advance_preview(
-        &mut self,
-        ui: &egui::Ui,
-        response: &egui::Response,
-        session: &mut ProjectSession,
-    ) -> Result<()> {
+    fn advance_preview(&mut self, session: &mut ProjectSession) -> Result<()> {
         let preview = self
             .preview
             .as_mut()
@@ -557,15 +623,11 @@ impl Viewport {
                 0.0
             };
         }
-        let active = response.has_focus() && ui.input(|input| input.focused);
-        if active && ui.input(|input| input.key_pressed(egui::Key::R)) {
+        if std::mem::take(&mut self.reset) {
             preview.runtime.reset()?;
         }
-        for (slot, key) in [egui::Key::A, egui::Key::D, egui::Key::W, egui::Key::S]
-            .into_iter()
-            .enumerate()
-        {
-            let down = active && ui.input(|input| input.key_down(key));
+        // Held keys are reported by the focused Game tab every frame.
+        for (slot, down) in std::mem::take(&mut self.controls).into_iter().enumerate() {
             preview
                 .runtime
                 .set_control(slot as u16, if down { 1.0 } else { 0.0 })?;
@@ -578,13 +640,34 @@ impl Viewport {
             }
         }
         self.drain_logs(session);
-        let Some(preview) = &self.preview else {
+        let Some(preview) = &mut self.preview else {
             return Ok(());
         };
         for batch in self.batches.values_mut() {
             batch.clear();
         }
+        // The game camera follows its node (and the node's parents).
+        if let Some((node, fov_degrees)) = preview.camera_node {
+            if let Some(matrix) = preview.runtime.game().node_world(node) {
+                let eye = matrix.w_axis.truncate();
+                let direction = -matrix.z_axis.truncate().normalize_or_zero();
+                let camera = Camera3d {
+                    eye: eye.to_array(),
+                    target: (eye + direction).to_array(),
+                    fov_degrees,
+                };
+                if direction != Vec3::ZERO && camera.view_projection(1.0).is_ok() {
+                    preview.camera = camera;
+                }
+            }
+        }
+        let preview = &*preview;
+        // Picking in the Scene view follows the simulated objects.
+        let mut moved = BTreeMap::new();
         for object in preview.runtime.game().render_objects() {
+            if object.node != 0 {
+                moved.insert(object.node, object.matrix);
+            }
             if session.project().empty_nodes.contains(&object.node) {
                 continue;
             }
@@ -607,7 +690,11 @@ impl Viewport {
                 color,
             });
         }
-        ui.ctx().request_repaint_after(Duration::from_millis(16));
+        for (id, matrix, _) in &mut self.objects {
+            if let Some(world) = moved.get(id) {
+                *matrix = *world;
+            }
+        }
         Ok(())
     }
 
@@ -690,33 +777,24 @@ impl Viewport {
         });
     }
 
-    /// Advance and draw one game frame into `response`'s rect; Esc
-    /// releases keyboard focus, a click takes it.
-    fn play_frame(
-        &mut self,
-        ui: &egui::Ui,
-        response: &egui::Response,
-        session: &mut ProjectSession,
-    ) {
+    /// Game tab input (focus, WASD, R) and overlays; the game itself
+    /// advances in [`SceneView::tick`].
+    fn game_frame(&mut self, ui: &egui::Ui, response: &egui::Response) {
         if std::mem::take(&mut self.focus_game) || response.clicked() {
             response.request_focus();
         }
         if response.has_focus() && ui.input(|input| input.key_pressed(egui::Key::Escape)) {
             response.surrender_focus();
         }
-        if let Err(error) = self.advance_preview(ui, response, session) {
-            // Output printed before the failure comes first.
-            self.drain_logs(session);
-            let mut text = error.to_string();
-            let (path, line) = crate::shell::locate(&text);
-            // "game_runtime Fixed: Scripts/a.rhai (node 1): …" → from the path on.
-            if let Some(start) = path.as_deref().and_then(|path| text.find(path)) {
-                text.drain(..start);
+        let active = response.has_focus() && ui.input(|input| input.focused);
+        if active {
+            for (slot, key) in [egui::Key::A, egui::Key::D, egui::Key::W, egui::Key::S]
+                .into_iter()
+                .enumerate()
+            {
+                self.controls[slot] |= ui.input(|input| input.key_down(key));
             }
-            session.log(LogLevel::Error, "script", text.clone(), path, line);
-            self.error = text;
-            self.stop_play(session);
-            return;
+            self.reset |= ui.input(|input| input.key_pressed(egui::Key::R));
         }
         let painter = ui.painter_at(response.rect);
         let mut lines = Vec::new();
@@ -1030,13 +1108,8 @@ impl Viewport {
 }
 
 impl SceneView for Viewport {
-    fn ui(&mut self, ui: &mut egui::Ui, session: &mut ProjectSession) {
+    fn ui(&mut self, ui: &mut egui::Ui, session: &mut ProjectSession, views: &mut ViewTextures) {
         self.sync(session);
-        if std::mem::take(&mut self.hidden) {
-            if let Some(preview) = &mut self.preview {
-                preview.last = Instant::now();
-            }
-        }
         self.toolbar(ui);
         if !self.error.is_empty() {
             ui.colored_label(ui.visuals().error_fg_color, &self.error);
@@ -1046,28 +1119,20 @@ impl SceneView for Viewport {
             ui.available_size().max(egui::vec2(1.0, 1.0)),
             egui::Sense::click_and_drag(),
         );
-        if self.preview.is_some() && self.seen.1 {
-            // The game runs in the Game tab; one GPU view at a time.
-            ui.painter_at(rect).text(
-                rect.center(),
-                egui::Align2::CENTER_CENTER,
-                "Идёт игра — смотрите вкладку «Game»",
-                egui::FontId::proportional(15.0),
-                ui.visuals().weak_text_color(),
-            );
-            return;
-        }
-        self.drawn.0 = Some(rect);
+        views.show(ui, ViewKind::Scene, rect);
         self.rect = rect;
-        if self.preview.is_some() {
-            // No Game tab: the game plays in the Scene view.
-            self.play_frame(ui, &response, session);
-            return;
-        }
         if self.camera_view && self.main_camera.is_some() {
             return;
         }
-        self.shortcuts(ui, &response, session);
+        // While playing the Scene view stays a free editor camera over the
+        // live game; edits would be reverted on Stop, so no gizmo.
+        let playing = self.preview.is_some();
+        if playing {
+            self.drag = None;
+            self.hovered = None;
+        } else {
+            self.shortcuts(ui, &response, session);
+        }
         self.navigate(ui, &response, rect);
         let painter = ui.painter_at(rect);
         let camera = self.orbit.camera();
@@ -1081,7 +1146,11 @@ impl SceneView for Viewport {
             forward: self.orbit.forward(),
             fov_y: camera.fov_degrees.to_radians(),
         };
-        let gizmo = self.gizmo(ui, &response, &view, session);
+        let gizmo = if playing {
+            None
+        } else {
+            self.gizmo(ui, &response, &view, session)
+        };
         let on_axes = response
             .interact_pointer_pos()
             .is_some_and(|point| point.distance(axes_origin(rect)) < 46.0);
@@ -1158,51 +1227,44 @@ impl SceneView for Viewport {
         } else if self.tool == Tool::Hand && response.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
         }
-        if self.drag.is_none() {
-            crate::object_catalog::context_menu(&response, session, self.context_target);
+        if !playing {
+            if self.drag.is_none() {
+                crate::object_catalog::context_menu(&response, session, self.context_target);
+            }
+            crate::object_catalog::delete_key(&response, session);
         }
-        crate::object_catalog::delete_key(&response, session);
         self.view_axes(ui, rect, &painter);
     }
 
-    fn game_ui(&mut self, ui: &mut egui::Ui, session: &mut ProjectSession) {
+    fn game_ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        session: &mut ProjectSession,
+        views: &mut ViewTextures,
+    ) {
         self.sync(session);
-        if std::mem::take(&mut self.hidden) {
-            if let Some(preview) = &mut self.preview {
-                preview.last = Instant::now();
-            }
-        }
         let (rect, response) = ui.allocate_exact_size(
             ui.available_size().max(egui::vec2(1.0, 1.0)),
             egui::Sense::click(),
         );
+        views.show(ui, ViewKind::Game, rect);
         if self.preview.is_some() {
-            self.drawn.1 = Some(rect);
-            self.play_frame(ui, &response, session);
+            self.game_frame(ui, &response);
             return;
         }
-        // Stopped: the main camera's view when the Scene tab is not shown.
-        if self.seen.0 {
-            ui.painter_at(rect).text(
-                rect.center(),
-                egui::Align2::CENTER_CENTER,
-                "▶ Играть (Ctrl+P) запускает игру здесь",
-                egui::FontId::proportional(15.0),
-                ui.visuals().weak_text_color(),
-            );
-            return;
-        }
-        self.drawn.1 = Some(rect);
-        // Without a main camera the game (and this view) uses the editor view.
-        if self.main_camera.is_none() {
-            ui.painter_at(rect).text(
-                rect.left_top() + egui::vec2(8.0, 8.0),
-                egui::Align2::LEFT_TOP,
-                "Нет основной камеры — показан вид редактора",
-                egui::FontId::proportional(13.0),
-                ui.visuals().weak_text_color(),
-            );
-        }
+        // Stopped: the main camera's view (the editor view without one).
+        let hint = if self.main_camera.is_none() {
+            "Нет основной камеры: вид по умолчанию · ▶ Ctrl+P"
+        } else {
+            "▶ Играть: Ctrl+P"
+        };
+        ui.painter_at(rect).text(
+            rect.left_top() + egui::vec2(8.0, 8.0),
+            egui::Align2::LEFT_TOP,
+            hint,
+            egui::FontId::proportional(13.0),
+            egui::Color32::from_white_alpha(170),
+        );
     }
 
     fn play_state(&self) -> PlayState {
@@ -1236,81 +1298,57 @@ impl SceneView for Viewport {
         Ok(())
     }
 
-    fn hidden(&mut self, session: &ProjectSession) {
-        self.sync(session);
-        self.hidden = true;
-    }
-
-    fn device(&self) -> &wgpu::Device {
-        self.renderer.device()
-    }
-    fn queue(&self) -> &wgpu::Queue {
-        self.renderer.queue()
-    }
-    fn format(&self) -> wgpu::TextureFormat {
-        self.renderer.surface_format()
-    }
-    fn size(&self) -> [u32; 2] {
-        self.renderer.size()
-    }
-    fn resize(&mut self, width: u32, height: u32) {
-        self.renderer.resize(width, height);
-    }
-
-    fn render(&mut self, pixels_per_point: f32, overlay: &mut Overlay<'_>) -> Result<bool> {
-        if self.hidden {
-            // Present the UI overlay without drawing stale scene geometry.
-            return self.renderer.render_with_overlay(
-                &[],
-                &self.orbit.camera(),
-                [0, 0, 1, 1],
-                overlay,
-            );
+    fn tick(&mut self, session: &mut ProjectSession) -> Result<()> {
+        if self.preview.is_none() {
+            return Ok(());
         }
-        // One GPU view per frame: the Game tab while playing (or when the
-        // Scene tab is not shown), otherwise the Scene tab.
-        let (scene, game) = std::mem::take(&mut self.drawn);
-        self.seen = (scene.is_some(), game.is_some());
-        let (rect, game_view) = match (scene, game) {
-            (_, Some(rect)) if self.preview.is_some() || scene.is_none() => (rect, true),
-            (Some(rect), _) => (rect, false),
-            _ => {
-                return self.renderer.render_with_overlay(
-                    &[],
-                    &self.orbit.camera(),
-                    [0, 0, 1, 1],
-                    overlay,
-                );
-            }
+        self.sync(session);
+        let Err(error) = self.advance_preview(session) else {
+            return Ok(());
         };
-        let [width, height] = self.renderer.size();
-        let pixel =
-            |value: f32, max: u32| (value * pixels_per_point).round().clamp(0.0, max as f32) as u32;
-        let x = pixel(rect.min.x, width).min(width - 1);
-        let y = pixel(rect.min.y, height).min(height - 1);
-        let right = pixel(rect.max.x, width).max(x + 1);
-        let bottom = pixel(rect.max.y, height).max(y + 1);
+        // Output printed before the failure comes first.
+        self.drain_logs(session);
+        let mut text = error.to_string();
+        let (path, line) = crate::shell::locate(&text);
+        // "game_runtime Fixed: Scripts/a.rhai (node 1): …" → from the path on.
+        if let Some(start) = path.as_deref().and_then(|path| text.find(path)) {
+            text.drain(..start);
+        }
+        session.log(LogLevel::Error, "script", text.clone(), path, line);
+        self.error = text.clone();
+        self.stop_play(session);
+        Err(Error(text))
+    }
+
+    fn render_view(&mut self, kind: ViewKind, size: [u32; 2]) -> Result<&wgpu::TextureView> {
         let mut batches: Vec<_> = self
             .batches
             .iter()
             .map(|(&id, instances)| (id, instances.as_slice()))
             .collect();
-
-        if self.grid && self.preview.is_none() && !self.camera_view && !game_view {
-            batches.push((0, self.grid_instances.as_slice()));
-        }
-        let camera = self.preview.as_ref().map_or_else(
-            || {
-                if self.camera_view || game_view {
-                    self.main_camera.unwrap_or_else(|| self.orbit.camera())
-                } else {
-                    self.orbit.camera()
+        let editor = self.orbit.camera();
+        let main = self.main_camera.unwrap_or(editor);
+        let camera = match kind {
+            ViewKind::Scene if self.camera_view && self.main_camera.is_some() => main,
+            ViewKind::Scene => {
+                if self.grid {
+                    batches.push((0, self.grid_instances.as_slice()));
                 }
-            },
-            |preview| preview.camera,
-        );
-        self.renderer
-            .render_with_overlay(&batches, &camera, [x, y, right - x, bottom - y], overlay)
+                editor
+            }
+            ViewKind::Game => self
+                .preview
+                .as_ref()
+                .map(|preview| preview.camera)
+                .or(self.game_camera)
+                .unwrap_or(main),
+        };
+        let target = match kind {
+            ViewKind::Scene => &mut self.targets.0,
+            ViewKind::Game => &mut self.targets.1,
+        };
+        self.renderer.render_to(target, size, &batches, &camera)?;
+        Ok(target.as_ref().expect("rendered target").view())
     }
 }
 

@@ -171,16 +171,11 @@ impl Behaviors {
         let engine = engine_with(Some(log.clone()));
         let mut instances = Vec::new();
         for source in sources {
-            if scene
-                .document()
-                .nodes
+            if instances
                 .iter()
-                .any(|node| node.parent == Some(source.node))
-                || instances
-                    .iter()
-                    .any(|instance: &Instance| instance.node == source.node)
+                .any(|instance: &Instance| instance.node == source.node)
             {
-                return Err(Error("script requires a unique leaf node".into()));
+                return Err(Error("one script per node".into()));
             }
             let authored = scene.world_matrix(source.node)?;
             let (ast, has_start) = compile(&engine, &source.source)

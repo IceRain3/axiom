@@ -5,9 +5,11 @@ use crate::shell::{
     PreparedDeletion, ProjectSession, UiDriver, PROJECT_ROLE, UI_REQUIREMENTS, UI_REVISION, UI_ROLE,
 };
 use crate::system_builder::{BuildJob, BuilderDriver, BUILDER_ROLE};
-use crate::system_scene::{Overlay, PlayCommand, PlayState, SceneDriver, SceneView, SCENE_ROLE};
+use crate::system_scene::{
+    PlayCommand, PlayState, SceneDriver, SceneView, ViewKind, ViewTextures, SCENE_ROLE,
+};
 use axiom_core::{Application, Error, Plugin, PluginContext, Provider, Result};
-use axiom_render::gpu::WindowSurface;
+use axiom_render::gpu::{GpuContext, WindowSurface};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -84,6 +86,7 @@ fn run(app: &mut Application) -> Result<()> {
         settings_window: None,
         object_window: None,
         tool_windows: BTreeMap::new(),
+        scene: None,
         object_catalog: None,
         control,
         last: Instant::now(),
@@ -232,7 +235,7 @@ impl Menu {
         &mut self,
         ctx: &egui::Context,
         session: &mut ProjectSession,
-        canvas: &mut Canvas,
+        canvas: &mut Canvas<'_>,
         panels: &mut Panels,
         builder: Option<BuilderDriver>,
     ) {
@@ -361,11 +364,7 @@ impl Menu {
                 ui.label(&self.status);
             });
         });
-        let frame = if matches!(canvas, Canvas::Scene(_)) {
-            egui::Frame::NONE
-        } else {
-            egui::Frame::central_panel(&ctx.style()).inner_margin(0.0)
-        };
+        let frame = egui::Frame::central_panel(&ctx.style()).inner_margin(0.0);
         egui::CentralPanel::default().frame(frame).show(ctx, |ui| {
             panels.workspace.show(ui, session, canvas);
         });
@@ -472,13 +471,13 @@ impl Menu {
         &mut self,
         ui: &mut egui::Ui,
         session: &mut ProjectSession,
-        canvas: &mut Canvas,
+        canvas: &mut Canvas<'_>,
         panels: &mut Panels,
     ) {
-        let Canvas::Scene(view) = canvas else {
+        if canvas.view.is_none() {
             return;
-        };
-        let state = view.play_state();
+        }
+        let state = canvas.play_state();
         let width = 3.0 * 30.0;
         let center = ui.max_rect().center().x;
         let space = center - width / 2.0 - ui.cursor().min.x;
@@ -536,11 +535,11 @@ impl Menu {
     fn play(
         &mut self,
         session: &mut ProjectSession,
-        canvas: &mut Canvas,
+        canvas: &mut Canvas<'_>,
         panels: &mut Panels,
         command: PlayCommand,
     ) {
-        let Canvas::Scene(view) = canvas else {
+        let Some(view) = canvas.view.as_deref_mut() else {
             return;
         };
         let was = view.play_state();
@@ -575,7 +574,7 @@ impl Menu {
         &mut self,
         ctx: &egui::Context,
         session: &mut ProjectSession,
-        canvas: &mut Canvas,
+        canvas: &mut Canvas<'_>,
         panels: &mut Panels,
     ) {
         if typing(ctx) {
@@ -608,8 +607,7 @@ impl Menu {
         } else if pause {
             Some(PlayCommand::Pause)
         } else if play {
-            let playing =
-                matches!(canvas, Canvas::Scene(view) if view.play_state() != PlayState::Stopped);
+            let playing = canvas.play_state() != PlayState::Stopped;
             Some(if playing {
                 PlayCommand::Stop
             } else {
@@ -992,50 +990,18 @@ pub(crate) fn toggle(ui: &mut egui::Ui, enabled: &mut bool) -> egui::Response {
     response
 }
 
-enum Canvas {
-    Plain(WindowSurface),
-    Scene(Box<dyn SceneView>),
+/// What a window's UI can reach while it is drawn: the shared scene
+/// provider (Scene and Game tabs) and that window's view textures.
+struct Canvas<'a> {
+    view: Option<&'a mut (dyn SceneView + 'static)>,
+    textures: &'a mut ViewTextures,
 }
 
-impl Canvas {
-    fn device(&self) -> &wgpu::Device {
-        match self {
-            Self::Plain(surface) => surface.device(),
-            Self::Scene(view) => view.device(),
-        }
-    }
-    fn queue(&self) -> &wgpu::Queue {
-        match self {
-            Self::Plain(surface) => surface.queue(),
-            Self::Scene(view) => view.queue(),
-        }
-    }
-    fn format(&self) -> wgpu::TextureFormat {
-        match self {
-            Self::Plain(surface) => surface.format(),
-            Self::Scene(view) => view.format(),
-        }
-    }
-    fn size(&self) -> [u32; 2] {
-        match self {
-            Self::Plain(surface) => surface.size(),
-            Self::Scene(view) => view.size(),
-        }
-    }
-    fn resize(&mut self, width: u32, height: u32) {
-        match self {
-            Self::Plain(surface) => surface.resize(width, height),
-            Self::Scene(view) => view.resize(width, height),
-        }
-    }
-    fn render(&mut self, pixels_per_point: f32, overlay: &mut Overlay<'_>) -> Result<bool> {
-        match self {
-            Self::Plain(surface) => surface.paint(|device, queue, encoder, view| {
-                overlay(device, queue, encoder, view);
-                Ok(())
-            }),
-            Self::Scene(view) => view.render(pixels_per_point, overlay),
-        }
+impl Canvas<'_> {
+    fn play_state(&self) -> PlayState {
+        self.view
+            .as_deref()
+            .map_or(PlayState::Stopped, |view| view.play_state())
     }
 }
 
@@ -1047,7 +1013,10 @@ fn earliest_repaint(previous: Option<Instant>, when: Instant) -> Instant {
 /// and repaint deadline. The authoring services remain shared by the host.
 struct NativeUiWindow {
     painter: egui_wgpu::Renderer,
-    canvas: Canvas,
+    surface: WindowSurface,
+    textures: ViewTextures,
+    /// Kept alive for the placeholder view textures.
+    _placeholder: wgpu::TextureView,
     input: egui_winit::State,
     context: egui::Context,
     window: Arc<Window>,
@@ -1062,23 +1031,18 @@ impl NativeUiWindow {
         attributes: WindowAttributes,
         dark: bool,
         zoom: f32,
-        scene: Option<SceneDriver>,
+        gpu: Option<&GpuContext>,
     ) -> Result<Self> {
         let window = Arc::new(
             event_loop
                 .create_window(attributes)
                 .map_err(|error| Error(error.to_string()))?,
         );
-        let canvas = if let Some(driver) = scene {
-            match (driver.create)(window.clone()) {
-                Ok(view) => Canvas::Scene(view),
-                Err(error) => {
-                    eprintln!("Scene View unavailable: {error}");
-                    Canvas::Plain(pollster::block_on(WindowSurface::new(window.clone()))?)
-                }
-            }
-        } else {
-            Canvas::Plain(pollster::block_on(WindowSurface::new(window.clone()))?)
+        // Every window shares one device so the Scene and Game textures can
+        // be shown in any of them.
+        let surface = match gpu {
+            Some(gpu) => WindowSurface::shared(gpu, window.clone())?,
+            None => pollster::block_on(WindowSurface::new(window.clone()))?,
         };
         let context = egui::Context::default();
         let id = window.id();
@@ -1102,11 +1066,41 @@ impl NativeUiWindow {
             window.theme(),
             None,
         );
-        let painter = egui_wgpu::Renderer::new(canvas.device(), canvas.format(), None, 1, false);
+        let mut painter =
+            egui_wgpu::Renderer::new(surface.device(), surface.format(), None, 1, false);
+        let placeholder = surface
+            .device()
+            .create_texture(&wgpu::TextureDescriptor {
+                label: Some("AXIOM view placeholder"),
+                size: wgpu::Extent3d {
+                    width: 1,
+                    height: 1,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8UnormSrgb,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            })
+            .create_view(&Default::default());
+        let textures = ViewTextures::new([ViewKind::Scene, ViewKind::Game].map(|kind| {
+            (
+                kind,
+                painter.register_native_texture(
+                    surface.device(),
+                    &placeholder,
+                    wgpu::FilterMode::Linear,
+                ),
+            )
+        }));
         window.request_redraw();
         Ok(Self {
             painter,
-            canvas,
+            surface,
+            textures,
+            _placeholder: placeholder,
             input,
             context,
             window,
@@ -1125,7 +1119,12 @@ impl NativeUiWindow {
         self.window.request_redraw();
     }
 
-    fn draw(&mut self, mut ui: impl FnMut(&egui::Context, &mut Canvas)) -> Result<()> {
+    /// Run the UI, render the Scene/Game views it showed, then paint.
+    fn draw(
+        &mut self,
+        mut scene: Option<&mut Box<dyn SceneView>>,
+        mut ui: impl FnMut(&egui::Context, &mut Canvas<'_>),
+    ) -> Result<()> {
         let window = &self.window;
         if window.inner_size().width == 0 || window.inner_size().height == 0 {
             self.repaint = None;
@@ -1133,51 +1132,67 @@ impl NativeUiWindow {
         }
         let input = &mut self.input;
         let painter = &mut self.painter;
-        let canvas = &mut self.canvas;
+        let surface = &mut self.surface;
+        let textures = &mut self.textures;
         let context = &self.context;
-        let output = context.run(input.take_egui_input(window), |ctx| ui(ctx, canvas));
+        let output = context.run(input.take_egui_input(window), |ctx| {
+            let mut canvas = Canvas {
+                view: scene.as_mut().map(|view| &mut ***view),
+                textures: &mut *textures,
+            };
+            ui(ctx, &mut canvas)
+        });
         input.handle_platform_output(window, output.platform_output);
         let repaint = output
             .viewport_output
             .get(&egui::ViewportId::ROOT)
             .and_then(|viewport| Instant::now().checked_add(viewport.repaint_delay));
+        // Render the views this window shows before its UI samples them.
+        let mut view_error = None;
+        for (kind, size) in textures.take_requests() {
+            let (Some(view), Some(id)) = (scene.as_mut(), textures.id(kind)) else {
+                continue;
+            };
+            match view.render_view(kind, size) {
+                Ok(target) => painter.update_egui_texture_from_wgpu_texture(
+                    surface.device(),
+                    target,
+                    wgpu::FilterMode::Linear,
+                    id,
+                ),
+                Err(error) => view_error = Some(error),
+            }
+        }
         let jobs = context.tessellate(output.shapes, output.pixels_per_point);
         let screen = egui_wgpu::ScreenDescriptor {
-            size_in_pixels: canvas.size(),
+            size_in_pixels: surface.size(),
             pixels_per_point: output.pixels_per_point,
         };
         // Apply texture updates before acquiring the surface, even on a skipped
         // frame. The next frame can reuse the same font atlas.
         for (id, delta) in &output.textures_delta.set {
-            painter.update_texture(canvas.device(), canvas.queue(), *id, delta);
+            painter.update_texture(surface.device(), surface.queue(), *id, delta);
         }
-        let scene = matches!(canvas, Canvas::Scene(_));
-        let presented = canvas.render(
-            output.pixels_per_point,
-            &mut |device, queue, encoder, view| {
-                let extra = painter.update_buffers(device, queue, encoder, &jobs, &screen);
-                queue.submit(extra);
-                let pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("AXIOM system UI"),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view,
-                        resolve_target: None,
-                        ops: wgpu::Operations {
-                            load: if scene {
-                                wgpu::LoadOp::Load
-                            } else {
-                                wgpu::LoadOp::Clear(wgpu::Color::BLACK)
-                            },
-                            store: wgpu::StoreOp::Store,
-                        },
-                    })],
-                    depth_stencil_attachment: None,
-                    timestamp_writes: None,
-                    occlusion_query_set: None,
-                });
-                painter.render(&mut pass.forget_lifetime(), &jobs, &screen);
-            },
-        )?;
+        let presented = surface.paint(|device, queue, encoder, view| {
+            let extra = painter.update_buffers(device, queue, encoder, &jobs, &screen);
+            queue.submit(extra);
+            let pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("AXIOM system UI"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+            painter.render(&mut pass.forget_lifetime(), &jobs, &screen);
+            Ok(())
+        })?;
         for id in &output.textures_delta.free {
             painter.free_texture(id);
         }
@@ -1186,7 +1201,10 @@ impl NativeUiWindow {
         } else {
             Some(Instant::now() + Duration::from_millis(32))
         };
-        Ok(())
+        match view_error {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
     }
 
     fn cursor_point(&self) -> Option<egui::Pos2> {
@@ -1205,7 +1223,7 @@ impl NativeUiWindow {
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. }
         ) {
             let size = self.window.inner_size();
-            self.canvas.resize(size.width, size.height);
+            self.surface.resize(size.width, size.height);
             self.window.request_redraw();
         } else if response.repaint {
             self.window.request_redraw();
@@ -1237,14 +1255,14 @@ struct Panels {
 }
 
 impl Panels {
-    fn tool_ui(&mut self, tab: EditorTab, ui: &mut egui::Ui, _session: &mut ProjectSession) {
-        match tab {
-            EditorTab::Hierarchy => crate::wasm_panels::hierarchy_tab(ui),
-            EditorTab::Inspector => crate::wasm_panels::inspector_tab(ui),
-            EditorTab::Explorer => crate::wasm_panels::explorer_tab(ui),
-            EditorTab::Console => crate::wasm_panels::console_tab(ui),
-            EditorTab::Scene | EditorTab::Game => {}
-        }
+    fn tool_ui(
+        &mut self,
+        tab: EditorTab,
+        ui: &mut egui::Ui,
+        session: &mut ProjectSession,
+        canvas: &mut Canvas<'_>,
+    ) {
+        docking::tab_ui(tab, ui, session, canvas);
     }
 }
 
@@ -1335,6 +1353,8 @@ struct Desktop<'a> {
     settings_window: Option<NativeUiWindow>,
     object_window: Option<NativeUiWindow>,
     tool_windows: BTreeMap<EditorTab, NativeUiWindow>,
+    /// The Scene/Game provider, shared by every window on one GPU device.
+    scene: Option<Box<dyn SceneView>>,
     object_catalog: Option<ObjectCatalog>,
     control: Option<crate::control::Control>,
     last: Instant,
@@ -1344,12 +1364,16 @@ struct Desktop<'a> {
 }
 
 impl Desktop<'_> {
+    /// The main window's GPU device, shared by all other windows.
+    fn gpu(&self) -> Option<GpuContext> {
+        self.main_window
+            .as_ref()
+            .map(|main| main.surface.context().clone())
+    }
+
     /// Stop a running game (its edits are reverted).
     fn stop_play(&mut self) {
-        let Some(main) = &mut self.main_window else {
-            return;
-        };
-        let Canvas::Scene(view) = &mut main.canvas else {
+        let Some(view) = &mut self.scene else {
             return;
         };
         if view.play_state() == PlayState::Stopped {
@@ -1364,6 +1388,30 @@ impl Desktop<'_> {
             let _ = view.play(session, PlayCommand::Stop);
         }
         self.panels.workspace.focus(EditorTab::Scene);
+    }
+
+    /// Keep a running game's views moving and bring raised tabs forward.
+    fn after_main_frame(&mut self) {
+        let playing = self
+            .scene
+            .as_ref()
+            .is_some_and(|view| view.play_state() != PlayState::Stopped);
+        if playing {
+            if let Some(main) = &self.main_window {
+                main.window.request_redraw();
+            }
+            for tab in [EditorTab::Scene, EditorTab::Game] {
+                if let Some(window) = self.tool_windows.get(&tab) {
+                    window.window.request_redraw();
+                }
+            }
+        }
+        if let Some(tab) = self.panels.workspace.take_raise() {
+            if let Some(window) = self.tool_windows.get(&tab) {
+                window.window.focus_window();
+                window.window.request_redraw();
+            }
+        }
     }
 
     fn redraw_authoring(&self) {
@@ -1393,13 +1441,14 @@ impl Desktop<'_> {
                     point.y.saturating_sub(24),
                 ));
             }
+            let gpu = self.gpu();
             match NativeUiWindow::new(
                 event_loop,
                 &self.proxy,
                 attributes,
                 self.ui.dark,
                 self.ui.zoom,
-                None,
+                gpu.as_ref(),
             ) {
                 Ok(window) => {
                     self.tool_windows.insert(tab, window);
@@ -1437,7 +1486,7 @@ impl Desktop<'_> {
         if let Some(window) = self.tool_windows.get_mut(&tab) {
             let panels = &mut self.panels;
             let cursor = window.cursor_point();
-            window.draw(|ctx, _| {
+            window.draw(self.scene.as_mut(), |ctx, canvas| {
                 egui::TopBottomPanel::top("native_tool_tab").show(ctx, |ui| {
                     let response =
                         ui.add(egui::Label::new(tab.title()).sense(egui::Sense::click_and_drag()));
@@ -1452,9 +1501,11 @@ impl Desktop<'_> {
                             cursor.or_else(|| ctx.input(|input| input.pointer.interact_pos()));
                     }
                 });
-                egui::CentralPanel::default().show(ctx, |ui| {
-                    panels.tool_ui(tab, ui, session);
-                });
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::central_panel(&ctx.style()).inner_margin(0.0))
+                    .show(ctx, |ui| {
+                        panels.tool_ui(tab, ui, session, canvas);
+                    });
             })?;
             let point = drop_at.and_then(|point| desktop_point(window, point));
             if let Some(point) =
@@ -1506,6 +1557,7 @@ impl Desktop<'_> {
             return;
         }
         if self.settings_window.is_none() {
+            let gpu = self.gpu();
             let result = NativeUiWindow::new(
                 event_loop,
                 &self.proxy,
@@ -1516,7 +1568,7 @@ impl Desktop<'_> {
                     .with_resizable(true),
                 self.ui.dark,
                 self.ui.zoom,
-                None,
+                gpu.as_ref(),
             );
             match result {
                 Ok(window) => self.settings_window = Some(window),
@@ -1540,6 +1592,7 @@ impl Desktop<'_> {
             window.window.request_redraw();
             return;
         }
+        let gpu = self.gpu();
         match NativeUiWindow::new(
             event_loop,
             &self.proxy,
@@ -1550,7 +1603,7 @@ impl Desktop<'_> {
                 .with_resizable(true),
             self.ui.dark,
             self.ui.zoom,
-            None,
+            gpu.as_ref(),
         ) {
             Ok(window) => self.object_window = Some(window),
             Err(error) => {
@@ -1576,6 +1629,15 @@ impl Desktop<'_> {
             .get_pair_mut::<ProjectSession, PluginSettings>()
             .ok_or_else(|| Error("missing authoring services".into()))?;
         let previous = session_stamp(session);
+        // The game advances once per main-window frame, whichever tabs
+        // (or windows) show it.
+        if !settings && !object {
+            if let Some(scene) = &mut self.scene {
+                if scene.tick(session).is_err() {
+                    self.panels.workspace.focus(EditorTab::Console);
+                }
+            }
+        }
         if self.ui.status != self.ui.logged_status {
             self.ui.logged_status = self.ui.status.clone();
             // The viewport logs play events itself; skip the echo.
@@ -1630,7 +1692,7 @@ impl Desktop<'_> {
             if let (Some(window), Some(catalog)) =
                 (&mut self.object_window, &mut self.object_catalog)
             {
-                window.draw(|ctx, _| {
+                window.draw(None, |ctx, _| {
                     close |= catalog.ui(ctx, session);
                 })?;
             }
@@ -1643,12 +1705,14 @@ impl Desktop<'_> {
         } else if settings {
             if let Some(window) = &mut self.settings_window {
                 let wasm = &mut self.panels.wasm;
-                window.draw(|ctx, _| ui.settings_ui(ctx, plugins, wasm))?;
+                window.draw(None, |ctx, _| ui.settings_ui(ctx, plugins, wasm))?;
             }
         } else if let Some(window) = &mut self.main_window {
             let panels = &mut self.panels;
             let builder = self.builder;
-            window.draw(|ctx, canvas| ui.ui(ctx, session, canvas, panels, builder))?;
+            window.draw(self.scene.as_mut(), |ctx, canvas| {
+                ui.ui(ctx, session, canvas, panels, builder)
+            })?;
             if let Some(mode) = ui.pending_dialog.take() {
                 let _ = self.proxy.send_event(UiEvent::ProjectDialog(mode));
             }
@@ -1667,6 +1731,9 @@ impl Desktop<'_> {
         let requested = apply_file_requests(session, &mut self.ui);
         if deleted || requested || previous != session_stamp(session) {
             self.redraw_authoring();
+        }
+        if !settings && !object {
+            self.after_main_frame();
         }
         if let Some(path) = self.ui.open_now.take() {
             let _ = self.proxy.send_event(UiEvent::OpenScene(path));
@@ -1736,9 +1803,10 @@ impl ApplicationHandler<UiEvent> for Desktop<'_> {
                 self.redraw_authoring();
             }
             UiEvent::Save { exit } => {
-                let playing = self.main_window.as_ref().is_some_and(|main| {
-                    matches!(&main.canvas, Canvas::Scene(view) if view.play_state() != PlayState::Stopped)
-                });
+                let playing = self
+                    .scene
+                    .as_ref()
+                    .is_some_and(|view| view.play_state() != PlayState::Stopped);
                 let engine = self.app.engine_mut();
                 let exported = crate::wasm_panels::export_data(engine);
                 let mut saved = false;
@@ -1863,9 +1931,18 @@ impl ApplicationHandler<UiEvent> for Desktop<'_> {
                 .with_min_inner_size(LogicalSize::new(640.0, 400.0)),
             self.ui.dark,
             self.ui.zoom,
-            self.app.engine().services().get::<SceneDriver>().copied(),
+            None,
         ) {
             Ok(window) => {
+                // The Scene/Game provider renders on the main window's device.
+                if let Some(driver) = self.app.engine().services().get::<SceneDriver>().copied() {
+                    match (driver.create)(window.surface.context(), window.surface.format()) {
+                        Ok(view) => self.scene = Some(view),
+                        Err(error) => {
+                            self.ui.status = format!("Scene View недоступен: {error}");
+                        }
+                    }
+                }
                 self.main_window = Some(window);
                 self.last = Instant::now();
                 self.sync_settings_window(event_loop);
@@ -1887,6 +1964,7 @@ impl ApplicationHandler<UiEvent> for Desktop<'_> {
         }
         self.object_window = None;
         self.settings_window = None;
+        self.scene = None;
         self.main_window = None;
     }
 

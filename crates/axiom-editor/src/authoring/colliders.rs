@@ -51,13 +51,6 @@ pub(crate) fn add_reason(session: &ProjectSession, id: u32) -> Option<&'static s
     } else if project.cameras.components.contains_key(&id) {
         Some("Camera objects do not support colliders yet.")
     } else if project
-        .scene
-        .nodes
-        .iter()
-        .any(|node| node.parent == Some(id))
-    {
-        Some("Colliders currently require a leaf object.")
-    } else if project
         .rules
         .as_ref()
         .is_some_and(|rules| rules.pickups.contains(&id))

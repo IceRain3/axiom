@@ -1,5 +1,6 @@
 //! Instanced indexed mesh rendering with depth testing and directional lighting.
 use crate::gpu::surface::GpuSurface;
+pub use crate::gpu::GpuContext;
 mod environment;
 mod post;
 mod shadow;
@@ -180,12 +181,16 @@ fn cube() -> (Vec<Vertex>, Vec<u16>) {
 }
 
 fn depth(gpu: &GpuSurface) -> wgpu::TextureView {
-    gpu.device
+    depth_texture(&gpu.device, [gpu.config.width, gpu.config.height])
+}
+
+fn depth_texture(device: &wgpu::Device, [width, height]: [u32; 2]) -> wgpu::TextureView {
+    device
         .create_texture(&wgpu::TextureDescriptor {
             label: Some("Axiom depth"),
             size: wgpu::Extent3d {
-                width: gpu.config.width,
-                height: gpu.config.height,
+                width,
+                height,
                 depth_or_array_layers: 1,
             },
             mip_level_count: 1,
@@ -572,17 +577,60 @@ pub struct Renderer3d {
     extensions: Vec<Box<ExtensionEncoder>>,
 }
 
+/// An offscreen view (e.g. an editor Scene or Game tab): color texture
+/// that windows can sample, with its own depth and post-processing buffers.
+pub struct RenderTarget {
+    size: [u32; 2],
+    texture: wgpu::Texture,
+    view: wgpu::TextureView,
+    depth: wgpu::TextureView,
+    post: Option<PostProcess>,
+}
+
+impl RenderTarget {
+    /// Color result in the renderer's format, usable as a texture binding.
+    pub fn view(&self) -> &wgpu::TextureView {
+        &self.view
+    }
+
+    pub fn size(&self) -> [u32; 2] {
+        self.size
+    }
+
+    pub fn texture(&self) -> &wgpu::Texture {
+        &self.texture
+    }
+}
+
+/// Where a frame is encoded.
+struct FrameTarget<'a> {
+    view: &'a wgpu::TextureView,
+    depth: &'a wgpu::TextureView,
+    post: Option<&'a mut PostProcess>,
+    size: [u32; 2],
+    viewport: [u32; 4],
+}
+
 impl Renderer3d {
     pub async fn new(window: Arc<Window>) -> Result<Self> {
-        Self::new_inner(window, None).await
+        Self::new_inner(GpuSurface::new(window).await?, None).await
     }
 
     pub async fn new_with_asset(window: Arc<Window>, asset: &Asset) -> Result<Self> {
-        Self::new_inner(window, Some(asset)).await
+        Self::new_inner(GpuSurface::new(window).await?, Some(asset)).await
     }
 
-    async fn new_inner(window: Arc<Window>, asset: Option<&Asset>) -> Result<Self> {
-        let gpu = GpuSurface::new(window).await?;
+    /// A renderer without a window that draws only into [`RenderTarget`]s
+    /// of `format`, on a device shared with the host's windows.
+    pub async fn offscreen(context: &GpuContext, format: wgpu::TextureFormat) -> Result<Self> {
+        Self::new_inner(GpuSurface::headless(context, format), None).await
+    }
+
+    pub fn context(&self) -> &GpuContext {
+        &self.gpu.context
+    }
+
+    async fn new_inner(gpu: GpuSurface, asset: Option<&Asset>) -> Result<Self> {
         let device = &gpu.device;
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Axiom 3D shader"),
@@ -1095,18 +1143,102 @@ impl Renderer3d {
         viewport: [u32; 4],
         overlay: impl FnOnce(&wgpu::Device, &wgpu::Queue, &mut wgpu::CommandEncoder, &wgpu::TextureView),
     ) -> Result<bool> {
-        let config = FrameConfig::new(self.shadows.enabled, self.post_settings);
-        if self.frame_plan.config() != config {
-            self.frame_plan = FramePlan::with_extensions(config, &self.extension_specs)?;
-        }
+        let size = [self.gpu.config.width, self.gpu.config.height];
         let [x, y, width, height] = viewport;
         if width == 0
             || height == 0
-            || x.saturating_add(width) > self.gpu.config.width
-            || y.saturating_add(height) > self.gpu.config.height
+            || x.saturating_add(width) > size[0]
+            || y.saturating_add(height) > size[1]
         {
             return Err(Error("invalid render viewport".into()));
         }
+        self.validate_batches(batches)?;
+        let start = Instant::now();
+        let Some(output) = self.gpu.acquire()? else {
+            return Ok(false);
+        };
+        let acquire_ms = start.elapsed().as_secs_f64() * 1000.0;
+        let view = output.texture.create_view(&Default::default());
+        let depth = self.depth.clone();
+        let mut post = self.post.take();
+        if self.post_settings.enabled && post.is_none() {
+            post = Some(PostProcess::new(&self.gpu.device, self.gpu.config.format));
+        }
+        let result = self.encode_frame(
+            FrameTarget {
+                view: &view,
+                depth: &depth,
+                post: post.as_mut(),
+                size,
+                viewport,
+            },
+            batches,
+            camera,
+            acquire_ms,
+            Some(overlay),
+        );
+        self.post = post;
+        result?;
+        output.present();
+        Ok(true)
+    }
+
+    /// Render into an offscreen target of `size` pixels, (re)creating it
+    /// when the size changes. The result stays in `target.view()`.
+    pub fn render_to(
+        &mut self,
+        target: &mut Option<RenderTarget>,
+        size: [u32; 2],
+        batches: &[(u32, &[Instance3d])],
+        camera: &Camera3d,
+    ) -> Result<()> {
+        let size = [size[0].clamp(1, 8192), size[1].clamp(1, 8192)];
+        self.validate_batches(batches)?;
+        if target.as_ref().is_none_or(|target| target.size != size) {
+            let texture = self.gpu.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("Axiom view target"),
+                size: wgpu::Extent3d {
+                    width: size[0],
+                    height: size[1],
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: self.gpu.config.format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING
+                    | wgpu::TextureUsages::COPY_SRC,
+                view_formats: &[],
+            });
+            *target = Some(RenderTarget {
+                size,
+                view: texture.create_view(&Default::default()),
+                texture,
+                depth: depth_texture(&self.gpu.device, size),
+                post: target.take().and_then(|target| target.post),
+            });
+        }
+        let target = target.as_mut().expect("render target");
+        if self.post_settings.enabled && target.post.is_none() {
+            target.post = Some(PostProcess::new(&self.gpu.device, self.gpu.config.format));
+        }
+        self.encode_frame(
+            FrameTarget {
+                view: &target.view,
+                depth: &target.depth,
+                post: target.post.as_mut(),
+                size,
+                viewport: [0, 0, size[0], size[1]],
+            },
+            batches,
+            camera,
+            0.0,
+            None::<fn(&wgpu::Device, &wgpu::Queue, &mut wgpu::CommandEncoder, &wgpu::TextureView)>,
+        )
+    }
+
+    fn validate_batches(&self, batches: &[(u32, &[Instance3d])]) -> Result<()> {
         let mut total = 0usize;
         for &(id, instances) in batches {
             if self.meshes.get(id).is_none() {
@@ -1117,16 +1249,37 @@ impl Renderer3d {
         if total > MAX_ENTITIES {
             return Err(Error("mesh instance limit exceeded".into()));
         }
+        Ok(())
+    }
+
+    fn encode_frame(
+        &mut self,
+        target: FrameTarget<'_>,
+        batches: &[(u32, &[Instance3d])],
+        camera: &Camera3d,
+        acquire_ms: f64,
+        overlay: Option<
+            impl FnOnce(&wgpu::Device, &wgpu::Queue, &mut wgpu::CommandEncoder, &wgpu::TextureView),
+        >,
+    ) -> Result<()> {
+        let FrameTarget {
+            view,
+            depth,
+            post: mut post_target,
+            size,
+            viewport,
+        } = target;
+        let config = FrameConfig::new(self.shadows.enabled, self.post_settings);
+        if self.frame_plan.config() != config {
+            self.frame_plan = FramePlan::with_extensions(config, &self.extension_specs)?;
+        }
+        let [x, y, width, height] = viewport;
+        let total: usize = batches.iter().map(|(_, instances)| instances.len()).sum();
         let aspect = width as f32 / height as f32;
         let view_projection = camera.view_projection(aspect)?;
         if let Some(timer) = &mut self.timer {
             timer.poll(&self.gpu.device);
         }
-        let start = Instant::now();
-        let Some(output) = self.gpu.acquire()? else {
-            return Ok(false);
-        };
-        let acquire_ms = start.elapsed().as_secs_f64() * 1000.0;
         let start = Instant::now();
         let frustum = Frustum::new(view_projection);
         self.visible.clear();
@@ -1215,20 +1368,15 @@ impl Renderer3d {
             }
         }
         let measure = self.timer.as_ref().is_some_and(GpuTimer::ready);
-        let view = output.texture.create_view(&Default::default());
         if self.post_settings.enabled {
-            let post = self
-                .post
-                .get_or_insert_with(|| PostProcess::new(&self.gpu.device, self.gpu.config.format));
-            post.prepare(
-                &self.gpu.device,
-                &self.gpu.queue,
-                [self.gpu.config.width, self.gpu.config.height],
-                self.post_settings,
-            );
+            if let Some(post) = post_target.as_deref_mut() {
+                post.prepare(&self.gpu.device, &self.gpu.queue, size, self.post_settings);
+            }
         }
-        let post = self.post.as_ref().filter(|_| self.post_settings.enabled);
-        let color_view = post.map_or(&view, PostProcess::scene_view);
+        let post = post_target
+            .as_deref()
+            .filter(|_| self.post_settings.enabled);
+        let color_view = post.map_or(view, PostProcess::scene_view);
         let mut encoder = self
             .gpu
             .device
@@ -1238,7 +1386,7 @@ impl Renderer3d {
         let mut shadow_draw_calls = 0;
         let mut post_draw_calls = 0;
         let mut extension_passes = 0;
-        let mut overlay = Some(overlay);
+        let mut overlay = overlay;
         for &kind in self.frame_plan.passes() {
             match kind {
                 FramePass::Shadow => {
@@ -1269,7 +1417,7 @@ impl Renderer3d {
                             })],
                             depth_stencil_attachment: Some(
                                 wgpu::RenderPassDepthStencilAttachment {
-                                    view: &self.depth,
+                                    view: depth,
                                     depth_ops: Some(wgpu::Operations {
                                         load: wgpu::LoadOp::Clear(1.0),
                                         store: wgpu::StoreOp::Discard,
@@ -1324,7 +1472,7 @@ impl Renderer3d {
                 | FramePass::Composite => {
                     post.expect("compiled HDR pass").encode_pass(
                         &mut encoder,
-                        &view,
+                        view,
                         kind,
                         config.bloom,
                     );
@@ -1335,7 +1483,7 @@ impl Renderer3d {
                     let (target, format) = if scene && post.is_some() {
                         (color_view, HDR_FORMAT)
                     } else {
-                        (&view, self.gpu.config.format)
+                        (view, self.gpu.config.format)
                     };
                     (self.extensions[index])(RenderExtensionContext {
                         device: &self.gpu.device,
@@ -1343,19 +1491,16 @@ impl Renderer3d {
                         encoder: &mut encoder,
                         target,
                         format,
-                        size: [self.gpu.config.width, self.gpu.config.height],
+                        size,
                         viewport,
                         camera,
                     })?;
                     extension_passes += 1;
                 }
                 FramePass::Overlay => {
-                    overlay.take().expect("single overlay boundary")(
-                        &self.gpu.device,
-                        &self.gpu.queue,
-                        &mut encoder,
-                        &view,
-                    );
+                    if let Some(overlay) = overlay.take() {
+                        overlay(&self.gpu.device, &self.gpu.queue, &mut encoder, view);
+                    }
                 }
             }
         }
@@ -1363,7 +1508,6 @@ impl Renderer3d {
         if let Some(timer) = self.timer.as_mut().filter(|_| measure) {
             timer.map();
         }
-        output.present();
         self.stats = RenderStats {
             submitted: total,
             visible: visible_count,
@@ -1382,7 +1526,7 @@ impl Renderer3d {
             encode_submit_ms: encode_start.elapsed().as_secs_f64() * 1000.0,
             gpu_pass_ms: self.timer.as_ref().and_then(GpuTimer::latest),
         };
-        Ok(true)
+        Ok(())
     }
 }
 
@@ -1390,6 +1534,86 @@ impl Renderer3d {
 mod tests {
     use super::*;
     use glam::Vec3;
+
+    fn read_pixel(context: &GpuContext, target: &RenderTarget, [x, y]: [u32; 2]) -> [u8; 4] {
+        let device = context.device();
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: 256,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = device.create_command_encoder(&Default::default());
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture: target.texture(),
+                mip_level: 0,
+                origin: wgpu::Origin3d { x, y, z: 0 },
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(256),
+                    rows_per_image: Some(1),
+                },
+            },
+            wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+        );
+        context.queue().submit(Some(encoder.finish()));
+        buffer.slice(..).map_async(wgpu::MapMode::Read, |_| {});
+        device.poll(wgpu::Maintain::Wait);
+        let bytes = buffer.slice(..).get_mapped_range();
+        [bytes[0], bytes[1], bytes[2], bytes[3]]
+    }
+
+    #[test]
+    fn offscreen_targets_render_independent_views_and_resize() {
+        let Ok(context) = pollster::block_on(GpuContext::headless()) else {
+            eprintln!("no GPU adapter; skipped");
+            return;
+        };
+        let mut renderer = pollster::block_on(Renderer3d::offscreen(
+            &context,
+            wgpu::TextureFormat::Rgba8Unorm,
+        ))
+        .unwrap();
+        let cube = [Instance3d {
+            model: glam::Mat4::IDENTITY.to_cols_array_2d(),
+            color: [1.0; 4],
+        }];
+        let looking = Camera3d {
+            eye: [0.0, 0.0, 4.0],
+            target: [0.0; 3],
+            fov_degrees: 45.0,
+        };
+        let away = Camera3d {
+            target: [0.0, 0.0, 8.0],
+            ..looking
+        };
+        let (mut scene, mut game) = (None, None);
+        renderer
+            .render_to(&mut scene, [64, 48], &[(0, &cube)], &looking)
+            .unwrap();
+        renderer
+            .render_to(&mut game, [32, 32], &[(0, &cube)], &away)
+            .unwrap();
+        let scene = scene.unwrap();
+        assert_eq!(scene.size(), [64, 48]);
+        let hit = read_pixel(&context, &scene, [32, 24]);
+        let miss = read_pixel(&context, game.as_ref().unwrap(), [16, 16]);
+        assert_ne!(hit, miss, "the cube is only in front of one camera");
+        // A new size recreates the target.
+        renderer
+            .render_to(&mut game, [40, 20], &[(0, &cube)], &looking)
+            .unwrap();
+        assert_eq!(game.unwrap().size(), [40, 20]);
+    }
 
     #[test]
     fn dynamic_mesh_validation_and_bounds() {

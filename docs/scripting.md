@@ -1,6 +1,6 @@
 # AXIOM object scripting (v0.82)
 
-Rhai is an embedded programming language, not the legacy declarative Game Rules format. A script is a UTF-8 .rhai file in the project asset root. Select an object in Inspector and use Add Component > New Script or Existing Script. One file may be attached to many different objects; each gets its own state. The first release supports one script per non-camera leaf object. Files are compiled on Play/build, not each frame. Stop discards the runtime. In-game reset restores the authored state and reruns start at the next fixed tick.
+Rhai is an embedded programming language, not the legacy declarative Game Rules format. A script is a UTF-8 .rhai file in the project asset root. Select an object in Inspector and use Add Component > New Script or Existing Script. One file may be attached to many different objects; each gets its own state. One script per non-camera object; a scripted object may have children, which follow its pose. Files are compiled on Play/build, not each frame. Stop discards the runtime. In-game reset restores the authored state and reruns start at the next fixed tick.
 
 ```rust
 fn start(ctx) {

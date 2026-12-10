@@ -24,9 +24,6 @@ impl Project {
             if spec.node != id || self.cameras.components.contains_key(&id) {
                 return Err(Error("colliders require a non-camera object".into()));
             }
-            if self.scene.nodes.iter().any(|node| node.parent == Some(id)) {
-                return Err(Error("colliders currently require a leaf object".into()));
-            }
             let rules = candidate
                 .rules
                 .get_or_insert_with(|| Rules::physics_only(Vec::new()));

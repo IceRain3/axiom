@@ -1768,6 +1768,54 @@ mod tests {
         assert!(session.console().all(|entry| entry.text.len() <= 4096));
     }
 
+    #[test]
+    fn colliders_and_children_combine_and_children_move_between_parents() {
+        let root = Temp::new();
+        let mut session = ProjectSession::new(&root.0).unwrap();
+        let first = session.add_cube().unwrap();
+        let child = session.add_cube().unwrap();
+        let second = session.add_cube().unwrap();
+        for id in [first, child, second] {
+            crate::authoring::colliders::add(&mut session, id, axiom_game::ColliderShape::Box)
+                .unwrap();
+        }
+        let reparent = |session: &mut ProjectSession, parent| {
+            let (generation, revision) = (session.document_generation(), session.revision());
+            session.reparent_object(child, parent, generation, revision)
+        };
+        reparent(&mut session, Some(first)).unwrap();
+        reparent(&mut session, Some(second)).unwrap();
+        assert_eq!(
+            session
+                .project()
+                .scene
+                .nodes
+                .iter()
+                .find(|node| node.id == child)
+                .unwrap()
+                .parent,
+            Some(second)
+        );
+        // A parent can get a collider and a script after it has children.
+        let parent = session.add_cube().unwrap();
+        reparent(&mut session, Some(parent)).unwrap();
+        assert_eq!(
+            crate::authoring::colliders::add_reason(&session, parent),
+            None
+        );
+        assert_eq!(
+            crate::authoring::scripts::add_reason(&session, parent),
+            None
+        );
+        crate::authoring::colliders::add(&mut session, parent, axiom_game::ColliderShape::Box)
+            .unwrap();
+        // Play builds a game from it.
+        session
+            .project()
+            .start_portable_game(session.root())
+            .unwrap();
+    }
+
     struct CustomUi;
     impl Plugin for CustomUi {
         fn name(&self) -> &'static str {

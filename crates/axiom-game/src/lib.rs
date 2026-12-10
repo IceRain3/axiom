@@ -125,6 +125,10 @@ struct Object {
     entity: u32,
     asset: Option<String>,
     matrix: Mat4,
+    /// Parent object index and the authored transform relative to it:
+    /// undriven children follow a moving (scripted, animated or simulated) parent.
+    parent: Option<usize>,
+    local: Mat4,
     pickup: bool,
     render_proxy: bool,
 }
@@ -380,11 +384,8 @@ impl Game {
             .collect();
         let mut specs = BTreeMap::new();
         for spec in &rules.bodies {
-            if !nodes.contains(&spec.node)
-                || parents.contains(&spec.node)
-                || specs.insert(spec.node, spec).is_some()
-            {
-                return Err(Error("body must reference a unique leaf node".into()));
+            if !nodes.contains(&spec.node) || specs.insert(spec.node, spec).is_some() {
+                return Err(Error("body must reference a unique scene node".into()));
             }
         }
         let native_mode = matches!(rules.version, 3 | 4);
@@ -442,9 +443,23 @@ impl Game {
                 entity,
                 asset: node.asset.clone(),
                 matrix: *matrix,
+                parent: None,
+                local: Mat4::IDENTITY,
                 pickup: pickups.contains(&node.id),
                 render_proxy: false,
             });
+        }
+        let index: BTreeMap<u32, usize> = objects
+            .iter()
+            .enumerate()
+            .map(|(index, object)| (object.node, index))
+            .collect();
+        for (child, (node, _)) in scene.iter().enumerate() {
+            if let Some(parent) = node.parent.and_then(|parent| index.get(&parent).copied()) {
+                let local = objects[parent].matrix.inverse() * objects[child].matrix;
+                objects[child].parent = Some(parent);
+                objects[child].local = local;
+            }
         }
         let player = if native_mode && rules.player == 0 {
             0
@@ -763,6 +778,7 @@ impl Game {
                 direction,
             )?;
         }
+        self.carry_static_children()?;
         self.world.step(1)?;
         if let Some(script) = &mut self.script {
             script.step(&mut self.world, &self.entities, self.animation.as_ref())?;
@@ -788,6 +804,116 @@ impl Game {
         Ok(())
     }
 
+    /// The world matrix of an object driven this frame by a script,
+    /// animation or physics body; `None` when it only follows its parent.
+    fn driven_matrix(&self, index: usize, body: Option<&Body3d>) -> Option<Mat4> {
+        let object = &self.objects[index];
+        let base = self
+            .behaviors
+            .as_ref()
+            .and_then(|scripts| scripts.matrix(object.node))
+            .or_else(|| {
+                self.animation
+                    .as_ref()
+                    .filter(|pose| pose.affects(object.node))
+                    .and_then(|pose| pose.matrix_at(index))
+            });
+        // A static body under a parent is carried by it (see
+        // carry_static_children), so it follows the parent's pose.
+        let Some(body) = body.filter(|body| !(body.inverse_mass == 0.0 && object.parent.is_some()))
+        else {
+            return base;
+        };
+        let mut matrix = base.unwrap_or(object.matrix);
+        if body.angular.is_some() {
+            let scale = matrix.x_axis.truncate().length();
+            matrix = Mat4::from_scale_rotation_translation(
+                Vec3::splat(scale),
+                body.orientation(),
+                Vec3::from_array(body.position),
+            );
+        } else {
+            let [x, y, z] = body.position;
+            matrix.w_axis = Vec4::new(x, y, z, 1.0);
+        }
+        Some(matrix)
+    }
+
+    /// Current world matrices of all authored objects. Driven objects use
+    /// their simulated pose; the others keep their authored offset from the
+    /// parent, so children move with a moving parent.
+    fn world_matrices(&self) -> Vec<Mat4> {
+        let bodies = self
+            .world
+            .components()
+            .column::<Body3d>(BODY_COMPONENT)
+            .expect("initialized physics");
+        let mut worlds: Vec<Option<Mat4>> = vec![None; self.objects.len()];
+        for start in 0..self.objects.len() {
+            let mut chain = Vec::new();
+            let mut current = Some(start);
+            while let Some(index) = current {
+                if worlds[index].is_some() || chain.len() > self.objects.len() {
+                    break;
+                }
+                chain.push(index);
+                current = self.objects[index].parent;
+            }
+            for &index in chain.iter().rev() {
+                let object = &self.objects[index];
+                let matrix = self
+                    .driven_matrix(index, bodies.get(object.entity))
+                    .unwrap_or_else(|| match object.parent.and_then(|parent| worlds[parent]) {
+                        Some(parent) => parent * object.local,
+                        None => object.matrix,
+                    });
+                worlds[index] = Some(matrix);
+            }
+        }
+        worlds
+            .into_iter()
+            .zip(&self.objects)
+            .map(|(world, object)| world.unwrap_or(object.matrix))
+            .collect()
+    }
+
+    /// Static bodies under a moving parent are carried with it (like a
+    /// kinematic child collider); dynamic bodies simulate on their own.
+    fn carry_static_children(&mut self) -> Result<()> {
+        if self.objects.iter().all(|object| object.parent.is_none()) {
+            return Ok(());
+        }
+        let worlds = self.world_matrices();
+        let targets: Vec<(u32, Vec3)> = self
+            .objects
+            .iter()
+            .filter_map(|object| {
+                let parent = object.parent?;
+                let position = (worlds[parent] * object.local).w_axis.truncate();
+                Some((object.entity, position))
+            })
+            .collect();
+        let bodies = self
+            .world
+            .components_mut()
+            .column_mut::<Body3d>(BODY_COMPONENT)?;
+        for (entity, position) in targets {
+            if let Some(body) = bodies.get_mut(entity) {
+                if body.inverse_mass == 0.0 {
+                    body.position = position.to_array();
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The current world matrix of an authored node (cameras follow their
+    /// parents through this).
+    pub fn node_world(&self, node: u32) -> Option<Mat4> {
+        let index = self.objects.iter().position(|object| object.node == node)?;
+        self.world_matrices().get(index).copied()
+    }
+
     /// Resolve render transforms from live physics rather than rewriting the scene file.
     pub fn render_objects(&self) -> impl Iterator<Item = RenderObject<'_>> {
         let bodies = self
@@ -795,11 +921,12 @@ impl Game {
             .components()
             .column::<Body3d>(BODY_COMPONENT)
             .expect("initialized physics");
+        let worlds = self.world_matrices();
         let authored = self
             .objects
             .iter()
-            .enumerate()
-            .filter_map(move |(index, object)| {
+            .zip(worlds)
+            .filter_map(move |(object, matrix)| {
                 if self.world.get(object.entity).is_err() {
                     return None;
                 }
@@ -811,16 +938,15 @@ impl Game {
                 {
                     return None;
                 }
-                let mut matrix = self
-                    .behaviors
-                    .as_ref()
-                    .and_then(|scripts| scripts.matrix(object.node))
-                    .or_else(|| {
-                        self.animation
-                            .as_ref()
-                            .and_then(|pose| pose.matrix_at(index))
-                    })
-                    .unwrap_or(object.matrix);
+                // A collider-only node renders as its collider box.
+                let matrix = match body {
+                    Some(body) if object.asset.is_none() => Mat4::from_scale_rotation_translation(
+                        Vec3::from_array(body.half_extents) * 2.0,
+                        body.orientation(),
+                        Vec3::from_array(body.position),
+                    ),
+                    _ => matrix,
+                };
                 let tint = if self.native_mode {
                     [1.0; 4]
                 } else if object.entity == self.player {
@@ -832,25 +958,6 @@ impl Game {
                 } else {
                     [1.0; 4]
                 };
-                if let Some(body) = body {
-                    if object.asset.is_none() {
-                        matrix = Mat4::from_scale_rotation_translation(
-                            Vec3::from_array(body.half_extents) * 2.0,
-                            body.orientation(),
-                            Vec3::from_array(body.position),
-                        );
-                    } else if body.angular.is_some() {
-                        let scale = matrix.x_axis.truncate().length();
-                        matrix = Mat4::from_scale_rotation_translation(
-                            Vec3::splat(scale),
-                            body.orientation(),
-                            Vec3::from_array(body.position),
-                        );
-                    } else {
-                        let [x, y, z] = body.position;
-                        matrix.w_axis = Vec4::new(x, y, z, 1.0);
-                    }
-                }
                 Some(RenderObject {
                     node: object.node,
                     entity: object.entity,
@@ -1002,6 +1109,56 @@ mod tests {
         rules.pickups = vec![3];
         rules.player = 2;
         assert!(Game::new(&scene, &rules).is_err());
+    }
+
+    #[test]
+    fn children_follow_a_falling_parent_and_parents_may_have_colliders() {
+        let node = |id, parent, translation| Node {
+            id,
+            name: format!("Node {id}"),
+            parent,
+            transform: Transform {
+                translation,
+                ..Transform::default()
+            },
+            asset: Some("cube.obj".into()),
+        };
+        // 1 falls with a collider and carries 2 (mesh only) and 3 (static
+        // collider); 4 is the floor.
+        let scene = Scene::new(Document {
+            version: 1,
+            nodes: vec![
+                node(1, None, [0.0, 3.0, 0.0]),
+                node(2, Some(1), [1.0, 0.0, 0.0]),
+                node(3, Some(1), [-1.0, 0.0, 0.0]),
+                node(4, None, [0.0, -0.5, 0.0]),
+            ],
+        })
+        .unwrap();
+        let body = |node, half_extents, dynamic| BodySpec {
+            node,
+            half_extents,
+            shape: ColliderShape::Box,
+            collision: CollisionFilter::default(),
+            dynamic,
+        };
+        let rules = Rules::physics_only(vec![
+            body(1, [0.5; 3], true),
+            body(3, [0.25; 3], false),
+            body(4, [8.0, 0.5, 8.0], false),
+        ]);
+        let mut game = Game::new(&scene, &rules).unwrap();
+        for _ in 0..20 {
+            game.step_axes([0.0, 0.0]).unwrap();
+        }
+        let parent = game.node_world(1).unwrap().w_axis.truncate();
+        assert!(parent.y < 2.9, "the parent falls: {parent}");
+        for (child, offset) in [(2, 1.0), (3, -1.0)] {
+            let world = game.node_world(child).unwrap().w_axis.truncate();
+            assert!((world - parent - Vec3::new(offset, 0.0, 0.0)).length() < 1e-3);
+        }
+        let rendered: Vec<_> = game.render_objects().map(|object| object.node).collect();
+        assert_eq!(rendered, [1, 2, 3, 4]);
     }
 
     #[test]

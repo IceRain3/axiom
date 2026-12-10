@@ -19,14 +19,8 @@ pub(crate) fn add_reason(session: &ProjectSession, id: u32) -> Option<&'static s
         Some("A script is already attached.")
     } else if project.has_legacy_gameplay() {
         Some("Convert legacy Game Rules first.")
-    } else if project.cameras.components.contains_key(&id)
-        || project
-            .scene
-            .nodes
-            .iter()
-            .any(|node| node.parent == Some(id))
-    {
-        Some("Scripts currently require a non-camera leaf object.")
+    } else if project.cameras.components.contains_key(&id) {
+        Some("Scripts cannot be attached to cameras yet.")
     } else {
         None
     }
