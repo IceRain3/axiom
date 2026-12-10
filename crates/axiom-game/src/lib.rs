@@ -808,12 +808,13 @@ impl Game {
                 input,
             ))?;
         }
+        let axis = |name| input.action(name).map_or(0.0, |action| action.value);
         let direction = if self.behaviors.is_some() {
-            Vec2::new(input.action("move_x")?.value, input.action("move_z")?.value)
+            Vec2::new(axis("move_x"), axis("move_z"))
         } else {
             Vec2::ZERO
         };
-        self.advance_world(direction)?;
+        self.advance_world(direction, Some(input))?;
         if let Some(after) = logic.and_then(|logic| logic.after) {
             after(&mut NativeTick::new(
                 &mut self.world,
@@ -830,10 +831,14 @@ impl Game {
         if self.native_logic.is_some() {
             return Err(Error("native game logic requires sampled input".into()));
         }
-        self.advance_world(direction)
+        self.advance_world(direction, None)
     }
 
-    fn advance_world(&mut self, direction: Vec2) -> Result<()> {
+    fn advance_world(
+        &mut self,
+        direction: Vec2,
+        input: Option<&axiom_input::InputState>,
+    ) -> Result<()> {
         if self.won() {
             return Ok(());
         }
@@ -857,6 +862,7 @@ impl Game {
                 &self.objects,
                 self.animation.as_ref(),
                 direction,
+                input,
             )?;
         }
         self.carry_static_children()?;

@@ -1,0 +1,284 @@
+//! Project-wide settings stored beside the scenes as `ProjectSettings.json`
+//! in the asset root: the product name, the player window and the input
+//! actions shared by every scene.
+use axiom_core::{Error, Result};
+use axiom_input::{keys::is_key_name, Action, ActionMap, Binding, MAX_ACTIONS, MAX_BINDINGS};
+use serde::{Deserialize, Serialize};
+use std::io::Read;
+use std::path::Path;
+
+pub const SETTINGS_FILE: &str = "ProjectSettings.json";
+const MAX_SETTINGS_BYTES: u64 = 64 * 1024;
+
+/// A named action: an axis (negative keys give -1, positive keys +1) or a
+/// button (positive keys only). Scripts read `ctx.input.<name>`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InputAction {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub negative: Vec<String>,
+    #[serde(default)]
+    pub positive: Vec<String>,
+}
+
+impl InputAction {
+    fn new(name: &str, negative: &[&str], positive: &[&str]) -> Self {
+        let keys = |keys: &[&str]| keys.iter().map(|key| key.to_string()).collect();
+        Self {
+            name: name.into(),
+            negative: keys(negative),
+            positive: keys(positive),
+        }
+    }
+
+    pub fn is_axis(&self) -> bool {
+        !self.negative.is_empty()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct WindowSettings {
+    pub width: u32,
+    pub height: u32,
+    pub fullscreen: bool,
+}
+
+impl Default for WindowSettings {
+    fn default() -> Self {
+        Self {
+            width: 1280,
+            height: 720,
+            fullscreen: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ProjectSettings {
+    pub version: u32,
+    /// Window title and the built executable's name.
+    pub product_name: String,
+    pub window: WindowSettings,
+    pub input: Vec<InputAction>,
+}
+
+impl Default for ProjectSettings {
+    fn default() -> Self {
+        Self {
+            version: 1,
+            product_name: "Game".into(),
+            window: WindowSettings::default(),
+            input: default_actions(),
+        }
+    }
+}
+
+/// `move_x`/`move_z` (WASD and arrows, also `ctx.input_x`/`input_z`),
+/// `jump` (Space) and `fire` (left mouse button).
+pub fn default_actions() -> Vec<InputAction> {
+    vec![
+        InputAction::new("move_x", &["A", "Left"], &["D", "Right"]),
+        InputAction::new("move_z", &["W", "Up"], &["S", "Down"]),
+        InputAction::new("jump", &[], &["Space"]),
+        InputAction::new("fire", &[], &["MouseLeft"]),
+    ]
+}
+
+/// The compiled action map and the key name of each control slot.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CompiledInput {
+    pub map: ActionMap,
+    /// `slots[i]` is the key bound to control `i`.
+    pub slots: Vec<String>,
+}
+
+impl CompiledInput {
+    pub fn slot(&self, key: &str) -> Option<u16> {
+        self.slots
+            .iter()
+            .position(|slot| slot == key)
+            .map(|index| index as u16)
+    }
+}
+
+impl ProjectSettings {
+    pub fn validate(&self) -> Result<()> {
+        if self.version != 1 {
+            return Err(Error("unsupported project settings version".into()));
+        }
+        let name = self.product_name.trim();
+        if name.is_empty()
+            || name.len() > 64
+            || name != self.product_name
+            || self.product_name.chars().any(char::is_control)
+        {
+            return Err(Error(
+                "product name must be 1-64 printable characters".into(),
+            ));
+        }
+        if !(320..=7680).contains(&self.window.width) || !(240..=4320).contains(&self.window.height)
+        {
+            return Err(Error("window size must be 320x240 to 7680x4320".into()));
+        }
+        self.compile_input().map(|_| ())
+    }
+
+    /// Assign one control slot per distinct key and build the action map.
+    pub fn compile_input(&self) -> Result<CompiledInput> {
+        if self.input.len() > MAX_ACTIONS {
+            return Err(Error(format!("at most {MAX_ACTIONS} input actions")));
+        }
+        let mut slots: Vec<String> = Vec::new();
+        let mut actions = Vec::with_capacity(self.input.len());
+        for action in &self.input {
+            if action.negative.len() + action.positive.len() > MAX_BINDINGS {
+                return Err(Error(format!(
+                    "action {}: at most {MAX_BINDINGS} keys",
+                    action.name
+                )));
+            }
+            if action.negative.len() + action.positive.len() == 0 {
+                return Err(Error(format!("action {} has no keys", action.name)));
+            }
+            let mut bindings = Vec::new();
+            for (keys, scale) in [(&action.negative, -1.0), (&action.positive, 1.0)] {
+                for key in keys {
+                    if !is_key_name(key) {
+                        return Err(Error(format!("unknown key {key}")));
+                    }
+                    let control = match slots.iter().position(|slot| slot == key) {
+                        Some(index) => index,
+                        None => {
+                            slots.push(key.clone());
+                            slots.len() - 1
+                        }
+                    } as u16;
+                    if bindings
+                        .iter()
+                        .any(|binding: &Binding| binding.control == control)
+                    {
+                        return Err(Error(format!(
+                            "action {}: key {key} is bound twice",
+                            action.name
+                        )));
+                    }
+                    bindings.push(Binding { control, scale });
+                }
+            }
+            actions.push(Action {
+                name: action.name.clone(),
+                bindings,
+            });
+        }
+        let map = ActionMap {
+            version: 1,
+            actions,
+        };
+        map.validate()
+            .map_err(|_| Error("action names must be unique lower_case_words".into()))?;
+        Ok(CompiledInput { map, slots })
+    }
+
+    /// Defaults when the file does not exist.
+    pub fn load(root: &Path) -> Result<Self> {
+        let path = root.join(SETTINGS_FILE);
+        if !path.exists() {
+            return Ok(Self::default());
+        }
+        let mut bytes = Vec::new();
+        std::fs::File::open(&path)
+            .map_err(|error| Error(error.to_string()))?
+            .take(MAX_SETTINGS_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|error| Error(error.to_string()))?;
+        if bytes.len() as u64 > MAX_SETTINGS_BYTES {
+            return Err(Error("project settings exceed byte limit".into()));
+        }
+        let settings: Self = serde_json::from_slice(&bytes)
+            .map_err(|error| Error(format!("{SETTINGS_FILE}: {error}")))?;
+        settings.validate()?;
+        Ok(settings)
+    }
+
+    /// Write atomically (temporary file, then rename).
+    pub fn save(&self, root: &Path) -> Result<()> {
+        self.validate()?;
+        let text = serde_json::to_string_pretty(self).map_err(|error| Error(error.to_string()))?;
+        let path = root.join(SETTINGS_FILE);
+        let temporary = root.join(format!(".{SETTINGS_FILE}.tmp"));
+        std::fs::write(&temporary, text + "\n").map_err(|error| Error(error.to_string()))?;
+        std::fs::rename(&temporary, &path).map_err(|error| Error(error.to_string()))
+    }
+
+    /// A file-system-safe executable name derived from the product name.
+    pub fn executable_name(&self) -> String {
+        let name: String = self
+            .product_name
+            .chars()
+            .filter(|c| c.is_alphanumeric() || matches!(c, ' ' | '_' | '-'))
+            .collect();
+        let name = name.trim();
+        if name.is_empty() {
+            "Game".into()
+        } else {
+            name.into()
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defaults_compile_and_round_trip() {
+        let settings = ProjectSettings::default();
+        let compiled = settings.compile_input().unwrap();
+        assert_eq!(compiled.map.actions.len(), 4);
+        assert_eq!(compiled.slots.len(), 10);
+        assert_eq!(compiled.slot("A"), Some(0));
+        let mut state = axiom_input::InputState::new(compiled.map.clone()).unwrap();
+        state
+            .set_control(compiled.slot("Left").unwrap(), 1.0)
+            .unwrap();
+        state
+            .set_control(compiled.slot("Space").unwrap(), 1.0)
+            .unwrap();
+        state.sample().unwrap();
+        assert_eq!(state.action("move_x").unwrap().value, -1.0);
+        assert!(state.action("jump").unwrap().pressed);
+
+        let root = std::env::temp_dir().join(format!("axiom-settings-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        assert_eq!(ProjectSettings::load(&root).unwrap(), settings);
+        let mut edited = settings.clone();
+        edited.product_name = "Orb Run".into();
+        edited
+            .input
+            .push(InputAction::new("dash", &[], &["Shift", "E"]));
+        edited.save(&root).unwrap();
+        assert_eq!(ProjectSettings::load(&root).unwrap(), edited);
+        assert_eq!(edited.executable_name(), "Orb Run");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn rejects_bad_settings() {
+        let bad = |edit: fn(&mut ProjectSettings)| {
+            let mut settings = ProjectSettings::default();
+            edit(&mut settings);
+            settings.validate().is_err()
+        };
+        assert!(bad(|s| s.input[0].positive.push("Escape".into())));
+        assert!(bad(|s| s.input[0].positive.push("A".into())));
+        assert!(bad(|s| s.input[1].name = "move_x".into()));
+        assert!(bad(|s| s.input[2].name = "Jump!".into()));
+        assert!(bad(|s| s.input[3].positive.clear()));
+        assert!(bad(|s| s.product_name = " ".into()));
+        assert!(bad(|s| s.window.width = 10));
+        assert!(bad(|s| s.version = 2));
+    }
+}

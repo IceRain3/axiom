@@ -15,7 +15,9 @@ fn validate_actions(services: &Services) -> Result<()> {
     let input = services
         .get::<InputState>()
         .ok_or_else(|| Error("missing input service".into()))?;
-    if !game.native_mode() || game.has_behaviors() {
+    // Legacy games move their player with these; scripts read them as
+    // ctx.input_x / input_z when present.
+    if !game.native_mode() {
         input.action("move_x")?;
         input.action("move_z")?;
     }
@@ -345,6 +347,58 @@ mod tests {
         let rules =
             serde_json::from_str(include_str!("../../../testdata/games/gate.json")).unwrap();
         (scene, rules)
+    }
+
+    #[test]
+    fn scripts_read_project_actions_once_per_press() {
+        use crate::behaviors::ScriptSource;
+        use axiom_scene::{Document, Node, Transform};
+        let scene = Scene::new(Document {
+            version: 1,
+            nodes: vec![Node {
+                id: 1,
+                name: "Hero".into(),
+                parent: None,
+                transform: Transform::default(),
+                asset: None,
+            }],
+        })
+        .unwrap();
+        let map = ActionMap {
+            version: 1,
+            actions: vec![Action {
+                name: "jump".into(),
+                bindings: vec![Binding {
+                    control: 0,
+                    scale: 1.0,
+                }],
+            }],
+        };
+        let script = ScriptSource {
+            node: 1,
+            path: "Scripts/hero.rhai".into(),
+            source: "fn update(ctx) { \
+                     if ctx.pressed.jump { ctx.state.jumps = (ctx.state.jumps ?? 0) + 1; } \
+                     if ctx.input.jump > 0.5 { ctx.state.held = (ctx.state.held ?? 0) + 1; } \
+                     if ctx.released.jump { ctx.state.ups = 1; } ctx }"
+                .into(),
+        };
+        let rules = Rules::physics_only(Vec::new());
+        let mut runtime = GameRuntime::with_setup(&scene, &rules, map, |setup| {
+            setup.set_behaviors(std::slice::from_ref(&script))
+        })
+        .unwrap();
+        runtime.set_control(0, 1.0).unwrap();
+        runtime.advance(0.5).unwrap();
+        runtime.set_control(0, 0.0).unwrap();
+        runtime.advance(0.1).unwrap();
+        let state = runtime.game().behaviors.as_ref().unwrap().instances[0]
+            .state
+            .clone();
+        let int = |key: &str| state.get(key).and_then(|value| value.as_int().ok());
+        assert_eq!(int("jumps"), Some(1));
+        assert_eq!(int("held"), Some(6), "at most six fixed steps per frame");
+        assert_eq!(int("ups"), Some(1));
     }
 
     #[test]

@@ -142,6 +142,8 @@ fn kind_color(kind: &str) -> Color32 {
         "sky" => Color32::from_rgb(110, 180, 240),
         "speaker" => Color32::from_rgb(120, 200, 230),
         "rigidbody" => Color32::from_rgb(240, 150, 90),
+        "keyboard" | "axis" => Color32::from_rgb(150, 200, 120),
+        "window" => Color32::from_rgb(130, 170, 230),
         "prefab" => Color32::from_rgb(96, 168, 250),
         "post" => Color32::from_rgb(200, 140, 240),
         "quality" => Color32::from_rgb(140, 210, 170),
@@ -328,6 +330,52 @@ pub(crate) fn paint_icon(painter: &egui::Painter, rect: Rect, kind: &str, visual
             ));
             let head = Rect::from_center_size(top, Vec2::new(r.width() * 0.34, r.height() * 0.22));
             painter.rect_filled(head, size * 0.05, color);
+        }
+        "keyboard" => {
+            // A keyboard: a rounded body with two rows of keys and a bar.
+            let body = Rect::from_center_size(r.center(), Vec2::new(r.width(), r.height() * 0.62));
+            painter.rect_stroke(body, size * 0.08, line, egui::StrokeKind::Inside);
+            let key = Vec2::splat(r.width() * 0.11);
+            for row in 0..2 {
+                for column in 0..4 {
+                    let center = Pos2::new(
+                        body.left() + body.width() * (0.2 + 0.2 * column as f32),
+                        body.top() + body.height() * (0.3 + 0.24 * row as f32),
+                    );
+                    painter.rect_filled(Rect::from_center_size(center, key), 1.0, color);
+                }
+            }
+            let y = body.top() + body.height() * 0.8;
+            painter.line_segment(
+                [
+                    Pos2::new(body.left() + body.width() * 0.28, y),
+                    Pos2::new(body.right() - body.width() * 0.28, y),
+                ],
+                line,
+            );
+        }
+        "axis" => {
+            // A double-headed horizontal arrow.
+            let c = r.center();
+            let half = r.width() * 0.42;
+            let head = r.width() * 0.16;
+            painter.line_segment(
+                [Pos2::new(c.x - half, c.y), Pos2::new(c.x + half, c.y)],
+                line,
+            );
+            for sign in [-1.0, 1.0] {
+                let tip = Pos2::new(c.x + sign * half, c.y);
+                painter.line_segment([tip, Pos2::new(tip.x - sign * head, c.y - head)], line);
+                painter.line_segment([tip, Pos2::new(tip.x - sign * head, c.y + head)], line);
+            }
+        }
+        "window" => {
+            // A window with a title bar.
+            let frame = Rect::from_center_size(r.center(), Vec2::new(r.width(), r.height() * 0.8));
+            painter.rect_stroke(frame, size * 0.06, line, egui::StrokeKind::Inside);
+            let bar =
+                Rect::from_min_size(frame.min, Vec2::new(frame.width(), frame.height() * 0.24));
+            painter.rect_filled(bar, size * 0.06, color);
         }
         "rigidbody" => {
             // A falling ball with a downward arrow.

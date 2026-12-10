@@ -251,6 +251,47 @@ impl Orbit {
     }
 }
 
+/// Whether the key or mouse button named in project input settings is
+/// held; mouse buttons count only over the Game view.
+fn key_held(input: &egui::InputState, name: &str, over: bool) -> bool {
+    use egui::PointerButton;
+    match name {
+        "Shift" => input.modifiers.shift,
+        "Ctrl" => input.modifiers.ctrl,
+        "Alt" => input.modifiers.alt,
+        "MouseLeft" => over && input.pointer.button_down(PointerButton::Primary),
+        "MouseRight" => over && input.pointer.button_down(PointerButton::Secondary),
+        "MouseMiddle" => over && input.pointer.button_down(PointerButton::Middle),
+        _ => egui_key(name).is_some_and(|key| input.key_down(key)),
+    }
+}
+
+/// The egui key of a portable key name (`axiom_project::KEY_NAMES`).
+fn egui_key(name: &str) -> Option<egui::Key> {
+    use egui::Key;
+    Some(match name {
+        "Space" => Key::Space,
+        "Enter" => Key::Enter,
+        "Tab" => Key::Tab,
+        "Backspace" => Key::Backspace,
+        "Up" => Key::ArrowUp,
+        "Down" => Key::ArrowDown,
+        "Left" => Key::ArrowLeft,
+        "Right" => Key::ArrowRight,
+        "0" => Key::Num0,
+        "1" => Key::Num1,
+        "2" => Key::Num2,
+        "3" => Key::Num3,
+        "4" => Key::Num4,
+        "5" => Key::Num5,
+        "6" => Key::Num6,
+        "7" => Key::Num7,
+        "8" => Key::Num8,
+        "9" => Key::Num9,
+        _ => Key::from_name(name)?,
+    })
+}
+
 struct Preview {
     runtime: GameRuntime,
     last: Instant,
@@ -258,6 +299,8 @@ struct Preview {
     /// The main camera node and its field of view: the camera follows its
     /// node (and parents) while the game runs.
     camera_node: Option<(u32, f32)>,
+    /// Key name of each input control slot.
+    slots: Vec<String>,
 }
 
 impl Drop for Preview {
@@ -306,7 +349,8 @@ struct Viewport {
     /// Scene and Game textures.
     targets: (Option<RenderTarget>, Option<RenderTarget>),
     /// Game input captured by a focused Game tab: A D W S, reset (R).
-    controls: [bool; 4],
+    /// Held state of each input slot this frame (project input settings).
+    controls: Vec<bool>,
     reset: bool,
     /// Focus the Game view on its next frame (after Play).
     focus_game: bool,
@@ -396,7 +440,7 @@ impl Viewport {
             paused: false,
             step: false,
             targets: (None, None),
-            controls: [false; 4],
+            controls: Vec::new(),
             reset: false,
             focus_game: false,
             frame_times: std::collections::VecDeque::new(),
@@ -569,7 +613,8 @@ impl Viewport {
     fn begin_preview(&mut self, session: &ProjectSession) -> Result<()> {
         // Start from the current snapshot, not the last saved file.
         let project = session.project();
-        let runtime = project.start_portable_game(session.root())?;
+        let input = session.project_settings()?.compile_input()?;
+        let runtime = project.start_project_game(session.root(), &input)?;
         let camera = project.game_camera()?;
         let camera_node = project
             .cameras
@@ -580,6 +625,7 @@ impl Viewport {
             last: Instant::now(),
             camera,
             camera_node,
+            slots: input.slots,
         });
         Ok(())
     }
@@ -654,7 +700,9 @@ impl Viewport {
             preview.runtime.reset()?;
         }
         // Held keys are reported by the focused Game tab every frame.
-        for (slot, down) in std::mem::take(&mut self.controls).into_iter().enumerate() {
+        let mut controls = std::mem::take(&mut self.controls);
+        controls.resize(preview.slots.len(), false);
+        for (slot, down) in controls.into_iter().enumerate() {
             preview
                 .runtime
                 .set_control(slot as u16, if down { 1.0 } else { 0.0 })?;
@@ -849,14 +897,19 @@ impl Viewport {
             response.surrender_focus();
         }
         let active = response.has_focus() && ui.input(|input| input.focused);
-        if active {
-            for (slot, key) in [egui::Key::A, egui::Key::D, egui::Key::W, egui::Key::S]
-                .into_iter()
-                .enumerate()
-            {
-                self.controls[slot] |= ui.input(|input| input.key_down(key));
+        if let (true, Some(preview)) = (active, &self.preview) {
+            let slots = &preview.slots;
+            self.controls.resize(slots.len(), false);
+            let over = response.hovered();
+            ui.input(|input| {
+                for (held, name) in self.controls.iter_mut().zip(slots) {
+                    *held |= key_held(input, name, over);
+                }
+            });
+            // R restarts unless the game uses it.
+            if !slots.iter().any(|slot| slot == "R") {
+                self.reset |= ui.input(|input| input.key_pressed(egui::Key::R));
             }
-            self.reset |= ui.input(|input| input.key_pressed(egui::Key::R));
         }
         let painter = ui.painter_at(response.rect);
         let mut lines = Vec::new();
@@ -1827,6 +1880,15 @@ fn draw_selection(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_project_key_name_maps_to_an_egui_input() {
+        for name in axiom_project::KEY_NAMES {
+            let special = name.starts_with("Mouse") || matches!(name, "Shift" | "Ctrl" | "Alt");
+            assert!(special || egui_key(name).is_some(), "{name}");
+        }
+        assert_eq!(egui_key("W"), Some(egui::Key::W));
+    }
     #[test]
     fn orbit_and_grid_are_bounded_and_valid() {
         let mut orbit = Orbit::default();

@@ -65,7 +65,9 @@ fn start(session: &ProjectSession) -> Result<BuildJob> {
 
 /// Copy only the validated asset dependencies; no arbitrary directory copy.
 fn stage(project: &Project, root: &Path, directory: &Path) -> Result<()> {
-    let mut runtime = project.start_portable_game(root)?;
+    let settings = axiom_project::ProjectSettings::load(root)?;
+    let input = settings.compile_input()?;
+    let mut runtime = project.start_project_game(root, &input)?;
     runtime.shutdown()?;
     let root = root.canonicalize().map_err(io)?;
     let dest = directory.join("assets");
@@ -113,7 +115,9 @@ fn stage(project: &Project, root: &Path, directory: &Path) -> Result<()> {
         }
         std::fs::copy(source, output).map_err(io)?;
     }
-    let mut packaged_runtime = project.start_portable_game(&dest)?;
+    // The validated settings, rewritten (not copied) into the package.
+    settings.save(&dest)?;
+    let mut packaged_runtime = project.start_project_game(&dest, &input)?;
     packaged_runtime.advance(axiom_game::FIXED_DT)?;
     packaged_runtime.shutdown()?;
     let validated = project.validate_assets(&dest)?;
@@ -181,7 +185,12 @@ fn build(project: &Project, root: &Path) -> Result<PathBuf> {
         } else {
             "axiom-player"
         };
-        let executable = directory.join(if cfg!(windows) { "Game.exe" } else { "Game" });
+        let name = axiom_project::ProjectSettings::load(root)?.executable_name();
+        let executable = directory.join(if cfg!(windows) {
+            format!("{name}.exe")
+        } else {
+            name
+        });
         std::fs::copy(target.join("release").join(binary), &executable).map_err(io)?;
         for license in ["LICENSE-MIT", "LICENSE-APACHE"] {
             std::fs::copy(workspace.join(license), directory.join(license)).map_err(io)?;
@@ -224,6 +233,14 @@ mod tests {
             stage(session.project(), &root, &package).unwrap();
             let loaded = Project::load(&package.join("project.ascene")).unwrap();
             assert!(loaded.rules.is_none());
+            assert_eq!(
+                axiom_project::ProjectSettings::load(&package.join("assets")).unwrap(),
+                axiom_project::ProjectSettings::default()
+            );
+            assert!(package
+                .join("assets")
+                .join(axiom_project::SETTINGS_FILE)
+                .is_file());
             assert_eq!(loaded.scene, session.project().scene);
             let mut runtime = loaded.start_portable_game(&package.join("assets")).unwrap();
             runtime.advance(axiom_game::FIXED_DT).unwrap();

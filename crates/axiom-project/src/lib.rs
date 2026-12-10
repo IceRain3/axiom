@@ -12,15 +12,20 @@ mod materials;
 mod parenting;
 mod prefab;
 mod scripts;
+mod settings;
 pub use audio::{
     check_audio_path, AudioSourceSettings, AudioSources, AUDIO_EXTENSIONS, MAX_AUDIO_SOURCES,
 };
+pub use axiom_input::keys::KEY_NAMES;
 pub use cameras::{CameraRig, CameraSettings};
 pub use clipboard::{ClipCollider, ClipObject, ObjectClip, PasteTarget, CLIP_VERSION};
 pub use deletion::DeletionImpact;
 pub use lighting::LightingSettings;
 pub use lights::{LightKind, LightSettings, Lights, ResolvedLights};
 pub use prefab::{check_prefab_path, Prefab, PREFAB_EXTENSION, PREFAB_VERSION};
+pub use settings::{
+    default_actions, CompiledInput, InputAction, ProjectSettings, WindowSettings, SETTINGS_FILE,
+};
 
 use axiom_animation::{Clip, Player};
 use axiom_assets::{surfaces::MaterialLibrary, AssetStore, MaterialSettings};
@@ -321,6 +326,18 @@ impl Project {
         Ok(assets)
     }
 
+    /// Like [`Self::start_portable_game`], driven by the project's input
+    /// actions: hosts feed control `i` from the key `input.slots[i]`.
+    pub fn start_project_game(&self, root: &Path, input: &CompiledInput) -> Result<GameRuntime> {
+        match self.rules.as_ref().map(|rules| rules.version) {
+            // Legacy rules (v1/v2) move their player with move_x/move_z.
+            None | Some(1 | 2 | 4) => self.start_game_with(root, input.map.clone(), |_| Ok(())),
+            Some(_) => Err(Error(
+                "native game rules require a custom linked player".into(),
+            )),
+        }
+    }
+
     /// The generic player and editor preview support rule-free scenes and
     /// serialized rules v1/v2/v4. Explicit native games require a linked host.
     pub fn start_portable_game(&self, root: &Path) -> Result<GameRuntime> {
@@ -444,11 +461,31 @@ impl Project {
             },
             normal_mapping: self.visual.normal_mapping,
             controls: Default::default(),
+            window: Default::default(),
         }
     }
 
     /// Open a saved project in a standalone desktop player. The game,
     /// animation, input and rendering use the existing native subsystems.
+    /// Desktop settings for a game started with
+    /// [`Self::start_project_game`]: the project's keys, title and window.
+    #[cfg(feature = "desktop")]
+    pub fn project_desktop_settings(
+        &self,
+        settings: &ProjectSettings,
+        input: &CompiledInput,
+    ) -> Result<axiom_game::desktop::DesktopSettings> {
+        Ok(axiom_game::desktop::DesktopSettings {
+            controls: axiom_game::desktop::DesktopControls::from_slots(&input.slots)?,
+            window: axiom_game::desktop::DesktopWindow {
+                title: Some(settings.product_name.clone()),
+                size: [settings.window.width, settings.window.height],
+                fullscreen: settings.window.fullscreen,
+            },
+            ..self.desktop_settings()
+        })
+    }
+
     #[cfg(feature = "desktop")]
     pub fn play_desktop(&self, root: &Path) -> Result<()> {
         let runtime = self.start_game(root)?;

@@ -64,11 +64,101 @@ impl Default for DesktopControls {
     }
 }
 
+/// The winit key of a portable key name (`axiom_input::keys`).
+pub fn key_code(name: &str) -> Option<KeyCode> {
+    let letter = |c: char| {
+        Some(match c {
+            'A' => KeyCode::KeyA,
+            'B' => KeyCode::KeyB,
+            'C' => KeyCode::KeyC,
+            'D' => KeyCode::KeyD,
+            'E' => KeyCode::KeyE,
+            'F' => KeyCode::KeyF,
+            'G' => KeyCode::KeyG,
+            'H' => KeyCode::KeyH,
+            'I' => KeyCode::KeyI,
+            'J' => KeyCode::KeyJ,
+            'K' => KeyCode::KeyK,
+            'L' => KeyCode::KeyL,
+            'M' => KeyCode::KeyM,
+            'N' => KeyCode::KeyN,
+            'O' => KeyCode::KeyO,
+            'P' => KeyCode::KeyP,
+            'Q' => KeyCode::KeyQ,
+            'R' => KeyCode::KeyR,
+            'S' => KeyCode::KeyS,
+            'T' => KeyCode::KeyT,
+            'U' => KeyCode::KeyU,
+            'V' => KeyCode::KeyV,
+            'W' => KeyCode::KeyW,
+            'X' => KeyCode::KeyX,
+            'Y' => KeyCode::KeyY,
+            'Z' => KeyCode::KeyZ,
+            '0' => KeyCode::Digit0,
+            '1' => KeyCode::Digit1,
+            '2' => KeyCode::Digit2,
+            '3' => KeyCode::Digit3,
+            '4' => KeyCode::Digit4,
+            '5' => KeyCode::Digit5,
+            '6' => KeyCode::Digit6,
+            '7' => KeyCode::Digit7,
+            '8' => KeyCode::Digit8,
+            '9' => KeyCode::Digit9,
+            _ => return None,
+        })
+    };
+    let mut chars = name.chars();
+    if let (Some(c), None) = (chars.next(), chars.next()) {
+        return letter(c);
+    }
+    Some(match name {
+        "Space" => KeyCode::Space,
+        "Enter" => KeyCode::Enter,
+        "Tab" => KeyCode::Tab,
+        "Backspace" => KeyCode::Backspace,
+        "Shift" => KeyCode::ShiftLeft,
+        "Ctrl" => KeyCode::ControlLeft,
+        "Alt" => KeyCode::AltLeft,
+        "Up" => KeyCode::ArrowUp,
+        "Down" => KeyCode::ArrowDown,
+        "Left" => KeyCode::ArrowLeft,
+        "Right" => KeyCode::ArrowRight,
+        "F1" => KeyCode::F1,
+        "F2" => KeyCode::F2,
+        "F3" => KeyCode::F3,
+        "F4" => KeyCode::F4,
+        _ => return None,
+    })
+}
+
 impl DesktopControls {
+    /// Controls for slot names (`slots[i]` drives control `i`), as compiled
+    /// from project input settings.
+    pub fn from_slots(slots: &[String]) -> Result<Self> {
+        let mut controls = Self {
+            keyboard: Vec::new(),
+            mouse: Vec::new(),
+        };
+        for (slot, name) in slots.iter().enumerate() {
+            let slot = u16::try_from(slot).map_err(|_| Error("too many input controls".into()))?;
+            match name.as_str() {
+                "MouseLeft" => controls.mouse.push((MouseButton::Left, slot)),
+                "MouseRight" => controls.mouse.push((MouseButton::Right, slot)),
+                "MouseMiddle" => controls.mouse.push((MouseButton::Middle, slot)),
+                _ => controls.keyboard.push((
+                    key_code(name).ok_or_else(|| Error(format!("unknown key {name}")))?,
+                    slot,
+                )),
+            }
+        }
+        controls.validate()?;
+        Ok(controls)
+    }
+
     pub fn validate(&self) -> Result<()> {
         let mut used = [false; axiom_input::MAX_CONTROLS];
         for (index, &(key, slot)) in self.keyboard.iter().enumerate() {
-            if matches!(key, KeyCode::Escape | KeyCode::Space | KeyCode::KeyR)
+            if key == KeyCode::Escape
                 || self.keyboard[..index]
                     .iter()
                     .any(|&(other, _)| other == key)
@@ -131,6 +221,26 @@ pub struct DesktopSettings {
     pub shadows: ShadowSettings,
     pub normal_mapping: bool,
     pub controls: DesktopControls,
+    pub window: DesktopWindow,
+}
+
+/// The player window. With a title the window shows only it (a shipped
+/// game); without one it shows the engine's status line.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DesktopWindow {
+    pub title: Option<String>,
+    pub size: [u32; 2],
+    pub fullscreen: bool,
+}
+
+impl Default for DesktopWindow {
+    fn default() -> Self {
+        Self {
+            title: None,
+            size: [1280, 720],
+            fullscreen: false,
+        }
+    }
 }
 
 impl Default for DesktopSettings {
@@ -152,6 +262,7 @@ impl Default for DesktopSettings {
             shadows: ShadowSettings::default(),
             normal_mapping: true,
             controls: DesktopControls::default(),
+            window: DesktopWindow::default(),
         }
     }
 }
@@ -159,6 +270,14 @@ impl Default for DesktopSettings {
 impl DesktopSettings {
     pub fn validate(&self) -> Result<()> {
         self.controls.validate()?;
+        if self
+            .window
+            .size
+            .iter()
+            .any(|&side| !(64..=16384).contains(&side))
+        {
+            return Err(Error("invalid desktop window size".into()));
+        }
         self.surfaces.validate()?;
         self.camera.view_projection(1.0)?;
         self.lighting.validate()?;
@@ -562,7 +681,9 @@ impl DesktopGame {
                 .events()
                 .last()
                 .map_or("-", |event| event.rule.as_str());
-            if let Some(title) = self.presentation.title {
+            if self.settings.window.title.is_some() {
+                // A shipped game keeps its product name as the title.
+            } else if let Some(title) = self.presentation.title {
                 window.set_title(&title(game));
             } else if game.native_mode() {
                 window.set_title(&format!(
@@ -581,6 +702,11 @@ impl DesktopGame {
     }
 
     fn key(&mut self, key: KeyCode, pressed: bool, repeat: bool) -> Result<()> {
+        // Bound keys go to the game; Space (pause) and R (restart) only
+        // when the game does not use them.
+        if let Some(slot) = self.settings.controls.key(key) {
+            return self.runtime.set_control(slot, f32::from(u8::from(pressed)));
+        }
         match key {
             KeyCode::Space if pressed && !repeat => {
                 if self.runtime.state() == ApplicationState::Paused {
@@ -594,12 +720,7 @@ impl DesktopGame {
                 self.runtime.reset()?;
                 self.last = Instant::now();
             }
-            _ => {
-                if let Some(slot) = self.settings.controls.key(key) {
-                    self.runtime
-                        .set_control(slot, f32::from(u8::from(pressed)))?;
-                }
-            }
+            _ => {}
         }
         Ok(())
     }
@@ -615,8 +736,23 @@ impl ApplicationHandler for DesktopGame {
                 event_loop
                     .create_window(
                         Window::default_attributes()
-                            .with_title("AXIOM | Game")
-                            .with_inner_size(LogicalSize::new(1280.0, 720.0)),
+                            .with_title(
+                                self.settings
+                                    .window
+                                    .title
+                                    .clone()
+                                    .unwrap_or_else(|| "AXIOM | Game".into()),
+                            )
+                            .with_inner_size(LogicalSize::new(
+                                f64::from(self.settings.window.size[0]),
+                                f64::from(self.settings.window.size[1]),
+                            ))
+                            .with_fullscreen(
+                                self.settings
+                                    .window
+                                    .fullscreen
+                                    .then_some(winit::window::Fullscreen::Borderless(None)),
+                            ),
                     )
                     .map_err(|error| Error(error.to_string()))?,
             );
@@ -738,11 +874,29 @@ mod tests {
         controls.mouse.push((MouseButton::Right, 4));
         assert!(controls.validate().is_err());
         controls.mouse.pop();
-        controls.keyboard.push((KeyCode::Space, 5));
+        controls.keyboard.push((KeyCode::Escape, 5));
         assert!(controls.validate().is_err());
         controls.keyboard.pop();
         controls.keyboard.push((KeyCode::KeyW, 5));
         assert!(controls.validate().is_err());
+        // Space and R may be bound by a game.
+        let named = DesktopControls::from_slots(&[
+            "Space".to_string(),
+            "R".into(),
+            "MouseLeft".into(),
+            "Shift".into(),
+        ])
+        .unwrap();
+        assert_eq!(named.key(KeyCode::Space), Some(0));
+        assert_eq!(named.key(KeyCode::ShiftLeft), Some(3));
+        assert_eq!(named.button(MouseButton::Left), Some(2));
+        for name in axiom_input::keys::KEY_NAMES {
+            assert!(
+                name.starts_with("Mouse") || key_code(name).is_some(),
+                "{name}"
+            );
+        }
+        assert!(DesktopControls::from_slots(&["Escape".to_string()]).is_err());
     }
 
     #[test]

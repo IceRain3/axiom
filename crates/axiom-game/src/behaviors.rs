@@ -191,6 +191,10 @@ pub(crate) struct Behaviors {
     /// Touching pairs (triggers included) observed for `ctx.touching`,
     /// `ctx.entered` / `ctx.exited` and `on_enter` / `on_exit`.
     contacts: ContactTracker,
+    /// Input tick seen by the previous fixed step and each action's
+    /// active state then.
+    input_tick: Option<u64>,
+    input_active: Vec<bool>,
 }
 
 /// Most touching pairs tracked for scripts.
@@ -239,6 +243,8 @@ impl Behaviors {
                 tolerance: 0.01,
                 ..ContactConfig::default()
             })?,
+            input_tick: None,
+            input_active: Vec::new(),
         })
     }
 
@@ -288,6 +294,8 @@ impl Behaviors {
     pub(crate) fn reset(&mut self) {
         self.shared.clear();
         self.contacts.clear();
+        self.input_tick = None;
+        self.input_active.clear();
         if let Ok(mut sounds) = self.sounds.lock() {
             sounds.clear();
         }
@@ -305,7 +313,28 @@ impl Behaviors {
         objects: &[Object],
         animation: Option<&RuntimePose>,
         input: Vec2,
+        actions: Option<&axiom_input::InputState>,
     ) -> Result<()> {
+        // Action values and this tick's press/release edges, shared by
+        // every script.
+        // A frame samples input once but may run zero or several fixed
+        // ticks: edges come from the sample on its first tick and from
+        // active-state changes since the previous tick, so a press is seen
+        // exactly once.
+        let (mut values, mut pressed, mut released) = (Map::new(), Map::new(), Map::new());
+        if let Some(actions) = actions {
+            let fresh = self.input_tick != Some(actions.tick());
+            self.input_tick = Some(actions.tick());
+            self.input_active.resize(actions.map().actions.len(), false);
+            for ((name, value), was) in actions.iter().zip(&mut self.input_active) {
+                let down = (fresh && value.pressed) || (value.active && !*was);
+                let up = (fresh && value.released) || (!value.active && *was);
+                *was = value.active;
+                values.insert(name.into(), Dynamic::from(value.value));
+                pressed.insert(name.into(), Dynamic::from(down));
+                released.insert(name.into(), Dynamic::from(up));
+            }
+        }
         let positions = {
             let bodies = world.components().column::<Body3d>(BODY_COMPONENT)?;
             let positions = objects
@@ -413,6 +442,9 @@ impl Behaviors {
             ctx.insert("state".into(), Dynamic::from(instance.state.clone()));
             ctx.insert("globals".into(), Dynamic::from(self.shared.clone()));
             ctx.insert("touching".into(), Dynamic::from(touching));
+            ctx.insert("input".into(), Dynamic::from(values.clone()));
+            ctx.insert("pressed".into(), Dynamic::from(pressed.clone()));
+            ctx.insert("released".into(), Dynamic::from(released.clone()));
             ctx.insert("entered".into(), Dynamic::from(entered.clone()));
             ctx.insert("exited".into(), Dynamic::from(exited.clone()));
             if !instance.started && instance.hooks.start {

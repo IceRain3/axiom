@@ -24,7 +24,9 @@ Required update(ctx), optional start(ctx), both return ctx. All executable code 
 | ctx.vx/vy/vz | Physics velocity, writable for dynamic body |
 | ctx.yaw | Visual yaw offset in degrees, writable; does not rotate collider |
 | ctx.dt / ctx.time | Fixed-step seconds / elapsed simulation time |
-| ctx.input_x / ctx.input_z | Sampled movement input |
+| ctx.input_x / ctx.input_z | Sampled movement input (the move_x / move_z actions; 0 when absent) |
+| ctx.input.name | Value of a Project Settings input action: an axis −1…1, a button 0 or 1 |
+| ctx.pressed.name / ctx.released.name | True on the one tick the action was pressed / released |
 | ctx.id / ctx.has_body / ctx.dynamic | Object ID and body information |
 | position_of(ctx.nodes, id) | Read-only position snapshot at tick start, empty array if absent |
 | ctx.state | Per-object scalar map, persistent during Play |
@@ -35,6 +37,8 @@ Required update(ctx), optional start(ctx), both return ctx. All executable code 
 | ctx.touching | IDs of objects whose colliders touch or overlap this one (triggers included) |
 | ctx.entered / ctx.exited | IDs that started / stopped touching since the previous tick |
 | fn on_enter(ctx, other) / fn on_exit(ctx, other) | Optional; called once per entered / exited object before update, return ctx |
+
+Input actions are defined in **Окно → Настройки проекта** (`ProjectSettings.json` in the asset root). The defaults are `move_x` (A/D, ←/→), `move_z` (W/S, ↑/↓), `jump` (Space) and `fire` (left mouse button). A missing action reads as an absent map entry, so use `ctx.pressed.jump ?? false` in scripts meant for any project.
 
 Collisions and triggers are observed after each physics step and reported at the next tick. A collider marked **Триггер** reports overlaps but never pushes bodies apart; contacts between two static colliders are not reported, so give the moving object a Rigidbody (or a dynamic collider):
 

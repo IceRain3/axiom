@@ -79,6 +79,11 @@
       "call:project_session.open_external",
       "call:project_session.refresh_files"
     ],
+    "project_settings": [
+      "observe:project_session.project_settings",
+      "call:project_session.project_settings",
+      "call:project_session.set_project_settings"
+    ],
     "rigidbody_basic": [
       "call:project_session.object",
       "call:project_session.set_collider",

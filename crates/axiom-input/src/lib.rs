@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 mod commands;
+pub mod keys;
 pub use commands::InputPlugin;
 
 use axiom_core::{Error, Result};

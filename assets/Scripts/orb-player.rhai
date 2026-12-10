@@ -12,6 +12,11 @@ fn update(ctx) {
     } else {
         ctx.vx = ctx.input_x * 5.0;
         ctx.vz = ctx.input_z * 5.0;
+        // Jump (Space by default, see Project Settings) while touching
+        // something, e.g. the floor.
+        if (ctx.pressed.jump ?? false) && ctx.touching.len() > 0 {
+            ctx.vy = 5.0;
+        }
     }
     ctx
 }

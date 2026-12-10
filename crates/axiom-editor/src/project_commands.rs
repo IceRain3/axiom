@@ -853,6 +853,41 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
         },
     )?;
     context.read_command(
+        "project_settings",
+        "Project Settings (ProjectSettings.json in the asset root): {settings: {version, product_name, window: {width, height, fullscreen}, input: [{name, negative: [key], positive: [key]}]}, keys: bindable key names, playing, error (an invalid file; settings are then the defaults)}.",
+        json!({"type":"object","additionalProperties":false}),
+        json!({"type":"object"}),
+        |services, _| {
+            let session = session(services)?;
+            let (settings, error) = match session.project_settings() {
+                Ok(settings) => (settings, None),
+                Err(error) => (axiom_project::ProjectSettings::default(), Some(error.0)),
+            };
+            Ok(json!({
+                "settings": settings,
+                "keys": axiom_project::KEY_NAMES.as_slice(),
+                "playing": session.is_playing(),
+                "error": error,
+            }))
+        },
+    )?;
+    context.command(
+        "set_project_settings",
+        "Validate and save Project Settings (the whole settings object, as returned by project_settings). Input actions apply at the next Play and in built games.",
+        json!({"type":"object","properties":{"settings":{"type":"object"}},"required":["settings"],"additionalProperties":false}),
+        json!({"type":"null"}),
+        |services, input| {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Input {
+                settings: axiom_project::ProjectSettings,
+            }
+            let Input { settings } = parse(input)?;
+            session_mut(services)?.set_project_settings(settings)?;
+            Ok(Value::Null)
+        },
+    )?;
+    context.read_command(
         "lighting_overview",
         "The Lighting window's context: {settings (as lighting), lights: [{id, name, kind, ignored, selected}], from_objects (light objects drive the scene; otherwise the default sun in settings.directional is used)}.",
         json!({"type":"object","additionalProperties":false}),

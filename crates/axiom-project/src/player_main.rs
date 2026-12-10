@@ -1,7 +1,7 @@
 //! Generic shipping player. No editor or authoring dependencies.
 use axiom_core::{Error, Result};
 use axiom_game::desktop::{DesktopGame, Presentation};
-use axiom_project::Project;
+use axiom_project::{Project, ProjectSettings};
 
 fn main() -> Result<()> {
     let exe = std::env::current_exe().map_err(|error| Error(error.to_string()))?;
@@ -16,10 +16,21 @@ fn main() -> Result<()> {
         directory.join("project.axiom.json")
     };
     let project = Project::load(&path)?;
-    let mut runtime = project.start_portable_game(&root)?;
+    // Input actions, title and window from ProjectSettings.json (defaults
+    // when the package has none).
+    let settings = ProjectSettings::load(&root)?;
+    let input = settings.compile_input()?;
+    let mut runtime = project.start_project_game(&root, &input)?;
     match std::env::args_os().skip(1).collect::<Vec<_>>().as_slice() {
         [] => {
-            let game = DesktopGame::new(&root, runtime, project.desktop_settings())?;
+            let desktop = match project.project_desktop_settings(&settings, &input) {
+                Ok(desktop) => desktop,
+                Err(error) => {
+                    runtime.shutdown()?;
+                    return Err(error);
+                }
+            };
+            let game = DesktopGame::new(&root, runtime, desktop)?;
             #[cfg(feature = "desktop-audio")]
             let game = {
                 let (game, error) = project.with_scene_audio(&root, game);

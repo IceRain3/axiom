@@ -1899,6 +1899,7 @@ mod tests {
             "audio_basic",
             "prefab_basic",
             "rigidbody_basic",
+            "project_settings",
         ] {
             let plugin = root.join("plugins").join(id);
             std::fs::create_dir_all(&plugin).unwrap();
@@ -1935,7 +1936,10 @@ mod tests {
                 .iter()
                 .map(|(key, title)| (key.namespace.as_str(), title.as_str()))
                 .collect::<Vec<_>>(),
-            [("lighting_basic", "Освещение")]
+            [
+                ("lighting_basic", "Освещение"),
+                ("project_settings", "Настройки проекта")
+            ]
         );
         {
             let shared = tools();
@@ -2485,6 +2489,46 @@ mod tests {
         assert_eq!(panels.status, None);
         let session = engine.services().get::<ProjectSession>().unwrap();
         assert!(!session.project().collider(car).unwrap().dynamic);
+
+        // Project Settings: a tab whose edits are written to
+        // ProjectSettings.json and drive the game's input.
+        let key = PanelKey {
+            namespace: "project_settings".into(),
+            id: "settings".into(),
+        };
+        let settings_tab = panel_tab_id(&key);
+        panels.set_open_tabs([settings_tab]);
+        panels.refresh(engine);
+        {
+            let state = tools();
+            let state = state.borrow();
+            let text =
+                serde_json::to_string(state.panel_trees[&settings_tab].as_ref().unwrap()).unwrap();
+            assert!(text.contains("add_key/2/positive"), "{text}");
+        }
+        for (action, value) in [
+            ("product_name", json!("Car Demo")),
+            ("add_key/2/positive", json!("E")),
+        ] {
+            tools()
+                .borrow_mut()
+                .events
+                .push((key.clone(), action.into(), value));
+            assert!(panels.apply(engine));
+            assert_eq!(panels.status, None);
+        }
+        let session = engine.services().get::<ProjectSession>().unwrap();
+        let settings = session.project_settings().unwrap();
+        assert_eq!(settings.product_name, "Car Demo");
+        assert_eq!(settings.input[2].positive, ["Space", "E"]);
+        assert!(root.join(axiom_project::SETTINGS_FILE).is_file());
+        let input = settings.compile_input().unwrap();
+        session
+            .project()
+            .start_project_game(session.root(), &input)
+            .unwrap()
+            .shutdown()
+            .unwrap();
         let _ = std::fs::remove_dir_all(&root);
     }
 

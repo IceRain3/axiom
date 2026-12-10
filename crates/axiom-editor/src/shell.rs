@@ -51,7 +51,15 @@ pub struct ProjectSession {
     audio: crate::audio::EditorAudio,
     /// Prefab files read for the Inspector, by path: (modified, size, prefab).
     prefab_cache: std::sync::Mutex<std::collections::HashMap<String, CachedPrefab>>,
+    /// ProjectSettings.json as read: (modified, size, settings or error).
+    settings_cache: std::sync::Mutex<Option<CachedSettings>>,
 }
+
+type CachedSettings = (
+    Option<std::time::SystemTime>,
+    u64,
+    std::result::Result<axiom_project::ProjectSettings, String>,
+);
 
 const MAX_CONSOLE: usize = 1000;
 
@@ -209,7 +217,47 @@ impl ProjectSession {
             play: None,
             audio: Default::default(),
             prefab_cache: Default::default(),
+            settings_cache: Default::default(),
         })
+    }
+
+    /// The project's settings (ProjectSettings.json in the asset root, or
+    /// defaults), read again only when the file changed.
+    pub fn project_settings(&self) -> Result<axiom_project::ProjectSettings> {
+        let file = self.root.join(axiom_project::SETTINGS_FILE);
+        let stamp = std::fs::metadata(&file)
+            .map(|metadata| (metadata.modified().ok(), metadata.len()))
+            .unwrap_or((None, 0));
+        let mut cache = self
+            .settings_cache
+            .lock()
+            .map_err(|_| Error("settings cache poisoned".into()))?;
+        match &*cache {
+            Some((modified, len, settings)) if (*modified, *len) == stamp => {}
+            _ => {
+                let settings =
+                    axiom_project::ProjectSettings::load(&self.root).map_err(|error| error.0);
+                *cache = Some((stamp.0, stamp.1, settings));
+            }
+        }
+        match cache.as_ref().map(|(_, _, settings)| settings) {
+            Some(Ok(settings)) => Ok(settings.clone()),
+            Some(Err(error)) => Err(Error(error.clone())),
+            None => Err(Error("settings cache empty".into())),
+        }
+    }
+
+    /// Validate and write ProjectSettings.json (not part of scene undo).
+    pub fn set_project_settings(&mut self, settings: axiom_project::ProjectSettings) -> Result<()> {
+        if self.play.is_some() {
+            return Err(Error("stop the game to change project settings".into()));
+        }
+        settings.save(&self.root)?;
+        if let Ok(mut cache) = self.settings_cache.lock() {
+            *cache = None;
+        }
+        self.files_changed();
+        Ok(())
     }
 
     /// Publish a prefab edit (one undo step).
@@ -1011,6 +1059,7 @@ impl ProjectSession {
             console: std::mem::take(&mut self.console),
             play: None,
             prefab_cache: Default::default(),
+            settings_cache: Default::default(),
             // The audio thread stays; a preview of the old scene stops.
             audio: {
                 let mut audio = std::mem::take(&mut self.audio);
