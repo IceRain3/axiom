@@ -56,6 +56,15 @@
       "call:project_session.assign_material",
       "call:project_session.edit_material"
     ],
+    "prefab_basic": [
+      "call:project_session.prefab",
+      "call:project_session.selection",
+      "call:project_session.create_prefab",
+      "call:project_session.apply_prefab",
+      "call:project_session.revert_prefab",
+      "call:project_session.unpack_prefab",
+      "call:project_session.select_file"
+    ],
     "project_browser": [
       "call:project_session.select",
       "call:project_session.select_file",

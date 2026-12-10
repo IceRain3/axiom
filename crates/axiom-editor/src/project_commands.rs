@@ -45,6 +45,7 @@ pub fn nodes(session: &ProjectSession) -> Value {
                 "camera": project.cameras.components.contains_key(&node.id),
                 "light": project.lights.components.get(&node.id).map(|light| light.kind),
                 "audio": project.audio.components.contains_key(&node.id),
+                "prefab": project.prefabs.get(&node.id),
                 "asset": node.asset,
             })
         })
@@ -1089,6 +1090,80 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
             Ok(Value::Null)
         },
     )?;
+    context.read_command(
+        "prefab",
+        "Prefab section context: {id, instance: {root, path, is_root, exists, modified} or null} for the object or the instance it belongs to.",
+        json!({"type":"object","properties":{"id":{"type":"integer"}},"required":["id"],"additionalProperties":false}),
+        json!({"type":"object"}),
+        |services, input| {
+            let Id { id } = parse(input)?;
+            Ok(crate::authoring::prefabs::info(session(services)?, id))
+        },
+    )?;
+    context.command(
+        "create_prefab",
+        "Save an object with its children and components as a .aprefab file (folder relative to the asset root, default Prefabs) and make the object an instance of it. Returns {path}.",
+        json!({"type":"object","properties":{"id":{"type":"integer"},"folder":{"type":"string"}},"required":["id"],"additionalProperties":false}),
+        json!({"type":"object","properties":{"path":{"type":"string"}}}),
+        |services, input| {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Create {
+                id: u32,
+                #[serde(default)]
+                folder: Option<String>,
+            }
+            let Create { id, folder } = parse(input)?;
+            let path =
+                crate::authoring::prefabs::create(session_mut(services)?, id, folder.as_deref())?;
+            Ok(json!({ "path": path }))
+        },
+    )?;
+    context.command(
+        "instantiate_prefab",
+        "Place an instance of a .aprefab file: optional parent object and a ground point [x, y, z] (the root keeps its authored height above it). Returns {id} of the new root (selected).",
+        json!({"type":"object","properties":{"path":{"type":"string"},"parent":{"type":["integer","null"]},"at":{"type":"array","items":{"type":"number"}}},"required":["path"],"additionalProperties":false}),
+        json!({"type":"object","properties":{"id":{"type":"integer"}}}),
+        |services, input| {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Instantiate {
+                path: String,
+                #[serde(default)]
+                parent: Option<u32>,
+                #[serde(default)]
+                at: Option<[f32; 3]>,
+            }
+            let Instantiate { path, parent, at } = parse(input)?;
+            let id =
+                crate::authoring::prefabs::instantiate(session_mut(services)?, &path, parent, at)?;
+            Ok(json!({ "id": id }))
+        },
+    )?;
+    for (name, description) in [
+        ("apply_prefab", "Write the prefab instance containing the object to its file and update every other instance (they keep their own name, parent and position)."),
+        ("revert_prefab", "Replace the prefab instance containing the object with the file's content (keeps its name, parent and position)."),
+        ("unpack_prefab", "Turn the prefab instance containing the object into ordinary objects."),
+    ] {
+        context.command(
+            name,
+            description,
+            json!({"type":"object","properties":{"id":{"type":"integer"}},"required":["id"],"additionalProperties":false}),
+            json!({}),
+            move |services, input| {
+                let Id { id } = parse(input)?;
+                let session = session_mut(services)?;
+                match name {
+                    "apply_prefab" => crate::authoring::prefabs::apply(session, id)
+                        .map(|path| json!({ "path": path })),
+                    "revert_prefab" => {
+                        crate::authoring::prefabs::revert(session, id).map(|()| Value::Null)
+                    }
+                    _ => crate::authoring::prefabs::unpack(session, id).map(|()| Value::Null),
+                }
+            },
+        )?;
+    }
     context.read_command(
         "material",
         "Material section context: assigned material, its definition, all material names and usable resources.",

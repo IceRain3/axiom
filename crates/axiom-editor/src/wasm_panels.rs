@@ -64,12 +64,13 @@ const EXPLORER_TOOL: &str = "explorer_view";
 const CAMERA_TOOL: &str = "camera_section";
 const LIGHT_TOOL: &str = "light_section";
 const AUDIO_TOOL: &str = "audio_section";
+const PREFAB_TOOL: &str = "prefab_section";
 const COLLIDER_TOOL: &str = "collider_section";
 const SCRIPT_TOOL: &str = "script_section";
 const MATERIAL_TOOL: &str = "material_section";
 const CONSOLE_TOOL: &str = "console_view";
 
-pub(crate) const TOOL_ROLES: [ToolRole; 10] = [
+pub(crate) const TOOL_ROLES: [ToolRole; 11] = [
     ToolRole {
         role: HIERARCHY_TOOL,
         title: "Иерархия",
@@ -97,6 +98,13 @@ pub(crate) const TOOL_ROLES: [ToolRole; 10] = [
         panel: "console",
         context: "project_session.console",
         kind: ToolKind::Tab,
+    },
+    ToolRole {
+        role: PREFAB_TOOL,
+        title: "Инспектор · Префаб",
+        panel: "section",
+        context: "project_session.prefab",
+        kind: ToolKind::Section,
     },
     ToolRole {
         role: CAMERA_TOOL,
@@ -538,7 +546,8 @@ fn draw_sections(ui: &mut egui::Ui) {
     }
 }
 
-const SECTIONS: [&str; 6] = [
+const SECTIONS: [&str; 7] = [
+    PREFAB_TOOL,
     CAMERA_TOOL,
     LIGHT_TOOL,
     AUDIO_TOOL,
@@ -1879,6 +1888,7 @@ mod tests {
             "lighting_basic",
             "light_basic",
             "audio_basic",
+            "prefab_basic",
         ] {
             let plugin = root.join("plugins").join(id);
             std::fs::create_dir_all(&plugin).unwrap();
@@ -2214,7 +2224,8 @@ mod tests {
             .any(|(namespace, entry)| namespace == "edit_tools"
                 && entry.action == "duplicate"
                 && entry.shortcut.as_deref() == Some("Ctrl+D")));
-        assert_eq!(plugin_context_entries().len(), 5);
+        // Edit tools (5) and «Создать префаб».
+        assert_eq!(plugin_context_entries().len(), 6);
         let count = |engine: &axiom_core::Engine| {
             engine
                 .services()
@@ -2372,6 +2383,40 @@ mod tests {
         let source = &session.project().audio.components[&car];
         assert_eq!(source.clip.as_deref(), Some("Audio/chime.ogg"));
         assert_eq!((source.volume, source.looping), (0.25, true));
+
+        // Prefabs: «Создать префаб» on the selected car writes the file;
+        // the Inspector section shows the instance.
+        run_menu_action("prefab_section", "create");
+        assert!(panels.apply(engine));
+        assert_eq!(panels.status, None);
+        let path = engine
+            .services()
+            .get::<ProjectSession>()
+            .unwrap()
+            .project()
+            .prefabs
+            .get(&car)
+            .cloned()
+            .expect("car is an instance");
+        assert!(root.join(&path).is_file());
+        panels.refresh(engine);
+        {
+            let state = tools();
+            let state = state.borrow();
+            let text =
+                serde_json::to_string(state.active[PREFAB_TOOL].tree.as_ref().unwrap()).unwrap();
+            assert!(text.contains(&format!("unpack/{car}")), "{text}");
+        }
+        tool_event(PREFAB_TOOL, "section", format!("unpack/{car}"), Value::Null);
+        assert!(panels.apply(engine));
+        assert_eq!(panels.status, None);
+        assert!(engine
+            .services()
+            .get::<ProjectSession>()
+            .unwrap()
+            .project()
+            .prefabs
+            .is_empty());
         let _ = std::fs::remove_dir_all(&root);
     }
 

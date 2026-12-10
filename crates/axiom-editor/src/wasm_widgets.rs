@@ -141,6 +141,7 @@ fn kind_color(kind: &str) -> Color32 {
         "spot_light" => Color32::from_rgb(255, 196, 96),
         "sky" => Color32::from_rgb(110, 180, 240),
         "speaker" => Color32::from_rgb(120, 200, 230),
+        "prefab" => Color32::from_rgb(96, 168, 250),
         "post" => Color32::from_rgb(200, 140, 240),
         "quality" => Color32::from_rgb(140, 210, 170),
         "empty" => Color32::from_rgb(150, 200, 230),
@@ -498,7 +499,7 @@ pub(crate) fn paint_icon(painter: &egui::Painter, rect: Rect, kind: &str, visual
             painter.circle_filled(r.center(), r.width() * 0.38, color.gamma_multiply(0.6));
             painter.circle_stroke(r.center(), r.width() * 0.38, Stroke::new(1.0_f32, color));
         }
-        "object" | "model" | "cube" => {
+        "object" | "model" | "cube" | "prefab" => {
             // Isometric cube.
             let c = r.center();
             let w = r.width() * 0.42;

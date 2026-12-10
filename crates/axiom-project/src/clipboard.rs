@@ -49,6 +49,9 @@ pub struct ClipObject {
     pub light: Option<crate::LightSettings>,
     #[serde(default)]
     pub audio: Option<crate::AudioSourceSettings>,
+    /// Prefab file of an instance root.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prefab: Option<String>,
     #[serde(default)]
     pub script: Option<String>,
     #[serde(default)]
@@ -171,6 +174,7 @@ impl Project {
                 camera: self.cameras.components.get(&id).copied(),
                 light: self.lights.components.get(&id).copied(),
                 audio: self.audio.components.get(&id).cloned(),
+                prefab: self.prefabs.get(&id).cloned(),
                 script: self.scripts.get(&id).cloned(),
                 collider: self.collider(id).map(|body| ClipCollider {
                     half_extents: body.half_extents,
@@ -254,6 +258,10 @@ impl Project {
             }
             if let Some(light) = object.light {
                 candidate.lights.components.insert(id, light);
+            }
+            if let Some(path) = &object.prefab {
+                crate::check_prefab_path(path)?;
+                candidate.prefabs.insert(id, path.clone());
             }
             if let Some(audio) = &object.audio {
                 audio.validate()?;

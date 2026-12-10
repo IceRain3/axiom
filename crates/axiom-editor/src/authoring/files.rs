@@ -25,6 +25,9 @@ pub fn kind(path: &str, dir: bool) -> &'static str {
     if lower.ends_with(".ascene") || lower.ends_with(".axiom.json") {
         return "scene";
     }
+    if lower.ends_with(".aprefab") {
+        return "prefab";
+    }
     match lower.rsplit_once('.').map_or("", |(_, ext)| ext) {
         "rhai" => "script",
         "wgsl" | "glsl" | "hlsl" => "shader",
@@ -254,6 +257,7 @@ fn remap(project: &Project, from: &str, to: &str) -> Option<Project> {
         }
     };
     candidate.scripts.values_mut().for_each(update);
+    candidate.prefabs.values_mut().for_each(update);
     for source in candidate.audio.components.values_mut() {
         if let Some(clip) = &mut source.clip {
             update(clip);
@@ -300,6 +304,11 @@ pub fn references(project: &Project, path: &str) -> Vec<String> {
     for (&id, script) in &project.scripts {
         if hits(script) {
             uses.push(format!("скрипт объекта «{}»", name(id)));
+        }
+    }
+    for (&id, path) in &project.prefabs {
+        if hits(path) {
+            uses.push(format!("префаб объекта «{}»", name(id)));
         }
     }
     for (&id, source) in &project.audio.components {

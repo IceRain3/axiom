@@ -1,0 +1,65 @@
+{
+  "role": "prefab_section",
+  "revision": 1,
+  "description": "Inspector section for the prefab instance the selected object belongs to. ui_panel receives {panel: \"section\", context: <project_session.prefab result or null>}: {id, instance: {root, path, is_root, exists, modified} or null}. ui_event uses project_session.apply_prefab, revert_prefab, unpack_prefab and select_file. Objects outside instances render nothing.",
+  "commands": [
+    {
+      "name": "ui_panel",
+      "access": "read"
+    },
+    {
+      "name": "ui_event",
+      "access": "write"
+    }
+  ],
+  "tests": [
+    {
+      "name": "renders a sample context",
+      "steps": [
+        {
+          "command": "ui_panel",
+          "input": {
+            "panel": "section",
+            "context": {
+              "id": 7,
+              "instance": {
+                "root": 7,
+                "path": "Prefabs/Enemy.aprefab",
+                "is_root": true,
+                "exists": true,
+                "modified": true
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "renders without context",
+      "steps": [
+        {
+          "command": "ui_panel",
+          "input": {
+            "panel": "section",
+            "context": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "rejects unknown panels",
+      "steps": [
+        {
+          "command": "ui_panel",
+          "input": {
+            "panel": "missing",
+            "context": null
+          },
+          "expect": {
+            "ok": false
+          }
+        }
+      ]
+    }
+  ]
+}

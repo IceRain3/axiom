@@ -1,0 +1,18 @@
+{
+  "abi": 1,
+  "id": "prefab_basic",
+  "name": "Prefabs",
+  "version": "0.1.0",
+  "description": "Prefabs: «Создать префаб» in object menus, and the Inspector section of instances (file, apply, revert, unpack).",
+  "module": "plugin.wasm",
+  "role": { "name": "prefab_section", "revision": 1 },
+  "capabilities": [
+    "call:project_session.prefab",
+    "call:project_session.selection",
+    "call:project_session.create_prefab",
+    "call:project_session.apply_prefab",
+    "call:project_session.revert_prefab",
+    "call:project_session.unpack_prefab",
+    "call:project_session.select_file"
+  ]
+}

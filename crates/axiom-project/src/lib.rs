@@ -10,6 +10,7 @@ mod lighting;
 mod lights;
 mod materials;
 mod parenting;
+mod prefab;
 mod scripts;
 pub use audio::{
     check_audio_path, AudioSourceSettings, AudioSources, AUDIO_EXTENSIONS, MAX_AUDIO_SOURCES,
@@ -19,6 +20,7 @@ pub use clipboard::{ClipCollider, ClipObject, ObjectClip, PasteTarget, CLIP_VERS
 pub use deletion::DeletionImpact;
 pub use lighting::LightingSettings;
 pub use lights::{LightKind, LightSettings, Lights, ResolvedLights};
+pub use prefab::{check_prefab_path, Prefab, PREFAB_EXTENSION, PREFAB_VERSION};
 
 use axiom_animation::{Clip, Player};
 use axiom_assets::{surfaces::MaterialLibrary, AssetStore, MaterialSettings};
@@ -116,6 +118,9 @@ pub struct Project {
     pub lights: Lights,
     #[serde(default, skip_serializing_if = "AudioSources::is_empty")]
     pub audio: AudioSources,
+    /// Prefab instance roots and their `.aprefab` files.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub prefabs: BTreeMap<u32, String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub scripts: BTreeMap<u32, String>,
     #[serde(default, skip_serializing_if = "MaterialLibrary::is_empty")]
@@ -201,6 +206,7 @@ impl Project {
             cameras: CameraRig::default(),
             lights: Lights::default(),
             audio: AudioSources::default(),
+            prefabs: BTreeMap::new(),
             scripts: BTreeMap::new(),
             surfaces: MaterialLibrary::default(),
             visual: Visual {
@@ -270,6 +276,7 @@ impl Project {
         self.cameras.validate(&scene, &self.empty_nodes)?;
         self.lights.validate(&scene, &self.empty_nodes)?;
         self.audio.validate(self)?;
+        self.validate_prefab_links()?;
         if self
             .lights
             .components
@@ -587,6 +594,7 @@ mod tests {
             cameras: CameraRig::default(),
             lights: Lights::default(),
             audio: AudioSources::default(),
+            prefabs: BTreeMap::new(),
             scripts: BTreeMap::new(),
             surfaces: MaterialLibrary::default(),
             visual: Visual {

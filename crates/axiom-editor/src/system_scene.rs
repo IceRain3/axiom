@@ -1149,6 +1149,69 @@ impl Viewport {
             .collect()
     }
 
+    /// Files dragged from the Project window: a prefab is placed where the
+    /// pointer meets the ground; a script or a sound goes to the object
+    /// under the pointer.
+    fn accept_drop(
+        &mut self,
+        response: &egui::Response,
+        rect: egui::Rect,
+        vp: Mat4,
+        session: &mut ProjectSession,
+    ) {
+        let Some(payload) = response.dnd_release_payload::<crate::wasm_widgets::ItemDrag>() else {
+            return;
+        };
+        let Some(path) = payload.asset.clone() else {
+            return;
+        };
+        let ray = response
+            .ctx
+            .input(|input| input.pointer.latest_pos())
+            .and_then(|point| {
+                let uv = Vec2::new(
+                    (point.x - rect.min.x) / rect.width(),
+                    (point.y - rect.min.y) / rect.height(),
+                );
+                Ray::from_viewport(vp, uv)
+            });
+        let target = ray.and_then(|ray| ray.pick(self.objects.iter().copied()));
+        let lower = path.to_ascii_lowercase();
+        let result = if lower.ends_with(".aprefab") {
+            let at = ray
+                .and_then(Ray::ground)
+                .unwrap_or(self.orbit.target)
+                .to_array();
+            crate::authoring::prefabs::instantiate(session, &path, None, Some(at)).map(|_| ())
+        } else if let Some(id) = target {
+            if lower.ends_with(".rhai") {
+                crate::authoring::scripts::attach(session, id, path.clone())
+            } else if axiom_project::check_audio_path(&path).is_ok() {
+                let mut settings = session
+                    .project()
+                    .audio
+                    .components
+                    .get(&id)
+                    .cloned()
+                    .unwrap_or_default();
+                settings.clip = Some(path.clone());
+                session.set_audio(id, Some(settings))
+            } else {
+                Err(Error(format!("{path} cannot be dropped onto an object")))
+            }
+        } else {
+            Err(Error("drop scripts and sounds onto an object".into()))
+        };
+        match result {
+            Ok(()) => self.error.clear(),
+            Err(error) => {
+                self.error = error.to_string();
+                session.log(LogLevel::Warning, "scene", error.0, None, None);
+            }
+        }
+        response.ctx.request_repaint();
+    }
+
     /// Axis indicator in the top-right corner; clicking an axis end looks
     /// along it (Unity's scene gizmo).
     fn view_axes(&mut self, ui: &egui::Ui, rect: egui::Rect, painter: &egui::Painter) {
@@ -1266,6 +1329,9 @@ impl SceneView for Viewport {
             && self.tool != Tool::Hand
             && !on_axes;
         let secondary = response.secondary_clicked();
+        if !playing {
+            self.accept_drop(&response, rect, vp, session);
+        }
         if primary || secondary {
             let selected = response.interact_pointer_pos().and_then(|point| {
                 let uv = Vec2::new(

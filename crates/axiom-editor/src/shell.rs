@@ -49,9 +49,14 @@ pub struct ProjectSession {
     play: Option<(Project, u64)>,
     /// Play-mode sound and clip previews.
     audio: crate::audio::EditorAudio,
+    /// Prefab files read for the Inspector, by path: (modified, size, prefab).
+    prefab_cache: std::sync::Mutex<std::collections::HashMap<String, CachedPrefab>>,
 }
 
 const MAX_CONSOLE: usize = 1000;
+
+/// A prefab file as read: modification time, size and content.
+type CachedPrefab = (Option<std::time::SystemTime>, u64, axiom_project::Prefab);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -203,7 +208,36 @@ impl ProjectSession {
             console: Console::default(),
             play: None,
             audio: Default::default(),
+            prefab_cache: Default::default(),
         })
+    }
+
+    /// Publish a prefab edit (one undo step).
+    pub(crate) fn commit_prefab(&mut self, candidate: Project, content: bool) -> Result<()> {
+        self.publish(candidate, content)
+    }
+
+    /// A prefab file, read again only when it changed on disk.
+    pub(crate) fn cached_prefab(&self, path: &str) -> Result<axiom_project::Prefab> {
+        let file = self.root.join(axiom_project::check_prefab_path(path)?);
+        let metadata =
+            std::fs::metadata(&file).map_err(|_| Error(format!("prefab {path} not found")))?;
+        let stamp = (metadata.modified().ok(), metadata.len());
+        let mut cache = self
+            .prefab_cache
+            .lock()
+            .map_err(|_| Error("prefab cache poisoned".into()))?;
+        if let Some((modified, len, prefab)) = cache.get(path) {
+            if (*modified, *len) == stamp {
+                return Ok(prefab.clone());
+            }
+        }
+        let prefab = axiom_project::Prefab::load(&self.root, path)?;
+        if cache.len() > 64 {
+            cache.clear();
+        }
+        cache.insert(path.to_owned(), (stamp.0, stamp.1, prefab.clone()));
+        Ok(prefab)
     }
 
     pub fn audio(&self) -> &crate::audio::EditorAudio {
@@ -976,6 +1010,7 @@ impl ProjectSession {
             content_revision: self.content_revision.wrapping_add(1),
             console: std::mem::take(&mut self.console),
             play: None,
+            prefab_cache: Default::default(),
             // The audio thread stays; a preview of the old scene stops.
             audio: {
                 let mut audio = std::mem::take(&mut self.audio);
@@ -2061,6 +2096,94 @@ mod tests {
         let request = session.take_delete_request().unwrap();
         session.delete_object(request).unwrap();
         assert!(session.project().audio.is_empty());
+    }
+
+    #[test]
+    fn prefabs_are_created_placed_applied_reverted_and_unpacked() {
+        use crate::authoring::prefabs;
+        let root = Temp::new();
+        let mut session = ProjectSession::new(&root.0).unwrap();
+        let body = session.add_cube().unwrap();
+        let wheel = session.add_cube().unwrap();
+        let (generation, revision) = (session.document_generation(), session.revision());
+        session
+            .reparent_object(wheel, Some(body), generation, revision)
+            .unwrap();
+        let path = prefabs::create(&mut session, body, None).unwrap();
+        assert!(path.starts_with("Prefabs/") && path.ends_with(".aprefab"));
+        assert!(root.0.join(&path).is_file());
+        assert_eq!(prefabs::info(&session, wheel)["instance"]["root"], body);
+
+        let copy = prefabs::instantiate(&mut session, &path, None, Some([4.0, 0.0, 0.0])).unwrap();
+        assert_eq!(session.selected(), Some(copy));
+        assert_eq!(session.project().scene.nodes.len(), 4);
+        assert_eq!(prefabs::info(&session, copy)["instance"]["modified"], false);
+
+        // Change the copy's child, apply: the first instance follows.
+        let child = session
+            .project()
+            .scene
+            .nodes
+            .iter()
+            .find(|node| node.parent == Some(copy))
+            .unwrap()
+            .clone();
+        let mut moved = child.transform;
+        moved.scale = 0.5;
+        session
+            .edit_node(child.id, child.name.clone(), moved)
+            .unwrap();
+        assert_eq!(prefabs::info(&session, copy)["instance"]["modified"], true);
+        prefabs::apply(&mut session, child.id).unwrap();
+        let scale_of = |session: &ProjectSession, parent: u32| {
+            session
+                .project()
+                .scene
+                .nodes
+                .iter()
+                .find(|node| node.parent == Some(parent))
+                .unwrap()
+                .transform
+                .scale
+        };
+        assert_eq!(scale_of(&session, body), 0.5);
+        assert_eq!(prefabs::info(&session, body)["instance"]["modified"], false);
+        // The copy keeps its own position.
+        let copy_node = session
+            .project()
+            .scene
+            .nodes
+            .iter()
+            .find(|node| node.id == copy)
+            .unwrap();
+        assert_eq!(copy_node.transform.translation[0], 4.0);
+
+        // Revert an edit, then unpack.
+        let child = session
+            .project()
+            .scene
+            .nodes
+            .iter()
+            .find(|node| node.parent == Some(body))
+            .unwrap()
+            .clone();
+        let mut grown = child.transform;
+        grown.scale = 2.0;
+        session
+            .edit_node(child.id, child.name.clone(), grown)
+            .unwrap();
+        prefabs::revert(&mut session, body).unwrap();
+        assert_eq!(scale_of(&session, body), 0.5);
+        session.undo().unwrap();
+        assert_eq!(scale_of(&session, body), 2.0);
+        prefabs::unpack(&mut session, body).unwrap();
+        assert!(prefabs::info(&session, body)["instance"].is_null());
+        // A renamed prefab file keeps its instances.
+        crate::authoring::files::rename(&mut session, &path, "Car.aprefab").unwrap();
+        assert_eq!(
+            session.project().prefabs.get(&copy).map(String::as_str),
+            Some("Prefabs/Car.aprefab")
+        );
     }
 
     #[test]

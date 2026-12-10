@@ -72,6 +72,15 @@ impl Ray {
         })
     }
 
+    /// Where the ray meets the ground plane y = 0 (in front of the camera).
+    pub fn ground(self) -> Option<Vec3> {
+        if self.direction.y.abs() < 1e-6 {
+            return None;
+        }
+        let t = -self.origin.y / self.direction.y;
+        (t > 0.0 && t <= self.length).then(|| self.origin + self.direction * t)
+    }
+
     /// Intersect in mesh-local space. Do not normalize the transformed direction:
     /// the parameter remains a common world distance even with different scales.
     pub fn hit(self, model: Mat4, bounds: Bounds) -> Option<f32> {

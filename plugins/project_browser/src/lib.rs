@@ -12,10 +12,11 @@ const PANEL: &str = "explorer";
 const FOLDERS: &str = "folders";
 const FILES: &str = "files";
 
-const FILTERS: [(&str, &str); 10] = [
+const FILTERS: [(&str, &str); 11] = [
     ("Все типы", ""),
     ("Папки", "folder"),
     ("Сцены", "scene"),
+    ("Префабы", "prefab"),
     ("Скрипты", "script"),
     ("Изображения", "image"),
     ("Модели", "model"),
@@ -125,6 +126,7 @@ fn kind_name(kind: &str) -> &'static str {
     match kind {
         "folder" => "Папка",
         "scene" => "Сцена",
+        "prefab" => "Префаб",
         "script" => "Скрипт",
         "shader" => "Шейдер",
         "image" => "Изображение",

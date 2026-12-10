@@ -2,6 +2,7 @@
 //! scene view. Editor tools themselves are WASM plugins.
 pub mod colliders;
 pub mod files;
+pub mod prefabs;
 pub mod scripts;
 
 use crate::shell::ProjectSession;

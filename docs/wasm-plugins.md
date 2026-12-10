@@ -162,6 +162,10 @@ Extension panels (plugins without a tool role) are dock tabs: open them from **�
 
 **Окно → Освещение** opens a tab beside the Inspector: the scene's light objects (click to select, **+ Directional / Point / Spot Light** to create), sky and reflections, exposure and bloom, and quality switches, plus a reset. Scenes without light objects are lit by a default sun shown in the same window. It reads `project_session.lighting_overview` as its panel context and writes `set_lighting`; every change is validated, undoable and saved with the scene. The view applies lighting without reloading meshes.
 
+### Prefabs (`prefab_basic`)
+
+**Создать префаб** (object context menu or **Правка**) saves the object with its children and components as `Prefabs/<name>.aprefab` and makes it an instance. Drag a `.aprefab` from the Project window into the Scene (placed where the pointer meets the ground, at its authored height) or onto the Hierarchy (under the row, or at the root zone). Instances have a blue icon; the Inspector's **Prefab** section shows the file, whether the instance has changes, **Применить ко всем** (write the file and update every instance), **Отменить** (restore from the file) and **Распаковать**. Each instance keeps its own name, parent and root position. Copies of an instance are instances; renaming or moving the file updates the links. In the Scene you can also drop scripts and sounds onto objects.
+
 ### Audio (`audio_basic`)
 
 An **Audio Source** component (Unity's AudioSource) plays a clip — WAV, Ogg Vorbis, MP3 or FLAC up to five minutes — with volume, pitch, loop, **При запуске** (play when the game starts) and **3D-звук** (quieter with distance from the listener and panned left/right, fading out at its range; off for music). Add it from **Добавить объект → Аудио → Audio Source**, **Добавить компонент → Audio Source** on any object, or by dragging a sound file from the Project window onto an object in the Hierarchy. The listener is the game camera. **▶ Играть** in the Inspector previews the clip in the editor. Scripts play or stop their object's sound with `ctx.play_sound = true` / `ctx.stop_sound = true` (the orb template plays a chime when an orb is collected and a looping wind sound). Sound runs on its own thread: clips are decoded there before play and cached; nothing is decoded in a frame or the device callback. A scene has at most 32 sources. Without an output device the game runs silent and the Console says why. Built games play the same sources (`axiom-player` with the `desktop-audio` feature).
@@ -185,6 +189,7 @@ The editor compiles in only the system plugins that need native access: `ui` (wi
 | `hierarchy_view` | hierarchy | Hierarchy tab | `project_session.nodes` | `hierarchy_tree` |
 | `inspector_view` | inspector (with its sections) | Inspector tab | `project_session.inspect` | `inspector_basic` |
 | `explorer_view` | explorer | Project window (Explorer tab) | `project_session.files` | `project_browser` |
+| `prefab_section` | prefab instance | Inspector section | `project_session.prefab` | `prefab_basic` |
 | `camera_section` | camera | Inspector section | `project_session.object` for the selected object | `camera_basic` |
 | `light_section` | lights | Inspector section | `project_session.object` | `light_basic` |
 | `audio_section` | audio sources | Inspector section | `project_session.audio` | `audio_basic` |
@@ -218,6 +223,9 @@ The editor calls `ui_panel` with `{"panel": ..., "context": <context command res
 | `edit_camera` | write | `{"id", "settings": {"fov_degrees"}, "main"}` |
 | `add_object` | write | `{"type", "parent"?}` creates and selects an object: `empty`, `camera`, `directional_light`, `point_light`, `spot_light`, `cube`, `sphere`, `cylinder`, `capsule`, `plane`, `quad`, `circle`; returns `{id}` |
 | `edit_light` | write | `{"id", "settings": {kind, color, intensity, range, spot_angle, shadows}}`; `object` returns `light: {settings, ignored}` and `nodes` the light `kind` |
+| `prefab` | read | Prefab section context: `{id, instance: {root, path, is_root, exists, modified}}` |
+| `create_prefab` / `instantiate_prefab` | write | save an object as `.aprefab` (`{id, folder?}`, default `Prefabs/`) and link it; place an instance (`{path, parent?, at?}`) |
+| `apply_prefab` / `revert_prefab` / `unpack_prefab` | write | write an instance to its file and update the other instances; restore it from the file; make it ordinary objects |
 | `audio` | read | Audio section context: `{id, source, clips, previewing, playing}` |
 | `add_audio` / `set_audio` / `remove_audio` | write | add an Audio Source (`{id, clip?}`), replace its settings `{clip, volume, pitch, loop, play_on_start, spatial, range}` or remove it; undoable |
 | `preview_audio` | write | `{id}` plays the object's clip in the editor, `{id: null}` stops |

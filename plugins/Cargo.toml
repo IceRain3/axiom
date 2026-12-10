@@ -16,6 +16,7 @@ members = [
     "lighting_basic",
     "light_basic",
     "audio_basic",
+    "prefab_basic",
 ]
 resolver = "2"
 

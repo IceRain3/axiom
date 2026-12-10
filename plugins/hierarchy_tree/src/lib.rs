@@ -25,6 +25,9 @@ struct Node {
     audio: bool,
     #[serde(default)]
     asset: Option<String>,
+    /// Prefab file of an instance root.
+    #[serde(default)]
+    prefab: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -83,6 +86,7 @@ impl Hierarchy {
             let expanded = !self.collapsed.contains(&node.id);
             let light = node.light.as_deref().map(|kind| format!("{kind}_light"));
             let icon = match (&light, node.camera) {
+                _ if node.prefab.is_some() => "prefab",
                 (Some(light), _) => light.as_str(),
                 (None, true) => "camera",
                 (None, false) if node.audio && node.asset.is_none() => "speaker",
@@ -223,6 +227,18 @@ impl Hierarchy {
                     json!({"id": id(&node)?, "path": item}),
                 )
                 .map(|_| ()),
+                // A prefab file places an instance (in the root zone: at the root).
+                TreeAction::Drop { id: parent, item, .. } if item.ends_with(".aprefab") => {
+                    let parent = parent.as_deref().map(id).transpose()?;
+                    if let Some(parent) = parent {
+                        self.collapsed.remove(&parent);
+                    }
+                    host::call(
+                        "project_session.instantiate_prefab",
+                        json!({"path": item, "parent": parent}),
+                    )
+                    .map(|_| ())
+                }
                 // A sound file becomes (or replaces) the object's Audio Source clip.
                 TreeAction::Drop {
                     id: Some(node),
@@ -234,7 +250,7 @@ impl Hierarchy {
                 )
                 .map(|_| ()),
                 TreeAction::Drop { item, .. } => Err(PluginError::invalid(format!(
-                    "drop a .rhai script or a sound (wav, ogg, mp3, flac) onto an object ({item})"
+                    "drop a .rhai script, a sound (wav, ogg, mp3, flac) or a prefab onto an object ({item})"
                 ))),
             };
         }
@@ -415,7 +431,24 @@ mod tests {
                 }),
             )
             .unwrap();
+        plugin
+            .invoke(
+                "ui_event",
+                event(TreeAction::Drop {
+                    id: None,
+                    source: "asset".into(),
+                    item: "Prefabs/Enemy.aprefab".into(),
+                }),
+            )
+            .unwrap();
         let calls = calls.borrow();
+        assert_eq!(
+            calls[6],
+            (
+                "project_session.instantiate_prefab".into(),
+                json!({"path": "Prefabs/Enemy.aprefab", "parent": null})
+            )
+        );
         assert_eq!(
             calls[5],
             (
