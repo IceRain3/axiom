@@ -18,8 +18,17 @@ fn main() -> Result<()> {
     let project = Project::load(&path)?;
     let mut runtime = project.start_portable_game(&root)?;
     match std::env::args_os().skip(1).collect::<Vec<_>>().as_slice() {
-        [] => DesktopGame::new(&root, runtime, project.desktop_settings())?
-            .with_presentation(Presentation {
+        [] => {
+            let game = DesktopGame::new(&root, runtime, project.desktop_settings())?;
+            #[cfg(feature = "desktop-audio")]
+            let game = {
+                let (game, error) = project.with_scene_audio(&root, game);
+                if let Some(error) = error {
+                    eprintln!("AXIOM: playing without sound: {error}");
+                }
+                game
+            };
+            game.with_presentation(Presentation {
                 camera: None,
                 title: Some(|game| {
                     if game.native_mode() {
@@ -29,10 +38,15 @@ fn main() -> Result<()> {
                     format!("AXIOM Game | {status} | {}/{} | WASD | R: reset | Space: pause | Esc: quit", game.score(), game.target())
                 }),
             })
-            .run(),
+            .run()
+        }
         [flag] if flag == "--verify" => {
             runtime.advance(axiom_game::FIXED_DT)?;
-            println!("AXIOM package verified: {} scene nodes, {} assets", project.scene.nodes.len(), project.visual.materials.len());
+            println!(
+                "AXIOM package verified: {} scene nodes, {} assets",
+                project.scene.nodes.len(),
+                project.visual.materials.len()
+            );
             runtime.shutdown()
         }
         _ => {

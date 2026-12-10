@@ -4,9 +4,14 @@ use axiom_core::{Error, Result};
 use std::io::{Cursor, Read};
 use std::path::Path;
 
-const MAX_BYTES: u64 = 16 * 1024 * 1024;
-const MAX_SECONDS: u32 = 30;
+const MAX_BYTES: u64 = 64 * 1024 * 1024;
+/// Longest clip: five minutes of music.
+const MAX_SECONDS: u32 = 300;
 
+/// Audio file extensions [`Clip::load`] decodes.
+pub const CLIP_EXTENSIONS: [&str; 4] = ["wav", "ogg", "mp3", "flac"];
+
+#[derive(Clone)]
 pub struct Clip {
     pub(crate) rate: u32,
     pub(crate) samples: Vec<f32>,
@@ -102,6 +107,122 @@ impl Clip {
         Self::new(spec.sample_rate, mono)
     }
 
+    /// Decode Ogg Vorbis, MP3 or FLAC (any channel count, downmixed to
+    /// mono). Host-side only: never call from a device callback.
+    pub fn from_compressed(bytes: Vec<u8>, extension: &str) -> Result<Self> {
+        use symphonia::core::audio::SampleBuffer;
+        use symphonia::core::codecs::DecoderOptions;
+        use symphonia::core::errors::Error as Decode;
+        use symphonia::core::formats::FormatOptions;
+        use symphonia::core::io::MediaSourceStream;
+        use symphonia::core::meta::MetadataOptions;
+        use symphonia::core::probe::Hint;
+        if bytes.len() as u64 > MAX_BYTES {
+            return Err(Error("audio file exceeds byte limit".into()));
+        }
+        let error = |error: Decode| Error(format!("cannot decode audio: {error}"));
+        let stream = MediaSourceStream::new(Box::new(Cursor::new(bytes)), Default::default());
+        let mut hint = Hint::new();
+        hint.with_extension(extension);
+        let probed = symphonia::default::get_probe()
+            .format(
+                &hint,
+                stream,
+                &FormatOptions::default(),
+                &MetadataOptions::default(),
+            )
+            .map_err(error)?;
+        let mut format = probed.format;
+        let track = format
+            .default_track()
+            .ok_or_else(|| Error("audio file has no audio track".into()))?;
+        let track_id = track.id;
+        let rate = track
+            .codec_params
+            .sample_rate
+            .ok_or_else(|| Error("audio file has no sample rate".into()))?;
+        if !valid_rate(rate) {
+            return Err(Error("unsupported audio sample rate".into()));
+        }
+        let mut decoder = symphonia::default::get_codecs()
+            .make(&track.codec_params, &DecoderOptions::default())
+            .map_err(error)?;
+        let limit = (rate * MAX_SECONDS) as usize;
+        let mut mono = Vec::new();
+        let mut buffer: Option<SampleBuffer<f32>> = None;
+        loop {
+            let packet = match format.next_packet() {
+                Ok(packet) => packet,
+                Err(Decode::IoError(error))
+                    if error.kind() == std::io::ErrorKind::UnexpectedEof =>
+                {
+                    break
+                }
+                Err(Decode::ResetRequired) => break,
+                Err(other) => return Err(error(other)),
+            };
+            if packet.track_id() != track_id {
+                continue;
+            }
+            let decoded = match decoder.decode(&packet) {
+                Ok(decoded) => decoded,
+                // A damaged packet is skipped, like players do.
+                Err(Decode::DecodeError(_)) => continue,
+                Err(other) => return Err(error(other)),
+            };
+            let channels = decoded.spec().channels.count().max(1);
+            let buffer = buffer.get_or_insert_with(|| {
+                SampleBuffer::new(decoded.capacity() as u64, *decoded.spec())
+            });
+            if buffer.capacity() < decoded.capacity() * channels {
+                *buffer = SampleBuffer::new(decoded.capacity() as u64, *decoded.spec());
+            }
+            buffer.copy_interleaved_ref(decoded);
+            for frame in buffer.samples().chunks(channels) {
+                let sum: f32 = frame.iter().sum();
+                mono.push((sum / channels as f32).clamp(-1.0, 1.0));
+            }
+            if mono.len() > limit {
+                return Err(Error(format!(
+                    "audio clips are limited to {} minutes",
+                    MAX_SECONDS / 60
+                )));
+            }
+        }
+        Self::new(rate, mono)
+    }
+
+    /// Decode a WAV, Ogg Vorbis, MP3 or FLAC file by its extension.
+    pub fn load(path: &Path) -> Result<Self> {
+        let extension = path
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .map(str::to_ascii_lowercase)
+            .unwrap_or_default();
+        if !CLIP_EXTENSIONS.contains(&extension.as_str()) {
+            return Err(Error(format!(
+                "unsupported audio file; use {}",
+                CLIP_EXTENSIONS.join(", ")
+            )));
+        }
+        let mut bytes = Vec::new();
+        std::fs::File::open(path)
+            .map_err(|e| Error(e.to_string()))?
+            .take(MAX_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|e| Error(e.to_string()))?;
+        if extension == "wav" {
+            Self::from_wav(&bytes)
+        } else {
+            Self::from_compressed(bytes, &extension)
+        }
+    }
+
+    /// Length in seconds.
+    pub fn seconds(&self) -> f32 {
+        self.samples.len() as f32 / self.rate as f32
+    }
+
     pub fn load_wav(path: &Path) -> Result<Self> {
         let mut bytes = Vec::new();
         std::fs::File::open(path)
@@ -136,6 +257,27 @@ mod tests {
         assert_eq!(clip.sample_rate(), 48000);
         assert!(Clip::from_wav(b"invalid").is_err());
         assert!(Clip::new(48000, vec![f32::NAN]).is_err());
+    }
+
+    #[test]
+    fn compressed_formats_decode_to_mono() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/audio");
+        for extension in ["ogg", "mp3", "flac"] {
+            let clip = Clip::load(&root.join(format!("tone.{extension}"))).unwrap();
+            assert_eq!(clip.sample_rate(), 44100, "{extension}");
+            // 0.25 s, give or take encoder padding.
+            assert!(
+                (0.2..0.35).contains(&clip.seconds()),
+                "{extension}: {}",
+                clip.seconds()
+            );
+            assert!(
+                clip.samples().iter().any(|sample| sample.abs() > 0.05),
+                "{extension} is silent"
+            );
+        }
+        assert!(Clip::load(&root.join("gate.json")).is_err());
+        assert!(Clip::from_compressed(b"not audio".to_vec(), "ogg").is_err());
     }
 
     #[test]

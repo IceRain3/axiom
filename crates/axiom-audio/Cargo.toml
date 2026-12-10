@@ -16,5 +16,7 @@ serde.workspace = true
 serde_json.workspace = true
 glam = "0.29"
 hound = "3.5.1"
+# Pure-Rust decoders for compressed clips (no system libraries).
+symphonia = { version = "0.5.4", default-features = false, features = ["mp3", "ogg", "vorbis", "flac"] }
 cpal = { version = "0.15.3", optional = true }
 

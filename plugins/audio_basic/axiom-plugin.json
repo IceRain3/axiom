@@ -1,0 +1,15 @@
+{
+  "abi": 1,
+  "id": "audio_basic",
+  "name": "Audio Source (WASM)",
+  "version": "0.1.0",
+  "description": "Inspector section for Audio Sources: clip, preview, volume, pitch, loop, play on start and 3D sound with range.",
+  "module": "plugin.wasm",
+  "role": { "name": "audio_section", "revision": 1 },
+  "capabilities": [
+    "call:project_session.audio",
+    "call:project_session.set_audio",
+    "call:project_session.remove_audio",
+    "call:project_session.preview_audio"
+  ]
+}

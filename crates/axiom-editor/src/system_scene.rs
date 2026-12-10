@@ -278,6 +278,8 @@ struct Viewport {
     cameras: Vec<(u32, Camera3d)>,
     /// Light objects: world matrix and settings, for markers.
     lights: Vec<(u32, Mat4, axiom_project::LightSettings)>,
+    /// Audio Sources: world matrix and 3D range (None for 2D sound).
+    sounds: Vec<(u32, Mat4, Option<f32>)>,
     main_camera: Option<Camera3d>,
     /// What Play shows first: the main camera or the project's default view.
     game_camera: Option<Camera3d>,
@@ -374,6 +376,7 @@ impl Viewport {
             objects: Vec::new(),
             cameras: Vec::new(),
             lights: Vec::new(),
+            sounds: Vec::new(),
             main_camera: None,
             game_camera: None,
             camera_view: false,
@@ -412,6 +415,7 @@ impl Viewport {
         self.collider_lines.clear();
         self.cameras.clear();
         self.lights.clear();
+        self.sounds.clear();
         self.main_camera = None;
         self.node_surfaces.clear();
         self.worlds.clear();
@@ -509,6 +513,19 @@ impl Viewport {
                     self.objects.push((node.id, model, Bounds::CUBE));
                 }
             }
+            if let Some(source) = project.audio.components.get(&node.id) {
+                let range = source.spatial.then_some(source.range);
+                self.sounds.push((node.id, *matrix, range));
+                // An empty object with only a sound is picked by its icon.
+                if project.empty_nodes.contains(&node.id)
+                    && !project.lights.components.contains_key(&node.id)
+                    && !project.cameras.components.contains_key(&node.id)
+                    && project.collider(node.id).is_none()
+                {
+                    let pick = *matrix * Mat4::from_scale(Vec3::splat(0.6));
+                    self.objects.push((node.id, pick, Bounds::CUBE));
+                }
+            }
             if let Some(light) = project.lights.components.get(&node.id) {
                 self.lights.push((node.id, *matrix, *light));
                 let pick = *matrix * Mat4::from_scale(Vec3::splat(0.6));
@@ -577,6 +594,8 @@ impl Viewport {
     /// Stop the game, revert edits made while playing and report it.
     fn stop_play(&mut self, session: &mut ProjectSession) {
         self.drain_logs(session);
+        session.audio_mut().stop();
+        session.report_audio();
         self.stop_preview(session);
         match session.end_play() {
             Ok(true) => session.log(
@@ -667,6 +686,13 @@ impl Viewport {
                 }
             }
         }
+        // Sound follows the game camera (the listener).
+        let listener =
+            axiom_game::audio::camera_listener(preview.camera.eye, preview.camera.target);
+        session
+            .audio_mut()
+            .update(preview.runtime.game(), listener, self.paused);
+        session.report_audio();
         let preview = &*preview;
         // Picking in the Scene view follows the simulated objects.
         let mut moved = BTreeMap::new();
@@ -1292,6 +1318,9 @@ impl SceneView for Viewport {
         for &(id, matrix, light) in &self.lights {
             draw_light_marker(&painter, &view, matrix, light, selection.contains(&id));
         }
+        for &(id, matrix, range) in &self.sounds {
+            draw_sound_marker(&painter, &view, matrix, range, selection.contains(&id));
+        }
         for (_, model, bounds) in self
             .objects
             .iter()
@@ -1379,6 +1408,7 @@ impl SceneView for Viewport {
                 self.sync(session);
                 self.begin_preview(session)?;
                 session.begin_play();
+                session.start_audio();
                 self.paused = false;
                 self.focus_game = true;
                 self.frame_times.clear();
@@ -1566,6 +1596,50 @@ fn draw_light_marker(
             circle(end, right, up, radius);
             for (u, v) in [(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
                 line(origin, end + (right * u + up * v) * radius);
+            }
+        }
+    }
+}
+
+/// Speaker icon at an Audio Source; when selected, its 3D range.
+fn draw_sound_marker(
+    painter: &egui::Painter,
+    view: &gizmo::View,
+    matrix: Mat4,
+    range: Option<f32>,
+    selected: bool,
+) {
+    let origin = matrix.w_axis.truncate();
+    let Some(center) = view.screen(origin) else {
+        return;
+    };
+    // Beside a mesh or light icon rather than on top of it.
+    let at = center + egui::vec2(14.0, -14.0);
+    if selected {
+        painter.circle_filled(
+            at,
+            12.0,
+            egui::Color32::from_rgba_unmultiplied(120, 200, 230, 60),
+        );
+    }
+    crate::wasm_widgets::paint_icon(
+        painter,
+        egui::Rect::from_center_size(at, egui::vec2(18.0, 18.0)),
+        "speaker",
+        &egui::Visuals::dark(),
+    );
+    let (true, Some(range)) = (selected, range) else {
+        return;
+    };
+    let stroke = egui::Stroke::new(1.2_f32, egui::Color32::from_rgb(120, 200, 230));
+    for (u, v) in [(Vec3::X, Vec3::Z), (Vec3::X, Vec3::Y), (Vec3::Y, Vec3::Z)] {
+        let point = |step: usize| {
+            let angle = step as f32 / 40.0 * std::f32::consts::TAU;
+            origin + (u * angle.cos() + v * angle.sin()) * range
+        };
+        for step in 0..40 {
+            if let (Some(a), Some(b)) = (view.screen(point(step)), view.screen(point(step + 1))) {
+                painter.line_segment([a, b], stroke);
             }
         }
     }

@@ -92,6 +92,9 @@ fn stage(project: &Project, root: &Path, directory: &Path) -> Result<()> {
     for path in project.scripts.values() {
         paths.insert(PathBuf::from(path));
     }
+    for clip in project.audio.clips() {
+        paths.insert(PathBuf::from(clip));
+    }
     for path in paths {
         if path.as_os_str().is_empty()
             || path
@@ -164,7 +167,7 @@ fn build(project: &Project, root: &Path) -> Result<PathBuf> {
                     "-p",
                     "axiom-project",
                     "--features",
-                    "desktop",
+                    "desktop-audio",
                     "--release",
                     "--bin",
                     "axiom-player",

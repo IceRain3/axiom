@@ -48,6 +48,8 @@ pub struct ClipObject {
     #[serde(default)]
     pub light: Option<crate::LightSettings>,
     #[serde(default)]
+    pub audio: Option<crate::AudioSourceSettings>,
+    #[serde(default)]
     pub script: Option<String>,
     #[serde(default)]
     pub collider: Option<ClipCollider>,
@@ -168,6 +170,7 @@ impl Project {
                 empty: self.empty_nodes.contains(&id),
                 camera: self.cameras.components.get(&id).copied(),
                 light: self.lights.components.get(&id).copied(),
+                audio: self.audio.components.get(&id).cloned(),
                 script: self.scripts.get(&id).cloned(),
                 collider: self.collider(id).map(|body| ClipCollider {
                     half_extents: body.half_extents,
@@ -251,6 +254,10 @@ impl Project {
             }
             if let Some(light) = object.light {
                 candidate.lights.components.insert(id, light);
+            }
+            if let Some(audio) = &object.audio {
+                audio.validate()?;
+                candidate.audio.components.insert(id, audio.clone());
             }
             if let Some(path) = &object.script {
                 candidate.scripts.insert(id, path.clone());

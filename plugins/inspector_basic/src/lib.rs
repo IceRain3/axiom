@@ -26,6 +26,7 @@ fn object_panel(object: &Value) -> Vec<Ui> {
     let icon = match &light {
         Some(light) => light.as_str(),
         None if object["camera"].is_object() => "camera",
+        None if object["audio"].is_object() && object["asset"].is_null() => "speaker",
         None => "object",
     };
     let vector = |field: &str, degrees: bool| -> Vec<f64> {
@@ -123,6 +124,13 @@ fn add_items(object: &Value) -> Vec<MenuItem> {
         items.push(MenuItem::new(
             "Скрипт (новый)",
             &format!("add/{id}/script"),
+            false,
+        ));
+    }
+    if object["audio"].is_null() {
+        items.push(MenuItem::new(
+            "Audio Source",
+            &format!("add/{id}/audio"),
             false,
         ));
     }
@@ -313,6 +321,9 @@ fn event(event: UiEvent) -> PluginResult<()> {
         ["add", id, kind] => {
             let id = parse_id(id)?;
             match *kind {
+                "audio" => {
+                    host::call("project_session.add_audio", json!({ "id": id }))?;
+                }
                 shape @ ("box" | "sphere") => {
                     host::call(
                         "project_session.add_collider",
@@ -489,6 +500,7 @@ mod tests {
             "add/5/box",
             "add/5/sphere",
             "add/5/script",
+            "add/5/audio",
             "add/5/material",
             "assign/5/Steel",
         ] {

@@ -3,6 +3,14 @@
 version = 4
 
 [[package]]
+name = "audio_basic"
+version = "0.1.0"
+dependencies = [
+ "axiom-plugin-sdk",
+ "serde",
+]
+
+[[package]]
 name = "axiom-plugin-sdk"
 version = "0.84.0"
 dependencies = [

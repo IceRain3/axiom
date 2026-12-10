@@ -63,12 +63,13 @@ const INSPECTOR_TOOL: &str = "inspector_view";
 const EXPLORER_TOOL: &str = "explorer_view";
 const CAMERA_TOOL: &str = "camera_section";
 const LIGHT_TOOL: &str = "light_section";
+const AUDIO_TOOL: &str = "audio_section";
 const COLLIDER_TOOL: &str = "collider_section";
 const SCRIPT_TOOL: &str = "script_section";
 const MATERIAL_TOOL: &str = "material_section";
 const CONSOLE_TOOL: &str = "console_view";
 
-pub(crate) const TOOL_ROLES: [ToolRole; 9] = [
+pub(crate) const TOOL_ROLES: [ToolRole; 10] = [
     ToolRole {
         role: HIERARCHY_TOOL,
         title: "Иерархия",
@@ -109,6 +110,13 @@ pub(crate) const TOOL_ROLES: [ToolRole; 9] = [
         title: "Инспектор · Свет",
         panel: "section",
         context: "project_session.object",
+        kind: ToolKind::Section,
+    },
+    ToolRole {
+        role: AUDIO_TOOL,
+        title: "Инспектор · Звук",
+        panel: "section",
+        context: "project_session.audio",
         kind: ToolKind::Section,
     },
     ToolRole {
@@ -530,9 +538,10 @@ fn draw_sections(ui: &mut egui::Ui) {
     }
 }
 
-const SECTIONS: [&str; 5] = [
+const SECTIONS: [&str; 6] = [
     CAMERA_TOOL,
     LIGHT_TOOL,
+    AUDIO_TOOL,
     COLLIDER_TOOL,
     SCRIPT_TOOL,
     MATERIAL_TOOL,
@@ -1869,6 +1878,7 @@ mod tests {
             "edit_tools",
             "lighting_basic",
             "light_basic",
+            "audio_basic",
         ] {
             let plugin = root.join("plugins").join(id);
             std::fs::create_dir_all(&plugin).unwrap();
@@ -2313,6 +2323,55 @@ mod tests {
         let lights = session.project().resolved_lights().unwrap();
         assert_eq!(lights.rig.directional.intensity, 0.0);
         assert_eq!(lights.rig.local.len(), 1);
+
+        // Audio: a sound file dropped on an object in the Hierarchy adds an
+        // Audio Source; its Inspector section edits it.
+        std::fs::create_dir_all(root.join("Audio")).unwrap();
+        std::fs::copy(
+            repo.join("assets/Audio/chime.ogg"),
+            root.join("Audio/chime.ogg"),
+        )
+        .unwrap();
+        engine
+            .services_mut()
+            .get_mut::<ProjectSession>()
+            .unwrap()
+            .files_changed();
+        let (action, value) = TreeAction::Drop {
+            id: Some(car.to_string()),
+            source: "asset".into(),
+            item: "Audio/chime.ogg".into(),
+        }
+        .to_event("nodes");
+        tool_event(HIERARCHY_TOOL, "hierarchy", action, value);
+        assert!(panels.apply(engine));
+        assert_eq!(panels.status, None);
+        engine
+            .services_mut()
+            .get_mut::<ProjectSession>()
+            .unwrap()
+            .select(Some(car))
+            .unwrap();
+        panels.refresh(engine);
+        {
+            let state = tools();
+            let state = state.borrow();
+            let active = &state.active[AUDIO_TOOL];
+            assert_eq!(active.subject, Some(car));
+            let text = serde_json::to_string(active.tree.as_ref().unwrap()).unwrap();
+            assert!(
+                text.contains("Audio/chime.ogg") && text.contains(&format!("volume/{car}")),
+                "{text}"
+            );
+        }
+        tool_event(AUDIO_TOOL, "section", format!("volume/{car}"), json!(0.25));
+        tool_event(AUDIO_TOOL, "section", format!("loop/{car}"), json!(true));
+        assert!(panels.apply(engine));
+        assert_eq!(panels.status, None);
+        let session = engine.services().get::<ProjectSession>().unwrap();
+        let source = &session.project().audio.components[&car];
+        assert_eq!(source.clip.as_deref(), Some("Audio/chime.ogg"));
+        assert_eq!((source.volume, source.looping), (0.25, true));
         let _ = std::fs::remove_dir_all(&root);
     }
 

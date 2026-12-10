@@ -8,7 +8,8 @@ repository.workspace = true
 [features]
 default = []
 desktop = ["axiom-game/desktop", "axiom-render/gpu"]
-desktop-audio = ["desktop", "axiom-game/device-audio"]
+audio = ["axiom-game/audio", "dep:axiom-audio"]
+desktop-audio = ["desktop", "audio", "axiom-game/device-audio"]
 desktop-gamepad = ["desktop", "axiom-game/gamepad"]
 desktop-gltf-skin = ["desktop", "axiom-game/gltf-skin", "axiom-animation/gltf-skin"]
 
@@ -17,6 +18,7 @@ axiom-core.workspace = true
 axiom-assets.workspace = true
 axiom-scene.workspace = true
 axiom-game.workspace = true
+axiom-audio = { workspace = true, optional = true }
 axiom-input.workspace = true
 axiom-animation.workspace = true
 axiom-render.workspace = true

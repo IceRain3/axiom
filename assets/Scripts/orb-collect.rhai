@@ -8,6 +8,7 @@ fn update(ctx) {
         if dx*dx + dy*dy + dz*dz <= 0.85 * 0.85 {
             ctx.globals.score += 1;
             ctx.globals.status = "Orbs: " + ctx.globals.score + "/3";
+            ctx.play_sound = true;
             ctx.destroy = true;
         }
     }

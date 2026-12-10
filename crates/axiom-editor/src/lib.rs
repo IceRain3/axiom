@@ -5,6 +5,8 @@
 pub mod viewport;
 
 #[cfg(feature = "desktop")]
+pub mod audio;
+#[cfg(feature = "desktop")]
 pub mod authoring;
 #[cfg(feature = "desktop")]
 pub(crate) mod control;

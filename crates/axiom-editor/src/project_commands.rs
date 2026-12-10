@@ -44,6 +44,7 @@ pub fn nodes(session: &ProjectSession) -> Value {
                 "parent": node.parent,
                 "camera": project.cameras.components.contains_key(&node.id),
                 "light": project.lights.components.get(&node.id).map(|light| light.kind),
+                "audio": project.audio.components.contains_key(&node.id),
                 "asset": node.asset,
             })
         })
@@ -86,6 +87,7 @@ pub fn object(session: &ProjectSession, id: u32) -> Result<Value> {
                 .is_ok_and(|lights| lights.ignored.contains(&id));
             json!({ "settings": settings, "ignored": ignored })
         }),
+        "audio": project.audio.components.get(&id),
         "collider": project.collider(id),
         "script": project.scripts.get(&id),
         "material": material.map(|name| json!({
@@ -139,6 +141,37 @@ pub fn script(session: &ProjectSession, id: u32) -> Result<Value> {
         "error": error,
         "scripts": scripts,
         "attach_blocked": crate::authoring::scripts::add_reason(session, id),
+    }))
+}
+
+/// Audio section context: the Audio Source, usable clip files and preview.
+pub fn audio(session: &ProjectSession, id: u32) -> Result<Value> {
+    let project = session.project();
+    if !project.scene.nodes.iter().any(|node| node.id == id) {
+        return Err(Error(format!("no object {id}")));
+    }
+    let clips: Vec<Value> = files(session)["entries"]
+        .as_array()
+        .map(|entries| {
+            entries
+                .iter()
+                .filter(|entry| {
+                    entry["path"]
+                        .as_str()
+                        .is_some_and(|path| axiom_project::check_audio_path(path).is_ok())
+                })
+                .map(|entry| entry["path"].clone())
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok(json!({
+        "generation": session.document_generation(),
+        "revision": session.revision(),
+        "id": id,
+        "source": project.audio.components.get(&id),
+        "clips": clips,
+        "previewing": session.audio().previewing() == Some(id),
+        "playing": session.audio().playing(),
     }))
 }
 
@@ -882,7 +915,7 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
     )?;
     context.command(
         "add_object",
-        "Create an object and select it: type empty, camera, directional_light, point_light, spot_light, cube, sphere, cylinder, capsule, plane, quad or circle; optional parent id. Returns {id}.",
+        "Create an object and select it: type empty, camera, directional_light, point_light, spot_light, audio_source, cube, sphere, cylinder, capsule, plane, quad or circle; optional parent id. Returns {id}.",
         json!({"type":"object","properties":{"type":{"type":"string"},"parent":{"type":["integer","null"]}},"required":["type"],"additionalProperties":false}),
         json!({"type":"object","properties":{"id":{"type":"integer"}}}),
         |services, input| {
@@ -943,6 +976,117 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
         |services, input| {
             let Id { id } = parse(input)?;
             script(session(services)?, id)
+        },
+    )?;
+    context.read_command(
+        "audio",
+        "Audio section context: the object's Audio Source {clip, volume, pitch, loop, play_on_start, spatial, range} or null, audio files in the project, and whether its clip is being previewed.",
+        json!({"type":"object","properties":{"id":{"type":"integer"}},"required":["id"],"additionalProperties":false}),
+        json!({"type":"object"}),
+        |services, input| {
+            let Id { id } = parse(input)?;
+            audio(session(services)?, id)
+        },
+    )?;
+    context.command(
+        "add_audio",
+        "Add an Audio Source to an object, optionally with a clip (wav, ogg, mp3 or flac relative to the asset root). Scripts play it with ctx.play_sound = true and stop it with ctx.stop_sound = true.",
+        json!({"type":"object","properties":{"id":{"type":"integer"},"clip":{"type":["string","null"]}},"required":["id"],"additionalProperties":false}),
+        json!({"type":"null"}),
+        |services, input| {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct AddAudio {
+                id: u32,
+                #[serde(default)]
+                clip: Option<String>,
+            }
+            let AddAudio { id, clip } = parse(input)?;
+            let session = session_mut(services)?;
+            let mut settings = session
+                .project()
+                .audio
+                .components
+                .get(&id)
+                .cloned()
+                .unwrap_or_default();
+            if clip.is_some() {
+                settings.clip = clip;
+            }
+            session.set_audio(id, Some(settings))?;
+            Ok(Value::Null)
+        },
+    )?;
+    context.command(
+        "set_audio",
+        "Replace an object's Audio Source settings {clip, volume 0..1, pitch 0.1..3, loop, play_on_start, spatial, range 0.1..1000}; validated and undoable.",
+        json!({"type":"object","properties":{"id":{"type":"integer"},"settings":{"type":"object"}},"required":["id","settings"],"additionalProperties":false}),
+        json!({"type":"null"}),
+        |services, input| {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct SetAudio {
+                id: u32,
+                settings: axiom_project::AudioSourceSettings,
+            }
+            let SetAudio { id, settings } = parse(input)?;
+            session_mut(services)?.set_audio(id, Some(settings))?;
+            Ok(Value::Null)
+        },
+    )?;
+    context.command(
+        "remove_audio",
+        "Remove an object's Audio Source (undoable).",
+        json!({"type":"object","properties":{"id":{"type":"integer"}},"required":["id"],"additionalProperties":false}),
+        json!({"type":"null"}),
+        |services, input| {
+            let Id { id } = parse(input)?;
+            let session = session_mut(services)?;
+            if session.audio().previewing() == Some(id) {
+                session.audio_mut().stop_preview();
+            }
+            session.set_audio(id, None)?;
+            Ok(Value::Null)
+        },
+    )?;
+    context.command(
+        "preview_audio",
+        "Play an object's Audio Source clip once in the editor (2D, with its volume, pitch and loop); null id stops the preview.",
+        json!({"type":"object","properties":{"id":{"type":["integer","null"]}},"required":["id"],"additionalProperties":false}),
+        json!({"type":"null"}),
+        |services, input| {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Preview {
+                id: Option<u32>,
+            }
+            let Preview { id } = parse(input)?;
+            let session = session_mut(services)?;
+            let Some(id) = id else {
+                session.audio_mut().stop_preview();
+                return Ok(Value::Null);
+            };
+            let settings = session
+                .project()
+                .audio
+                .components
+                .get(&id)
+                .cloned()
+                .ok_or_else(|| Error("the object has no audio source".into()))?;
+            let clip = settings
+                .clip
+                .clone()
+                .ok_or_else(|| Error("choose a clip first".into()))?;
+            let source = axiom_audio::Source {
+                position: None,
+                gain: settings.volume,
+                range: settings.range,
+                looping: settings.looping,
+                pitch: settings.pitch,
+            };
+            let root = session.root().to_path_buf();
+            session.audio_mut().preview(id, root, clip, source);
+            Ok(Value::Null)
         },
     )?;
     context.read_command(

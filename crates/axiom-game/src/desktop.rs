@@ -211,6 +211,8 @@ pub struct DesktopGame {
     audio: Option<crate::audio::DeviceGameAudio>,
     #[cfg(feature = "device-audio")]
     audio_synced: Option<(u64, u64)>,
+    #[cfg(feature = "device-audio")]
+    scene_audio: Option<crate::audio::DeviceSceneAudio>,
 }
 
 impl DesktopGame {
@@ -241,6 +243,8 @@ impl DesktopGame {
             audio: None,
             #[cfg(feature = "device-audio")]
             audio_synced: None,
+            #[cfg(feature = "device-audio")]
+            scene_audio: None,
         })
     }
 
@@ -353,6 +357,13 @@ impl DesktopGame {
                 Err(error)
             }
         }
+    }
+
+    /// Play the scene's Audio Sources (listener: the rendered camera).
+    #[cfg(feature = "device-audio")]
+    pub fn with_scene_audio(mut self, audio: crate::audio::DeviceSceneAudio) -> Self {
+        self.scene_audio = Some(audio);
+        self
     }
 
     #[cfg(feature = "device-audio")]
@@ -526,6 +537,15 @@ impl DesktopGame {
             update(game, &mut camera)?;
         }
         renderer.render_batches(&batches, &camera)?;
+        #[cfg(feature = "device-audio")]
+        if let Some(audio) = &mut self.scene_audio {
+            audio.set_paused(self.runtime.state() == ApplicationState::Paused);
+            let listener = crate::audio::camera_listener(camera.eye, camera.target);
+            // A lost device mutes the game; it never stops it.
+            if !audio.failed() && audio.update(game, listener).is_err() {
+                self.scene_audio = None;
+            }
+        }
         if let Some(window) = &self.window {
             let status = if game.won() {
                 "YOU WIN!"

@@ -609,6 +609,15 @@ impl Game {
             .unwrap_or_default()
     }
 
+    /// `ctx.play_sound` / `ctx.stop_sound` requests of behavior scripts
+    /// since the last call.
+    pub fn drain_sound_requests(&self) -> Vec<behaviors::SoundRequest> {
+        self.behaviors
+            .as_ref()
+            .map(Behaviors::drain_sounds)
+            .unwrap_or_default()
+    }
+
     pub fn behavior_status(&self) -> Option<String> {
         self.behaviors.as_ref()?.status()
     }

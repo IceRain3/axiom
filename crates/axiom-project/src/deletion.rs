@@ -71,6 +71,10 @@ impl Project {
             .lights
             .components
             .retain(|id, _| !removed.contains(id));
+        candidate
+            .audio
+            .components
+            .retain(|id, _| !removed.contains(id));
         if candidate
             .cameras
             .main

@@ -20,6 +20,11 @@ struct Node {
     /// Light type of a light object: directional, point or spot.
     #[serde(default)]
     light: Option<String>,
+    /// Has an Audio Source.
+    #[serde(default)]
+    audio: bool,
+    #[serde(default)]
+    asset: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -40,6 +45,13 @@ struct Hierarchy {
     visible: Vec<u32>,
     selected: Option<u32>,
     selection: Vec<u32>,
+}
+
+fn is_audio(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    [".wav", ".ogg", ".mp3", ".flac"]
+        .iter()
+        .any(|extension| lower.ends_with(extension))
 }
 
 fn id(text: &str) -> PluginResult<u32> {
@@ -73,6 +85,7 @@ impl Hierarchy {
             let icon = match (&light, node.camera) {
                 (Some(light), _) => light.as_str(),
                 (None, true) => "camera",
+                (None, false) if node.audio && node.asset.is_none() => "speaker",
                 (None, false) => "object",
             };
             let mut row = TreeRow::new(node.id.to_string(), node.name.clone(), depth).icon(icon);
@@ -210,8 +223,18 @@ impl Hierarchy {
                     json!({"id": id(&node)?, "path": item}),
                 )
                 .map(|_| ()),
+                // A sound file becomes (or replaces) the object's Audio Source clip.
+                TreeAction::Drop {
+                    id: Some(node),
+                    item,
+                    ..
+                } if is_audio(&item) => host::call(
+                    "project_session.add_audio",
+                    json!({"id": id(&node)?, "clip": item}),
+                )
+                .map(|_| ()),
                 TreeAction::Drop { item, .. } => Err(PluginError::invalid(format!(
-                    "drop a .rhai script onto an object to attach it ({item})"
+                    "drop a .rhai script or a sound (wav, ogg, mp3, flac) onto an object ({item})"
                 ))),
             };
         }
@@ -382,7 +405,24 @@ mod tests {
                 }),
             )
             .is_err());
+        plugin
+            .invoke(
+                "ui_event",
+                event(TreeAction::Drop {
+                    id: Some("3".into()),
+                    source: "asset".into(),
+                    item: "Audio/Chime.OGG".into(),
+                }),
+            )
+            .unwrap();
         let calls = calls.borrow();
+        assert_eq!(
+            calls[5],
+            (
+                "project_session.add_audio".into(),
+                json!({"id": 3, "clip": "Audio/Chime.OGG"})
+            )
+        );
         assert_eq!(
             calls[4],
             (

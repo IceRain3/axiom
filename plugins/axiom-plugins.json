@@ -1,5 +1,11 @@
 {
   "approved": {
+    "audio_basic": [
+      "call:project_session.audio",
+      "call:project_session.set_audio",
+      "call:project_session.remove_audio",
+      "call:project_session.preview_audio"
+    ],
     "camera_basic": [
       "call:project_session.object",
       "call:project_session.edit_camera"

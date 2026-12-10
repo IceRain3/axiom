@@ -254,6 +254,11 @@ fn remap(project: &Project, from: &str, to: &str) -> Option<Project> {
         }
     };
     candidate.scripts.values_mut().for_each(update);
+    for source in candidate.audio.components.values_mut() {
+        if let Some(clip) = &mut source.clip {
+            update(clip);
+        }
+    }
     for node in &mut candidate.scene.nodes {
         if let Some(asset) = &mut node.asset {
             update(asset);
@@ -295,6 +300,11 @@ pub fn references(project: &Project, path: &str) -> Vec<String> {
     for (&id, script) in &project.scripts {
         if hits(script) {
             uses.push(format!("скрипт объекта «{}»", name(id)));
+        }
+    }
+    for (&id, source) in &project.audio.components {
+        if source.clip.as_deref().is_some_and(hits) {
+            uses.push(format!("звук объекта «{}»", name(id)));
         }
     }
     for node in &project.scene.nodes {

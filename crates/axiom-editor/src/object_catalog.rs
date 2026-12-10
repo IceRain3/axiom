@@ -20,6 +20,7 @@ pub enum ObjectType {
     Empty,
     Camera,
     Light(LightKind),
+    Audio,
     Mesh(Primitive),
 }
 
@@ -29,6 +30,7 @@ impl ObjectType {
             Self::Empty => "Empty Object",
             Self::Camera => "Camera",
             Self::Light(light) => light.name(),
+            Self::Audio => "Audio Source",
             Self::Mesh(primitive) => primitive.name(),
         }
     }
@@ -41,6 +43,7 @@ impl ObjectType {
             "directional_light" => Self::Light(LightKind::Directional),
             "point_light" => Self::Light(LightKind::Point),
             "spot_light" => Self::Light(LightKind::Spot),
+            "audio_source" => Self::Audio,
             _ => Self::Mesh(
                 Primitive::ALL
                     .into_iter()
@@ -114,6 +117,7 @@ enum Category {
     ThreeD,
     TwoD,
     Light,
+    Audio,
     Camera,
     Canvas,
 }
@@ -172,6 +176,12 @@ const LIGHTS: [Item; 3] = [
         hint: "Прожектор: конус света",
     },
 ];
+const AUDIO: [Item; 1] = [Item {
+    kind: ObjectType::Audio,
+    icon: "speaker",
+    title: "",
+    hint: "Звук или музыка: wav, ogg, mp3",
+}];
 const CAMERAS: [Item; 1] = [Item {
     kind: ObjectType::Camera,
     icon: "camera",
@@ -190,12 +200,13 @@ impl Item {
 }
 
 impl Category {
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 8] = [
         Self::All,
         Self::Empty,
         Self::ThreeD,
         Self::TwoD,
         Self::Light,
+        Self::Audio,
         Self::Camera,
         Self::Canvas,
     ];
@@ -207,6 +218,7 @@ impl Category {
             Self::ThreeD => "3D-объекты",
             Self::TwoD => "2D",
             Self::Light => "Свет",
+            Self::Audio => "Аудио",
             Self::Camera => "Камера",
             Self::Canvas => "UI",
         }
@@ -219,6 +231,7 @@ impl Category {
             Self::ThreeD => "cube",
             Self::TwoD => "quad",
             Self::Light => "light",
+            Self::Audio => "speaker",
             Self::Camera => "camera",
             Self::Canvas => "canvas",
         }
@@ -226,11 +239,12 @@ impl Category {
 
     fn items(self) -> Vec<&'static Item> {
         let groups: &[&'static [Item]] = match self {
-            Self::All => &[&EMPTY, &THREE_D, &TWO_D, &LIGHTS, &CAMERAS],
+            Self::All => &[&EMPTY, &THREE_D, &TWO_D, &LIGHTS, &AUDIO, &CAMERAS],
             Self::Empty => &[&EMPTY],
             Self::ThreeD => &[&THREE_D],
             Self::TwoD => &[&TWO_D],
             Self::Light => &[&LIGHTS],
+            Self::Audio => &[&AUDIO],
             Self::Camera => &[&CAMERAS],
             Self::Canvas => &[],
         };

@@ -25,6 +25,16 @@ struct Positions(Arc<BTreeMap<u32, [f32; 3]>>);
 
 /// Lines kept between two drains; older ones are dropped.
 pub const MAX_LOG_LINES: usize = 256;
+/// Sound requests kept between two drains; older ones are dropped.
+pub const MAX_SOUND_REQUESTS: usize = 64;
+
+/// A script asked its object's Audio Source to play (`ctx.play_sound =
+/// true`) or stop (`ctx.stop_sound = true`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SoundRequest {
+    pub node: u32,
+    pub play: bool,
+}
 
 /// A `print` or `debug` line from a behavior script.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -160,6 +170,7 @@ pub(crate) struct Behaviors {
     instances: Vec<Instance>,
     shared: Map,
     log: LogSink,
+    sounds: std::sync::Mutex<std::collections::VecDeque<SoundRequest>>,
 }
 
 impl Behaviors {
@@ -198,6 +209,7 @@ impl Behaviors {
             instances,
             shared: Map::new(),
             log,
+            sounds: Default::default(),
         })
     }
 
@@ -206,6 +218,29 @@ impl Behaviors {
         self.log.drain()
     }
 
+    /// Sound requests since the last call, in order.
+    pub(crate) fn drain_sounds(&self) -> Vec<SoundRequest> {
+        self.sounds
+            .lock()
+            .map(|mut sounds| sounds.drain(..).collect())
+            .unwrap_or_default()
+    }
+}
+
+fn request_sound(
+    sounds: &std::sync::Mutex<std::collections::VecDeque<SoundRequest>>,
+    node: u32,
+    play: bool,
+) {
+    if let Ok(mut sounds) = sounds.lock() {
+        if sounds.len() >= MAX_SOUND_REQUESTS {
+            sounds.pop_front();
+        }
+        sounds.push_back(SoundRequest { node, play });
+    }
+}
+
+impl Behaviors {
     pub(crate) fn matrix(&self, node: u32) -> Option<Mat4> {
         self.instances
             .iter()
@@ -223,6 +258,9 @@ impl Behaviors {
 
     pub(crate) fn reset(&mut self) {
         self.shared.clear();
+        if let Ok(mut sounds) = self.sounds.lock() {
+            sounds.clear();
+        }
         for instance in &mut self.instances {
             instance.started = false;
             instance.pose = instance.authored;
@@ -305,6 +343,8 @@ impl Behaviors {
                 Dynamic::from(body.as_ref().is_some_and(|body| body.inverse_mass > 0.0)),
             );
             ctx.insert("destroy".into(), Dynamic::from(false));
+            ctx.insert("play_sound".into(), Dynamic::from(false));
+            ctx.insert("stop_sound".into(), Dynamic::from(false));
             ctx.insert("nodes".into(), Dynamic::from(positions.clone()));
             ctx.insert("state".into(), Dynamic::from(instance.state.clone()));
             ctx.insert("globals".into(), Dynamic::from(self.shared.clone()));
@@ -346,6 +386,16 @@ impl Behaviors {
                 .get("destroy")
                 .and_then(|value| value.clone().try_cast::<bool>())
                 .ok_or_else(|| Error("script destroy must be a bool".into()))?;
+            let flag = |key: &str| -> Result<bool> {
+                match ctx.get(key) {
+                    None => Ok(false),
+                    Some(value) => value
+                        .clone()
+                        .try_cast::<bool>()
+                        .ok_or_else(|| Error(format!("script {key} must be a bool"))),
+                }
+            };
+            let (play_sound, stop_sound) = (flag("play_sound")?, flag("stop_sound")?);
             if next_position.iter().any(|value| value.abs() > 100_000.0) {
                 return Err(Error("script position exceeds world limit".into()));
             }
@@ -371,6 +421,13 @@ impl Behaviors {
             instance.state = state;
             instance.started = true;
             self.shared = shared;
+            let node = instance.node;
+            if stop_sound {
+                request_sound(&self.sounds, node, false);
+            }
+            if play_sound {
+                request_sound(&self.sounds, node, true);
+            }
             if destroy {
                 world.despawn(object.entity)?;
             }

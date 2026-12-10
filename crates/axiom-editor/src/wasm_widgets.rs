@@ -140,6 +140,7 @@ fn kind_color(kind: &str) -> Color32 {
         "point_light" => Color32::from_rgb(255, 214, 120),
         "spot_light" => Color32::from_rgb(255, 196, 96),
         "sky" => Color32::from_rgb(110, 180, 240),
+        "speaker" => Color32::from_rgb(120, 200, 230),
         "post" => Color32::from_rgb(200, 140, 240),
         "quality" => Color32::from_rgb(140, 210, 170),
         "empty" => Color32::from_rgb(150, 200, 230),
@@ -325,6 +326,41 @@ pub(crate) fn paint_icon(painter: &egui::Painter, rect: Rect, kind: &str, visual
             ));
             let head = Rect::from_center_size(top, Vec2::new(r.width() * 0.34, r.height() * 0.22));
             painter.rect_filled(head, size * 0.05, color);
+        }
+        "speaker" => {
+            // A loudspeaker with two sound waves.
+            let c = r.center();
+            let h = r.height();
+            let w = r.width();
+            let left = c.x - w * 0.36;
+            painter.rect_filled(
+                Rect::from_min_max(
+                    Pos2::new(left, c.y - h * 0.13),
+                    Pos2::new(left + w * 0.16, c.y + h * 0.13),
+                ),
+                size * 0.02,
+                color,
+            );
+            painter.add(egui::Shape::convex_polygon(
+                vec![
+                    Pos2::new(left + w * 0.14, c.y - h * 0.13),
+                    Pos2::new(left + w * 0.4, c.y - h * 0.34),
+                    Pos2::new(left + w * 0.4, c.y + h * 0.34),
+                    Pos2::new(left + w * 0.14, c.y + h * 0.13),
+                ],
+                color,
+                Stroke::NONE,
+            ));
+            let center = Pos2::new(left + w * 0.38, c.y);
+            for radius in [w * 0.2, w * 0.36] {
+                let points: Vec<Pos2> = (-4..=4)
+                    .map(|step| {
+                        let angle = step as f32 * 0.17;
+                        center + Vec2::angled(angle) * radius
+                    })
+                    .collect();
+                painter.add(egui::Shape::line(points, Stroke::new(line.width, color)));
+            }
         }
         "sky" => {
             // Sun above a horizon.

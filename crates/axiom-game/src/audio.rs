@@ -1,6 +1,10 @@
 //! Native game-to-audio binding. No device or renderer is required.
 mod definition;
+mod scene;
 pub use definition::{AudioDefinition, ClipDefinition};
+#[cfg(feature = "device-audio")]
+pub use scene::DeviceSceneAudio;
+pub use scene::{camera_listener, SceneAudio, SceneSource, SCENE_MASTER};
 
 use crate::Game;
 use axiom_audio::{Command, CommandBatch, Listener, Mixer, Source, MAX_VOICES};
@@ -24,6 +28,7 @@ impl Emitter {
             gain: self.gain,
             range: self.range,
             looping: true,
+            pitch: 1.0,
         }
     }
 }

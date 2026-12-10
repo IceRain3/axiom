@@ -6,7 +6,7 @@ mod commands;
 #[cfg(feature = "output")]
 pub mod output;
 
-pub use clip::Clip;
+pub use clip::{Clip, CLIP_EXTENSIONS};
 pub use commands::AudioPlugin;
 
 use axiom_core::{Error, Result};
@@ -17,7 +17,8 @@ use serde::{Deserialize, Serialize};
 pub const MAX_VOICES: usize = 32;
 pub const MAX_CLIPS: usize = 32;
 pub const MAX_BATCH_COMMANDS: usize = 2 * MAX_VOICES + 1;
-const MAX_TOTAL_SAMPLES: usize = 4_000_000;
+/// About six minutes of 44.1 kHz mono across all clips of one mixer.
+const MAX_TOTAL_SAMPLES: usize = 16_000_000;
 
 fn valid_position(value: [f32; 3]) -> bool {
     value.iter().all(|v| v.is_finite() && v.abs() <= 1e6)
@@ -65,6 +66,13 @@ pub struct Source {
     pub gain: f32,
     pub range: f32,
     pub looping: bool,
+    /// Playback speed and pitch, 0.1..3 (1 is the original).
+    #[serde(default = "unit_pitch")]
+    pub pitch: f32,
+}
+
+fn unit_pitch() -> f32 {
+    1.0
 }
 
 impl Default for Source {
@@ -74,6 +82,7 @@ impl Default for Source {
             gain: 1.0,
             range: 10.0,
             looping: false,
+            pitch: 1.0,
         }
     }
 }
@@ -83,6 +92,7 @@ impl Source {
         if self.position.is_some_and(|p| !valid_position(p))
             || !(0.0..=1.0).contains(&self.gain)
             || !(0.1..=1000.0).contains(&self.range)
+            || !(0.1..=3.0).contains(&self.pitch)
         {
             return Err(Error("invalid audio source".into()));
         }
@@ -315,7 +325,8 @@ impl Mixer {
             let sample = clip.samples[index] * (1.0 - fraction) + clip.samples[next] * fraction;
             mixed[0] += sample * voice.gains[0];
             mixed[1] += sample * voice.gains[1];
-            voice.cursor += f64::from(clip.rate) / f64::from(self.rate);
+            voice.cursor +=
+                f64::from(clip.rate) / f64::from(self.rate) * f64::from(voice.source.pitch);
             if voice.cursor >= length as f64 {
                 if voice.source.looping {
                     voice.cursor %= length as f64;

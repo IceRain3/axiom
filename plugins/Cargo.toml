@@ -15,6 +15,7 @@ members = [
     "edit_tools",
     "lighting_basic",
     "light_basic",
+    "audio_basic",
 ]
 resolver = "2"
 

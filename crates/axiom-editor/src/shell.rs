@@ -47,6 +47,8 @@ pub struct ProjectSession {
     /// Project and revision when Play started; edits made while playing
     /// are reverted on Stop.
     play: Option<(Project, u64)>,
+    /// Play-mode sound and clip previews.
+    audio: crate::audio::EditorAudio,
 }
 
 const MAX_CONSOLE: usize = 1000;
@@ -200,7 +202,50 @@ impl ProjectSession {
             content_revision: 0,
             console: Console::default(),
             play: None,
+            audio: Default::default(),
         })
+    }
+
+    pub fn audio(&self) -> &crate::audio::EditorAudio {
+        &self.audio
+    }
+
+    pub fn audio_mut(&mut self) -> &mut crate::audio::EditorAudio {
+        &mut self.audio
+    }
+
+    /// Audio problems (no device, a clip that fails) into the Console.
+    pub fn report_audio(&mut self) {
+        for text in self.audio.take_errors() {
+            self.log(LogLevel::Warning, "audio", text, None, None);
+        }
+    }
+
+    /// Start the scene's Audio Sources for Play mode.
+    pub fn start_audio(&mut self) {
+        let project = &self.project;
+        let clips = project
+            .audio
+            .clips()
+            .into_iter()
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        let sources = project.scene_audio_sources();
+        let root = self.root.clone();
+        self.audio.start(root, clips, sources);
+    }
+
+    /// Add (Some), replace or remove (None) an object's Audio Source.
+    pub fn set_audio(
+        &mut self,
+        id: u32,
+        settings: Option<axiom_project::AudioSourceSettings>,
+    ) -> Result<()> {
+        if self.project.audio.components.get(&id) == settings.as_ref() {
+            return Ok(());
+        }
+        let candidate = self.project.stage_audio(id, settings)?;
+        self.publish(candidate, false)
     }
 
     pub fn project(&self) -> &Project {
@@ -608,6 +653,15 @@ impl ProjectSession {
                     .insert(id, axiom_project::LightSettings::new(light));
                 None
             }
+            ObjectType::Audio => {
+                transform.translation = [0.0, 1.0, 0.0];
+                candidate.empty_nodes.insert(id);
+                candidate
+                    .audio
+                    .components
+                    .insert(id, axiom_project::AudioSourceSettings::default());
+                None
+            }
             ObjectType::Mesh(primitive) => {
                 let path = primitive.path().to_owned();
                 candidate
@@ -922,6 +976,13 @@ impl ProjectSession {
             content_revision: self.content_revision.wrapping_add(1),
             console: std::mem::take(&mut self.console),
             play: None,
+            // The audio thread stays; a preview of the old scene stops.
+            audio: {
+                let mut audio = std::mem::take(&mut self.audio);
+                audio.stop();
+                audio.stop_preview();
+                audio
+            },
         };
         Ok(())
     }
@@ -1956,6 +2017,50 @@ mod tests {
         let request = session.take_delete_request().unwrap();
         session.delete_object(request).unwrap();
         assert!(session.project().lights.is_empty());
+    }
+
+    #[test]
+    fn audio_sources_are_added_edited_copied_and_deleted() {
+        use crate::object_catalog::ObjectType;
+        let root = Temp::new();
+        std::fs::create_dir_all(root.0.join("Audio")).unwrap();
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        std::fs::copy(
+            repo.join("assets/Audio/chime.ogg"),
+            root.0.join("Audio/chime.ogg"),
+        )
+        .unwrap();
+        let mut session = ProjectSession::new(&root.0).unwrap();
+        let request = AddRequest {
+            parent: None,
+            generation: session.document_generation(),
+        };
+        let speaker = session.add_object(request, ObjectType::Audio).unwrap();
+        assert!(session.project().audio.components.contains_key(&speaker));
+        let cube = session.add_cube().unwrap();
+        let settings = axiom_project::AudioSourceSettings {
+            clip: Some("Audio/chime.ogg".into()),
+            volume: 0.5,
+            ..Default::default()
+        };
+        session.set_audio(cube, Some(settings.clone())).unwrap();
+        session.project().validate_assets(&root.0).unwrap();
+        let copy = session.duplicate(Some(&[cube])).unwrap()[0];
+        assert_eq!(session.project().audio.components[&copy], settings);
+        session.undo().unwrap();
+        session.set_audio(cube, None).unwrap();
+        session.undo().unwrap();
+        assert!(session.project().audio.components.contains_key(&cube));
+        // Renaming the clip keeps the reference.
+        crate::authoring::files::rename(&mut session, "Audio/chime.ogg", "bell.ogg").unwrap();
+        assert_eq!(
+            session.project().audio.components[&cube].clip.as_deref(),
+            Some("Audio/bell.ogg")
+        );
+        session.request_delete_many(vec![speaker, cube]);
+        let request = session.take_delete_request().unwrap();
+        session.delete_object(request).unwrap();
+        assert!(session.project().audio.is_empty());
     }
 
     #[test]

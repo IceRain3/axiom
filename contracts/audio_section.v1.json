@@ -1,0 +1,75 @@
+{
+  "role": "audio_section",
+  "revision": 1,
+  "description": "Inspector section for the Audio Source of the selected object. ui_panel receives {panel: \"section\", context: <project_session.audio result or null>}: {id, source: {clip, volume, pitch, loop, play_on_start, spatial, range} or null, clips, previewing, playing}. ui_event uses project_session.set_audio, remove_audio and preview_audio. Objects without an Audio Source render nothing.",
+  "commands": [
+    {
+      "name": "ui_panel",
+      "access": "read"
+    },
+    {
+      "name": "ui_event",
+      "access": "write"
+    }
+  ],
+  "tests": [
+    {
+      "name": "renders a sample context",
+      "steps": [
+        {
+          "command": "ui_panel",
+          "input": {
+            "panel": "section",
+            "context": {
+              "generation": 1,
+              "revision": 2,
+              "id": 2,
+              "source": {
+                "clip": "Audio/chime.ogg",
+                "volume": 0.8,
+                "pitch": 1.0,
+                "loop": false,
+                "play_on_start": true,
+                "spatial": true,
+                "range": 20.0
+              },
+              "clips": [
+                "Audio/chime.ogg",
+                "Audio/wind.ogg"
+              ],
+              "previewing": false,
+              "playing": false
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "renders without context",
+      "steps": [
+        {
+          "command": "ui_panel",
+          "input": {
+            "panel": "section",
+            "context": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "rejects unknown panels",
+      "steps": [
+        {
+          "command": "ui_panel",
+          "input": {
+            "panel": "missing",
+            "context": null
+          },
+          "expect": {
+            "ok": false
+          }
+        }
+      ]
+    }
+  ]
+}

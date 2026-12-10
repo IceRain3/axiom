@@ -1,6 +1,7 @@
 //! Versioned authoring snapshot. Asset bytes remain in an explicit host root.
 #![forbid(unsafe_code)]
 
+mod audio;
 mod cameras;
 mod clipboard;
 mod colliders;
@@ -10,6 +11,9 @@ mod lights;
 mod materials;
 mod parenting;
 mod scripts;
+pub use audio::{
+    check_audio_path, AudioSourceSettings, AudioSources, AUDIO_EXTENSIONS, MAX_AUDIO_SOURCES,
+};
 pub use cameras::{CameraRig, CameraSettings};
 pub use clipboard::{ClipCollider, ClipObject, ObjectClip, PasteTarget, CLIP_VERSION};
 pub use deletion::DeletionImpact;
@@ -110,6 +114,8 @@ pub struct Project {
     pub cameras: CameraRig,
     #[serde(default, skip_serializing_if = "Lights::is_empty")]
     pub lights: Lights,
+    #[serde(default, skip_serializing_if = "AudioSources::is_empty")]
+    pub audio: AudioSources,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub scripts: BTreeMap<u32, String>,
     #[serde(default, skip_serializing_if = "MaterialLibrary::is_empty")]
@@ -194,6 +200,7 @@ impl Project {
             empty_nodes: BTreeSet::new(),
             cameras: CameraRig::default(),
             lights: Lights::default(),
+            audio: AudioSources::default(),
             scripts: BTreeMap::new(),
             surfaces: MaterialLibrary::default(),
             visual: Visual {
@@ -262,6 +269,7 @@ impl Project {
         }
         self.cameras.validate(&scene, &self.empty_nodes)?;
         self.lights.validate(&scene, &self.empty_nodes)?;
+        self.audio.validate(self)?;
         if self
             .lights
             .components
@@ -300,6 +308,9 @@ impl Project {
         }
         self.visual.validate(&assets)?;
         self.validate_surface_assets(root)?;
+        for clip in self.audio.clips() {
+            Self::audio_asset_path(root, clip)?;
+        }
         Ok(assets)
     }
 
@@ -437,6 +448,27 @@ impl Project {
         axiom_game::desktop::DesktopGame::new(root, runtime, self.desktop_settings())?.run()
     }
 
+    /// The desktop game with the scene's Audio Sources on the default output
+    /// device. Without a device (or with a clip that fails to decode) the
+    /// game runs silent and the reason is returned beside it.
+    #[cfg(feature = "desktop-audio")]
+    pub fn with_scene_audio(
+        &self,
+        root: &Path,
+        game: axiom_game::desktop::DesktopGame,
+    ) -> (axiom_game::desktop::DesktopGame, Option<Error>) {
+        if self.audio.is_empty() {
+            return (game, None);
+        }
+        let device = self
+            .load_scene_audio(root)
+            .and_then(|(clips, sources)| axiom_game::audio::DeviceSceneAudio::open(clips, sources));
+        match device {
+            Ok(audio) => (game.with_scene_audio(audio), None),
+            Err(error) => (game, Some(error)),
+        }
+    }
+
     /// Launch with an explicitly selected audio definition, using the same game.
     #[cfg(feature = "desktop-audio")]
     pub fn play_desktop_with_audio(
@@ -554,6 +586,7 @@ mod tests {
             empty_nodes: BTreeSet::new(),
             cameras: CameraRig::default(),
             lights: Lights::default(),
+            audio: AudioSources::default(),
             scripts: BTreeMap::new(),
             surfaces: MaterialLibrary::default(),
             visual: Visual {
