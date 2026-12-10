@@ -70,8 +70,9 @@ const CAMERA_TOOL: &str = "camera_section";
 const COLLIDER_TOOL: &str = "collider_section";
 const SCRIPT_TOOL: &str = "script_section";
 const MATERIAL_TOOL: &str = "material_section";
+const CONSOLE_TOOL: &str = "console_view";
 
-pub(crate) const TOOL_ROLES: [ToolRole; 7] = [
+pub(crate) const TOOL_ROLES: [ToolRole; 8] = [
     ToolRole {
         role: HIERARCHY_TOOL,
         title: "Иерархия",
@@ -91,6 +92,13 @@ pub(crate) const TOOL_ROLES: [ToolRole; 7] = [
         title: "Проводник",
         panel: "explorer",
         context: "project_session.files",
+        kind: ToolKind::Tab,
+    },
+    ToolRole {
+        role: CONSOLE_TOOL,
+        title: "Консоль",
+        panel: "console",
+        context: "project_session.console",
         kind: ToolKind::Tab,
     },
     ToolRole {
@@ -240,6 +248,11 @@ pub(crate) fn hierarchy_tab(ui: &mut egui::Ui) {
 /// The Project Explorer tab.
 pub(crate) fn explorer_tab(ui: &mut egui::Ui) {
     tool_tab(ui, EXPLORER_TOOL);
+}
+
+/// The Console tab.
+pub(crate) fn console_tab(ui: &mut egui::Ui) {
+    tool_tab(ui, CONSOLE_TOOL);
 }
 
 /// The Inspector tab: the `inspector_view` provider, then each section
@@ -1526,8 +1539,7 @@ mod tests {
     }
 
     /// End-to-end with real modules: set AXIOM_TEST_PLUGINS to a directory
-    /// with installed hierarchy_tree, inspector_basic, project_browser and
-    /// camera_basic plugins (CI builds them in plugins/).
+    /// with the installed editor tool plugins (CI builds them in plugins/).
     #[test]
     fn wasm_tools_replace_native_views_and_edit_the_project() {
         use crate::object_catalog::ObjectType;
@@ -1556,6 +1568,7 @@ mod tests {
             "collider_basic",
             "script_basic",
             "material_basic",
+            "console_basic",
         ] {
             let plugin = root.join("plugins").join(id);
             std::fs::create_dir_all(&plugin).unwrap();
@@ -1842,6 +1855,40 @@ mod tests {
             axiom_project::Project::read_script(&root, &script).unwrap(),
             edited
         );
+
+        // Console: script errors with their location; the plugin filters
+        // and clears through project_session commands.
+        engine
+            .services_mut()
+            .get_mut::<ProjectSession>()
+            .unwrap()
+            .log(
+                crate::shell::LogLevel::Error,
+                "script",
+                "Scripts/a.rhai (node 1): boom (line 7)",
+                Some("Scripts/a.rhai".into()),
+                Some(7),
+            );
+        panels.refresh(engine);
+        {
+            let state = tools();
+            let state = state.borrow();
+            let text =
+                serde_json::to_string(state.active[CONSOLE_TOOL].tree.as_ref().unwrap()).unwrap();
+            assert!(text.contains("boom (line 7)"), "{text}");
+            assert!(text.contains("Scripts/a.rhai:7"), "{text}");
+        }
+        let ctx = egui::Context::default();
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, console_tab);
+        });
+        tool_event(CONSOLE_TOOL, "console", "clear_on_play".into(), Value::Null);
+        tool_event(CONSOLE_TOOL, "console", "clear".into(), Value::Null);
+        assert!(panels.apply(engine));
+        assert_eq!(panels.status, None);
+        let session = engine.services().get::<ProjectSession>().unwrap();
+        assert_eq!(session.console().count(), 0);
+        assert!(!session.clear_on_play());
         let _ = std::fs::remove_dir_all(&root);
     }
 

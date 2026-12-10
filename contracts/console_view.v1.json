@@ -1,0 +1,346 @@
+{
+  "role": "console_view",
+  "revision": 1,
+  "description": "Editor Console tab. ui_panel receives {panel: \"console\", context: <project_session.console result or null>}: {entries: [{seq, level (info|warning|error), source, text, path, line, time}], counts: {info, warning, error}, playing, clear_on_play}. ui_event keeps view state (filters, search, collapse, selection) in the plugin and changes the console only through project_session.clear_console and project_session.console_settings; it may open the script of an entry with project_session.select_file and project_session.open_external. An active provider fills the Console tab.",
+  "commands": [
+    {
+      "name": "ui_panel",
+      "access": "read"
+    },
+    {
+      "name": "ui_event",
+      "access": "write"
+    }
+  ],
+  "tests": [
+    {
+      "name": "renders a sample context",
+      "steps": [
+        {
+          "command": "ui_panel",
+          "input": {
+            "panel": "console",
+            "context": {
+              "entries": [
+                {
+                  "seq": 1,
+                  "level": "info",
+                  "source": "script",
+                  "text": "hello",
+                  "path": "Scripts/a.rhai",
+                  "line": 3,
+                  "time": "10:00:00"
+                },
+                {
+                  "seq": 2,
+                  "level": "error",
+                  "source": "script",
+                  "text": "Scripts/a.rhai: boom (line 7)",
+                  "path": "Scripts/a.rhai",
+                  "line": 7,
+                  "time": "10:00:02"
+                },
+                {
+                  "seq": 3,
+                  "level": "warning",
+                  "source": "editor",
+                  "text": "careful",
+                  "path": null,
+                  "line": null,
+                  "time": "10:00:03"
+                }
+              ],
+              "counts": {
+                "info": 1,
+                "warning": 1,
+                "error": 1
+              },
+              "playing": false,
+              "clear_on_play": true
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "renders an empty console",
+      "steps": [
+        {
+          "command": "ui_panel",
+          "input": {
+            "panel": "console",
+            "context": {
+              "entries": [],
+              "counts": {
+                "info": 0,
+                "warning": 0,
+                "error": 0
+              },
+              "playing": true
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "renders without context",
+      "steps": [
+        {
+          "command": "ui_panel",
+          "input": {
+            "panel": "console",
+            "context": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "rejects unknown panels",
+      "steps": [
+        {
+          "command": "ui_panel",
+          "input": {
+            "panel": "missing",
+            "context": null
+          },
+          "expect": {
+            "ok": false
+          }
+        }
+      ]
+    },
+    {
+      "name": "view settings need no host",
+      "steps": [
+        {
+          "command": "ui_panel",
+          "input": {
+            "panel": "console",
+            "context": {
+              "entries": [
+                {
+                  "seq": 1,
+                  "level": "info",
+                  "source": "script",
+                  "text": "hello",
+                  "path": "Scripts/a.rhai",
+                  "line": 3,
+                  "time": "10:00:00"
+                },
+                {
+                  "seq": 2,
+                  "level": "error",
+                  "source": "script",
+                  "text": "Scripts/a.rhai: boom (line 7)",
+                  "path": "Scripts/a.rhai",
+                  "line": 7,
+                  "time": "10:00:02"
+                },
+                {
+                  "seq": 3,
+                  "level": "warning",
+                  "source": "editor",
+                  "text": "careful",
+                  "path": null,
+                  "line": null,
+                  "time": "10:00:03"
+                }
+              ],
+              "counts": {
+                "info": 1,
+                "warning": 1,
+                "error": 1
+              },
+              "playing": false,
+              "clear_on_play": true
+            }
+          }
+        },
+        {
+          "command": "ui_event",
+          "input": {
+            "panel": "console",
+            "action": "collapse",
+            "value": null
+          }
+        },
+        {
+          "command": "ui_event",
+          "input": {
+            "panel": "console",
+            "action": "search",
+            "value": "boom"
+          }
+        },
+        {
+          "command": "ui_event",
+          "input": {
+            "panel": "console",
+            "action": "log:select",
+            "value": {
+              "id": "2"
+            }
+          }
+        },
+        {
+          "command": "ui_panel",
+          "input": {
+            "panel": "console",
+            "context": {
+              "entries": [
+                {
+                  "seq": 1,
+                  "level": "info",
+                  "source": "script",
+                  "text": "hello",
+                  "path": "Scripts/a.rhai",
+                  "line": 3,
+                  "time": "10:00:00"
+                },
+                {
+                  "seq": 2,
+                  "level": "error",
+                  "source": "script",
+                  "text": "Scripts/a.rhai: boom (line 7)",
+                  "path": "Scripts/a.rhai",
+                  "line": 7,
+                  "time": "10:00:02"
+                },
+                {
+                  "seq": 3,
+                  "level": "warning",
+                  "source": "editor",
+                  "text": "careful",
+                  "path": null,
+                  "line": null,
+                  "time": "10:00:03"
+                }
+              ],
+              "counts": {
+                "info": 1,
+                "warning": 1,
+                "error": 1
+              },
+              "playing": false,
+              "clear_on_play": true
+            }
+          }
+        },
+        {
+          "command": "ui_event",
+          "input": {
+            "panel": "console",
+            "action": "log:select",
+            "value": {
+              "id": null
+            }
+          }
+        },
+        {
+          "command": "ui_panel",
+          "input": {
+            "panel": "console",
+            "context": {
+              "entries": [
+                {
+                  "seq": 1,
+                  "level": "info",
+                  "source": "script",
+                  "text": "hello",
+                  "path": "Scripts/a.rhai",
+                  "line": 3,
+                  "time": "10:00:00"
+                },
+                {
+                  "seq": 2,
+                  "level": "error",
+                  "source": "script",
+                  "text": "Scripts/a.rhai: boom (line 7)",
+                  "path": "Scripts/a.rhai",
+                  "line": 7,
+                  "time": "10:00:02"
+                },
+                {
+                  "seq": 3,
+                  "level": "warning",
+                  "source": "editor",
+                  "text": "careful",
+                  "path": null,
+                  "line": null,
+                  "time": "10:00:03"
+                }
+              ],
+              "counts": {
+                "info": 1,
+                "warning": 1,
+                "error": 1
+              },
+              "playing": false,
+              "clear_on_play": true
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "rejects unknown actions",
+      "steps": [
+        {
+          "command": "ui_panel",
+          "input": {
+            "panel": "console",
+            "context": {
+              "entries": [
+                {
+                  "seq": 1,
+                  "level": "info",
+                  "source": "script",
+                  "text": "hello",
+                  "path": "Scripts/a.rhai",
+                  "line": 3,
+                  "time": "10:00:00"
+                },
+                {
+                  "seq": 2,
+                  "level": "error",
+                  "source": "script",
+                  "text": "Scripts/a.rhai: boom (line 7)",
+                  "path": "Scripts/a.rhai",
+                  "line": 7,
+                  "time": "10:00:02"
+                },
+                {
+                  "seq": 3,
+                  "level": "warning",
+                  "source": "editor",
+                  "text": "careful",
+                  "path": null,
+                  "line": null,
+                  "time": "10:00:03"
+                }
+              ],
+              "counts": {
+                "info": 1,
+                "warning": 1,
+                "error": 1
+              },
+              "playing": false,
+              "clear_on_play": true
+            }
+          }
+        },
+        {
+          "command": "ui_event",
+          "input": {
+            "panel": "console",
+            "action": "explode",
+            "value": null
+          },
+          "expect": {
+            "ok": false
+          }
+        }
+      ]
+    }
+  ]
+}

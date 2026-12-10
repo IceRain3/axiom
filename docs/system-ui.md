@@ -2,7 +2,7 @@
 
 ## Current structure
 
-The editor (`cargo run -p axiom-editor --features desktop --release`) composes only the native **system** plugins that need native access: `ui` (window, menus, dialogs, docking), `scene_view` (GPU viewport, picking, gizmos), `project_session` (the authoritative project) and `builder` (packages a standalone game). The Hierarchy, Inspector (with its Camera, Collider, Script and Material sections) and Project Explorer tabs are drawn from sandboxed WASM plugins in `plugins/` for the roles listed in [wasm-plugins.md](wasm-plugins.md); a tab without a plugin explains which role to install. **Файл → Настройки → Плагины** shows system plugins, the provider of every tool role and all WASM plugins with their state, rights, switches and hot reload. `--control-stdio` lets an agent drive the running editor (see [architecture.md](architecture.md)).
+The editor (`cargo run -p axiom-editor --features desktop --release`) composes only the native **system** plugins that need native access: `ui` (window, menus, dialogs, docking), `scene_view` (GPU viewport, picking, gizmos), `project_session` (the authoritative project) and `builder` (packages a standalone game). The Hierarchy, Inspector (with its Camera, Collider, Script and Material sections), Project Explorer and Console tabs are drawn from sandboxed WASM plugins in `plugins/` for the roles listed in [wasm-plugins.md](wasm-plugins.md); a tab without a plugin explains which role to install. **Файл → Настройки → Плагины** shows system plugins, the provider of every tool role and all WASM plugins with their state, rights, switches and hot reload. `--control-stdio` lets an agent drive the running editor (see [architecture.md](architecture.md)).
 
 ## Scene View
 
@@ -25,6 +25,21 @@ Unity-style editing of the open scene:
 | Undo / redo | **Ctrl+Z**, **Ctrl+Y** or **Ctrl+Shift+Z**, or **Правка**; a whole gizmo drag is one step |
 
 Moves are applied in the parent's space, so children keep their hierarchy. While dragging, the Inspector shows live values and a readout follows the pointer. Transform edits rebuild only the instances in the view; meshes and materials are uploaded again only when they change. Agents use `project_session.set_transform`, `undo` and `redo`.
+
+## Saving, Play mode and Console
+
+| Action | Input |
+| --- | --- |
+| Save / Save As / Open scene | **Ctrl+S** / **Ctrl+Shift+S** / **Ctrl+O**, or **Файл** |
+| Play / Stop | **▶** in the menu bar or **Ctrl+P** |
+| Pause / Step one frame | **⏸** / **⏭**, or **Ctrl+Shift+P** / **Ctrl+Alt+P** |
+| Show a tab | **Окно** menu |
+
+- The window title shows the scene name and `*` while there are unsaved changes. Closing the window or opening another scene with unsaved changes asks **Сохранить / Не сохранять / Отмена**. Saving writes a temporary file next to the scene and replaces it, so a failed save never leaves a half-written file.
+- The **Game** tab (next to Scene) shows the game through the main camera, or the editor view when there is none. Play switches to it and gives it input; **Esc** releases input. Saving is refused while playing.
+- Like Unity, edits made during play are reverted on Stop. The revert is one undo step, so **Ctrl+Z** brings the edits back.
+- The **Console** tab collects `print()` and `debug()` from Rhai scripts (with script path and line), script errors (play stops and the console opens) and editor messages; the status bar shows the newest line. The console keeps the last 1000 lines and is cleared when Play starts unless **Очищать при запуске** is off. The tab is drawn by the `console_view` WASM plugin (`console_basic`): level filters with counts, search, **Свернуть** (collapse identical lines), details of the selected line, and a double click opens the script.
+- Agents use `project_session.save`, `console`, `clear_console`, `console_settings` and `log`; the editor's play controls are menu and keyboard actions.
 
 The sections below are the history of earlier increments; native hierarchy, inspector, explorer and component tools described there were replaced by WASM plugins.
 

@@ -41,6 +41,82 @@ pub struct ProjectSession {
     /// Bumped by every change except object transforms, names and
     /// parents, so views can rebuild instances without reloading assets.
     content_revision: u64,
+    /// Editor console (kept when another scene is opened).
+    console: Console,
+    /// Project and revision when Play started; edits made while playing
+    /// are reverted on Stop.
+    play: Option<(Project, u64)>,
+}
+
+const MAX_CONSOLE: usize = 1000;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LogLevel {
+    Info,
+    Warning,
+    Error,
+}
+
+/// One console line.
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub struct ConsoleEntry {
+    pub seq: u64,
+    pub level: LogLevel,
+    /// Who wrote it: script, editor, play, plugin or agent.
+    pub source: String,
+    pub text: String,
+    /// Resource the line refers to (a script), relative to the asset root.
+    pub path: Option<String>,
+    pub line: Option<u32>,
+    /// Wall-clock time, HH:MM:SS (UTC).
+    pub time: String,
+}
+
+struct Console {
+    entries: std::collections::VecDeque<ConsoleEntry>,
+    next: u64,
+    /// Clear when Play starts (Unity's default).
+    clear_on_play: bool,
+}
+
+impl Default for Console {
+    fn default() -> Self {
+        Self {
+            entries: Default::default(),
+            next: 0,
+            clear_on_play: true,
+        }
+    }
+}
+
+fn clock() -> String {
+    let seconds = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |time| time.as_secs());
+    format!(
+        "{:02}:{:02}:{:02}",
+        seconds / 3600 % 24,
+        seconds / 60 % 60,
+        seconds % 60
+    )
+}
+
+/// Script path and line in an error such as
+/// `Scripts/a.rhai (node 3): Variable not found: x (line 5, position 9)`.
+pub fn locate(text: &str) -> (Option<String>, Option<u32>) {
+    let path = text
+        .split_whitespace()
+        .map(|word| word.trim_matches(|c: char| matches!(c, ':' | '(' | ')' | ',' | '\'' | '"')))
+        .find(|word| word.ends_with(".rhai"))
+        .map(str::to_owned);
+    let line = text.find("line ").and_then(|start| {
+        text[start + 5..]
+            .split(|c: char| !c.is_ascii_digit())
+            .next()
+            .and_then(|digits| digits.parse().ok())
+    });
+    (path, line)
 }
 
 const MAX_UNDO: usize = 128;
@@ -112,6 +188,8 @@ impl ProjectSession {
             files: Default::default(),
             history: History::default(),
             content_revision: 0,
+            console: Console::default(),
+            play: None,
         })
     }
 
@@ -699,6 +777,8 @@ impl ProjectSession {
             files: Default::default(),
             history: History::default(),
             content_revision: self.content_revision.wrapping_add(1),
+            console: std::mem::take(&mut self.console),
+            play: None,
         };
         Ok(())
     }
@@ -725,6 +805,118 @@ impl ProjectSession {
 
     /// First-shell save uses the engine's non-overwriting snapshot contract.
     /// The active path changes only after a successful new-file save.
+    /// Save over the open scene file (Ctrl+S). Fails when the scene has
+    /// never been saved; use `save_as` then.
+    pub fn save(&mut self) -> Result<()> {
+        let path = self
+            .path
+            .clone()
+            .ok_or_else(|| Error("the scene has no file yet; use Save As".into()))?;
+        let assets = self.project.validate_assets(&self.root)?;
+        self.project.save(&path, &assets)?;
+        self.saved_revision = self.revision;
+        self.files_changed();
+        Ok(())
+    }
+
+    /// Save to `path`, replacing it if it exists (the file dialog asked).
+    pub fn save_as(&mut self, path: &Path) -> Result<()> {
+        let parent = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."))
+            .canonicalize()
+            .map_err(|error| Error(error.to_string()))?;
+        let name = path
+            .file_name()
+            .ok_or_else(|| Error("missing project filename".into()))?;
+        let path = parent.join(name);
+        let assets = self.project.validate_assets(&self.root)?;
+        self.project.save(&path, &assets)?;
+        self.path = Some(path);
+        self.saved_revision = self.revision;
+        self.files_changed();
+        Ok(())
+    }
+
+    /// Write a console line.
+    pub fn log(
+        &mut self,
+        level: LogLevel,
+        source: &str,
+        text: impl Into<String>,
+        path: Option<String>,
+        line: Option<u32>,
+    ) {
+        let mut text: String = text.into();
+        if text.len() > 4096 {
+            let mut cut = 4096;
+            while !text.is_char_boundary(cut) {
+                cut -= 1;
+            }
+            text.truncate(cut);
+        }
+        self.console.next += 1;
+        self.console.entries.push_back(ConsoleEntry {
+            seq: self.console.next,
+            level,
+            source: source.chars().take(32).collect(),
+            text,
+            path,
+            line,
+            time: clock(),
+        });
+        while self.console.entries.len() > MAX_CONSOLE {
+            self.console.entries.pop_front();
+        }
+    }
+
+    pub fn console(&self) -> impl Iterator<Item = &ConsoleEntry> {
+        self.console.entries.iter()
+    }
+
+    pub fn clear_console(&mut self) {
+        self.console.entries.clear();
+    }
+
+    pub fn clear_on_play(&self) -> bool {
+        self.console.clear_on_play
+    }
+
+    pub fn set_clear_on_play(&mut self, on: bool) {
+        self.console.clear_on_play = on;
+    }
+
+    pub fn is_playing(&self) -> bool {
+        self.play.is_some()
+    }
+
+    /// Play started: remember the project so Stop can revert edits.
+    pub fn begin_play(&mut self) {
+        self.end_edit_group();
+        if self.console.clear_on_play {
+            self.clear_console();
+        }
+        self.play = Some((self.project.clone(), self.revision));
+    }
+
+    /// Play stopped: edits made while playing are reverted (as one undoable
+    /// step, so Ctrl+Z brings them back). Returns whether anything changed.
+    pub fn end_play(&mut self) -> Result<bool> {
+        let Some((project, revision)) = self.play.take() else {
+            return Ok(false);
+        };
+        if revision == self.revision {
+            return Ok(false);
+        }
+        self.publish(project, true)?;
+        let exists = |id: u32| self.project.scene.nodes.iter().any(|node| node.id == id);
+        if self.selected.is_some_and(|id| !exists(id)) {
+            self.selected = None;
+        }
+        Ok(true)
+    }
+
     pub fn save_new(&mut self, path: &Path) -> Result<()> {
         let parent = path
             .parent()
@@ -1517,6 +1709,63 @@ mod tests {
         assert_eq!(std::fs::read(root.0.join("copy.ascene")).unwrap(), bytes);
         fresh.open(&root.0.join("copy.ascene"), &root.0).unwrap();
         assert_eq!(fresh.project().version, 1);
+    }
+
+    #[test]
+    fn save_overwrites_tracks_dirty_and_play_reverts_as_one_undo() {
+        let root = Temp::new();
+        let mut session = ProjectSession::new(&root.0).unwrap();
+        assert!(session.save().is_err(), "no path yet");
+        let cube = session.add_cube().unwrap();
+        let path = root.0.join("level.ascene");
+        session.save_as(&path).unwrap();
+        assert!(!session.is_dirty());
+        let mut transform = session.project().scene.nodes[0].transform;
+        transform.translation = [1.0, 2.0, 3.0];
+        let name = session.project().scene.nodes[0].name.clone();
+        session.edit_node(cube, name.clone(), transform).unwrap();
+        assert!(session.is_dirty());
+        session.save().unwrap();
+        assert!(!session.is_dirty());
+        let mut reopened = ProjectSession::new(&root.0).unwrap();
+        reopened.open(&path, &root.0).unwrap();
+        assert_eq!(
+            reopened.project().scene.nodes[0].transform.translation,
+            [1.0, 2.0, 3.0]
+        );
+
+        // Console: Play clears it (by default); edits during play revert.
+        session.log(LogLevel::Info, "editor", "before", None, None);
+        session.begin_play();
+        assert!(session.is_playing());
+        assert_eq!(session.console().count(), 0);
+        transform.translation = [9.0, 9.0, 9.0];
+        session.edit_node(cube, name, transform).unwrap();
+        assert!(session.end_play().unwrap(), "changes were reverted");
+        assert!(!session.is_playing());
+        assert_eq!(
+            session.project().scene.nodes[0].transform.translation,
+            [1.0, 2.0, 3.0]
+        );
+        assert!(session.undo().unwrap());
+        assert_eq!(
+            session.project().scene.nodes[0].transform.translation,
+            [9.0, 9.0, 9.0]
+        );
+        session.set_clear_on_play(false);
+        session.log(LogLevel::Warning, "editor", "kept", None, None);
+        session.begin_play();
+        assert!(!session.end_play().unwrap(), "nothing changed");
+        assert_eq!(session.console().count(), 1);
+        assert_eq!(
+            locate("game_runtime Fixed: Scripts/p.rhai (node 1): x (line 12, position 3)"),
+            (Some("Scripts/p.rhai".into()), Some(12))
+        );
+        for _ in 0..MAX_CONSOLE + 5 {
+            session.log(LogLevel::Info, "script", "x".repeat(5000), None, None);
+        }
+        assert_eq!(session.console().count(), MAX_CONSOLE);
+        assert!(session.console().all(|entry| entry.text.len() <= 4096));
     }
 
     struct CustomUi;

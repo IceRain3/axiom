@@ -475,6 +475,96 @@ fn register_history(context: &mut PluginContext) -> Result<()> {
     )
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LogLine {
+    #[serde(default = "info")]
+    level: crate::shell::LogLevel,
+    text: String,
+    #[serde(default)]
+    path: Option<String>,
+    #[serde(default)]
+    line: Option<u32>,
+}
+
+fn info() -> crate::shell::LogLevel {
+    crate::shell::LogLevel::Info
+}
+
+/// Console lines and counts by level.
+pub fn console(session: &ProjectSession) -> Value {
+    let (mut info, mut warning, mut error) = (0, 0, 0);
+    let entries: Vec<_> = session
+        .console()
+        .inspect(|entry| match entry.level {
+            crate::shell::LogLevel::Info => info += 1,
+            crate::shell::LogLevel::Warning => warning += 1,
+            crate::shell::LogLevel::Error => error += 1,
+        })
+        .collect();
+    json!({
+        "entries": entries,
+        "counts": {"info": info, "warning": warning, "error": error},
+        "playing": session.is_playing(),
+        "clear_on_play": session.clear_on_play(),
+    })
+}
+
+fn register_console(context: &mut PluginContext) -> Result<()> {
+    context.read_command(
+        "console",
+        "Editor console: {entries: [{seq, level (info|warning|error), source, text, path, line, time}], counts, playing}. Script print/debug output and errors appear here while the game plays.",
+        json!({"type":"object","additionalProperties":false}),
+        json!({"type":"object"}),
+        |services, _| Ok(console(session(services)?)),
+    )?;
+    context.command(
+        "clear_console",
+        "Remove all console lines.",
+        json!({"type":"object","additionalProperties":false}),
+        json!({"type":"null"}),
+        |services, _| {
+            session_mut(services)?.clear_console();
+            Ok(Value::Null)
+        },
+    )?;
+    context.command(
+        "console_settings",
+        "Console options {clear_on_play}: clear the console when Play starts.",
+        json!({"type":"object","properties":{"clear_on_play":{"type":"boolean"}},"required":["clear_on_play"],"additionalProperties":false}),
+        json!({"type":"null"}),
+        |services, input| {
+            let on = input
+                .get("clear_on_play")
+                .and_then(Value::as_bool)
+                .ok_or_else(|| Error("clear_on_play must be true or false".into()))?;
+            session_mut(services)?.set_clear_on_play(on);
+            Ok(Value::Null)
+        },
+    )?;
+    context.command(
+        "log",
+        "Write a console line {level: info|warning|error, text, path?, line?} (source: plugin).",
+        json!({"type":"object","properties":{"level":{"enum":["info","warning","error"]},"text":{"type":"string"},"path":{"type":["string","null"]},"line":{"type":["integer","null"]}},"required":["text"],"additionalProperties":false}),
+        json!({"type":"null"}),
+        |services, input| {
+            let LogLine { level, text, path, line } = parse(input)?;
+            session_mut(services)?.log(level, "plugin", text, path, line);
+            Ok(Value::Null)
+        },
+    )?;
+    context.command(
+        "save",
+        "Save the open scene over its file (Ctrl+S). Fails for a scene that was never saved; the person uses Save As then.",
+        json!({"type":"object","additionalProperties":false}),
+        json!({"type":"null"}),
+        |services, _| {
+            session_mut(services)?.save()?;
+            Ok(Value::Null)
+        },
+    )
+}
+
 fn register_files(context: &mut PluginContext) -> Result<()> {
     use crate::authoring::files;
     let path_schema = |description: &str| json!({"type":"object","properties":{"path":{"type":"string","description":description}},"required":["path"],"additionalProperties":false});
@@ -826,6 +916,7 @@ pub(crate) fn register(context: &mut PluginContext) -> Result<()> {
     register_components(context)?;
     register_files(context)?;
     register_history(context)?;
+    register_console(context)?;
     let empty = json!({"type":"object","additionalProperties":false});
     let id = json!({"type":"object","properties":{"id":{"type":"integer","minimum":0}},"required":["id"],"additionalProperties":false});
     context.read_command(

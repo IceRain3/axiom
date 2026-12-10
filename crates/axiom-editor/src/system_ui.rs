@@ -5,7 +5,7 @@ use crate::shell::{
     PreparedDeletion, ProjectSession, UiDriver, PROJECT_ROLE, UI_REQUIREMENTS, UI_REVISION, UI_ROLE,
 };
 use crate::system_builder::{BuildJob, BuilderDriver, BUILDER_ROLE};
-use crate::system_scene::{Overlay, SceneDriver, SceneView, SCENE_ROLE};
+use crate::system_scene::{Overlay, PlayCommand, PlayState, SceneDriver, SceneView, SCENE_ROLE};
 use axiom_core::{Application, Error, Plugin, PluginContext, Provider, Result};
 use axiom_render::gpu::WindowSurface;
 use std::collections::BTreeMap;
@@ -46,6 +46,10 @@ enum UiEvent {
     Repaint(WindowId, Instant),
     Wake(WindowId),
     ProjectDialog(FileMode),
+    /// Save over the open scene (Ctrl+S); `exit` closes the editor after.
+    Save {
+        exit: bool,
+    },
     /// Open a scene file the user chose in the Project browser.
     OpenScene(PathBuf),
     /// A request from the `--control-stdio` bridge is waiting.
@@ -84,6 +88,7 @@ fn run(app: &mut Application) -> Result<()> {
         control,
         last: Instant::now(),
         error: None,
+        title: String::new(),
     };
     event_loop
         .run_app(&mut desktop)
@@ -154,6 +159,18 @@ enum SettingsPage {
 struct Menu {
     build_job: Option<BuildJob>,
     pending_dialog: Option<FileMode>,
+    /// Ctrl+S was requested this frame.
+    pending_save: bool,
+    /// The person asked to close with unsaved changes.
+    confirm_exit: bool,
+    /// Close the editor after this frame.
+    exit_now: bool,
+    /// Last status mirrored to the console.
+    logged_status: String,
+    /// Newest console entry shown in the status bar.
+    status_seq: u64,
+    /// Exit once the requested save succeeds.
+    save_then_exit: bool,
     pending_delete: Option<PreparedDeletion>,
     /// Resource deletion waiting for confirmation.
     pending_file_delete: Option<crate::authoring::files::FileDeletion>,
@@ -174,6 +191,12 @@ impl Default for Menu {
         Self {
             build_job: None,
             pending_dialog: None,
+            pending_save: false,
+            confirm_exit: false,
+            exit_now: false,
+            logged_status: String::new(),
+            status_seq: 0,
+            save_then_exit: false,
             pending_delete: None,
             pending_file_delete: None,
             pending_open: None,
@@ -232,14 +255,28 @@ impl Menu {
             }
         }
         self.history_shortcuts(ctx, session);
+        self.editor_shortcuts(ctx, session, canvas, panels);
         egui::TopBottomPanel::top("main_menu").show(ctx, |ui| {
             egui::menu::bar(ui, |ui| {
                 ui.menu_button("Файл", |ui| {
-                    if ui.button("Открыть проект").clicked() {
+                    if ui
+                        .add(egui::Button::new("Открыть сцену…").shortcut_text("Ctrl+O"))
+                        .clicked()
+                    {
                         ui.close_menu();
                         self.pending_dialog = Some(FileMode::Open);
                     }
-                    if ui.button("Сохранить проект").clicked() {
+                    if ui
+                        .add(egui::Button::new("Сохранить").shortcut_text("Ctrl+S"))
+                        .clicked()
+                    {
+                        ui.close_menu();
+                        self.pending_save = true;
+                    }
+                    if ui
+                        .add(egui::Button::new("Сохранить как…").shortcut_text("Ctrl+Shift+S"))
+                        .clicked()
+                    {
                         ui.close_menu();
                         self.pending_dialog = Some(FileMode::Save);
                     }
@@ -286,6 +323,21 @@ impl Menu {
                         ui.close_menu();
                     }
                 });
+                ui.menu_button("Окно", |ui| {
+                    for tab in [
+                        EditorTab::Scene,
+                        EditorTab::Game,
+                        EditorTab::Hierarchy,
+                        EditorTab::Inspector,
+                        EditorTab::Explorer,
+                        EditorTab::Console,
+                    ] {
+                        if ui.button(tab.title()).clicked() {
+                            panels.workspace.focus(tab);
+                            ui.close_menu();
+                        }
+                    }
+                });
                 ui.menu_button("О программе", |ui| {
                     ui.label(concat!("AXIOM Engine ", env!("CARGO_PKG_VERSION")));
                     if ui.link(GITHUB).clicked() {
@@ -295,6 +347,7 @@ impl Menu {
                         ui.close_menu();
                     }
                 });
+                self.play_toolbar(ui, session, canvas, panels);
             });
         });
         egui::TopBottomPanel::bottom("status").show(ctx, |ui| {
@@ -320,6 +373,7 @@ impl Menu {
         self.delete_confirmation(ctx, session);
         self.file_delete_confirmation(ctx, session);
         self.open_confirmation(ctx);
+        self.exit_confirmation(ctx, session);
     }
 
     fn file_delete_confirmation(&mut self, ctx: &egui::Context, session: &mut ProjectSession) {
@@ -410,6 +464,208 @@ impl Menu {
                 }
             }
             ctx.request_repaint();
+        }
+    }
+
+    /// ▶ ⏸ ⏭ in the middle of the menu bar, like Unity's toolbar.
+    fn play_toolbar(
+        &mut self,
+        ui: &mut egui::Ui,
+        session: &mut ProjectSession,
+        canvas: &mut Canvas,
+        panels: &mut Panels,
+    ) {
+        let Canvas::Scene(view) = canvas else {
+            return;
+        };
+        let state = view.play_state();
+        let width = 3.0 * 30.0;
+        let center = ui.max_rect().center().x;
+        let space = center - width / 2.0 - ui.cursor().min.x;
+        if space > 0.0 {
+            ui.add_space(space);
+        }
+        let playing = state != PlayState::Stopped;
+        let mut command = None;
+        if ui
+            .add(
+                egui::Button::new("▶")
+                    .selected(playing)
+                    .min_size(egui::vec2(26.0, 18.0)),
+            )
+            .on_hover_text(if playing {
+                "Остановить (Ctrl+P)"
+            } else {
+                "Играть (Ctrl+P)"
+            })
+            .clicked()
+        {
+            command = Some(if playing {
+                PlayCommand::Stop
+            } else {
+                PlayCommand::Play
+            });
+        }
+        if ui
+            .add_enabled(
+                playing,
+                egui::Button::new("⏸")
+                    .selected(state == PlayState::Paused)
+                    .min_size(egui::vec2(26.0, 18.0)),
+            )
+            .on_hover_text("Пауза (Ctrl+Shift+P)")
+            .clicked()
+        {
+            command = Some(PlayCommand::Pause);
+        }
+        if ui
+            .add_enabled(
+                playing,
+                egui::Button::new("⏭").min_size(egui::vec2(26.0, 18.0)),
+            )
+            .on_hover_text("Один кадр (Ctrl+Alt+P)")
+            .clicked()
+        {
+            command = Some(PlayCommand::Step);
+        }
+        if let Some(command) = command {
+            self.play(session, canvas, panels, command);
+        }
+    }
+
+    fn play(
+        &mut self,
+        session: &mut ProjectSession,
+        canvas: &mut Canvas,
+        panels: &mut Panels,
+        command: PlayCommand,
+    ) {
+        let Canvas::Scene(view) = canvas else {
+            return;
+        };
+        let was = view.play_state();
+        if let Err(error) = view.play(session, command) {
+            self.status = format!("Ошибка запуска игры: {error}");
+            session.log(
+                crate::shell::LogLevel::Error,
+                "play",
+                format!("Не удалось запустить игру: {error}"),
+                None,
+                None,
+            );
+            panels.workspace.focus(EditorTab::Console);
+            return;
+        }
+        match (was, view.play_state()) {
+            (PlayState::Stopped, PlayState::Playing) => {
+                self.status = "Игра запущена".into();
+                panels.workspace.focus(EditorTab::Game);
+            }
+            (_, PlayState::Stopped) if was != PlayState::Stopped => {
+                self.status = "Игра остановлена".into();
+                panels.workspace.focus(EditorTab::Scene);
+            }
+            _ => {}
+        }
+    }
+
+    /// Ctrl+S, Ctrl+Shift+S, Ctrl+O and Ctrl+P (play), Ctrl+Shift+P
+    /// (pause), Ctrl+Alt+P (step), outside text fields.
+    fn editor_shortcuts(
+        &mut self,
+        ctx: &egui::Context,
+        session: &mut ProjectSession,
+        canvas: &mut Canvas,
+        panels: &mut Panels,
+    ) {
+        if typing(ctx) {
+            return;
+        }
+        let shortcut = |modifiers, key| egui::KeyboardShortcut::new(modifiers, key);
+        let command = egui::Modifiers::COMMAND;
+        let shift = command | egui::Modifiers::SHIFT;
+        let alt = command | egui::Modifiers::ALT;
+        let (save_as, save, open, step, pause, play) = ctx.input_mut(|input| {
+            (
+                input.consume_shortcut(&shortcut(shift, egui::Key::S)),
+                input.consume_shortcut(&shortcut(command, egui::Key::S)),
+                input.consume_shortcut(&shortcut(command, egui::Key::O)),
+                input.consume_shortcut(&shortcut(alt, egui::Key::P)),
+                input.consume_shortcut(&shortcut(shift, egui::Key::P)),
+                input.consume_shortcut(&shortcut(command, egui::Key::P)),
+            )
+        });
+        if save_as {
+            self.pending_dialog = Some(FileMode::Save);
+        } else if save {
+            self.pending_save = true;
+        }
+        if open {
+            self.pending_dialog = Some(FileMode::Open);
+        }
+        let command = if step {
+            Some(PlayCommand::Step)
+        } else if pause {
+            Some(PlayCommand::Pause)
+        } else if play {
+            let playing =
+                matches!(canvas, Canvas::Scene(view) if view.play_state() != PlayState::Stopped);
+            Some(if playing {
+                PlayCommand::Stop
+            } else {
+                PlayCommand::Play
+            })
+        } else {
+            None
+        };
+        if let Some(command) = command {
+            self.play(session, canvas, panels, command);
+        }
+    }
+
+    /// "Save changes?" when closing with unsaved changes.
+    fn exit_confirmation(&mut self, ctx: &egui::Context, session: &ProjectSession) {
+        if !self.confirm_exit {
+            return;
+        }
+        let name = session
+            .path()
+            .and_then(|path| path.file_name())
+            .map_or_else(
+                || "Новая сцена".into(),
+                |name| name.to_string_lossy().into_owned(),
+            );
+        let dialog = egui::Modal::new(egui::Id::new("confirm_exit")).show(ctx, |ui| {
+            ui.set_max_width(420.0);
+            ui.heading("Сохранить изменения?");
+            ui.label(format!("В сцене «{name}» есть несохранённые изменения."));
+            ui.horizontal(|ui| {
+                if ui.button("Сохранить").clicked() {
+                    Some(1)
+                } else if ui.button("Не сохранять").clicked() {
+                    Some(2)
+                } else if ui.button("Отмена").clicked() {
+                    Some(0)
+                } else {
+                    None
+                }
+            })
+            .inner
+        });
+        let choice = dialog.inner.or_else(|| dialog.should_close().then_some(0));
+        match choice {
+            Some(1) => {
+                self.confirm_exit = false;
+                self.pending_save = true;
+                self.exit_now = false;
+                self.save_then_exit = true;
+            }
+            Some(2) => {
+                self.confirm_exit = false;
+                self.exit_now = true;
+            }
+            Some(_) => self.confirm_exit = false,
+            None => {}
         }
     }
 
@@ -676,7 +932,16 @@ impl Menu {
                     }
                 }
             }
-            FileMode::Save => session.save_new(&scene_save_path(&path)),
+            FileMode::Save => {
+                // The dialog confirmed overwriting `path`, not a name with
+                // an added extension.
+                let target = scene_save_path(&path);
+                if target != path && target.exists() {
+                    Err(Error(format!("{} уже существует", target.display())))
+                } else {
+                    session.save_as(&target)
+                }
+            }
         };
         self.status = match result {
             Ok(()) => match mode {
@@ -977,7 +1242,8 @@ impl Panels {
             EditorTab::Hierarchy => crate::wasm_panels::hierarchy_tab(ui),
             EditorTab::Inspector => crate::wasm_panels::inspector_tab(ui),
             EditorTab::Explorer => crate::wasm_panels::explorer_tab(ui),
-            EditorTab::Scene => {}
+            EditorTab::Console => crate::wasm_panels::console_tab(ui),
+            EditorTab::Scene | EditorTab::Game => {}
         }
     }
 }
@@ -1073,9 +1339,33 @@ struct Desktop<'a> {
     control: Option<crate::control::Control>,
     last: Instant,
     error: Option<Error>,
+    /// Main window title (scene name and unsaved mark).
+    title: String,
 }
 
 impl Desktop<'_> {
+    /// Stop a running game (its edits are reverted).
+    fn stop_play(&mut self) {
+        let Some(main) = &mut self.main_window else {
+            return;
+        };
+        let Canvas::Scene(view) = &mut main.canvas else {
+            return;
+        };
+        if view.play_state() == PlayState::Stopped {
+            return;
+        }
+        if let Some(session) = self
+            .app
+            .engine_mut()
+            .services_mut()
+            .get_mut::<ProjectSession>()
+        {
+            let _ = view.play(session, PlayCommand::Stop);
+        }
+        self.panels.workspace.focus(EditorTab::Scene);
+    }
+
     fn redraw_authoring(&self) {
         if let Some(main) = &self.main_window {
             main.window.request_redraw();
@@ -1286,6 +1576,53 @@ impl Desktop<'_> {
             .get_pair_mut::<ProjectSession, PluginSettings>()
             .ok_or_else(|| Error("missing authoring services".into()))?;
         let previous = session_stamp(session);
+        if self.ui.status != self.ui.logged_status {
+            self.ui.logged_status = self.ui.status.clone();
+            // The viewport logs play events itself; skip the echo.
+            let echoed = session
+                .console()
+                .last()
+                .is_some_and(|entry| entry.text.starts_with(self.ui.status.as_str()));
+            if !self.ui.status.is_empty() && !echoed {
+                let lower = self.ui.status.to_lowercase();
+                let level = if lower.contains("ошибка") || lower.contains("error") {
+                    crate::shell::LogLevel::Error
+                } else if lower.starts_with("нельзя") {
+                    crate::shell::LogLevel::Warning
+                } else {
+                    crate::shell::LogLevel::Info
+                };
+                session.log(level, "editor", self.ui.status.clone(), None, None);
+            }
+        }
+        // Like Unity, the status bar shows the newest console line.
+        if let Some(entry) = session.console().last() {
+            if entry.seq != self.ui.status_seq {
+                self.ui.status_seq = entry.seq;
+                let line = entry.text.lines().next().unwrap_or_default();
+                if !line.starts_with(self.ui.status.as_str()) || self.ui.status.is_empty() {
+                    self.ui.status = line.to_owned();
+                    self.ui.logged_status = self.ui.status.clone();
+                }
+            }
+        }
+        if let Some(main) = &self.main_window {
+            let name = session
+                .path()
+                .and_then(|path| path.file_name())
+                .map_or_else(
+                    || "Новая сцена".into(),
+                    |name| name.to_string_lossy().into_owned(),
+                );
+            let title = format!(
+                "AXIOM Engine — {name}{}",
+                if session.is_dirty() { " *" } else { "" }
+            );
+            if title != self.title {
+                main.window.set_title(&title);
+                self.title = title;
+            }
+        }
         let appearance = (self.ui.dark, self.ui.zoom);
         let ui = &mut self.ui;
         if object {
@@ -1314,6 +1651,10 @@ impl Desktop<'_> {
             window.draw(|ctx, canvas| ui.ui(ctx, session, canvas, panels, builder))?;
             if let Some(mode) = ui.pending_dialog.take() {
                 let _ = self.proxy.send_event(UiEvent::ProjectDialog(mode));
+            }
+            if std::mem::take(&mut ui.pending_save) {
+                let exit = std::mem::take(&mut ui.save_then_exit);
+                let _ = self.proxy.send_event(UiEvent::Save { exit });
             }
             if let Some(request) = session.take_add_request() {
                 self.object_catalog = Some(ObjectCatalog::new(request));
@@ -1358,7 +1699,11 @@ impl Desktop<'_> {
 }
 
 impl ApplicationHandler<UiEvent> for Desktop<'_> {
-    fn user_event(&mut self, _: &ActiveEventLoop, event: UiEvent) {
+    fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UiEvent) {
+        // Opening a scene or saving ends Play mode first.
+        if matches!(event, UiEvent::ProjectDialog(_) | UiEvent::OpenScene(_)) {
+            self.stop_play();
+        }
         match event {
             UiEvent::Control => {
                 if let Some(control) = &self.control {
@@ -1387,6 +1732,49 @@ impl ApplicationHandler<UiEvent> for Desktop<'_> {
                     if let Some(message) = crate::wasm_panels::import_data(engine, &data) {
                         self.ui.status = message;
                     }
+                }
+                self.redraw_authoring();
+            }
+            UiEvent::Save { exit } => {
+                let playing = self.main_window.as_ref().is_some_and(|main| {
+                    matches!(&main.canvas, Canvas::Scene(view) if view.play_state() != PlayState::Stopped)
+                });
+                let engine = self.app.engine_mut();
+                let exported = crate::wasm_panels::export_data(engine);
+                let mut saved = false;
+                let mut dialog = false;
+                if let Some(session) = engine.services_mut().get_mut::<ProjectSession>() {
+                    if playing {
+                        self.ui.status =
+                            "Нельзя сохранить во время игры: остановите её (Ctrl+P)".into();
+                    } else if session.path().is_none() {
+                        dialog = true;
+                    } else {
+                        if let Some(data) = exported {
+                            if let Err(error) = session.set_plugin_data(data) {
+                                self.ui.status = format!("Ошибка данных плагинов: {error}");
+                            }
+                        }
+                        match session.save() {
+                            Ok(()) => {
+                                saved = true;
+                                self.ui.status = "Сцена сохранена".into();
+                            }
+                            Err(error) => self.ui.status = format!("Ошибка сохранения: {error}"),
+                        }
+                    }
+                }
+                if dialog {
+                    let _ = self
+                        .proxy
+                        .send_event(UiEvent::ProjectDialog(FileMode::Save));
+                }
+                if exit && saved {
+                    self.object_window = None;
+                    self.settings_window = None;
+                    self.tool_windows.clear();
+                    event_loop.exit();
+                    return;
                 }
                 self.redraw_authoring();
             }
@@ -1547,6 +1935,18 @@ impl ApplicationHandler<UiEvent> for Desktop<'_> {
                 self.ui.settings = false;
                 self.settings_window = None;
             } else {
+                self.stop_play();
+                let dirty = self
+                    .app
+                    .engine()
+                    .services()
+                    .get::<ProjectSession>()
+                    .is_some_and(ProjectSession::is_dirty);
+                if dirty && !self.ui.exit_now {
+                    self.ui.confirm_exit = true;
+                    self.redraw_authoring();
+                    return;
+                }
                 self.object_window = None;
                 self.settings_window = None;
                 self.tool_windows.clear();
@@ -1580,7 +1980,15 @@ impl ApplicationHandler<UiEvent> for Desktop<'_> {
             }
         }
         if matches!(event, WindowEvent::RedrawRequested) {
-            if let Err(error) = self.draw(settings, object) {
+            let result = self.draw(settings, object);
+            if std::mem::take(&mut self.ui.exit_now) {
+                self.object_window = None;
+                self.settings_window = None;
+                self.tool_windows.clear();
+                event_loop.exit();
+                return;
+            }
+            if let Err(error) = result {
                 if object {
                     self.object_catalog = None;
                     self.ui.status = format!("Ошибка каталога объектов: {error}");

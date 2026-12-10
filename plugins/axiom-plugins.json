@@ -11,6 +11,13 @@
       "call:project_session.fit_collider",
       "call:project_session.remove_collider"
     ],
+    "console_basic": [
+      "call:project_session.console",
+      "call:project_session.clear_console",
+      "call:project_session.console_settings",
+      "call:project_session.open_external",
+      "call:project_session.select_file"
+    ],
     "hierarchy_tree": [
       "call:project_session.*"
     ],

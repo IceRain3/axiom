@@ -11,6 +11,7 @@ members = [
     "script_basic",
     "material_basic",
     "state_graph",
+    "console_basic",
 ]
 resolver = "2"
 

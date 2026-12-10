@@ -11,6 +11,8 @@ pub(super) enum EditorTab {
     Hierarchy,
     Inspector,
     Explorer,
+    Game,
+    Console,
 }
 
 impl EditorTab {
@@ -20,6 +22,8 @@ impl EditorTab {
             Self::Hierarchy => "Hierarchy",
             Self::Inspector => "Inspector",
             Self::Explorer => "Project",
+            Self::Game => "Game",
+            Self::Console => "Console",
         }
     }
 }
@@ -33,10 +37,16 @@ pub(super) struct Workspace {
 
 impl Default for Workspace {
     fn default() -> Self {
-        let mut dock = DockState::new(vec![EditorTab::Scene]);
+        // Unity's default: Scene and Game share a group, Project and
+        // Console share the bottom one.
+        let mut dock = DockState::new(vec![EditorTab::Scene, EditorTab::Game]);
         let tree = dock.main_surface_mut();
         let [workspace, _] = tree.split_right(NodeIndex::root(), 0.78, vec![EditorTab::Inspector]);
-        let [upper, _] = tree.split_below(workspace, 0.73, vec![EditorTab::Explorer]);
+        let [upper, _] = tree.split_below(
+            workspace,
+            0.73,
+            vec![EditorTab::Explorer, EditorTab::Console],
+        );
         tree.split_left(upper, 0.25, vec![EditorTab::Hierarchy]);
         Self {
             dock,
@@ -60,8 +70,20 @@ fn drop_split(rect: egui::Rect, point: egui::Pos2) -> Option<Split> {
 }
 
 impl Workspace {
+    /// Show `tab` (adding it next to the Scene tab if it was missing).
+    pub(super) fn focus(&mut self, tab: EditorTab) {
+        if self.dock.find_tab(&tab).is_none() {
+            if let Some((node, _)) = self.dock.find_main_surface_tab(&EditorTab::Scene) {
+                self.dock.main_surface_mut()[node].append_tab(tab);
+            }
+        }
+        if let Some(location) = self.dock.find_tab(&tab) {
+            self.dock.set_active_tab(location);
+        }
+    }
+
     fn detach(&mut self, tab: EditorTab, position: Option<egui::Pos2>) {
-        if tab != EditorTab::Scene {
+        if !matches!(tab, EditorTab::Scene | EditorTab::Game) {
             if let Some(location) = self.dock.find_tab(&tab) {
                 if self.dock.remove_tab(location).is_some() {
                     self.pending.push((tab, position));
@@ -235,14 +257,25 @@ impl TabViewer for Viewer<'_> {
                     ui.label("Scene View недоступен.");
                 }
             }
+            EditorTab::Game => {
+                self.scene_visible = true;
+                if let Canvas::Scene(view) = &mut *self.canvas {
+                    view.game_ui(ui, self.session);
+                } else {
+                    ui.label("Game view недоступен.");
+                }
+            }
             EditorTab::Hierarchy => crate::wasm_panels::hierarchy_tab(ui),
             EditorTab::Inspector => crate::wasm_panels::inspector_tab(ui),
             EditorTab::Explorer => crate::wasm_panels::explorer_tab(ui),
+            EditorTab::Console => crate::wasm_panels::console_tab(ui),
         }
     }
 
     fn on_tab_button(&mut self, tab: &mut Self::Tab, response: &egui::Response) {
-        if *tab != EditorTab::Scene && (response.drag_started() || response.dragged()) {
+        if !matches!(tab, EditorTab::Scene | EditorTab::Game)
+            && (response.drag_started() || response.dragged())
+        {
             *self.dragged = Some(*tab);
         }
     }
@@ -275,12 +308,13 @@ impl TabViewer for Viewer<'_> {
     }
 
     fn allowed_in_windows(&self, tab: &mut Self::Tab) -> bool {
-        // Scene uses the main native window's GPU surface.
-        *tab != EditorTab::Scene
+        // Scene and Game use the main native window's GPU surface.
+        !matches!(tab, EditorTab::Scene | EditorTab::Game)
     }
 
     fn clear_background(&self, tab: &Self::Tab) -> bool {
-        *tab != EditorTab::Scene || !matches!(&*self.canvas, Canvas::Scene(_))
+        !matches!(tab, EditorTab::Scene | EditorTab::Game)
+            || !matches!(&*self.canvas, Canvas::Scene(_))
     }
 
     fn scroll_bars(&self, _: &Self::Tab) -> [bool; 2] {
@@ -298,9 +332,11 @@ mod tests {
         let workspace = Workspace::default();
         for tab in [
             EditorTab::Scene,
+            EditorTab::Game,
             EditorTab::Hierarchy,
             EditorTab::Inspector,
             EditorTab::Explorer,
+            EditorTab::Console,
         ] {
             let (surface, _, _) = workspace.dock.find_tab(&tab).unwrap();
             assert_eq!(surface, SurfaceIndex::main());
@@ -313,7 +349,7 @@ mod tests {
                 1
             );
         }
-        assert_eq!(workspace.dock.iter_all_tabs().count(), 4);
+        assert_eq!(workspace.dock.iter_all_tabs().count(), 6);
     }
 
     #[test]
@@ -329,7 +365,7 @@ mod tests {
             workspace.dock.find_tab(&tab).unwrap().0,
             SurfaceIndex::main()
         );
-        assert_eq!(workspace.dock.iter_all_tabs().count(), 4);
+        assert_eq!(workspace.dock.iter_all_tabs().count(), 6);
     }
 
     #[test]
@@ -345,6 +381,6 @@ mod tests {
         let (_, tool, _) = workspace.dock.find_tab(&tab).unwrap();
         let (_, scene, _) = workspace.dock.find_tab(&EditorTab::Scene).unwrap();
         assert_ne!(tool, scene);
-        assert_eq!(workspace.dock.iter_all_tabs().count(), 4);
+        assert_eq!(workspace.dock.iter_all_tabs().count(), 6);
     }
 }

@@ -448,13 +448,18 @@ impl Project {
 
     /// Explicit non-overwriting host save. A failed disk write can leave a
     /// partial new file; no existing project or asset is replaced.
-    pub fn save_new(&self, path: &Path, assets: &BTreeMap<String, bool>) -> Result<()> {
+    fn encode(&self, assets: &BTreeMap<String, bool>) -> Result<Vec<u8>> {
         self.validated_scene()?;
         self.visual.validate(assets)?;
         let bytes = serde_json::to_vec_pretty(self).map_err(|error| Error(error.to_string()))?;
         if bytes.len() as u64 > MAX_BYTES {
             return Err(Error("encoded project exceeds byte limit".into()));
         }
+        Ok(bytes)
+    }
+
+    pub fn save_new(&self, path: &Path, assets: &BTreeMap<String, bool>) -> Result<()> {
+        let bytes = self.encode(assets)?;
         let mut file = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -462,6 +467,40 @@ impl Project {
             .map_err(|error| Error(error.to_string()))?;
         file.write_all(&bytes)
             .map_err(|error| Error(error.to_string()))
+    }
+
+    /// Save over `path` (or create it). The bytes go to a temporary file
+    /// next to it first and replace the old file in one rename, so a failed
+    /// save never leaves a half-written scene. A link at `path` is refused.
+    pub fn save(&self, path: &Path, assets: &BTreeMap<String, bool>) -> Result<()> {
+        let error = |error: std::io::Error| Error(error.to_string());
+        if std::fs::symlink_metadata(path).is_ok_and(|meta| !meta.file_type().is_file()) {
+            return Err(Error("the save target is not a regular file".into()));
+        }
+        let bytes = self.encode(assets)?;
+        let name = path
+            .file_name()
+            .ok_or_else(|| Error("missing project filename".into()))?;
+        let mut temporary_name = std::ffi::OsString::from(".");
+        temporary_name.push(name);
+        temporary_name.push(".saving");
+        let temporary = path.with_file_name(temporary_name);
+        let written = (|| {
+            let mut file = std::fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .open(&temporary)
+                .map_err(error)?;
+            file.write_all(&bytes).map_err(error)?;
+            file.sync_all().map_err(error)?;
+            drop(file);
+            std::fs::rename(&temporary, path).map_err(error)
+        })();
+        if written.is_err() {
+            let _ = std::fs::remove_file(&temporary);
+        }
+        written
     }
 }
 
@@ -903,6 +942,31 @@ mod tests {
         assert!(project.save_new(&path, &assets).is_err());
         assert_eq!(std::fs::read(&path).unwrap(), original);
         assert_eq!(Project::load(&path).unwrap().scene, project.scene);
+        // save replaces the file atomically; an invalid project leaves it.
+        project.view.culling = !project.view.culling;
+        project.save(&path, &assets).unwrap();
+        assert_eq!(
+            Project::load(&path).unwrap().view.culling,
+            project.view.culling
+        );
+        let saved = std::fs::read(&path).unwrap();
+        project
+            .visual
+            .materials
+            .get_mut("materials/pbr-0-0.json")
+            .unwrap()
+            .normal_strength = 1.0;
+        assert!(project.save(&path, &assets).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), saved);
+        assert_eq!(
+            std::fs::read_dir(&directory).unwrap().count(),
+            1,
+            "no temporary left"
+        );
+        assert!(
+            project.save(&directory, &assets).is_err(),
+            "a folder is not a file"
+        );
         std::fs::remove_dir_all(directory).unwrap();
     }
 }

@@ -586,6 +586,14 @@ impl Game {
         self.behaviors.is_some()
     }
 
+    /// `print`/`debug` output of behavior scripts since the last call.
+    pub fn drain_script_logs(&self) -> Vec<behaviors::ScriptLog> {
+        self.behaviors
+            .as_ref()
+            .map(Behaviors::drain_logs)
+            .unwrap_or_default()
+    }
+
     pub fn behavior_status(&self) -> Option<String> {
         self.behaviors.as_ref()?.status()
     }

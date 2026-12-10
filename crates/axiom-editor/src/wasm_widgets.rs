@@ -181,6 +181,49 @@ pub(crate) fn paint_icon(painter: &egui::Painter, rect: Rect, kind: &str, visual
                 painter.line_segment([corner, corner + offset], stroke);
             }
         }
+        "info" | "warning" | "error" => {
+            let c = r.center();
+            let radius = r.width() * 0.42;
+            match kind {
+                "warning" => {
+                    let top = Pos2::new(c.x, c.y - radius);
+                    painter.add(egui::Shape::convex_polygon(
+                        vec![
+                            top,
+                            Pos2::new(c.x + radius * 1.05, c.y + radius * 0.85),
+                            Pos2::new(c.x - radius * 1.05, c.y + radius * 0.85),
+                        ],
+                        Color32::from_rgb(236, 190, 60),
+                        Stroke::NONE,
+                    ));
+                    painter.text(
+                        Pos2::new(c.x, c.y + radius * 0.2),
+                        egui::Align2::CENTER_CENTER,
+                        "!",
+                        egui::FontId::proportional(size * 0.6),
+                        Color32::BLACK,
+                    );
+                }
+                "error" => {
+                    painter.circle_filled(c, radius, Color32::from_rgb(220, 70, 60));
+                    let arm = radius * 0.45;
+                    let stroke = Stroke::new(size / 9.0, Color32::WHITE);
+                    painter.line_segment([c - Vec2::splat(arm), c + Vec2::splat(arm)], stroke);
+                    painter
+                        .line_segment([c + Vec2::new(-arm, arm), c + Vec2::new(arm, -arm)], stroke);
+                }
+                _ => {
+                    painter.circle_filled(c, radius, Color32::from_rgb(150, 160, 175));
+                    painter.text(
+                        c,
+                        egui::Align2::CENTER_CENTER,
+                        "i",
+                        egui::FontId::proportional(size * 0.62),
+                        Color32::BLACK,
+                    );
+                }
+            }
+        }
         "material" => {
             let c = r.center();
             let radius = r.width() * 0.42;
@@ -1414,24 +1457,40 @@ fn list_row(ui: &mut egui::Ui, item: &AssetItem, selected: bool, drop_hover: boo
             visuals.text_color()
         };
         let painter = ui.painter().with_clip_rect(rect);
-        painter.text(
-            Pos2::new(label.left(), rect.center().y),
-            egui::Align2::LEFT_CENTER,
-            &item.label,
-            egui::FontId::proportional(13.0),
-            color,
-        );
-        if !item.detail.is_empty() {
-            painter.text(
-                Pos2::new(rect.right() - 8.0, rect.center().y),
-                egui::Align2::RIGHT_CENTER,
-                &item.detail,
+        // Detail on the right; the label gets the rest and ends with "…".
+        let detail = (!item.detail.is_empty()).then(|| {
+            painter.layout_no_wrap(
+                item.detail.clone(),
                 egui::FontId::proportional(12.0),
                 if selected {
                     color.gamma_multiply(0.75)
                 } else {
                     visuals.weak_text_color()
                 },
+            )
+        });
+        let detail_width = detail.as_ref().map_or(0.0, |galley| galley.size().x + 20.0);
+        let mut job = egui::text::LayoutJob::single_section(
+            item.label.clone(),
+            egui::TextFormat::simple(egui::FontId::proportional(13.0), color),
+        );
+        job.wrap = egui::text::TextWrapping::truncate_at_width(
+            (rect.right() - label.left() - detail_width).max(24.0),
+        );
+        let galley = painter.layout_job(job);
+        painter.galley(
+            Pos2::new(label.left(), rect.center().y - galley.size().y / 2.0),
+            galley,
+            color,
+        );
+        if let Some(galley) = detail {
+            painter.galley(
+                Pos2::new(
+                    rect.right() - 8.0 - galley.size().x,
+                    rect.center().y - galley.size().y / 2.0,
+                ),
+                galley,
+                color,
             );
         }
     }
@@ -1624,10 +1683,12 @@ pub(crate) fn assets(ui: &mut egui::Ui, assets: &Assets, key: &PanelKey, events:
                                     }
                                 }
                                 ui.separator();
-                                if ui.button("Копировать путь").clicked() {
-                                    ui.ctx().copy_text(
-                                        item.asset.clone().unwrap_or_else(|| item.id.clone()),
-                                    );
+                                let (label, text) = match &item.asset {
+                                    Some(path) => ("Копировать путь", path.clone()),
+                                    None => ("Копировать текст", item.label.clone()),
+                                };
+                                if ui.button(label).clicked() {
+                                    ui.ctx().copy_text(text);
                                     ui.close_menu();
                                 }
                             });

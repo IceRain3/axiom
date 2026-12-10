@@ -27,6 +27,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "console_basic"
+version = "0.1.0"
+dependencies = [
+ "axiom-plugin-sdk",
+ "serde",
+]
+
+[[package]]
 name = "hierarchy_tree"
 version = "0.1.0"
 dependencies = [

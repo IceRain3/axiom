@@ -1,0 +1,16 @@
+{
+  "abi": 1,
+  "id": "console_basic",
+  "name": "Console (WASM)",
+  "version": "0.1.0",
+  "description": "Unity-style Console tab: script output, warnings and errors with level filters, search, collapse and jump to the script.",
+  "module": "plugin.wasm",
+  "role": { "name": "console_view", "revision": 1 },
+  "capabilities": [
+    "call:project_session.console",
+    "call:project_session.clear_console",
+    "call:project_session.console_settings",
+    "call:project_session.open_external",
+    "call:project_session.select_file"
+  ]
+}

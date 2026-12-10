@@ -167,6 +167,7 @@ The editor compiles in only the system plugins that need native access: `ui` (wi
 | `collider_section` | colliders | Inspector section | `project_session.object` | `collider_basic` |
 | `script_section` | scripts | Inspector section | `project_session.script` | `script_basic` |
 | `material_section` | materials | Inspector section | `project_session.material` | `material_basic` |
+| `console_view` | console | Console tab | `project_session.console` | `console_basic` |
 
 Contracts are in `contracts/<role>.v1.json`. The Inspector tab is the `inspector_view` provider followed by the section providers for the selected object; section providers show their own add actions (for example, add a collider or create a script).
 
@@ -200,6 +201,10 @@ The editor calls `ui_panel` with `{"panel": ..., "context": <context command res
 | `request_open` | write | open a scene file; the editor asks first when the current scene has unsaved changes |
 | `reveal` / `open_external` | write | show in the OS file manager; open scripts, shaders, images, models, audio, data and text with the default application (never executables) |
 | `refresh_files` | write | rescan the asset root now |
+| `save` | write | save the open scene over its file (refused while playing or without a path) |
+| `console` | read | `{entries: [{seq, level, source, text, path, line, time}], counts, playing, clear_on_play}`; script output, errors and editor messages, newest last, at most 1000 |
+| `clear_console` / `console_settings` | write | clear the console; `{clear_on_play}` |
+| `log` | write | `{level?, text, path?, line?}` adds a line from a plugin or agent |
 | `undo` / `redo` | write | step through project history (whole gizmo drags are one step); return `{changed, can_undo, can_redo}`. File operations clear the history because older states refer to the old paths |
 
 The same commands are available to agents through the editor's live control and to any plugin with matching `call:` capabilities.

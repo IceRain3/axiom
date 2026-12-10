@@ -23,7 +23,62 @@ pub struct ScriptSource {
 #[derive(Clone)]
 struct Positions(Arc<BTreeMap<u32, [f32; 3]>>);
 
+/// Lines kept between two drains; older ones are dropped.
+pub const MAX_LOG_LINES: usize = 256;
+
+/// A `print` or `debug` line from a behavior script.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScriptLog {
+    pub path: String,
+    pub line: Option<u32>,
+    pub text: String,
+}
+
+/// Collects script output; the script being called is set before each call.
+#[derive(Clone, Default)]
+struct LogSink {
+    current: Arc<std::sync::Mutex<String>>,
+    lines: Arc<std::sync::Mutex<std::collections::VecDeque<ScriptLog>>>,
+}
+
+impl LogSink {
+    fn push(&self, line: Option<u32>, text: &str) {
+        let path = self
+            .current
+            .lock()
+            .map(|path| path.clone())
+            .unwrap_or_default();
+        if let Ok(mut lines) = self.lines.lock() {
+            if lines.len() >= MAX_LOG_LINES {
+                lines.pop_front();
+            }
+            lines.push_back(ScriptLog {
+                path,
+                line,
+                text: text.chars().take(1024).collect(),
+            });
+        }
+    }
+
+    fn set_current(&self, path: &str) {
+        if let Ok(mut current) = self.current.lock() {
+            path.clone_into(&mut current);
+        }
+    }
+
+    fn drain(&self) -> Vec<ScriptLog> {
+        self.lines
+            .lock()
+            .map(|mut lines| lines.drain(..).collect())
+            .unwrap_or_default()
+    }
+}
+
 fn engine() -> Engine {
+    engine_with(None)
+}
+
+fn engine_with(sink: Option<LogSink>) -> Engine {
     let mut engine = Engine::new();
     engine
         .set_max_operations(6000)
@@ -34,9 +89,25 @@ fn engine() -> Engine {
         .set_max_string_size(8192)
         .set_max_array_size(128)
         .set_max_map_size(128)
-        .disable_symbol("eval")
-        .on_print(|_| {})
-        .on_debug(|_, _, _| {});
+        .disable_symbol("eval");
+    match sink {
+        Some(sink) => {
+            let debug = sink.clone();
+            engine.on_print(move |text| sink.push(None, text)).on_debug(
+                move |text, _, position| {
+                    // `debug("x")` receives the quoted form; show the text.
+                    let text = text
+                        .strip_prefix('"')
+                        .and_then(|inner| inner.strip_suffix('"'))
+                        .unwrap_or(text);
+                    debug.push(position.line().map(|line| line as u32), text)
+                },
+            );
+        }
+        None => {
+            engine.on_print(|_| {}).on_debug(|_, _, _| {});
+        }
+    }
     engine.register_type_with_name::<Positions>("NodePositions");
     engine.register_fn("position_of", |nodes: &mut Positions, id: INT| -> Array {
         u32::try_from(id)
@@ -88,6 +159,7 @@ pub(crate) struct Behaviors {
     engine: Engine,
     instances: Vec<Instance>,
     shared: Map,
+    log: LogSink,
 }
 
 impl Behaviors {
@@ -95,7 +167,8 @@ impl Behaviors {
         if sources.len() > MAX_SCRIPTS {
             return Err(Error("too many script components".into()));
         }
-        let engine = engine();
+        let log = LogSink::default();
+        let engine = engine_with(Some(log.clone()));
         let mut instances = Vec::new();
         for source in sources {
             if scene
@@ -129,7 +202,13 @@ impl Behaviors {
             engine,
             instances,
             shared: Map::new(),
+            log,
         })
+    }
+
+    /// Script output since the last call.
+    pub(crate) fn drain_logs(&self) -> Vec<ScriptLog> {
+        self.log.drain()
     }
 
     pub(crate) fn matrix(&self, node: u32) -> Option<Mat4> {
@@ -190,6 +269,7 @@ impl Behaviors {
         };
         let tick = world.tick();
         for instance in &mut self.instances {
+            self.log.set_current(&instance.path);
             let Some(object) = objects.iter().find(|object| object.node == instance.node) else {
                 return Err(Error("missing scripted object".into()));
             };
@@ -243,8 +323,13 @@ impl Behaviors {
                         (ctx,),
                     )
                     .map_err(|error| {
+                        let mut text = error.to_string();
+                        let position = error.position();
+                        if !position.is_none() && !text.contains("(line ") {
+                            text = format!("{text} ({position})");
+                        }
                         Error(format!(
-                            "{} (node {}): {error}",
+                            "{} (node {}): {text}",
                             instance.path, instance.node
                         ))
                     })
@@ -343,6 +428,56 @@ fn state_map(ctx: &Map, key: &str) -> Result<Map> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn print_and_debug_reach_the_log_with_the_script_path() {
+        let sink = LogSink::default();
+        let engine = engine_with(Some(sink.clone()));
+        let (ast, _) = compile(
+            &engine,
+            "fn update(ctx) {\n print(\"hello\");\n debug(42);\n ctx }",
+        )
+        .unwrap();
+        sink.set_current("Scripts/a.rhai");
+        engine
+            .call_fn_with_options::<Map>(
+                CallFnOptions::new().eval_ast(false),
+                &mut Scope::new(),
+                &ast,
+                "update",
+                (Map::new(),),
+            )
+            .unwrap();
+        let lines = sink.drain();
+        assert_eq!(lines.len(), 2);
+        assert_eq!(
+            (lines[0].path.as_str(), lines[0].text.as_str()),
+            ("Scripts/a.rhai", "hello")
+        );
+        assert_eq!(lines[1].line, Some(3));
+        assert!(sink.drain().is_empty());
+        for _ in 0..MAX_LOG_LINES + 10 {
+            sink.push(None, "x");
+        }
+        assert_eq!(sink.drain().len(), MAX_LOG_LINES);
+        // debug("text") shows the text without quotes; errors carry the line.
+        let (ast, _) = compile(
+            &engine,
+            "fn update(ctx) {\n debug(\"s\");\n let b = missing + 1;\n ctx }",
+        )
+        .unwrap();
+        let error = engine
+            .call_fn_with_options::<Map>(
+                CallFnOptions::new().eval_ast(false),
+                &mut Scope::new(),
+                &ast,
+                "update",
+                (Map::new(),),
+            )
+            .unwrap_err();
+        assert_eq!(sink.drain()[0].text, "s");
+        assert!(error.to_string().contains("line 3"), "{error}");
+    }
+
     #[test]
     fn checks_hooks_and_rejects_unbounded_execution() {
         assert!(validate_source("fn update(ctx) { ctx }").is_ok());
