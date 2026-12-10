@@ -67,16 +67,40 @@ fn uri_bytes(root: &Path, uri: &str, limit: u64) -> Result<Vec<u8>> {
         }
         return Ok(bytes);
     }
-    // No remote URLs, encoded separators, drive names or URI query fragments.
-    if uri
+    // URIs are percent-encoded (Blender writes spaces as %20). After
+    // decoding: no remote URLs, separators other than '/', drive names,
+    // queries or fragments; resolve() then refuses '..' and absolute paths.
+    let decoded = percent_decode(uri)?;
+    if decoded
         .chars()
-        .any(|c| matches!(c, ':' | '\\' | '%' | '?' | '#' | '\0'))
+        .any(|c| matches!(c, ':' | '\\' | '?' | '#' | '\0'))
     {
         return Err(error(
             "unsupported glTF resource URI; use plain relative paths or GLB",
         ));
     }
-    import::read(&import::resolve(root, Path::new(uri))?, limit)
+    import::read(&import::resolve(root, Path::new(&decoded))?, limit)
+}
+
+fn percent_decode(uri: &str) -> Result<String> {
+    let bytes = uri.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' {
+            let hex = bytes
+                .get(index + 1..index + 3)
+                .and_then(|pair| std::str::from_utf8(pair).ok())
+                .and_then(|pair| u8::from_str_radix(pair, 16).ok())
+                .ok_or_else(|| error("invalid percent-encoding in a glTF URI"))?;
+            out.push(hex);
+            index += 3;
+        } else {
+            out.push(bytes[index]);
+            index += 1;
+        }
+    }
+    String::from_utf8(out).map_err(|_| error("glTF URI is not UTF-8"))
 }
 
 fn load_buffers(
@@ -96,7 +120,13 @@ fn load_buffers(
                 blob.take().ok_or_else(|| error("missing GLB BIN chunk"))?
             }
             gltf::buffer::Source::Uri(uri) => {
-                uri_bytes(root, uri, (MAX_INPUT as usize - total) as u64)?
+                uri_bytes(root, uri, (MAX_INPUT as usize - total) as u64).map_err(|problem| {
+                    error(format!(
+                        "the model's data file is missing or unreadable ({}); copy it \
+                         next to the .gltf, or export a single .glb",
+                        problem.0
+                    ))
+                })?
             }
         };
         if bytes.len() < declared {
@@ -403,6 +433,19 @@ impl Builder<'_> {
         Ok(name)
     }
 
+    /// [`Self::image`], or a warning (and no texture) when the file is
+    /// missing or cannot be decoded.
+    fn optional_image(&mut self, name: String, source: gltf::Image<'_>) -> Option<String> {
+        match self.image(name, source) {
+            Ok(name) => Some(name),
+            Err(problem) => {
+                self.warnings
+                    .insert(format!("Texture not imported: {}", problem.0));
+                None
+            }
+        }
+    }
+
     fn push_node(
         &mut self,
         name: String,
@@ -684,25 +727,38 @@ impl Builder<'_> {
         let mesh = format!("mesh-{index}.obj");
         self.insert(mesh.clone(), obj.into_bytes())?;
         self.triangles += indices.len() / 3;
-        let texture = if let Some(base) = base {
-            self.image(format!("base-{index}.png"), base.texture().source())?
-        } else {
-            let white = "white.ppm".to_string();
-            if !self.files.contains_key(&white) {
-                self.insert(white.clone(), b"P3\n1 1\n255\n255 255 255\n".to_vec())?;
-            }
-            white
+        // A missing or unreadable texture is reported, not fatal.
+        let base = match base {
+            Some(base) => self.optional_image(format!("base-{index}.png"), base.texture().source()),
+            None => None,
         };
-        let normal_map = if let Some(normal) = normal {
-            let settings = NormalMap {
-                texture: self.image(format!("normal-{index}.png"), normal.texture().source())?,
-                strength: normal.scale(),
-                flip_y: false,
-            };
-            settings.validate()?;
-            Some(settings)
-        } else {
-            None
+        let texture = match base {
+            Some(name) => name,
+            None => {
+                let white = "white.ppm".to_string();
+                if !self.files.contains_key(&white) {
+                    self.insert(white.clone(), b"P3\n1 1\n255\n255 255 255\n".to_vec())?;
+                }
+                white
+            }
+        };
+        let normal_texture = match normal.as_ref() {
+            Some(normal) => {
+                self.optional_image(format!("normal-{index}.png"), normal.texture().source())
+            }
+            None => None,
+        };
+        let normal_map = match (normal, normal_texture) {
+            (Some(normal), Some(texture)) => {
+                let settings = NormalMap {
+                    texture,
+                    strength: normal.scale(),
+                    flip_y: false,
+                };
+                settings.validate()?;
+                Some(settings)
+            }
+            _ => None,
         };
         let roughness = pbr.roughness_factor();
         if roughness < 0.045 {
@@ -1011,11 +1067,61 @@ mod tests {
     }
 
     #[test]
+    fn external_files_in_subfolders_and_missing_ones() {
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        let raw = fs::read(DEMO).unwrap();
+        let mut doc: serde_json::Value = serde_json::from_slice(&raw).unwrap();
+        let target =
+            std::env::temp_dir().join(format!("axiom-gltf-external-{}", std::process::id()));
+        fs::create_dir_all(target.join("textures")).unwrap();
+        // The texture and buffer as files, the texture in a subfolder
+        // (Sketchfab layout: scene.gltf, scene.bin, textures/…).
+        let image = doc["images"][0]["uri"].as_str().unwrap().to_owned();
+        let png = STANDARD.decode(image.split_once(',').unwrap().1).unwrap();
+        let buffer = doc["buffers"][0]["uri"].as_str().unwrap().to_owned();
+        let bin = STANDARD.decode(buffer.split_once(',').unwrap().1).unwrap();
+        fs::write(target.join("scene.bin"), bin).unwrap();
+        doc["buffers"][0]["uri"] = serde_json::json!("scene.bin");
+        doc["images"][0]["uri"] = serde_json::json!("textures/base%20color.png");
+        let path = target.join("scene.gltf");
+        fs::write(&path, serde_json::to_vec(&doc).unwrap()).unwrap();
+        let missing_texture = convert(&path);
+        fs::write(target.join("textures/base color.png"), png).unwrap();
+        let complete = convert(&path);
+        fs::remove_file(target.join("scene.bin")).unwrap();
+        let missing_bin = convert(&path);
+        fs::remove_dir_all(&target).unwrap();
+        let warnings = missing_texture.unwrap().report.warnings.join("\n");
+        assert!(
+            warnings.contains("Texture not imported")
+                && warnings.contains("textures/base color.png"),
+            "{warnings}"
+        );
+        let complete = complete.unwrap();
+        assert!(
+            !complete
+                .report
+                .warnings
+                .iter()
+                .any(|w| w.contains("Texture")),
+            "{:?}",
+            complete.report.warnings
+        );
+        let message = missing_bin.err().unwrap().0;
+        assert!(
+            message.contains("scene.bin") && message.contains(".glb"),
+            "{message}"
+        );
+    }
+
+    #[test]
     fn rejects_remote_and_escaping_resources() {
         for uri in [
             "https://example.com/a.bin",
             "../Cargo.toml",
             "%2e%2e/a",
+            "a%2Fb%5C..%5Cc",
+            "%zz.bin",
             "C:\\file.bin",
             "data:application/octet-stream,abc",
         ] {

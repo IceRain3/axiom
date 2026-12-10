@@ -15,11 +15,40 @@ pub(crate) fn resolve(root: &Path, path: &Path) -> Result<PathBuf> {
     {
         return Err(Error("asset path must be relative to the root".into()));
     }
-    let path = root.join(path).canonicalize().map_err(io_error)?;
+    // Push component by component: a canonical Windows root is a verbatim
+    // `\\?\` path, where a `/` inside a joined string is not a separator.
+    let mut full = root.to_path_buf();
+    for part in path.components() {
+        if let Component::Normal(name) = part {
+            full.push(name);
+        }
+    }
+    let path = full.canonicalize().map_err(|error| {
+        Error(format!(
+            "{}: {error}",
+            path.to_string_lossy().replace('\\', "/")
+        ))
+    })?;
     if !path.starts_with(root) || !path.is_file() {
         return Err(Error("asset path is outside the root or not a file".into()));
     }
     Ok(path)
+}
+
+#[cfg(test)]
+mod resolve_tests {
+    #[test]
+    fn nested_paths_resolve_and_missing_files_are_named() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .canonicalize()
+            .unwrap();
+        let found = super::resolve(&root, std::path::Path::new("src/import.rs")).unwrap();
+        assert!(found.ends_with("import.rs"));
+        let missing = super::resolve(&root, std::path::Path::new("textures/none.png"))
+            .unwrap_err()
+            .0;
+        assert!(missing.starts_with("textures/none.png: "), "{missing}");
+    }
 }
 
 pub(crate) fn read(path: &Path, limit: u64) -> Result<Vec<u8>> {
