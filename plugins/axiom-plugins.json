@@ -33,9 +33,16 @@
     "inspector_basic": [
       "call:project_session.*"
     ],
+    "light_basic": [
+      "call:project_session.object",
+      "call:project_session.edit_light"
+    ],
     "lighting_basic": [
-      "observe:project_session.lighting",
-      "call:project_session.set_lighting"
+      "observe:project_session.lighting_overview",
+      "call:project_session.lighting",
+      "call:project_session.set_lighting",
+      "call:project_session.select",
+      "call:project_session.add_object"
     ],
     "material_basic": [
       "call:project_session.material",

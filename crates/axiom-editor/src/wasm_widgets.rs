@@ -133,7 +133,17 @@ fn kind_color(kind: &str) -> Color32 {
         "material" => Color32::from_rgb(236, 130, 90),
         "data" => Color32::from_rgb(200, 176, 128),
         "camera" => Color32::from_rgb(140, 190, 240),
-        "object" => Color32::from_rgb(180, 186, 196),
+        "object" | "cube" | "sphere" | "cylinder" | "capsule" | "plane" | "quad" | "circle" => {
+            Color32::from_rgb(180, 186, 196)
+        }
+        "light" | "directional_light" => Color32::from_rgb(250, 200, 70),
+        "point_light" => Color32::from_rgb(255, 214, 120),
+        "spot_light" => Color32::from_rgb(255, 196, 96),
+        "sky" => Color32::from_rgb(110, 180, 240),
+        "post" => Color32::from_rgb(200, 140, 240),
+        "quality" => Color32::from_rgb(140, 210, 170),
+        "empty" => Color32::from_rgb(150, 200, 230),
+        "canvas" => Color32::from_rgb(150, 160, 175),
         _ => Color32::from_rgb(160, 166, 176),
     }
 }
@@ -270,7 +280,189 @@ pub(crate) fn paint_icon(painter: &egui::Painter, rect: Rect, kind: &str, visual
                 Stroke::NONE,
             ));
         }
-        "object" | "model" => {
+        "light" | "directional_light" => {
+            // A sun: disc and rays.
+            let c = r.center();
+            let radius = r.width() * 0.2;
+            painter.circle_filled(c, radius, color);
+            let ray = Stroke::new(line.width * 1.1, color);
+            for step in 0..8 {
+                let angle = step as f32 * std::f32::consts::FRAC_PI_4;
+                let direction = Vec2::angled(angle);
+                painter.line_segment(
+                    [
+                        c + direction * radius * 1.45,
+                        c + direction * r.width() * 0.46,
+                    ],
+                    ray,
+                );
+            }
+        }
+        "point_light" => {
+            // A bulb with a soft glow.
+            let c = r.center() - Vec2::new(0.0, r.height() * 0.08);
+            let radius = r.width() * 0.26;
+            painter.circle_filled(c, radius * 1.65, color.gamma_multiply(0.18));
+            painter.circle_filled(c, radius, color);
+            let base = Rect::from_center_size(
+                Pos2::new(c.x, c.y + radius * 1.35),
+                Vec2::new(radius * 0.95, radius * 0.6),
+            );
+            painter.rect_filled(base, size * 0.03, Color32::from_gray(150));
+        }
+        "spot_light" => {
+            // A lamp head and its cone of light.
+            let top = Pos2::new(r.center().x, r.top() + r.height() * 0.12);
+            let half = r.width() * 0.42;
+            painter.add(egui::Shape::convex_polygon(
+                vec![
+                    top,
+                    Pos2::new(r.center().x + half, r.bottom()),
+                    Pos2::new(r.center().x - half, r.bottom()),
+                ],
+                color.gamma_multiply(0.35),
+                Stroke::NONE,
+            ));
+            let head = Rect::from_center_size(top, Vec2::new(r.width() * 0.34, r.height() * 0.22));
+            painter.rect_filled(head, size * 0.05, color);
+        }
+        "sky" => {
+            // Sun above a horizon.
+            let horizon = r.top() + r.height() * 0.68;
+            painter.circle_filled(
+                Pos2::new(r.center().x, horizon),
+                r.width() * 0.28,
+                Color32::from_rgb(250, 200, 70),
+            );
+            painter.rect_filled(
+                Rect::from_min_max(Pos2::new(r.left(), horizon), r.right_bottom()),
+                size * 0.04,
+                color,
+            );
+        }
+        "post" => {
+            // Lens aperture.
+            let c = r.center();
+            let radius = r.width() * 0.42;
+            painter.circle_stroke(c, radius, Stroke::new(line.width, color));
+            for step in 0..6 {
+                let angle = step as f32 * std::f32::consts::TAU / 6.0;
+                let a = c + Vec2::angled(angle) * radius;
+                let b = c + Vec2::angled(angle + 2.0) * radius * 0.45;
+                painter.line_segment([a, b], Stroke::new(line.width, color));
+            }
+        }
+        "quality" => {
+            // Sliders.
+            for (row, knob) in [(0.25, 0.65), (0.5, 0.3), (0.75, 0.55)] {
+                let y = r.top() + r.height() * row;
+                painter.line_segment(
+                    [Pos2::new(r.left(), y), Pos2::new(r.right(), y)],
+                    Stroke::new(line.width, color.gamma_multiply(0.6)),
+                );
+                painter.circle_filled(
+                    Pos2::new(r.left() + r.width() * knob, y),
+                    r.width() * 0.1,
+                    color,
+                );
+            }
+        }
+        "empty" => {
+            // Transform axes in a dashed box.
+            let c = r.center();
+            let arm = r.width() * 0.36;
+            for (direction, axis) in [
+                (Vec2::new(1.0, 0.0), 0usize),
+                (Vec2::new(0.0, -1.0), 1),
+                (Vec2::new(-0.7, 0.7), 2),
+            ] {
+                painter.line_segment(
+                    [c, c + direction.normalized() * arm],
+                    Stroke::new(line.width, crate::gizmo::AXIS_COLORS[axis]),
+                );
+            }
+            painter.circle_stroke(
+                c,
+                r.width() * 0.46,
+                Stroke::new(1.0_f32, color.gamma_multiply(0.6)),
+            );
+        }
+        "sphere" => {
+            let c = r.center();
+            let radius = r.width() * 0.42;
+            painter.circle_filled(c, radius, color.gamma_multiply(0.6));
+            painter.circle_filled(
+                c - Vec2::splat(radius * 0.25),
+                radius * 0.62,
+                color.gamma_multiply(0.85),
+            );
+            painter.circle_filled(c - Vec2::splat(radius * 0.4), radius * 0.22, color);
+        }
+        "cylinder" | "capsule" => {
+            let w = r.width() * 0.62;
+            let cap = r.height() * 0.14;
+            let body = Rect::from_center_size(r.center(), Vec2::new(w, r.height() * 0.66));
+            let rounding = if kind == "capsule" {
+                w / 2.0
+            } else {
+                size * 0.04
+            };
+            painter.rect_filled(
+                body.expand2(Vec2::new(0.0, cap * 0.6)),
+                rounding,
+                color.gamma_multiply(0.6),
+            );
+            if kind == "cylinder" {
+                let top = Rect::from_center_size(
+                    Pos2::new(body.center().x, body.top() - cap * 0.1),
+                    Vec2::new(w, cap * 1.4),
+                );
+                painter.add(egui::Shape::ellipse_filled(
+                    top.center(),
+                    top.size() / 2.0,
+                    color,
+                ));
+            } else {
+                painter.rect_filled(
+                    Rect::from_center_size(
+                        body.center() - Vec2::new(w * 0.18, 0.0),
+                        Vec2::new(w * 0.16, body.height() * 0.8),
+                    ),
+                    w * 0.08,
+                    color.gamma_multiply(0.95),
+                );
+            }
+        }
+        "plane" => {
+            let c = r.center();
+            let w = r.width() * 0.48;
+            let h = r.height() * 0.22;
+            painter.add(egui::Shape::convex_polygon(
+                vec![
+                    Pos2::new(c.x, c.y - h),
+                    Pos2::new(c.x + w, c.y),
+                    Pos2::new(c.x, c.y + h),
+                    Pos2::new(c.x - w, c.y),
+                ],
+                color.gamma_multiply(0.75),
+                Stroke::new(1.0_f32, color),
+            ));
+        }
+        "quad" | "canvas" => {
+            let quad = Rect::from_center_size(r.center(), Vec2::splat(r.width() * 0.7));
+            painter.rect_filled(quad, size * 0.04, color.gamma_multiply(0.6));
+            painter.rect_stroke(
+                quad,
+                size * 0.04,
+                Stroke::new(1.0_f32, color),
+                egui::StrokeKind::Inside,
+            );
+        }
+        "circle" => {
+            painter.circle_filled(r.center(), r.width() * 0.38, color.gamma_multiply(0.6));
+            painter.circle_stroke(r.center(), r.width() * 0.38, Stroke::new(1.0_f32, color));
+        }
+        "object" | "model" | "cube" => {
             // Isometric cube.
             let c = r.center();
             let w = r.width() * 0.42;

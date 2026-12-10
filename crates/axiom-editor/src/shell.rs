@@ -591,6 +591,23 @@ impl ProjectSession {
                 candidate.empty_nodes.insert(id);
                 None
             }
+            ObjectType::Light(light) => {
+                let degrees = |x: f32, y: f32| [x.to_radians(), y.to_radians(), 0.0];
+                (transform.translation, transform.rotation) = match light {
+                    // Like Unity's default sun: from above, at an angle.
+                    axiom_project::LightKind::Directional => {
+                        ([0.0, 3.0, 0.0], degrees(-50.0, -30.0))
+                    }
+                    axiom_project::LightKind::Point => ([0.0, 2.0, 0.0], [0.0; 3]),
+                    axiom_project::LightKind::Spot => ([0.0, 4.0, 0.0], degrees(-90.0, 0.0)),
+                };
+                candidate.empty_nodes.insert(id);
+                candidate
+                    .lights
+                    .components
+                    .insert(id, axiom_project::LightSettings::new(light));
+                None
+            }
             ObjectType::Mesh(primitive) => {
                 let path = primitive.path().to_owned();
                 candidate
@@ -662,6 +679,15 @@ impl ProjectSession {
         candidate.validated_scene()?;
         self.publish(candidate, false)?;
         Ok(())
+    }
+
+    /// Edit an object's Light component.
+    pub fn edit_light(&mut self, id: u32, settings: axiom_project::LightSettings) -> Result<()> {
+        if self.project.lights.components.get(&id) == Some(&settings) {
+            return Ok(());
+        }
+        let candidate = self.project.stage_light(id, settings)?;
+        self.publish(candidate, false)
     }
 
     /// Apply Lighting-window settings (sun, environment, post, shadows).
@@ -1883,6 +1909,53 @@ mod tests {
         }
         assert_eq!(session.console().count(), MAX_CONSOLE);
         assert!(session.console().all(|entry| entry.text.len() <= 4096));
+    }
+
+    #[test]
+    fn light_objects_are_created_copied_edited_and_deleted() {
+        use crate::object_catalog::ObjectType;
+        use axiom_project::LightKind;
+        let root = Temp::new();
+        let mut session = ProjectSession::new(&root.0).unwrap();
+        let request = AddRequest {
+            parent: None,
+            generation: session.document_generation(),
+        };
+        let sun = session
+            .add_object(request, ObjectType::Light(LightKind::Directional))
+            .unwrap();
+        assert_eq!(session.selected(), Some(sun));
+        assert!(session.project().empty_nodes.contains(&sun));
+        let lights = session.project().resolved_lights().unwrap();
+        assert!(
+            lights.rig.directional.direction[1] > 0.5,
+            "the sun is above"
+        );
+        assert!(crate::authoring::colliders::add_reason(&session, sun).is_some());
+
+        let copy = session.duplicate(None).unwrap()[0];
+        assert_eq!(
+            session.project().lights.components[&copy].kind,
+            LightKind::Directional
+        );
+        let mut settings = session.project().lights.components[&copy];
+        settings.kind = LightKind::Point;
+        settings.intensity = 20.0;
+        session.edit_light(copy, settings).unwrap();
+        let lights = session.project().resolved_lights().unwrap();
+        assert_eq!(lights.rig.local.len(), 1);
+        settings.intensity = 500.0;
+        assert!(session.edit_light(copy, settings).is_err());
+        session.undo().unwrap();
+        assert_eq!(
+            session.project().lights.components[&copy].kind,
+            LightKind::Directional
+        );
+
+        session.request_delete_many(vec![sun, copy]);
+        let request = session.take_delete_request().unwrap();
+        session.delete_object(request).unwrap();
+        assert!(session.project().lights.is_empty());
     }
 
     #[test]

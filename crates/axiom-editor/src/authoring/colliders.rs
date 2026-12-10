@@ -50,6 +50,8 @@ pub(crate) fn add_reason(session: &ProjectSession, id: u32) -> Option<&'static s
         Some("A collider is already attached. Edit its Shape instead.")
     } else if project.cameras.components.contains_key(&id) {
         Some("Camera objects do not support colliders yet.")
+    } else if project.lights.components.contains_key(&id) {
+        Some("Light objects do not take colliders.")
     } else if project
         .rules
         .as_ref()

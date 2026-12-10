@@ -185,7 +185,13 @@ impl Workspace {
                         .then(|| (NodeIndex(index), drop_split(rect, point)))
                 })
         });
-        let (node, split) = target.unwrap_or_else(|| {
+        // Extension panels (Lighting) open as a tab beside the Inspector,
+        // like Unity, so the Scene keeps its size.
+        let beside_inspector = matches!(tab, EditorTab::Panel(_))
+            .then(|| self.dock.find_main_surface_tab(&EditorTab::Inspector))
+            .flatten()
+            .map(|(node, _)| (node, None));
+        let (node, split) = target.or(beside_inspector).unwrap_or_else(|| {
             // Next to the Scene (or Game) tab, else beside the first group.
             let anchor = [EditorTab::Scene, EditorTab::Game]
                 .iter()

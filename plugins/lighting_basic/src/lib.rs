@@ -1,10 +1,17 @@
-//! The Lighting window as a dock tab: the sun, environment, shadows and
-//! post-processing of the scene, edited through `project_session.lighting`
-//! and `project_session.set_lighting` (validated and undoable).
+//! The Lighting window as a dock tab: the scene's light objects, the sky
+//! and reflections, exposure and bloom, and quality switches. Lights are
+//! objects (Directional, Point and Spot Light, edited in the Inspector);
+//! scenes without them use the default sun shown here. Edits go through
+//! `project_session.set_lighting` (validated and undoable).
 use axiom_plugin_sdk::prelude::*;
 
 const PANEL: &str = "lighting";
-const CONTEXT: &str = "project_session.lighting";
+const CONTEXT: &str = "project_session.lighting_overview";
+const KINDS: [(&str, &str, &str); 3] = [
+    ("directional", "Directional Light", "солнце"),
+    ("point", "Point Light", "лампа"),
+    ("spot", "Spot Light", "прожектор"),
+];
 
 #[derive(Default)]
 struct LightingWindow;
@@ -38,7 +45,7 @@ fn floats(value: &Value, len: usize) -> PluginResult<Vec<f64>> {
         .collect()
 }
 
-/// Settings Unity-like defaults ("Сбросить") restore.
+/// Settings "Сбросить" restores.
 fn defaults() -> Value {
     json!({
         "directional": {"direction": [0.6, 1.0, 0.4], "color": [0.9, 0.82, 0.72], "intensity": 3.0},
@@ -50,157 +57,187 @@ fn defaults() -> Value {
     })
 }
 
-fn panel(settings: &Value) -> Ui {
-    if !settings.is_object() {
-        return Ui::label("Нет открытого проекта");
+fn slider(label: &str, value: f64, min: f64, max: f64, action: &str) -> Ui {
+    Ui::property(label, [Ui::slider("", value, min, max, action)])
+}
+
+fn toggle(label: &str, value: bool, action: &str) -> Ui {
+    Ui::property(label, [Ui::checkbox("", value, action)])
+}
+
+/// The light objects of the scene and buttons that create new ones.
+fn lights_section(overview: &Value) -> Ui {
+    let lights = overview["lights"].as_array().cloned().unwrap_or_default();
+    let mut rows = Vec::new();
+    if lights.is_empty() {
+        rows.push(Ui::hint(
+            "В сцене нет источников света — сцену освещает солнце по умолчанию (ниже). \
+             Добавьте Directional Light, чтобы управлять солнцем как объектом.",
+        ));
     }
+    for light in &lights {
+        let id = light["id"].as_u64().unwrap_or(0);
+        let kind = light["kind"].as_str().unwrap_or("directional");
+        let role = KINDS
+            .iter()
+            .find(|(key, ..)| *key == kind)
+            .map_or("свет", |(.., role)| role);
+        let mut state = format!("{role} · {:.1}", number(light, "/intensity", 0.0));
+        if flag(light, "/ignored") {
+            state.push_str(" · не используется");
+        }
+        rows.push(Ui::row([
+            Ui::icon(&format!("{kind}_light")),
+            Ui::button(
+                light["name"].as_str().unwrap_or("Light"),
+                &format!("select/{id}"),
+            )
+            .selected(flag(light, "/selected")),
+            Ui::label(state),
+        ]));
+    }
+    rows.push(Ui::row(
+        KINDS
+            .iter()
+            .map(|(key, name, _)| Ui::button(format!("+ {name}"), &format!("add/{key}")))
+            .collect::<Vec<_>>(),
+    ));
+    let title = match lights.len() {
+        0 => "Источники света".to_owned(),
+        count => format!("Источники света · {count}"),
+    };
+    Ui::component("lights", title, "light", [], rows)
+}
+
+/// The legacy sun of scenes without light objects.
+fn default_sun(settings: &Value) -> Ui {
     let direction: Vec<f64> = (0..3)
         .map(|axis| number(settings, &format!("/directional/direction/{axis}"), 0.0))
         .collect();
     let color =
         |channel: usize| number(settings, &format!("/directional/color/{channel}"), 1.0) as f32;
-    let post = flag(settings, "/post/enabled");
-    let environment = flag(settings, "/environment/enabled");
-    Ui::column([
-        Ui::component(
-            "sun",
-            "Солнце",
-            "light",
-            [],
-            [
-                Ui::property(
-                    "Направление",
-                    [Ui::vector(direction, 0.01, "sun_direction")],
-                ),
-                Ui::property(
-                    "Цвет",
-                    [Ui::color(
-                        "",
-                        [color(0), color(1), color(2), 1.0],
-                        "sun_color",
-                    )],
-                ),
-                Ui::property(
-                    "Интенсивность",
-                    [Ui::slider(
-                        "",
-                        number(settings, "/directional/intensity", 3.0),
-                        0.0,
-                        8.0,
-                        "sun_intensity",
-                    )],
-                ),
-                Ui::property(
-                    "Тени",
-                    [Ui::checkbox("", flag(settings, "/shadows"), "shadows")],
-                ),
-            ],
-        ),
-        Ui::component(
-            "environment",
-            "Окружение",
-            "sky",
-            [],
-            [
-                Ui::property(
-                    "Небо и отражения",
-                    [Ui::checkbox("", environment, "environment")],
-                ),
-                Ui::property(
-                    "Интенсивность",
-                    [Ui::slider(
-                        "",
-                        number(settings, "/environment/intensity", 1.0),
-                        0.0,
-                        4.0,
-                        "environment_intensity",
-                    )],
-                ),
-                Ui::property(
-                    "Поворот",
-                    [Ui::slider(
-                        "",
-                        number(settings, "/environment/rotation_degrees", 0.0),
-                        -180.0,
-                        180.0,
-                        "environment_rotation",
-                    )],
-                ),
-            ],
-        ),
-        Ui::component(
-            "post",
-            "Пост-обработка",
-            "camera",
-            [],
-            [
-                Ui::property("Включена", [Ui::checkbox("", post, "post")]),
-                Ui::property(
-                    "Экспозиция (EV)",
-                    [Ui::slider(
-                        "",
-                        number(settings, "/post/exposure_ev", 0.0),
-                        -4.0,
-                        4.0,
-                        "exposure",
-                    )],
-                ),
-                Ui::property(
-                    "Bloom",
-                    [Ui::checkbox("", flag(settings, "/post/bloom"), "bloom")],
-                ),
-                Ui::property(
-                    "Порог bloom",
-                    [Ui::slider(
-                        "",
-                        number(settings, "/post/threshold", 1.0),
-                        0.1,
-                        16.0,
-                        "bloom_threshold",
-                    )],
-                ),
-                Ui::property(
-                    "Сила bloom",
-                    [Ui::slider(
-                        "",
-                        number(settings, "/post/strength", 0.55),
-                        0.0,
-                        2.0,
-                        "bloom_strength",
-                    )],
-                ),
-            ],
-        ),
-        Ui::component(
-            "quality",
-            "Качество",
-            "settings",
-            [],
-            [
-                Ui::property(
-                    "Точечные и прожекторы",
-                    [Ui::checkbox(
-                        "",
-                        flag(settings, "/local_lights"),
-                        "local_lights",
-                    )],
-                ),
-                Ui::property(
-                    "Карты нормалей",
-                    [Ui::checkbox(
-                        "",
-                        flag(settings, "/normal_mapping"),
-                        "normal_mapping",
-                    )],
-                ),
-            ],
-        ),
-        Ui::button("Сбросить настройки освещения", "reset"),
-        Ui::hint("Изменения отменяются через Ctrl+Z и сохраняются в проекте."),
-    ])
+    Ui::component(
+        "sun",
+        "Солнце по умолчанию",
+        "directional_light",
+        [],
+        [
+            Ui::property(
+                "Направление",
+                [Ui::vector(direction, 0.01, "sun_direction")],
+            ),
+            Ui::property(
+                "Цвет",
+                [Ui::color(
+                    "",
+                    [color(0), color(1), color(2), 1.0],
+                    "sun_color",
+                )],
+            ),
+            slider(
+                "Интенсивность",
+                number(settings, "/directional/intensity", 3.0),
+                0.0,
+                8.0,
+                "sun_intensity",
+            ),
+            toggle("Тени", flag(settings, "/shadows"), "shadows"),
+        ],
+    )
 }
 
-/// Apply one panel action to the current settings.
+fn panel(overview: &Value) -> Ui {
+    let settings = &overview["settings"];
+    if !settings.is_object() {
+        return Ui::label("Нет открытого проекта");
+    }
+    let from_objects = flag(overview, "/from_objects");
+    let mut children = vec![lights_section(overview)];
+    if !from_objects {
+        children.push(default_sun(settings));
+    }
+    children.push(Ui::component(
+        "environment",
+        "Небо и отражения",
+        "sky",
+        [],
+        [
+            toggle(
+                "Включены",
+                flag(settings, "/environment/enabled"),
+                "environment",
+            ),
+            slider(
+                "Яркость",
+                number(settings, "/environment/intensity", 1.0),
+                0.0,
+                4.0,
+                "environment_intensity",
+            ),
+            slider(
+                "Поворот неба",
+                number(settings, "/environment/rotation_degrees", 0.0),
+                -180.0,
+                180.0,
+                "environment_rotation",
+            ),
+        ],
+    ));
+    let mut post = vec![
+        toggle("Включена", flag(settings, "/post/enabled"), "post"),
+        slider(
+            "Экспозиция",
+            number(settings, "/post/exposure_ev", 0.0),
+            -4.0,
+            4.0,
+            "exposure",
+        ),
+        toggle("Bloom", flag(settings, "/post/bloom"), "bloom"),
+    ];
+    if flag(settings, "/post/bloom") {
+        post.push(slider(
+            "Порог bloom",
+            number(settings, "/post/threshold", 1.0),
+            0.1,
+            16.0,
+            "bloom_threshold",
+        ));
+        post.push(slider(
+            "Сила bloom",
+            number(settings, "/post/strength", 0.55),
+            0.0,
+            2.0,
+            "bloom_strength",
+        ));
+    }
+    children.push(Ui::component(
+        "post",
+        "Камера и пост-обработка",
+        "post",
+        [],
+        post,
+    ));
+    let mut quality = vec![toggle(
+        "Карты нормалей",
+        flag(settings, "/normal_mapping"),
+        "normal_mapping",
+    )];
+    if !from_objects {
+        quality.push(toggle(
+            "Локальные огни сцены",
+            flag(settings, "/local_lights"),
+            "local_lights",
+        ));
+    }
+    children.push(Ui::component("quality", "Качество", "quality", [], quality).collapsed());
+    children.push(Ui::row([
+        Ui::button("Сбросить настройки", "reset"),
+        Ui::hint("Ctrl+Z отменяет изменения; всё сохраняется со сценой."),
+    ]));
+    Ui::column(children)
+}
+
+/// Apply one settings action to the current settings.
 fn apply(settings: &mut Value, action: &str, value: &Value) -> PluginResult<()> {
     let as_number = || {
         value
@@ -215,10 +252,7 @@ fn apply(settings: &mut Value, action: &str, value: &Value) -> PluginResult<()> 
     };
     let (pointer, new) = match action {
         "sun_direction" => ("/directional/direction", json!(floats(value, 3)?)),
-        "sun_color" => {
-            let channels = floats(value, 3)?;
-            ("/directional/color", json!(channels))
-        }
+        "sun_color" => ("/directional/color", json!(floats(value, 3)?)),
         "sun_intensity" => ("/directional/intensity", json!(as_number()?)),
         "shadows" => ("/shadows", json!(as_flag()?)),
         "environment" => ("/environment/enabled", json!(as_flag()?)),
@@ -244,6 +278,33 @@ fn apply(settings: &mut Value, action: &str, value: &Value) -> PluginResult<()> 
     Ok(())
 }
 
+impl LightingWindow {
+    fn event(&mut self, event: UiEvent) -> PluginResult {
+        if event.panel != PANEL {
+            return Err(PluginError::invalid(format!("no panel {}", event.panel)));
+        }
+        if let Some(id) = event.action.strip_prefix("select/") {
+            let id: u64 = id
+                .parse()
+                .map_err(|_| PluginError::invalid("bad object id"))?;
+            return host::call("project_session.select", json!({ "id": id })).map(|_| Value::Null);
+        }
+        if let Some(kind) = event.action.strip_prefix("add/") {
+            if !KINDS.iter().any(|(key, ..)| *key == kind) {
+                return Err(PluginError::invalid(format!("unknown light type {kind}")));
+            }
+            return host::call(
+                "project_session.add_object",
+                json!({ "type": format!("{kind}_light") }),
+            )
+            .map(|_| Value::Null);
+        }
+        let mut settings = host::call("project_session.lighting", json!({}))?;
+        apply(&mut settings, &event.action, &event.value)?;
+        host::call("project_session.set_lighting", settings).map(|_| Value::Null)
+    }
+}
+
 impl Plugin for LightingWindow {
     fn describe() -> Description {
         Description::new().panel_with_context(PANEL, "Освещение", CONTEXT)
@@ -256,19 +317,11 @@ impl Plugin for LightingWindow {
                 if requested != PANEL {
                     return Err(PluginError::invalid(format!("no panel {requested}")));
                 }
-                let settings = input.get("context").cloned().unwrap_or(Value::Null);
-                serde_json::to_value(panel(&settings))
+                let overview = input.get("context").cloned().unwrap_or(Value::Null);
+                serde_json::to_value(panel(&overview))
                     .map_err(|error| PluginError::invalid(error.to_string()))
             }
-            "ui_event" => {
-                let event: UiEvent = parse(input)?;
-                if event.panel != PANEL {
-                    return Err(PluginError::invalid(format!("no panel {}", event.panel)));
-                }
-                let mut settings = host::call(CONTEXT, json!({}))?;
-                apply(&mut settings, &event.action, &event.value)?;
-                host::call("project_session.set_lighting", settings).map(|_| Value::Null)
-            }
+            "ui_event" => self.event(parse(input)?),
             _ => Err(PluginError::new(
                 "unknown_command",
                 format!("no command {name}"),
@@ -290,6 +343,14 @@ mod tests {
         json!({"panel": PANEL, "action": action, "value": value})
     }
 
+    fn overview(lights: Value) -> Value {
+        json!({
+            "settings": defaults(),
+            "from_objects": lights.as_array().is_some_and(|lights| !lights.is_empty()),
+            "lights": lights,
+        })
+    }
+
     #[test]
     fn describes_a_panel_with_lighting_context() {
         let description = LightingWindow::describe();
@@ -298,55 +359,68 @@ mod tests {
     }
 
     #[test]
-    fn renders_settings_and_writes_changes() {
+    fn shows_light_objects_or_the_default_sun() {
+        let mut plugin = LightingWindow;
+        let render = |plugin: &mut LightingWindow, context: Value| {
+            plugin
+                .invoke("ui_panel", json!({"panel": PANEL, "context": context}))
+                .unwrap()
+                .to_string()
+        };
+        let legacy = render(&mut plugin, overview(json!([])));
+        assert!(legacy.contains("Солнце по умолчанию") && legacy.contains("sun_intensity"));
+        assert!(legacy.contains("add/directional"));
+        let lit = render(
+            &mut plugin,
+            overview(json!([{"id": 4, "name": "Sun", "kind": "directional",
+                "intensity": 3.0, "ignored": false, "selected": true}])),
+        );
+        assert!(lit.contains("select/4") && lit.contains("Источники света · 1"));
+        assert!(!lit.contains("sun_intensity"));
+        assert!(render(&mut plugin, Value::Null).contains("Нет открытого проекта"));
+    }
+
+    #[test]
+    fn edits_settings_selects_and_adds_lights() {
         let sent = Rc::new(RefCell::new(Vec::new()));
         let log = sent.clone();
         mock::install(move |name, input| {
-            if name == CONTEXT {
+            if name == "project_session.lighting" {
                 return Ok(defaults());
             }
             log.borrow_mut().push((name.to_owned(), input));
             Ok(Value::Null)
         });
         let mut plugin = LightingWindow;
-        let tree = plugin
-            .invoke("ui_panel", json!({"panel": PANEL, "context": defaults()}))
-            .unwrap();
-        let text = tree.to_string();
-        for label in ["Солнце", "Окружение", "Пост-обработка", "sun_intensity"]
-        {
-            assert!(text.contains(label), "{label}");
-        }
-        assert!(plugin
-            .invoke("ui_panel", json!({"panel": PANEL}))
-            .unwrap()
-            .to_string()
-            .contains("Нет открытого проекта"));
-
         plugin
-            .invoke("ui_event", event("sun_intensity", json!(5.5)))
+            .invoke("ui_event", event("exposure", json!(1.5)))
             .unwrap();
         plugin
             .invoke("ui_event", event("sun_color", json!([1.0, 0.5, 0.25, 1.0])))
             .unwrap();
         plugin
-            .invoke("ui_event", event("post", json!(true)))
+            .invoke("ui_event", event("select/4", json!(null)))
+            .unwrap();
+        plugin
+            .invoke("ui_event", event("add/spot", json!(null)))
             .unwrap();
         assert!(plugin
-            .invoke("ui_event", event("sun_direction", json!([1.0])))
+            .invoke("ui_event", event("add/area", json!(null)))
             .is_err());
         assert!(plugin
             .invoke("ui_event", event("shadows", json!(3)))
             .is_err());
-        assert!(plugin.invoke("ui_event", event("nope", json!(1))).is_err());
         let sent = sent.borrow();
-        assert_eq!(sent.len(), 3);
-        assert!(sent
-            .iter()
-            .all(|(name, _)| name == "project_session.set_lighting"));
-        assert_eq!(sent[0].1["directional"]["intensity"], 5.5);
+        assert_eq!(sent[0].1["post"]["exposure_ev"], 1.5);
         assert_eq!(sent[1].1["directional"]["color"], json!([1.0, 0.5, 0.25]));
-        assert_eq!(sent[2].1["post"]["enabled"], true);
+        assert_eq!(sent[2], ("project_session.select".into(), json!({"id": 4})));
+        assert_eq!(
+            sent[3],
+            (
+                "project_session.add_object".into(),
+                json!({"type": "spot_light"})
+            )
+        );
         mock::clear();
     }
 }

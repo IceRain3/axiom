@@ -6,6 +6,7 @@ mod clipboard;
 mod colliders;
 mod deletion;
 mod lighting;
+mod lights;
 mod materials;
 mod parenting;
 mod scripts;
@@ -13,6 +14,7 @@ pub use cameras::{CameraRig, CameraSettings};
 pub use clipboard::{ClipCollider, ClipObject, ObjectClip, PasteTarget, CLIP_VERSION};
 pub use deletion::DeletionImpact;
 pub use lighting::LightingSettings;
+pub use lights::{LightKind, LightSettings, Lights, ResolvedLights};
 
 use axiom_animation::{Clip, Player};
 use axiom_assets::{surfaces::MaterialLibrary, AssetStore, MaterialSettings};
@@ -106,6 +108,8 @@ pub struct Project {
     pub empty_nodes: BTreeSet<u32>,
     #[serde(default, skip_serializing_if = "CameraRig::is_empty")]
     pub cameras: CameraRig,
+    #[serde(default, skip_serializing_if = "Lights::is_empty")]
+    pub lights: Lights,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub scripts: BTreeMap<u32, String>,
     #[serde(default, skip_serializing_if = "MaterialLibrary::is_empty")]
@@ -189,6 +193,7 @@ impl Project {
             high_id,
             empty_nodes: BTreeSet::new(),
             cameras: CameraRig::default(),
+            lights: Lights::default(),
             scripts: BTreeMap::new(),
             surfaces: MaterialLibrary::default(),
             visual: Visual {
@@ -256,6 +261,15 @@ impl Project {
             }
         }
         self.cameras.validate(&scene, &self.empty_nodes)?;
+        self.lights.validate(&scene, &self.empty_nodes)?;
+        if self
+            .lights
+            .components
+            .keys()
+            .any(|id| self.cameras.components.contains_key(id))
+        {
+            return Err(Error("a camera object cannot also be a light".into()));
+        }
         self.validate_script_bindings()?;
         self.validate_surfaces()?;
         if let Some(rules) = &self.rules {
@@ -390,18 +404,24 @@ impl Project {
     #[cfg(feature = "desktop")]
     pub fn desktop_settings(&self) -> axiom_game::desktop::DesktopSettings {
         use axiom_render::shadows::ShadowSettings;
+        let lights = self.resolved_lights().unwrap_or_else(|_| ResolvedLights {
+            rig: self.visual.lighting.clone(),
+            local_enabled: self.visual.local_enabled,
+            shadows: self.visual.shadows,
+            ignored: Vec::new(),
+        });
         axiom_game::desktop::DesktopSettings {
             camera: self.game_camera().unwrap_or_else(|_| self.legacy_camera()),
             hidden_nodes: self.empty_nodes.clone(),
             culling: self.view.culling,
             materials: self.visual.materials.clone(),
             surfaces: self.surfaces.clone(),
-            lighting: self.visual.lighting.clone(),
-            local_enabled: self.visual.local_enabled,
+            lighting: lights.rig,
+            local_enabled: lights.local_enabled,
             post: self.visual.post,
             environment: self.visual.environment,
             shadows: ShadowSettings {
-                enabled: self.visual.shadows,
+                enabled: lights.shadows,
                 ..Default::default()
             },
             normal_mapping: self.visual.normal_mapping,
@@ -533,6 +553,7 @@ mod tests {
             high_id,
             empty_nodes: BTreeSet::new(),
             cameras: CameraRig::default(),
+            lights: Lights::default(),
             scripts: BTreeMap::new(),
             surfaces: MaterialLibrary::default(),
             visual: Visual {

@@ -1,0 +1,13 @@
+{
+  "abi": 1,
+  "id": "light_basic",
+  "name": "Light (WASM)",
+  "version": "0.1.0",
+  "description": "Inspector section for Light objects: type (Directional, Point, Spot), colour, intensity, range, spot angle and sun shadows.",
+  "module": "plugin.wasm",
+  "role": { "name": "light_section", "revision": 1 },
+  "capabilities": [
+    "call:project_session.object",
+    "call:project_session.edit_light"
+  ]
+}

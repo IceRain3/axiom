@@ -13,6 +13,7 @@ Unity-style editing of the open scene:
 | Tools: Hand, Move, Rotate, Scale | toolbar or **Q W E R** (pointer over the view) |
 | Select / deselect | left click on an object / on empty space; right click opens the object menu |
 | Multi-select | **Ctrl**+click toggles an object, **Shift**+click adds it; every selected object is outlined, and the gizmo of the last one moves, rotates or scales them all together |
+| Add an object | **ПКМ → Добавить объект** in the Scene or Hierarchy: a window with categories (Пустой, 3D, 2D, Свет, Камера), icon cards and search; click creates, Enter creates the first match, Esc closes |
 | Duplicate / copy / paste | **Ctrl+D**, **Ctrl+C**, **Ctrl+X**, **Ctrl+V**, **Ctrl+Shift+V** (as child), **Ctrl+A** — from the `edit_tools` WASM plugin |
 | Move | drag an axis arrow, a plane square (two axes) or the centre ring (screen plane) |
 | Rotate | drag an axis ring or the outer view ring; the far half of a ring is dimmed |
@@ -44,7 +45,7 @@ Moves are applied in the parent's space, so children keep their hierarchy. While
 - Like Unity, edits made during play are reverted on Stop. The revert is one undo step, so **Ctrl+Z** brings the edits back.
 - The **Console** tab collects `print()` and `debug()` from Rhai scripts (with script path and line), script errors (play stops and the console opens) and editor messages; the status bar shows the newest line. The console keeps the last 1000 lines and is cleared when Play starts unless **Очищать при запуске** is off. The tab is drawn by the `console_view` WASM plugin (`console_basic`): level filters with counts, search, **Свернуть** (collapse identical lines), details of the selected line, and a double click opens the script.
 - Agents use `project_session.save`, `console`, `clear_console`, `console_settings` and `log`; the editor's play controls are menu and keyboard actions.
-- Plugins add menu items with shortcuts (the **Правка** entries come from `edit_tools`) and extension tabs listed in **Окно** (**Освещение** comes from `lighting_basic`). Removing a plugin removes its entries and tab.
+- Plugins add menu items with shortcuts (the **Правка** entries come from `edit_tools`) and extension tabs listed in **Окно** (**Освещение** comes from `lighting_basic` and opens beside the Inspector). Lights are objects (Directional, Point, Spot Light) with a Light component edited by `light_basic`. Removing a plugin removes its entries and tab.
 
 The sections below are the history of earlier increments; native hierarchy, inspector, explorer and component tools described there were replaced by WASM plugins.
 

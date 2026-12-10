@@ -19,10 +19,14 @@ fn number(value: &Value, pointer: &str) -> f64 {
 fn object_panel(object: &Value) -> Vec<Ui> {
     let id = object["id"].as_u64().unwrap_or(0);
     let name = object["name"].as_str().unwrap_or_default();
-    let icon = if object["camera"].is_object() {
-        "camera"
-    } else {
-        "object"
+    let light = object
+        .pointer("/light/settings/kind")
+        .and_then(Value::as_str)
+        .map(|kind| format!("{kind}_light"));
+    let icon = match &light {
+        Some(light) => light.as_str(),
+        None if object["camera"].is_object() => "camera",
+        None => "object",
     };
     let vector = |field: &str, degrees: bool| -> Vec<f64> {
         (0..3)
@@ -89,8 +93,9 @@ fn object_panel(object: &Value) -> Vec<Ui> {
         Ui::separator(),
         Ui::search_menu("Добавить компонент", add_items(object)),
     ];
-    if let (true, Some(reason)) = (
+    if let (true, None, Some(reason)) = (
         object["collider"].is_null(),
+        light,
         object["collider_add_blocked"].as_str(),
     ) {
         children.push(Ui::hint(format!("Коллайдер: {reason}")));

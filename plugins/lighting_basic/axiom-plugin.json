@@ -3,10 +3,13 @@
   "id": "lighting_basic",
   "name": "Lighting",
   "version": "0.1.0",
-  "description": "Lighting window (Окно → Освещение): sun, environment, shadows, exposure and bloom of the scene.",
+  "description": "Lighting window (Окно → Освещение): light objects of the scene, environment, exposure and bloom, quality; the default sun for scenes without light objects.",
   "module": "plugin.wasm",
   "capabilities": [
-    "observe:project_session.lighting",
-    "call:project_session.set_lighting"
+    "observe:project_session.lighting_overview",
+    "call:project_session.lighting",
+    "call:project_session.set_lighting",
+    "call:project_session.select",
+    "call:project_session.add_object"
   ]
 }

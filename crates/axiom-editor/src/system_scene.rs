@@ -276,6 +276,8 @@ struct Viewport {
     batches: BTreeMap<u32, Vec<Instance3d>>,
     objects: Vec<(u32, Mat4, Bounds)>,
     cameras: Vec<(u32, Camera3d)>,
+    /// Light objects: world matrix and settings, for markers.
+    lights: Vec<(u32, Mat4, axiom_project::LightSettings)>,
     main_camera: Option<Camera3d>,
     /// What Play shows first: the main camera or the project's default view.
     game_camera: Option<Camera3d>,
@@ -313,7 +315,7 @@ struct Viewport {
     /// Lighting last pushed to the renderer.
     lighting: Option<(
         axiom_project::LightingSettings,
-        Vec<axiom_render::lighting::LocalLight>,
+        axiom_project::ResolvedLights,
     )>,
     hovered: Option<Handle>,
     /// The right button is held over the view: look and WASD fly.
@@ -371,6 +373,7 @@ impl Viewport {
             batches: BTreeMap::new(),
             objects: Vec::new(),
             cameras: Vec::new(),
+            lights: Vec::new(),
             main_camera: None,
             game_camera: None,
             camera_view: false,
@@ -408,6 +411,7 @@ impl Viewport {
         self.objects.clear();
         self.collider_lines.clear();
         self.cameras.clear();
+        self.lights.clear();
         self.main_camera = None;
         self.node_surfaces.clear();
         self.worlds.clear();
@@ -504,6 +508,12 @@ impl Viewport {
                     );
                     self.objects.push((node.id, model, Bounds::CUBE));
                 }
+            }
+            if let Some(light) = project.lights.components.get(&node.id) {
+                self.lights.push((node.id, *matrix, *light));
+                let pick = *matrix * Mat4::from_scale(Vec3::splat(0.6));
+                self.objects.push((node.id, pick, Bounds::CUBE));
+                continue;
             }
             if project.cameras.components.contains_key(&node.id) {
                 let camera = project.cameras.resolve(&scene, node.id)?;
@@ -696,17 +706,16 @@ impl Viewport {
 
     /// Push lighting and post settings to the renderer when they changed.
     fn apply_lighting(&mut self, project: &axiom_project::Project) -> Result<()> {
-        let settings = (
-            project.lighting_settings(),
-            project.visual.lighting.local.clone(),
-        );
+        // Light objects when the scene has any, else the legacy rig.
+        let settings = (project.lighting_settings(), project.resolved_lights()?);
         if self.lighting.as_ref() == Some(&settings) {
             return Ok(());
         }
         let visual = &project.visual;
-        self.renderer.set_lighting(visual.lighting.directional)?;
-        self.renderer.set_local_lights(if visual.local_enabled {
-            &visual.lighting.local
+        let lights = &settings.1;
+        self.renderer.set_lighting(lights.rig.directional)?;
+        self.renderer.set_local_lights(if lights.local_enabled {
+            &lights.rig.local
         } else {
             &[]
         })?;
@@ -714,7 +723,7 @@ impl Viewport {
         self.renderer.set_environment(visual.environment)?;
         self.renderer.set_normal_mapping(visual.normal_mapping);
         self.renderer.set_shadows(ShadowSettings {
-            enabled: visual.shadows,
+            enabled: lights.shadows,
             ..Default::default()
         })?;
         self.lighting = Some(settings);
@@ -1280,6 +1289,9 @@ impl SceneView for Viewport {
         for &(id, camera) in &self.cameras {
             draw_camera_marker(&painter, rect, vp, camera, selection.contains(&id));
         }
+        for &(id, matrix, light) in &self.lights {
+            draw_light_marker(&painter, &view, matrix, light, selection.contains(&id));
+        }
         for (_, model, bounds) in self
             .objects
             .iter()
@@ -1467,6 +1479,98 @@ fn axes_origin(rect: egui::Rect) -> egui::Pos2 {
 }
 
 /// A camera is an editor-only icon and frustum, never a mesh.
+/// Light icon at the object, and when selected its reach: parallel rays
+/// for the sun, range circles for a point light, a cone for a spot light.
+fn draw_light_marker(
+    painter: &egui::Painter,
+    view: &gizmo::View,
+    matrix: Mat4,
+    light: axiom_project::LightSettings,
+    selected: bool,
+) {
+    use axiom_project::LightKind;
+    let origin = matrix.w_axis.truncate();
+    let Some(center) = view.screen(origin) else {
+        return;
+    };
+    let color = egui::Color32::from_rgb(
+        (light.color[0] * 255.0) as u8,
+        (light.color[1] * 255.0) as u8,
+        (light.color[2] * 255.0) as u8,
+    );
+    let icon = match light.kind {
+        LightKind::Directional => "directional_light",
+        LightKind::Point => "point_light",
+        LightKind::Spot => "spot_light",
+    };
+    if selected {
+        painter.circle_filled(
+            center,
+            15.0,
+            egui::Color32::from_rgba_unmultiplied(250, 220, 90, 60),
+        );
+    }
+    crate::wasm_widgets::paint_icon(
+        painter,
+        egui::Rect::from_center_size(center, egui::vec2(22.0, 22.0)),
+        icon,
+        &egui::Visuals::dark(),
+    );
+    // The light's own colour as a small swatch.
+    painter.circle_filled(center + egui::vec2(9.0, 9.0), 3.5, color);
+    if !selected {
+        return;
+    }
+    let stroke = egui::Stroke::new(1.4_f32, egui::Color32::from_rgb(250, 220, 90));
+    let forward = (-matrix.z_axis.truncate()).normalize_or_zero();
+    let right = matrix.x_axis.truncate().normalize_or_zero();
+    let up = matrix.y_axis.truncate().normalize_or_zero();
+    let line = |a: Vec3, b: Vec3| {
+        if let (Some(a), Some(b)) = (view.screen(a), view.screen(b)) {
+            painter.line_segment([a, b], stroke);
+        }
+    };
+    let circle = |center: Vec3, u: Vec3, v: Vec3, radius: f32| {
+        let point = |step: usize| {
+            let angle = step as f32 / 32.0 * std::f32::consts::TAU;
+            center + (u * angle.cos() + v * angle.sin()) * radius
+        };
+        for step in 0..32 {
+            line(point(step), point(step + 1));
+        }
+    };
+    match light.kind {
+        LightKind::Directional => {
+            for (du, dv) in [
+                (0.0, 0.0),
+                (0.35, 0.0),
+                (-0.35, 0.0),
+                (0.0, 0.35),
+                (0.0, -0.35),
+            ] {
+                let start = origin + right * du + up * dv;
+                line(start, start + forward * 2.0);
+            }
+            circle(origin, right, up, 0.35);
+        }
+        LightKind::Point => {
+            let range = light.range;
+            circle(origin, Vec3::X, Vec3::Y, range);
+            circle(origin, Vec3::X, Vec3::Z, range);
+            circle(origin, Vec3::Y, Vec3::Z, range);
+        }
+        LightKind::Spot => {
+            let half = (light.spot_angle / 2.0).to_radians();
+            let end = origin + forward * light.range;
+            let radius = light.range * half.tan();
+            circle(end, right, up, radius);
+            for (u, v) in [(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
+                line(origin, end + (right * u + up * v) * radius);
+            }
+        }
+    }
+}
+
 fn draw_camera_marker(
     painter: &egui::Painter,
     rect: egui::Rect,

@@ -160,7 +160,11 @@ Extension panels (plugins without a tool role) are dock tabs: open them from **�
 
 ### Lighting window (`lighting_basic`)
 
-**Окно → Освещение** opens a dock tab with the scene's sun (direction, colour, intensity, shadows), environment (sky and reflections, intensity, rotation), post-processing (exposure, bloom threshold and strength) and quality switches (point and spot lights, normal maps), plus a reset. It reads `project_session.lighting` as its panel context and writes `set_lighting`; every change is validated, undoable and saved with the scene. The view applies lighting without reloading meshes.
+**Окно → Освещение** opens a tab beside the Inspector: the scene's light objects (click to select, **+ Directional / Point / Spot Light** to create), sky and reflections, exposure and bloom, and quality switches, plus a reset. Scenes without light objects are lit by a default sun shown in the same window. It reads `project_session.lighting_overview` as its panel context and writes `set_lighting`; every change is validated, undoable and saved with the scene. The view applies lighting without reloading meshes.
+
+### Lights (`light_basic`)
+
+Lights are objects, like cameras: **Directional Light** (the sun: the whole scene, with shadows), **Point Light** (all directions within a range) and **Spot Light** (a cone), created from **Добавить объект → Свет**, the Lighting window or `project_session.add_object`. A light shines along its object's −Z axis, so rotating the object (E) aims it; point and spot lights sit at the object's position. The `light_section` plugin edits type, colour, intensity, range, cone angle and sun shadows. The scene view shows a light icon with its colour and, when selected, the sun's rays, the point light's range or the spot cone. The renderer uses the first Directional Light and up to 8 point and spot lights; the others are marked "не используется". Once a scene has a light object, the legacy light rig is no longer used; scenes without light objects keep it.
 
 ### Settings → Plugins
 
@@ -178,6 +182,7 @@ The editor compiles in only the system plugins that need native access: `ui` (wi
 | `inspector_view` | inspector (with its sections) | Inspector tab | `project_session.inspect` | `inspector_basic` |
 | `explorer_view` | explorer | Project window (Explorer tab) | `project_session.files` | `project_browser` |
 | `camera_section` | camera | Inspector section | `project_session.object` for the selected object | `camera_basic` |
+| `light_section` | lights | Inspector section | `project_session.object` | `light_basic` |
 | `collider_section` | colliders | Inspector section | `project_session.object` | `collider_basic` |
 | `script_section` | scripts | Inspector section | `project_session.script` | `script_basic` |
 | `material_section` | materials | Inspector section | `project_session.material` | `material_basic` |
@@ -206,6 +211,9 @@ The editor calls `ui_panel` with `{"panel": ..., "context": <context command res
 | `set_transform` | write | `{"id", "transform": {translation, rotation (radians), scale}}` |
 | `reparent` | write | `{"id", "parent", "generation"?, "revision"?}`; keeps world transform; stale guards are rejected |
 | `edit_camera` | write | `{"id", "settings": {"fov_degrees"}, "main"}` |
+| `add_object` | write | `{"type", "parent"?}` creates and selects an object: `empty`, `camera`, `directional_light`, `point_light`, `spot_light`, `cube`, `sphere`, `cylinder`, `capsule`, `plane`, `quad`, `circle`; returns `{id}` |
+| `edit_light` | write | `{"id", "settings": {kind, color, intensity, range, spot_angle, shadows}}`; `object` returns `light: {settings, ignored}` and `nodes` the light `kind` |
+| `lighting_overview` | read | the Lighting window's context: `{settings, lights: [{id, name, kind, intensity, ignored, selected}], from_objects}` |
 | `set_collider` / `remove_collider` | write | collider spec or removal with optional guards |
 | `set_script` | write | `{"id", "path"}`; the Rhai source is validated |
 | `new_material` / `assign_material` / `edit_material` | write | material library edits |

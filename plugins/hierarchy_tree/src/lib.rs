@@ -17,6 +17,9 @@ struct Node {
     parent: Option<u32>,
     #[serde(default)]
     camera: bool,
+    /// Light type of a light object: directional, point or spot.
+    #[serde(default)]
+    light: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -66,7 +69,12 @@ impl Hierarchy {
             }
             let kids = children.get(&Some(node.id));
             let expanded = !self.collapsed.contains(&node.id);
-            let icon = if node.camera { "camera" } else { "object" };
+            let light = node.light.as_deref().map(|kind| format!("{kind}_light"));
+            let icon = match (&light, node.camera) {
+                (Some(light), _) => light.as_str(),
+                (None, true) => "camera",
+                (None, false) => "object",
+            };
             let mut row = TreeRow::new(node.id.to_string(), node.name.clone(), depth).icon(icon);
             if kids.is_some() {
                 row = row.expandable(expanded);

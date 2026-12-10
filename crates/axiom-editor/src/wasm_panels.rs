@@ -62,12 +62,13 @@ pub(crate) const HIERARCHY_TOOL: &str = "hierarchy_view";
 const INSPECTOR_TOOL: &str = "inspector_view";
 const EXPLORER_TOOL: &str = "explorer_view";
 const CAMERA_TOOL: &str = "camera_section";
+const LIGHT_TOOL: &str = "light_section";
 const COLLIDER_TOOL: &str = "collider_section";
 const SCRIPT_TOOL: &str = "script_section";
 const MATERIAL_TOOL: &str = "material_section";
 const CONSOLE_TOOL: &str = "console_view";
 
-pub(crate) const TOOL_ROLES: [ToolRole; 8] = [
+pub(crate) const TOOL_ROLES: [ToolRole; 9] = [
     ToolRole {
         role: HIERARCHY_TOOL,
         title: "Иерархия",
@@ -99,6 +100,13 @@ pub(crate) const TOOL_ROLES: [ToolRole; 8] = [
     ToolRole {
         role: CAMERA_TOOL,
         title: "Инспектор · Камера",
+        panel: "section",
+        context: "project_session.object",
+        kind: ToolKind::Section,
+    },
+    ToolRole {
+        role: LIGHT_TOOL,
+        title: "Инспектор · Свет",
         panel: "section",
         context: "project_session.object",
         kind: ToolKind::Section,
@@ -522,7 +530,13 @@ fn draw_sections(ui: &mut egui::Ui) {
     }
 }
 
-const SECTIONS: [&str; 4] = [CAMERA_TOOL, COLLIDER_TOOL, SCRIPT_TOOL, MATERIAL_TOOL];
+const SECTIONS: [&str; 5] = [
+    CAMERA_TOOL,
+    LIGHT_TOOL,
+    COLLIDER_TOOL,
+    SCRIPT_TOOL,
+    MATERIAL_TOOL,
+];
 
 /// Settings note for a native system role.
 pub(crate) fn role_note(native: &str) -> Option<String> {
@@ -1854,6 +1868,7 @@ mod tests {
             "console_basic",
             "edit_tools",
             "lighting_basic",
+            "light_basic",
         ] {
             let plugin = root.join("plugins").join(id);
             std::fs::create_dir_all(&plugin).unwrap();
@@ -2235,7 +2250,7 @@ mod tests {
             let state = state.borrow();
             let text =
                 serde_json::to_string(state.panel_trees[&lighting].as_ref().unwrap()).unwrap();
-            assert!(text.contains("Солнце"), "{text}");
+            assert!(text.contains("Солнце по умолчанию"), "{text}");
         }
         tools().borrow_mut().events.push((
             PanelKey {
@@ -2251,6 +2266,53 @@ mod tests {
         assert_eq!(session.project().visual.lighting.directional.intensity, 6.0);
         session.undo().unwrap();
         assert_eq!(session.project().visual.lighting.directional.intensity, 3.0);
+
+        // Lights are objects: the Lighting window adds a Directional Light,
+        // its Inspector section edits it, and the scene uses it.
+        tools().borrow_mut().events.push((
+            PanelKey {
+                namespace: "lighting_basic".into(),
+                id: "lighting".into(),
+            },
+            "add/directional".into(),
+            Value::Null,
+        ));
+        assert!(panels.apply(engine));
+        assert_eq!(panels.status, None);
+        let sun = engine
+            .services()
+            .get::<ProjectSession>()
+            .unwrap()
+            .selected()
+            .unwrap();
+        panels.refresh(engine);
+        {
+            let state = tools();
+            let state = state.borrow();
+            let active = &state.active[LIGHT_TOOL];
+            assert_eq!(active.subject, Some(sun));
+            let text = serde_json::to_string(active.tree.as_ref().unwrap()).unwrap();
+            assert!(text.contains(&format!("shadows/{sun}")), "{text}");
+            let window =
+                serde_json::to_string(state.panel_trees[&lighting].as_ref().unwrap()).unwrap();
+            assert!(window.contains(&format!("select/{sun}")), "{window}");
+            assert!(!window.contains("Солнце по умолчанию"), "{window}");
+        }
+        tool_event(
+            LIGHT_TOOL,
+            "section",
+            format!("intensity/{sun}"),
+            json!(5.0),
+        );
+        tool_event(LIGHT_TOOL, "section", format!("kind/{sun}"), json!("Spot"));
+        assert!(panels.apply(engine));
+        assert_eq!(panels.status, None);
+        let session = engine.services().get::<ProjectSession>().unwrap();
+        let light = session.project().lights.components[&sun];
+        assert_eq!(light.kind, axiom_project::LightKind::Spot);
+        let lights = session.project().resolved_lights().unwrap();
+        assert_eq!(lights.rig.directional.intensity, 0.0);
+        assert_eq!(lights.rig.local.len(), 1);
         let _ = std::fs::remove_dir_all(&root);
     }
 

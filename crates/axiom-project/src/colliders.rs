@@ -21,8 +21,13 @@ impl Project {
         }
         let mut candidate = self.clone();
         if let Some(spec) = spec {
-            if spec.node != id || self.cameras.components.contains_key(&id) {
-                return Err(Error("colliders require a non-camera object".into()));
+            if spec.node != id
+                || self.cameras.components.contains_key(&id)
+                || self.lights.components.contains_key(&id)
+            {
+                return Err(Error(
+                    "colliders require a non-camera, non-light object".into(),
+                ));
             }
             let rules = candidate
                 .rules

@@ -43,6 +43,7 @@ pub fn nodes(session: &ProjectSession) -> Value {
                 "name": node.name,
                 "parent": node.parent,
                 "camera": project.cameras.components.contains_key(&node.id),
+                "light": project.lights.components.get(&node.id).map(|light| light.kind),
                 "asset": node.asset,
             })
         })
@@ -78,6 +79,13 @@ pub fn object(session: &ProjectSession, id: u32) -> Result<Value> {
             "settings": settings,
             "main": project.cameras.main == Some(id),
         })),
+        "light": project.lights.components.get(&id).map(|settings| {
+            // A second sun or a local light past the limit is not drawn.
+            let ignored = project
+                .resolved_lights()
+                .is_ok_and(|lights| lights.ignored.contains(&id));
+            json!({ "settings": settings, "ignored": ignored })
+        }),
         "collider": project.collider(id),
         "script": project.scripts.get(&id),
         "material": material.map(|name| json!({
@@ -809,6 +817,41 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
                 .map_err(|error| Error(error.to_string()))
         },
     )?;
+    context.read_command(
+        "lighting_overview",
+        "The Lighting window's context: {settings (as lighting), lights: [{id, name, kind, ignored, selected}], from_objects (light objects drive the scene; otherwise the default sun in settings.directional is used)}.",
+        json!({"type":"object","additionalProperties":false}),
+        json!({"type":"object"}),
+        |services, _| {
+            let session = session(services)?;
+            let project = session.project();
+            let ignored = project
+                .resolved_lights()
+                .map(|lights| lights.ignored)
+                .unwrap_or_default();
+            let lights: Vec<Value> = project
+                .scene
+                .nodes
+                .iter()
+                .filter_map(|node| {
+                    let light = project.lights.components.get(&node.id)?;
+                    Some(json!({
+                        "id": node.id,
+                        "name": node.name,
+                        "kind": light.kind,
+                        "intensity": light.intensity,
+                        "ignored": ignored.contains(&node.id),
+                        "selected": session.selection().contains(&node.id),
+                    }))
+                })
+                .collect();
+            Ok(json!({
+                "settings": project.lighting_settings(),
+                "from_objects": !lights.is_empty(),
+                "lights": lights,
+            }))
+        },
+    )?;
     context.command(
         "set_lighting",
         "Replace the scene lighting settings (all fields, as returned by lighting); validated and undoable.",
@@ -818,6 +861,49 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
             let settings: axiom_project::LightingSettings = parse(input)?;
             session_mut(services)?.set_lighting(settings)?;
             Ok(Value::Null)
+        },
+    )?;
+    context.command(
+        "edit_light",
+        "Edit an object's Light component: settings {kind: directional|point|spot, color [r,g,b] 0..1, intensity (sun 0..32, others 0..128), range 0.1..1000, spot_angle 4..178 (full cone, degrees), shadows (sun)}. The light shines along the object's -Z axis.",
+        json!({"type":"object","properties":{"id":{"type":"integer"},"settings":{"type":"object"}},"required":["id","settings"],"additionalProperties":false}),
+        json!({"type":"null"}),
+        |services, input| {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct EditLight {
+                id: u32,
+                settings: axiom_project::LightSettings,
+            }
+            let EditLight { id, settings } = parse(input)?;
+            session_mut(services)?.edit_light(id, settings)?;
+            Ok(Value::Null)
+        },
+    )?;
+    context.command(
+        "add_object",
+        "Create an object and select it: type empty, camera, directional_light, point_light, spot_light, cube, sphere, cylinder, capsule, plane, quad or circle; optional parent id. Returns {id}.",
+        json!({"type":"object","properties":{"type":{"type":"string"},"parent":{"type":["integer","null"]}},"required":["type"],"additionalProperties":false}),
+        json!({"type":"object","properties":{"id":{"type":"integer"}}}),
+        |services, input| {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct AddObject {
+                #[serde(rename = "type")]
+                kind: String,
+                #[serde(default)]
+                parent: Option<u32>,
+            }
+            let AddObject { kind, parent } = parse(input)?;
+            let kind = crate::object_catalog::ObjectType::parse(&kind)
+                .ok_or_else(|| Error(format!("unknown object type {kind}")))?;
+            let session = session_mut(services)?;
+            let request = crate::object_catalog::AddRequest {
+                parent,
+                generation: session.document_generation(),
+            };
+            let id = session.add_object(request, kind)?;
+            Ok(json!({ "id": id }))
         },
     )?;
     context.command(
