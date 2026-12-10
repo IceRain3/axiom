@@ -925,7 +925,7 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
     )?;
     context.read_command(
         "project_settings",
-        "Project Settings (ProjectSettings.json in the asset root): {settings: {version, product_name, window: {width, height, fullscreen}, input: [{name, negative: [key], positive: [key]}]}, keys: bindable key names, playing, error (an invalid file; settings are then the defaults)}.",
+        "Project Settings (ProjectSettings.json in the asset root): {settings: {version, product_name, window: {width, height, fullscreen}, input: [{name, negative: [key], positive: [key]}], build: {development, sound, run_after}}, keys: bindable key names, playing, error (an invalid file; settings are then the defaults)}.",
         json!({"type":"object","additionalProperties":false}),
         json!({"type":"object"}),
         |services, _| {
@@ -1094,6 +1094,123 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
         |services, input| {
             let Id { id } = parse(input)?;
             audio(session(services)?, id)
+        },
+    )?;
+    context.read_command(
+        "build_status",
+        "Build Settings panel context: {settings: {development, sound, run_after}, product_name, building, seconds (of the running build), last: {ok, path, error, seconds, launched} or null, available (a builder is installed)}.",
+        json!({"type":"object","additionalProperties":false}),
+        json!({"type":"object"}),
+        |services, _input| {
+            let available = services
+                .get::<crate::system_builder::BuilderDriver>()
+                .is_some();
+            let session = session(services)?;
+            let settings = session.project_settings()?;
+            let (running, last) = session.build_status();
+            Ok(json!({
+                "settings": settings.build,
+                "product_name": settings.product_name,
+                "building": running.is_some(),
+                "seconds": running,
+                "last": last,
+                "available": available,
+            }))
+        },
+    )?;
+    context.command(
+        "build",
+        "Build the game into the engine's builds folder in the background, with the Build Settings of ProjectSettings.json (development, sound). run: start the game when the build succeeds. Progress and the result are in build_status and the Console.",
+        json!({"type":"object","properties":{"run":{"type":"boolean"}},"additionalProperties":false}),
+        json!({"type":"null"}),
+        |services, input| {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Build {
+                #[serde(default)]
+                run: bool,
+            }
+            let Build { run } = parse(input)?;
+            let driver = *services
+                .get::<crate::system_builder::BuilderDriver>()
+                .ok_or_else(|| Error("no builder is installed".into()))?;
+            let session = session_mut(services)?;
+            session.start_build(driver, run)?;
+            session.log(
+                crate::shell::LogLevel::Info,
+                "build",
+                "Сборка проекта...",
+                None,
+                None,
+            );
+            Ok(Value::Null)
+        },
+    )?;
+    context.command(
+        "open_build_folder",
+        "Show the folder of the last successful build in the OS file manager.",
+        json!({"type":"object","additionalProperties":false}),
+        json!({"type":"null"}),
+        |services, _input| {
+            let session = session(services)?;
+            let folder = session
+                .build_status()
+                .1
+                .and_then(|last| last.path.as_deref())
+                .and_then(|path| std::path::Path::new(path).parent())
+                .filter(|folder| folder.is_dir())
+                .ok_or_else(|| Error("no build yet".into()))?
+                .to_path_buf();
+            crate::authoring::files::show_folder(&folder)?;
+            Ok(Value::Null)
+        },
+    )?;
+    context.read_command(
+        "profiler",
+        "Profiler panel context: {recording, count, latest: {frame_ms, game_ms, ticks, playing, submitted, visible, draw_calls, shadow_draw_calls, cull_ms, encode_ms, gpu_ms, particles}, average: {frame_ms, fps, game_ms, draw_calls}, max: {frame_ms, game_ms}, frame_ms: [..], game_ms: [..], scene: {objects, scripts, bodies, lights, particle_systems, audio_sources}}. Samples are editor frames (last 300).",
+        json!({"type":"object","additionalProperties":false}),
+        json!({"type":"object"}),
+        |services, _input| {
+            let session = session(services)?;
+            let project = session.project();
+            let mut report = session.profiler().report();
+            report["scene"] = json!({
+                "objects": project.scene.nodes.len(),
+                "scripts": project.scripts.len(),
+                "bodies": project.rules.as_ref().map_or(0, |rules| rules.bodies.len()),
+                "lights": project.lights.components.len(),
+                "particle_systems": project.particles.components.len(),
+                "audio_sources": project.audio.components.len(),
+            });
+            Ok(report)
+        },
+    )?;
+    context.command(
+        "profiler_settings",
+        "Pause or resume recording profiler samples: {recording}.",
+        json!({"type":"object","properties":{"recording":{"type":"boolean"}},"required":["recording"],"additionalProperties":false}),
+        json!({"type":"null"}),
+        |services, input| {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Recording {
+                recording: bool,
+            }
+            let Recording { recording } = parse(input)?;
+            session_mut(services)?
+                .profiler_mut()
+                .set_recording(recording);
+            Ok(Value::Null)
+        },
+    )?;
+    context.command(
+        "clear_profiler",
+        "Drop the recorded profiler samples.",
+        json!({"type":"object","additionalProperties":false}),
+        json!({"type":"null"}),
+        |services, _input| {
+            session_mut(services)?.profiler_mut().clear();
+            Ok(Value::Null)
         },
     )?;
     context.read_command(

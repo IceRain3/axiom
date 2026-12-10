@@ -12,6 +12,13 @@
       "call:project_session.remove_audio",
       "call:project_session.preview_audio"
     ],
+    "build_settings": [
+      "observe:project_session.build_status",
+      "call:project_session.project_settings",
+      "call:project_session.set_project_settings",
+      "call:project_session.build",
+      "call:project_session.open_build_folder"
+    ],
     "camera_basic": [
       "call:project_session.object",
       "call:project_session.edit_camera"
@@ -83,6 +90,11 @@
       "call:project_session.revert_prefab",
       "call:project_session.unpack_prefab",
       "call:project_session.select_file"
+    ],
+    "profiler": [
+      "observe:project_session.profiler",
+      "call:project_session.profiler_settings",
+      "call:project_session.clear_profiler"
     ],
     "project_browser": [
       "call:project_session.select",

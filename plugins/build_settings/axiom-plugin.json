@@ -1,0 +1,15 @@
+{
+  "abi": 1,
+  "id": "build_settings",
+  "name": "Build Settings",
+  "version": "0.1.0",
+  "description": "Build Settings window (Окно → Сборка): development build, sound, run after build, Build and Build and Run, progress and the last result with its folder.",
+  "module": "plugin.wasm",
+  "capabilities": [
+    "observe:project_session.build_status",
+    "call:project_session.project_settings",
+    "call:project_session.set_project_settings",
+    "call:project_session.build",
+    "call:project_session.open_build_folder"
+  ]
+}

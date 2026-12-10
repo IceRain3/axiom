@@ -55,6 +55,35 @@ impl Default for WindowSettings {
     }
 }
 
+/// Build Settings (Unity's File → Build Settings, simplified).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct BuildSettings {
+    /// Unoptimized player (Unity's Development Build): compiles faster,
+    /// runs slower.
+    pub development: bool,
+    /// Play the scene's Audio Sources in the built game.
+    pub sound: bool,
+    /// Start the game after a successful build.
+    pub run_after: bool,
+}
+
+impl Default for BuildSettings {
+    fn default() -> Self {
+        Self {
+            development: false,
+            sound: true,
+            run_after: false,
+        }
+    }
+}
+
+impl BuildSettings {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ProjectSettings {
@@ -63,6 +92,8 @@ pub struct ProjectSettings {
     pub product_name: String,
     pub window: WindowSettings,
     pub input: Vec<InputAction>,
+    #[serde(skip_serializing_if = "BuildSettings::is_default")]
+    pub build: BuildSettings,
 }
 
 impl Default for ProjectSettings {
@@ -72,6 +103,7 @@ impl Default for ProjectSettings {
             product_name: "Game".into(),
             window: WindowSettings::default(),
             input: default_actions(),
+            build: BuildSettings::default(),
         }
     }
 }
@@ -232,6 +264,17 @@ impl ProjectSettings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn build_settings_default_to_sound_and_are_omitted_when_default() {
+        let settings = ProjectSettings::default();
+        assert!(settings.build.sound && !settings.build.development);
+        assert!(!serde_json::to_string(&settings).unwrap().contains("build"));
+        let parsed: ProjectSettings =
+            serde_json::from_str(r#"{"build": {"development": true}}"#).unwrap();
+        assert!(parsed.build.development && parsed.build.sound);
+        assert!(serde_json::from_str::<ProjectSettings>(r#"{"build": {"shell": "x"}}"#).is_err());
+    }
 
     #[test]
     fn defaults_compile_and_round_trip() {

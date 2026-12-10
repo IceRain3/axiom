@@ -26,7 +26,8 @@ pub use lights::{LightKind, LightSettings, Lights, ResolvedLights};
 pub use particles::{ParticleSettings, ParticleShape, Particles, MAX_PARTICLES, MAX_SYSTEMS};
 pub use prefab::{check_prefab_path, Prefab, PREFAB_EXTENSION, PREFAB_VERSION};
 pub use settings::{
-    default_actions, CompiledInput, InputAction, ProjectSettings, WindowSettings, SETTINGS_FILE,
+    default_actions, BuildSettings, CompiledInput, InputAction, ProjectSettings, WindowSettings,
+    SETTINGS_FILE,
 };
 
 use axiom_animation::{Clip, Player};

@@ -184,6 +184,21 @@ pub enum Ui {
         #[serde(default = "default_image")]
         size: f32,
     },
+    /// A line chart of `values` (oldest first, at most 1024) between `min`
+    /// and `max` with a dashed line at `marker` (e.g. a frame budget).
+    Plot {
+        values: Vec<f32>,
+        min: f32,
+        max: f32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        marker: Option<f32>,
+        #[serde(default = "default_plot")]
+        height: f32,
+    },
+}
+
+fn default_plot() -> f32 {
+    80.0
 }
 
 /// Accept value for project file drops from any plugin (see module docs).
@@ -753,6 +768,25 @@ impl Ui {
             options: options.into_iter().collect(),
             action: action.into(),
         }
+    }
+
+    /// A line chart (see [`Ui::Plot`]).
+    pub fn plot(values: impl IntoIterator<Item = f32>, min: f32, max: f32, height: f32) -> Self {
+        Self::Plot {
+            values: values.into_iter().collect(),
+            min,
+            max,
+            marker: None,
+            height,
+        }
+    }
+
+    /// The dashed reference line of a plot; no effect on other widgets.
+    pub fn marker(mut self, value: f32) -> Self {
+        if let Self::Plot { marker, .. } = &mut self {
+            *marker = Some(value);
+        }
+        self
     }
 
     pub fn graph(graph: Graph) -> Self {

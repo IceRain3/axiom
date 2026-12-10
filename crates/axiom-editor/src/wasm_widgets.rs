@@ -920,6 +920,80 @@ pub(crate) fn image(ui: &mut egui::Ui, path: &str, size: f32) {
     }
 }
 
+/// `Ui::Plot`: a line chart filling the width, with an optional dashed
+/// reference line and the latest value at the top right.
+pub(crate) fn plot(
+    ui: &mut egui::Ui,
+    values: &[f32],
+    min: f32,
+    max: f32,
+    marker: Option<f32>,
+    height: f32,
+) {
+    let height = height.clamp(24.0, 400.0);
+    let width = ui.available_width().max(60.0);
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
+    if !ui.is_rect_visible(rect) {
+        return;
+    }
+    let visuals = ui.visuals();
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(rect, 3.0, visuals.extreme_bg_color);
+    let (min, max) = if min.is_finite() && max.is_finite() && max > min {
+        (min, max)
+    } else {
+        (0.0, 1.0)
+    };
+    let values = &values[values.len().saturating_sub(1024)..];
+    let y = |value: f32| {
+        let t = ((value - min) / (max - min)).clamp(0.0, 1.0);
+        rect.bottom() - 2.0 - t * (rect.height() - 4.0)
+    };
+    if let Some(marker) = marker.filter(|value| value.is_finite()) {
+        let at = y(marker);
+        let stroke = Stroke::new(1.0_f32, Color32::from_rgb(230, 180, 80).gamma_multiply(0.7));
+        let mut x = rect.left();
+        while x < rect.right() {
+            painter.line_segment(
+                [Pos2::new(x, at), Pos2::new((x + 5.0).min(rect.right()), at)],
+                stroke,
+            );
+            x += 9.0;
+        }
+    }
+    if values.len() >= 2 {
+        let step = rect.width() / (values.len() - 1) as f32;
+        let points: Vec<Pos2> = values
+            .iter()
+            .enumerate()
+            .map(|(index, value)| {
+                let value = if value.is_finite() { *value } else { min };
+                Pos2::new(rect.left() + index as f32 * step, y(value))
+            })
+            .collect();
+        painter.add(egui::Shape::line(
+            points,
+            Stroke::new(1.5_f32, visuals.selection.bg_fill.gamma_multiply(1.4)),
+        ));
+    }
+    if let Some(last) = values.last().filter(|value| value.is_finite()) {
+        painter.text(
+            rect.right_top() + Vec2::new(-4.0, 2.0),
+            egui::Align2::RIGHT_TOP,
+            format!("{last:.2}"),
+            egui::FontId::monospace(11.0),
+            visuals.weak_text_color(),
+        );
+    }
+    painter.text(
+        rect.left_top() + Vec2::new(4.0, 2.0),
+        egui::Align2::LEFT_TOP,
+        format!("{max:.0}"),
+        egui::FontId::monospace(10.0),
+        visuals.weak_text_color(),
+    );
+}
+
 // --------------------------------------------------------- simple ones
 
 /// `Ui::Split`: two panes with a draggable divider filling the height.

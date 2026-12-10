@@ -53,11 +53,12 @@ fn io(error: std::io::Error) -> Error {
 fn start(session: &ProjectSession) -> Result<BuildJob> {
     let project = session.project().clone();
     let root = session.root().to_path_buf();
+    let options = session.project_settings()?.build;
     let (sender, result) = mpsc::channel();
     std::thread::Builder::new()
         .name("axiom-build".into())
         .spawn(move || {
-            let _ = sender.send(build(&project, &root));
+            let _ = sender.send(build(&project, &root, options));
         })
         .map_err(io)?;
     Ok(BuildJob { result })
@@ -143,7 +144,7 @@ fn run_command(command: &mut Command, label: &str) -> Result<()> {
     Ok(())
 }
 
-fn build(project: &Project, root: &Path) -> Result<PathBuf> {
+fn build(project: &Project, root: &Path, options: axiom_project::BuildSettings) -> Result<PathBuf> {
     // Trusted engine source tree, never a command or manifest chosen by the project.
     let workspace = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
@@ -161,25 +162,35 @@ fn build(project: &Project, root: &Path) -> Result<PathBuf> {
         stage(project, root, &directory)?;
         let target = workspace.join("target");
         let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+        let features = if options.sound {
+            "desktop-audio"
+        } else {
+            "desktop"
+        };
+        let mut command = Command::new(cargo);
+        command.current_dir(&workspace).args([
+            "build",
+            "--locked",
+            "--offline",
+            "-p",
+            "axiom-project",
+            "--features",
+            features,
+            "--bin",
+            "axiom-player",
+        ]);
+        if !options.development {
+            command.arg("--release");
+        }
         run_command(
-            Command::new(cargo)
-                .current_dir(&workspace)
-                .args([
-                    "build",
-                    "--locked",
-                    "--offline",
-                    "-p",
-                    "axiom-project",
-                    "--features",
-                    "desktop-audio",
-                    "--release",
-                    "--bin",
-                    "axiom-player",
-                    "--target-dir",
-                ])
-                .arg(&target),
+            command.arg("--target-dir").arg(&target),
             "player build failed",
         )?;
+        let profile = if options.development {
+            "debug"
+        } else {
+            "release"
+        };
         let binary = if cfg!(windows) {
             "axiom-player.exe"
         } else {
@@ -191,7 +202,7 @@ fn build(project: &Project, root: &Path) -> Result<PathBuf> {
         } else {
             name
         });
-        std::fs::copy(target.join("release").join(binary), &executable).map_err(io)?;
+        std::fs::copy(target.join(profile).join(binary), &executable).map_err(io)?;
         for license in ["LICENSE-MIT", "LICENSE-APACHE"] {
             std::fs::copy(workspace.join(license), directory.join(license)).map_err(io)?;
         }

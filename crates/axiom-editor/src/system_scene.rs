@@ -334,6 +334,11 @@ struct Viewport {
     /// Restart requests seen and the time of the last particle update.
     particle_restarts: u64,
     particle_clock: Instant,
+    /// Profiler: start of the last frame, the last simulation step
+    /// (milliseconds, ticks) and the last view's render statistics.
+    frame_clock: Option<Instant>,
+    last_game: (f32, u32),
+    last_stats: axiom_render::gpu3d::RenderStats,
     main_camera: Option<Camera3d>,
     /// What Play shows first: the main camera or the project's default view.
     game_camera: Option<Camera3d>,
@@ -437,6 +442,9 @@ impl Viewport {
             particle_batches: None,
             particle_restarts: 0,
             particle_clock: Instant::now(),
+            frame_clock: None,
+            last_game: (0.0, 0),
+            last_stats: Default::default(),
             main_camera: None,
             game_camera: None,
             camera_view: false,
@@ -739,7 +747,13 @@ impl Viewport {
                 .set_control(slot as u16, if down { 1.0 } else { 0.0 })?;
         }
         if dt > 0.0 {
+            let tick = preview.runtime.game().world().tick();
+            let started = Instant::now();
             preview.runtime.advance(dt)?;
+            self.last_game = (
+                started.elapsed().as_secs_f32() * 1000.0,
+                preview.runtime.game().world().tick().saturating_sub(tick) as u32,
+            );
             self.frame_times.push_back(dt as f32);
             if self.frame_times.len() > 60 {
                 self.frame_times.pop_front();
@@ -1612,6 +1626,7 @@ impl SceneView for Viewport {
     }
 
     fn tick(&mut self, session: &mut ProjectSession) -> Result<()> {
+        self.record_frame(session);
         if self.preview.is_none() {
             return Ok(());
         }
@@ -1661,6 +1676,10 @@ impl SceneView for Viewport {
             batches.extend(particle_batches.batches());
         }
         self.renderer.render_to(target, size, &batches, &camera)?;
+        // The profiler shows the Game view while playing, else the Scene.
+        if (kind == ViewKind::Game) == self.preview.is_some() {
+            self.last_stats = self.renderer.stats();
+        }
         Ok(target.as_ref().expect("rendered target").view())
     }
 }
@@ -1680,6 +1699,31 @@ impl Viewport {
                 .or(self.game_camera)
                 .unwrap_or(main),
         }
+    }
+
+    /// One profiler sample per editor frame (plain data, no JSON).
+    fn record_frame(&mut self, session: &mut ProjectSession) {
+        let now = Instant::now();
+        let Some(previous) = self.frame_clock.replace(now) else {
+            return;
+        };
+        let (game_ms, ticks) = std::mem::take(&mut self.last_game);
+        let stats = self.last_stats;
+        let count = |value: usize| u32::try_from(value).unwrap_or(u32::MAX);
+        session.profiler_mut().record(crate::profiler::FrameSample {
+            frame_ms: now.duration_since(previous).as_secs_f32() * 1000.0,
+            game_ms,
+            ticks,
+            playing: self.preview.is_some(),
+            submitted: count(stats.submitted),
+            visible: count(stats.visible),
+            draw_calls: count(stats.draw_calls),
+            shadow_draw_calls: count(stats.shadow_draw_calls),
+            cull_ms: stats.cull_ms as f32,
+            encode_ms: stats.encode_submit_ms as f32,
+            gpu_ms: stats.gpu_pass_ms.map(|ms| ms as f32),
+            particles: count(self.particles.count()),
+        });
     }
 
     /// Edit mode: keep the particle systems in step with the project and

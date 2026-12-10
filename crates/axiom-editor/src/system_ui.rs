@@ -4,7 +4,7 @@ use crate::plugins::PluginSettings;
 use crate::shell::{
     PreparedDeletion, ProjectSession, UiDriver, PROJECT_ROLE, UI_REQUIREMENTS, UI_REVISION, UI_ROLE,
 };
-use crate::system_builder::{BuildJob, BuilderDriver, BUILDER_ROLE};
+use crate::system_builder::{BuilderDriver, BUILDER_ROLE};
 use crate::system_scene::{
     PlayCommand, PlayState, SceneDriver, SceneView, ViewKind, ViewTextures, SCENE_ROLE,
 };
@@ -160,7 +160,6 @@ enum SettingsPage {
 }
 
 struct Menu {
-    build_job: Option<BuildJob>,
     pending_dialog: Option<FileMode>,
     /// Ctrl+S was requested this frame.
     pending_save: bool,
@@ -192,7 +191,6 @@ struct Menu {
 impl Default for Menu {
     fn default() -> Self {
         Self {
-            build_job: None,
             pending_dialog: None,
             pending_save: false,
             confirm_exit: false,
@@ -239,23 +237,10 @@ impl Menu {
         panels: &mut Panels,
         builder: Option<BuilderDriver>,
     ) {
-        if let Some(job) = &self.build_job {
-            match job.result.try_recv() {
-                Ok(result) => {
-                    self.status = match result {
-                        Ok(path) => format!("Сборка готова: {}", path.display()),
-                        Err(error) => format!("Ошибка сборки: {error}"),
-                    };
-                    self.build_job = None;
-                }
-                Err(std::sync::mpsc::TryRecvError::Empty) => {
-                    ctx.request_repaint_after(Duration::from_millis(100))
-                }
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                    self.status = "Сборка прервана".into();
-                    self.build_job = None;
-                }
-            }
+        // The build runs in the background; its result goes to the
+        // Console (and so to the status bar).
+        if session.poll_build().is_none() && session.is_building() {
+            ctx.request_repaint_after(Duration::from_millis(200));
         }
         self.history_shortcuts(ctx, session);
         self.editor_shortcuts(ctx, session, canvas, panels);
@@ -283,24 +268,26 @@ impl Menu {
                         ui.close_menu();
                         self.pending_dialog = Some(FileMode::Save);
                     }
-                    if ui
-                        .add_enabled(
-                            builder.is_some() && self.build_job.is_none(),
-                            egui::Button::new("Собрать проект"),
-                        )
-                        .clicked()
+                    for (label, run) in [("Собрать проект", false), ("Собрать и запустить", true)]
                     {
-                        if let Some(driver) = builder {
-                            match (driver.start)(session) {
-                                Ok(job) => {
-                                    self.build_job = Some(job);
-                                    self.status = "Сборка проекта...".into();
-                                    ctx.request_repaint_after(Duration::from_millis(100));
+                        if ui
+                            .add_enabled(
+                                builder.is_some() && !session.is_building(),
+                                egui::Button::new(label),
+                            )
+                            .clicked()
+                        {
+                            if let Some(driver) = builder {
+                                match session.start_build(driver, run) {
+                                    Ok(()) => {
+                                        self.status = "Сборка проекта...".into();
+                                        ctx.request_repaint_after(Duration::from_millis(100));
+                                    }
+                                    Err(error) => self.status = format!("Ошибка сборки: {error}"),
                                 }
-                                Err(error) => self.status = format!("Ошибка сборки: {error}"),
                             }
+                            ui.close_menu();
                         }
-                        ui.close_menu();
                     }
                     ui.separator();
                     if ui.button("Настройки").clicked() {

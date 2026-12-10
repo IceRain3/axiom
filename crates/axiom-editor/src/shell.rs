@@ -19,6 +19,29 @@ pub const UI_REQUIREMENTS: &[Requirement] = &[Requirement::new(PROJECT_ROLE, PRO
 
 /// One authoritative project and its explicit asset root. Presentation code
 /// must not keep an independently editable copy of project data.
+/// The background build and the last result.
+#[derive(Default)]
+pub struct BuildState {
+    /// The receiver is behind a lock so the session stays `Sync`.
+    job: Option<(
+        std::sync::Mutex<crate::system_builder::BuildJob>,
+        std::time::Instant,
+        bool,
+    )>,
+    last: Option<BuildOutcome>,
+}
+
+/// A finished build: the executable, or why it failed.
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct BuildOutcome {
+    pub ok: bool,
+    pub path: Option<String>,
+    pub error: Option<String>,
+    pub seconds: f32,
+    /// The game was started after the build.
+    pub launched: bool,
+}
+
 pub struct ProjectSession {
     project: Project,
     root: PathBuf,
@@ -52,6 +75,8 @@ pub struct ProjectSession {
     /// Play-mode sound and clip previews.
     audio: crate::audio::EditorAudio,
     particle_restarts: u64,
+    profiler: crate::profiler::Profiler,
+    build: BuildState,
     /// Prefab files read for the Inspector, by path: (modified, size, prefab).
     prefab_cache: std::sync::Mutex<std::collections::HashMap<String, CachedPrefab>>,
     /// ProjectSettings.json as read: (modified, size, settings or error).
@@ -223,6 +248,8 @@ impl ProjectSession {
             prefab_cache: Default::default(),
             settings_cache: Default::default(),
             particle_restarts: 0,
+            profiler: Default::default(),
+            build: BuildState::default(),
         })
     }
 
@@ -351,6 +378,99 @@ impl ProjectSession {
     /// Ask the Scene view to start the Particle Systems over (Restart).
     pub fn restart_particles(&mut self) {
         self.particle_restarts = self.particle_restarts.wrapping_add(1);
+    }
+
+    /// Start building the game in the background (Build Settings decide
+    /// the profile and sound); `run` starts it when the build succeeds.
+    pub fn start_build(&mut self, driver: BuilderDriver, run: bool) -> Result<()> {
+        if self.build.job.is_some() {
+            return Err(Error("a build is already running".into()));
+        }
+        let job = (driver.start)(self)?;
+        self.build.job = Some((std::sync::Mutex::new(job), std::time::Instant::now(), run));
+        Ok(())
+    }
+
+    pub fn is_building(&self) -> bool {
+        self.build.job.is_some()
+    }
+
+    /// Collect a finished build (called every editor frame). A requested
+    /// run starts the freshly built player, the engine's own executable,
+    /// with no arguments, in its package folder.
+    pub fn poll_build(&mut self) -> Option<BuildOutcome> {
+        let (job, started, run) = self.build.job.as_ref()?;
+        let received = match job.lock() {
+            Ok(job) => job.result.try_recv(),
+            Err(_) => Err(std::sync::mpsc::TryRecvError::Disconnected),
+        };
+        let result = match received {
+            Ok(result) => result,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return None,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                Err(Error("the build stopped unexpectedly".into()))
+            }
+        };
+        let seconds = started.elapsed().as_secs_f32();
+        let run = *run;
+        self.build.job = None;
+        let mut outcome = BuildOutcome {
+            ok: result.is_ok(),
+            path: result
+                .as_ref()
+                .ok()
+                .map(|path| path.to_string_lossy().into_owned()),
+            error: result.as_ref().err().map(|error| error.0.clone()),
+            seconds,
+            launched: false,
+        };
+        if let (true, Ok(executable)) = (run, &result) {
+            let launched = std::process::Command::new(executable)
+                .current_dir(executable.parent().unwrap_or(Path::new(".")))
+                .spawn();
+            match launched {
+                Ok(_) => outcome.launched = true,
+                Err(error) => {
+                    outcome.error = Some(format!("the game did not start: {error}"));
+                }
+            }
+        }
+        let message = match (&outcome.path, &outcome.error) {
+            (Some(path), None) if outcome.launched => {
+                format!("Сборка готова за {seconds:.0} с и запущена: {path}")
+            }
+            (Some(path), None) => format!("Сборка готова за {seconds:.0} с: {path}"),
+            (_, Some(error)) => format!("Ошибка сборки: {error}"),
+            (None, None) => "Сборка завершена".into(),
+        };
+        let level = if outcome.error.is_some() {
+            LogLevel::Error
+        } else {
+            LogLevel::Info
+        };
+        self.log(level, "build", message, None, None);
+        self.build.last = Some(outcome.clone());
+        Some(outcome)
+    }
+
+    /// The running build (seconds so far) and the last result.
+    pub fn build_status(&self) -> (Option<f32>, Option<&BuildOutcome>) {
+        (
+            self.build
+                .job
+                .as_ref()
+                .map(|(_, started, _)| started.elapsed().as_secs_f32()),
+            self.build.last.as_ref(),
+        )
+    }
+
+    /// Frame samples of the Profiler panel.
+    pub fn profiler(&self) -> &crate::profiler::Profiler {
+        &self.profiler
+    }
+
+    pub fn profiler_mut(&mut self) -> &mut crate::profiler::Profiler {
+        &mut self.profiler
     }
 
     /// Bumped by [`Self::restart_particles`].
@@ -1240,6 +1360,9 @@ impl ProjectSession {
             prefab_cache: Default::default(),
             settings_cache: Default::default(),
             particle_restarts: self.particle_restarts,
+            profiler: std::mem::take(&mut self.profiler),
+            // A running build finishes and reports for the new scene.
+            build: std::mem::take(&mut self.build),
             // The audio thread stays; a preview of the old scene stops.
             audio: {
                 let mut audio = std::mem::take(&mut self.audio);
@@ -2347,6 +2470,57 @@ mod tests {
         session.new_material(other, "Steel".into()).unwrap();
         let exported = session.export_material("Steel").unwrap();
         assert_eq!(session.project().surfaces.assignments[&other], exported);
+    }
+
+    #[test]
+    fn builds_run_in_the_background_and_report_once() {
+        fn fake(_: &ProjectSession) -> Result<crate::system_builder::BuildJob> {
+            let (sender, result) = std::sync::mpsc::channel();
+            sender
+                .send(Ok(PathBuf::from("/nowhere/builds/game/Game")))
+                .unwrap();
+            Ok(crate::system_builder::BuildJob { result })
+        }
+        fn broken(_: &ProjectSession) -> Result<crate::system_builder::BuildJob> {
+            let (sender, result) = std::sync::mpsc::channel();
+            sender
+                .send(Err(Error("player build failed".into())))
+                .unwrap();
+            Ok(crate::system_builder::BuildJob { result })
+        }
+        let root = Temp::new();
+        let mut session = ProjectSession::new(&root.0).unwrap();
+        session
+            .start_build(BuilderDriver { start: fake }, false)
+            .unwrap();
+        assert!(session.is_building());
+        assert!(session
+            .start_build(BuilderDriver { start: fake }, false)
+            .is_err());
+        let outcome = session.poll_build().unwrap();
+        assert!(outcome.ok && !outcome.launched);
+        assert!(session.poll_build().is_none() && !session.is_building());
+        assert_eq!(
+            session.build_status().1.unwrap().path.as_deref(),
+            Some("/nowhere/builds/game/Game")
+        );
+        session
+            .start_build(BuilderDriver { start: broken }, true)
+            .unwrap();
+        let outcome = session.poll_build().unwrap();
+        assert!(!outcome.ok && !outcome.launched);
+        assert!(session
+            .console()
+            .last()
+            .unwrap()
+            .text
+            .contains("player build failed"));
+        // The profiler records plain samples and reports them.
+        session.profiler_mut().record(crate::profiler::FrameSample {
+            frame_ms: 16.0,
+            ..Default::default()
+        });
+        assert_eq!(session.profiler().report()["count"], 1);
     }
 
     #[test]

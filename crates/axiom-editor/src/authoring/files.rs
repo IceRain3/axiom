@@ -542,6 +542,17 @@ fn launch(program: &str, args: &[&std::ffi::OsStr]) -> Result<()> {
         .map_err(io)
 }
 
+/// Open a folder the editor made (a build) in the OS file manager.
+pub(crate) fn show_folder(folder: &Path) -> Result<()> {
+    #[cfg(target_os = "windows")]
+    let program = "explorer.exe";
+    #[cfg(target_os = "macos")]
+    let program = "open";
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    let program = "xdg-open";
+    launch(program, &[folder.as_os_str()])
+}
+
 /// Show a resource in the OS file manager (the folder itself, or the file
 /// selected in its folder where the platform supports it).
 pub fn reveal(session: &ProjectSession, path: &str) -> Result<()> {

@@ -1369,6 +1369,13 @@ fn render(ui: &mut egui::Ui, tree: &Ui, key: &PanelKey, events: &mut Vec<Event>,
             wide,
         } => crate::wasm_widgets::menu(ui, text, items, *search, *wide, key, events),
         Ui::Image { path, size } => crate::wasm_widgets::image(ui, path, *size),
+        Ui::Plot {
+            values,
+            min,
+            max,
+            marker,
+            height,
+        } => crate::wasm_widgets::plot(ui, values, *min, *max, *marker, *height),
         Ui::Component {
             id,
             title,

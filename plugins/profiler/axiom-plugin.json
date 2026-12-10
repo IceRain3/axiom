@@ -1,0 +1,13 @@
+{
+  "abi": 1,
+  "id": "profiler",
+  "name": "Profiler",
+  "version": "0.1.0",
+  "description": "Profiler window (Окно → Профайлер): frame and game time charts, FPS, render statistics (draw calls, culling, GPU pass), particles and scene counts; pause and clear recording.",
+  "module": "plugin.wasm",
+  "capabilities": [
+    "observe:project_session.profiler",
+    "call:project_session.profiler_settings",
+    "call:project_session.clear_profiler"
+  ]
+}
