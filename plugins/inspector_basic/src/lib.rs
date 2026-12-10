@@ -120,6 +120,17 @@ fn add_items(object: &Value) -> Vec<MenuItem> {
             false,
         ));
     }
+    // Absent on older hosts; null when a Rigidbody can be added.
+    if object
+        .get("rigidbody_add_blocked")
+        .is_some_and(Value::is_null)
+    {
+        items.push(MenuItem::new(
+            "Rigidbody",
+            &format!("add/{id}/rigidbody"),
+            false,
+        ));
+    }
     if object["script"].is_null() {
         items.push(MenuItem::new(
             "Скрипт (новый)",
@@ -324,6 +335,9 @@ fn event(event: UiEvent) -> PluginResult<()> {
                 "audio" => {
                     host::call("project_session.add_audio", json!({ "id": id }))?;
                 }
+                "rigidbody" => {
+                    host::call("project_session.add_rigidbody", json!({ "id": id }))?;
+                }
                 shape @ ("box" | "sphere") => {
                     host::call(
                         "project_session.add_collider",
@@ -493,7 +507,8 @@ mod tests {
         assert!(!text.contains("add/2/box") && !text.contains("add/2/script"));
         let bare = json!({"id": 5, "name": "Crate", "asset": "box.json",
             "transform": {"translation": [0.0, 0.0, 0.0], "rotation": [0.0, 0.0, 0.0], "scale": 1.0},
-            "camera": null, "collider": null, "collider_add_blocked": null, "script": null,
+            "camera": null, "collider": null, "collider_add_blocked": null,
+            "rigidbody_add_blocked": null, "script": null,
             "material": null, "materials": ["Steel"]});
         let items = serde_json::to_string(&add_items(&bare)).unwrap();
         for action in [
@@ -501,6 +516,7 @@ mod tests {
             "add/5/sphere",
             "add/5/script",
             "add/5/audio",
+            "add/5/rigidbody",
             "add/5/material",
             "assign/5/Steel",
         ] {

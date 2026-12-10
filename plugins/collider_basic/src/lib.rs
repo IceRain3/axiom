@@ -1,6 +1,7 @@
 //! A WASM provider of the Inspector's `collider_section` role: add a box or
-//! sphere collider, edit shape, size, dynamics and collision layers, fit to
-//! the mesh and remove with confirmation.
+//! sphere collider, edit shape, size, trigger flag, physic material
+//! (friction, bounciness) and collision layers, fit to the mesh and remove
+//! with confirmation. Mass and gravity live in the Rigidbody section.
 use axiom_plugin_sdk::prelude::*;
 
 const PANEL: &str = "section";
@@ -16,6 +17,14 @@ fn number(value: &Value, pointer: &str, default: f64) -> f64 {
         .pointer(pointer)
         .and_then(Value::as_f64)
         .unwrap_or(default)
+}
+
+/// The spec's physics settings object, created when missing.
+fn physics(spec: &mut Value) -> &mut Value {
+    if !spec["physics"].is_object() {
+        spec["physics"] = json!({});
+    }
+    &mut spec["physics"]
 }
 
 impl ColliderSection {
@@ -61,11 +70,31 @@ impl ColliderSection {
             ));
         }
         children.push(Ui::property(
-            "Динамика",
+            "Триггер",
             [Ui::checkbox(
                 "",
-                collider["dynamic"].as_bool().unwrap_or(false),
-                &format!("dynamic/{id}"),
+                collider["physics"]["trigger"].as_bool().unwrap_or(false),
+                &format!("trigger/{id}"),
+            )],
+        ));
+        children.push(Ui::property(
+            "Трение",
+            [Ui::slider(
+                "",
+                number(collider, "/physics/friction", 0.6),
+                0.0,
+                1.0,
+                &format!("friction/{id}"),
+            )],
+        ));
+        children.push(Ui::property(
+            "Упругость",
+            [Ui::slider(
+                "",
+                number(collider, "/physics/bounciness", 0.0),
+                0.0,
+                1.0,
+                &format!("bounciness/{id}"),
             )],
         ));
         children.push(Ui::property(
@@ -192,6 +221,16 @@ impl ColliderSection {
                             .as_bool()
                             .ok_or_else(|| PluginError::invalid("expected true or false"))?);
                     }
+                    ("trigger", []) => {
+                        let trigger = event
+                            .value
+                            .as_bool()
+                            .ok_or_else(|| PluginError::invalid("expected true or false"))?;
+                        physics(&mut spec)["trigger"] = json!(trigger);
+                    }
+                    (material @ ("friction" | "bounciness"), []) => {
+                        physics(&mut spec)[material] = json!(float()?.clamp(0.0, 1.0));
+                    }
                     (layer @ ("layers" | "mask"), []) => {
                         let value = float()?.round().clamp(0.0, u32::MAX as f64) as u32;
                         spec["collision"][layer] = json!(value);
@@ -280,6 +319,8 @@ mod tests {
         };
         send(&mut plugin, "size/3/1", json!(4.0));
         send(&mut plugin, "layers/3", json!(5.0));
+        send(&mut plugin, "trigger/3", json!(true));
+        send(&mut plugin, "bounciness/3", json!(1.5));
         send(&mut plugin, "remove/3", Value::Null);
         let panel = plugin
             .invoke("ui_panel", json!({"panel": PANEL, "context": object()}))
@@ -296,8 +337,10 @@ mod tests {
             writes[1].1["spec"]["collision"],
             json!({"layers": 5, "mask": u32::MAX})
         );
-        assert_eq!(writes[2].0, "project_session.remove_collider");
-        assert_eq!(writes[2].1["revision"], 7);
+        assert_eq!(writes[2].1["spec"]["physics"], json!({"trigger": true}));
+        assert_eq!(writes[3].1["spec"]["physics"], json!({"bounciness": 1.0}));
+        assert_eq!(writes[4].0, "project_session.remove_collider");
+        assert_eq!(writes[4].1["revision"], 7);
         mock::clear();
     }
 

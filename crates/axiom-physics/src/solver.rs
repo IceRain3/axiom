@@ -35,7 +35,12 @@ pub(crate) fn step_with_joints(bodies: &mut [Body3d], dt: f32, joints: &[Constra
         Vec::new()
     };
     for body in bodies.iter_mut().filter(|body| body.inverse_mass > 0.0) {
-        let velocity = clamp_velocity(Vec3::from_array(body.velocity) + Vec3::Y * GRAVITY * dt);
+        let mut velocity =
+            Vec3::from_array(body.velocity) + Vec3::Y * GRAVITY * body.gravity_scale * dt;
+        if body.damping > 0.0 {
+            velocity /= 1.0 + body.damping * dt;
+        }
+        let velocity = clamp_velocity(velocity);
         body.velocity = velocity.to_array();
         if body.ccd && !fixed_boxes.is_empty() {
             sweep_body(body, &fixed_boxes, dt);
@@ -92,7 +97,7 @@ fn integrate_rotation(body: &mut Body3d, dt: f32) {
 
 fn resolve(a: &mut Body3d, b: &mut Body3d) {
     let mass = a.inverse_mass + b.inverse_mass;
-    if mass == 0.0 || !a.collision.allows(b.collision) {
+    if mass == 0.0 || a.trigger || b.trigger || !a.collision.allows(b.collision) {
         return;
     }
     let pa = Vec3::from_array(a.position);

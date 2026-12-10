@@ -2,11 +2,14 @@
 use super::Object;
 use axiom_animation::RuntimePose;
 use axiom_core::{Error, Result};
+use axiom_physics::contacts::{ContactConfig, ContactPhase, ContactTracker};
 use axiom_physics::{Body3d, BODY_COMPONENT};
 use axiom_runtime::World;
 use axiom_scene::Scene;
 use glam::{Mat4, Vec2, Vec3};
-use rhai::{Array, CallFnOptions, Dynamic, Engine, ImmutableString, Map, Scope, AST, INT};
+use rhai::{
+    Array, CallFnOptions, Dynamic, Engine, FuncArgs, ImmutableString, Map, Scope, AST, INT,
+};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -129,7 +132,15 @@ fn engine_with(sink: Option<LogSink>) -> Engine {
     engine
 }
 
-fn compile(engine: &Engine, source: &str) -> Result<(AST, bool)> {
+/// Optional script functions besides `update(ctx)`.
+#[derive(Clone, Copy, Default)]
+struct Hooks {
+    start: bool,
+    enter: bool,
+    exit: bool,
+}
+
+fn compile(engine: &Engine, source: &str) -> Result<(AST, Hooks)> {
     if source.len() > MAX_SOURCE_BYTES {
         return Err(Error("script exceeds source byte limit".into()));
     }
@@ -139,39 +150,51 @@ fn compile(engine: &Engine, source: &str) -> Result<(AST, bool)> {
     let has_update = ast
         .iter_functions()
         .any(|f| f.name == "update" && f.params.len() == 1);
-    let has_start = ast
-        .iter_functions()
-        .any(|f| f.name == "start" && f.params.len() == 1);
+    let has = |name: &str, params: usize| {
+        ast.iter_functions()
+            .any(|f| f.name == name && f.params.len() == params)
+    };
+    let hooks = Hooks {
+        start: has("start", 1),
+        enter: has("on_enter", 2),
+        exit: has("on_exit", 2),
+    };
     if !has_update {
         return Err(Error("script requires fn update(ctx) returning ctx".into()));
     }
     ast.clear_statements();
-    Ok((ast, has_start))
+    Ok((ast, hooks))
 }
 
 pub fn validate_source(source: &str) -> Result<()> {
     compile(&engine(), source).map(|_| ())
 }
 
-struct Instance {
+pub(crate) struct Instance {
     node: u32,
     path: String,
     ast: AST,
-    has_start: bool,
+    hooks: Hooks,
     started: bool,
     authored: Mat4,
     pose: Mat4,
     yaw: f32,
-    state: Map,
+    pub(crate) state: Map,
 }
 
 pub(crate) struct Behaviors {
     engine: Engine,
-    instances: Vec<Instance>,
+    pub(crate) instances: Vec<Instance>,
     shared: Map,
     log: LogSink,
     sounds: std::sync::Mutex<std::collections::VecDeque<SoundRequest>>,
+    /// Touching pairs (triggers included) observed for `ctx.touching`,
+    /// `ctx.entered` / `ctx.exited` and `on_enter` / `on_exit`.
+    contacts: ContactTracker,
 }
+
+/// Most touching pairs tracked for scripts.
+pub const MAX_SCRIPT_CONTACTS: usize = 4096;
 
 impl Behaviors {
     pub(crate) fn new(scene: &Scene, sources: &[ScriptSource]) -> Result<Self> {
@@ -189,13 +212,13 @@ impl Behaviors {
                 return Err(Error("one script per node".into()));
             }
             let authored = scene.world_matrix(source.node)?;
-            let (ast, has_start) = compile(&engine, &source.source)
+            let (ast, hooks) = compile(&engine, &source.source)
                 .map_err(|error| Error(format!("{}: {error}", source.path)))?;
             instances.push(Instance {
                 node: source.node,
                 path: source.path.clone(),
                 ast,
-                has_start,
+                hooks,
                 started: false,
                 authored,
                 pose: authored,
@@ -210,6 +233,12 @@ impl Behaviors {
             shared: Map::new(),
             log,
             sounds: Default::default(),
+            contacts: ContactTracker::new(ContactConfig {
+                max_pairs: MAX_SCRIPT_CONTACTS,
+                include_nonresponding: true,
+                tolerance: 0.01,
+                ..ContactConfig::default()
+            })?,
         })
     }
 
@@ -258,6 +287,7 @@ impl Behaviors {
 
     pub(crate) fn reset(&mut self) {
         self.shared.clear();
+        self.contacts.clear();
         if let Ok(mut sounds) = self.sounds.lock() {
             sounds.clear();
         }
@@ -301,6 +331,16 @@ impl Behaviors {
             Positions(Arc::new(positions))
         };
         let tick = world.tick();
+        if self.contacts.tick().is_some_and(|previous| tick < previous) {
+            self.contacts.clear();
+        }
+        self.contacts.sample(world)?;
+        let node_of = |entity: u32| {
+            objects
+                .iter()
+                .find(|object| object.entity == entity)
+                .map(|object| object.node as INT)
+        };
         for instance in &mut self.instances {
             self.log.set_current(&instance.path);
             let Some(object) = objects.iter().find(|object| object.node == instance.node) else {
@@ -320,6 +360,30 @@ impl Behaviors {
                     body.position
                 });
             let velocity = body.as_ref().map_or([0.0; 3], |body| body.velocity);
+            let (mut touching, mut entered, mut exited) =
+                (Array::new(), Array::new(), Array::new());
+            let entity = object.entity;
+            for event in self.contacts.events() {
+                if !event.pair.contains(entity) {
+                    continue;
+                }
+                let other = if event.pair.a == entity {
+                    event.pair.b
+                } else {
+                    event.pair.a
+                };
+                let Some(other) = node_of(other) else {
+                    continue;
+                };
+                match event.phase {
+                    ContactPhase::Begin => {
+                        entered.push(Dynamic::from(other));
+                        touching.push(Dynamic::from(other));
+                    }
+                    ContactPhase::Stay => touching.push(Dynamic::from(other)),
+                    ContactPhase::End => exited.push(Dynamic::from(other)),
+                }
+            }
             let mut ctx = Map::new();
             for (name, value) in [
                 ("x", position[0]),
@@ -348,31 +412,23 @@ impl Behaviors {
             ctx.insert("nodes".into(), Dynamic::from(positions.clone()));
             ctx.insert("state".into(), Dynamic::from(instance.state.clone()));
             ctx.insert("globals".into(), Dynamic::from(self.shared.clone()));
-            let call = |name, ctx: Map| -> Result<Map> {
-                self.engine
-                    .call_fn_with_options(
-                        CallFnOptions::new().eval_ast(false),
-                        &mut Scope::new(),
-                        &instance.ast,
-                        name,
-                        (ctx,),
-                    )
-                    .map_err(|error| {
-                        let mut text = error.to_string();
-                        let position = error.position();
-                        if !position.is_none() && !text.contains("(line ") {
-                            text = format!("{text} ({position})");
-                        }
-                        Error(format!(
-                            "{} (node {}): {text}",
-                            instance.path, instance.node
-                        ))
-                    })
-            };
-            if !instance.started && instance.has_start {
-                ctx = call("start", ctx)?;
+            ctx.insert("touching".into(), Dynamic::from(touching));
+            ctx.insert("entered".into(), Dynamic::from(entered.clone()));
+            ctx.insert("exited".into(), Dynamic::from(exited.clone()));
+            if !instance.started && instance.hooks.start {
+                ctx = call(&self.engine, instance, "start", (ctx,))?;
             }
-            ctx = call("update", ctx)?;
+            if instance.hooks.enter {
+                for other in entered {
+                    ctx = call(&self.engine, instance, "on_enter", (ctx, other))?;
+                }
+            }
+            if instance.hooks.exit {
+                for other in exited {
+                    ctx = call(&self.engine, instance, "on_exit", (ctx, other))?;
+                }
+            }
+            ctx = call(&self.engine, instance, "update", (ctx,))?;
             let next_position = [number(&ctx, "x")?, number(&ctx, "y")?, number(&ctx, "z")?];
             let next_velocity = [
                 number(&ctx, "vx")?,
@@ -434,6 +490,28 @@ impl Behaviors {
         }
         Ok(())
     }
+}
+
+fn call(engine: &Engine, instance: &Instance, name: &str, args: impl FuncArgs) -> Result<Map> {
+    engine
+        .call_fn_with_options(
+            CallFnOptions::new().eval_ast(false),
+            &mut Scope::new(),
+            &instance.ast,
+            name,
+            args,
+        )
+        .map_err(|error| {
+            let mut text = error.to_string();
+            let position = error.position();
+            if !position.is_none() && !text.contains("(line ") {
+                text = format!("{text} ({position})");
+            }
+            Error(format!(
+                "{} (node {}): {text}",
+                instance.path, instance.node
+            ))
+        })
 }
 
 fn number(ctx: &Map, key: &str) -> Result<f32> {

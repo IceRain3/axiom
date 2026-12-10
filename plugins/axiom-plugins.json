@@ -79,6 +79,11 @@
       "call:project_session.open_external",
       "call:project_session.refresh_files"
     ],
+    "rigidbody_basic": [
+      "call:project_session.object",
+      "call:project_session.set_collider",
+      "call:project_session.remove_rigidbody"
+    ],
     "script_basic": [
       "call:project_session.script",
       "call:project_session.create_script",

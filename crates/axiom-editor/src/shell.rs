@@ -1652,6 +1652,7 @@ mod tests {
             .add_object(request, ObjectType::Mesh(Primitive::Cube))
             .unwrap();
         let spec = BodySpec {
+            physics: Default::default(),
             node: id,
             half_extents: [0.5; 3],
             shape: ColliderShape::Box,
@@ -1664,6 +1665,7 @@ mod tests {
             .set_collider(
                 id,
                 BodySpec {
+                    physics: Default::default(),
                     half_extents: [0.0; 3],
                     ..spec.clone()
                 }
@@ -1686,6 +1688,7 @@ mod tests {
             .set_collider(
                 id,
                 BodySpec {
+                    physics: Default::default(),
                     dynamic: false,
                     ..spec
                 },
@@ -2052,6 +2055,48 @@ mod tests {
         let request = session.take_delete_request().unwrap();
         session.delete_object(request).unwrap();
         assert!(session.project().lights.is_empty());
+    }
+
+    #[test]
+    fn rigidbodies_are_added_edited_copied_and_removed() {
+        use crate::object_catalog::ObjectType;
+        let root = Temp::new();
+        let mut session = ProjectSession::new(&root.0).unwrap();
+        let cube = session.add_cube().unwrap();
+        assert!(crate::authoring::colliders::rigidbody_reason(&session, cube).is_none());
+        crate::authoring::colliders::add_rigidbody(&mut session, cube).unwrap();
+        let spec = session.project().collider(cube).unwrap().clone();
+        assert!(spec.dynamic, "a fitted box collider comes with it");
+        assert!(crate::authoring::colliders::add_rigidbody(&mut session, cube).is_err());
+        let mut edited = spec.clone();
+        edited.physics.mass = 5.0;
+        edited.physics.trigger = true;
+        edited.physics.bounciness = 0.5;
+        session.set_collider(cube, edited.clone()).unwrap();
+        let copy = session.duplicate(Some(&[cube])).unwrap()[0];
+        assert_eq!(
+            session.project().collider(copy).unwrap().physics,
+            edited.physics
+        );
+        session.undo().unwrap();
+        crate::authoring::colliders::remove_rigidbody(&mut session, cube).unwrap();
+        let kept = session.project().collider(cube).unwrap();
+        assert!(!kept.dynamic);
+        assert_eq!(kept.physics.mass, 1.0);
+        assert!(kept.physics.trigger && kept.physics.bounciness == 0.5);
+        session.undo().unwrap();
+        assert!(session.project().collider(cube).unwrap().dynamic);
+        let mut wrong = edited;
+        wrong.physics.mass = 0.0;
+        assert!(session.set_collider(cube, wrong).is_err());
+        let request = AddRequest {
+            parent: None,
+            generation: session.document_generation(),
+        };
+        let light = session
+            .add_object(request, ObjectType::Light(axiom_project::LightKind::Point))
+            .unwrap();
+        assert!(crate::authoring::colliders::rigidbody_reason(&session, light).is_some());
     }
 
     #[test]

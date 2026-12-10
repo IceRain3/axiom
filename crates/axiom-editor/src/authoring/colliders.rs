@@ -68,6 +68,7 @@ pub(crate) fn add(session: &mut ProjectSession, id: u32, shape: ColliderShape) -
         return Err(Error(reason.into()));
     }
     let mut spec = BodySpec {
+        physics: Default::default(),
         node: id,
         half_extents: [0.5; 3],
         shape,
@@ -75,6 +76,70 @@ pub(crate) fn add(session: &mut ProjectSession, id: u32, shape: ColliderShape) -
         dynamic: false,
     };
     fit(session, &mut spec)?;
+    session.set_collider(id, spec)
+}
+
+pub(crate) fn rigidbody_reason(session: &ProjectSession, id: u32) -> Option<&'static str> {
+    let project = session.project();
+    if project.collider(id).is_some_and(|spec| spec.dynamic) {
+        Some("A Rigidbody is already attached.")
+    } else if project.collider(id).is_some() {
+        None
+    } else {
+        add_reason(session, id).map(|reason| match reason {
+            "Camera objects do not support colliders yet." => "Cameras cannot have a Rigidbody.",
+            "Light objects do not take colliders." => "Lights cannot have a Rigidbody.",
+            other => other,
+        })
+    }
+}
+
+/// Make the object a dynamic body; an object without a collider gets a box
+/// fitted to its mesh in the same undo step.
+pub(crate) fn add_rigidbody(session: &mut ProjectSession, id: u32) -> Result<()> {
+    if let Some(reason) = rigidbody_reason(session, id) {
+        return Err(Error(reason.into()));
+    }
+    let spec = match session.project().collider(id) {
+        Some(spec) => BodySpec {
+            dynamic: true,
+            ..spec.clone()
+        },
+        None => {
+            let mut spec = BodySpec {
+                physics: Default::default(),
+                node: id,
+                half_extents: [0.5; 3],
+                shape: ColliderShape::Box,
+                collision: CollisionFilter::default(),
+                dynamic: true,
+            };
+            fit(session, &mut spec)?;
+            spec
+        }
+    };
+    session.set_collider(id, spec)
+}
+
+/// Keep the collider, its material and trigger flag; drop the Rigidbody.
+pub(crate) fn remove_rigidbody(session: &mut ProjectSession, id: u32) -> Result<()> {
+    let spec = session
+        .project()
+        .collider(id)
+        .filter(|spec| spec.dynamic)
+        .ok_or_else(|| Error(format!("object {id} has no Rigidbody")))?;
+    let defaults = axiom_game::BodyPhysics::default();
+    let spec = BodySpec {
+        dynamic: false,
+        physics: axiom_game::BodyPhysics {
+            mass: defaults.mass,
+            gravity_scale: defaults.gravity_scale,
+            damping: defaults.damping,
+            rotate: defaults.rotate,
+            ..spec.physics
+        },
+        ..spec.clone()
+    };
     session.set_collider(id, spec)
 }
 
@@ -153,6 +218,7 @@ mod tests {
     fn wireframes_match_physics_shape_and_world_center() {
         let center = Vec3::new(1.0, 2.0, 3.0);
         let mut spec = BodySpec {
+            physics: Default::default(),
             node: 1,
             half_extents: [0.5, 1.0, 2.0],
             shape: ColliderShape::Box,

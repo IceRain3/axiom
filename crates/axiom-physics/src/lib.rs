@@ -129,10 +129,31 @@ pub struct Body3d {
     pub inverse_mass: f32,
     pub restitution: f32,
     pub friction: f32,
+    /// Multiplier of gravity for this body (0: floats, -1: falls up).
+    #[serde(default = "one", skip_serializing_if = "is_one")]
+    pub gravity_scale: f32,
+    /// Linear drag per second (air resistance); 0 keeps momentum.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub damping: f32,
+    /// Overlaps are reported but never pushed apart (a trigger zone).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub trigger: bool,
 }
 
 fn is_false(value: &bool) -> bool {
     !*value
+}
+
+fn one() -> f32 {
+    1.0
+}
+
+fn is_one(value: &f32) -> bool {
+    *value == 1.0
+}
+
+fn is_zero(value: &f32) -> bool {
+    *value == 0.0
 }
 
 impl Body3d {
@@ -148,6 +169,9 @@ impl Body3d {
             inverse_mass: 1.0,
             restitution: 0.15,
             friction: 0.6,
+            gravity_scale: 1.0,
+            damping: 0.0,
+            trigger: false,
         }
     }
 
@@ -232,6 +256,8 @@ impl Body3d {
             || !(0.0..=1.0).contains(&self.restitution)
             || !(0.0..=1.0).contains(&self.friction)
             || (self.inverse_mass == 0.0 && self.velocity != [0.0; 3])
+            || !(-10.0..=10.0).contains(&self.gravity_scale)
+            || !(0.0..=100.0).contains(&self.damping)
         {
             return Err(Error("invalid body3d parameters".into()));
         }
@@ -326,7 +352,10 @@ impl Body3d {
                 "collision": CollisionFilter::schema(),
                 "inverse_mass": {"type": "number", "minimum": 0, "maximum": 1000},
                 "restitution": {"type": "number", "minimum": 0, "maximum": 1},
-                "friction": {"type": "number", "minimum": 0, "maximum": 1}
+                "friction": {"type": "number", "minimum": 0, "maximum": 1},
+                "gravity_scale": {"type": "number", "minimum": -10, "maximum": 10, "default": 1},
+                "damping": {"type": "number", "minimum": 0, "maximum": 100, "default": 0},
+                "trigger": {"type": "boolean", "default": false, "description": "Report overlaps without pushing bodies apart."}
             }
         })
     }
@@ -503,6 +532,39 @@ mod tests {
         let id = world.spawn("box".into(), [0.0; 2], [0.0; 2]).unwrap();
         world.insert_component(id, BODY_COMPONENT, body).unwrap();
         id
+    }
+
+    #[test]
+    fn gravity_scale_damping_and_triggers() {
+        let mut floating = Body3d::dynamic([0.0, 5.0, 0.0], [0.5; 3]);
+        floating.gravity_scale = 0.0;
+        let mut falling = Body3d::dynamic([3.0, 5.0, 0.0], [0.5; 3]);
+        falling.damping = 2.0;
+        let mut free = Body3d::dynamic([6.0, 5.0, 0.0], [0.5; 3]);
+        free.damping = 0.0;
+        let mut zone = Body3d::fixed([0.0, 3.0, 0.0], [2.0, 0.5, 2.0]);
+        zone.trigger = true;
+        let mut bodies = [floating, falling, free, zone];
+        for _ in 0..60 {
+            solver::step_with_joints(&mut bodies, 1.0 / 60.0, &[]);
+        }
+        assert_eq!(bodies[0].position[1], 5.0);
+        assert!(
+            bodies[1].velocity[1] > bodies[2].velocity[1],
+            "drag slows the fall"
+        );
+        // The floating body would rest on the zone if it were solid; a
+        // falling body passes through it.
+        let mut through = Body3d::dynamic([0.0, 5.0, 0.0], [0.5; 3]);
+        through.velocity = [0.0, -6.0, 0.0];
+        let mut bodies = [through, zone];
+        for _ in 0..60 {
+            solver::step_with_joints(&mut bodies, 1.0 / 60.0, &[]);
+        }
+        assert!(bodies[0].position[1] < 2.0, "{}", bodies[0].position[1]);
+        let mut wrong = Body3d::dynamic([0.0; 3], [0.5; 3]);
+        wrong.gravity_scale = 20.0;
+        assert!(wrong.validate().is_err());
     }
 
     fn body(world: &World, id: u32) -> Body3d {

@@ -141,6 +141,7 @@ fn kind_color(kind: &str) -> Color32 {
         "spot_light" => Color32::from_rgb(255, 196, 96),
         "sky" => Color32::from_rgb(110, 180, 240),
         "speaker" => Color32::from_rgb(120, 200, 230),
+        "rigidbody" => Color32::from_rgb(240, 150, 90),
         "prefab" => Color32::from_rgb(96, 168, 250),
         "post" => Color32::from_rgb(200, 140, 240),
         "quality" => Color32::from_rgb(140, 210, 170),
@@ -327,6 +328,34 @@ pub(crate) fn paint_icon(painter: &egui::Painter, rect: Rect, kind: &str, visual
             ));
             let head = Rect::from_center_size(top, Vec2::new(r.width() * 0.34, r.height() * 0.22));
             painter.rect_filled(head, size * 0.05, color);
+        }
+        "rigidbody" => {
+            // A falling ball with a downward arrow.
+            let c = r.center();
+            let radius = r.width() * 0.26;
+            let ball = Pos2::new(c.x - r.width() * 0.12, c.y - r.height() * 0.14);
+            painter.circle_filled(ball, radius, color.gamma_multiply(0.35));
+            painter.circle_stroke(ball, radius, line);
+            let x = c.x + r.width() * 0.3;
+            let top = c.y - r.height() * 0.36;
+            let bottom = c.y + r.height() * 0.4;
+            painter.line_segment([Pos2::new(x, top), Pos2::new(x, bottom)], line);
+            let head = r.width() * 0.12;
+            painter.line_segment(
+                [Pos2::new(x - head, bottom - head), Pos2::new(x, bottom)],
+                line,
+            );
+            painter.line_segment(
+                [Pos2::new(x + head, bottom - head), Pos2::new(x, bottom)],
+                line,
+            );
+            painter.line_segment(
+                [
+                    Pos2::new(r.left() + r.width() * 0.1, r.bottom() - r.height() * 0.06),
+                    Pos2::new(r.right() - r.width() * 0.3, r.bottom() - r.height() * 0.06),
+                ],
+                line,
+            );
         }
         "speaker" => {
             // A loudspeaker with two sound waves.

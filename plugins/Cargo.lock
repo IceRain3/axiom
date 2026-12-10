@@ -137,6 +137,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "rigidbody_basic"
+version = "0.1.0"
+dependencies = [
+ "axiom-plugin-sdk",
+ "serde",
+]
+
+[[package]]
 name = "script_basic"
 version = "0.1.0"
 dependencies = [

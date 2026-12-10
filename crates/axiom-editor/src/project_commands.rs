@@ -97,6 +97,7 @@ pub fn object(session: &ProjectSession, id: u32) -> Result<Value> {
         })),
         "materials": project.surfaces.materials.keys().collect::<Vec<_>>(),
         "collider_add_blocked": crate::authoring::colliders::add_reason(session, id),
+        "rigidbody_add_blocked": crate::authoring::colliders::rigidbody_reason(session, id),
     }))
 }
 
@@ -942,7 +943,7 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
     )?;
     context.command(
         "set_collider",
-        "Add or replace an object's collider; spec is {node, half_extents, shape, collision, dynamic}.",
+        "Add or replace an object's collider; spec is {node, half_extents, shape, collision, dynamic, physics?: {mass, gravity_scale, damping, friction, bounciness, rotate, trigger}}.",
         json!({"type":"object","properties":{"id":{"type":"integer"},"spec":{"type":"object"}},"required":["id","spec"],"additionalProperties":false}),
         json!({"type":"null"}),
         |services, input| {
@@ -1219,6 +1220,28 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
         |services, input| {
             let AddCollider { id, shape } = parse(input)?;
             crate::authoring::colliders::add(session_mut(services)?, id, shape)?;
+            Ok(Value::Null)
+        },
+    )?;
+    context.command(
+        "add_rigidbody",
+        "Make an object a dynamic Rigidbody; objects without a collider get a box fitted to the mesh.",
+        json!({"type":"object","properties":{"id":{"type":"integer"}},"required":["id"],"additionalProperties":false}),
+        json!({"type":"null"}),
+        |services, input| {
+            let Id { id } = parse(input)?;
+            crate::authoring::colliders::add_rigidbody(session_mut(services)?, id)?;
+            Ok(Value::Null)
+        },
+    )?;
+    context.command(
+        "remove_rigidbody",
+        "Remove an object's Rigidbody; its collider, trigger flag and physic material stay.",
+        json!({"type":"object","properties":{"id":{"type":"integer"}},"required":["id"],"additionalProperties":false}),
+        json!({"type":"null"}),
+        |services, input| {
+            let Id { id } = parse(input)?;
+            crate::authoring::colliders::remove_rigidbody(session_mut(services)?, id)?;
             Ok(Value::Null)
         },
     )?;

@@ -66,11 +66,12 @@ const LIGHT_TOOL: &str = "light_section";
 const AUDIO_TOOL: &str = "audio_section";
 const PREFAB_TOOL: &str = "prefab_section";
 const COLLIDER_TOOL: &str = "collider_section";
+const RIGIDBODY_TOOL: &str = "rigidbody_section";
 const SCRIPT_TOOL: &str = "script_section";
 const MATERIAL_TOOL: &str = "material_section";
 const CONSOLE_TOOL: &str = "console_view";
 
-pub(crate) const TOOL_ROLES: [ToolRole; 11] = [
+pub(crate) const TOOL_ROLES: [ToolRole; 12] = [
     ToolRole {
         role: HIERARCHY_TOOL,
         title: "Иерархия",
@@ -130,6 +131,13 @@ pub(crate) const TOOL_ROLES: [ToolRole; 11] = [
     ToolRole {
         role: COLLIDER_TOOL,
         title: "Инспектор · Коллайдер",
+        panel: "section",
+        context: "project_session.object",
+        kind: ToolKind::Section,
+    },
+    ToolRole {
+        role: RIGIDBODY_TOOL,
+        title: "Инспектор · Rigidbody",
         panel: "section",
         context: "project_session.object",
         kind: ToolKind::Section,
@@ -546,12 +554,13 @@ fn draw_sections(ui: &mut egui::Ui) {
     }
 }
 
-const SECTIONS: [&str; 7] = [
+const SECTIONS: [&str; 8] = [
     PREFAB_TOOL,
     CAMERA_TOOL,
     LIGHT_TOOL,
     AUDIO_TOOL,
     COLLIDER_TOOL,
+    RIGIDBODY_TOOL,
     SCRIPT_TOOL,
     MATERIAL_TOOL,
 ];
@@ -1889,6 +1898,7 @@ mod tests {
             "light_basic",
             "audio_basic",
             "prefab_basic",
+            "rigidbody_basic",
         ] {
             let plugin = root.join("plugins").join(id);
             std::fs::create_dir_all(&plugin).unwrap();
@@ -2417,6 +2427,64 @@ mod tests {
             .project()
             .prefabs
             .is_empty());
+
+        // Rigidbody: added from the Inspector, edited in its own section;
+        // the collider section edits the trigger flag.
+        tool_event(
+            INSPECTOR_TOOL,
+            "inspector",
+            format!("add/{car}/rigidbody"),
+            Value::Null,
+        );
+        assert!(panels.apply(engine));
+        assert_eq!(panels.status, None);
+        panels.refresh(engine);
+        {
+            let state = tools();
+            let state = state.borrow();
+            assert_eq!(state.providers[RIGIDBODY_TOOL], "rigidbody_basic");
+            let text =
+                serde_json::to_string(state.active[RIGIDBODY_TOOL].tree.as_ref().unwrap()).unwrap();
+            assert!(text.contains(&format!("mass/{car}")), "{text}");
+        }
+        tool_event(RIGIDBODY_TOOL, "section", format!("mass/{car}"), json!(3.0));
+        tool_event(
+            RIGIDBODY_TOOL,
+            "section",
+            format!("gravity_scale/{car}"),
+            json!(0.5),
+        );
+        tool_event(
+            COLLIDER_TOOL,
+            "section",
+            format!("trigger/{car}"),
+            json!(true),
+        );
+        assert!(panels.apply(engine));
+        assert_eq!(panels.status, None);
+        {
+            let session = engine.services().get::<ProjectSession>().unwrap();
+            let spec = session.project().collider(car).unwrap();
+            assert!(spec.dynamic);
+            assert_eq!(
+                (
+                    spec.physics.mass,
+                    spec.physics.gravity_scale,
+                    spec.physics.trigger
+                ),
+                (3.0, 0.5, true)
+            );
+        }
+        tool_event(
+            RIGIDBODY_TOOL,
+            "section",
+            format!("remove/{car}"),
+            Value::Null,
+        );
+        assert!(panels.apply(engine));
+        assert_eq!(panels.status, None);
+        let session = engine.services().get::<ProjectSession>().unwrap();
+        assert!(!session.project().collider(car).unwrap().dynamic);
         let _ = std::fs::remove_dir_all(&root);
     }
 

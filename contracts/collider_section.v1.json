@@ -1,7 +1,7 @@
 {
   "role": "collider_section",
   "revision": 1,
-  "description": "Inspector section for the collider of the selected object. ui_panel receives {panel: \"section\", context: <project_session.object result or null>} and returns a UI tree; ui_event applies edits through project_session.* commands. An active provider replaces the built-in Colliders section.",
+  "description": "Inspector section for the collider of the selected object. collider.physics (optional) holds friction, bounciness and the trigger flag besides Rigidbody settings. ui_panel receives {panel: \"section\", context: <project_session.object result or null>} and returns a UI tree; ui_event applies edits through project_session.* commands. An active provider replaces the built-in Colliders section.",
   "commands": [
     {
       "name": "ui_panel",

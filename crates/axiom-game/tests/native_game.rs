@@ -25,6 +25,7 @@ fn fixture() -> (Scene, Rules) {
     })
     .unwrap();
     let rules = Rules::native(vec![BodySpec {
+        physics: Default::default(),
         node: 21,
         half_extents: [0.5; 3],
         shape: ColliderShape::Box,

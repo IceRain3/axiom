@@ -54,6 +54,77 @@ pub struct BodySpec {
     pub collision: CollisionFilter,
     #[serde(default)]
     pub dynamic: bool,
+    /// Mass, material and behaviour (Rigidbody and physic material).
+    #[serde(default, skip_serializing_if = "BodyPhysics::is_default")]
+    pub physics: BodyPhysics,
+}
+
+/// Rigidbody and physic-material settings of a body; defaults match the
+/// engine's earlier fixed values.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct BodyPhysics {
+    /// Kilograms, 0.01..1000 (dynamic bodies).
+    pub mass: f32,
+    /// Gravity multiplier, -10..10.
+    pub gravity_scale: f32,
+    /// Linear drag per second, 0..100.
+    pub damping: f32,
+    /// 0..1.
+    pub friction: f32,
+    /// Bounciness 0..1.
+    pub bounciness: f32,
+    /// Spheres and boxes roll and tumble instead of sliding upright.
+    pub rotate: bool,
+    /// Reports overlaps (ctx.trigger_enter) without blocking movement.
+    pub trigger: bool,
+}
+
+impl Default for BodyPhysics {
+    fn default() -> Self {
+        Self {
+            mass: 1.0,
+            gravity_scale: 1.0,
+            damping: 0.0,
+            friction: 0.6,
+            bounciness: 0.0,
+            rotate: false,
+            trigger: false,
+        }
+    }
+}
+
+impl BodyPhysics {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        if !(0.01..=1000.0).contains(&self.mass)
+            || !(-10.0..=10.0).contains(&self.gravity_scale)
+            || !(0.0..=100.0).contains(&self.damping)
+            || !(0.0..=1.0).contains(&self.friction)
+            || !(0.0..=1.0).contains(&self.bounciness)
+        {
+            return Err(Error("invalid rigidbody settings".into()));
+        }
+        Ok(())
+    }
+
+    /// Apply to a body created for the spec.
+    pub fn apply(&self, body: &mut Body3d) {
+        if body.inverse_mass > 0.0 {
+            body.inverse_mass = 1.0 / self.mass;
+            if self.rotate {
+                body.angular = Some(axiom_physics::AngularMotion::default());
+            }
+        }
+        body.gravity_scale = self.gravity_scale;
+        body.damping = self.damping;
+        body.friction = self.friction;
+        body.restitution = self.bounciness;
+        body.trigger = self.trigger;
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -435,7 +506,8 @@ impl Game {
                 };
                 body.shape = spec.shape;
                 body.collision = spec.collision;
-                body.restitution = 0.0;
+                spec.physics.validate()?;
+                spec.physics.apply(&mut body);
                 world.insert_component(entity, BODY_COMPONENT, body)?;
             }
             objects.push(Object {
@@ -1044,6 +1116,7 @@ mod tests {
             player: 1,
             bodies: vec![
                 BodySpec {
+                    physics: Default::default(),
                     node: 1,
                     half_extents: [0.5; 3],
                     shape: ColliderShape::Box,
@@ -1051,6 +1124,7 @@ mod tests {
                     dynamic: true,
                 },
                 BodySpec {
+                    physics: Default::default(),
                     node: 2,
                     half_extents: [8.0, 0.5, 8.0],
                     shape: ColliderShape::Box,
@@ -1145,6 +1219,7 @@ mod tests {
         })
         .unwrap();
         let body = |node, half_extents, dynamic| BodySpec {
+            physics: Default::default(),
             node,
             half_extents,
             shape: ColliderShape::Box,
@@ -1199,6 +1274,88 @@ mod tests {
         let game = Game::new(&scene, &rules).unwrap();
         assert_eq!(game.target(), 8);
         assert!(game.render_objects().count() > 8);
+    }
+
+    #[test]
+    fn rigidbody_settings_and_trigger_scripts() {
+        let node = |id: u32, translation: [f32; 3]| Node {
+            id,
+            name: format!("N{id}"),
+            parent: None,
+            transform: Transform {
+                translation,
+                ..Transform::default()
+            },
+            asset: None,
+        };
+        let scene = Scene::new(Document {
+            version: 1,
+            nodes: vec![
+                node(1, [0.0, 6.0, 0.0]),
+                node(2, [0.0, 3.0, 0.0]),
+                node(3, [4.0, 6.0, 0.0]),
+            ],
+        })
+        .unwrap();
+        let spec = |node, dynamic, physics| BodySpec {
+            physics,
+            node,
+            half_extents: [0.5; 3],
+            shape: ColliderShape::Box,
+            collision: CollisionFilter::default(),
+            dynamic,
+        };
+        let zone = BodyPhysics {
+            trigger: true,
+            ..BodyPhysics::default()
+        };
+        let floating = BodyPhysics {
+            gravity_scale: 0.0,
+            ..BodyPhysics::default()
+        };
+        let rules = Rules::physics_only(vec![
+            spec(1, true, BodyPhysics::default()),
+            spec(2, false, zone),
+            spec(3, true, floating),
+        ]);
+        let script = ScriptSource {
+            node: 2,
+            path: "Scripts/zone.rhai".into(),
+            source: "fn on_enter(ctx, other) { ctx.state.entered = other; ctx } \
+                     fn on_exit(ctx, other) { ctx.state.exited = other; ctx } \
+                     fn update(ctx) { if ctx.touching.len() > 0 { ctx.state.seen = true; } ctx }"
+                .into(),
+        };
+        let mut game = Game::with_setup(&scene, &rules, |setup| {
+            setup.set_behaviors(std::slice::from_ref(&script))
+        })
+        .unwrap();
+        for _ in 0..120 {
+            game.step(Input::default()).unwrap();
+        }
+        let position = |game: &Game, node: u32| {
+            let object = game.objects.iter().find(|o| o.node == node).unwrap();
+            game.world
+                .components()
+                .column::<Body3d>(BODY_COMPONENT)
+                .unwrap()
+                .get(object.entity)
+                .unwrap()
+                .position
+        };
+        // The box fell through the trigger zone; the floating one stayed.
+        assert!(position(&game, 1)[1] < 2.0, "{:?}", position(&game, 1));
+        assert_eq!(position(&game, 3)[1], 6.0);
+        let state = game.behaviors.as_ref().unwrap().instances[0].state.clone();
+        let int = |key: &str| state.get(key).and_then(|v| v.as_int().ok());
+        assert_eq!(int("entered"), Some(1));
+        assert_eq!(int("exited"), Some(1));
+        assert!(state.contains_key("seen"));
+        let weightless = BodyPhysics {
+            mass: 0.0,
+            ..BodyPhysics::default()
+        };
+        assert!(weightless.validate().is_err());
     }
 
     #[test]
@@ -1274,6 +1431,7 @@ mod tests {
             },
         });
         rules.bodies.push(BodySpec {
+            physics: Default::default(),
             node: 4,
             half_extents: [0.2, 0.5, 2.0],
             shape: ColliderShape::Box,

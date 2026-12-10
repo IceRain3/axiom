@@ -271,7 +271,8 @@ struct Viewport {
     orbit: Orbit,
     grid: bool,
     show_all_colliders: bool,
-    collider_lines: Vec<(u32, Wireframe)>,
+    /// Collider wireframes; the flag marks triggers (drawn in amber).
+    collider_lines: Vec<(u32, Wireframe, bool)>,
     grid_instances: Vec<Instance3d>,
     batches: BTreeMap<u32, Vec<Instance3d>>,
     objects: Vec<(u32, Mat4, Bounds)>,
@@ -503,7 +504,8 @@ impl Viewport {
             }
             if let Some(spec) = project.collider(node.id) {
                 let center = matrix.w_axis.truncate();
-                self.collider_lines.push((node.id, wireframe(spec, center)));
+                self.collider_lines
+                    .push((node.id, wireframe(spec, center), spec.physics.trigger));
                 if project.empty_nodes.contains(&node.id) {
                     let model = Mat4::from_scale_rotation_translation(
                         Vec3::from_array(spec.half_extents) * 2.0,
@@ -1362,13 +1364,14 @@ impl SceneView for Viewport {
             ui.ctx().request_repaint();
         }
         let selection = session.selection().to_vec();
-        for (id, lines) in &self.collider_lines {
+        for (id, lines, trigger) in &self.collider_lines {
             let selected = selection.contains(id);
             if selected || self.show_all_colliders {
-                let color = if selected {
-                    egui::Color32::from_rgb(90, 255, 115)
-                } else {
-                    egui::Color32::from_rgb(65, 155, 90)
+                let color = match (*trigger, selected) {
+                    (false, true) => egui::Color32::from_rgb(90, 255, 115),
+                    (false, false) => egui::Color32::from_rgb(65, 155, 90),
+                    (true, true) => egui::Color32::from_rgb(255, 200, 80),
+                    (true, false) => egui::Color32::from_rgb(170, 135, 60),
                 };
                 let stroke = egui::Stroke::new(if selected { 1.7_f32 } else { 1.0 }, color);
                 for &[a, b] in lines {

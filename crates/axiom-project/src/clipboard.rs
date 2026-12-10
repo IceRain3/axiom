@@ -4,7 +4,7 @@
 use super::{CameraSettings, Project};
 use axiom_assets::surfaces::SurfaceMaterial;
 use axiom_core::{Error, Result};
-use axiom_game::{BodySpec, ColliderShape, CollisionFilter};
+use axiom_game::{BodyPhysics, BodySpec, ColliderShape, CollisionFilter};
 use axiom_scene::{Node, Scene, Transform};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -70,6 +70,8 @@ pub struct ClipCollider {
     pub collision: CollisionFilter,
     #[serde(default)]
     pub dynamic: bool,
+    #[serde(default, skip_serializing_if = "BodyPhysics::is_default")]
+    pub physics: BodyPhysics,
 }
 
 /// Where pasted roots go.
@@ -181,6 +183,7 @@ impl Project {
                     shape: body.shape,
                     collision: body.collision,
                     dynamic: body.dynamic,
+                    physics: body.physics,
                 }),
                 material,
             });
@@ -291,6 +294,7 @@ impl Project {
                 candidate = candidate.stage_collider(
                     id,
                     Some(BodySpec {
+                        physics: collider.physics,
                         node: id,
                         half_extents: collider.half_extents,
                         shape: collider.shape,
@@ -353,6 +357,7 @@ mod tests {
             .stage_collider(
                 1,
                 Some(BodySpec {
+                    physics: Default::default(),
                     node: 1,
                     half_extents: [0.5; 3],
                     shape: ColliderShape::Box,

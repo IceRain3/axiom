@@ -1,0 +1,14 @@
+{
+  "abi": 1,
+  "id": "rigidbody_basic",
+  "name": "Rigidbody (WASM)",
+  "version": "0.1.0",
+  "description": "Inspector section for Rigidbodies: mass, gravity scale, drag, rolling and removal; trigger callbacks reach scripts as ctx.entered / on_enter.",
+  "module": "plugin.wasm",
+  "role": { "name": "rigidbody_section", "revision": 1 },
+  "capabilities": [
+    "call:project_session.object",
+    "call:project_session.set_collider",
+    "call:project_session.remove_rigidbody"
+  ]
+}

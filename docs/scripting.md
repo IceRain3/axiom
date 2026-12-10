@@ -31,6 +31,23 @@ Required update(ctx), optional start(ctx), both return ctx. All executable code 
 | ctx.globals | Shared scalar map, processed in ascending authored node ID order |
 | ctx.globals.status | Optional status string shown in game/editor title |
 | ctx.destroy | Set true to remove this object from the live world only |
+| ctx.play_sound / ctx.stop_sound | Set true to play or stop this object's Audio Source |
+| ctx.touching | IDs of objects whose colliders touch or overlap this one (triggers included) |
+| ctx.entered / ctx.exited | IDs that started / stopped touching since the previous tick |
+| fn on_enter(ctx, other) / fn on_exit(ctx, other) | Optional; called once per entered / exited object before update, return ctx |
+
+Collisions and triggers are observed after each physics step and reported at the next tick. A collider marked **Триггер** reports overlaps but never pushes bodies apart; contacts between two static colliders are not reported, so give the moving object a Rigidbody (or a dynamic collider):
+
+```rust
+// On a trigger zone: open the gate when the player walks in.
+fn on_enter(ctx, other) {
+    ctx.globals.status = "Вошёл объект " + other;
+    ctx.play_sound = true;
+    ctx
+}
+
+fn update(ctx) { ctx }
+```
 
 Use the dynamic velocity fields for Rigidbody-like movement and let physics advance positions. Direct x/y/z writes teleport a body. Static bodies require zero velocity. Scripts cannot animate a parent hierarchy or camera in this release. Use current world-space collider sizes; visual yaw does not rotate the physical box. Script errors abort the tick and are surfaced by the host. A script may leave a partially advanced live tick on error; Stop restores the original authoring scene. Runtime session save/restore is rejected for scripted games until behavior state serialization is implemented.
 
