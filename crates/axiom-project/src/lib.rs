@@ -2,13 +2,17 @@
 #![forbid(unsafe_code)]
 
 mod cameras;
+mod clipboard;
 mod colliders;
 mod deletion;
+mod lighting;
 mod materials;
 mod parenting;
 mod scripts;
 pub use cameras::{CameraRig, CameraSettings};
+pub use clipboard::{ClipCollider, ClipObject, ObjectClip, PasteTarget, CLIP_VERSION};
 pub use deletion::DeletionImpact;
+pub use lighting::LightingSettings;
 
 use axiom_animation::{Clip, Player};
 use axiom_assets::{surfaces::MaterialLibrary, AssetStore, MaterialSettings};

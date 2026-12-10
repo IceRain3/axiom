@@ -619,6 +619,11 @@ impl Browser {
                     Ok(())
                 }
                 TreeAction::Select(None) => Ok(()),
+                // The folder tree is single-select.
+                TreeAction::Extend { id: path, .. } => {
+                    self.navigate(path);
+                    Ok(())
+                }
                 TreeAction::Toggle(path) => {
                     if !self.expanded.remove(&path) {
                         self.expanded.insert(path);

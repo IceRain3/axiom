@@ -139,12 +139,54 @@ impl Command {
 pub struct PanelInfo {
     pub id: String,
     pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<String>,
+}
+
+/// An editor menu item (see [`Description::menu`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MenuEntry {
+    pub menu: String,
+    pub label: String,
+    pub action: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shortcut: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub context: bool,
+}
+
+impl MenuEntry {
+    /// An item labelled `label` in the editor menu `menu` ("Правка", or a
+    /// new top-level menu) that runs `action`.
+    pub fn new(menu: &str, label: &str, action: &str) -> Self {
+        Self {
+            menu: menu.into(),
+            label: label.into(),
+            action: action.into(),
+            shortcut: None,
+            context: false,
+        }
+    }
+
+    /// Keyboard shortcut such as "Ctrl+D" or "Ctrl+Shift+V".
+    pub fn shortcut(mut self, shortcut: &str) -> Self {
+        self.shortcut = Some(shortcut.into());
+        self
+    }
+
+    /// Also show the item in object context menus (Hierarchy, Scene).
+    pub fn in_context_menu(mut self) -> Self {
+        self.context = true;
+        self
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Description {
     pub commands: Vec<Command>,
     pub panels: Vec<PanelInfo>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub menus: Vec<MenuEntry>,
 }
 
 impl Description {
@@ -154,6 +196,20 @@ impl Description {
 
     pub fn command(mut self, command: Command) -> Self {
         self.commands.push(command);
+        self
+    }
+
+    /// Declare an editor menu item. Also adds the write command `menu`
+    /// once; the editor calls it with `{"action": ...}`.
+    pub fn menu(mut self, entry: MenuEntry) -> Self {
+        if self.menus.is_empty() {
+            self.commands.push(
+                Command::write("menu")
+                    .describe("Run an editor menu action. `clipboard` is the pasted text when a paste shortcut ran it; an output `clipboard` string is put on the system clipboard.")
+                    .input(json!({"type":"object","properties":{"action":{"type":"string"},"clipboard":{"type":"string"}},"required":["action"]})),
+            );
+        }
+        self.menus.push(entry);
         self
     }
 
@@ -175,8 +231,20 @@ impl Description {
         self.panels.push(PanelInfo {
             id: id.into(),
             title: title.into(),
+            context: None,
         });
         self
+    }
+
+    /// Like [`Description::panel`], with a read command (such as
+    /// `project_session.lighting`) whose result the host passes to
+    /// `ui_panel` as `context`. The manifest must allow observing it.
+    pub fn panel_with_context(self, id: &str, title: &str, context: &str) -> Self {
+        let mut description = self.panel(id, title);
+        if let Some(panel) = description.panels.last_mut() {
+            panel.context = Some(context.into());
+        }
+        description
     }
 }
 
@@ -333,7 +401,7 @@ pub mod prelude {
     };
     pub use crate::{
         axiom_plugin, json, load_json, parse, save_json, serde_json, Access, Command, Description,
-        Plugin, PluginError, PluginResult, UiEvent, Value,
+        MenuEntry, Plugin, PluginError, PluginResult, UiEvent, Value,
     };
 }
 

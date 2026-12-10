@@ -325,7 +325,23 @@ impl Menu {
                         self.history(session, false);
                         ui.close_menu();
                     }
+                    let entries = crate::wasm_panels::plugin_menu_entries("Правка");
+                    if !entries.is_empty() {
+                        ui.separator();
+                        crate::wasm_panels::menu_buttons(ui, &entries);
+                    }
                 });
+                for name in crate::wasm_panels::plugin_menu_names(&[
+                    "Файл",
+                    "Правка",
+                    "Окно",
+                    "О программе",
+                ]) {
+                    ui.menu_button(&name, |ui| {
+                        let entries = crate::wasm_panels::plugin_menu_entries(&name);
+                        crate::wasm_panels::menu_buttons(ui, &entries);
+                    });
+                }
                 ui.menu_button("Окно", |ui| {
                     for tab in [
                         EditorTab::Scene,
@@ -339,6 +355,21 @@ impl Menu {
                             panels.workspace.focus(tab);
                             ui.close_menu();
                         }
+                    }
+                    let extensions = crate::wasm_panels::plugin_panels();
+                    if !extensions.is_empty() {
+                        ui.separator();
+                    }
+                    for (id, title) in extensions {
+                        if ui.button(title).clicked() {
+                            panels.workspace.focus(EditorTab::Panel(id));
+                            ui.close_menu();
+                        }
+                    }
+                    let entries = crate::wasm_panels::plugin_menu_entries("Окно");
+                    if !entries.is_empty() {
+                        ui.separator();
+                        crate::wasm_panels::menu_buttons(ui, &entries);
                     }
                 });
                 ui.menu_button("О программе", |ui| {
@@ -368,7 +399,6 @@ impl Menu {
         egui::CentralPanel::default().frame(frame).show(ctx, |ui| {
             panels.workspace.show(ui, session, canvas);
         });
-        panels.wasm.windows(ctx);
         self.delete_confirmation(ctx, session);
         self.file_delete_confirmation(ctx, session);
         self.open_confirmation(ctx);
@@ -580,6 +610,7 @@ impl Menu {
         if typing(ctx) {
             return;
         }
+        crate::wasm_panels::menu_shortcuts(ctx);
         let shortcut = |modifiers, key| egui::KeyboardShortcut::new(modifiers, key);
         let command = egui::Modifiers::COMMAND;
         let shift = command | egui::Modifiers::SHIFT;
@@ -1333,10 +1364,10 @@ fn apply_file_requests(session: &mut ProjectSession, menu: &mut Menu) -> bool {
     changed
 }
 
-fn session_stamp(session: &ProjectSession) -> (u64, Option<u32>, Option<PathBuf>) {
+fn session_stamp(session: &ProjectSession) -> (u64, Vec<u32>, Option<PathBuf>) {
     (
         session.revision(),
-        session.selected(),
+        session.selection().to_vec(),
         session
             .selected_file()
             .map(|file| file.relative_path.clone()),
@@ -1388,6 +1419,22 @@ impl Desktop<'_> {
             let _ = view.play(session, PlayCommand::Stop);
         }
         self.panels.workspace.focus(EditorTab::Scene);
+    }
+
+    /// Re-render plugin trees for the tabs that exist now, after applying
+    /// tab requests from Settings.
+    fn refresh_panels(&mut self) {
+        for (id, open) in self.panels.wasm.take_tab_requests() {
+            let tab = EditorTab::Panel(id);
+            if open {
+                self.panels.workspace.focus(tab);
+            } else {
+                self.panels.workspace.close(tab);
+            }
+        }
+        let tabs = self.panels.workspace.panel_tabs();
+        self.panels.wasm.set_open_tabs(tabs);
+        self.panels.wasm.refresh(self.app.engine());
     }
 
     /// Keep a running game's views moving and bring raised tabs forward.
@@ -1473,7 +1520,7 @@ impl Desktop<'_> {
         self.app
             .advance(now.duration_since(self.last).as_secs_f64())?;
         self.last = now;
-        self.panels.wasm.refresh(self.app.engine());
+        self.refresh_panels();
         let session = self
             .app
             .engine_mut()
@@ -1487,6 +1534,9 @@ impl Desktop<'_> {
             let panels = &mut self.panels;
             let cursor = window.cursor_point();
             window.draw(self.scene.as_mut(), |ctx, canvas| {
+                if !typing(ctx) {
+                    crate::wasm_panels::menu_shortcuts(ctx);
+                }
                 egui::TopBottomPanel::top("native_tool_tab").show(ctx, |ui| {
                     let response =
                         ui.add(egui::Label::new(tab.title()).sense(egui::Sense::click_and_drag()));
@@ -1621,7 +1671,7 @@ impl Desktop<'_> {
         self.app
             .advance(now.duration_since(self.last).as_secs_f64())?;
         self.last = now;
-        self.panels.wasm.refresh(self.app.engine());
+        self.refresh_panels();
         let (session, plugins) = self
             .app
             .engine_mut()

@@ -7,7 +7,7 @@ use axiom_core::{
     Application, Composition, Error, Plugin, PluginContext, Provider, Requirement, Result, RoleInfo,
 };
 use axiom_game::BodySpec;
-use axiom_project::{CameraSettings, DeletionImpact, Project};
+use axiom_project::{CameraSettings, DeletionImpact, ObjectClip, PasteTarget, Project};
 use axiom_scene::{Document, Node, Scene, Transform};
 use std::path::{Path, PathBuf};
 
@@ -25,7 +25,8 @@ pub struct ProjectSession {
     path: Option<PathBuf>,
     revision: u64,
     document_generation: u64,
-    selected: Option<u32>,
+    /// Selected objects; the last one is the primary (Inspector, gizmo pivot).
+    selection: Vec<u32>,
     selected_file: Option<FileSelection>,
     add_request: Option<AddRequest>,
     delete_request: Option<DeleteRequest>,
@@ -133,6 +134,15 @@ struct History {
 }
 
 /// A validated deletion bound to the exact source document revision.
+/// How a selection change combines with the current selection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SelectMode {
+    Replace,
+    Toggle,
+    Add,
+}
+
 pub struct PreparedDeletion {
     candidate: Project,
     impact: DeletionImpact,
@@ -178,7 +188,7 @@ impl ProjectSession {
             path: None,
             revision: 0,
             document_generation: 0,
-            selected: None,
+            selection: Vec::new(),
             selected_file: None,
             add_request: None,
             delete_request: None,
@@ -215,16 +225,82 @@ impl ProjectSession {
 
     /// Shared authoring selection; never serialized into the game snapshot.
     pub fn selected(&self) -> Option<u32> {
-        self.selected
+        self.selection.last().copied()
     }
 
     pub fn select(&mut self, selected: Option<u32>) -> Result<()> {
         if selected.is_some_and(|id| !self.project.scene.nodes.iter().any(|node| node.id == id)) {
             return Err(Error("unknown selected node".into()));
         }
-        self.selected = selected;
+        self.selection = selected.into_iter().collect();
         self.selected_file = None;
         Ok(())
+    }
+
+    /// All selected objects in selection order; the last is the primary.
+    pub fn selection(&self) -> &[u32] {
+        &self.selection
+    }
+
+    /// Change the selection like Unity: replace it, toggle objects
+    /// (Ctrl+click) or add objects keeping the order (Shift+click ranges).
+    pub fn select_with(&mut self, ids: &[u32], mode: SelectMode) -> Result<()> {
+        if let Some(id) = ids
+            .iter()
+            .find(|id| !self.project.scene.nodes.iter().any(|node| node.id == **id))
+        {
+            return Err(Error(format!("unknown selected node {id}")));
+        }
+        match mode {
+            SelectMode::Replace => {
+                self.selection.clear();
+                for &id in ids {
+                    if !self.selection.contains(&id) {
+                        self.selection.push(id);
+                    }
+                }
+            }
+            SelectMode::Add => {
+                for &id in ids {
+                    self.selection.retain(|selected| *selected != id);
+                    self.selection.push(id);
+                }
+            }
+            SelectMode::Toggle => {
+                for &id in ids {
+                    if self.selection.contains(&id) {
+                        self.selection.retain(|selected| *selected != id);
+                    } else {
+                        self.selection.push(id);
+                    }
+                }
+            }
+        }
+        if !self.selection.is_empty() {
+            self.selected_file = None;
+        }
+        Ok(())
+    }
+
+    /// Copy objects (default: the selection) with children and components.
+    pub fn copy_objects(&self, ids: Option<&[u32]>) -> Result<ObjectClip> {
+        self.project.export_objects(ids.unwrap_or(&self.selection))
+    }
+
+    /// Paste a clip; the pasted roots become the selection (one undo step).
+    pub fn paste_objects(&mut self, clip: &ObjectClip, target: PasteTarget) -> Result<Vec<u32>> {
+        let (candidate, roots) = self.project.stage_paste(clip, target)?;
+        candidate.validate_assets(&self.root)?;
+        self.publish(candidate, true)?;
+        self.selection = roots.clone();
+        self.selected_file = None;
+        Ok(roots)
+    }
+
+    /// Duplicate objects (default: the selection) next to the originals.
+    pub fn duplicate(&mut self, ids: Option<&[u32]>) -> Result<Vec<u32>> {
+        let clip = self.copy_objects(ids)?;
+        self.paste_objects(&clip, PasteTarget::Beside)
     }
 
     pub fn selected_file(&self) -> Option<&FileSelection> {
@@ -294,8 +370,8 @@ impl ProjectSession {
         self.project = project;
         self.content_revision = self.content_revision.wrapping_add(1);
         let exists = |id: u32| self.project.scene.nodes.iter().any(|node| node.id == id);
-        if self.selected.is_some_and(|id| !exists(id)) {
-            self.selected = None;
+        if self.selection.iter().any(|id| !exists(*id)) {
+            self.selection.retain(|id| exists(*id));
         }
         self.add_request = None;
         self.delete_request = None;
@@ -429,7 +505,7 @@ impl ProjectSession {
         if !metadata.is_file() && !metadata.is_dir() {
             return Err(Error("resource is not a file or folder".into()));
         }
-        self.selected = None;
+        self.selection.clear();
         self.selected_file = Some(FileSelection {
             relative_path,
             size: if metadata.is_file() {
@@ -537,7 +613,7 @@ impl ProjectSession {
         });
         candidate.validate_assets(&self.root)?;
         self.publish(candidate, true)?;
-        self.selected = Some(id);
+        self.selection = vec![id];
         self.selected_file = None;
         Ok(id)
     }
@@ -556,12 +632,12 @@ impl ProjectSession {
         }
         let candidate = self.project.stage_reparent(id, parent)?;
         if candidate.scene == self.project.scene {
-            self.selected = Some(id);
+            self.selection = vec![id];
             self.selected_file = None;
             return Ok(());
         }
         self.publish(candidate, false)?;
-        self.selected = Some(id);
+        self.selection = vec![id];
         self.selected_file = None;
         Ok(())
     }
@@ -586,6 +662,15 @@ impl ProjectSession {
         candidate.validated_scene()?;
         self.publish(candidate, false)?;
         Ok(())
+    }
+
+    /// Apply Lighting-window settings (sun, environment, post, shadows).
+    pub fn set_lighting(&mut self, settings: axiom_project::LightingSettings) -> Result<()> {
+        if self.project.lighting_settings() == settings {
+            return Ok(());
+        }
+        let candidate = self.project.stage_lighting(settings)?;
+        self.publish(candidate, false)
     }
 
     /// Add or edit the authoritative collider, retaining the object itself.
@@ -668,8 +753,16 @@ impl ProjectSession {
     }
 
     pub fn request_delete(&mut self, id: u32) {
+        self.request_delete_many(vec![id]);
+    }
+
+    /// Ask the host to delete objects (confirming gameplay changes).
+    pub fn request_delete_many(&mut self, ids: Vec<u32>) {
+        if ids.is_empty() {
+            return;
+        }
         self.delete_request = Some(DeleteRequest {
-            id,
+            ids,
             generation: self.document_generation,
         });
     }
@@ -682,7 +775,31 @@ impl ProjectSession {
         if request.generation != self.document_generation {
             return Err(Error("the project changed; select the object again".into()));
         }
-        let (candidate, impact) = self.project.stage_delete(request.id)?;
+        // Delete each object in turn; descendants of an earlier one are gone.
+        let mut candidate = self.project.clone();
+        let mut impact = DeletionImpact::default();
+        if request.ids.is_empty() {
+            return Err(Error("nothing to delete".into()));
+        }
+        for id in request.ids {
+            if !self.project.scene.nodes.iter().any(|node| node.id == id) {
+                return Err(Error(format!("unknown object {id}")));
+            }
+            // Already removed with an ancestor earlier in the request.
+            if !candidate.scene.nodes.iter().any(|node| node.id == id) {
+                continue;
+            }
+            let (next, step) = candidate.stage_delete(id)?;
+            candidate = next;
+            impact.nodes.extend(step.nodes);
+            impact.bodies += step.bodies;
+            impact.animation_tracks += step.animation_tracks;
+            impact.pickups += step.pickups;
+            impact.script_rules.extend(step.script_rules);
+            impact.player_removed |= step.player_removed;
+            impact.physics_only |= step.physics_only;
+            impact.native_bindings |= step.native_bindings;
+        }
         Ok(PreparedDeletion {
             candidate,
             impact,
@@ -709,8 +826,8 @@ impl ProjectSession {
         }
         let removed = prepared.impact.nodes;
         self.publish(prepared.candidate, true)?;
-        if self.selected.is_some_and(|id| removed.contains(&id)) {
-            self.selected = None;
+        if self.selection.iter().any(|id| removed.contains(id)) {
+            self.selection.retain(|id| !removed.contains(id));
         }
         if self
             .add_request
@@ -767,7 +884,7 @@ impl ProjectSession {
             path: Some(path),
             revision,
             document_generation,
-            selected: None,
+            selection: Vec::new(),
             selected_file: None,
             add_request: None,
             delete_request: None,
@@ -911,8 +1028,8 @@ impl ProjectSession {
         }
         self.publish(project, true)?;
         let exists = |id: u32| self.project.scene.nodes.iter().any(|node| node.id == id);
-        if self.selected.is_some_and(|id| !exists(id)) {
-            self.selected = None;
+        if self.selection.iter().any(|id| !exists(*id)) {
+            self.selection.retain(|id| exists(*id));
         }
         Ok(true)
     }
@@ -1470,13 +1587,13 @@ mod tests {
             .unwrap();
         session.select(Some(3)).unwrap();
         let request = DeleteRequest {
-            id: 3,
+            ids: vec![3],
             generation: session.document_generation(),
         };
         let revision = session.revision();
-        assert!(session.delete_object(request).is_err());
+        assert!(session.delete_object(request.clone()).is_err());
         assert_eq!(session.revision(), revision);
-        let pending = session.prepare_delete(request).unwrap();
+        let pending = session.prepare_delete(request.clone()).unwrap();
         assert!(pending.impact().requires_confirmation());
         session.add_cube().unwrap();
         assert!(session.commit_delete(pending).is_err());
@@ -1527,7 +1644,7 @@ mod tests {
         session.select(Some(camera)).unwrap();
         session.request_delete(parent);
         let request = session.take_delete_request().unwrap();
-        session.delete_object(request).unwrap();
+        session.delete_object(request.clone()).unwrap();
         assert!(session.project().scene.nodes.is_empty());
         assert!(session.project().empty_nodes.is_empty());
         assert!(session.project().cameras.is_empty());
@@ -1766,6 +1883,52 @@ mod tests {
         }
         assert_eq!(session.console().count(), MAX_CONSOLE);
         assert!(session.console().all(|entry| entry.text.len() <= 4096));
+    }
+
+    #[test]
+    fn multi_selection_duplicate_paste_and_delete_many() {
+        let root = Temp::new();
+        let mut session = ProjectSession::new(&root.0).unwrap();
+        let a = session.add_cube().unwrap();
+        let b = session.add_cube().unwrap();
+        let c = session.add_cube().unwrap();
+        session.select(Some(a)).unwrap();
+        session.select_with(&[b], SelectMode::Add).unwrap();
+        session.select_with(&[c], SelectMode::Toggle).unwrap();
+        assert_eq!(session.selection(), [a, b, c]);
+        session.select_with(&[b], SelectMode::Toggle).unwrap();
+        assert_eq!(session.selection(), [a, c]);
+        assert_eq!(session.selected(), Some(c));
+        assert!(session.select_with(&[999], SelectMode::Add).is_err());
+
+        let nodes = |session: &ProjectSession| session.project().scene.nodes.len();
+        let copies = session.duplicate(None).unwrap();
+        assert_eq!(copies.len(), 2);
+        assert_eq!(session.selection(), copies.as_slice());
+        assert_eq!(nodes(&session), 5);
+        // A paste is one undo step.
+        let clip = session.copy_objects(Some(&[a])).unwrap();
+        let pasted = session
+            .paste_objects(&clip, PasteTarget::Under(Some(b)))
+            .unwrap();
+        assert_eq!(nodes(&session), 6);
+        let node = session
+            .project()
+            .scene
+            .nodes
+            .iter()
+            .find(|node| node.id == pasted[0])
+            .unwrap();
+        assert_eq!(node.parent, Some(b));
+        session.undo().unwrap();
+        assert_eq!(nodes(&session), 5);
+
+        session.request_delete_many(copies.clone());
+        let request = session.take_delete_request().unwrap();
+        assert_eq!(request.ids, copies);
+        session.delete_object(request).unwrap();
+        assert_eq!(nodes(&session), 3);
+        assert!(session.selection().is_empty());
     }
 
     #[test]

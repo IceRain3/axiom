@@ -12,6 +12,8 @@ members = [
     "material_basic",
     "state_graph",
     "console_basic",
+    "edit_tools",
+    "lighting_basic",
 ]
 resolver = "2"
 

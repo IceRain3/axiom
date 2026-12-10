@@ -165,27 +165,59 @@ pub(crate) fn validate_description(description: &Description) -> Result<()> {
         }
     }
     let mut panels = std::collections::BTreeSet::new();
-    for Panel { id, title } in &description.panels {
-        if !crate::manifest::valid_identifier(id) || title.is_empty() || title.len() > 64 {
+    for Panel { id, title, context } in &description.panels {
+        let command_ok = |name: &str| {
+            name.len() <= 128 && name.split('.').all(crate::manifest::valid_identifier)
+        };
+        if !crate::manifest::valid_identifier(id)
+            || title.is_empty()
+            || title.len() > 64
+            || context.as_deref().is_some_and(|name| !command_ok(name))
+        {
             return Err(Error(format!("invalid panel {id:?}")));
         }
         if !panels.insert(id.as_str()) {
             return Err(Error(format!("duplicate panel {id}")));
         }
     }
-    if !description.panels.is_empty() {
-        let has = |name: &str, access: CommandAccess| {
-            description
-                .commands
-                .iter()
-                .any(|command| command.name == name && command.access == access)
-        };
-        if !has("ui_panel", CommandAccess::Read) || !has("ui_event", CommandAccess::Write) {
-            return Err(Error(
-                "plugins with panels must export read command ui_panel and write command ui_event"
-                    .into(),
-            ));
+    let has = |name: &str, access: CommandAccess| {
+        description
+            .commands
+            .iter()
+            .any(|command| command.name == name && command.access == access)
+    };
+    if description.menus.len() > 32 {
+        return Err(Error("too many menu entries".into()));
+    }
+    let mut actions = std::collections::BTreeSet::new();
+    for entry in &description.menus {
+        let text_ok = |text: &str| !text.trim().is_empty() && text.len() <= 64;
+        if !text_ok(&entry.menu)
+            || !text_ok(&entry.label)
+            || !crate::manifest::valid_identifier(&entry.action)
+            || entry
+                .shortcut
+                .as_ref()
+                .is_some_and(|shortcut| !text_ok(shortcut))
+        {
+            return Err(Error(format!("invalid menu entry {:?}", entry.label)));
         }
+        if !actions.insert(entry.action.as_str()) {
+            return Err(Error(format!("duplicate menu action {}", entry.action)));
+        }
+    }
+    if !description.menus.is_empty() && !has("menu", CommandAccess::Write) {
+        return Err(Error(
+            "plugins with menu entries must export write command menu".into(),
+        ));
+    }
+    if !description.panels.is_empty()
+        && (!has("ui_panel", CommandAccess::Read) || !has("ui_event", CommandAccess::Write))
+    {
+        return Err(Error(
+            "plugins with panels must export read command ui_panel and write command ui_event"
+                .into(),
+        ));
     }
     Ok(())
 }

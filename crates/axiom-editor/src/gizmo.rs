@@ -485,6 +485,11 @@ impl Drag {
 
     /// The object's local transform for the pointer at `pointer`; `snap`
     /// rounds to the Unity increments (0.25 units, 15°, 0.1 scale).
+    /// World matrix of the object when the drag began.
+    pub fn start_world(&self) -> Mat4 {
+        self.start_world
+    }
+
     pub fn update(&mut self, view: &View, pointer: Pos2, snapping: bool) -> Option<Transform> {
         let mut transform = self.start;
         let (_, start_rotation, start_position) = self.start_world.to_scale_rotation_translation();

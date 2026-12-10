@@ -795,6 +795,10 @@ pub struct Tree {
     pub rows: Vec<TreeRow>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub selected: Option<String>,
+    /// All rows of a multi-selection (`selected` is the primary). A tree
+    /// that sets it opts in: Ctrl+click and Shift+click send `extend`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub selection: Vec<String>,
     /// Label of a drop zone above the rows that moves an item to the root.
     /// Without it, items cannot be moved to the root.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -882,6 +886,12 @@ impl MenuItem {
 #[derive(Debug, Clone, PartialEq)]
 pub enum TreeAction {
     Select(Option<String>),
+    /// Ctrl+click (`range: false`, toggle) or Shift+click (`range: true`,
+    /// from the primary to `id`) on a tree that shows a `selection`.
+    Extend {
+        id: String,
+        range: bool,
+    },
     Toggle(String),
     /// Drop `id` onto `parent` (None: the root zone).
     Move {
@@ -910,6 +920,7 @@ impl TreeAction {
         let (kind, value) = match self {
             Self::Select(id) => ("select", json!({ "id": id })),
             Self::Toggle(id) => ("toggle", json!({ "id": id })),
+            Self::Extend { id, range } => ("extend", json!({ "id": id, "range": range })),
             Self::Move { id, parent } => ("move", json!({"id": id, "parent": parent})),
             Self::Menu { action, id } => ("menu", json!({"action": action, "id": id})),
             Self::Delete(id) => ("delete", json!({ "id": id })),
@@ -928,6 +939,10 @@ pub fn tree_action(action: &str, value: &Value) -> Option<(String, TreeAction)> 
     let parsed = match kind {
         "select" => TreeAction::Select(text("id")),
         "toggle" => TreeAction::Toggle(text("id")?),
+        "extend" => TreeAction::Extend {
+            id: text("id")?,
+            range: value.get("range").and_then(Value::as_bool).unwrap_or(false),
+        },
         "move" => TreeAction::Move {
             id: text("id")?,
             parent: text("parent"),
@@ -1108,6 +1123,10 @@ mod tests {
             TreeAction::Select(None),
             TreeAction::Select(Some("3".into())),
             TreeAction::Toggle("3".into()),
+            TreeAction::Extend {
+                id: "3".into(),
+                range: true,
+            },
             TreeAction::Move {
                 id: "3".into(),
                 parent: None,

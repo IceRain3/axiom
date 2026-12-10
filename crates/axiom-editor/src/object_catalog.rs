@@ -8,9 +8,9 @@ pub struct AddRequest {
     pub generation: u64,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct DeleteRequest {
-    pub id: u32,
+    pub ids: Vec<u32>,
     pub generation: u64,
 }
 
@@ -35,7 +35,10 @@ impl ObjectType {
 /// egui opens a context menu on a secondary click, not a camera drag.
 pub fn context_menu(response: &egui::Response, session: &mut ProjectSession, parent: Option<u32>) {
     if response.secondary_clicked() {
-        let _ = session.select(parent);
+        // Right-clicking a selected object keeps a multi-selection.
+        if parent.is_none_or(|id| !session.selection().contains(&id)) {
+            let _ = session.select(parent);
+        }
         response.request_focus();
         response.ctx.request_repaint();
     }
@@ -44,9 +47,24 @@ pub fn context_menu(response: &egui::Response, session: &mut ProjectSession, par
             session.request_add_object(parent);
             ui.close_menu();
         }
-        if let Some(id) = parent {
-            if ui.button("Удалить объект     Delete").clicked() {
-                session.request_delete(id);
+        if parent.is_some() {
+            let entries = crate::wasm_panels::plugin_context_entries();
+            if !entries.is_empty() {
+                ui.separator();
+                crate::wasm_panels::menu_buttons(ui, &entries);
+                ui.separator();
+            }
+            let count = session.selection().len();
+            let label = if count > 1 {
+                format!("Удалить объекты ({count})")
+            } else {
+                "Удалить объект".into()
+            };
+            if ui
+                .add(egui::Button::new(label).shortcut_text("Delete"))
+                .clicked()
+            {
+                session.request_delete_many(session.selection().to_vec());
                 ui.close_menu();
                 ui.ctx().request_repaint();
             }
@@ -61,8 +79,9 @@ pub fn delete_key(response: &egui::Response, session: &mut ProjectSession) {
             .ctx
             .input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Delete))
     {
-        if let Some(id) = session.selected() {
-            session.request_delete(id);
+        let ids = session.selection().to_vec();
+        if !ids.is_empty() {
+            session.request_delete_many(ids);
             response.ctx.request_repaint();
         }
     }

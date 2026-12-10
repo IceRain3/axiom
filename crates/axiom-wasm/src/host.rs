@@ -3,7 +3,9 @@
 use crate::contract::Contract;
 use crate::manifest::{Manifest, MANIFEST_FILE};
 use crate::plugin::{command_signature, leak, validate_description, Slot, SlotRef, WasmPlugin};
-use crate::runtime::{compile, wasm_engine, CallError, DataBlock, Loaded, Panel, PluginData};
+use crate::runtime::{
+    compile, wasm_engine, CallError, DataBlock, Loaded, MenuEntry, Panel, PluginData,
+};
 use axiom_core::{Engine, Error, Plugin, PluginContext, Result, Services};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -134,6 +136,8 @@ pub struct PluginStatus {
     pub reason: Option<String>,
     pub commands: Vec<String>,
     pub panels: Vec<Panel>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub menus: Vec<MenuEntry>,
     pub capabilities: Vec<String>,
     pub reloads: u32,
 }
@@ -180,6 +184,7 @@ fn skipped(dir: &Path, manifest: Option<&Manifest>, reason: String) -> PluginSta
         reason: Some(reason),
         commands: Vec::new(),
         panels: Vec::new(),
+        menus: Vec::new(),
         capabilities: manifest.map_or(Vec::new(), |manifest| manifest.capabilities.clone()),
         reloads: 0,
     }
@@ -205,6 +210,7 @@ fn slot_status(slot: &Slot) -> PluginStatus {
             .map(|command| format!("{}.{}", slot.manifest.namespace(), command.name))
             .collect(),
         panels: slot.description.panels.clone(),
+        menus: slot.description.menus.clone(),
         capabilities: slot.manifest.capabilities.clone(),
         reloads: slot.reloads,
     }
@@ -454,6 +460,17 @@ fn prepare(
                 }
             })?;
     validate_description(&description)?;
+    let capabilities = crate::manifest::Capabilities::parse(&manifest.capabilities)?;
+    for panel in &description.panels {
+        if let Some(context) = &panel.context {
+            if !capabilities.allows(context, axiom_core::CommandAccess::Read) {
+                return Err(Error(format!(
+                    "panel {} reads {context}; add \"observe:{context}\" to the manifest capabilities",
+                    panel.id
+                )));
+            }
+        }
+    }
     if let Some(role) = &manifest.role {
         Contract::find(contract_dirs, &role.name, role.revision)?.check_commands(&description)?;
     }

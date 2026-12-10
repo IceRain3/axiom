@@ -23,6 +23,9 @@ struct Node {
 struct Snapshot {
     #[serde(default)]
     selected: Option<u32>,
+    /// All selected objects; `selected` is the primary.
+    #[serde(default)]
+    selection: Vec<u32>,
     #[serde(default)]
     nodes: Vec<Node>,
 }
@@ -30,6 +33,10 @@ struct Snapshot {
 #[derive(Default)]
 struct Hierarchy {
     collapsed: BTreeSet<u32>,
+    /// Visible rows of the last render, for Shift+click ranges.
+    visible: Vec<u32>,
+    selected: Option<u32>,
+    selection: Vec<u32>,
 }
 
 fn id(text: &str) -> PluginResult<u32> {
@@ -74,14 +81,19 @@ impl Hierarchy {
         rows
     }
 
-    fn panel(&self, snapshot: Option<Snapshot>) -> Ui {
+    fn panel(&mut self, snapshot: Option<Snapshot>) -> Ui {
         let Some(snapshot) = snapshot else {
             return Ui::label("Нет открытого проекта");
         };
+        let rows = self.rows(&snapshot);
+        self.visible = rows.iter().filter_map(|row| row.id.parse().ok()).collect();
+        self.selected = snapshot.selected;
+        self.selection = snapshot.selection.clone();
         let mut children = vec![Ui::tree(Tree {
             id: TREE.into(),
-            rows: self.rows(&snapshot),
+            rows,
             selected: snapshot.selected.map(|id| id.to_string()),
+            selection: snapshot.selection.iter().map(ToString::to_string).collect(),
             root: Some("Scene  ·  перетащите сюда, чтобы отцепить".into()),
             menu: vec![
                 MenuItem::new("Добавить объект", "add", false),
@@ -90,7 +102,13 @@ impl Hierarchy {
             // Scripts dragged from the Project browser attach to objects.
             accept: vec![axiom_plugin_sdk::ui::ASSET.into()],
         })];
-        if let Some(node) = snapshot
+        if snapshot.selection.len() > 1 {
+            children.push(Ui::separator());
+            children.push(Ui::label(format!(
+                "Выбрано объектов: {}",
+                snapshot.selection.len()
+            )));
+        } else if let Some(node) = snapshot
             .selected
             .and_then(|id| snapshot.nodes.iter().find(|node| node.id == id))
         {
@@ -104,6 +122,16 @@ impl Hierarchy {
         Ui::column(children)
     }
 
+    /// Delete the whole selection when `node` is part of it.
+    fn delete(&self, node: u32) -> PluginResult<()> {
+        let ids = if self.selection.contains(&node) {
+            self.selection.clone()
+        } else {
+            vec![node]
+        };
+        host::call("project_session.request_delete", json!({ "ids": ids })).map(|_| ())
+    }
+
     fn event(&mut self, event: UiEvent) -> PluginResult<()> {
         if event.panel != PANEL {
             return Err(PluginError::invalid(format!("no panel {}", event.panel)));
@@ -113,6 +141,25 @@ impl Hierarchy {
                 TreeAction::Select(selected) => {
                     let selected = selected.as_deref().map(id).transpose()?;
                     host::call("project_session.select", json!({ "id": selected })).map(|_| ())
+                }
+                TreeAction::Extend { id: node, range } => {
+                    let node = id(&node)?;
+                    if !range {
+                        return host::call(
+                            "project_session.select",
+                            json!({"id": node, "mode": "toggle"}),
+                        )
+                        .map(|_| ());
+                    }
+                    // Shift+click: the visible rows from the primary to here.
+                    let anchor = self.selected.unwrap_or(node);
+                    let position = |id: u32| self.visible.iter().position(|row| *row == id);
+                    let ids: Vec<u32> = match (position(anchor), position(node)) {
+                        (Some(a), Some(b)) if a <= b => self.visible[a..=b].to_vec(),
+                        (Some(a), Some(b)) => self.visible[b..=a].iter().rev().copied().collect(),
+                        _ => vec![node],
+                    };
+                    host::call("project_session.select_many", json!({ "ids": ids })).map(|_| ())
                 }
                 TreeAction::Toggle(node) => {
                     let node = id(&node)?;
@@ -141,15 +188,11 @@ impl Hierarchy {
                     "delete" => {
                         let node =
                             node.ok_or_else(|| PluginError::invalid("delete needs an item"))?;
-                        host::call("project_session.request_delete", json!({"id": id(&node)?}))
-                            .map(|_| ())
+                        self.delete(id(&node)?)
                     }
                     other => Err(PluginError::invalid(format!("unknown menu action {other}"))),
                 },
-                TreeAction::Delete(node) => {
-                    host::call("project_session.request_delete", json!({"id": id(&node)?}))
-                        .map(|_| ())
-                }
+                TreeAction::Delete(node) => self.delete(id(&node)?),
                 TreeAction::Drop {
                     id: Some(node),
                     item,
@@ -348,7 +391,7 @@ mod tests {
         );
         assert_eq!(
             calls[1],
-            ("project_session.request_delete".into(), json!({"id": 2}))
+            ("project_session.request_delete".into(), json!({"ids": [2]}))
         );
         assert_eq!(
             calls[2],
@@ -366,6 +409,70 @@ mod tests {
         );
         // Moving into a collapsed parent expands it.
         assert!(!plugin.collapsed.contains(&1));
+        mock::clear();
+    }
+
+    #[test]
+    fn ctrl_and_shift_clicks_extend_the_selection() {
+        let calls = Rc::new(RefCell::new(Vec::new()));
+        let log = calls.clone();
+        mock::install(move |name, input| {
+            log.borrow_mut().push((name.to_owned(), input));
+            Ok(Value::Null)
+        });
+        let mut plugin = Hierarchy::default();
+        let mut context = snapshot();
+        context["selected"] = json!(1);
+        context["selection"] = json!([3, 1]);
+        let panel = plugin
+            .invoke(
+                "ui_panel",
+                json!({"panel": "hierarchy", "context": context}),
+            )
+            .unwrap();
+        assert_eq!(panel["children"][0]["selection"], json!(["3", "1"]));
+        assert_eq!(panel["children"][2]["text"], "Выбрано объектов: 2");
+        let event = |action: TreeAction| {
+            let (action, value) = action.to_event(TREE);
+            json!({"panel": PANEL, "action": action, "value": value})
+        };
+        for range in [false, true] {
+            plugin
+                .invoke(
+                    "ui_event",
+                    event(TreeAction::Extend {
+                        id: "3".into(),
+                        range,
+                    }),
+                )
+                .unwrap();
+        }
+        // Delete on a selected row removes the whole selection.
+        plugin
+            .invoke("ui_event", event(TreeAction::Delete("1".into())))
+            .unwrap();
+        let calls = calls.borrow();
+        assert_eq!(
+            calls[0],
+            (
+                "project_session.select".into(),
+                json!({"id": 3, "mode": "toggle"})
+            )
+        );
+        assert_eq!(
+            calls[1],
+            (
+                "project_session.select_many".into(),
+                json!({"ids": [1, 2, 3]})
+            )
+        );
+        assert_eq!(
+            calls[2],
+            (
+                "project_session.request_delete".into(),
+                json!({"ids": [3, 1]})
+            )
+        );
         mock::clear();
     }
 

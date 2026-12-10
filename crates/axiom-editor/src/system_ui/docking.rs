@@ -13,17 +13,20 @@ pub(super) enum EditorTab {
     Explorer,
     Game,
     Console,
+    /// A WASM plugin's extension panel (see `wasm_panels::panel_tab_id`).
+    Panel(u16),
 }
 
 impl EditorTab {
-    pub(super) fn title(self) -> &'static str {
+    pub(super) fn title(self) -> String {
         match self {
-            Self::Scene => "Scene",
-            Self::Hierarchy => "Hierarchy",
-            Self::Inspector => "Inspector",
-            Self::Explorer => "Project",
-            Self::Game => "Game",
-            Self::Console => "Console",
+            Self::Scene => "Scene".into(),
+            Self::Hierarchy => "Hierarchy".into(),
+            Self::Inspector => "Inspector".into(),
+            Self::Explorer => "Project".into(),
+            Self::Game => "Game".into(),
+            Self::Console => "Console".into(),
+            Self::Panel(id) => crate::wasm_panels::panel_tab_title(id),
         }
     }
 }
@@ -52,6 +55,7 @@ pub(super) fn tab_ui(
         EditorTab::Inspector => crate::wasm_panels::inspector_tab(ui),
         EditorTab::Explorer => crate::wasm_panels::explorer_tab(ui),
         EditorTab::Console => crate::wasm_panels::console_tab(ui),
+        EditorTab::Panel(id) => crate::wasm_panels::panel_tab(ui, id),
     }
 }
 
@@ -116,6 +120,26 @@ impl Workspace {
         }
         if let Some(location) = self.dock.find_tab(&tab) {
             self.dock.set_active_tab(location);
+        }
+    }
+
+    /// Extension panel tabs present, docked or in their own windows.
+    pub(super) fn panel_tabs(&self) -> Vec<u16> {
+        self.dock
+            .iter_all_tabs()
+            .map(|(_, tab)| *tab)
+            .chain(self.detached.iter().copied())
+            .filter_map(|tab| match tab {
+                EditorTab::Panel(id) => Some(id),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Remove a docked tab (extension panels can be closed).
+    pub(super) fn close(&mut self, tab: EditorTab) {
+        if let Some(location) = self.dock.find_tab(&tab) {
+            self.dock.remove_tab(location);
         }
     }
 
@@ -342,8 +366,9 @@ impl TabViewer for Viewer<'_, '_> {
         }
     }
 
-    fn closeable(&mut self, _: &mut Self::Tab) -> bool {
-        false
+    fn closeable(&mut self, tab: &mut Self::Tab) -> bool {
+        // Core tools stay; extension panels reopen from the Window menu.
+        matches!(tab, EditorTab::Panel(_))
     }
 
     fn allowed_in_windows(&self, _: &mut Self::Tab) -> bool {

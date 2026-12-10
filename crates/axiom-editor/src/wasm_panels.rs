@@ -35,11 +35,6 @@ pub(crate) struct PanelKey {
     pub id: String,
 }
 
-struct OpenPanel {
-    title: String,
-    tree: std::result::Result<Ui, String>,
-}
-
 use crate::wasm_widgets::Event;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -148,6 +143,235 @@ struct ToolState {
     /// Active provider id per tool role, whether or not it drew this frame.
     providers: BTreeMap<&'static str, String>,
     events: Vec<Event>,
+    /// Menu entries of active plugins, by plugin namespace.
+    menus: Vec<(String, axiom_wasm::MenuEntry)>,
+    /// Menu actions to run: (namespace, action).
+    /// (namespace, action, pasted text) of menu entries run this frame.
+    menu_actions: Vec<(String, String, Option<String>)>,
+    /// Text a menu action put on the clipboard, copied next frame.
+    clipboard_out: Option<String>,
+    /// Extension panels that can be opened as tabs: tab id → (key, title).
+    panels: BTreeMap<u16, (PanelKey, String)>,
+    /// Trees of the panel tabs open this frame.
+    panel_trees: BTreeMap<u16, std::result::Result<Ui, String>>,
+}
+
+thread_local! {
+    // Whether the pointer was held while a plugin panel was drawn.
+    static POINTER_HELD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    // Stable small ids for extension panel tabs (dock tabs are Copy).
+    static PANEL_IDS: RefCell<Vec<PanelKey>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The dock tab id of an extension panel.
+pub(crate) fn panel_tab_id(key: &PanelKey) -> u16 {
+    PANEL_IDS.with(|ids| {
+        let mut ids = ids.borrow_mut();
+        match ids.iter().position(|known| known == key) {
+            Some(index) => index as u16,
+            None => {
+                ids.push(key.clone());
+                (ids.len() - 1) as u16
+            }
+        }
+    })
+}
+
+/// Title of an extension panel tab.
+pub(crate) fn panel_tab_title(id: u16) -> String {
+    let shared = tools();
+    let state = shared.borrow();
+    match state.panels.get(&id) {
+        Some((_, title)) => title.clone(),
+        None => PANEL_IDS
+            .with(|ids| ids.borrow().get(id as usize).map(|key| key.id.clone()))
+            .unwrap_or_else(|| "Панель".into()),
+    }
+}
+
+/// Extension panels of active plugins, as (tab id, title).
+pub(crate) fn plugin_panels() -> Vec<(u16, String)> {
+    let shared = tools();
+    let state = shared.borrow();
+    state
+        .panels
+        .iter()
+        .map(|(id, (_, title))| (*id, title.clone()))
+        .collect()
+}
+
+/// An extension panel in a dock tab or its own window.
+pub(crate) fn panel_tab(ui: &mut egui::Ui, id: u16) {
+    let (key, tree) = {
+        let shared = tools();
+        let state = shared.borrow();
+        let key = state.panels.get(&id).map(|(key, _)| key.clone());
+        (key, state.panel_trees.get(&id).cloned())
+    };
+    let (Some(key), Some(tree)) = (key, tree) else {
+        ui.weak("Плагин этой панели не активен.");
+        return;
+    };
+    let mut events = Vec::new();
+    match &tree {
+        Ok(tree) if fills(tree) => render(ui, tree, &key, &mut events, 0),
+        Ok(tree) => scroll(ui, |ui| render(ui, tree, &key, &mut events, 0)),
+        Err(error) => {
+            ui.colored_label(ui.visuals().error_fg_color, error);
+        }
+    }
+    tools().borrow_mut().events.extend(events);
+}
+
+/// Menu entries plugins add to the editor menu `menu`.
+pub(crate) fn plugin_menu_entries(menu: &str) -> Vec<(String, axiom_wasm::MenuEntry)> {
+    let shared = tools();
+    let state = shared.borrow();
+    state
+        .menus
+        .iter()
+        .filter(|(_, entry)| entry.menu == menu)
+        .cloned()
+        .collect()
+}
+
+/// Top-level menus that only plugins add, in order of appearance.
+pub(crate) fn plugin_menu_names(builtin: &[&str]) -> Vec<String> {
+    let shared = tools();
+    let state = shared.borrow();
+    let mut names: Vec<String> = Vec::new();
+    for (_, entry) in &state.menus {
+        if !builtin.contains(&entry.menu.as_str()) && !names.contains(&entry.menu) {
+            names.push(entry.menu.clone());
+        }
+    }
+    names
+}
+
+/// Object context menu entries from plugins.
+pub(crate) fn plugin_context_entries() -> Vec<(String, axiom_wasm::MenuEntry)> {
+    let shared = tools();
+    let state = shared.borrow();
+    state
+        .menus
+        .iter()
+        .filter(|(_, entry)| entry.context)
+        .cloned()
+        .collect()
+}
+
+pub(crate) fn run_menu_action(namespace: &str, action: &str) {
+    queue_menu_action(namespace, action, None);
+}
+
+fn queue_menu_action(namespace: &str, action: &str, pasted: Option<String>) {
+    tools()
+        .borrow_mut()
+        .menu_actions
+        .push((namespace.to_owned(), action.to_owned(), pasted));
+}
+
+/// Largest text a menu action may put on the system clipboard.
+const CLIPBOARD_LIMIT: usize = 4 << 20;
+
+/// Draw plugin entries as menu buttons.
+pub(crate) fn menu_buttons(ui: &mut egui::Ui, entries: &[(String, axiom_wasm::MenuEntry)]) {
+    for (namespace, entry) in entries {
+        let mut button = egui::Button::new(&entry.label);
+        if let Some(shortcut) = &entry.shortcut {
+            button = button.shortcut_text(shortcut);
+        }
+        if ui.add(button).clicked() {
+            run_menu_action(namespace, &entry.action);
+            ui.close_menu();
+        }
+    }
+}
+
+/// A parsed menu shortcut such as "Ctrl+Shift+D".
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Shortcut {
+    modifiers: egui::Modifiers,
+    key: egui::Key,
+}
+
+pub(crate) fn parse_shortcut(text: &str) -> Option<Shortcut> {
+    let mut modifiers = egui::Modifiers::NONE;
+    let mut key = None;
+    for part in text.split('+').map(str::trim) {
+        match part.to_ascii_lowercase().as_str() {
+            "ctrl" | "cmd" | "command" => modifiers |= egui::Modifiers::COMMAND,
+            "shift" => modifiers |= egui::Modifiers::SHIFT,
+            "alt" => modifiers |= egui::Modifiers::ALT,
+            "del" => key = Some(egui::Key::Delete),
+            _ if key.is_none() => key = Some(egui::Key::from_name(part)?),
+            _ => return None,
+        }
+    }
+    Some(Shortcut {
+        modifiers,
+        key: key?,
+    })
+}
+
+/// Run plugin menu shortcuts pressed in `ctx` (not while typing).
+/// egui turns Ctrl+C / Ctrl+X / Ctrl+V into clipboard events.
+pub(crate) fn menu_shortcuts(ctx: &egui::Context) {
+    if let Some(text) = tools().borrow_mut().clipboard_out.take() {
+        ctx.copy_text(text);
+    }
+    let entries: Vec<(String, axiom_wasm::MenuEntry)> = tools().borrow().menus.clone();
+    for (namespace, entry) in entries {
+        let Some(shortcut) = entry.shortcut.as_deref().and_then(parse_shortcut) else {
+            continue;
+        };
+        // The windowing layer turns Ctrl+C/X/V (with or without Shift)
+        // into clipboard events instead of key presses.
+        let clipboard = shortcut.modifiers.command && !shortcut.modifiers.alt;
+        let mut pasted = None;
+        let pressed = ctx.input_mut(|input| {
+            fn copy(event: &egui::Event) -> bool {
+                matches!(event, egui::Event::Copy)
+            }
+            fn cut(event: &egui::Event) -> bool {
+                matches!(event, egui::Event::Cut)
+            }
+            fn paste(event: &egui::Event) -> bool {
+                matches!(event, egui::Event::Paste(_))
+            }
+            let event: Option<fn(&egui::Event) -> bool> = match shortcut.key {
+                egui::Key::C if clipboard => Some(copy),
+                egui::Key::X if clipboard => Some(cut),
+                egui::Key::V if clipboard => Some(paste),
+                _ => None,
+            };
+            if let Some(matches) =
+                event.filter(|_| input.modifiers.shift == shortcut.modifiers.shift)
+            {
+                let before = input.events.len();
+                input.events.retain(|event| {
+                    if !matches(event) {
+                        return true;
+                    }
+                    if let egui::Event::Paste(text) = event {
+                        pasted = Some(text.clone());
+                    }
+                    false
+                });
+                if input.events.len() != before {
+                    return true;
+                }
+            }
+            input.consume_shortcut(&egui::KeyboardShortcut::new(
+                shortcut.modifiers,
+                shortcut.key,
+            ))
+        });
+        if pressed {
+            queue_menu_action(&namespace, &entry.action, pasted);
+            ctx.request_repaint();
+        }
+    }
 }
 
 thread_local! {
@@ -316,8 +540,13 @@ pub(crate) fn role_note(native: &str) -> Option<String> {
 pub(crate) struct WasmPanels {
     plugins: Vec<PluginStatus>,
     available: Vec<(PanelKey, String)>,
-    open: BTreeMap<PanelKey, OpenPanel>,
-    events: Vec<Event>,
+    /// An edit group is open for a held-pointer drag in a panel.
+    grouping: bool,
+    /// Read commands extension panels take as `context`.
+    panel_contexts: Vec<(PanelKey, String)>,
+    /// Extension panel tabs open in the editor.
+    open_tabs: std::collections::BTreeSet<u16>,
+    tab_requests: Vec<(u16, bool)>,
     reload_requested: bool,
     dir: Option<PathBuf>,
     config: Option<HostConfig>,
@@ -339,6 +568,7 @@ impl WasmPanels {
         let Some(host) = engine.services().get::<WasmHost>() else {
             self.plugins.clear();
             self.available.clear();
+            self.panel_contexts.clear();
             return;
         };
         if self.dir.is_none() {
@@ -351,10 +581,34 @@ impl WasmPanels {
             }
         }
         self.plugins = host.status();
-        self.available = host
+        state.menus = self
+            .plugins
+            .iter()
+            .filter(|plugin| plugin.state == State::Active)
+            .flat_map(|plugin| {
+                plugin
+                    .menus
+                    .iter()
+                    .map(|entry| (plugin.namespace.clone(), entry.clone()))
+            })
+            .collect();
+        let extension_panels: Vec<_> = host
             .panels()
             .into_iter()
             .filter(|(namespace, _)| tool(namespace).is_none())
+            .collect();
+        self.panel_contexts = extension_panels
+            .iter()
+            .filter_map(|(namespace, panel)| {
+                let key = PanelKey {
+                    namespace: namespace.clone(),
+                    id: panel.id.clone(),
+                };
+                Some((key, panel.context.clone()?))
+            })
+            .collect();
+        self.available = extension_panels
+            .into_iter()
             .map(|(namespace, panel)| {
                 (
                     PanelKey {
@@ -402,15 +656,48 @@ impl WasmPanels {
                 },
             );
         }
-        drop(state);
-        for (key, panel) in &mut self.open {
-            panel.tree = axiom_wasm::panel(engine, &key.namespace, &key.id)
-                .map_err(|error| error.0)
-                .and_then(|value| {
-                    serde_json::from_value::<Ui>(value)
-                        .map_err(|error| format!("invalid UI tree: {error}"))
-                });
+        state.panels = self
+            .available
+            .iter()
+            .map(|(key, title)| (panel_tab_id(key), (key.clone(), title.clone())))
+            .collect();
+        state.panel_trees.clear();
+        let open: Vec<(u16, PanelKey)> = state
+            .panels
+            .iter()
+            .filter(|(id, _)| self.open_tabs.contains(id))
+            .map(|(id, (key, _))| (*id, key.clone()))
+            .collect();
+        for (id, key) in open {
+            let context = self
+                .panel_contexts
+                .iter()
+                .find(|(known, _)| *known == key)
+                .map(|(_, command)| engine.observe(command, json!({})).unwrap_or(Value::Null));
+            let tree = match context {
+                Some(context) => engine.observe(
+                    &format!("{}.ui_panel", key.namespace),
+                    json!({"panel": key.id, "context": context}),
+                ),
+                None => axiom_wasm::panel(engine, &key.namespace, &key.id),
+            }
+            .map_err(|error| error.0)
+            .and_then(|value| {
+                serde_json::from_value::<Ui>(value)
+                    .map_err(|error| format!("invalid UI tree: {error}"))
+            });
+            state.panel_trees.insert(id, tree);
         }
+    }
+
+    /// Extension panel tabs present in the editor (docked or in a window).
+    pub fn set_open_tabs(&mut self, tabs: impl IntoIterator<Item = u16>) {
+        self.open_tabs = tabs.into_iter().collect();
+    }
+
+    /// Panel tabs the person opened (true) or closed (false) in Settings.
+    pub fn take_tab_requests(&mut self) -> Vec<(u16, bool)> {
+        std::mem::take(&mut self.tab_requests)
     }
 
     fn save_config(&mut self, edit: impl FnOnce(&mut HostConfig)) {
@@ -537,12 +824,13 @@ impl WasmPanels {
                                 .iter()
                                 .filter(|(key, _)| key.namespace == plugin.namespace)
                             {
-                                let mut open = self.open.contains_key(key);
+                                let id = panel_tab_id(key);
+                                let mut open = self.open_tabs.contains(&id);
                                 if ui
                                     .checkbox(&mut open, format!("Панель «{title}»"))
                                     .changed()
                                 {
-                                    open_change = Some((key.clone(), title.clone(), open));
+                                    open_change = Some((id, open));
                                 }
                             }
                         },
@@ -574,49 +862,8 @@ impl WasmPanels {
                 config.approved.insert(id, capabilities);
             });
         }
-        if let Some((key, title, open)) = open_change {
-            if open {
-                self.open.insert(
-                    key,
-                    OpenPanel {
-                        title,
-                        tree: Err("загрузка…".into()),
-                    },
-                );
-            } else {
-                self.open.remove(&key);
-            }
-        }
-    }
-
-    /// Floating windows for open extension panels.
-    pub fn windows(&mut self, ctx: &egui::Context) {
-        let events = &mut self.events;
-        let mut closed = Vec::new();
-        for (key, panel) in &self.open {
-            let mut open = true;
-            egui::Window::new(&panel.title)
-                .id(egui::Id::new(("wasm_panel", &key.namespace, &key.id)))
-                .open(&mut open)
-                .default_size([460.0, 520.0])
-                .resizable(true)
-                .show(ctx, |ui| {
-                    egui::ScrollArea::vertical()
-                        .drag_to_scroll(false)
-                        .auto_shrink([false, false])
-                        .show(ui, |ui| match &panel.tree {
-                            Ok(tree) => render(ui, tree, key, events, 0),
-                            Err(error) => {
-                                ui.colored_label(ui.visuals().error_fg_color, error);
-                            }
-                        });
-                });
-            if !open {
-                closed.push(key.clone());
-            }
-        }
-        for key in closed {
-            self.open.remove(&key);
+        if let Some(change) = open_change {
+            self.tab_requests.push(change);
         }
     }
 
@@ -646,14 +893,47 @@ impl WasmPanels {
                 Err(error) => format!("Ошибка перезагрузки плагинов: {error}"),
             });
         }
-        let tool_events = std::mem::take(&mut tools().borrow_mut().events);
-        let events = std::mem::take(&mut self.events);
-        for (key, action, value) in events.into_iter().chain(tool_events) {
+        let menu_actions = std::mem::take(&mut tools().borrow_mut().menu_actions);
+        for (namespace, action, pasted) in menu_actions {
+            ran = true;
+            let mut input = json!({ "action": action });
+            if let Some(text) = pasted {
+                input["clipboard"] = Value::String(text);
+            }
+            match engine.invoke(&format!("{namespace}.menu"), input) {
+                // An action may put text on the system clipboard.
+                Ok(output) => {
+                    if let Some(text) = output.get("clipboard").and_then(Value::as_str) {
+                        if text.len() <= CLIPBOARD_LIMIT {
+                            tools().borrow_mut().clipboard_out = Some(text.to_owned());
+                        }
+                    }
+                }
+                Err(error) => self.status = Some(format!("{namespace}: {error}")),
+            }
+        }
+        let events = std::mem::take(&mut tools().borrow_mut().events);
+        // Edits sent while the pointer is held (dragging a slider or a
+        // number) undo as one step, like a gizmo drag.
+        let held = POINTER_HELD.with(|held| held.replace(false));
+        if held && !events.is_empty() && !self.grouping {
+            if let Some(session) = engine.services_mut().get_mut::<ProjectSession>() {
+                session.begin_edit_group();
+                self.grouping = true;
+            }
+        }
+        for (key, action, value) in events {
             ran = true;
             if let Err(error) =
                 axiom_wasm::panel_event(engine, &key.namespace, &key.id, &action, value)
             {
                 self.status = Some(format!("{}: {error}", key.namespace));
+            }
+        }
+        if !held && self.grouping {
+            self.grouping = false;
+            if let Some(session) = engine.services_mut().get_mut::<ProjectSession>() {
+                session.end_edit_group();
             }
         }
         ran
@@ -689,6 +969,9 @@ fn push(events: &mut Vec<Event>, key: &PanelKey, action: &str, value: Value) {
 }
 
 fn render(ui: &mut egui::Ui, tree: &Ui, key: &PanelKey, events: &mut Vec<Event>, depth: usize) {
+    if depth == 0 && ui.input(|input| input.pointer.any_down()) {
+        POINTER_HELD.with(|held| held.set(true));
+    }
     if depth > MAX_DEPTH {
         ui.colored_label(ui.visuals().error_fg_color, "UI tree is too deep");
         return;
@@ -1569,6 +1852,8 @@ mod tests {
             "script_basic",
             "material_basic",
             "console_basic",
+            "edit_tools",
+            "lighting_basic",
         ] {
             let plugin = root.join("plugins").join(id);
             std::fs::create_dir_all(&plugin).unwrap();
@@ -1597,9 +1882,15 @@ mod tests {
 
         let mut panels = WasmPanels::default();
         panels.refresh(engine);
-        assert!(
-            panels.available.is_empty(),
-            "tool panels are not floating windows"
+        // Tool panels live in their tabs; only extension panels (Lighting)
+        // are offered as extra tabs.
+        assert_eq!(
+            panels
+                .available
+                .iter()
+                .map(|(key, title)| (key.namespace.as_str(), title.as_str()))
+                .collect::<Vec<_>>(),
+            [("lighting_basic", "Освещение")]
         );
         {
             let shared = tools();
@@ -1889,6 +2180,77 @@ mod tests {
         let session = engine.services().get::<ProjectSession>().unwrap();
         assert_eq!(session.console().count(), 0);
         assert!(!session.clear_on_play());
+
+        // Edit tools: menu entries with shortcuts; Duplicate copies the car
+        // with its wheel; Copy puts the clip on the clipboard and Ctrl+V
+        // pastes it back.
+        assert!(plugin_menu_entries("Правка")
+            .iter()
+            .any(|(namespace, entry)| namespace == "edit_tools"
+                && entry.action == "duplicate"
+                && entry.shortcut.as_deref() == Some("Ctrl+D")));
+        assert_eq!(plugin_context_entries().len(), 5);
+        let count = |engine: &axiom_core::Engine| {
+            engine
+                .services()
+                .get::<ProjectSession>()
+                .unwrap()
+                .project()
+                .scene
+                .nodes
+                .len()
+        };
+        let before = count(engine);
+        engine
+            .services_mut()
+            .get_mut::<ProjectSession>()
+            .unwrap()
+            .select(Some(car))
+            .unwrap();
+        run_menu_action("edit_tools", "duplicate");
+        run_menu_action("edit_tools", "copy");
+        assert!(panels.apply(engine));
+        assert_eq!(panels.status, None);
+        assert_eq!(count(engine), before + 2);
+        let clipboard = tools().borrow_mut().clipboard_out.take().expect("clip");
+        assert!(clipboard.contains("axiom_objects"));
+        queue_menu_action("edit_tools", "paste", Some(clipboard));
+        run_menu_action("edit_tools", "select_all");
+        assert!(panels.apply(engine));
+        assert_eq!(panels.status, None);
+        assert_eq!(count(engine), before + 4);
+        let session = engine.services().get::<ProjectSession>().unwrap();
+        assert_eq!(session.selection().len(), before + 4);
+
+        // Lighting: an extension panel opened as a tab gets its context
+        // and edits the project lighting.
+        let lighting = panel_tab_id(&PanelKey {
+            namespace: "lighting_basic".into(),
+            id: "lighting".into(),
+        });
+        panels.set_open_tabs([lighting]);
+        panels.refresh(engine);
+        {
+            let state = tools();
+            let state = state.borrow();
+            let text =
+                serde_json::to_string(state.panel_trees[&lighting].as_ref().unwrap()).unwrap();
+            assert!(text.contains("Солнце"), "{text}");
+        }
+        tools().borrow_mut().events.push((
+            PanelKey {
+                namespace: "lighting_basic".into(),
+                id: "lighting".into(),
+            },
+            "sun_intensity".into(),
+            json!(6.0),
+        ));
+        assert!(panels.apply(engine));
+        assert_eq!(panels.status, None);
+        let session = engine.services_mut().get_mut::<ProjectSession>().unwrap();
+        assert_eq!(session.project().visual.lighting.directional.intensity, 6.0);
+        session.undo().unwrap();
+        assert_eq!(session.project().visual.lighting.directional.intensity, 3.0);
         let _ = std::fs::remove_dir_all(&root);
     }
 

@@ -69,6 +69,29 @@ fn any_schema() -> Value {
 pub struct Panel {
     pub id: String,
     pub title: String,
+    /// Read command whose result the host passes to `ui_panel` as
+    /// `context` (panels cannot call the engine themselves). The plugin's
+    /// capabilities must allow observing it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<String>,
+}
+
+/// An editor menu item: the host shows it under `menu` (an existing menu
+/// such as "Правка", or a new top-level one), binds `shortcut`, optionally
+/// repeats it in object context menus, and calls the plugin's write command
+/// `menu` with `{action}`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct MenuEntry {
+    pub menu: String,
+    pub label: String,
+    pub action: String,
+    /// "Ctrl+D", "Ctrl+Shift+V", "F2", "Delete"…
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shortcut: Option<String>,
+    /// Also listed in the object context menu (Hierarchy, Scene).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub context: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -78,6 +101,8 @@ pub struct Description {
     pub commands: Vec<GuestCommand>,
     #[serde(default)]
     pub panels: Vec<Panel>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub menus: Vec<MenuEntry>,
 }
 
 /// Failure of an entry call. Guest errors are ordinary command failures;

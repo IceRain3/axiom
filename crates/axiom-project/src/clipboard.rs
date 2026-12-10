@@ -1,0 +1,418 @@
+//! Copy, paste and duplicate of objects with their components. A clip is a
+//! portable JSON value (tools keep it, e.g. an editor clipboard plugin) so
+//! objects can be pasted into another scene of the same asset root.
+use super::{CameraSettings, Project};
+use axiom_assets::surfaces::SurfaceMaterial;
+use axiom_core::{Error, Result};
+use axiom_game::{BodySpec, ColliderShape, CollisionFilter};
+use axiom_scene::{Node, Scene, Transform};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+
+pub const CLIP_VERSION: u32 = 1;
+const MAX_CLIP_OBJECTS: usize = 4096;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ObjectClip {
+    pub version: u32,
+    /// Parents before their children.
+    pub objects: Vec<ClipObject>,
+    /// Definitions of the named materials the objects use.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub materials: BTreeMap<String, SurfaceMaterial>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClipObject {
+    /// Id in the source scene; links children to parents inside the clip.
+    pub key: u32,
+    /// Parent key inside the clip; `None` for a copied root.
+    #[serde(default)]
+    pub parent: Option<u32>,
+    /// Source parent of a copied root (duplicates go next to the original).
+    #[serde(default)]
+    pub source_parent: Option<u32>,
+    pub name: String,
+    /// Local transform; a copied root also keeps its world transform.
+    pub transform: Transform,
+    #[serde(default)]
+    pub world: Option<Transform>,
+    #[serde(default)]
+    pub asset: Option<String>,
+    #[serde(default)]
+    pub empty: bool,
+    #[serde(default)]
+    pub camera: Option<CameraSettings>,
+    #[serde(default)]
+    pub script: Option<String>,
+    #[serde(default)]
+    pub collider: Option<ClipCollider>,
+    #[serde(default)]
+    pub material: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClipCollider {
+    pub half_extents: [f32; 3],
+    #[serde(default)]
+    pub shape: ColliderShape,
+    #[serde(default)]
+    pub collision: CollisionFilter,
+    #[serde(default)]
+    pub dynamic: bool,
+}
+
+/// Where pasted roots go.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PasteTarget {
+    /// Next to the originals (same parent, same local transform) — Duplicate.
+    Beside,
+    /// Under `parent` (`None`: scene root), keeping world transforms.
+    Under(Option<u32>),
+}
+
+impl Project {
+    /// Copy objects with their children and components. Ids under an
+    /// already copied ancestor are skipped.
+    pub fn export_objects(&self, ids: &[u32]) -> Result<ObjectClip> {
+        let exists: BTreeSet<u32> = self.scene.nodes.iter().map(|node| node.id).collect();
+        if ids.is_empty() {
+            return Err(Error("nothing to copy".into()));
+        }
+        if let Some(id) = ids.iter().find(|id| !exists.contains(id)) {
+            return Err(Error(format!("unknown object {id}")));
+        }
+        let parent_of: BTreeMap<u32, Option<u32>> = self
+            .scene
+            .nodes
+            .iter()
+            .map(|node| (node.id, node.parent))
+            .collect();
+        let chosen: BTreeSet<u32> = ids.iter().copied().collect();
+        let under_chosen = |id: u32| {
+            let mut current = parent_of.get(&id).copied().flatten();
+            while let Some(parent) = current {
+                if chosen.contains(&parent) {
+                    return true;
+                }
+                current = parent_of.get(&parent).copied().flatten();
+            }
+            false
+        };
+        let roots: Vec<u32> = self
+            .scene
+            .nodes
+            .iter()
+            .map(|node| node.id)
+            .filter(|id| chosen.contains(id) && !under_chosen(*id))
+            .collect();
+        // World transforms of the roots.
+        let mut scratch = Scene::new(self.scene.clone())?;
+        for &root in &roots {
+            scratch.reparent_preserving_world(root, None)?;
+        }
+        let worlds: BTreeMap<u32, Transform> = scratch
+            .document()
+            .nodes
+            .iter()
+            .filter(|node| roots.contains(&node.id))
+            .map(|node| (node.id, node.transform))
+            .collect();
+        let mut order = Vec::new();
+        let mut queue: std::collections::VecDeque<u32> = roots.iter().copied().collect();
+        while let Some(id) = queue.pop_front() {
+            order.push(id);
+            if order.len() > MAX_CLIP_OBJECTS {
+                return Err(Error("too many objects to copy".into()));
+            }
+            queue.extend(
+                self.scene
+                    .nodes
+                    .iter()
+                    .filter(|node| node.parent == Some(id))
+                    .map(|node| node.id),
+            );
+        }
+        let mut clip = ObjectClip {
+            version: CLIP_VERSION,
+            objects: Vec::with_capacity(order.len()),
+            materials: BTreeMap::new(),
+        };
+        for id in order {
+            let node = self
+                .scene
+                .nodes
+                .iter()
+                .find(|node| node.id == id)
+                .expect("listed node");
+            let root = roots.contains(&id);
+            let material = self.surfaces.assignments.get(&id).cloned();
+            if let Some(name) = &material {
+                if let Some(definition) = self.surfaces.materials.get(name) {
+                    clip.materials.insert(name.clone(), definition.clone());
+                }
+            }
+            clip.objects.push(ClipObject {
+                key: id,
+                parent: if root { None } else { node.parent },
+                source_parent: if root { node.parent } else { None },
+                name: node.name.clone(),
+                transform: node.transform,
+                world: worlds.get(&id).copied(),
+                asset: node.asset.clone(),
+                empty: self.empty_nodes.contains(&id),
+                camera: self.cameras.components.get(&id).copied(),
+                script: self.scripts.get(&id).cloned(),
+                collider: self.collider(id).map(|body| ClipCollider {
+                    half_extents: body.half_extents,
+                    shape: body.shape,
+                    collision: body.collision,
+                    dynamic: body.dynamic,
+                }),
+                material,
+            });
+        }
+        Ok(clip)
+    }
+
+    /// A candidate with the clip's objects added under new ids; returns the
+    /// new ids of the pasted roots. Names stay as copied (like Unity).
+    pub fn stage_paste(&self, clip: &ObjectClip, target: PasteTarget) -> Result<(Self, Vec<u32>)> {
+        if clip.version != CLIP_VERSION {
+            return Err(Error(format!("unsupported clip version {}", clip.version)));
+        }
+        if clip.objects.is_empty() || clip.objects.len() > MAX_CLIP_OBJECTS {
+            return Err(Error("the clip has no objects or too many".into()));
+        }
+        if let PasteTarget::Under(Some(parent)) = target {
+            if !self.scene.nodes.iter().any(|node| node.id == parent) {
+                return Err(Error("unknown paste parent".into()));
+            }
+        }
+        let mut candidate = self.clone();
+        let mut ids: BTreeMap<u32, u32> = BTreeMap::new();
+        let mut roots = Vec::new();
+        for object in &clip.objects {
+            let id = candidate
+                .high_id
+                .checked_add(1)
+                .ok_or_else(|| Error("node IDs exhausted".into()))?;
+            if ids.insert(object.key, id).is_some() {
+                return Err(Error("duplicate key in clip".into()));
+            }
+            candidate.high_id = id;
+            let (parent, transform) = match object.parent {
+                Some(key) => (
+                    Some(
+                        *ids.get(&key)
+                            .ok_or_else(|| Error("clip lists a child before its parent".into()))?,
+                    ),
+                    object.transform,
+                ),
+                None => {
+                    roots.push(id);
+                    // Beside the original when its parent is still here;
+                    // otherwise at the root with the copied world transform.
+                    let beside = object
+                        .source_parent
+                        .filter(|parent| self.scene.nodes.iter().any(|node| node.id == *parent));
+                    match (target, beside) {
+                        (PasteTarget::Beside, Some(parent)) => (Some(parent), object.transform),
+                        (_, _) if object.source_parent.is_none() => (None, object.transform),
+                        _ => (None, object.world.unwrap_or(object.transform)),
+                    }
+                }
+            };
+            candidate.scene.nodes.push(Node {
+                id,
+                name: object.name.clone(),
+                parent,
+                transform,
+                asset: object.asset.clone(),
+            });
+            if object.empty {
+                candidate.empty_nodes.insert(id);
+            }
+            if let Some(path) = &object.asset {
+                candidate
+                    .visual
+                    .materials
+                    .entry(path.clone())
+                    .or_insert_with(|| SurfaceMaterial::default().settings());
+            }
+            if let Some(camera) = object.camera {
+                candidate.cameras.components.insert(id, camera);
+            }
+            if let Some(path) = &object.script {
+                candidate.scripts.insert(id, path.clone());
+            }
+            if let Some(name) = &object.material {
+                if !candidate.surfaces.materials.contains_key(name) {
+                    let definition = clip
+                        .materials
+                        .get(name)
+                        .ok_or_else(|| Error(format!("clip lacks material {name}")))?;
+                    candidate
+                        .surfaces
+                        .materials
+                        .insert(name.clone(), definition.clone());
+                }
+                candidate.surfaces.assignments.insert(id, name.clone());
+            }
+        }
+        // Colliders after all nodes exist.
+        for object in &clip.objects {
+            if let Some(collider) = object.collider {
+                let id = ids[&object.key];
+                candidate = candidate.stage_collider(
+                    id,
+                    Some(BodySpec {
+                        node: id,
+                        half_extents: collider.half_extents,
+                        shape: collider.shape,
+                        collision: collider.collision,
+                        dynamic: collider.dynamic,
+                    }),
+                )?;
+            }
+        }
+        if let PasteTarget::Under(Some(parent)) = target {
+            let mut scene = Scene::new(candidate.scene.clone())?;
+            for &root in &roots {
+                scene.reparent_preserving_world(root, Some(parent))?;
+            }
+            candidate.scene = scene.document().clone();
+        }
+        candidate.validated_scene()?;
+        candidate.surfaces.validate()?;
+        Ok((candidate, roots))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axiom_scene::Document;
+
+    fn node(id: u32, parent: Option<u32>, x: f32) -> Node {
+        Node {
+            id,
+            name: format!("N{id}"),
+            parent,
+            transform: Transform {
+                translation: [x, 0.0, 0.0],
+                ..Transform::default()
+            },
+            asset: None,
+        }
+    }
+
+    fn project() -> Project {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata");
+        let scene = Scene::new(Document {
+            version: 1,
+            nodes: vec![
+                node(1, None, 10.0),
+                node(2, Some(1), 1.0),
+                node(3, None, 0.0),
+            ],
+        })
+        .unwrap();
+        let mut project = Project::from_scene(&root, &scene, None, None).unwrap();
+        project.empty_nodes.extend([1, 2, 3]);
+        project.scripts.insert(2, "Scripts/a.rhai".into());
+        project
+            .cameras
+            .components
+            .insert(3, CameraSettings::default());
+        project = project
+            .stage_collider(
+                1,
+                Some(BodySpec {
+                    node: 1,
+                    half_extents: [0.5; 3],
+                    shape: ColliderShape::Box,
+                    collision: CollisionFilter::default(),
+                    dynamic: true,
+                }),
+            )
+            .unwrap();
+        project
+    }
+
+    #[test]
+    fn duplicate_copies_subtrees_with_components_beside_the_original() {
+        let project = project();
+        // The child is under a copied parent and is copied once.
+        let clip = project.export_objects(&[1, 2]).unwrap();
+        assert_eq!(clip.objects.len(), 2);
+        let (candidate, roots) = project.stage_paste(&clip, PasteTarget::Beside).unwrap();
+        assert_eq!(roots, [4]);
+        let pasted = candidate
+            .scene
+            .nodes
+            .iter()
+            .find(|node| node.id == 5)
+            .unwrap();
+        assert_eq!(pasted.parent, Some(4));
+        assert_eq!(
+            candidate.scripts.get(&5).map(String::as_str),
+            Some("Scripts/a.rhai")
+        );
+        assert!(candidate.collider(4).unwrap().dynamic);
+        assert!(candidate.empty_nodes.contains(&4));
+        assert_eq!(candidate.high_id, 5);
+        // Clips round-trip through JSON (a tool keeps them as data).
+        let json = serde_json::to_value(&clip).unwrap();
+        assert_eq!(serde_json::from_value::<ObjectClip>(json).unwrap(), clip);
+    }
+
+    #[test]
+    fn paste_under_a_parent_keeps_the_world_position() {
+        let project = project();
+        let clip = project.export_objects(&[2]).unwrap();
+        assert_eq!(clip.objects[0].world.unwrap().translation, [11.0, 0.0, 0.0]);
+        let (candidate, roots) = project
+            .stage_paste(&clip, PasteTarget::Under(Some(3)))
+            .unwrap();
+        let pasted = candidate
+            .scene
+            .nodes
+            .iter()
+            .find(|node| node.id == roots[0])
+            .unwrap();
+        assert_eq!(pasted.parent, Some(3));
+        assert_eq!(pasted.transform.translation, [11.0, 0.0, 0.0]);
+        let (root, _) = project
+            .stage_paste(&clip, PasteTarget::Under(None))
+            .unwrap();
+        let pasted = root.scene.nodes.iter().find(|node| node.id == 4).unwrap();
+        assert_eq!(
+            (pasted.parent, pasted.transform.translation),
+            (None, [11.0, 0.0, 0.0])
+        );
+        // Cameras copy their settings; the main camera is not taken over.
+        let clip = project.export_objects(&[3]).unwrap();
+        let (candidate, roots) = project.stage_paste(&clip, PasteTarget::Beside).unwrap();
+        assert!(candidate.cameras.components.contains_key(&roots[0]));
+        assert_eq!(candidate.cameras.main, project.cameras.main);
+    }
+
+    #[test]
+    fn bad_input_is_rejected() {
+        let project = project();
+        assert!(project.export_objects(&[]).is_err());
+        assert!(project.export_objects(&[99]).is_err());
+        let mut clip = project.export_objects(&[1]).unwrap();
+        assert!(project
+            .stage_paste(&clip, PasteTarget::Under(Some(99)))
+            .is_err());
+        clip.objects.swap(0, 1);
+        assert!(project.stage_paste(&clip, PasteTarget::Beside).is_err());
+        clip.version = 9;
+        assert!(project.stage_paste(&clip, PasteTarget::Beside).is_err());
+    }
+}

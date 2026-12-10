@@ -1164,7 +1164,8 @@ pub(crate) fn tree(ui: &mut egui::Ui, tree: &Tree, key: &PanelKey, events: &mut 
     }
     let visuals = ui.visuals().clone();
     for row in tree.rows.iter().take(MAX_ITEMS) {
-        let selected = tree.selected.as_deref() == Some(row.id.as_str());
+        let selected =
+            tree.selected.as_deref() == Some(row.id.as_str()) || tree.selection.contains(&row.id);
         let height = 22.0;
         let (rect, response) = ui.allocate_exact_size(
             Vec2::new(ui.available_width().max(80.0), height),
@@ -1247,12 +1248,22 @@ pub(crate) fn tree(ui: &mut egui::Ui, tree: &Tree, key: &PanelKey, events: &mut 
         );
         if response.clicked() {
             ui.memory_mut(|memory| memory.request_focus(row_id));
-            tree_send(
-                events,
-                key,
-                &tree.id,
-                TreeAction::Select(Some(row.id.clone())),
-            );
+            let modifiers = ui.input(|input| input.modifiers);
+            let multi = !tree.selection.is_empty();
+            let action = if multi && modifiers.command {
+                TreeAction::Extend {
+                    id: row.id.clone(),
+                    range: false,
+                }
+            } else if multi && modifiers.shift {
+                TreeAction::Extend {
+                    id: row.id.clone(),
+                    range: true,
+                }
+            } else {
+                TreeAction::Select(Some(row.id.clone()))
+            };
+            tree_send(events, key, &tree.id, action);
         }
         if response.double_clicked() && row.expandable {
             tree_send(events, key, &tree.id, TreeAction::Toggle(row.id.clone()));
@@ -1270,7 +1281,18 @@ pub(crate) fn tree(ui: &mut egui::Ui, tree: &Tree, key: &PanelKey, events: &mut 
         if let Some(payload) = response.dnd_release_payload::<ItemDrag>() {
             tree_drop(events, key, tree, &payload, Some(&row.id));
         }
-        if !tree.menu.is_empty() {
+        // The Hierarchy also lists object entries of other plugins (Edit
+        // tools); right-clicking an unselected row selects it first.
+        let hierarchy = key.namespace == crate::wasm_panels::HIERARCHY_TOOL;
+        if hierarchy && response.secondary_clicked() && !selected {
+            tree_send(
+                events,
+                key,
+                &tree.id,
+                TreeAction::Select(Some(row.id.clone())),
+            );
+        }
+        if !tree.menu.is_empty() || hierarchy {
             response.context_menu(|ui| {
                 for item in &tree.menu {
                     if ui.button(&item.label).clicked() {
@@ -1284,6 +1306,13 @@ pub(crate) fn tree(ui: &mut egui::Ui, tree: &Tree, key: &PanelKey, events: &mut 
                             },
                         );
                         ui.close_menu();
+                    }
+                }
+                if hierarchy {
+                    let entries = crate::wasm_panels::plugin_context_entries();
+                    if !entries.is_empty() {
+                        ui.separator();
+                        crate::wasm_panels::menu_buttons(ui, &entries);
                     }
                 }
             });

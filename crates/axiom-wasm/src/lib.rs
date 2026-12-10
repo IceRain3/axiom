@@ -28,4 +28,6 @@ pub use manifest::{
     Capabilities, Limits, Manifest, RoleRef, ABI_VERSION, DEFAULT_FUEL, DEFAULT_MEMORY_MB,
     MANIFEST_FILE, MAX_FUEL, MAX_MEMORY_MB,
 };
-pub use runtime::{DataBlock, Description, GuestCommand, Panel, PluginData, MAX_MESSAGE_BYTES};
+pub use runtime::{
+    DataBlock, Description, GuestCommand, MenuEntry, Panel, PluginData, MAX_MESSAGE_BYTES,
+};

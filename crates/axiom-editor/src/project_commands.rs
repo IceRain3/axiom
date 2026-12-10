@@ -51,6 +51,7 @@ pub fn nodes(session: &ProjectSession) -> Value {
         "generation": session.document_generation(),
         "revision": session.revision(),
         "selected": session.selected(),
+        "selection": session.selection(),
         "nodes": nodes,
     })
 }
@@ -283,6 +284,48 @@ fn file_context(session: &ProjectSession, file: &crate::shell::FileSelection) ->
 #[serde(deny_unknown_fields)]
 struct Select {
     id: Option<u32>,
+    #[serde(default)]
+    mode: Option<crate::shell::SelectMode>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SelectMany {
+    ids: Vec<u32>,
+    #[serde(default)]
+    mode: Option<crate::shell::SelectMode>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct MaybeIds {
+    #[serde(default)]
+    ids: Option<Vec<u32>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Paste {
+    clip: axiom_project::ObjectClip,
+    /// An object id, null for the scene root, or omitted: next to the originals.
+    #[serde(default, deserialize_with = "present")]
+    parent: Option<Option<u32>>,
+}
+
+/// Tell an absent field (None) from an explicit null (Some(None)).
+fn present<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<Option<Option<u32>>, D::Error> {
+    Option::<u32>::deserialize(deserializer).map(Some)
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct DeleteObjects {
+    #[serde(default)]
+    id: Option<u32>,
+    #[serde(default)]
+    ids: Option<Vec<u32>>,
 }
 
 #[derive(Deserialize)]
@@ -751,6 +794,32 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
             Ok(Value::Null)
         },
     )?;
+    let lighting_schema = json!({"type":"object","properties":{
+        "directional":{"type":"object","properties":{"direction":{"type":"array"},"color":{"type":"array"},"intensity":{"type":"number"}}},
+        "environment":{"type":"object","properties":{"enabled":{"type":"boolean"},"intensity":{"type":"number"},"rotation_degrees":{"type":"number"}}},
+        "post":{"type":"object","properties":{"enabled":{"type":"boolean"},"bloom":{"type":"boolean"},"exposure_ev":{"type":"number"},"threshold":{"type":"number"},"strength":{"type":"number"}}},
+        "shadows":{"type":"boolean"},"local_lights":{"type":"boolean"},"normal_mapping":{"type":"boolean"}}});
+    context.read_command(
+        "lighting",
+        "Scene lighting: the sun (directional: direction toward the light, linear color 0..1, intensity 0..32), environment, post-processing (exposure, bloom), shadows, local lights and normal mapping.",
+        json!({"type":"object","additionalProperties":false}),
+        lighting_schema.clone(),
+        |services, _| {
+            serde_json::to_value(session(services)?.project().lighting_settings())
+                .map_err(|error| Error(error.to_string()))
+        },
+    )?;
+    context.command(
+        "set_lighting",
+        "Replace the scene lighting settings (all fields, as returned by lighting); validated and undoable.",
+        lighting_schema,
+        json!({"type":"null"}),
+        |services, input| {
+            let settings: axiom_project::LightingSettings = parse(input)?;
+            session_mut(services)?.set_lighting(settings)?;
+            Ok(Value::Null)
+        },
+    )?;
     context.command(
         "set_collider",
         "Add or replace an object's collider; spec is {node, half_extents, shape, collision, dynamic}.",
@@ -918,23 +987,85 @@ pub(crate) fn register(context: &mut PluginContext) -> Result<()> {
     register_history(context)?;
     register_console(context)?;
     let empty = json!({"type":"object","additionalProperties":false});
-    let id = json!({"type":"object","properties":{"id":{"type":"integer","minimum":0}},"required":["id"],"additionalProperties":false});
     context.read_command(
         "nodes",
         "Scene objects in document order with parent, name, camera flag and asset, plus the selection and the generation/revision guards.",
         empty,
-        json!({"type":"object","properties":{"generation":{"type":"integer"},"revision":{"type":"integer"},"selected":{"type":["integer","null"]},"nodes":{"type":"array"}}}),
+        json!({"type":"object","properties":{"generation":{"type":"integer"},"revision":{"type":"integer"},"selected":{"type":["integer","null"]},"selection":{"type":"array","items":{"type":"integer"}},"nodes":{"type":"array"}}}),
         |services, _| Ok(nodes(session(services)?)),
     )?;
     context.command(
         "select",
-        "Select an object by id, or clear the selection with null.",
-        json!({"type":"object","properties":{"id":{"type":["integer","null"]}},"required":["id"],"additionalProperties":false}),
+        "Select an object by id, or clear the selection with null. mode: replace (default), toggle (Ctrl+click) or add (Shift+click).",
+        json!({"type":"object","properties":{"id":{"type":["integer","null"]},"mode":{"enum":["replace","toggle","add"]}},"required":["id"],"additionalProperties":false}),
         json!({"type":"null"}),
         |services, input| {
-            let Select { id } = parse(input)?;
-            session_mut(services)?.select(id)?;
+            let Select { id, mode } = parse(input)?;
+            let session = session_mut(services)?;
+            match (id, mode) {
+                (Some(id), Some(mode)) => session.select_with(&[id], mode)?,
+                (id, _) => session.select(id)?,
+            }
             Ok(Value::Null)
+        },
+    )?;
+    context.command(
+        "select_many",
+        "Select several objects (the last is the primary). mode: replace (default), toggle or add.",
+        json!({"type":"object","properties":{"ids":{"type":"array","items":{"type":"integer"}},"mode":{"enum":["replace","toggle","add"]}},"required":["ids"],"additionalProperties":false}),
+        json!({"type":"null"}),
+        |services, input| {
+            let SelectMany { ids, mode } = parse(input)?;
+            session_mut(services)?
+                .select_with(&ids, mode.unwrap_or(crate::shell::SelectMode::Replace))?;
+            Ok(Value::Null)
+        },
+    )?;
+    context.read_command(
+        "selection",
+        "Selected object ids in selection order; primary is the last.",
+        json!({"type":"object","additionalProperties":false}),
+        json!({"type":"object","properties":{"ids":{"type":"array"},"primary":{"type":["integer","null"]}}}),
+        |services, _| {
+            let session = session(services)?;
+            Ok(json!({"ids": session.selection(), "primary": session.selected()}))
+        },
+    )?;
+    context.read_command(
+        "copy_objects",
+        "Copy objects (default: the selection) with children and components into a clip (JSON) for paste_objects.",
+        json!({"type":"object","properties":{"ids":{"type":"array","items":{"type":"integer"}}},"additionalProperties":false}),
+        json!({"type":"object"}),
+        |services, input| {
+            let MaybeIds { ids } = parse(if input.is_null() { json!({}) } else { input })?;
+            let clip = session(services)?.copy_objects(ids.as_deref())?;
+            serde_json::to_value(clip).map_err(|error| Error(error.to_string()))
+        },
+    )?;
+    context.command(
+        "paste_objects",
+        "Paste a clip from copy_objects. parent: an object id or null (scene root) keeps world positions; omitted pastes next to the originals. Returns the new ids, which become the selection.",
+        json!({"type":"object","properties":{"clip":{"type":"object"},"parent":{"type":["integer","null"]}},"required":["clip"],"additionalProperties":false}),
+        json!({"type":"object","properties":{"ids":{"type":"array"}}}),
+        |services, input| {
+            let Paste { clip, parent } = parse(input)?;
+            let target = match parent {
+                None => axiom_project::PasteTarget::Beside,
+                Some(parent) => axiom_project::PasteTarget::Under(parent),
+            };
+            let ids = session_mut(services)?.paste_objects(&clip, target)?;
+            Ok(json!({ "ids": ids }))
+        },
+    )?;
+    context.command(
+        "duplicate",
+        "Duplicate objects (default: the selection) next to the originals; the copies become the selection. Returns their ids.",
+        json!({"type":"object","properties":{"ids":{"type":"array","items":{"type":"integer"}}},"additionalProperties":false}),
+        json!({"type":"object","properties":{"ids":{"type":"array"}}}),
+        |services, input| {
+            let MaybeIds { ids } = parse(if input.is_null() { json!({}) } else { input })?;
+            let ids = session_mut(services)?.duplicate(ids.as_deref())?;
+            Ok(json!({ "ids": ids }))
         },
     )?;
     context.command(
@@ -989,22 +1120,29 @@ pub(crate) fn register(context: &mut PluginContext) -> Result<()> {
     )?;
     context.command(
         "request_delete",
-        "Ask the editor to delete an object; the person confirms in the usual dialog.",
-        id,
+        "Ask the editor to delete objects ({id} or {ids}; default: the selection); the person confirms gameplay changes in the usual dialog.",
+        json!({"type":"object","properties":{"id":{"type":"integer"},"ids":{"type":"array","items":{"type":"integer"}}},"additionalProperties":false}),
         json!({"type":"null"}),
         |services, input| {
-            let Id { id } = parse(input)?;
+            let DeleteObjects { id, ids } =
+                parse(if input.is_null() { json!({}) } else { input })?;
             let session = session_mut(services)?;
-            if !session
-                .project()
-                .scene
-                .nodes
+            let ids = match (id, ids) {
+                (Some(id), None) => vec![id],
+                (None, Some(ids)) => ids,
+                (None, None) => session.selection().to_vec(),
+                (Some(_), Some(_)) => return Err(Error("pass id or ids, not both".into())),
+            };
+            if ids.is_empty() {
+                return Err(Error("nothing to delete".into()));
+            }
+            if let Some(id) = ids
                 .iter()
-                .any(|node| node.id == id)
+                .find(|id| !session.project().scene.nodes.iter().any(|node| node.id == **id))
             {
                 return Err(Error(format!("no object {id}")));
             }
-            session.request_delete(id);
+            session.request_delete_many(ids);
             Ok(Value::Null)
         },
     )

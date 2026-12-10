@@ -18,11 +18,24 @@
       "call:project_session.open_external",
       "call:project_session.select_file"
     ],
+    "edit_tools": [
+      "call:project_session.selection",
+      "call:project_session.select_many",
+      "call:project_session.nodes",
+      "call:project_session.copy_objects",
+      "call:project_session.paste_objects",
+      "call:project_session.duplicate",
+      "call:project_session.request_delete"
+    ],
     "hierarchy_tree": [
       "call:project_session.*"
     ],
     "inspector_basic": [
       "call:project_session.*"
+    ],
+    "lighting_basic": [
+      "observe:project_session.lighting",
+      "call:project_session.set_lighting"
     ],
     "material_basic": [
       "call:project_session.material",

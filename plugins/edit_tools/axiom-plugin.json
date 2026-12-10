@@ -1,0 +1,17 @@
+{
+  "abi": 1,
+  "id": "edit_tools",
+  "name": "Edit tools",
+  "version": "0.1.0",
+  "description": "Edit menu: duplicate, copy, cut, paste (also as child) and select all objects, with Unity shortcuts and context-menu entries.",
+  "module": "plugin.wasm",
+  "capabilities": [
+    "call:project_session.selection",
+    "call:project_session.select_many",
+    "call:project_session.nodes",
+    "call:project_session.copy_objects",
+    "call:project_session.paste_objects",
+    "call:project_session.duplicate",
+    "call:project_session.request_delete"
+  ]
+}

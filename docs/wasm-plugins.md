@@ -146,7 +146,21 @@ Loading checks the command set (structural check). Behavioural tests run in a fr
 
 ## Editor panels
 
-A plugin declares panels in `describe` and implements two commands: `ui_panel` (read, returns a UI tree) and `ui_event` (write, receives `{panel, action, value}`). The tree types are `axiom_plugin_sdk::ui::Ui`: `column`, `row`, `heading`, `label`, `separator`, `button`, `checkbox`, `slider`, `number`, `text_input` (optionally live, with a placeholder), `text_area` (code mode, read-only), `color`, `select`, `hint`, `menu` (optionally full width with a search field), `breadcrumbs`, `image` (a project image), `split` (resizable two-pane layout), `assets` (asset browser), `component` (collapsible block with an icon and a ⋮ menu), `property` (label column and value widgets), `vector` (coloured X/Y/Z fields, events `{axis, value}`), `icon`, `slot` (host content), `graph` and `tree`; buttons can be `selected` or `disabled`. Extension panels open as floating windows from **Файл → Настройки → Плагины**.
+A plugin declares panels in `describe` and implements two commands: `ui_panel` (read, returns a UI tree) and `ui_event` (write, receives `{panel, action, value}`). The tree types are `axiom_plugin_sdk::ui::Ui`: `column`, `row`, `heading`, `label`, `separator`, `button`, `checkbox`, `slider`, `number`, `text_input` (optionally live, with a placeholder), `text_area` (code mode, read-only), `color`, `select`, `hint`, `menu` (optionally full width with a search field), `breadcrumbs`, `image` (a project image), `split` (resizable two-pane layout), `assets` (asset browser), `component` (collapsible block with an icon and a ⋮ menu), `property` (label column and value widgets), `vector` (coloured X/Y/Z fields, events `{axis, value}`), `icon`, `slot` (host content), `graph` and `tree`; buttons can be `selected` or `disabled`.
+
+Extension panels (plugins without a tool role) are dock tabs: open them from **Окно** or the toggles in **Файл → Настройки → Плагины**; like every tab they can be detached into their own OS window. `Description::panel_with_context(id, title, command)` names a read command whose result the host passes to `ui_panel` as `context` each frame (panels cannot call the engine themselves); the manifest must allow observing that command, or loading fails.
+
+### Menu entries and shortcuts
+
+`Description::menu(MenuEntry::new("Правка", "Дублировать", "duplicate").shortcut("Ctrl+D").in_context_menu())` adds an item to an editor menu (an existing one such as **Правка** or **Окно**, or a new top-level menu), binds the shortcut in every editor window while no text field has focus, and optionally repeats the item in object context menus (Hierarchy and Scene). Choosing it calls the plugin's write command `menu` with `{action}`. Clipboard shortcuts (Ctrl+C/X/V, also with Shift) are delivered too: a paste passes the system clipboard text as `clipboard`, and a `menu` result `{"clipboard": "<text>"}` puts text on the system clipboard (at most 4 MiB). At most 32 entries; actions are unique identifiers.
+
+### Edit tools (`edit_tools`)
+
+**Правка** and the object context menus get **Дублировать** (Ctrl+D), **Копировать** (Ctrl+C), **Вырезать** (Ctrl+X), **Вставить** (Ctrl+V, next to the originals), **Вставить как дочерний** (Ctrl+Shift+V, under the selected object, keeping world positions) and **Выделить всё** (Ctrl+A). Copies include children and components (collider, script, camera, material). The clip is also put on the system clipboard as JSON (`{"axiom_objects": ...}`), so objects can be pasted into another editor window or scene. Paste and duplicate are one undo step each; cut deletes through the usual confirmation.
+
+### Lighting window (`lighting_basic`)
+
+**Окно → Освещение** opens a dock tab with the scene's sun (direction, colour, intensity, shadows), environment (sky and reflections, intensity, rotation), post-processing (exposure, bloom threshold and strength) and quality switches (point and spot lights, normal maps), plus a reset. It reads `project_session.lighting` as its panel context and writes `set_lighting`; every change is validated, undoable and saved with the scene. The view applies lighting without reloading meshes.
 
 ### Settings → Plugins
 
@@ -181,7 +195,12 @@ The editor calls `ui_panel` with `{"panel": ..., "context": <context command res
 | `object` | read | one object: name, parent, transform, camera, collider, script, material, material names |
 | `inspect` | read | `{object, file}` for the current selection |
 | `files` | read | resources under the asset root `{root, entries: [{path, dir, size, kind}], truncated, selected, scene, dirty}`; cached for 1.5 s and refreshed after file operations |
-| `select` | write | `{"id": n}` or `{"id": null}` |
+| `select` | write | `{"id": n}` or `{"id": null}`; optional `mode`: `replace` (default), `toggle` (Ctrl+click) or `add` (Shift+click) |
+| `select_many` / `selection` | write / read | select several objects (`{ids, mode?}`, the last is the primary); read `{ids, primary}` |
+| `copy_objects` | read | clip of objects (default: the selection) with children and components |
+| `paste_objects` | write | `{clip, parent?}`: omitted pastes next to the originals, `null` at the scene root and an id under that object (world positions kept); returns `{ids}`, which become the selection |
+| `duplicate` | write | `{ids?}` (default: the selection) next to the originals; returns `{ids}` |
+| `lighting` / `set_lighting` | read / write | sun `directional {direction, color, intensity}`, `environment {enabled, intensity, rotation_degrees}`, `post {enabled, bloom, exposure_ev, threshold, strength}`, `shadows`, `local_lights`, `normal_mapping`; validated and undoable |
 | `select_file` | write | `{"path"}` of a file or folder relative to the asset root |
 | `rename` | write | `{"id", "name"}` |
 | `set_transform` | write | `{"id", "transform": {translation, rotation (radians), scale}}` |
@@ -194,7 +213,7 @@ The editor calls `ui_panel` with `{"panel": ..., "context": <context command res
 | `create_script` / `attach_script` / `write_script` | write | new script from the template, attach existing, save with a check that the file still matches `original` |
 | `add_collider` / `fit_collider` | write | add a fitted box or sphere collider; refit to the mesh |
 | `request_add` | write | opens the object catalog, optionally under `parent` |
-| `request_delete` | write | opens the usual delete confirmation; nothing is deleted without the person |
+| `request_delete` | write | `{id}`, `{ids}` or nothing (the selection); opens the usual delete confirmation; nothing is deleted without the person |
 | `create_folder` / `create_file` | write | `{parent, name, unique}`; templates `script` (.rhai), `scene` (empty .ascene) and `text`; return `{path}` |
 | `rename_file` / `move_file` / `duplicate_file` | write | rename (`name` with extension), move (`to` folder, `""` = root), copy as "name 1"; references of the open scene (scripts, meshes, textures, shaders) follow, and a change that would break the scene is undone |
 | `request_delete_file` | write | the editor asks for confirmation; files used by the open scene and the open scene itself are refused |
@@ -211,7 +230,7 @@ The same commands are available to agents through the editor's live control and 
 
 ### Tree widget
 
-`Ui::Tree` is drawn by the host like graphs: rows with depth, icons, expand arrows, selection, drag-and-drop onto rows or an optional root zone, and a context menu. Events: `"<tree>:select"`, `":toggle"`, `":move"` (`{id, parent}`), `":drop"` (`{id, source, item}`, see below), `":menu"` (`{action, id}`) and `":delete"`; parse with `ui::tree_action`.
+`Ui::Tree` is drawn by the host like graphs: rows with depth, icons, expand arrows, selection, drag-and-drop onto rows or an optional root zone, and a context menu. A tree that sets `selection` (all selected row ids; `selected` is the primary) supports multi-selection: Ctrl+click sends `":extend"` with `{id, range: false}` and Shift+click `{id, range: true}`. The Hierarchy (`hierarchy_tree`) toggles with Ctrl, selects the visible range with Shift and deletes the whole selection. Events: `"<tree>:select"`, `":toggle"`, `":move"` (`{id, parent}`), `":drop"` (`{id, source, item}`, see below), `":menu"` (`{action, id}`) and `":delete"`; parse with `ui::tree_action`.
 
 ### Inspector (Unity-style)
 

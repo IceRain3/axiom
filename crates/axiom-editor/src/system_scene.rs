@@ -307,6 +307,14 @@ struct Viewport {
     focus_game: bool,
     frame_times: std::collections::VecDeque<f32>,
     drag: Option<Drag>,
+    /// Other selected objects moved with the primary while dragging:
+    /// (id, parent world, start world).
+    group: Vec<(u32, Mat4, Mat4)>,
+    /// Lighting last pushed to the renderer.
+    lighting: Option<(
+        axiom_project::LightingSettings,
+        Vec<axiom_render::lighting::LocalLight>,
+    )>,
     hovered: Option<Handle>,
     /// The right button is held over the view: look and WASD fly.
     flying: bool,
@@ -386,6 +394,8 @@ impl Viewport {
             focus_game: false,
             frame_times: std::collections::VecDeque::new(),
             drag: None,
+            group: Vec::new(),
+            lighting: None,
             hovered: None,
             flying: false,
             rect: egui::Rect::NOTHING,
@@ -418,23 +428,9 @@ impl Viewport {
         let project = session.project();
         let scene = project.validated_scene()?;
         self.clear_assets();
-        self.renderer
-            .set_lighting(project.visual.lighting.directional)?;
-        self.renderer
-            .set_local_lights(if project.visual.local_enabled {
-                &project.visual.lighting.local
-            } else {
-                &[]
-            })?;
-        self.renderer.set_post_settings(project.visual.post)?;
-        self.renderer.set_environment(project.visual.environment)?;
-        self.renderer
-            .set_normal_mapping(project.visual.normal_mapping);
+        self.lighting = None;
+        self.apply_lighting(project)?;
         self.renderer.set_culling(project.view.culling);
-        self.renderer.set_shadows(ShadowSettings {
-            enabled: project.visual.shadows,
-            ..Default::default()
-        })?;
         let mut assets = AssetStore::default();
         for (path, settings) in &project.visual.materials {
             let id = assets.load(session.root(), Path::new(path))?;
@@ -698,6 +694,33 @@ impl Viewport {
         Ok(())
     }
 
+    /// Push lighting and post settings to the renderer when they changed.
+    fn apply_lighting(&mut self, project: &axiom_project::Project) -> Result<()> {
+        let settings = (
+            project.lighting_settings(),
+            project.visual.lighting.local.clone(),
+        );
+        if self.lighting.as_ref() == Some(&settings) {
+            return Ok(());
+        }
+        let visual = &project.visual;
+        self.renderer.set_lighting(visual.lighting.directional)?;
+        self.renderer.set_local_lights(if visual.local_enabled {
+            &visual.lighting.local
+        } else {
+            &[]
+        })?;
+        self.renderer.set_post_settings(visual.post)?;
+        self.renderer.set_environment(visual.environment)?;
+        self.renderer.set_normal_mapping(visual.normal_mapping);
+        self.renderer.set_shadows(ShadowSettings {
+            enabled: visual.shadows,
+            ..Default::default()
+        })?;
+        self.lighting = Some(settings);
+        Ok(())
+    }
+
     fn sync(&mut self, session: &ProjectSession) {
         if self.revision == Some(session.revision()) {
             return;
@@ -707,7 +730,9 @@ impl Viewport {
         self.revision = Some(session.revision());
         let content = (session.document_generation(), session.content_revision());
         let result = if self.content == Some(content) {
-            self.rebuild(session).or_else(|_| self.refresh(session))
+            self.apply_lighting(session.project())
+                .and_then(|()| self.rebuild(session))
+                .or_else(|_| self.refresh(session))
         } else {
             self.refresh(session)
         };
@@ -993,16 +1018,30 @@ impl Viewport {
             } else if let Some(pointer) = ui.input(|input| input.pointer.latest_pos()) {
                 let snapping = self.snap ^ ui.input(|input| input.modifiers.command);
                 if let Some(transform) = drag.update(view, pointer, snapping) {
-                    let name = session
-                        .project()
-                        .scene
-                        .nodes
-                        .iter()
-                        .find(|node| node.id == drag.id)
-                        .map(|node| node.name.clone());
-                    if let Some(name) = name {
-                        if let Err(error) = session.edit_node(drag.id, name, transform) {
-                            self.error = error.to_string();
+                    // The others follow the primary's world-space change.
+                    let parent = parent_world(&self.worlds, session, drag.id);
+                    let delta = transform
+                        .matrix()
+                        .ok()
+                        .map(|local| parent * local * drag.start_world().inverse());
+                    let mut edits = vec![(drag.id, transform)];
+                    if let Some(delta) = delta {
+                        for &(id, parent, start) in &self.group {
+                            edits.push((id, decompose(parent.inverse() * delta * start)));
+                        }
+                    }
+                    for (id, transform) in edits {
+                        let name = session
+                            .project()
+                            .scene
+                            .nodes
+                            .iter()
+                            .find(|node| node.id == id)
+                            .map(|node| node.name.clone());
+                        if let Some(name) = name {
+                            if let Err(error) = session.edit_node(id, name, transform) {
+                                self.error = error.to_string();
+                            }
                         }
                     }
                 }
@@ -1036,11 +1075,43 @@ impl Viewport {
                         Drag::begin(id, self.tool, handle, view, gizmo, press, start, world);
                     if self.drag.is_some() {
                         session.begin_edit_group();
+                        self.group = self.selection_group(session, id);
                     }
                 }
             }
         }
         gizmo
+    }
+
+    fn parent_world(&self, session: &ProjectSession, id: u32) -> Mat4 {
+        parent_world(&self.worlds, session, id)
+    }
+
+    /// Selected objects other than the primary that a gizmo drag carries;
+    /// objects under another selected object move with it already.
+    fn selection_group(&self, session: &ProjectSession, primary: u32) -> Vec<(u32, Mat4, Mat4)> {
+        let selection = session.selection();
+        let nodes = &session.project().scene.nodes;
+        let parent_of = |id: u32| nodes.iter().find(|node| node.id == id)?.parent;
+        let under_selected = |id: u32| {
+            let mut current = parent_of(id);
+            while let Some(parent) = current {
+                if selection.contains(&parent) {
+                    return true;
+                }
+                current = parent_of(parent);
+            }
+            false
+        };
+        if under_selected(primary) {
+            return Vec::new();
+        }
+        selection
+            .iter()
+            .copied()
+            .filter(|id| *id != primary && !under_selected(*id))
+            .filter_map(|id| Some((id, self.parent_world(session, id), *self.worlds.get(&id)?)))
+            .collect()
     }
 
     /// Axis indicator in the top-right corner; clicking an axis end looks
@@ -1168,15 +1239,30 @@ impl SceneView for Viewport {
                 );
                 Ray::from_viewport(vp, uv).and_then(|ray| ray.pick(self.objects.iter().copied()))
             });
-            let _ = session.select(selected);
+            let modifiers = ui.input(|input| input.modifiers);
+            match selected {
+                // Ctrl+click toggles, Shift+click adds (Unity).
+                Some(id) if primary && modifiers.command => {
+                    let _ = session.select_with(&[id], crate::shell::SelectMode::Toggle);
+                }
+                Some(id) if primary && modifiers.shift => {
+                    let _ = session.select_with(&[id], crate::shell::SelectMode::Add);
+                }
+                None if primary && (modifiers.command || modifiers.shift) => {}
+                Some(id) if secondary && session.selection().contains(&id) => {}
+                _ => {
+                    let _ = session.select(selected);
+                }
+            }
             if secondary {
                 self.context_target = selected;
             }
             response.request_focus();
             ui.ctx().request_repaint();
         }
+        let selection = session.selection().to_vec();
         for (id, lines) in &self.collider_lines {
-            let selected = session.selected() == Some(*id);
+            let selected = selection.contains(id);
             if selected || self.show_all_colliders {
                 let color = if selected {
                     egui::Color32::from_rgb(90, 255, 115)
@@ -1192,12 +1278,12 @@ impl SceneView for Viewport {
             }
         }
         for &(id, camera) in &self.cameras {
-            draw_camera_marker(&painter, rect, vp, camera, session.selected() == Some(id));
+            draw_camera_marker(&painter, rect, vp, camera, selection.contains(&id));
         }
-        if let Some((_, model, bounds)) = self
+        for (_, model, bounds) in self
             .objects
             .iter()
-            .find(|(id, _, _)| Some(*id) == session.selected())
+            .filter(|(id, _, _)| selection.contains(id))
         {
             draw_selection(&painter, rect, vp, *model, *bounds);
         }
@@ -1349,6 +1435,29 @@ impl SceneView for Viewport {
         };
         self.renderer.render_to(target, size, &batches, &camera)?;
         Ok(target.as_ref().expect("rendered target").view())
+    }
+}
+
+fn parent_world(worlds: &BTreeMap<u32, Mat4>, session: &ProjectSession, id: u32) -> Mat4 {
+    session
+        .project()
+        .scene
+        .nodes
+        .iter()
+        .find(|node| node.id == id)
+        .and_then(|node| node.parent)
+        .and_then(|parent| worlds.get(&parent).copied())
+        .unwrap_or(Mat4::IDENTITY)
+}
+
+/// A local matrix as a scene transform (XYZ Euler, uniform scale).
+fn decompose(local: Mat4) -> axiom_scene::Transform {
+    let (scale, rotation, translation) = local.to_scale_rotation_translation();
+    let (x, y, z) = rotation.to_euler(glam::EulerRot::XYZ);
+    axiom_scene::Transform {
+        translation: translation.to_array(),
+        rotation: [x, y, z],
+        scale: (scale.x + scale.y + scale.z) / 3.0,
     }
 }
 
