@@ -4,7 +4,7 @@ use crate::plugins::PluginSettings;
 use crate::shell::{
     PreparedDeletion, ProjectSession, UiDriver, PROJECT_ROLE, UI_REQUIREMENTS, UI_REVISION, UI_ROLE,
 };
-use crate::system_builder::{BuilderDriver, BUILDER_ROLE};
+use crate::system_builder::BUILDER_ROLE;
 use crate::system_scene::{
     PlayCommand, PlayState, SceneDriver, SceneView, ViewKind, ViewTextures, SCENE_ROLE,
 };
@@ -71,12 +71,10 @@ fn run(app: &mut Application) -> Result<()> {
     } else {
         None
     };
-    let builder = app.engine().services().get::<BuilderDriver>().copied();
     let wasm = crate::wasm_panels::WasmPanels::default();
     let mut desktop = Desktop {
         app,
         proxy,
-        builder,
         ui: Menu::default(),
         panels: Panels {
             workspace: docking::Workspace::default(),
@@ -99,14 +97,26 @@ fn run(app: &mut Application) -> Result<()> {
     desktop.error.map_or(Ok(()), Err)
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum FileMode {
-    Open,
-    Save,
+    NewProject,
+    OpenProject,
+    SaveProjectAs,
+    /// Save the never-saved scene (Ctrl+S) under a chosen name.
+    SaveScene,
 }
 
 const SCENE_FILTER: &[&str] = &["*.ascene"];
-const OPEN_FILTER: &[&str] = &["*.ascene", "*.axiom.json"];
+
+/// Window menu: Unity's tabs and shortcuts.
+const WINDOW_TABS: [(EditorTab, &str); 6] = [
+    (EditorTab::Scene, "Ctrl+1"),
+    (EditorTab::Game, "Ctrl+2"),
+    (EditorTab::Inspector, "Ctrl+3"),
+    (EditorTab::Hierarchy, "Ctrl+4"),
+    (EditorTab::Explorer, "Ctrl+5"),
+    (EditorTab::Console, "Ctrl+Shift+C"),
+];
 
 /// Only the filename changes; Project's existing JSON serializer is untouched.
 fn scene_save_path(path: &Path) -> PathBuf {
@@ -137,14 +147,18 @@ fn scene_save_path(path: &Path) -> PathBuf {
 /// Fixed initial names avoid passing project-controlled text to OS helpers.
 fn choose_project(mode: FileMode) -> Option<PathBuf> {
     match mode {
-        FileMode::Open => tinyfiledialogs::open_file_dialog(
-            "Открыть проект",
+        FileMode::NewProject => tinyfiledialogs::select_folder_dialog(
+            "Новый проект: выберите пустую папку (или создайте новую)",
             "",
-            Some((OPEN_FILTER, "AXIOM scenes (*.ascene; *.axiom.json)")),
         ),
-        FileMode::Save => tinyfiledialogs::save_file_dialog_with_filter(
-            "Сохранить проект",
-            "project.ascene",
+        FileMode::OpenProject => tinyfiledialogs::select_folder_dialog("Открыть проект", ""),
+        FileMode::SaveProjectAs => tinyfiledialogs::select_folder_dialog(
+            "Сохранить проект как: выберите пустую папку (или создайте новую)",
+            "",
+        ),
+        FileMode::SaveScene => tinyfiledialogs::save_file_dialog_with_filter(
+            "Сохранить сцену",
+            "Scene.ascene",
             SCENE_FILTER,
             "AXIOM scene (*.ascene)",
         ),
@@ -235,7 +249,6 @@ impl Menu {
         session: &mut ProjectSession,
         canvas: &mut Canvas<'_>,
         panels: &mut Panels,
-        builder: Option<BuilderDriver>,
     ) {
         // The build runs in the background; its result goes to the
         // Console (and so to the status bar).
@@ -247,12 +260,17 @@ impl Menu {
         egui::TopBottomPanel::top("main_menu").show(ctx, |ui| {
             egui::menu::bar(ui, |ui| {
                 ui.menu_button("Файл", |ui| {
-                    if ui
-                        .add(egui::Button::new("Открыть сцену…").shortcut_text("Ctrl+O"))
-                        .clicked()
-                    {
-                        ui.close_menu();
-                        self.pending_dialog = Some(FileMode::Open);
+                    for (label, shortcut, mode) in [
+                        ("Новый проект…", "Ctrl+Shift+N", FileMode::NewProject),
+                        ("Открыть проект…", "Ctrl+O", FileMode::OpenProject),
+                    ] {
+                        if ui
+                            .add(egui::Button::new(label).shortcut_text(shortcut))
+                            .clicked()
+                        {
+                            ui.close_menu();
+                            self.pending_dialog = Some(mode);
+                        }
                     }
                     if ui
                         .add(egui::Button::new("Сохранить").shortcut_text("Ctrl+S"))
@@ -262,37 +280,42 @@ impl Menu {
                         self.pending_save = true;
                     }
                     if ui
-                        .add(egui::Button::new("Сохранить как…").shortcut_text("Ctrl+Shift+S"))
+                        .add(
+                            egui::Button::new("Сохранить проект как…")
+                                .shortcut_text("Ctrl+Shift+S"),
+                        )
                         .clicked()
                     {
                         ui.close_menu();
-                        self.pending_dialog = Some(FileMode::Save);
+                        self.pending_dialog = Some(FileMode::SaveProjectAs);
                     }
-                    for (label, run) in [("Собрать проект", false), ("Собрать и запустить", true)]
+                    ui.separator();
+                    if ui
+                        .add(egui::Button::new("Настройки").shortcut_text("Ctrl+,"))
+                        .clicked()
                     {
-                        if ui
-                            .add_enabled(
-                                builder.is_some() && !session.is_building(),
-                                egui::Button::new(label),
-                            )
-                            .clicked()
-                        {
-                            if let Some(driver) = builder {
-                                match session.start_build(driver, run) {
-                                    Ok(()) => {
-                                        self.status = "Сборка проекта...".into();
-                                        ctx.request_repaint_after(Duration::from_millis(100));
-                                    }
-                                    Err(error) => self.status = format!("Ошибка сборки: {error}"),
-                                }
+                        self.settings = true;
+                        ui.close_menu();
+                    }
+                    for (label, namespace) in [
+                        ("Настройки Player Input", "project_settings"),
+                        ("Настройки Build", "build_settings"),
+                    ] {
+                        let panel = crate::wasm_panels::plugin_panel(namespace);
+                        let button = ui
+                            .add_enabled(panel.is_some(), egui::Button::new(label))
+                            .on_disabled_hover_text(format!("Плагин {namespace} не активен"));
+                        if button.clicked() {
+                            if let Some(id) = panel {
+                                panels.workspace.focus(EditorTab::Panel(id));
                             }
                             ui.close_menu();
                         }
                     }
-                    ui.separator();
-                    if ui.button("Настройки").clicked() {
-                        self.settings = true;
-                        ui.close_menu();
+                    let entries = crate::wasm_panels::plugin_menu_entries("Файл");
+                    if !entries.is_empty() {
+                        ui.separator();
+                        crate::wasm_panels::menu_buttons(ui, &entries);
                     }
                 });
                 ui.menu_button("Правка", |ui| {
@@ -317,11 +340,39 @@ impl Menu {
                         ui.separator();
                         crate::wasm_panels::menu_buttons(ui, &entries);
                     }
+                    if canvas.view.is_some() {
+                        ui.separator();
+                        let state = canvas.play_state();
+                        let play = if state == PlayState::Stopped {
+                            ("Играть", PlayCommand::Play)
+                        } else {
+                            ("Остановить", PlayCommand::Stop)
+                        };
+                        for (label, shortcut, command) in [
+                            (play.0, "Ctrl+P", play.1),
+                            ("Пауза", "Ctrl+Shift+P", PlayCommand::Pause),
+                            ("Шаг", "Ctrl+Alt+P", PlayCommand::Step),
+                        ] {
+                            let enabled = !matches!(command, PlayCommand::Step)
+                                || state != PlayState::Stopped;
+                            if ui
+                                .add_enabled(
+                                    enabled,
+                                    egui::Button::new(label).shortcut_text(shortcut),
+                                )
+                                .clicked()
+                            {
+                                self.play(session, canvas, panels, command);
+                                ui.close_menu();
+                            }
+                        }
+                    }
                 });
                 for name in crate::wasm_panels::plugin_menu_names(&[
                     "Файл",
                     "Правка",
                     "Окно",
+                    "Помощь",
                     "О программе",
                 ]) {
                     ui.menu_button(&name, |ui| {
@@ -330,20 +381,17 @@ impl Menu {
                     });
                 }
                 ui.menu_button("Окно", |ui| {
-                    for tab in [
-                        EditorTab::Scene,
-                        EditorTab::Game,
-                        EditorTab::Hierarchy,
-                        EditorTab::Inspector,
-                        EditorTab::Explorer,
-                        EditorTab::Console,
-                    ] {
-                        if ui.button(tab.title()).clicked() {
+                    for (tab, shortcut) in WINDOW_TABS {
+                        if ui
+                            .add(egui::Button::new(tab.title()).shortcut_text(shortcut))
+                            .clicked()
+                        {
                             panels.workspace.focus(tab);
                             ui.close_menu();
                         }
                     }
-                    let extensions = crate::wasm_panels::plugin_panels();
+                    let mut extensions = crate::wasm_panels::plugin_panels();
+                    extensions.sort_by(|a, b| a.1.cmp(&b.1));
                     if !extensions.is_empty() {
                         ui.separator();
                     }
@@ -359,7 +407,7 @@ impl Menu {
                         crate::wasm_panels::menu_buttons(ui, &entries);
                     }
                 });
-                ui.menu_button("О программе", |ui| {
+                ui.menu_button("Помощь", |ui| {
                     ui.label(concat!("AXIOM Engine ", env!("CARGO_PKG_VERSION")));
                     if ui.link(GITHUB).clicked() {
                         if let Err(error) = open_github() {
@@ -373,11 +421,10 @@ impl Menu {
         });
         egui::TopBottomPanel::bottom("status").show(ctx, |ui| {
             ui.horizontal(|ui| {
-                ui.label(
-                    session
-                        .path()
-                        .map_or_else(|| "Новый проект".into(), |path| path.display().to_string()),
-                );
+                ui.label(session.path().map_or_else(
+                    || "Новая сцена (не сохранена)".into(),
+                    |path| path.display().to_string(),
+                ));
                 ui.separator();
                 ui.label(&self.status);
             });
@@ -602,23 +649,44 @@ impl Menu {
         let command = egui::Modifiers::COMMAND;
         let shift = command | egui::Modifiers::SHIFT;
         let alt = command | egui::Modifiers::ALT;
-        let (save_as, save, open, step, pause, play) = ctx.input_mut(|input| {
+        let (save_as, save, open, new, settings, step, pause, play) = ctx.input_mut(|input| {
             (
                 input.consume_shortcut(&shortcut(shift, egui::Key::S)),
                 input.consume_shortcut(&shortcut(command, egui::Key::S)),
                 input.consume_shortcut(&shortcut(command, egui::Key::O)),
+                input.consume_shortcut(&shortcut(shift, egui::Key::N)),
+                input.consume_shortcut(&shortcut(command, egui::Key::Comma)),
                 input.consume_shortcut(&shortcut(alt, egui::Key::P)),
                 input.consume_shortcut(&shortcut(shift, egui::Key::P)),
                 input.consume_shortcut(&shortcut(command, egui::Key::P)),
             )
         });
         if save_as {
-            self.pending_dialog = Some(FileMode::Save);
+            self.pending_dialog = Some(FileMode::SaveProjectAs);
         } else if save {
             self.pending_save = true;
         }
         if open {
-            self.pending_dialog = Some(FileMode::Open);
+            self.pending_dialog = Some(FileMode::OpenProject);
+        }
+        if new {
+            self.pending_dialog = Some(FileMode::NewProject);
+        }
+        if settings {
+            self.settings = true;
+        }
+        let keys = [
+            (command, egui::Key::Num1),
+            (command, egui::Key::Num2),
+            (command, egui::Key::Num3),
+            (command, egui::Key::Num4),
+            (command, egui::Key::Num5),
+            (shift, egui::Key::C),
+        ];
+        for ((modifiers, key), (tab, _)) in keys.into_iter().zip(WINDOW_TABS) {
+            if ctx.input_mut(|input| input.consume_shortcut(&shortcut(modifiers, key))) {
+                panels.workspace.focus(tab);
+            }
         }
         let command = if step {
             Some(PlayCommand::Step)
@@ -922,33 +990,32 @@ impl Menu {
     }
 
     fn project_dialog(&mut self, mode: FileMode, session: &mut ProjectSession) {
+        use crate::authoring::projects;
+        if matches!(mode, FileMode::NewProject | FileMode::OpenProject)
+            && session.is_dirty()
+            && tinyfiledialogs::message_box_yes_no(
+                "Несохранённые изменения",
+                "Изменения текущей сцены не сохранены и будут потеряны. Продолжить?",
+                tinyfiledialogs::MessageBoxIcon::Warning,
+                tinyfiledialogs::YesNo::No,
+            ) == tinyfiledialogs::YesNo::No
+        {
+            self.status = "Отменено".into();
+            return;
+        }
         let Some(path) = choose_project(mode) else {
             return;
         };
         let result = match mode {
-            FileMode::Open => {
-                let root = session.root().to_path_buf();
-                match session.open(&path, &root) {
-                    Ok(()) => Ok(()),
-                    Err(error) => {
-                        // A valid document may refer to a different resource root.
-                        // Invalid JSON never prompts for a resource directory.
-                        if axiom_project::Project::load(&path).is_ok() {
-                            if let Some(root) = tinyfiledialogs::select_folder_dialog(
-                                "Выберите корневую папку ресурсов",
-                                "",
-                            ) {
-                                session.open(&path, Path::new(&root))
-                            } else {
-                                Err(error)
-                            }
-                        } else {
-                            Err(error)
-                        }
-                    }
-                }
+            FileMode::NewProject => projects::new_project(session, &path),
+            FileMode::OpenProject => {
+                let path = path.canonicalize().unwrap_or(path);
+                let folder = projects::project_folder(&path);
+                let recent = projects::Recent::load();
+                projects::open_project(session, &folder, recent.scene_of(&folder))
             }
-            FileMode::Save => {
+            FileMode::SaveProjectAs => projects::save_project_as(session, &path),
+            FileMode::SaveScene => {
                 // The dialog confirmed overwriting `path`, not a name with
                 // an added extension.
                 let target = scene_save_path(&path);
@@ -960,13 +1027,25 @@ impl Menu {
             }
         };
         self.status = match result {
-            Ok(()) => match mode {
-                FileMode::Open => "Проект открыт".into(),
-                FileMode::Save => "Проект сохранён".into(),
-            },
+            Ok(()) => {
+                remember_project(session);
+                let name = projects::project_name(&projects::project_folder(session.root()));
+                match mode {
+                    FileMode::NewProject => format!("Создан проект «{name}»"),
+                    FileMode::OpenProject => format!("Открыт проект «{name}»"),
+                    FileMode::SaveProjectAs => format!("Проект сохранён как «{name}»"),
+                    FileMode::SaveScene => "Сцена сохранена".into(),
+                }
+            }
             Err(error) => format!("Ошибка: {error}"),
         };
     }
+}
+
+/// Remember the open project and scene for File → Open Project and the
+/// next start.
+fn remember_project(session: &ProjectSession) {
+    let _ = crate::authoring::projects::Recent::load().remember(session.root(), session.path());
 }
 
 /// Whether a text field has keyboard focus (other focused widgets, such as
@@ -1364,7 +1443,6 @@ fn session_stamp(session: &ProjectSession) -> (u64, Vec<u32>, Option<PathBuf>) {
 struct Desktop<'a> {
     app: &'a mut Application,
     proxy: EventLoopProxy<UiEvent>,
-    builder: Option<BuilderDriver>,
     ui: Menu,
     panels: Panels,
     main_window: Option<NativeUiWindow>,
@@ -1718,8 +1796,11 @@ impl Desktop<'_> {
                     || "Новая сцена".into(),
                     |name| name.to_string_lossy().into_owned(),
                 );
+            let project = crate::authoring::projects::project_name(
+                &crate::authoring::projects::project_folder(session.root()),
+            );
             let title = format!(
-                "AXIOM Engine — {name}{}",
+                "AXIOM Engine — {project} — {name}{}",
                 if session.is_dirty() { " *" } else { "" }
             );
             if title != self.title {
@@ -1751,9 +1832,8 @@ impl Desktop<'_> {
             }
         } else if let Some(window) = &mut self.main_window {
             let panels = &mut self.panels;
-            let builder = self.builder;
             window.draw(self.scene.as_mut(), |ctx, canvas| {
-                ui.ui(ctx, session, canvas, panels, builder)
+                ui.ui(ctx, session, canvas, panels)
             })?;
             if let Some(mode) = ui.pending_dialog.take() {
                 let _ = self.proxy.send_event(UiEvent::ProjectDialog(mode));
@@ -1833,14 +1913,15 @@ impl ApplicationHandler<UiEvent> for Desktop<'_> {
                 let exported = crate::wasm_panels::export_data(engine);
                 let mut opened = None;
                 if let Some(session) = engine.services_mut().get_mut::<ProjectSession>() {
-                    if let (FileMode::Save, Some(data)) = (mode, exported) {
+                    let saves = matches!(mode, FileMode::SaveScene | FileMode::SaveProjectAs);
+                    if let (true, Some(data)) = (saves, exported) {
                         if let Err(error) = session.set_plugin_data(data) {
                             self.ui.status = format!("Ошибка данных плагинов: {error}");
                         }
                     }
-                    let generation = session_stamp(session);
+                    let generation = session.document_generation();
                     self.ui.project_dialog(mode, session);
-                    if mode == FileMode::Open && generation != session_stamp(session) {
+                    if generation != session.document_generation() {
                         opened = Some(session.plugin_data().clone());
                     }
                 }
@@ -1875,6 +1956,7 @@ impl ApplicationHandler<UiEvent> for Desktop<'_> {
                         match session.save() {
                             Ok(()) => {
                                 saved = true;
+                                remember_project(session);
                                 self.ui.status = "Сцена сохранена".into();
                             }
                             Err(error) => self.ui.status = format!("Ошибка сохранения: {error}"),
@@ -1884,7 +1966,7 @@ impl ApplicationHandler<UiEvent> for Desktop<'_> {
                 if dialog {
                     let _ = self
                         .proxy
-                        .send_event(UiEvent::ProjectDialog(FileMode::Save));
+                        .send_event(UiEvent::ProjectDialog(FileMode::SaveScene));
                 }
                 if exit && saved {
                     self.object_window = None;
@@ -1902,6 +1984,7 @@ impl ApplicationHandler<UiEvent> for Desktop<'_> {
                     let root = session.root().to_path_buf();
                     self.ui.status = match session.open(&path, &root) {
                         Ok(()) => {
+                            remember_project(session);
                             opened = Some(session.plugin_data().clone());
                             format!(
                                 "Открыта сцена {}",

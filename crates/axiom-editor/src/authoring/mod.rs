@@ -5,6 +5,7 @@ pub mod colliders;
 pub mod files;
 pub mod models;
 pub mod prefabs;
+pub mod projects;
 pub mod scripts;
 
 use crate::shell::ProjectSession;

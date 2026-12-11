@@ -1470,6 +1470,24 @@ impl ProjectSession {
         // Material files may have changed since the scene was saved.
         let (project, material_errors) = project.refresh_material_files(&root);
         project.validate_assets(&root)?;
+        self.replace(project, root, Some(path), material_errors)
+    }
+
+    /// Switch to a new, unsaved empty scene in the asset root `root`
+    /// (opening a project that has no scene yet).
+    pub fn open_empty(&mut self, root: &Path) -> Result<()> {
+        let root = asset_root(root)?;
+        let project = Project::from_scene(&root, &Scene::new(Document::default())?, None, None)?;
+        self.replace(project, root, None, Vec::new())
+    }
+
+    fn replace(
+        &mut self,
+        project: Project,
+        root: PathBuf,
+        path: Option<PathBuf>,
+        material_errors: Vec<String>,
+    ) -> Result<()> {
         let revision = self
             .revision
             .checked_add(1)
@@ -1481,7 +1499,7 @@ impl ProjectSession {
         *self = Self {
             project,
             root,
-            path: Some(path),
+            path,
             revision,
             document_generation,
             selection: Vec::new(),
@@ -1877,6 +1895,41 @@ pub fn run_with_wasm_plugins(
         Some(preferences),
         Some(wasm),
     )?)
+}
+
+/// Like `run_with_wasm_plugins`, opening `scene` (inside `root`) once the
+/// editor window is up, as File → Open Project does.
+pub fn run_project(
+    root: PathBuf,
+    scene: Option<PathBuf>,
+    optional: Vec<OptionalProvider<'_>>,
+    preferences: &Path,
+    wasm: &Path,
+) -> Result<()> {
+    let mut app =
+        build_with_wasm_plugins(&root, Vec::new(), optional, Some(preferences), Some(wasm))?;
+    if let (Some(scene), Some(session)) = (
+        scene,
+        app.engine_mut().services_mut().get_mut::<ProjectSession>(),
+    ) {
+        let scene = scene.canonicalize().unwrap_or(scene);
+        let relative = scene
+            .strip_prefix(&session.root)
+            .ok()
+            .map(|path| path.to_string_lossy().replace('\\', "/"));
+        if let Some(relative) = relative {
+            if let Err(error) = session.request_open(&relative) {
+                session.log(
+                    LogLevel::Warning,
+                    "editor",
+                    format!("Сцена не открыта: {error}"),
+                    None,
+                    None,
+                );
+            }
+        }
+    }
+    launch(app)
 }
 
 fn launch(mut app: Application) -> Result<()> {

@@ -29,16 +29,36 @@ Unity-style editing of the open scene:
 
 Moves are applied in the parent's space, so children keep their hierarchy. While dragging, the Inspector shows live values and a readout follows the pointer. Transform edits rebuild only the instances in the view; meshes and materials are uploaded again only when they change. Agents use `project_session.set_transform`, `undo` and `redo`.
 
+## Main menu
+
+Unity's menu bar, with each item's shortcut shown to its right (as in Office):
+
+| Menu | Items |
+| --- | --- |
+| **Файл** | **Новый проект…** (Ctrl+Shift+N), **Открыть проект…** (Ctrl+O), **Сохранить** (Ctrl+S, the open scene), **Сохранить проект как…** (Ctrl+Shift+S) — then **Настройки** (Ctrl+,: theme, zoom, plugins), **Настройки Player Input** (the `project_settings` tab: product, window, input actions), **Настройки Build** (the `build_settings` tab: Build / Build and Run) |
+| **Правка** | **Отменить** (Ctrl+Z), **Повторить** (Ctrl+Y), plugin entries (Duplicate, Copy, Cut, Paste, Select All, prefabs…), **Играть / Пауза / Шаг** (Ctrl+P, Ctrl+Shift+P, Ctrl+Alt+P) |
+| **Окно** | Scene (Ctrl+1), Game (Ctrl+2), Inspector (Ctrl+3), Hierarchy (Ctrl+4), Project (Ctrl+5), Console (Ctrl+Shift+C), then every plugin tab by name and plugin «Окно» entries; new plugin tabs appear here automatically |
+| **Помощь** | AXIOM version and the GitHub link |
+
+Plugins may add items to **Файл**, **Правка** and **Окно**, or menus of their own, with `MenuEntry::new(menu, label, action).shortcut(…)`.
+
+A **project** is a folder whose `assets/` subfolder is the resource root (a folder without `assets/` is its own root):
+
+- **Новый проект** asks for an empty folder (create one in the dialog), makes `assets/` with Scenes, Models, Materials, Scripts, Audio and Prefabs, default Project Settings named after the folder and `Scenes/Main.ascene` with a Main Camera and a Directional Light, and opens it.
+- **Открыть проект** opens the folder's last scene, else `Scenes/Main.ascene`, else its first `.ascene`, else an empty unsaved scene. Unsaved changes are confirmed first.
+- **Сохранить проект как** copies the resources to an empty folder, saves the open scene there (at the same path, or `Scenes/Main.ascene` if it was never saved) and continues in the copy.
+- The editor remembers the last 10 projects and the scene open in each (`editor.json` in `%APPDATA%\axiom` or `~/.config/axiom`, or `AXIOM_EDITOR_CONFIG`) and starts in the last one; without it, in `./assets`. The window title shows the project and the scene.
+
 ## Saving, Play mode and Console
 
 | Action | Input |
 | --- | --- |
-| Save / Save As / Open scene | **Ctrl+S** / **Ctrl+Shift+S** / **Ctrl+O**, or **Файл** |
+| Save the scene | **Ctrl+S** or **Файл → Сохранить**; a never-saved scene asks for a name |
 | Play / Stop | **▶** in the menu bar or **Ctrl+P** |
 | Pause / Step one frame | **⏸** / **⏭**, or **Ctrl+Shift+P** / **Ctrl+Alt+P** |
-| Show a tab | **Окно** menu |
+| Show a tab | **Окно** menu or its shortcut |
 
-- The window title shows the scene name and `*` while there are unsaved changes. Closing the window or opening another scene with unsaved changes asks **Сохранить / Не сохранять / Отмена**. Saving writes a temporary file next to the scene and replaces it, so a failed save never leaves a half-written file.
+- The window title shows the project, the scene name and `*` while there are unsaved changes. Closing the window or opening another scene with unsaved changes asks **Сохранить / Не сохранять / Отмена**. Saving writes a temporary file next to the scene and replaces it, so a failed save never leaves a half-written file.
 - The **Game** tab (next to Scene) shows the game through the main camera (or the project's default view); the camera follows its object and parents while playing. Play switches to it and gives it input; **Esc** releases input. Saving is refused while playing.
 - Scene and Game are separate views rendered into textures on one GPU device: put them side by side and the Scene view stays a free editor camera over the running game (navigation and selection; the gizmo is hidden because edits made during play are reverted). The game advances once per editor frame whichever tabs are visible.
 - Every tab — Scene, Game, Hierarchy, Inspector, Project, Console — can live in its own OS window: drag its tab out of the editor or use **Открыть в отдельном окне** in the tab's context menu; drag the window's title strip back into the editor or close the window to dock it again. **Окно** brings a detached tab's window to the front.

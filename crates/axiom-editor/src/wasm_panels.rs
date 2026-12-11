@@ -269,6 +269,17 @@ pub(crate) fn plugin_panels() -> Vec<(u16, String)> {
         .collect()
 }
 
+/// The tab id of a plugin's (first) extension panel, by plugin id.
+pub(crate) fn plugin_panel(namespace: &str) -> Option<u16> {
+    let shared = tools();
+    let state = shared.borrow();
+    state
+        .panels
+        .iter()
+        .find(|(_, (key, _))| key.namespace == namespace)
+        .map(|(id, _)| *id)
+}
+
 /// An extension panel in a dock tab or its own window.
 pub(crate) fn panel_tab(ui: &mut egui::Ui, id: u16) {
     let (key, tree) = {
