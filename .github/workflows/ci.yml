@@ -70,6 +70,7 @@ jobs:
           Copy-Item (Join-Path $source "target/release/$binary") (Join-Path $package $binary)
           Copy-Item (Join-Path $source "assets/Templates/orb-run-scripted.ascene") (Join-Path $package "project.ascene")
           Copy-Item -Recurse (Join-Path $source "assets/Scripts") (Join-Path $package "assets/Scripts")
+          Copy-Item -Recurse (Join-Path $source "assets/Audio") (Join-Path $package "assets/Audio")
           Push-Location $package
           try {
             & (Join-Path $package $binary) --verify
