@@ -1,6 +1,7 @@
 //! Instantiate an authoring scene into a headless, fixed-step game world.
 #![forbid(unsafe_code)]
 
+pub mod animators;
 #[cfg(feature = "audio")]
 pub mod audio;
 pub mod behaviors;
@@ -12,6 +13,8 @@ pub mod probe;
 pub mod runtime;
 pub mod script;
 mod session;
+#[cfg(feature = "render")]
+pub mod skinning;
 use behaviors::{Behaviors, ScriptSource};
 use script::{Event, Program, Script};
 
@@ -194,6 +197,7 @@ impl Input {
 
 struct Object {
     node: u32,
+    name: String,
     entity: u32,
     asset: Option<String>,
     matrix: Mat4,
@@ -221,6 +225,7 @@ pub struct GameSetup<'a> {
     entities: &'a BTreeMap<u32, u32>,
     scene: &'a Scene,
     animation: &'a mut Option<RuntimePose>,
+    animators: &'a mut animators::SceneAnimators,
     contacts: &'a mut Option<ContactTracker>,
     native_mode: bool,
     native_logic: &'a mut Option<NativeLogic>,
@@ -304,6 +309,20 @@ impl GameSetup<'_> {
         }
         pose.play()?;
         *self.animation = Some(pose);
+        Ok(())
+    }
+
+    /// Install Animator components with their loaded clips. Animated bones
+    /// move with their parents; physics bodies keep their simulated pose.
+    pub fn set_animators(
+        &mut self,
+        components: &BTreeMap<u32, animators::AnimatorSettings>,
+        clips: &BTreeMap<String, axiom_animation::model::ModelClip>,
+    ) -> Result<()> {
+        if !self.animators.is_empty() {
+            return Err(Error("Animators are already installed".into()));
+        }
+        *self.animators = animators::SceneAnimators::new(self.scene.document(), components, clips)?;
         Ok(())
     }
 
@@ -420,6 +439,9 @@ pub struct Game {
     script: Option<Script>,
     behaviors: Option<Behaviors>,
     animation: Option<RuntimePose>,
+    animators: animators::SceneAnimators,
+    /// Animated local matrix of each object (index-aligned with objects).
+    animated: Vec<Option<Mat4>>,
     contacts: Option<ContactTracker>,
 }
 
@@ -513,6 +535,7 @@ impl Game {
             }
             objects.push(Object {
                 node: node.id,
+                name: node.name.clone(),
                 entity,
                 asset: node.asset.clone(),
                 matrix: *matrix,
@@ -540,6 +563,7 @@ impl Game {
             entities[&rules.player]
         };
         let mut animation = None;
+        let mut animators = animators::SceneAnimators::default();
         let mut contacts = None;
         let mut native_logic = None;
         let mut render_proxies = BTreeSet::new();
@@ -549,6 +573,7 @@ impl Game {
             entities: &entities,
             scene,
             animation: &mut animation,
+            animators: &mut animators,
             contacts: &mut contacts,
             native_mode,
             native_logic: &mut native_logic,
@@ -581,7 +606,8 @@ impl Game {
         }
         let body_entities = specs.keys().map(|node| entities[node]).collect();
         let checkpoint = world.checkpoint()?;
-        Ok(Self {
+        let animated = vec![None; objects.len()];
+        let mut game = Self {
             world,
             objects,
             entities,
@@ -598,7 +624,37 @@ impl Game {
             script,
             behaviors,
             animation,
+            animators,
+            animated,
             contacts,
+        };
+        game.refresh_animated();
+        Ok(game)
+    }
+
+    /// Copy the Animators' local matrices onto their objects.
+    fn refresh_animated(&mut self) {
+        if self.animators.is_empty() {
+            return;
+        }
+        for (slot, object) in self.animated.iter_mut().zip(&self.objects) {
+            *slot = self.animators.local(object.node);
+        }
+    }
+
+    /// Playback state of the Animator on `node`.
+    pub fn animator_status(&self, node: u32) -> Option<animators::AnimatorStatus> {
+        self.animators.status(node)
+    }
+
+    /// Authored objects as (id, parent, name), for binding skinned meshes.
+    pub fn hierarchy(&self) -> impl Iterator<Item = (u32, Option<u32>, &str)> {
+        self.objects.iter().map(|object| {
+            (
+                object.node,
+                object.parent.map(|parent| self.objects[parent].node),
+                object.name.as_str(),
+            )
         })
     }
 
@@ -768,6 +824,8 @@ impl Game {
         if let Some(animation) = &mut self.animation {
             animation.reset()?;
         }
+        self.animators.restart();
+        self.refresh_animated();
         self.world.rollback(self.checkpoint)?;
         if let Some(behaviors) = &mut self.behaviors {
             behaviors.reset();
@@ -855,6 +913,10 @@ impl Game {
         if let Some(animation) = &mut self.animation {
             animation.advance(FIXED_DT as f32)?;
         }
+        if !self.animators.is_empty() {
+            self.animators.advance(FIXED_DT as f32);
+            self.refresh_animated();
+        }
         if !self.native_mode {
             let direction = direction * 5.0;
             let body = self
@@ -874,6 +936,13 @@ impl Game {
                 direction,
                 input,
             )?;
+            let requests = behaviors.drain_animations();
+            if !requests.is_empty() {
+                for request in &requests {
+                    self.animators.apply(request);
+                }
+                self.refresh_animated();
+            }
         }
         self.carry_static_children()?;
         self.world.step(1)?;
@@ -961,7 +1030,7 @@ impl Game {
                 let matrix = self
                     .driven_matrix(index, bodies.get(object.entity))
                     .unwrap_or_else(|| match object.parent.and_then(|parent| worlds[parent]) {
-                        Some(parent) => parent * object.local,
+                        Some(parent) => parent * self.animated[index].unwrap_or(object.local),
                         None => object.matrix,
                     });
                 worlds[index] = Some(matrix);
@@ -1430,6 +1499,90 @@ mod tests {
         );
         assert!(run("fn update(ctx) { ctx.emit_particles = 5000; ctx }").is_err());
         assert!(run("fn update(ctx) { ctx.emit_particles = \"x\"; ctx }").is_err());
+    }
+
+    #[test]
+    fn animators_move_bones_children_follow_and_scripts_switch_clips() {
+        use axiom_animation::model::{Channel, ModelClip, Property};
+        let node = |id: u32, name: &str, parent: Option<u32>, x: f32| Node {
+            id,
+            name: name.into(),
+            parent,
+            transform: Transform {
+                translation: [x, 0.0, 0.0],
+                ..Transform::default()
+            },
+            asset: None,
+        };
+        let scene = Scene::new(Document {
+            version: 1,
+            nodes: vec![
+                node(1, "Hero", None, 3.0),
+                node(2, "Hips", Some(1), 0.0),
+                node(3, "Sword", Some(2), 1.0),
+            ],
+        })
+        .unwrap();
+        let clip = |name: &str, z: f32| ModelClip {
+            version: 1,
+            name: name.into(),
+            duration: 1.0,
+            channels: vec![Channel {
+                path: "Hips".into(),
+                property: Property::Translation,
+                interpolation: axiom_animation::Interpolation::Linear,
+                times: vec![0.0, 1.0],
+                values: vec![[0.0; 4], [0.0, 0.0, z, 0.0]],
+            }],
+        };
+        let clips = BTreeMap::from([
+            ("a.aanim".to_owned(), clip("Idle", 0.0)),
+            ("b.aanim".to_owned(), clip("Run", 2.0)),
+        ]);
+        let components = BTreeMap::from([(
+            1,
+            animators::AnimatorSettings {
+                clips: vec!["a.aanim".into(), "b.aanim".into()],
+                ..Default::default()
+            },
+        )]);
+        let script = ScriptSource {
+            node: 1,
+            path: "Scripts/hero.rhai".into(),
+            source: "fn update(ctx) { if ctx.time > 0.2 { ctx.play_animation = \"Run\"; } ctx }"
+                .into(),
+        };
+        let mut game = Game::with_setup(&scene, &Rules::physics_only(Vec::new()), |setup| {
+            setup.set_animators(&components, &clips)?;
+            setup.set_behaviors(std::slice::from_ref(&script))
+        })
+        .unwrap();
+        for _ in 0..40 {
+            game.step(Input::default()).unwrap();
+        }
+        let status = game.animator_status(1).unwrap();
+        assert_eq!(status.clip.as_deref(), Some("Run"));
+        // The sword under the animated hips moves with them.
+        let sword = game.node_world(3).unwrap().w_axis;
+        let expected = 2.0 * status.time;
+        assert!((sword.x - 4.0).abs() < 1e-4, "{sword:?}");
+        assert!((sword.z - expected).abs() < 0.05, "{sword:?} vs {expected}");
+        game.reset().unwrap();
+        assert_eq!(
+            game.animator_status(1).unwrap().clip.as_deref(),
+            Some("Idle")
+        );
+        assert!(game.node_world(3).unwrap().w_axis.z.abs() < 1e-5);
+        let bad = ScriptSource {
+            source: "fn update(ctx) { ctx.play_animation = 5; ctx }".into(),
+            ..script
+        };
+        let mut game = Game::with_setup(&scene, &Rules::physics_only(Vec::new()), |setup| {
+            setup.set_animators(&components, &clips)?;
+            setup.set_behaviors(std::slice::from_ref(&bad))
+        })
+        .unwrap();
+        assert!(game.step(Input::default()).is_err());
     }
 
     #[test]

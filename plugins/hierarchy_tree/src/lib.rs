@@ -26,6 +26,9 @@ struct Node {
     /// Has a Particle System.
     #[serde(default)]
     particles: bool,
+    /// Has an Animator.
+    #[serde(default)]
+    animator: bool,
     #[serde(default)]
     asset: Option<String>,
     /// Prefab file of an instance root.
@@ -94,6 +97,7 @@ impl Hierarchy {
                 (None, true) => "camera",
                 (None, false) if node.audio && node.asset.is_none() => "speaker",
                 (None, false) if node.particles && node.asset.is_none() => "particles",
+                (None, false) if node.animator && node.asset.is_none() => "animator",
                 (None, false) => "object",
             };
             let mut row = TreeRow::new(node.id.to_string(), node.name.clone(), depth).icon(icon);

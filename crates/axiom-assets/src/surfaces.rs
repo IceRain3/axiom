@@ -257,6 +257,7 @@ impl SurfaceMaterial {
                     strength: self.normal_strength,
                     flip_y: self.normal_flip_y,
                 }),
+                skin: mesh_asset.material.skin.clone(),
             },
         };
         asset.validate()?;

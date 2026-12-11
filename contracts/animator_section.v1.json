@@ -1,0 +1,75 @@
+{
+  "role": "animator_section",
+  "revision": 1,
+  "description": "Inspector section for the Animator of the selected object. ui_panel receives {panel: \"section\", context: <project_session.animator result or null>}: {id, settings: {clips, clip, play_on_start, looping, speed} or null, clips: [{path, name, duration, channels} or {path, error}], available: [.aanim paths], preview: clip index or null, playing, selection}. ui_event uses project_session.set_animator, remove_animator and preview_animator. Objects without an Animator render nothing.",
+  "commands": [
+    {
+      "name": "ui_panel",
+      "access": "read"
+    },
+    {
+      "name": "ui_event",
+      "access": "write"
+    }
+  ],
+  "tests": [
+    {
+      "name": "renders a sample context",
+      "steps": [
+        {
+          "command": "ui_panel",
+          "input": {
+            "panel": "section",
+            "context": {
+              "generation": 1,
+              "revision": 2,
+              "id": 2,
+              "settings": {
+                "clips": ["Models/hero/anim-0.aanim", "Models/hero/anim-1.aanim"],
+                "clip": 0,
+                "play_on_start": true,
+                "looping": true,
+                "speed": 1.0
+              },
+              "clips": [
+                {"path": "Models/hero/anim-0.aanim", "name": "Idle", "duration": 2.0, "channels": 40},
+                {"path": "Models/hero/anim-1.aanim", "error": "not found"}
+              ],
+              "available": ["Models/hero/anim-0.aanim", "Models/hero/anim-1.aanim", "Models/dog/anim-0.aanim"],
+              "preview": 0,
+              "playing": false,
+              "selection": [2]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "renders without context",
+      "steps": [
+        {
+          "command": "ui_panel",
+          "input": {
+            "panel": "section",
+            "context": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "rejects unknown panels",
+      "steps": [
+        {
+          "command": "ui_panel",
+          "input": {
+            "panel": "missing",
+            "context": null
+          },
+          "expect": {
+            "ok": false
+          }
+        }
+      ]
+    }
+  ]
+}

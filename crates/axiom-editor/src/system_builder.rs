@@ -88,6 +88,12 @@ fn stage(project: &Project, root: &Path, directory: &Path) -> Result<()> {
         if let Some(normal) = &asset.material.normal_map {
             paths.insert(PathBuf::from(&normal.texture));
         }
+        if let Some(skin) = &asset.material.skin {
+            paths.insert(PathBuf::from(skin));
+        }
+    }
+    for clip in project.animators.clip_paths() {
+        paths.insert(PathBuf::from(clip));
     }
     for material in project.surfaces.materials.values() {
         paths.extend(material.dependencies().map(PathBuf::from));
@@ -308,6 +314,30 @@ mod tests {
         assert!(directory.join("assets/Scripts/orb-exit.rhai").is_file());
         std::fs::remove_dir_all(directory).unwrap();
         result.unwrap();
+    }
+
+    #[test]
+    fn package_includes_skins_and_animation_clips() {
+        let root = std::env::temp_dir().join(format!("axiom-skin-package-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("Models")).unwrap();
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/gltf/skin.gltf");
+        std::fs::copy(source, root.join("Models/skin.gltf")).unwrap();
+        let mut session = crate::shell::ProjectSession::new(&root).unwrap();
+        crate::authoring::models::import(&mut session, "Models/skin.gltf").unwrap();
+        let prefab =
+            crate::authoring::models::prefab_for(&mut session, "Models/skin.gltf").unwrap();
+        crate::authoring::prefabs::instantiate(&mut session, &prefab, None, None).unwrap();
+        let directory = root.join("package");
+        std::fs::create_dir(&directory).unwrap();
+        let result = stage(session.project(), &root, &directory);
+        let staged = [
+            directory.join("assets/Models/skin/skin-0.askin").is_file(),
+            directory.join("assets/Models/skin/anim-0.aanim").is_file(),
+        ];
+        std::fs::remove_dir_all(&root).unwrap();
+        result.unwrap();
+        assert_eq!(staged, [true, true]);
     }
 
     #[test]

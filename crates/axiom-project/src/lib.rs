@@ -1,6 +1,7 @@
 //! Versioned authoring snapshot. Asset bytes remain in an explicit host root.
 #![forbid(unsafe_code)]
 
+mod animators;
 mod audio;
 mod cameras;
 mod clipboard;
@@ -14,6 +15,7 @@ mod particles;
 mod prefab;
 mod scripts;
 mod settings;
+pub use animators::{load_clip, AnimatorSettings, Animators, MAX_ANIMATORS};
 pub use audio::{
     check_audio_path, AudioSourceSettings, AudioSources, AUDIO_EXTENSIONS, MAX_AUDIO_SOURCES,
 };
@@ -128,6 +130,8 @@ pub struct Project {
     pub audio: AudioSources,
     #[serde(default, skip_serializing_if = "Particles::is_empty")]
     pub particles: Particles,
+    #[serde(default, skip_serializing_if = "Animators::is_empty")]
+    pub animators: Animators,
     /// Prefab instance roots and their `.aprefab` files.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub prefabs: BTreeMap<u32, String>,
@@ -217,6 +221,7 @@ impl Project {
             lights: Lights::default(),
             audio: AudioSources::default(),
             particles: Particles::default(),
+            animators: Animators::default(),
             prefabs: BTreeMap::new(),
             scripts: BTreeMap::new(),
             surfaces: MaterialLibrary::default(),
@@ -288,6 +293,7 @@ impl Project {
         self.lights.validate(&scene, &self.empty_nodes)?;
         self.audio.validate(self)?;
         self.particles.validate(self)?;
+        self.animators.validate(self)?;
         self.validate_prefab_links()?;
         if self
             .lights
@@ -330,6 +336,7 @@ impl Project {
         for clip in self.audio.clips() {
             Self::audio_asset_path(root, clip)?;
         }
+        self.load_animation_clips(root)?;
         Ok(assets)
     }
 
@@ -387,6 +394,7 @@ impl Project {
         let rules = self.rules.as_ref().unwrap_or(&default_rules);
         self.validate_assets(root)?;
         let sources = self.load_script_sources(root)?;
+        let clips = self.load_animation_clips(root)?;
         GameRuntime::with_plugins(
             &self.validated_scene()?,
             rules,
@@ -406,6 +414,9 @@ impl Project {
                 }
                 if let Some(clip) = &self.animation {
                     setup.set_animation(clip.clone())?;
+                }
+                if !self.animators.is_empty() {
+                    setup.set_animators(&self.animators.components, &clips)?;
                 }
                 setup.set_behaviors(&sources)?;
                 configure(setup)?;
@@ -640,6 +651,7 @@ mod tests {
             lights: Lights::default(),
             audio: AudioSources::default(),
             particles: Particles::default(),
+            animators: Animators::default(),
             prefabs: BTreeMap::new(),
             scripts: BTreeMap::new(),
             surfaces: MaterialLibrary::default(),

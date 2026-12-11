@@ -120,6 +120,7 @@ impl Primitive {
                 tint: [1.; 4],
                 pbr: None,
                 normal_map: None,
+                skin: None,
             },
         };
         asset.validate()?;

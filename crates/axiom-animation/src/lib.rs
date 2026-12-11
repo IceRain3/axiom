@@ -5,6 +5,7 @@ mod blend;
 mod commands;
 #[cfg(feature = "gltf-skin")]
 pub mod gltf_skin;
+pub mod model;
 mod runtime;
 #[cfg(feature = "skin")]
 pub mod skin;

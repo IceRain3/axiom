@@ -25,6 +25,7 @@ members = [
     "profiler",
     "build_settings",
     "agent_chat",
+    "animator_basic",
 ]
 resolver = "2"
 

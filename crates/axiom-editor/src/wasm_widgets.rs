@@ -143,6 +143,7 @@ fn kind_color(kind: &str) -> Color32 {
         "speaker" => Color32::from_rgb(120, 200, 230),
         "rigidbody" => Color32::from_rgb(240, 150, 90),
         "particles" => Color32::from_rgb(250, 190, 90),
+        "animator" | "animation" => Color32::from_rgb(120, 210, 160),
         "keyboard" | "axis" => Color32::from_rgb(150, 200, 120),
         "window" => Color32::from_rgb(130, 170, 230),
         "prefab" => Color32::from_rgb(96, 168, 250),
@@ -377,6 +378,23 @@ pub(crate) fn paint_icon(painter: &egui::Painter, rect: Rect, kind: &str, visual
             let bar =
                 Rect::from_min_size(frame.min, Vec2::new(frame.width(), frame.height() * 0.24));
             painter.rect_filled(bar, size * 0.06, color);
+        }
+        "animator" | "animation" => {
+            // A running figure.
+            let w = r.width();
+            let at = |x: f32, y: f32| Pos2::new(r.left() + w * x, r.top() + r.height() * y);
+            painter.circle_filled(at(0.58, 0.16), w * 0.1, color);
+            for [a, b] in [
+                [(0.55, 0.3), (0.45, 0.6)],
+                [(0.45, 0.6), (0.62, 0.78)],
+                [(0.62, 0.78), (0.58, 0.96)],
+                [(0.45, 0.6), (0.3, 0.75)],
+                [(0.3, 0.75), (0.12, 0.72)],
+                [(0.53, 0.38), (0.75, 0.5)],
+                [(0.53, 0.38), (0.32, 0.36)],
+            ] {
+                painter.line_segment([at(a.0, a.1), at(b.0, b.1)], line);
+            }
         }
         "particles" => {
             // A burst of dots rising from a point.

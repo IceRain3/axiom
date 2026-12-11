@@ -1,0 +1,519 @@
+//! Animator components (Unity's Animator, simplified): an object plays
+//! imported clips (`.aanim`) on its child hierarchy. Clips address nodes by
+//! path from the Animator's object, so every placed copy of a model
+//! animates its own bones. Settings are authored data; playback runs at the
+//! fixed step without JSON or allocation per frame.
+use axiom_animation::model::{BoundClip, Clock, ModelClip, Pose, Rig, RigNode};
+use axiom_core::{Error, Result};
+use axiom_scene::Document;
+use glam::Mat4;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+pub const MAX_ANIMATORS: usize = 64;
+pub const MAX_ANIMATOR_CLIPS: usize = 64;
+pub const MAX_ANIMATION_SPEED: f32 = 10.0;
+
+fn yes() -> bool {
+    true
+}
+
+fn one() -> f32 {
+    1.0
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AnimatorSettings {
+    /// Clip files (`.aanim`) under the asset root.
+    #[serde(default)]
+    pub clips: Vec<String>,
+    /// Index of the clip played on start.
+    #[serde(default)]
+    pub clip: usize,
+    #[serde(default = "yes")]
+    pub play_on_start: bool,
+    #[serde(default = "yes")]
+    pub looping: bool,
+    #[serde(default = "one")]
+    pub speed: f32,
+}
+
+impl Default for AnimatorSettings {
+    fn default() -> Self {
+        Self {
+            clips: Vec::new(),
+            clip: 0,
+            play_on_start: true,
+            looping: true,
+            speed: 1.0,
+        }
+    }
+}
+
+/// A relative clip path inside the asset root.
+pub fn valid_clip_path(path: &str) -> bool {
+    !path.is_empty()
+        && path.len() <= 512
+        && path.to_ascii_lowercase().ends_with(".aanim")
+        && !path.starts_with(['/', '\\'])
+        && !path.contains(':')
+        && !path.split(['/', '\\']).any(|part| part == "..")
+}
+
+impl AnimatorSettings {
+    pub fn validate(&self) -> Result<()> {
+        if self.clips.len() > MAX_ANIMATOR_CLIPS {
+            return Err(Error(format!(
+                "an Animator can hold at most {MAX_ANIMATOR_CLIPS} clips"
+            )));
+        }
+        if let Some(path) = self.clips.iter().find(|path| !valid_clip_path(path)) {
+            return Err(Error(format!(
+                "animation clip {path} must be an .aanim file under the project"
+            )));
+        }
+        if self.clip >= self.clips.len().max(1) {
+            return Err(Error("the Animator's start clip is out of range".into()));
+        }
+        if !self.speed.is_finite() || self.speed.abs() > MAX_ANIMATION_SPEED {
+            return Err(Error(format!(
+                "animation speed must be within ±{MAX_ANIMATION_SPEED}"
+            )));
+        }
+        Ok(())
+    }
+}
+
+/// What a script asked its Animator to do: `ctx.play_animation = "Walk"`
+/// or `ctx.stop_animation = true`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum AnimationAction {
+    Play(String),
+    Stop,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct AnimationRequest {
+    pub node: u32,
+    pub action: AnimationAction,
+}
+
+/// Playback state of one Animator, for inspectors and agents.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct AnimatorStatus {
+    pub clip: Option<String>,
+    pub time: f32,
+    pub duration: f32,
+    pub playing: bool,
+    /// Bone channels whose node is missing (renamed or deleted).
+    pub missing: usize,
+}
+
+struct Animator {
+    root: u32,
+    rig: Rig,
+    /// Node id of each rig node.
+    nodes: Vec<u32>,
+    clips: Vec<BoundClip>,
+    settings: AnimatorSettings,
+    current: Option<usize>,
+    clock: Clock,
+    pose: Pose,
+}
+
+impl Animator {
+    fn restart(&mut self) {
+        self.current = (self.settings.play_on_start && !self.clips.is_empty())
+            .then_some(self.settings.clip.min(self.clips.len().saturating_sub(1)));
+        self.clock = Clock {
+            time: 0.0,
+            speed: self.settings.speed,
+            looping: self.settings.looping,
+            playing: self.current.is_some(),
+        };
+        self.evaluate();
+    }
+
+    fn evaluate(&mut self) {
+        let clip = self.current.and_then(|index| self.clips.get(index));
+        self.pose.evaluate(&self.rig, clip, self.clock.time);
+    }
+
+    fn play(&mut self, index: usize, restart: bool) {
+        if !restart && self.current == Some(index) && self.clock.playing {
+            return;
+        }
+        self.current = Some(index);
+        self.clock.time = if self.clock.speed < 0.0 {
+            self.clips[index].duration()
+        } else {
+            0.0
+        };
+        self.clock.playing = true;
+        self.evaluate();
+    }
+
+    fn status(&self) -> AnimatorStatus {
+        let clip = self.current.and_then(|index| self.clips.get(index));
+        AnimatorStatus {
+            clip: clip.map(|clip| clip.name().to_owned()),
+            time: self.clock.time,
+            duration: clip.map_or(0.0, BoundClip::duration),
+            playing: self.clock.playing && clip.is_some(),
+            missing: clip.map_or(0, BoundClip::missing),
+        }
+    }
+}
+
+/// The Animators of a scene, built once for a fixed hierarchy.
+#[derive(Default)]
+pub struct SceneAnimators {
+    animators: Vec<Animator>,
+    /// Animated (non-root) node → (animator, rig node).
+    lookup: BTreeMap<u32, (usize, usize)>,
+}
+
+impl SceneAnimators {
+    /// `clips` holds the loaded clip of every path the components name.
+    /// An Animator's hierarchy stops at objects with their own Animator.
+    pub fn new(
+        document: &Document,
+        components: &BTreeMap<u32, AnimatorSettings>,
+        clips: &BTreeMap<String, ModelClip>,
+    ) -> Result<Self> {
+        if components.len() > MAX_ANIMATORS {
+            return Err(Error(format!(
+                "a scene can have at most {MAX_ANIMATORS} Animators"
+            )));
+        }
+        let mut children: BTreeMap<u32, Vec<usize>> = BTreeMap::new();
+        let mut index = BTreeMap::new();
+        for (position, node) in document.nodes.iter().enumerate() {
+            index.insert(node.id, position);
+            if let Some(parent) = node.parent {
+                children.entry(parent).or_default().push(position);
+            }
+        }
+        let mut result = Self::default();
+        for (&root, settings) in components {
+            settings.validate()?;
+            let &start = index
+                .get(&root)
+                .ok_or_else(|| Error("Animator on an unknown object".into()))?;
+            let mut nodes = vec![root];
+            let mut rig = vec![RigNode {
+                name: document.nodes[start].name.clone(),
+                parent: None,
+                translation: glam::Vec3::ZERO,
+                rotation: glam::Quat::IDENTITY,
+                scale: glam::Vec3::ONE,
+            }];
+            // Breadth first: parents always precede their children.
+            let mut cursor = 0;
+            while cursor < nodes.len() {
+                let parent = nodes[cursor];
+                let nested = cursor > 0 && components.contains_key(&parent);
+                if !nested {
+                    for &child in children.get(&parent).map(Vec::as_slice).unwrap_or(&[]) {
+                        let node = &document.nodes[child];
+                        let (scale, rotation, translation) =
+                            node.transform.matrix()?.to_scale_rotation_translation();
+                        rig.push(RigNode {
+                            name: node.name.clone(),
+                            parent: Some(cursor),
+                            translation,
+                            rotation,
+                            scale,
+                        });
+                        nodes.push(node.id);
+                    }
+                }
+                cursor += 1;
+            }
+            let rig = Rig::new(rig)?;
+            let bound = settings
+                .clips
+                .iter()
+                .map(|path| {
+                    let clip = clips
+                        .get(path)
+                        .ok_or_else(|| Error(format!("animation clip {path} is not loaded")))?;
+                    BoundClip::bind(clip.clone(), &rig)
+                })
+                .collect::<Result<Vec<_>>>()?;
+            let pose = Pose::new(&rig);
+            let number = result.animators.len();
+            for (rig_index, &node) in nodes.iter().enumerate().skip(1) {
+                result.lookup.insert(node, (number, rig_index));
+            }
+            let mut animator = Animator {
+                root,
+                rig,
+                nodes,
+                clips: bound,
+                settings: settings.clone(),
+                current: None,
+                clock: Clock {
+                    time: 0.0,
+                    speed: 1.0,
+                    looping: true,
+                    playing: false,
+                },
+                pose,
+            };
+            animator.restart();
+            result.animators.push(animator);
+        }
+        Ok(result)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.animators.is_empty()
+    }
+
+    pub fn roots(&self) -> impl Iterator<Item = u32> + '_ {
+        self.animators.iter().map(|animator| animator.root)
+    }
+
+    /// Back to each Animator's start state.
+    pub fn restart(&mut self) {
+        for animator in &mut self.animators {
+            animator.restart();
+        }
+    }
+
+    /// Advance the Animators `filter` accepts by `seconds`.
+    pub fn advance_where(&mut self, seconds: f32, filter: impl Fn(u32) -> bool) {
+        for animator in &mut self.animators {
+            let Some(clip) = animator.current else {
+                continue;
+            };
+            if !animator.clock.playing || !filter(animator.root) {
+                continue;
+            }
+            let duration = animator.clips[clip].duration();
+            animator.clock.advance(seconds, duration);
+            animator.evaluate();
+        }
+    }
+
+    pub fn advance(&mut self, seconds: f32) {
+        self.advance_where(seconds, |_| true);
+    }
+
+    fn owner(&self, node: u32) -> Option<usize> {
+        self.animators
+            .iter()
+            .position(|animator| animator.root == node)
+            .or_else(|| self.lookup.get(&node).map(|&(animator, _)| animator))
+    }
+
+    /// Apply a script request to the Animator on `node` (or the one whose
+    /// hierarchy holds it). Returns false for an unknown clip or object.
+    pub fn apply(&mut self, request: &AnimationRequest) -> bool {
+        let Some(owner) = self.owner(request.node) else {
+            return false;
+        };
+        let animator = &mut self.animators[owner];
+        match &request.action {
+            AnimationAction::Play(name) => {
+                match animator.clips.iter().position(|clip| clip.name() == name) {
+                    Some(index) => {
+                        animator.play(index, false);
+                        true
+                    }
+                    None => false,
+                }
+            }
+            AnimationAction::Stop => {
+                animator.clock.playing = false;
+                true
+            }
+        }
+    }
+
+    /// Play clip `index` of the Animator on `root` from its start (editor
+    /// preview), or stop it (None).
+    pub fn preview(&mut self, root: u32, clip: Option<usize>) -> Result<()> {
+        let animator = self
+            .animators
+            .iter_mut()
+            .find(|animator| animator.root == root)
+            .ok_or_else(|| Error("the object has no Animator".into()))?;
+        match clip {
+            Some(index) if index < animator.clips.len() => animator.play(index, true),
+            Some(_) => return Err(Error("unknown animation clip".into())),
+            None => animator.restart(),
+        }
+        Ok(())
+    }
+
+    /// Jump the Animator on `root` to `time` seconds of its clip.
+    pub fn seek(&mut self, root: u32, time: f32) {
+        if let Some(animator) = self
+            .animators
+            .iter_mut()
+            .find(|animator| animator.root == root)
+        {
+            let duration = animator
+                .current
+                .and_then(|index| animator.clips.get(index))
+                .map_or(0.0, BoundClip::duration);
+            animator.clock.time = if time.is_finite() {
+                time.clamp(0.0, duration)
+            } else {
+                0.0
+            };
+            animator.evaluate();
+        }
+    }
+
+    pub fn status(&self, root: u32) -> Option<AnimatorStatus> {
+        self.animators
+            .iter()
+            .find(|animator| animator.root == root)
+            .map(Animator::status)
+    }
+
+    /// The animated local matrix of a node (relative to its parent), when
+    /// an Animator with a clip drives it.
+    pub fn local(&self, node: u32) -> Option<Mat4> {
+        let &(animator, rig) = self.lookup.get(&node)?;
+        let animator = &self.animators[animator];
+        animator.current?;
+        animator.pose.local(rig)
+    }
+
+    /// Every animated node with its local matrix.
+    pub fn locals(&self) -> impl Iterator<Item = (u32, Mat4)> + '_ {
+        self.animators
+            .iter()
+            .filter(|animator| animator.current.is_some())
+            .flat_map(|animator| {
+                animator
+                    .nodes
+                    .iter()
+                    .enumerate()
+                    .skip(1)
+                    .filter_map(|(rig, &node)| Some((node, animator.pose.local(rig)?)))
+            })
+    }
+}
+
+/// Clip names of loaded clips, by file (for inspectors).
+pub fn clip_name(clips: &BTreeMap<String, ModelClip>, path: &str) -> Option<String> {
+    clips.get(path).map(|clip| clip.name.clone())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axiom_animation::model::{Channel, Property};
+    use axiom_animation::Interpolation;
+    use axiom_scene::{Node, Transform};
+
+    fn document() -> Document {
+        let node = |id: u32, name: &str, parent: Option<u32>, x: f32| Node {
+            id,
+            name: name.into(),
+            parent,
+            transform: Transform {
+                translation: [x, 0.0, 0.0],
+                ..Transform::default()
+            },
+            asset: None,
+        };
+        Document {
+            version: 1,
+            nodes: vec![
+                node(1, "Hero", None, 5.0),
+                node(2, "Armature", Some(1), 0.0),
+                node(3, "Hips", Some(2), 0.0),
+                node(4, "Arm", Some(3), 1.0),
+            ],
+        }
+    }
+
+    fn clips() -> BTreeMap<String, ModelClip> {
+        let clip = |name: &str, angle: f32| ModelClip {
+            version: 1,
+            name: name.into(),
+            duration: 1.0,
+            channels: vec![Channel {
+                path: "Armature/Hips".into(),
+                property: Property::Rotation,
+                interpolation: Interpolation::Linear,
+                times: vec![0.0, 1.0],
+                values: vec![
+                    [0.0, 0.0, 0.0, 1.0],
+                    glam::Quat::from_rotation_z(angle).to_array(),
+                ],
+            }],
+        };
+        BTreeMap::from([
+            ("Hero/anim-0.aanim".to_owned(), clip("Wave", 1.0)),
+            ("Hero/anim-1.aanim".to_owned(), clip("Run", -1.0)),
+        ])
+    }
+
+    #[test]
+    fn animators_play_switch_stop_and_restart() {
+        let settings = AnimatorSettings {
+            clips: vec!["Hero/anim-0.aanim".into(), "Hero/anim-1.aanim".into()],
+            ..AnimatorSettings::default()
+        };
+        let components = BTreeMap::from([(1, settings.clone())]);
+        let mut animators = SceneAnimators::new(&document(), &components, &clips()).unwrap();
+        assert_eq!(animators.status(1).unwrap().clip.as_deref(), Some("Wave"));
+        assert!(animators.local(1).is_none(), "the root keeps its transform");
+        let rest = animators.local(4).unwrap();
+        assert!((rest.w_axis.x - 1.0).abs() < 1e-5);
+        animators.advance(0.5);
+        let hips = animators.local(3).unwrap();
+        assert!(hips.x_axis.y > 0.1, "Wave turns the hips: {hips:?}");
+        // Scripts switch clips by name; repeating Play does not restart.
+        let run = AnimationRequest {
+            node: 4,
+            action: AnimationAction::Play("Run".into()),
+        };
+        assert!(animators.apply(&run));
+        animators.advance(0.25);
+        assert!(animators.apply(&run));
+        let status = animators.status(1).unwrap();
+        assert_eq!(status.clip.as_deref(), Some("Run"));
+        assert!((status.time - 0.25).abs() < 1e-5);
+        assert!(animators.local(3).unwrap().x_axis.y < -0.05);
+        assert!(!animators.apply(&AnimationRequest {
+            node: 1,
+            action: AnimationAction::Play("Fly".into()),
+        }));
+        assert!(animators.apply(&AnimationRequest {
+            node: 1,
+            action: AnimationAction::Stop,
+        }));
+        animators.advance(0.25);
+        assert!((animators.status(1).unwrap().time - 0.25).abs() < 1e-5);
+        animators.restart();
+        assert_eq!(animators.status(1).unwrap().clip.as_deref(), Some("Wave"));
+        assert_eq!(animators.locals().count(), 3);
+        // Validation and missing data.
+        let mut bad = settings.clone();
+        bad.clips.push("../x.aanim".into());
+        assert!(bad.validate().is_err());
+        bad = settings.clone();
+        bad.clip = 5;
+        assert!(bad.validate().is_err());
+        bad = settings.clone();
+        bad.speed = 50.0;
+        assert!(bad.validate().is_err());
+        assert!(SceneAnimators::new(&document(), &components, &BTreeMap::new()).is_err());
+        let idle = AnimatorSettings {
+            play_on_start: false,
+            ..settings
+        };
+        let animators =
+            SceneAnimators::new(&document(), &BTreeMap::from([(1, idle)]), &clips()).unwrap();
+        assert!(animators.local(3).is_none() && !animators.status(1).unwrap().playing);
+    }
+}

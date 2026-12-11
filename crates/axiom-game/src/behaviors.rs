@@ -205,6 +205,7 @@ pub(crate) struct Behaviors {
     log: LogSink,
     sounds: std::sync::Mutex<std::collections::VecDeque<SoundRequest>>,
     particles: std::sync::Mutex<std::collections::VecDeque<ParticleRequest>>,
+    animations: std::sync::Mutex<std::collections::VecDeque<crate::animators::AnimationRequest>>,
     /// Touching pairs (triggers included) observed for `ctx.touching`,
     /// `ctx.entered` / `ctx.exited` and `on_enter` / `on_exit`.
     contacts: ContactTracker,
@@ -255,6 +256,7 @@ impl Behaviors {
             log,
             sounds: Default::default(),
             particles: Default::default(),
+            animations: Default::default(),
             contacts: ContactTracker::new(ContactConfig {
                 max_pairs: MAX_SCRIPT_CONTACTS,
                 include_nonresponding: true,
@@ -274,6 +276,14 @@ impl Behaviors {
     /// Particle requests since the last call, in order.
     pub(crate) fn drain_particles(&self) -> Vec<ParticleRequest> {
         self.particles
+            .lock()
+            .map(|mut requests| requests.drain(..).collect())
+            .unwrap_or_default()
+    }
+
+    /// Animator requests since the last call, in order.
+    pub(crate) fn drain_animations(&self) -> Vec<crate::animators::AnimationRequest> {
+        self.animations
             .lock()
             .map(|mut requests| requests.drain(..).collect())
             .unwrap_or_default()
@@ -323,6 +333,9 @@ impl Behaviors {
         self.input_tick = None;
         self.input_active.clear();
         if let Ok(mut requests) = self.particles.lock() {
+            requests.clear();
+        }
+        if let Ok(mut requests) = self.animations.lock() {
             requests.clear();
         }
         if let Ok(mut sounds) = self.sounds.lock() {
@@ -470,6 +483,11 @@ impl Behaviors {
             ctx.insert("play_particles".into(), Dynamic::from(false));
             ctx.insert("stop_particles".into(), Dynamic::from(false));
             ctx.insert("emit_particles".into(), Dynamic::from(0 as INT));
+            ctx.insert(
+                "play_animation".into(),
+                Dynamic::from(ImmutableString::new()),
+            );
+            ctx.insert("stop_animation".into(), Dynamic::from(false));
             ctx.insert("nodes".into(), Dynamic::from(positions.clone()));
             ctx.insert("state".into(), Dynamic::from(instance.state.clone()));
             ctx.insert("globals".into(), Dynamic::from(self.shared.clone()));
@@ -530,6 +548,18 @@ impl Behaviors {
                         Error("script emit_particles must be an integer 0..2000".into())
                     })? as u32,
             };
+            let stop_animation = flag("stop_animation")?;
+            let play_animation = match ctx.get("play_animation") {
+                None => String::new(),
+                Some(value) => value
+                    .clone()
+                    .try_cast::<ImmutableString>()
+                    .filter(|name| name.chars().count() <= 128)
+                    .ok_or_else(|| {
+                        Error("script play_animation must be a clip name (text)".into())
+                    })?
+                    .to_string(),
+            };
             if next_position.iter().any(|value| value.abs() > 100_000.0) {
                 return Err(Error("script position exceeds world limit".into()));
             }
@@ -567,6 +597,21 @@ impl Behaviors {
                             requests.pop_front();
                         }
                         requests.push_back(ParticleRequest { node, action });
+                    }
+                }
+            }
+            {
+                use crate::animators::{AnimationAction, AnimationRequest};
+                let actions = [
+                    stop_animation.then_some(AnimationAction::Stop),
+                    (!play_animation.is_empty()).then_some(AnimationAction::Play(play_animation)),
+                ];
+                if let Ok(mut requests) = self.animations.lock() {
+                    for action in actions.into_iter().flatten() {
+                        if requests.len() >= MAX_SOUND_REQUESTS {
+                            requests.pop_front();
+                        }
+                        requests.push_back(AnimationRequest { node, action });
                     }
                 }
             }

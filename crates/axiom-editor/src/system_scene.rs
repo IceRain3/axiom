@@ -309,6 +309,24 @@ impl Drop for Preview {
     }
 }
 
+/// A skinned object: its deformation and its own GPU copy of the mesh.
+struct SkinSlot {
+    mesh: axiom_game::skinning::SkinnedMesh,
+    handle: u32,
+    tint: [f32; 4],
+    bounds: Bounds,
+}
+
+/// An Animator clip previewed in Edit mode (the inspector's ▶).
+struct EditAnimation {
+    root: u32,
+    clip: usize,
+    revision: u64,
+    clips: BTreeMap<String, axiom_animation::model::ModelClip>,
+    animators: axiom_game::animators::SceneAnimators,
+    clock: Instant,
+}
+
 struct Viewport {
     renderer: Renderer3d,
     orbit: Orbit,
@@ -347,6 +365,13 @@ struct Viewport {
     handles: Vec<u32>,
     /// Uploaded meshes by asset path: (handle, tint, local bounds).
     meshes: BTreeMap<String, (u32, [f32; 4], Bounds)>,
+    /// Skinned objects by node.
+    skins: BTreeMap<u32, SkinSlot>,
+    /// Game tick the skins were last deformed at while playing.
+    skin_stamp: Option<(u64, u64)>,
+    edit_animation: Option<EditAnimation>,
+    /// Problems that do not stop drawing (a skin whose bones are missing).
+    notice: String,
     /// Uploaded per-material mesh variants by surface key.
     variants: BTreeMap<String, (u32, [f32; 4], Bounds)>,
     node_surfaces: BTreeMap<u32, (u32, [f32; 4], Bounds)>,
@@ -451,6 +476,10 @@ impl Viewport {
             context_target: None,
             handles: Vec::new(),
             meshes: BTreeMap::new(),
+            skins: BTreeMap::new(),
+            skin_stamp: None,
+            edit_animation: None,
+            notice: String::new(),
             variants: BTreeMap::new(),
             node_surfaces: BTreeMap::new(),
             worlds: BTreeMap::new(),
@@ -493,6 +522,8 @@ impl Viewport {
     fn clear_assets(&mut self) {
         self.clear_instances();
         self.meshes.clear();
+        self.skins.clear();
+        self.skin_stamp = None;
         self.variants.clear();
         self.content = None;
         for handle in self.handles.drain(..) {
@@ -547,6 +578,51 @@ impl Viewport {
                 .2;
             self.variants.insert(key, (handle, material.tint, bounds));
         }
+        // Skinned objects get their own deformable copy of the mesh.
+        self.notice.clear();
+        let nodes: Vec<axiom_game::skinning::SkinNode<'_>> = project
+            .scene
+            .nodes
+            .iter()
+            .map(|node| axiom_game::skinning::SkinNode {
+                id: node.id,
+                parent: node.parent,
+                name: &node.name,
+            })
+            .collect();
+        for node in &project.scene.nodes {
+            let Some(path) = node.asset.as_deref() else {
+                continue;
+            };
+            let id = assets.load(session.root(), Path::new(path))?;
+            let asset = assets.get(id)?;
+            if asset.material.skin.is_none() || project.empty_nodes.contains(&node.id) {
+                continue;
+            }
+            let Some(&(_, tint, bounds)) = self.meshes.get(path) else {
+                continue;
+            };
+            match axiom_game::skinning::SkinnedMesh::bind(session.root(), &nodes, node.id, &asset) {
+                Ok(Some(mesh)) => {
+                    let handle = self.renderer.upload_asset(&asset)?;
+                    self.handles.push(handle);
+                    if let Some(settings) = project.visual.materials.get(path) {
+                        self.renderer.set_material(handle, *settings)?;
+                    }
+                    self.skins.insert(
+                        node.id,
+                        SkinSlot {
+                            mesh,
+                            handle,
+                            tint,
+                            bounds,
+                        },
+                    );
+                }
+                Ok(None) => {}
+                Err(error) => self.notice = format!("{}: {error}", node.name),
+            }
+        }
         self.rebuild(session)
     }
 
@@ -558,7 +634,15 @@ impl Viewport {
         let scene = project.validated_scene()?;
         self.clear_instances();
         self.game_camera = project.game_camera().ok();
-        for (node, matrix) in scene.iter() {
+        // An Animator previewed in Edit mode moves its bones.
+        let animated = self
+            .edit_animation
+            .as_ref()
+            .map(|edit| animated_worlds(&scene, &edit.animators))
+            .unwrap_or_default();
+        for (node, authored) in scene.iter() {
+            let world = animated.get(&node.id).copied().unwrap_or(*authored);
+            let matrix = &world;
             self.worlds.insert(node.id, *matrix);
             if let (Some(path), Some(_)) =
                 (node.asset.as_deref(), project.surfaces.for_node(node.id))
@@ -627,7 +711,9 @@ impl Viewport {
             if project.empty_nodes.contains(&node.id) {
                 continue;
             }
-            let (handle, color, bounds) = if let Some(variant) = self.node_surfaces.get(&node.id) {
+            let (handle, color, bounds) = if let Some(slot) = self.skins.get(&node.id) {
+                (slot.handle, slot.tint, slot.bounds)
+            } else if let Some(variant) = self.node_surfaces.get(&node.id) {
                 *variant
             } else {
                 match node.asset.as_deref() {
@@ -644,6 +730,14 @@ impl Viewport {
                 color,
             });
         }
+        let worlds = &self.worlds;
+        for slot in self.skins.values_mut() {
+            if slot.mesh.deform(|id| worlds.get(&id).copied()) {
+                self.renderer
+                    .update_mesh_vertices(slot.handle, slot.mesh.vertices())?;
+            }
+        }
+        self.skin_stamp = None;
         Ok(())
     }
 
@@ -812,24 +906,42 @@ impl Viewport {
             if session.project().empty_nodes.contains(&object.node) {
                 continue;
             }
-            let (handle, tint) =
-                if let Some(&(handle, tint, _)) = self.node_surfaces.get(&object.node) {
-                    (handle, tint)
-                } else {
-                    match object.asset {
-                        Some(path) => self
-                            .meshes
-                            .get(path)
-                            .map(|&(handle, tint, _)| (handle, tint))
-                            .ok_or_else(|| Error("missing preview asset".into()))?,
-                        None => (0, [1.0; 4]),
-                    }
-                };
+            let (handle, tint) = if let Some(slot) = self.skins.get(&object.node) {
+                (slot.handle, slot.tint)
+            } else if let Some(&(handle, tint, _)) = self.node_surfaces.get(&object.node) {
+                (handle, tint)
+            } else {
+                match object.asset {
+                    Some(path) => self
+                        .meshes
+                        .get(path)
+                        .map(|&(handle, tint, _)| (handle, tint))
+                        .ok_or_else(|| Error("missing preview asset".into()))?,
+                    None => (0, [1.0; 4]),
+                }
+            };
             let color = std::array::from_fn(|i| object.tint[i] * tint[i]);
             self.batches.entry(handle).or_default().push(Instance3d {
                 model: object.matrix.to_cols_array_2d(),
                 color,
             });
+        }
+        // Skinned meshes follow their bones once per game tick.
+        let stamp = (game.reset_epoch(), game.world().tick());
+        if !self.skins.is_empty() && self.skin_stamp != Some(stamp) {
+            let inputs: Vec<u32> = self
+                .skins
+                .values()
+                .flat_map(|slot| slot.mesh.inputs())
+                .collect();
+            let worlds: BTreeMap<u32, Mat4> = game.node_worlds(inputs).into_iter().collect();
+            for slot in self.skins.values_mut() {
+                if slot.mesh.deform(|id| worlds.get(&id).copied()) {
+                    self.renderer
+                        .update_mesh_vertices(slot.handle, slot.mesh.vertices())?;
+                }
+            }
+            self.skin_stamp = Some(stamp);
         }
         for (id, matrix, _) in &mut self.objects {
             if let Some(world) = moved.get(id) {
@@ -1408,9 +1520,15 @@ impl SceneView for Viewport {
         if self.edit_particles(session) {
             ui.ctx().request_repaint();
         }
+        if self.edit_animators(session) {
+            ui.ctx().request_repaint();
+        }
         self.toolbar(ui);
         if !self.error.is_empty() {
             ui.colored_label(ui.visuals().error_fg_color, &self.error);
+        }
+        if !self.notice.is_empty() {
+            ui.colored_label(ui.visuals().warn_fg_color, &self.notice);
         }
         ui.separator();
         let (rect, response) = ui.allocate_exact_size(
@@ -1729,6 +1847,93 @@ impl Viewport {
     /// Edit mode: keep the particle systems in step with the project and
     /// simulate the selected ones (and those under a selected object), like
     /// Unity; the others stay empty. Returns whether any is running.
+    /// Play the Animator clip the inspector previews (Edit mode). Returns
+    /// whether the view changes and needs another frame.
+    fn edit_animators(&mut self, session: &ProjectSession) -> bool {
+        if self.preview.is_some() {
+            // The running game animates; the preview starts again after Stop.
+            self.edit_animation = None;
+            return false;
+        }
+        let Some((root, clip)) = session.animator_preview() else {
+            if self.edit_animation.take().is_some() {
+                if let Err(error) = self.rebuild(session) {
+                    self.error = error.to_string();
+                }
+            }
+            return false;
+        };
+        let revision = session.revision();
+        let current = self
+            .edit_animation
+            .as_ref()
+            .filter(|edit| edit.root == root && edit.clip == clip);
+        if current.is_none_or(|edit| edit.revision != revision) {
+            // (Re)build for the current hierarchy; an edit keeps the time.
+            let time = current
+                .and_then(|edit| edit.animators.status(root))
+                .map_or(0.0, |status| status.time);
+            let mut clips = self
+                .edit_animation
+                .take()
+                .map(|edit| edit.clips)
+                .unwrap_or_default();
+            let result = (|| -> Result<EditAnimation> {
+                let project = session.project();
+                let mut settings = project
+                    .animators
+                    .components
+                    .get(&root)
+                    .cloned()
+                    .ok_or_else(|| Error("the object has no Animator".into()))?;
+                // The preview loops the clip from its start.
+                settings.looping = true;
+                settings.play_on_start = false;
+                for path in &settings.clips {
+                    if !clips.contains_key(path) {
+                        clips.insert(
+                            path.clone(),
+                            axiom_project::load_clip(session.root(), path)?,
+                        );
+                    }
+                }
+                clips.retain(|path, _| settings.clips.contains(path));
+                let scene = project.validated_scene()?;
+                let mut animators = axiom_game::animators::SceneAnimators::new(
+                    scene.document(),
+                    &BTreeMap::from([(root, settings)]),
+                    &clips,
+                )?;
+                animators.preview(root, Some(clip))?;
+                animators.seek(root, time);
+                Ok(EditAnimation {
+                    root,
+                    clip,
+                    revision,
+                    clips,
+                    animators,
+                    clock: Instant::now(),
+                })
+            })();
+            match result {
+                Ok(edit) => self.edit_animation = Some(edit),
+                Err(error) => {
+                    self.notice = format!("Предпросмотр анимации: {error}");
+                    return false;
+                }
+            }
+        } else if let Some(edit) = &mut self.edit_animation {
+            let now = Instant::now();
+            let dt = now.duration_since(edit.clock).as_secs_f32().min(0.1);
+            edit.clock = now;
+            edit.animators.advance(dt);
+        }
+        if let Err(error) = self.rebuild(session) {
+            self.error = error.to_string();
+        }
+        true
+    }
+
     fn edit_particles(&mut self, session: &ProjectSession) -> bool {
         let now = Instant::now();
         let dt = now.duration_since(self.particle_clock).as_secs_f32();
@@ -1781,6 +1986,34 @@ impl Viewport {
         );
         !running.is_empty()
     }
+}
+
+/// World matrices of the nodes an Animator moves (and their children).
+fn animated_worlds(
+    scene: &axiom_scene::Scene,
+    animators: &axiom_game::animators::SceneAnimators,
+) -> BTreeMap<u32, Mat4> {
+    let mut moved: BTreeMap<u32, Mat4> = BTreeMap::new();
+    let mut all: BTreeMap<u32, Mat4> = BTreeMap::new();
+    // Parents precede their children in a scene document.
+    for (node, authored) in scene.iter() {
+        let parent = node.parent.and_then(|parent| all.get(&parent).copied());
+        let parent_moved = node
+            .parent
+            .is_some_and(|parent| moved.contains_key(&parent));
+        let world = match (animators.local(node.id), parent) {
+            (Some(local), Some(parent)) => Some(parent * local),
+            (None, Some(parent)) if parent_moved => {
+                Some(parent * node.transform.matrix().unwrap_or(Mat4::IDENTITY))
+            }
+            _ => None,
+        };
+        if let Some(world) = world {
+            moved.insert(node.id, world);
+        }
+        all.insert(node.id, world.unwrap_or(*authored));
+    }
+    moved
 }
 
 /// Particle icon at a Particle System object.

@@ -10,7 +10,7 @@ default = []
 audio = ["dep:axiom-audio"]
 device-audio = ["audio", "axiom-audio/output"]
 # GPU drawing helpers (particles) without the player window.
-render = ["dep:axiom-assets", "dep:axiom-render"]
+render = ["dep:axiom-assets", "dep:axiom-render", "axiom-animation/skin"]
 desktop = ["render", "dep:winit", "dep:pollster", "axiom-animation/skin"]
 
 gamepad = ["desktop", "dep:gilrs"]

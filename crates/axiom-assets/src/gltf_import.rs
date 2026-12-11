@@ -7,6 +7,7 @@ use axiom_core::{Error, Result};
 use axiom_scene::{Document, Node, Scene, Transform, MAX_NODES};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use glam::{EulerRot, Mat4, Vec3};
+use gltf::accessor::{DataType, Dimensions};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::fs;
@@ -25,6 +26,9 @@ fn error(message: impl Into<String>) -> Error {
 #[derive(Debug, serde::Serialize)]
 pub struct ImportReport {
     pub nodes: usize,
+    /// Skinned meshes (`skin-*.askin`) and animation clips (`anim-*.aanim`).
+    pub skins: usize,
+    pub animations: usize,
     pub asset_bundles: usize,
     pub triangles: usize,
     pub warnings: Vec<String>,
@@ -379,12 +383,18 @@ impl GltfSource {
                 tint,
                 pbr: Some(pbr),
                 normal_map,
+                skin: None,
             },
         };
         asset.validate()?;
         Ok(asset)
     }
 }
+
+/// (mesh, primitive, node whose residual is baked in, skin).
+type PrimitiveKey = (usize, usize, Option<usize>, Option<usize>);
+/// A skin file to write: (file, glTF skin, per-vertex joints and weights).
+type PendingSkin = (String, usize, Vec<([u16; 4], [f32; 4])>);
 
 struct Builder<'a> {
     root: &'a Path,
@@ -394,7 +404,13 @@ struct Builder<'a> {
     seen: BTreeSet<usize>,
     /// (mesh, primitive, node whose nonuniform scale is baked in) → path;
     /// `None` primitives map to nothing (skipped).
-    primitives: BTreeMap<(usize, usize, Option<usize>), Option<String>>,
+    primitives: BTreeMap<PrimitiveKey, Option<String>>,
+    /// glTF node index → imported node id.
+    imported: BTreeMap<usize, u32>,
+    /// Names used under each parent: node paths must be unique.
+    names: BTreeMap<Option<u32>, BTreeSet<String>>,
+    /// Skins waiting for node paths: (file, glTF skin, influences).
+    skins: Vec<PendingSkin>,
     warnings: BTreeSet<String>,
     triangles: usize,
     output_bytes: usize,
@@ -457,6 +473,17 @@ impl Builder<'_> {
             return Err(error("converted scene exceeds node limit"));
         }
         let id = self.document.nodes.len() as u32 + 1;
+        // Bones are found by path ("Armature/Hips"), so names under one
+        // parent are made unique and never contain '/'.
+        let base: String = name.replace('/', "_").chars().take(120).collect();
+        let taken = self.names.entry(parent).or_default();
+        let mut name = base.clone();
+        let mut copy = 2;
+        while taken.contains(&name) {
+            name = format!("{base} ({copy})");
+            copy += 1;
+        }
+        taken.insert(name.clone());
         self.document.nodes.push(Node {
             id,
             name,
@@ -481,10 +508,6 @@ impl Builder<'_> {
             return Err(error(
                 "glTF node graph exceeds depth limit or repeats a node",
             ));
-        }
-        if node.skin().is_some() {
-            self.warnings
-                .insert("Skinned meshes are imported in their bind pose, without bones.".into());
         }
         if node.weights().is_some() {
             self.warnings
@@ -514,17 +537,22 @@ impl Builder<'_> {
             );
         }
         let mut assets = Vec::new();
+        // A skinned mesh is posed by its bones; its node transform and any
+        // residual are not part of its vertices.
+        let skin = node.skin().map(|skin| skin.index());
+        let bake = if skin.is_some() { None } else { residual };
         if let Some(mesh) = node.mesh() {
             for primitive in mesh.primitives() {
                 let key = (
                     mesh.index(),
                     primitive.index(),
-                    residual.map(|_| node.index()),
+                    bake.map(|_| node.index()),
+                    skin,
                 );
                 let path = if let Some(path) = self.primitives.get(&key) {
                     path.clone()
                 } else {
-                    let converted = self.primitive(primitive, self.primitives.len(), residual)?;
+                    let converted = self.primitive(primitive, self.primitives.len(), bake, skin)?;
                     if converted.is_some()
                         && self.primitives.values().flatten().count() >= MAX_ASSETS
                     {
@@ -544,6 +572,7 @@ impl Builder<'_> {
             None
         };
         let id = self.push_node(name, parent, transform, single)?;
+        self.imported.insert(node.index(), id);
         for (index, asset) in assets.into_iter().enumerate() {
             self.push_node(
                 format!("Primitive {}", index + 1),
@@ -561,11 +590,13 @@ impl Builder<'_> {
 
     /// Convert one primitive, with `bake` (a residual node transform)
     /// applied to its vertices. Points and lines are skipped (`None`).
+    /// With `skin`, its bone influences are kept for a skin file.
     fn primitive(
         &mut self,
         primitive: gltf::Primitive<'_>,
         index: usize,
         bake: Option<Mat4>,
+        skin: Option<usize>,
     ) -> Result<Option<String>> {
         use gltf::mesh::Mode;
         let mode = primitive.mode();
@@ -705,6 +736,53 @@ impl Builder<'_> {
         {
             return Err(error("invalid glTF vertex data"));
         }
+        // Influences in the order the native mesh will have its vertices:
+        // first use in the index list (unused vertices are dropped).
+        let bones_valid = shaped(
+            primitive.get(&gltf::Semantic::Joints(0)),
+            Dimensions::Vec4,
+            &[DataType::U8, DataType::U16],
+        ) && shaped(
+            primitive.get(&gltf::Semantic::Weights(0)),
+            Dimensions::Vec4,
+            &[DataType::F32, DataType::U8, DataType::U16],
+        );
+        let influences = match skin {
+            Some(_) if !bones_valid => {
+                self.warnings
+                    .insert("Skinned primitives with malformed bone data are static.".into());
+                None
+            }
+            Some(_) => match (reader.read_joints(0), reader.read_weights(0)) {
+                (Some(joints), Some(weights)) => {
+                    let joints: Vec<[u16; 4]> = joints.into_u16().collect();
+                    let weights: Vec<[f32; 4]> = weights.into_f32().collect();
+                    if joints.len() == positions.len() && weights.len() == positions.len() {
+                        let mut seen = vec![false; positions.len()];
+                        let mut order = Vec::new();
+                        for &vertex in &indices {
+                            let vertex = vertex as usize;
+                            if !seen[vertex] {
+                                seen[vertex] = true;
+                                order.push((joints[vertex], weights[vertex]));
+                            }
+                        }
+                        Some(order)
+                    } else {
+                        self.warnings.insert(
+                            "Skinned primitives with mismatched bone data are static.".into(),
+                        );
+                        None
+                    }
+                }
+                _ => {
+                    self.warnings
+                        .insert("Skinned primitives without JOINTS_0/WEIGHTS_0 are static.".into());
+                    None
+                }
+            },
+            None => None,
+        };
         // Native OBJ importer flips V; invert here to preserve glTF's UV origin.
         let mut obj = String::new();
         for [x, y, z] in positions {
@@ -785,12 +863,21 @@ impl Builder<'_> {
                 1.0
             }
         });
+        let skin_file = match (skin, influences) {
+            (Some(skin), Some(influences)) => {
+                let file = format!("skin-{index}.askin");
+                self.skins.push((file.clone(), skin, influences));
+                Some(file)
+            }
+            _ => None,
+        };
         let manifest = Manifest {
             mesh,
             texture,
             tint,
             pbr: Some(pbr_values),
             normal_map,
+            skin: skin_file,
         };
         let path = format!("material-{index}.json");
         self.insert(
@@ -872,6 +959,279 @@ fn smooth_normals(positions: &[[f32; 3]], indices: &[u32]) -> Vec<[f32; 3]> {
         .collect()
 }
 
+/// Path of every imported node from the model root ("Armature/Hips").
+fn node_paths(document: &Document) -> BTreeMap<u32, String> {
+    let mut paths: BTreeMap<u32, String> = BTreeMap::new();
+    // Parents are pushed before their children.
+    for node in &document.nodes {
+        let path = match node.parent.and_then(|parent| paths.get(&parent)) {
+            Some(parent) => format!("{parent}/{}", node.name),
+            None => node.name.clone(),
+        };
+        paths.insert(node.id, path);
+    }
+    paths
+}
+
+/// An accessor of the given shape and one of the component types, without
+/// sparse storage (the glTF reader panics on mismatches).
+fn shaped(
+    accessor: Option<gltf::Accessor<'_>>,
+    dimensions: gltf::accessor::Dimensions,
+    types: &[gltf::accessor::DataType],
+) -> bool {
+    accessor.is_some_and(|accessor| {
+        accessor.dimensions() == dimensions
+            && types.contains(&accessor.data_type())
+            && accessor.sparse().is_none()
+            && accessor.count() <= MAX_VERTICES * 4
+    })
+}
+
+/// Most bones in one skin and keys in one clip (see `axiom_animation::model`).
+const MAX_SKIN_JOINTS: usize = 256;
+const MAX_CLIP_KEYS: usize = 400_000;
+
+/// Write the `.askin` files of skinned primitives: joint paths, inverse
+/// bind matrices and per-vertex influences. Returns how many were written.
+fn write_skins(
+    builder: &mut Builder<'_>,
+    gltf: &gltf::Document,
+    paths: &BTreeMap<u32, String>,
+) -> Result<usize> {
+    let pending = std::mem::take(&mut builder.skins);
+    let count = pending.len();
+    for (file, index, influences) in pending {
+        let skin = gltf
+            .skins()
+            .nth(index)
+            .ok_or_else(|| error("missing glTF skin"))?;
+        let mut joints: Vec<Option<String>> = skin
+            .joints()
+            .map(|joint| {
+                builder
+                    .imported
+                    .get(&joint.index())
+                    .and_then(|id| paths.get(id))
+                    .cloned()
+            })
+            .collect();
+        if joints.is_empty() || joints.len() > MAX_SKIN_JOINTS {
+            return Err(error(format!(
+                "a skin needs 1..{MAX_SKIN_JOINTS} bones; this one has {}",
+                joints.len()
+            )));
+        }
+        // A bone that was not imported (zero scale) follows the first one.
+        let fallback = joints
+            .iter()
+            .flatten()
+            .next()
+            .cloned()
+            .ok_or_else(|| error("none of the skin's bones were imported"))?;
+        if joints.iter().any(Option::is_none) {
+            builder
+                .warnings
+                .insert("Some skin bones were not imported and follow another bone.".into());
+        }
+        let joints: Vec<String> = joints
+            .iter_mut()
+            .map(|joint| joint.take().unwrap_or_else(|| fallback.clone()))
+            .collect();
+        if skin
+            .inverse_bind_matrices()
+            .is_some_and(|accessor| !shaped(Some(accessor), Dimensions::Mat4, &[DataType::F32]))
+        {
+            return Err(error("invalid skin inverse bind matrices"));
+        }
+        let reader = skin.reader(|buffer| builder.buffers.get(buffer.index()).map(Vec::as_slice));
+        let inverse_binds: Vec<[f32; 16]> = match reader.read_inverse_bind_matrices() {
+            Some(matrices) => matrices
+                .map(|matrix| Mat4::from_cols_array_2d(&matrix).to_cols_array())
+                .collect(),
+            None => vec![Mat4::IDENTITY.to_cols_array(); joints.len()],
+        };
+        if inverse_binds.len() != joints.len()
+            || inverse_binds
+                .iter()
+                .flatten()
+                .any(|value| !value.is_finite())
+        {
+            return Err(error("invalid skin inverse bind matrices"));
+        }
+        let influences: Vec<serde_json::Value> = influences
+            .into_iter()
+            .map(|(bones, mut weights)| {
+                for (bone, weight) in bones.iter().zip(&mut weights) {
+                    if usize::from(*bone) >= joints.len() || !weight.is_finite() || *weight < 0.0 {
+                        *weight = 0.0;
+                    }
+                }
+                serde_json::json!({"joints": bones, "weights": weights})
+            })
+            .collect();
+        let bytes = serde_json::to_vec(&serde_json::json!({
+            "version": 1,
+            "joints": joints,
+            "inverse_binds": inverse_binds,
+            "influences": influences,
+        }))
+        .map_err(|e| error(e.to_string()))?;
+        builder.insert(file, bytes)?;
+    }
+    Ok(count)
+}
+
+/// Write each glTF animation as `anim-{n}.aanim`: per-node translation,
+/// rotation and scale channels addressed by node path. Returns the count.
+fn write_animations(
+    builder: &mut Builder<'_>,
+    gltf: &gltf::Document,
+    paths: &BTreeMap<u32, String>,
+) -> Result<usize> {
+    use gltf::animation::{util::ReadOutputs, Interpolation};
+    let mut names = BTreeSet::new();
+    let mut written = 0;
+    for (index, animation) in gltf.animations().enumerate() {
+        let base: String = animation
+            .name()
+            .filter(|name| !name.trim().is_empty())
+            .map_or_else(
+                || format!("Animation {}", index + 1),
+                |name| name.chars().take(100).collect(),
+            );
+        let mut name = base.clone();
+        let mut copy = 2;
+        while !names.insert(name.clone()) {
+            name = format!("{base} ({copy})");
+            copy += 1;
+        }
+        let mut channels = Vec::new();
+        let mut duration = 0.0f32;
+        let mut keys = 0usize;
+        for channel in animation.channels() {
+            let Some(path) = builder
+                .imported
+                .get(&channel.target().node().index())
+                .and_then(|id| paths.get(id))
+            else {
+                continue;
+            };
+            // The reader panics on mismatched accessor shapes.
+            let sampler = channel.sampler();
+            let output = match channel.target().property() {
+                gltf::animation::Property::Translation | gltf::animation::Property::Scale => {
+                    shaped(Some(sampler.output()), Dimensions::Vec3, &[DataType::F32])
+                }
+                gltf::animation::Property::Rotation => shaped(
+                    Some(sampler.output()),
+                    Dimensions::Vec4,
+                    &[
+                        DataType::F32,
+                        DataType::I8,
+                        DataType::U8,
+                        DataType::I16,
+                        DataType::U16,
+                    ],
+                ),
+                gltf::animation::Property::MorphTargetWeights => true,
+            };
+            if !output || !shaped(Some(sampler.input()), Dimensions::Scalar, &[DataType::F32]) {
+                builder
+                    .warnings
+                    .insert("Malformed animation channels were skipped.".into());
+                continue;
+            }
+            let reader =
+                channel.reader(|buffer| builder.buffers.get(buffer.index()).map(Vec::as_slice));
+            let Some(times) = reader.read_inputs() else {
+                continue;
+            };
+            let times: Vec<f32> = times.collect();
+            let (property, values): (&str, Vec<[f32; 4]>) = match reader.read_outputs() {
+                Some(ReadOutputs::Translations(values)) => (
+                    "translation",
+                    values.map(|[x, y, z]| [x, y, z, 0.0]).collect(),
+                ),
+                Some(ReadOutputs::Rotations(values)) => ("rotation", values.into_f32().collect()),
+                Some(ReadOutputs::Scales(values)) => {
+                    ("scale", values.map(|[x, y, z]| [x, y, z, 0.0]).collect())
+                }
+                Some(ReadOutputs::MorphTargetWeights(_)) => {
+                    builder
+                        .warnings
+                        .insert("Morph target animation is not imported.".into());
+                    continue;
+                }
+                None => continue,
+            };
+            let interpolation = channel.sampler().interpolation();
+            // Cubic splines store (in-tangent, value, out-tangent) per key;
+            // the values are kept and interpolated linearly.
+            let values: Vec<[f32; 4]> = if interpolation == Interpolation::CubicSpline {
+                values.chunks_exact(3).map(|key| key[1]).collect()
+            } else {
+                values
+            };
+            if values.len() != times.len() {
+                builder
+                    .warnings
+                    .insert("Malformed animation channels were skipped.".into());
+                continue;
+            }
+            let (mut kept_times, mut kept_values) = (Vec::new(), Vec::new());
+            for (time, value) in times.into_iter().zip(values) {
+                if !time.is_finite() {
+                    continue;
+                }
+                let time = time.max(0.0);
+                if value.iter().any(|v| !v.is_finite() || v.abs() > 1e6)
+                    || (property == "rotation" && value.iter().map(|v| v * v).sum::<f32>() < 1e-8)
+                    || kept_times.last().is_some_and(|last| time <= *last)
+                {
+                    continue;
+                }
+                kept_times.push(time);
+                kept_values.push(value);
+            }
+            let Some(&last) = kept_times.last() else {
+                continue;
+            };
+            duration = duration.max(last);
+            keys += kept_times.len();
+            channels.push(serde_json::json!({
+                "path": path,
+                "property": property,
+                "interpolation": if interpolation == Interpolation::Step { "step" } else { "linear" },
+                "times": kept_times,
+                "values": kept_values,
+            }));
+        }
+        if channels.is_empty() {
+            builder.warnings.insert(format!(
+                "Animation \"{name}\" has no usable channels and was skipped."
+            ));
+            continue;
+        }
+        if keys > MAX_CLIP_KEYS || duration > 3600.0 {
+            builder.warnings.insert(format!(
+                "Animation \"{name}\" is too long ({keys} keys) and was skipped."
+            ));
+            continue;
+        }
+        let bytes = serde_json::to_vec(&serde_json::json!({
+            "version": 1,
+            "name": name,
+            "duration": duration,
+            "channels": channels,
+        }))
+        .map_err(|e| error(e.to_string()))?;
+        builder.insert(format!("anim-{index}.aanim"), bytes)?;
+        written += 1;
+    }
+    Ok(written)
+}
+
 /// Import the default (or first) scene from a host-selected .gltf or .glb file.
 /// All external resources must resolve inside its parent directory.
 pub fn convert(source: &Path) -> Result<Package> {
@@ -889,10 +1249,7 @@ pub fn convert(source: &Path) -> Result<Package> {
             required.join(", ")
         )));
     }
-    let mut warnings = BTreeSet::new();
-    if gltf.animations().next().is_some() {
-        warnings.insert("Animations are not imported; the model is static.".to_string());
-    }
+    let warnings = BTreeSet::new();
     let blob = gltf.blob.take();
     let buffers = load_buffers(root, &gltf.document, blob)?;
     let scene = gltf
@@ -906,6 +1263,9 @@ pub fn convert(source: &Path) -> Result<Package> {
         document: Document::default(),
         seen: BTreeSet::new(),
         primitives: BTreeMap::new(),
+        imported: BTreeMap::new(),
+        names: BTreeMap::new(),
+        skins: Vec::new(),
         warnings,
         triangles: 0,
         output_bytes: 0,
@@ -923,6 +1283,9 @@ pub fn convert(source: &Path) -> Result<Package> {
             "selected glTF scene has no supported mesh primitives",
         ));
     }
+    let paths = node_paths(&builder.document);
+    let skins = write_skins(&mut builder, &gltf, &paths)?;
+    let animations = write_animations(&mut builder, &gltf, &paths)?;
     let scene = Scene::new(std::mem::take(&mut builder.document))?;
     let nodes = scene.document().nodes.len();
     let bytes = scene.to_json()?;
@@ -931,6 +1294,8 @@ pub fn convert(source: &Path) -> Result<Package> {
     Ok(Package {
         report: ImportReport {
             nodes,
+            skins,
+            animations,
             asset_bundles: builder.primitives.values().flatten().count(),
             triangles: builder.triangles,
             warnings: builder.warnings.into_iter().collect(),
@@ -1049,7 +1414,12 @@ mod tests {
         fs::remove_dir_all(&target).unwrap();
         let package = result.unwrap();
         let warnings = package.report.warnings.join("\n");
-        for needle in ["Animations", "opaque", "normals were computed", "baked"] {
+        for needle in [
+            "Malformed animation",
+            "opaque",
+            "normals were computed",
+            "baked",
+        ] {
             assert!(warnings.contains(needle), "{needle}: {warnings}");
         }
         let skinned = convert(Path::new(concat!(
@@ -1057,11 +1427,24 @@ mod tests {
             "/../../testdata/gltf/skin.gltf"
         )))
         .unwrap();
-        assert!(skinned
-            .report
-            .warnings
-            .iter()
-            .any(|warning| warning.contains("bind pose")));
+        // Bones and the clip are imported: a skin file with one influence
+        // per native vertex and a clip addressed by node path.
+        assert_eq!((skinned.report.skins, skinned.report.animations), (1, 1));
+        let manifest: Manifest = serde_json::from_slice(&skinned.files["material-0.json"]).unwrap();
+        assert_eq!(manifest.skin.as_deref(), Some("skin-0.askin"));
+        let mesh = decode_mesh(&skinned.files["mesh-0.obj"]).unwrap();
+        let skin: serde_json::Value =
+            serde_json::from_slice(&skinned.files["skin-0.askin"]).unwrap();
+        assert_eq!(skin["joints"], serde_json::json!(["Root", "Root/Joint"]));
+        assert_eq!(
+            skin["influences"].as_array().unwrap().len(),
+            mesh.vertices.len()
+        );
+        let clip: serde_json::Value =
+            serde_json::from_slice(&skinned.files["anim-0.aanim"]).unwrap();
+        assert_eq!(clip["name"], "Bend");
+        assert_eq!(clip["channels"][0]["path"], "Root/Joint");
+        assert_eq!(clip["channels"][0]["property"], "rotation");
         let message = draco.err().unwrap().0;
         assert!(message.contains("KHR_draco_mesh_compression"), "{message}");
     }

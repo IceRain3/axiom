@@ -155,6 +155,13 @@ impl NormalMap {
     }
 }
 
+/// A file under the asset root by relative path (no `..`, no absolute or
+/// escaping paths), canonicalized.
+pub fn resolve_file(root: &Path, path: &Path) -> Result<PathBuf> {
+    let root = root.canonicalize().map_err(import::io_error)?;
+    import::resolve(&root, path)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Manifest {
@@ -165,6 +172,9 @@ pub struct Manifest {
     pub pbr: Option<PbrMaterial>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub normal_map: Option<NormalMap>,
+    /// Skin (`.askin`) deforming this mesh with a model's bones.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skin: Option<String>,
 }
 
 /// Editable scalar material properties. Texture references remain immutable.
@@ -501,6 +511,7 @@ mod tests {
                 tint: [1.0; 4],
                 pbr: None,
                 normal_map: None,
+                skin: None,
             },
         };
         assert!(asset.validate().is_ok());

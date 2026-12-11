@@ -79,6 +79,10 @@ impl Project {
             .particles
             .components
             .retain(|id, _| !removed.contains(id));
+        candidate
+            .animators
+            .components
+            .retain(|id, _| !removed.contains(id));
         candidate.prefabs.retain(|id, _| !removed.contains(id));
         if candidate
             .cameras

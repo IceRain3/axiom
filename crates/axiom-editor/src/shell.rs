@@ -79,6 +79,10 @@ pub struct ProjectSession {
     build: BuildState,
     /// Prefab files read for the Inspector, by path: (modified, size, prefab).
     prefab_cache: std::sync::Mutex<std::collections::HashMap<String, CachedPrefab>>,
+    /// Animation clips read for the Inspector, by path.
+    clip_cache: std::sync::Mutex<std::collections::HashMap<String, CachedClip>>,
+    /// The Animator previewed in the Scene view in Edit mode: (object, clip).
+    animator_preview: Option<(u32, usize)>,
     /// ProjectSettings.json as read: (modified, size, settings or error).
     settings_cache: std::sync::Mutex<Option<CachedSettings>>,
 }
@@ -93,6 +97,19 @@ const MAX_CONSOLE: usize = 1000;
 
 /// A prefab file as read: modification time, size and content.
 type CachedPrefab = (Option<std::time::SystemTime>, u64, axiom_project::Prefab);
+type CachedClip = (
+    Option<std::time::SystemTime>,
+    u64,
+    std::result::Result<ClipInfo, String>,
+);
+
+/// What the Inspector shows of an animation clip file.
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub struct ClipInfo {
+    pub name: String,
+    pub duration: f32,
+    pub channels: usize,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -246,6 +263,8 @@ impl ProjectSession {
             play: None,
             audio: Default::default(),
             prefab_cache: Default::default(),
+            clip_cache: Default::default(),
+            animator_preview: None,
             settings_cache: Default::default(),
             particle_restarts: 0,
             profiler: Default::default(),
@@ -373,6 +392,79 @@ impl ProjectSession {
         }
         let candidate = self.project.stage_particles(id, settings)?;
         self.publish(candidate, false)
+    }
+
+    /// Add (Some), replace or remove (None) an object's Animator.
+    pub fn set_animator(
+        &mut self,
+        id: u32,
+        settings: Option<axiom_project::AnimatorSettings>,
+    ) -> Result<()> {
+        if self.project.animators.components.get(&id) == settings.as_ref() {
+            return Ok(());
+        }
+        if settings.is_none() && self.animator_preview.is_some_and(|(root, _)| root == id) {
+            self.animator_preview = None;
+        }
+        let candidate = self.project.stage_animator(id, settings)?;
+        self.publish(candidate, false)
+    }
+
+    /// The Animator clip previewed in the Scene view (Edit mode).
+    pub fn animator_preview(&self) -> Option<(u32, usize)> {
+        self.animator_preview.filter(|(id, clip)| {
+            self.project
+                .animators
+                .components
+                .get(id)
+                .is_some_and(|settings| *clip < settings.clips.len())
+        })
+    }
+
+    /// Preview clip `clip` of the Animator on `id` in the Scene view, or
+    /// stop the preview (None). Nothing is saved.
+    pub fn set_animator_preview(&mut self, preview: Option<(u32, usize)>) -> Result<()> {
+        if let Some((id, clip)) = preview {
+            let settings = self
+                .project
+                .animators
+                .components
+                .get(&id)
+                .ok_or_else(|| Error("the object has no Animator".into()))?;
+            if clip >= settings.clips.len() {
+                return Err(Error("the Animator has no such clip".into()));
+            }
+        }
+        self.animator_preview = preview;
+        Ok(())
+    }
+
+    /// Name and length of a clip file, read again only when it changed.
+    pub fn clip_info(&self, path: &str) -> std::result::Result<ClipInfo, String> {
+        let file = axiom_assets::resolve_file(&self.root, std::path::Path::new(path))
+            .map_err(|error| error.0)?;
+        let metadata = std::fs::metadata(&file).map_err(|error| error.to_string())?;
+        let stamp = (metadata.modified().ok(), metadata.len());
+        let Ok(mut cache) = self.clip_cache.lock() else {
+            return Err("clip cache poisoned".into());
+        };
+        if let Some((modified, len, info)) = cache.get(path) {
+            if (*modified, *len) == stamp {
+                return info.clone();
+            }
+        }
+        let info = axiom_animation::model::ModelClip::load(&file)
+            .map(|clip| ClipInfo {
+                name: clip.name,
+                duration: clip.duration,
+                channels: clip.channels.len(),
+            })
+            .map_err(|error| error.0);
+        if cache.len() > 256 {
+            cache.clear();
+        }
+        cache.insert(path.to_owned(), (stamp.0, stamp.1, info.clone()));
+        info
     }
 
     /// Ask the Scene view to start the Particle Systems over (Restart).
@@ -1358,6 +1450,8 @@ impl ProjectSession {
             console: std::mem::take(&mut self.console),
             play: None,
             prefab_cache: Default::default(),
+            clip_cache: Default::default(),
+            animator_preview: None,
             settings_cache: Default::default(),
             particle_restarts: self.particle_restarts,
             profiler: std::mem::take(&mut self.profiler),

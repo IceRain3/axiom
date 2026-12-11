@@ -11,6 +11,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "animator_basic"
+version = "0.1.0"
+dependencies = [
+ "axiom-plugin-sdk",
+ "serde",
+]
+
+[[package]]
 name = "asset_inspector"
 version = "0.1.0"
 dependencies = [

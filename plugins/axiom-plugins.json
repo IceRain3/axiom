@@ -8,6 +8,12 @@
       "call:agent.set_settings",
       "call:agent.refresh_models"
     ],
+    "animator_basic": [
+      "call:project_session.animator",
+      "call:project_session.set_animator",
+      "call:project_session.remove_animator",
+      "call:project_session.preview_animator"
+    ],
     "asset_inspector": [
       "call:project_session.asset",
       "call:project_session.edit_material",

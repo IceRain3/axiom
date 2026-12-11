@@ -46,6 +46,7 @@ pub fn nodes(session: &ProjectSession) -> Value {
                 "light": project.lights.components.get(&node.id).map(|light| light.kind),
                 "audio": project.audio.components.contains_key(&node.id),
                 "particles": project.particles.components.contains_key(&node.id),
+                "animator": project.animators.components.contains_key(&node.id),
                 "prefab": project.prefabs.get(&node.id),
                 "asset": node.asset,
             })
@@ -101,6 +102,7 @@ pub fn object(session: &ProjectSession, id: u32) -> Result<Value> {
         }),
         "audio": project.audio.components.get(&id),
         "particles": project.particles.components.get(&id),
+        "animator": project.animators.components.get(&id),
         "collider": project.collider(id),
         "script": project.scripts.get(&id),
         "material": material.map(|name| json!({
@@ -208,6 +210,81 @@ pub fn particles(session: &ProjectSession, id: u32) -> Result<Value> {
         "selection": selection_of(session, id),
         "max_particles": axiom_project::MAX_PARTICLES,
     }))
+}
+
+/// Animator section context: settings, each clip's name and length (or
+/// the error reading it), the clip files of the project and the preview.
+pub fn animator(session: &ProjectSession, id: u32) -> Result<Value> {
+    let project = session.project();
+    if !project.scene.nodes.iter().any(|node| node.id == id) {
+        return Err(Error(format!("no object {id}")));
+    }
+    let settings = project.animators.components.get(&id);
+    let clips: Vec<Value> = settings
+        .map(|settings| settings.clips.as_slice())
+        .unwrap_or_default()
+        .iter()
+        .map(|path| match session.clip_info(path) {
+            Ok(info) => json!({"path": path, "name": info.name, "duration": info.duration, "channels": info.channels}),
+            Err(error) => json!({"path": path, "error": error}),
+        })
+        .collect();
+    let preview = session
+        .animator_preview()
+        .filter(|(root, _)| *root == id)
+        .map(|(_, clip)| clip);
+    Ok(json!({
+        "generation": session.document_generation(),
+        "revision": session.revision(),
+        "id": id,
+        "settings": settings,
+        "clips": clips,
+        "available": animation_files(session),
+        "preview": preview,
+        "playing": session.is_playing(),
+        "selection": selection_of(session, id),
+    }))
+}
+
+/// Animation clip files (`.aanim`) of the project, at most 256.
+pub fn animation_files(session: &ProjectSession) -> Vec<String> {
+    files(session)["entries"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|entry| entry["kind"] == "animation")
+        .filter_map(|entry| entry["path"].as_str().map(str::to_owned))
+        .take(256)
+        .collect()
+}
+
+/// Clips for a new Animator: the `.aanim` files beside the meshes under
+/// the object (an imported model's folder).
+fn default_clips(session: &ProjectSession, id: u32) -> Vec<String> {
+    let project = session.project();
+    let mut inside = std::collections::BTreeSet::from([id]);
+    let mut folders = std::collections::BTreeSet::new();
+    for node in &project.scene.nodes {
+        if node.parent.is_some_and(|parent| inside.contains(&parent)) || node.id == id {
+            inside.insert(node.id);
+            if let Some((folder, _)) = node
+                .asset
+                .as_deref()
+                .and_then(|asset| asset.rsplit_once('/'))
+            {
+                folders.insert(format!("{folder}/"));
+            }
+        }
+    }
+    let mut clips: Vec<String> = animation_files(session)
+        .into_iter()
+        .filter(|path| {
+            path.rsplit_once('/')
+                .is_some_and(|(folder, _)| folders.contains(&format!("{folder}/")))
+        })
+        .collect();
+    clips.truncate(axiom_game::animators::MAX_ANIMATOR_CLIPS);
+    clips
 }
 
 /// Material section context: assignment, definition and usable resources.
@@ -1303,6 +1380,80 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
         |services, input| {
             let Id { id } = parse(input)?;
             session_mut(services)?.set_particles(id, None)?;
+            Ok(Value::Null)
+        },
+    )?;
+    context.read_command(
+        "animator",
+        "Animator section context: {id, settings: {clips: [.aanim paths], clip (start index), play_on_start, looping, speed} or null, clips: [{path, name, duration, channels} or {path, error}], available: [.aanim files], preview: clip index or null, playing, selection}.",
+        json!({"type":"object","properties":{"id":{"type":"integer"}},"required":["id"],"additionalProperties":false}),
+        json!({"type":"object"}),
+        |services, input| {
+            let Id { id } = parse(input)?;
+            animator(session(services)?, id)
+        },
+    )?;
+    context.command(
+        "add_animator",
+        "Add an Animator to an object (undoable), with the .aanim clips of the model under it. Imported glTF models get one on their root automatically. Scripts on the object (or a child) switch clips with ctx.play_animation = \"Name\" and stop with ctx.stop_animation = true.",
+        json!({"type":"object","properties":{"id":{"type":"integer"}},"required":["id"],"additionalProperties":false}),
+        json!({"type":"null"}),
+        |services, input| {
+            let Id { id } = parse(input)?;
+            let session = session_mut(services)?;
+            if session.project().animators.components.contains_key(&id) {
+                return Ok(Value::Null);
+            }
+            let settings = axiom_project::AnimatorSettings {
+                clips: default_clips(session, id),
+                ..Default::default()
+            };
+            session.set_animator(id, Some(settings))?;
+            Ok(Value::Null)
+        },
+    )?;
+    context.command(
+        "set_animator",
+        "Replace an object's Animator settings: clips (list of .aanim paths under the project, at most 64), clip (index played on start), play_on_start, looping, speed (-10..10; negative plays backwards). Clips animate the object's children by name path (Armature/Hips/...). Validated and undoable.",
+        json!({"type":"object","properties":{"id":{"type":"integer"},"settings":{"type":"object"}},"required":["id","settings"],"additionalProperties":false}),
+        json!({"type":"null"}),
+        |services, input| {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct SetAnimator {
+                id: u32,
+                settings: axiom_project::AnimatorSettings,
+            }
+            let SetAnimator { id, settings } = parse(input)?;
+            session_mut(services)?.set_animator(id, Some(settings))?;
+            Ok(Value::Null)
+        },
+    )?;
+    context.command(
+        "remove_animator",
+        "Remove an object's Animator (undoable); its model stays in its rest pose.",
+        json!({"type":"object","properties":{"id":{"type":"integer"}},"required":["id"],"additionalProperties":false}),
+        json!({"type":"null"}),
+        |services, input| {
+            let Id { id } = parse(input)?;
+            session_mut(services)?.set_animator(id, None)?;
+            Ok(Value::Null)
+        },
+    )?;
+    context.command(
+        "preview_animator",
+        "Play clip `clip` (index into the Animator's clips) of an object's Animator in the Scene view in Edit mode, or stop the preview with clip null (nothing is saved).",
+        json!({"type":"object","properties":{"id":{"type":"integer"},"clip":{"type":["integer","null"]}},"required":["id","clip"],"additionalProperties":false}),
+        json!({"type":"null"}),
+        |services, input| {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Preview {
+                id: u32,
+                clip: Option<usize>,
+            }
+            let Preview { id, clip } = parse(input)?;
+            session_mut(services)?.set_animator_preview(clip.map(|clip| (id, clip)))?;
             Ok(Value::Null)
         },
     )?;

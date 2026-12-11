@@ -67,6 +67,8 @@ pub fn import(session: &mut ProjectSession, path: &str) -> Result<Value> {
         "nodes": nodes,
         "meshes": meshes,
         "triangles": package.report.triangles,
+        "skins": package.report.skins,
+        "animations": package.report.animations,
         "warnings": package.report.warnings,
     }))
 }
@@ -83,9 +85,18 @@ fn finish(
     let prefixed = |file: &str| format!("{folder}/{file}");
     // Manifests name their mesh and textures relative to the asset root.
     let mut meshes = 0;
+    let mut clips = Vec::new();
     for entry in std::fs::read_dir(&directory).map_err(|error| Error(error.to_string()))? {
         let entry = entry.map_err(|error| Error(error.to_string()))?;
         let name = entry.file_name().to_string_lossy().into_owned();
+        if let Some(number) = name
+            .strip_prefix("anim-")
+            .and_then(|rest| rest.strip_suffix(".aanim"))
+            .and_then(|number| number.parse::<usize>().ok())
+        {
+            clips.push((number, prefixed(&name)));
+            continue;
+        }
         if !(name.starts_with("material-") && name.ends_with(".json")) {
             continue;
         }
@@ -97,6 +108,9 @@ fn finish(
         manifest.texture = prefixed(&manifest.texture);
         if let Some(normal) = &mut manifest.normal_map {
             normal.texture = prefixed(&normal.texture);
+        }
+        if let Some(skin) = &mut manifest.skin {
+            *skin = prefixed(skin);
         }
         let text =
             serde_json::to_vec_pretty(&manifest).map_err(|error| Error(error.to_string()))?;
@@ -145,6 +159,16 @@ fn finish(
             .filter(|node| node.asset.is_none())
             .map(|node| node.id),
     );
+    // The model's clips play on its root, like Unity's Animator.
+    clips.sort();
+    clips.truncate(axiom_game::animators::MAX_ANIMATOR_CLIPS);
+    if !clips.is_empty() {
+        let settings = axiom_project::AnimatorSettings {
+            clips: clips.into_iter().map(|(_, path)| path).collect(),
+            ..Default::default()
+        };
+        project = project.stage_animator(wrapper, Some(settings))?;
+    }
     project.validate_assets(root)?;
     project.export_prefab(wrapper)?.save(root, prefab)?;
     Ok((count, meshes))
@@ -220,6 +244,94 @@ mod tests {
             serde_json::from_slice(&std::fs::read(root.join(meshes[0])).unwrap()).unwrap();
         assert_eq!(settings.tint, manifest.tint);
         project.validate_assets(&root).unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn skinned_models_get_bones_an_animator_and_play() {
+        let root = std::env::temp_dir().join(format!("axiom-skin-import-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("Models")).unwrap();
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/gltf/skin.gltf");
+        std::fs::copy(source, root.join("Models/skin.gltf")).unwrap();
+        let mut session = ProjectSession::new(&root).unwrap();
+        let report = import(&mut session, "Models/skin.gltf").unwrap();
+        assert_eq!(
+            (report["skins"].as_u64(), report["animations"].as_u64()),
+            (Some(1), Some(1))
+        );
+        let prefab = prefab_for(&mut session, "Models/skin.gltf").unwrap();
+        let id = crate::authoring::prefabs::instantiate(&mut session, &prefab, None, None).unwrap();
+        let project = session.project().clone();
+        assert_eq!(
+            project.animators.components[&id].clips,
+            vec!["Models/skin/anim-0.aanim".to_owned()]
+        );
+        let node = |name: &str| {
+            project
+                .scene
+                .nodes
+                .iter()
+                .find(|node| node.name == name)
+                .unwrap()
+                .clone()
+        };
+        let (mesh, joint, bone_root) = (node("Mesh"), node("Joint"), node("Root"));
+        let asset_path = mesh.asset.clone().unwrap();
+        let manifest: Manifest =
+            serde_json::from_slice(&std::fs::read(root.join(&asset_path)).unwrap()).unwrap();
+        assert_eq!(manifest.skin.as_deref(), Some("Models/skin/skin-0.askin"));
+        // The skin binds to the placed copy's bones.
+        let mut store = axiom_assets::AssetStore::default();
+        let loaded = store.load(&root, Path::new(&asset_path)).unwrap();
+        let asset = store.get(loaded).unwrap();
+        let nodes: Vec<axiom_game::skinning::SkinNode<'_>> = project
+            .scene
+            .nodes
+            .iter()
+            .map(|node| axiom_game::skinning::SkinNode {
+                id: node.id,
+                parent: node.parent,
+                name: &node.name,
+            })
+            .collect();
+        let mut skinned = axiom_game::skinning::SkinnedMesh::bind(&root, &nodes, mesh.id, &asset)
+            .unwrap()
+            .unwrap();
+        assert_eq!(skinned.joints, vec![bone_root.id, joint.id]);
+        // Play: the Animator turns the joint and the mesh follows it.
+        let mut runtime = project.start_game(&root).unwrap();
+        let rest = runtime.game().node_world(joint.id).unwrap();
+        let inputs: Vec<u32> = skinned.inputs().collect();
+        let worlds = |game: &axiom_game::Game| -> std::collections::BTreeMap<u32, glam::Mat4> {
+            game.node_worlds(inputs.clone()).into_iter().collect()
+        };
+        let first = worlds(runtime.game());
+        assert!(skinned.deform(|id| first.get(&id).copied()));
+        let bind: Vec<[f32; 3]> = skinned.vertices().iter().map(|v| v.position).collect();
+        runtime.advance(0.5).unwrap();
+        let game = runtime.game();
+        assert_eq!(
+            game.animator_status(id).unwrap().clip.as_deref(),
+            Some("Bend")
+        );
+        let turned = game.node_world(joint.id).unwrap();
+        assert!(
+            (turned.x_axis - rest.x_axis).length() > 1e-3,
+            "{rest:?} → {turned:?}"
+        );
+        let later = worlds(game);
+        assert!(skinned.deform(|id| later.get(&id).copied()));
+        assert!(skinned
+            .vertices()
+            .iter()
+            .zip(&bind)
+            .any(
+                |(vertex, bind)| (glam::Vec3::from(vertex.position) - glam::Vec3::from(*bind))
+                    .length()
+                    > 1e-3
+            ));
+        drop(runtime);
         std::fs::remove_dir_all(&root).unwrap();
     }
 }

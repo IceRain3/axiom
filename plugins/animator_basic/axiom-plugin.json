@@ -1,0 +1,15 @@
+{
+  "abi": 1,
+  "id": "animator_basic",
+  "name": "Animator (WASM)",
+  "version": "0.1.0",
+  "description": "Inspector section for Animators: the clips of an imported model with preview in the Scene view, the clip played on start, speed, looping and play on start.",
+  "module": "plugin.wasm",
+  "role": { "name": "animator_section", "revision": 1 },
+  "capabilities": [
+    "call:project_session.animator",
+    "call:project_session.set_animator",
+    "call:project_session.remove_animator",
+    "call:project_session.preview_animator"
+  ]
+}

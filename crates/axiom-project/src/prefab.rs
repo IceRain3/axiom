@@ -325,6 +325,7 @@ impl Project {
         rekey(&mut self.lights.components, from, to);
         rekey(&mut self.audio.components, from, to);
         rekey(&mut self.particles.components, from, to);
+        rekey(&mut self.animators.components, from, to);
         rekey(&mut self.scripts, from, to);
         rekey(&mut self.surfaces.assignments, from, to);
         rekey(&mut self.prefabs, from, to);

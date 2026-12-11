@@ -327,6 +327,10 @@ pub struct DesktopGame {
     settings: DesktopSettings,
     presentation: Presentation,
     batches: BTreeMap<String, Batch>,
+    /// Skinned objects: batch key and deformation; the game tick they
+    /// were last deformed at.
+    skins: Vec<(String, crate::skinning::SkinnedMesh)>,
+    skin_stamp: Option<(u64, u64)>,
     particles: crate::particles::SceneParticles,
     particle_batches: Option<crate::particles::ParticleBatches>,
     window: Option<Arc<Window>>,
@@ -350,11 +354,11 @@ impl DesktopGame {
     pub fn new(root: &Path, mut runtime: GameRuntime, settings: DesktopSettings) -> Result<Self> {
         let result = Self::prepare(root, &runtime, &settings);
         let mut particles = crate::particles::SceneParticles::default();
-        let batches = match result.and_then(|batches| {
+        let (batches, skins) = match result.and_then(|prepared| {
             particles.sync(&settings.particles)?;
-            Ok(batches)
+            Ok(prepared)
         }) {
-            Ok(batches) => batches,
+            Ok(prepared) => prepared,
             Err(error) => {
                 let _ = runtime.shutdown();
                 return Err(error);
@@ -365,6 +369,8 @@ impl DesktopGame {
             settings,
             presentation: Presentation::default(),
             batches,
+            skins,
+            skin_stamp: None,
             particles,
             particle_batches: None,
             window: None,
@@ -390,11 +396,15 @@ impl DesktopGame {
         self
     }
 
+    #[allow(clippy::type_complexity)]
     fn prepare(
         root: &Path,
         runtime: &GameRuntime,
         settings: &DesktopSettings,
-    ) -> Result<BTreeMap<String, Batch>> {
+    ) -> Result<(
+        BTreeMap<String, Batch>,
+        Vec<(String, crate::skinning::SkinnedMesh)>,
+    )> {
         settings.validate()?;
         let mut store = AssetStore::default();
         let mut batches = BTreeMap::new();
@@ -471,7 +481,50 @@ impl DesktopGame {
                 );
             }
         }
-        Ok(batches)
+        // Each skinned object draws its own deformed copy of the mesh.
+        let game = runtime.game();
+        let hierarchy: Vec<(u32, Option<u32>, String)> = game
+            .hierarchy()
+            .map(|(id, parent, name)| (id, parent, name.to_owned()))
+            .collect();
+        let nodes: Vec<crate::skinning::SkinNode<'_>> = hierarchy
+            .iter()
+            .map(|(id, parent, name)| crate::skinning::SkinNode {
+                id: *id,
+                parent: *parent,
+                name,
+            })
+            .collect();
+        let mut skins = Vec::new();
+        for object in game.render_objects() {
+            let Some(path) = object.asset else {
+                continue;
+            };
+            let Some(batch) = batches.get(path) else {
+                continue;
+            };
+            let Some(asset) = batch.asset.clone() else {
+                continue;
+            };
+            let Some(mesh) = crate::skinning::SkinnedMesh::bind(root, &nodes, object.node, &asset)?
+            else {
+                continue;
+            };
+            let key = format!("#skin/{}", object.node);
+            let skinned = Batch {
+                asset: Some(asset),
+                settings: batch.settings,
+                maps: [None, None],
+                shader: None,
+                handle: 0,
+                instances: Vec::new(),
+                skin: None,
+                skin_stamp: None,
+            };
+            batches.insert(key.clone(), skinned);
+            skins.push((key, mesh));
+        }
+        Ok((batches, skins))
     }
 
     /// Attach explicit audio content before starting the desktop loop.
@@ -641,18 +694,41 @@ impl DesktopGame {
                 }
             }
         }
+        if !self.skins.is_empty() && self.skin_stamp != Some(stamp) {
+            let inputs: Vec<u32> = self
+                .skins
+                .iter()
+                .flat_map(|(_, mesh)| mesh.inputs())
+                .collect();
+            let worlds: BTreeMap<u32, glam::Mat4> = game.node_worlds(inputs).into_iter().collect();
+            for (key, mesh) in &mut self.skins {
+                if mesh.deform(|id| worlds.get(&id).copied()) {
+                    if let Some(batch) = self.batches.get(key.as_str()) {
+                        renderer.update_mesh_vertices(batch.handle, mesh.vertices())?;
+                    }
+                }
+            }
+            self.skin_stamp = Some(stamp);
+        }
         for object in game.render_objects() {
             if self.settings.hidden_nodes.contains(&object.node) {
                 continue;
             }
+            let skinned = self
+                .skins
+                .iter()
+                .find(|(_, mesh)| mesh.node == object.node)
+                .map(|(key, _)| key.clone());
+            let key = match skinned {
+                Some(key) => std::borrow::Cow::Owned(key),
+                None => self
+                    .settings
+                    .surfaces
+                    .key(object.asset.unwrap_or(""), object.node),
+            };
             let batch = self
                 .batches
-                .get_mut(
-                    self.settings
-                        .surfaces
-                        .key(object.asset.unwrap_or(""), object.node)
-                        .as_ref(),
-                )
+                .get_mut(key.as_ref())
                 .ok_or_else(|| Error("missing render batch".into()))?;
             let mut tint = object.tint;
             for (value, material) in tint.iter_mut().zip(batch.settings.tint) {
@@ -961,7 +1037,8 @@ mod tests {
                 ..Default::default()
             },
         );
-        let batches = DesktopGame::prepare(&root, &runtime, &settings).unwrap();
+        let (batches, skins) = DesktopGame::prepare(&root, &runtime, &settings).unwrap();
+        assert!(skins.is_empty());
         assert_eq!(batches["demo-alt.json"].settings.tint, [0.1, 0.2, 0.3, 1.0]);
         assert!(batches["demo-alt.json"].asset.is_some());
         assert!(batches[""].asset.is_none());

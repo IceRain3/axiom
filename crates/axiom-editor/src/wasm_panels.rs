@@ -70,6 +70,7 @@ const CAMERA_TOOL: &str = "camera_section";
 const LIGHT_TOOL: &str = "light_section";
 const AUDIO_TOOL: &str = "audio_section";
 const PARTICLES_TOOL: &str = "particles_section";
+const ANIMATOR_TOOL: &str = "animator_section";
 const PREFAB_TOOL: &str = "prefab_section";
 const COLLIDER_TOOL: &str = "collider_section";
 const RIGIDBODY_TOOL: &str = "rigidbody_section";
@@ -79,7 +80,7 @@ const ASSET_TOOL: &str = "asset_section";
 const CONSOLE_TOOL: &str = "console_view";
 const CATALOG_TOOL: &str = "object_catalog_view";
 
-pub(crate) const TOOL_ROLES: [ToolRole; 15] = [
+pub(crate) const TOOL_ROLES: [ToolRole; 16] = [
     ToolRole {
         role: HIERARCHY_TOOL,
         title: "Иерархия",
@@ -148,6 +149,13 @@ pub(crate) const TOOL_ROLES: [ToolRole; 15] = [
         title: "Инспектор · Частицы",
         panel: "section",
         context: "project_session.particles",
+        kind: ToolKind::Section,
+    },
+    ToolRole {
+        role: ANIMATOR_TOOL,
+        title: "Инспектор · Аниматор",
+        panel: "section",
+        context: "project_session.animator",
         kind: ToolKind::Section,
     },
     ToolRole {
@@ -594,12 +602,13 @@ fn draw_sections(ui: &mut egui::Ui) {
     }
 }
 
-const SECTIONS: [&str; 10] = [
+const SECTIONS: [&str; 11] = [
     PREFAB_TOOL,
     CAMERA_TOOL,
     LIGHT_TOOL,
     AUDIO_TOOL,
     PARTICLES_TOOL,
+    ANIMATOR_TOOL,
     COLLIDER_TOOL,
     RIGIDBODY_TOOL,
     SCRIPT_TOOL,
@@ -615,6 +624,7 @@ fn section_shared(project: &axiom_project::Project, role: &str, ids: &[u32]) -> 
         LIGHT_TOOL => all(&|id| project.lights.components.contains_key(&id)),
         AUDIO_TOOL => all(&|id| project.audio.components.contains_key(&id)),
         PARTICLES_TOOL => all(&|id| project.particles.components.contains_key(&id)),
+        ANIMATOR_TOOL => all(&|id| project.animators.components.contains_key(&id)),
         COLLIDER_TOOL => all(&|id| project.collider(id).is_some()),
         RIGIDBODY_TOOL => all(&|id| project.collider(id).is_some_and(|spec| spec.dynamic)),
         SCRIPT_TOOL => all(&|id| project.scripts.contains_key(&id)),

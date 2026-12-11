@@ -50,7 +50,7 @@ fn blocked(command: &str) -> bool {
 
 const INSTRUCTIONS: &str = "You are the AI assistant built into the Axiom game engine editor, which works like Unity. \
 You can inspect and change everything in the open project through engine commands: scene objects and their transforms, \
-components (lights, cameras, colliders, rigidbodies, audio sources, particle systems, Rhai scripts, materials), prefabs, \
+components (lights, cameras, colliders, rigidbodies, audio sources, particle systems, animators, Rhai scripts, materials), prefabs, \
 models, files, lighting and project settings.\n\
 Tools: engine_commands lists commands (filter with a word such as light, material, script, particles); \
 engine_schema shows a command's description and JSON input; engine_call runs a command with its input object. \
@@ -697,6 +697,9 @@ fn scene_summary(session: &ProjectSession) -> String {
         }
         if project.particles.components.contains_key(&node.id) {
             parts.push("particles".into());
+        }
+        if project.animators.components.contains_key(&node.id) {
+            parts.push("animator".into());
         }
         if let Some(script) = project.scripts.get(&node.id) {
             parts.push(format!("script {script}"));
