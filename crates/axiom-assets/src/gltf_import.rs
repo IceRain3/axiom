@@ -706,7 +706,7 @@ impl Builder<'_> {
             }
             // Mirroring flips winding.
             if bake.determinant() < 0.0 {
-                for triangle in indices.chunks_exact_mut(3) {
+                for triangle in indices.as_chunks_mut::<3>().0 {
                     triangle.swap(1, 2);
                 }
             }
@@ -942,8 +942,8 @@ fn triangle_list(mode: gltf::mesh::Mode, raw: &[u32]) -> Vec<u32> {
 /// Area-weighted vertex normals for meshes exported without them.
 fn smooth_normals(positions: &[[f32; 3]], indices: &[u32]) -> Vec<[f32; 3]> {
     let mut normals = vec![Vec3::ZERO; positions.len()];
-    for triangle in indices.chunks_exact(3) {
-        let [a, b, c] = [triangle[0], triangle[1], triangle[2]].map(|i| i as usize);
+    for triangle in indices.as_chunks::<3>().0 {
+        let [a, b, c] = triangle.map(|i| i as usize);
         if a.max(b).max(c) >= positions.len() {
             continue;
         }
@@ -1169,7 +1169,7 @@ fn write_animations(
             // Cubic splines store (in-tangent, value, out-tangent) per key;
             // the values are kept and interpolated linearly.
             let values: Vec<[f32; 4]> = if interpolation == Interpolation::CubicSpline {
-                values.chunks_exact(3).map(|key| key[1]).collect()
+                values.as_chunks::<3>().0.iter().map(|key| key[1]).collect()
             } else {
                 values
             };
