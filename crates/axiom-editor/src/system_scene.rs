@@ -1891,10 +1891,10 @@ impl Viewport {
                 settings.play_on_start = false;
                 for path in &settings.clips {
                     if !clips.contains_key(path) {
-                        clips.insert(
-                            path.clone(),
-                            axiom_project::load_clip(session.root(), path)?,
-                        );
+                        let clip = session
+                            .clip(path)
+                            .map_err(|error| Error(format!("{path}: {error}")))?;
+                        clips.insert(path.clone(), (*clip).clone());
                     }
                 }
                 clips.retain(|path, _| settings.clips.contains(path));

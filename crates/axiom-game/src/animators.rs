@@ -108,6 +108,8 @@ pub struct AnimatorStatus {
     pub playing: bool,
     /// Bone channels whose node is missing (renamed or deleted).
     pub missing: usize,
+    /// The clip was made for another humanoid and is retargeted.
+    pub retargeted: bool,
 }
 
 struct Animator {
@@ -162,6 +164,7 @@ impl Animator {
             duration: clip.map_or(0.0, BoundClip::duration),
             playing: self.clock.playing && clip.is_some(),
             missing: clip.map_or(0, BoundClip::missing),
+            retargeted: clip.is_some_and(BoundClip::retargeted),
         }
     }
 }
@@ -401,6 +404,60 @@ impl SceneAnimators {
     }
 }
 
+/// How one clip of an Animator binds to its object's hierarchy.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ClipReport {
+    pub path: String,
+    /// Made for another humanoid and retargeted (Unity's Humanoid).
+    pub retargeted: bool,
+    /// Bones a retargeted clip drives.
+    pub mapped: usize,
+    /// Channels whose bone is not found (played as is).
+    pub missing: usize,
+}
+
+/// Bind each loaded clip of `settings` to the hierarchy under `root`.
+/// Clips that are not loaded are left out.
+pub fn clip_reports(
+    document: &Document,
+    root: u32,
+    settings: &AnimatorSettings,
+    clips: &BTreeMap<String, ModelClip>,
+) -> Vec<ClipReport> {
+    let loaded = AnimatorSettings {
+        clips: settings
+            .clips
+            .iter()
+            .filter(|path| clips.contains_key(*path))
+            .cloned()
+            .collect(),
+        clip: 0,
+        ..settings.clone()
+    };
+    let Ok(animators) = SceneAnimators::new(document, &BTreeMap::from([(root, loaded)]), clips)
+    else {
+        return Vec::new();
+    };
+    animators
+        .animators
+        .first()
+        .map(|animator| {
+            animator
+                .settings
+                .clips
+                .iter()
+                .zip(&animator.clips)
+                .map(|(path, clip)| ClipReport {
+                    path: path.clone(),
+                    retargeted: clip.retargeted(),
+                    mapped: clip.mapped(),
+                    missing: clip.missing(),
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// Clip names of loaded clips, by file (for inspectors).
 pub fn clip_name(clips: &BTreeMap<String, ModelClip>, path: &str) -> Option<String> {
     clips.get(path).map(|clip| clip.name.clone())
@@ -450,6 +507,7 @@ mod tests {
                     glam::Quat::from_rotation_z(angle).to_array(),
                 ],
             }],
+            skeleton: Vec::new(),
         };
         BTreeMap::from([
             ("Hero/anim-0.aanim".to_owned(), clip("Wave", 1.0)),

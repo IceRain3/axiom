@@ -15,6 +15,7 @@
 use axiom_core::{Error, Result};
 use glam::{Mat4, Quat, Vec3};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::Path;
 
@@ -58,6 +59,25 @@ pub struct ModelClip {
     pub name: String,
     pub duration: f32,
     pub channels: Vec<Channel>,
+    /// Rest pose of the model the clip was made for (parents first), used
+    /// to retarget it onto other skeletons. Empty in hand-written clips.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skeleton: Vec<RestBone>,
+}
+
+/// One node of a clip's source skeleton in its rest pose.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RestBone {
+    /// Path from the model root ("Armature/Hips").
+    pub path: String,
+    /// Index of the parent bone in the skeleton (earlier), none at the top.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<usize>,
+    pub translation: [f32; 3],
+    /// Quaternion x, y, z, w.
+    pub rotation: [f32; 4],
+    pub scale: [f32; 3],
 }
 
 fn read_bounded(path: &Path) -> Result<Vec<u8>> {
@@ -87,6 +107,23 @@ impl ModelClip {
         }
         if self.channels.len() > MAX_CHANNELS {
             return Err(Error("animation clip has too many channels".into()));
+        }
+        if self.skeleton.len() > MAX_RIG_NODES {
+            return Err(Error("animation skeleton has too many bones".into()));
+        }
+        for (index, bone) in self.skeleton.iter().enumerate() {
+            if bone.parent.is_some_and(|parent| parent >= index)
+                || bone.path.chars().count() > 1024
+                || bone
+                    .translation
+                    .iter()
+                    .chain(&bone.rotation)
+                    .chain(&bone.scale)
+                    .any(|value| !value.is_finite() || value.abs() > 1e6)
+                || Quat::from_array(bone.rotation).length_squared() < 1e-8
+            {
+                return Err(Error("invalid animation skeleton".into()));
+            }
         }
         let mut keys = 0usize;
         for channel in &self.channels {
@@ -299,6 +336,31 @@ impl Rig {
         Some(current)
     }
 
+    /// [`Self::find`], else the node with the same bone name anywhere
+    /// (closest to the root), ignoring case and namespaces such as
+    /// `mixamorig:` — clips from another file of the same skeleton.
+    pub fn find_loose(&self, path: &str) -> Option<usize> {
+        if let Some(found) = self.find(path) {
+            return Some(found);
+        }
+        let wanted = bone_key(path.rsplit('/').next().unwrap_or(path));
+        if wanted.is_empty() {
+            return None;
+        }
+        (1..self.nodes.len())
+            .filter(|&index| bone_key(&self.nodes[index].name) == wanted)
+            .min_by_key(|&index| self.depth(index))
+    }
+
+    fn depth(&self, mut index: usize) -> usize {
+        let mut depth = 0;
+        while let Some(parent) = self.nodes.get(index).and_then(|node| node.parent) {
+            index = parent;
+            depth += 1;
+        }
+        depth
+    }
+
     /// Path of a node from the root.
     pub fn path(&self, mut index: usize) -> String {
         let mut parts = Vec::new();
@@ -311,12 +373,266 @@ impl Rig {
     }
 }
 
-/// A clip resolved against a rig: (rig node, channel) pairs.
+/// A bone name without namespace, case or separators ("mixamorig:Left_Arm"
+/// → "leftarm").
+fn bone_key(name: &str) -> String {
+    name.rsplit(':')
+        .next()
+        .unwrap_or(name)
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
+}
+
+/// Retargeting of a clip made for another humanoid (Unity's Humanoid
+/// animation type): bone rotations are carried over as world-space changes
+/// from each skeleton's rest pose, after turning the target's rest limbs
+/// to point where the source's do (T-pose vs A-pose), and the hips move by
+/// the source's motion scaled to the target's hip height.
+#[derive(Debug, Clone)]
+struct Retarget {
+    parents: Vec<Option<usize>>,
+    rest: Vec<(Vec3, Quat, Vec3)>,
+    /// Inverse rest world rotation of each source bone.
+    rest_inverse: Vec<Quat>,
+    /// Source bone driven by each channel (rotations, hips translation).
+    channels: Vec<(usize, usize)>,
+    /// Per rig node: source bone and the target's aligned rest rotation.
+    pairs: Vec<Option<(usize, Quat)>>,
+    /// Rig hips, source hips and hip height ratio (target / source).
+    hips: Option<(usize, usize, f32)>,
+    mapped: usize,
+}
+
+/// Root-space rest matrices of a parents-first skeleton.
+fn rest_matrices(parents: &[Option<usize>], rest: &[(Vec3, Quat, Vec3)]) -> Vec<Mat4> {
+    let mut matrices: Vec<Mat4> = Vec::with_capacity(rest.len());
+    for (index, (translation, rotation, scale)) in rest.iter().enumerate() {
+        let local = Mat4::from_scale_rotation_translation(*scale, *rotation, *translation);
+        let parent = parents[index].map_or(Mat4::IDENTITY, |parent| matrices[parent]);
+        matrices.push(parent * local);
+    }
+    matrices
+}
+
+fn world_rotations(parents: &[Option<usize>], rotations: &[Quat]) -> Vec<Quat> {
+    let mut world: Vec<Quat> = Vec::with_capacity(rotations.len());
+    for (index, rotation) in rotations.iter().enumerate() {
+        let parent = parents[index].map_or(Quat::IDENTITY, |parent| world[parent]);
+        world.push((parent * *rotation).normalize());
+    }
+    world
+}
+
+impl Retarget {
+    /// None when either skeleton is not a humanoid, or when both are the
+    /// same skeleton (then the clip plays as is).
+    fn new(clip: &ModelClip, rig: &Rig) -> Option<Self> {
+        use crate::humanoid::{detect, next_slot, Bones};
+        if clip.skeleton.is_empty() {
+            return None;
+        }
+        let parents: Vec<Option<usize>> = clip.skeleton.iter().map(|bone| bone.parent).collect();
+        let source_names: Vec<&str> = clip
+            .skeleton
+            .iter()
+            .map(|bone| bone.path.rsplit('/').next().unwrap_or(&bone.path))
+            .collect();
+        let source = detect(&Bones {
+            names: source_names.clone(),
+            parents: parents.clone(),
+        })?;
+        let rig_parents: Vec<Option<usize>> = rig.nodes.iter().map(|node| node.parent).collect();
+        let target = detect(&Bones {
+            names: rig.nodes.iter().map(|node| node.name.as_str()).collect(),
+            parents: rig_parents.clone(),
+        })?;
+        let rest: Vec<(Vec3, Quat, Vec3)> = clip
+            .skeleton
+            .iter()
+            .map(|bone| {
+                (
+                    Vec3::from(bone.translation),
+                    Quat::from_array(bone.rotation).normalize(),
+                    Vec3::from(bone.scale),
+                )
+            })
+            .collect();
+        let source_matrices = rest_matrices(&parents, &rest);
+        let source_world = world_rotations(
+            &parents,
+            &rest
+                .iter()
+                .map(|(_, rotation, _)| *rotation)
+                .collect::<Vec<_>>(),
+        );
+        let rig_rest: Vec<(Vec3, Quat, Vec3)> = rig
+            .nodes
+            .iter()
+            .map(|node| (node.translation, node.rotation, node.scale))
+            .collect();
+        let mut rig_rest_root = rig_rest.clone();
+        rig_rest_root[0] = (Vec3::ZERO, Quat::IDENTITY, Vec3::ONE);
+        let target_matrices = rest_matrices(&rig_parents, &rig_rest_root);
+        let target_world = world_rotations(
+            &rig_parents,
+            &rig_rest_root
+                .iter()
+                .map(|(_, rotation, _)| *rotation)
+                .collect::<Vec<_>>(),
+        );
+        let position = |matrices: &[Mat4], bone: usize| matrices[bone].w_axis.truncate();
+        let hips_height = |matrices: &[Mat4], humanoid: &crate::humanoid::Humanoid| {
+            position(matrices, humanoid.slots["hips"]).y
+        };
+        // Pairs: named slots, then the spine chains proportionally.
+        let mut pairs: Vec<(String, usize, usize)> = target
+            .slots
+            .iter()
+            .filter_map(|(slot, &bone)| Some((slot.clone(), bone, *source.slots.get(slot)?)))
+            .collect();
+        let (nt, ns) = (target.spine.len(), source.spine.len());
+        if nt > 0 && ns > 0 {
+            for (index, &bone) in target.spine.iter().enumerate() {
+                let at = if nt == 1 {
+                    0
+                } else {
+                    (index * (ns - 1) + (nt - 1) / 2) / (nt - 1)
+                };
+                pairs.push((format!("spine{index}"), bone, source.spine[at]));
+            }
+        }
+        // Same skeleton (same bone names and proportions): play as is.
+        let length = |matrices: &[Mat4], humanoid: &crate::humanoid::Humanoid, slot: &str| {
+            let next = next_slot(slot)?;
+            Some(
+                (position(matrices, *humanoid.slots.get(&next)?)
+                    - position(matrices, *humanoid.slots.get(slot)?))
+                .length(),
+            )
+        };
+        let close = |a: f32, b: f32| (a - b).abs() <= 0.02 * a.abs().max(b.abs()).max(1e-4);
+        let same_names = pairs.iter().all(|(_, target_bone, source_bone)| {
+            bone_key(&rig.nodes[*target_bone].name) == bone_key(source_names[*source_bone])
+        });
+        let same_proportions = close(
+            hips_height(&target_matrices, &target),
+            hips_height(&source_matrices, &source),
+        ) && ["L.upper_arm", "L.lower_arm", "L.upper_leg", "L.lower_leg"]
+            .iter()
+            .all(|slot| {
+                match (
+                    length(&target_matrices, &target, slot),
+                    length(&source_matrices, &source, slot),
+                ) {
+                    (Some(a), Some(b)) => close(a, b),
+                    _ => true,
+                }
+            });
+        if same_names && same_proportions {
+            return None;
+        }
+        // Each target bone's rest turned to point like the source's.
+        let pair_of = |slot: &str| {
+            pairs
+                .iter()
+                .find(|(name, _, _)| name == slot)
+                .map(|(_, target_bone, source_bone)| (*target_bone, *source_bone))
+        };
+        let mut aligned: BTreeMap<usize, (usize, Quat)> = BTreeMap::new();
+        let mut order: Vec<&(String, usize, usize)> = pairs.iter().collect();
+        order.sort_by_key(|(_, bone, _)| *bone);
+        for (slot, target_bone, source_bone) in order {
+            let next = if let Some(index) = slot.strip_prefix("spine") {
+                let index: usize = index.parse().unwrap_or(0);
+                pair_of(&format!("spine{}", index + 1))
+                    .or_else(|| pair_of("neck"))
+                    .or_else(|| pair_of("head"))
+            } else if slot == "hips" {
+                pair_of("spine0")
+            } else {
+                next_slot(slot).and_then(|next| pair_of(&next))
+            };
+            let swing = next.and_then(|(target_next, source_next)| {
+                let target_direction = (position(&target_matrices, target_next)
+                    - position(&target_matrices, *target_bone))
+                .try_normalize()?;
+                let source_direction = (position(&source_matrices, source_next)
+                    - position(&source_matrices, *source_bone))
+                .try_normalize()?;
+                Some(Quat::from_rotation_arc(target_direction, source_direction))
+            });
+            // A bone without a child to aim by turns like its parent.
+            let swing = swing.unwrap_or_else(|| {
+                rig_parents[*target_bone]
+                    .and_then(|parent| aligned.get(&parent))
+                    .map_or(Quat::IDENTITY, |(_, rotation)| {
+                        *rotation * target_world[rig_parents[*target_bone].unwrap_or(0)].inverse()
+                    })
+            });
+            aligned.insert(
+                *target_bone,
+                (
+                    *source_bone,
+                    (swing * target_world[*target_bone]).normalize(),
+                ),
+            );
+        }
+        let mut pair_list = vec![None; rig.nodes.len()];
+        for (&target_bone, &pair) in &aligned {
+            pair_list[target_bone] = Some(pair);
+        }
+        let source_hips = source.slots["hips"];
+        let target_hips = target.slots["hips"];
+        let source_height = hips_height(&source_matrices, &source);
+        let ratio = if source_height.abs() > 1e-4 {
+            hips_height(&target_matrices, &target) / source_height
+        } else {
+            1.0
+        };
+        let index_of: BTreeMap<&str, usize> = clip
+            .skeleton
+            .iter()
+            .enumerate()
+            .map(|(index, bone)| (bone.path.as_str(), index))
+            .collect();
+        let channels = clip
+            .channels
+            .iter()
+            .enumerate()
+            .filter_map(|(channel, data)| {
+                let bone = *index_of.get(data.path.as_str())?;
+                let used = data.property == Property::Rotation
+                    || (data.property == Property::Translation && bone == source_hips);
+                used.then_some((bone, channel))
+            })
+            .collect();
+        Some(Self {
+            rest_inverse: source_world
+                .iter()
+                .map(|rotation| rotation.inverse())
+                .collect(),
+            parents,
+            rest,
+            channels,
+            mapped: aligned.len(),
+            pairs: pair_list,
+            hips: ratio
+                .is_finite()
+                .then_some((target_hips, source_hips, ratio.clamp(0.01, 100.0))),
+        })
+    }
+}
+
+/// A clip resolved against a rig: (rig node, channel) pairs, or a
+/// humanoid retargeting when the clip was made for another skeleton.
 #[derive(Debug, Clone)]
 pub struct BoundClip {
     clip: ModelClip,
     bindings: Vec<(usize, usize)>,
     missing: usize,
+    retarget: Option<Retarget>,
 }
 
 impl BoundClip {
@@ -325,16 +641,31 @@ impl BoundClip {
         let mut bindings = Vec::with_capacity(clip.channels.len());
         let mut missing = 0;
         for (index, channel) in clip.channels.iter().enumerate() {
-            match rig.find(&channel.path) {
+            match rig.find_loose(&channel.path) {
                 Some(node) => bindings.push((node, index)),
                 None => missing += 1,
             }
+        }
+        let retarget = Retarget::new(&clip, rig);
+        if retarget.is_some() {
+            missing = 0;
         }
         Ok(Self {
             clip,
             bindings,
             missing,
+            retarget,
         })
+    }
+
+    /// Whether the clip is retargeted from another humanoid skeleton.
+    pub fn retargeted(&self) -> bool {
+        self.retarget.is_some()
+    }
+
+    /// Rig bones a retargeted clip drives.
+    pub fn mapped(&self) -> usize {
+        self.retarget.as_ref().map_or(0, |retarget| retarget.mapped)
     }
 
     pub fn name(&self) -> &str {
@@ -358,6 +689,11 @@ pub struct Pose {
     rotation: Vec<Quat>,
     scale: Vec<Vec3>,
     matrices: Vec<Mat4>,
+    /// Retargeting scratch: source locals and worlds, rig world rotations.
+    source_local: Vec<(Vec3, Quat, Vec3)>,
+    source_world: Vec<Quat>,
+    source_matrices: Vec<Mat4>,
+    world: Vec<Quat>,
 }
 
 impl Pose {
@@ -367,6 +703,10 @@ impl Pose {
             rotation: vec![Quat::IDENTITY; rig.len()],
             scale: vec![Vec3::ONE; rig.len()],
             matrices: vec![Mat4::IDENTITY; rig.len()],
+            source_local: Vec::new(),
+            source_world: Vec::new(),
+            source_matrices: Vec::new(),
+            world: vec![Quat::IDENTITY; rig.len()],
         };
         pose.evaluate(rig, None, 0.0);
         pose
@@ -378,6 +718,11 @@ impl Pose {
             self.translation[index] = node.translation;
             self.rotation[index] = node.rotation;
             self.scale[index] = node.scale;
+        }
+        if let Some((clip, retarget)) = clip.and_then(|clip| Some((clip, clip.retarget.as_ref()?)))
+        {
+            self.retarget(rig, clip, retarget, time);
+            return;
         }
         if let Some(clip) = clip {
             for &(node, channel) in &clip.bindings {
@@ -402,6 +747,65 @@ impl Pose {
             );
             let parent = self.matrices[node.parent.unwrap_or(0)];
             self.matrices[index] = parent * local;
+        }
+    }
+
+    fn retarget(&mut self, rig: &Rig, clip: &BoundClip, retarget: &Retarget, time: f32) {
+        // The source skeleton at `time`.
+        self.source_local.clear();
+        self.source_local.extend_from_slice(&retarget.rest);
+        for &(bone, channel) in &retarget.channels {
+            let channel = &clip.clip.channels[channel];
+            let value = sample(channel, time);
+            match channel.property {
+                Property::Rotation => {
+                    self.source_local[bone].1 = Quat::from_array(value).normalize()
+                }
+                Property::Translation => {
+                    self.source_local[bone].0 = Vec3::new(value[0], value[1], value[2])
+                }
+                Property::Scale => {}
+            }
+        }
+        self.source_world.clear();
+        self.source_matrices.clear();
+        for (index, &(translation, rotation, scale)) in self.source_local.iter().enumerate() {
+            let parent = retarget.parents[index];
+            let world = parent.map_or(Quat::IDENTITY, |parent| self.source_world[parent]);
+            self.source_world.push((world * rotation).normalize());
+            let matrix = parent.map_or(Mat4::IDENTITY, |parent| self.source_matrices[parent]);
+            self.source_matrices
+                .push(matrix * Mat4::from_scale_rotation_translation(scale, rotation, translation));
+        }
+        // The rig: mapped bones take the source's world-space change.
+        self.world.resize(rig.len(), Quat::IDENTITY);
+        self.world[0] = Quat::IDENTITY;
+        self.matrices[0] = Mat4::IDENTITY;
+        for (index, node) in rig.nodes.iter().enumerate().skip(1) {
+            let parent = node.parent.unwrap_or(0);
+            if let Some((source, aligned)) = retarget.pairs[index] {
+                let world = (self.source_world[source] * retarget.rest_inverse[source] * aligned)
+                    .normalize();
+                self.rotation[index] = (self.world[parent].inverse() * world).normalize();
+                self.world[index] = world;
+            } else {
+                self.world[index] = (self.world[parent] * self.rotation[index]).normalize();
+            }
+            if let Some((hips, source, ratio)) = retarget.hips {
+                if hips == index {
+                    let target = self.source_matrices[source].w_axis.truncate() * ratio;
+                    let local = self.matrices[parent].inverse().transform_point3(target);
+                    if local.is_finite() {
+                        self.translation[index] = local;
+                    }
+                }
+            }
+            let local = Mat4::from_scale_rotation_translation(
+                self.scale[index],
+                self.rotation[index],
+                self.translation[index],
+            );
+            self.matrices[index] = self.matrices[parent] * local;
         }
     }
 
@@ -609,6 +1013,7 @@ mod tests {
                     values: vec![[0.0; 4]],
                 },
             ],
+            skeleton: Vec::new(),
         }
     }
 
@@ -619,6 +1024,10 @@ mod tests {
         assert_eq!(rig.find(""), Some(0));
         assert_eq!(rig.find("Hips"), None);
         assert_eq!(rig.path(3), "Armature/Hips/Arm");
+        // Clips from another export of the skeleton find bones by name.
+        assert_eq!(rig.find_loose("mixamorig:Hips/mixamorig:arm"), Some(3));
+        assert_eq!(rig.find_loose("Other/Hips"), Some(2));
+        assert_eq!(rig.find_loose("Nope"), None);
         let bound = BoundClip::bind(clip(), &rig).unwrap();
         assert_eq!(bound.missing(), 1);
         let mut pose = Pose::new(&rig);
@@ -636,6 +1045,192 @@ mod tests {
         assert!(Rig::new(vec![]).is_err());
         let text = serde_json::to_vec(&clip()).unwrap();
         assert_eq!(ModelClip::from_json(&text).unwrap(), clip());
+    }
+
+    /// A humanoid: (name, parent, local translation, local rotation).
+    fn humanoid(
+        names: [&str; 17],
+        height: f32,
+        arm_drop: f32,
+    ) -> Vec<(String, Option<usize>, Vec3, Quat)> {
+        let h = height;
+        let down = |side: f32| Quat::from_rotation_z(-side * arm_drop);
+        let bones: [(usize, Option<usize>, Vec3, Quat); 17] = [
+            (0, None, Vec3::new(0.0, h, 0.0), Quat::IDENTITY),
+            (1, Some(0), Vec3::new(0.0, 0.1 * h, 0.0), Quat::IDENTITY),
+            (2, Some(1), Vec3::new(0.0, 0.2 * h, 0.0), Quat::IDENTITY),
+            (3, Some(2), Vec3::new(0.0, 0.2 * h, 0.0), Quat::IDENTITY),
+            (4, Some(3), Vec3::new(0.0, 0.1 * h, 0.0), Quat::IDENTITY),
+            (5, Some(2), Vec3::new(0.1 * h, 0.15 * h, 0.0), down(1.0)),
+            (6, Some(5), Vec3::new(0.25 * h, 0.0, 0.0), Quat::IDENTITY),
+            (7, Some(6), Vec3::new(0.25 * h, 0.0, 0.0), Quat::IDENTITY),
+            (8, Some(2), Vec3::new(-0.1 * h, 0.15 * h, 0.0), down(-1.0)),
+            (9, Some(8), Vec3::new(-0.25 * h, 0.0, 0.0), Quat::IDENTITY),
+            (10, Some(9), Vec3::new(-0.25 * h, 0.0, 0.0), Quat::IDENTITY),
+            (11, Some(0), Vec3::new(0.1 * h, 0.0, 0.0), Quat::IDENTITY),
+            (12, Some(11), Vec3::new(0.0, -0.45 * h, 0.0), Quat::IDENTITY),
+            (13, Some(12), Vec3::new(0.0, -0.45 * h, 0.0), Quat::IDENTITY),
+            (14, Some(0), Vec3::new(-0.1 * h, 0.0, 0.0), Quat::IDENTITY),
+            (15, Some(14), Vec3::new(0.0, -0.45 * h, 0.0), Quat::IDENTITY),
+            (16, Some(15), Vec3::new(0.0, -0.45 * h, 0.0), Quat::IDENTITY),
+        ];
+        bones
+            .into_iter()
+            .map(|(index, parent, translation, rotation)| {
+                (names[index].to_owned(), parent, translation, rotation)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn clips_retarget_onto_other_humanoids() {
+        let mixamo = [
+            "Hips",
+            "Spine",
+            "Spine2",
+            "Neck",
+            "Head",
+            "LeftArm",
+            "LeftForeArm",
+            "LeftHand",
+            "RightArm",
+            "RightForeArm",
+            "RightHand",
+            "LeftUpLeg",
+            "LeftLeg",
+            "LeftFoot",
+            "RightUpLeg",
+            "RightLeg",
+            "RightFoot",
+        ]
+        .map(|name| format!("mixamorig:{name}"));
+        let mixamo: [&str; 17] = std::array::from_fn(|i| mixamo[i].as_str());
+        let unreal = [
+            "pelvis",
+            "spine_01",
+            "spine_03",
+            "neck_01",
+            "head",
+            "upperarm_l",
+            "lowerarm_l",
+            "hand_l",
+            "upperarm_r",
+            "lowerarm_r",
+            "hand_r",
+            "thigh_l",
+            "calf_l",
+            "foot_l",
+            "thigh_r",
+            "calf_r",
+            "foot_r",
+        ];
+        // Source: T-pose, 1 m hips. Target: A-pose (arms 45° down), 0.5 m.
+        let source = humanoid(mixamo, 1.0, 0.0);
+        let mut skeleton = Vec::new();
+        let mut paths: Vec<String> = Vec::new();
+        for (name, parent, translation, rotation) in &source {
+            let path = match parent {
+                Some(parent) => format!("{}/{name}", paths[*parent]),
+                None => name.clone(),
+            };
+            skeleton.push(RestBone {
+                path: path.clone(),
+                parent: *parent,
+                translation: translation.to_array(),
+                rotation: rotation.to_array(),
+                scale: [1.0; 3],
+            });
+            paths.push(path);
+        }
+        let lowered = Quat::from_rotation_z(-std::f32::consts::FRAC_PI_4);
+        let clip = ModelClip {
+            version: 1,
+            name: "Wave".into(),
+            duration: 1.0,
+            channels: vec![
+                Channel {
+                    path: paths[5].clone(),
+                    property: Property::Rotation,
+                    interpolation: Interpolation::Linear,
+                    times: vec![0.0, 1.0],
+                    values: vec![[0.0, 0.0, 0.0, 1.0], lowered.to_array()],
+                },
+                Channel {
+                    path: paths[0].clone(),
+                    property: Property::Translation,
+                    interpolation: Interpolation::Linear,
+                    times: vec![0.0, 1.0],
+                    values: vec![[0.0, 1.0, 0.0, 0.0], [0.0, 1.0, 0.5, 0.0]],
+                },
+            ],
+            skeleton,
+        };
+        let mut nodes = vec![RigNode {
+            name: "Hero".into(),
+            parent: None,
+            translation: Vec3::ZERO,
+            rotation: Quat::IDENTITY,
+            scale: Vec3::ONE,
+        }];
+        for (name, parent, translation, rotation) in
+            humanoid(unreal, 0.5, std::f32::consts::FRAC_PI_4)
+        {
+            nodes.push(RigNode {
+                name,
+                parent: Some(parent.map_or(0, |parent| parent + 1)),
+                translation,
+                rotation,
+                scale: Vec3::ONE,
+            });
+        }
+        let rig = Rig::new(nodes).unwrap();
+        let bound = BoundClip::bind(clip.clone(), &rig).unwrap();
+        assert!(bound.retargeted());
+        assert!(bound.mapped() >= 15, "{}", bound.mapped());
+        let mut pose = Pose::new(&rig);
+        let direction = |pose: &Pose, from: usize, to: usize| {
+            (pose.matrix(to).unwrap().w_axis - pose.matrix(from).unwrap().w_axis)
+                .truncate()
+                .normalize()
+        };
+        // At the clip's start (source T-pose) the A-posed target holds its
+        // arms out level, like the source.
+        pose.evaluate(&rig, Some(&bound), 0.0);
+        let arm = direction(&pose, 6, 7);
+        assert!((arm - Vec3::X).length() < 1e-3, "{arm:?}");
+        let right = direction(&pose, 9, 10);
+        assert!((right + Vec3::X).length() < 1e-3, "{right:?}");
+        // Lowered 45° in the source: the same direction in the target.
+        pose.evaluate(&rig, Some(&bound), 1.0);
+        let arm = direction(&pose, 6, 7);
+        let expected = lowered * Vec3::X;
+        assert!((arm - expected).length() < 1e-3, "{arm:?} vs {expected:?}");
+        // The hips move half as far on a half-height body.
+        let hips = pose.matrix(1).unwrap().w_axis;
+        assert!(
+            (hips.y - 0.5).abs() < 1e-3 && (hips.z - 0.25).abs() < 1e-3,
+            "{hips:?}"
+        );
+        // The source's own skeleton plays the clip as is.
+        let mut own = vec![RigNode {
+            name: "Copy".into(),
+            parent: None,
+            translation: Vec3::ZERO,
+            rotation: Quat::IDENTITY,
+            scale: Vec3::ONE,
+        }];
+        for (name, parent, translation, rotation) in &source {
+            own.push(RigNode {
+                name: name.clone(),
+                parent: Some(parent.map_or(0, |parent| parent + 1)),
+                translation: *translation,
+                rotation: *rotation,
+                scale: Vec3::ONE,
+            });
+        }
+        let own = Rig::new(own).unwrap();
+        let direct = BoundClip::bind(clip, &own).unwrap();
+        assert!(!direct.retargeted() && direct.missing() == 0);
     }
 
     #[test]

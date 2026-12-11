@@ -6,6 +6,8 @@ pub mod catalog;
 mod import;
 pub mod surfaces;
 
+#[cfg(feature = "fbx-import")]
+pub mod fbx_import;
 #[cfg(feature = "gltf-import")]
 pub mod gltf_import;
 
@@ -20,6 +22,8 @@ pub use import::{decode_mesh, decode_texture};
 
 pub const MAX_TEXTURE_SIDE: u32 = 2048;
 pub const MAX_VERTICES: usize = 250_000;
+/// Largest OBJ mesh file (250 000 vertices with full-precision text).
+pub const MAX_MESH_BYTES: usize = 48 * 1024 * 1024;
 pub const MAX_INDICES: usize = 750_000;
 /// Distinct meshes (and material variants) a scene may load.
 pub const MAX_ASSETS: usize = 128;
@@ -395,7 +399,7 @@ impl AssetStore {
         }
         let mesh_path = import::resolve(root, Path::new(&material.mesh))?;
         let texture_path = import::resolve(root, Path::new(&material.texture))?;
-        let mesh = decode_mesh(&import::read(&mesh_path, 8 * 1024 * 1024)?)?;
+        let mesh = decode_mesh(&import::read(&mesh_path, MAX_MESH_BYTES as u64)?)?;
         let texture = decode_texture(&import::read(&texture_path, 16 * 1024 * 1024)?)?;
         let normal_texture = if let Some(normal) = &material.normal_map {
             normal.validate()?;

@@ -81,6 +81,7 @@ pub struct ProjectSession {
     prefab_cache: std::sync::Mutex<std::collections::HashMap<String, CachedPrefab>>,
     /// Animation clips read for the Inspector, by path.
     clip_cache: std::sync::Mutex<std::collections::HashMap<String, CachedClip>>,
+    animator_reports: std::sync::Mutex<AnimatorReports>,
     /// The Animator previewed in the Scene view in Edit mode: (object, clip).
     animator_preview: Option<(u32, usize)>,
     /// ProjectSettings.json as read: (modified, size, settings or error).
@@ -100,8 +101,11 @@ type CachedPrefab = (Option<std::time::SystemTime>, u64, axiom_project::Prefab);
 type CachedClip = (
     Option<std::time::SystemTime>,
     u64,
-    std::result::Result<ClipInfo, String>,
+    std::result::Result<std::sync::Arc<axiom_animation::model::ModelClip>, String>,
 );
+/// How each clip of an Animator binds to its object: (project revision,
+/// object, one report per clip).
+type AnimatorReports = Option<(u64, u32, Vec<axiom_game::animators::ClipReport>)>;
 
 /// What the Inspector shows of an animation clip file.
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
@@ -264,6 +268,7 @@ impl ProjectSession {
             audio: Default::default(),
             prefab_cache: Default::default(),
             clip_cache: Default::default(),
+            animator_reports: Default::default(),
             animator_preview: None,
             settings_cache: Default::default(),
             particle_restarts: 0,
@@ -440,7 +445,12 @@ impl ProjectSession {
     }
 
     /// Name and length of a clip file, read again only when it changed.
-    pub fn clip_info(&self, path: &str) -> std::result::Result<ClipInfo, String> {
+    /// A clip file, read again only when it changed (shared, so previews
+    /// and reports do not parse large clips on every edit).
+    pub fn clip(
+        &self,
+        path: &str,
+    ) -> std::result::Result<std::sync::Arc<axiom_animation::model::ModelClip>, String> {
         let file = axiom_assets::resolve_file(&self.root, std::path::Path::new(path))
             .map_err(|error| error.0)?;
         let metadata = std::fs::metadata(&file).map_err(|error| error.to_string())?;
@@ -448,23 +458,61 @@ impl ProjectSession {
         let Ok(mut cache) = self.clip_cache.lock() else {
             return Err("clip cache poisoned".into());
         };
-        if let Some((modified, len, info)) = cache.get(path) {
+        if let Some((modified, len, clip)) = cache.get(path) {
             if (*modified, *len) == stamp {
-                return info.clone();
+                return clip.clone();
             }
         }
-        let info = axiom_animation::model::ModelClip::load(&file)
-            .map(|clip| ClipInfo {
-                name: clip.name,
-                duration: clip.duration,
-                channels: clip.channels.len(),
-            })
+        let clip = axiom_animation::model::ModelClip::load(&file)
+            .map(std::sync::Arc::new)
             .map_err(|error| error.0);
-        if cache.len() > 256 {
+        if cache.len() > 64 {
             cache.clear();
         }
-        cache.insert(path.to_owned(), (stamp.0, stamp.1, info.clone()));
-        info
+        cache.insert(path.to_owned(), (stamp.0, stamp.1, clip.clone()));
+        clip
+    }
+
+    /// Name and length of a clip file.
+    pub fn clip_info(&self, path: &str) -> std::result::Result<ClipInfo, String> {
+        self.clip(path).map(|clip| ClipInfo {
+            name: clip.name.clone(),
+            duration: clip.duration,
+            channels: clip.channels.len(),
+        })
+    }
+
+    /// How each clip of the Animator on `id` binds to its hierarchy:
+    /// played as is or retargeted, bones driven, channels without a bone.
+    pub fn animator_reports(&self, id: u32) -> Vec<axiom_game::animators::ClipReport> {
+        let revision = self.revision();
+        if let Ok(cache) = self.animator_reports.lock() {
+            if let Some((at, object, reports)) = cache.as_ref() {
+                if (*at, *object) == (revision, id) {
+                    return reports.clone();
+                }
+            }
+        }
+        let Some(settings) = self.project.animators.components.get(&id) else {
+            return Vec::new();
+        };
+        let clips: std::collections::BTreeMap<String, axiom_animation::model::ModelClip> = settings
+            .clips
+            .iter()
+            .filter_map(|path| Some((path.clone(), (*self.clip(path).ok()?).clone())))
+            .collect();
+        let reports = self
+            .project
+            .validated_scene()
+            .ok()
+            .map(|scene| {
+                axiom_game::animators::clip_reports(scene.document(), id, settings, &clips)
+            })
+            .unwrap_or_default();
+        if let Ok(mut cache) = self.animator_reports.lock() {
+            *cache = Some((revision, id, reports.clone()));
+        }
+        reports
     }
 
     /// Ask the Scene view to start the Particle Systems over (Restart).
@@ -1451,6 +1499,7 @@ impl ProjectSession {
             play: None,
             prefab_cache: Default::default(),
             clip_cache: Default::default(),
+            animator_reports: Default::default(),
             animator_preview: None,
             settings_cache: Default::default(),
             particle_restarts: self.particle_restarts,

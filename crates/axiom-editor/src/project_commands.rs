@@ -220,12 +220,20 @@ pub fn animator(session: &ProjectSession, id: u32) -> Result<Value> {
         return Err(Error(format!("no object {id}")));
     }
     let settings = project.animators.components.get(&id);
+    let reports = session.animator_reports(id);
     let clips: Vec<Value> = settings
         .map(|settings| settings.clips.as_slice())
         .unwrap_or_default()
         .iter()
         .map(|path| match session.clip_info(path) {
-            Ok(info) => json!({"path": path, "name": info.name, "duration": info.duration, "channels": info.channels}),
+            Ok(info) => {
+                let report = reports.iter().find(|report| &report.path == path);
+                json!({"path": path, "name": info.name, "duration": info.duration,
+                    "channels": info.channels,
+                    "retargeted": report.is_some_and(|report| report.retargeted),
+                    "mapped": report.map_or(0, |report| report.mapped),
+                    "missing": report.map_or(0, |report| report.missing)})
+            }
             Err(error) => json!({"path": path, "error": error}),
         })
         .collect();
@@ -1385,7 +1393,7 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
     )?;
     context.read_command(
         "animator",
-        "Animator section context: {id, settings: {clips: [.aanim paths], clip (start index), play_on_start, looping, speed} or null, clips: [{path, name, duration, channels} or {path, error}], available: [.aanim files], preview: clip index or null, playing, selection}.",
+        "Animator section context: {id, settings: {clips: [.aanim paths], clip (start index), play_on_start, looping, speed} or null, clips: [{path, name, duration, channels, retargeted (made for another humanoid skeleton and retargeted), mapped (bones it drives then), missing (channels without a bone)} or {path, error}], available: [.aanim files], preview: clip index or null, playing, selection}.",
         json!({"type":"object","properties":{"id":{"type":"integer"}},"required":["id"],"additionalProperties":false}),
         json!({"type":"object"}),
         |services, input| {
@@ -1575,7 +1583,7 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
     )?;
     context.command(
         "import_model",
-        "Import a .gltf/.glb model of the asset root: meshes, textures and materials go to a folder beside it, and <name>.aprefab holds the model (drag it into the scene). Returns {prefab, folder, nodes, meshes, triangles, warnings}.",
+        "Import a .gltf/.glb/.fbx model of the asset root: meshes, textures, materials, skins and animation clips (anim-N.aanim) go to a folder beside it, and <name>.aprefab holds the model (drag it into the scene). Animation-only files (Mixamo \"without skin\") give clips to add to an Animator. Returns {prefab, folder, nodes, meshes, triangles, warnings}.",
         json!({"type":"object","properties":{"path":{"type":"string"}},"required":["path"],"additionalProperties":false}),
         json!({"type":"object"}),
         |services, input| {
@@ -1586,6 +1594,21 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
             }
             let Import { path } = parse(input)?;
             crate::authoring::models::import(session_mut(services)?, &path)
+        },
+    )?;
+    context.command(
+        "reimport_model",
+        "Import a .gltf/.glb/.fbx model again, replacing its generated folder and prefab (the previous ones come back if the import fails). Use after re-exporting a model or after an engine update that imports more (bones, animations). Returns what import_model returns.",
+        json!({"type":"object","properties":{"path":{"type":"string"}},"required":["path"],"additionalProperties":false}),
+        json!({"type":"object"}),
+        |services, input| {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Import {
+                path: String,
+            }
+            let Import { path } = parse(input)?;
+            crate::authoring::models::reimport(session_mut(services)?, &path)
         },
     )?;
     context.command(
@@ -1709,7 +1732,7 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
     )?;
     context.command(
         "instantiate_prefab",
-        "Place an instance of a .aprefab file, or of a .gltf/.glb model (imported first when needed): optional parent object and a ground point [x, y, z] (the root keeps its authored height above it). Returns {id} of the new root (selected).",
+        "Place an instance of a .aprefab file, or of a .gltf/.glb/.fbx model (imported first when needed): optional parent object and a ground point [x, y, z] (the root keeps its authored height above it). Returns {id} of the new root (selected).",
         json!({"type":"object","properties":{"path":{"type":"string"},"parent":{"type":["integer","null"]},"at":{"type":"array","items":{"type":"number"}}},"required":["path"],"additionalProperties":false}),
         json!({"type":"object","properties":{"id":{"type":"integer"}}}),
         |services, input| {

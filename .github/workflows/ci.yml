@@ -53,11 +53,11 @@ jobs:
           $headless = cargo tree --locked -p axiom-project --no-default-features -e normal,dev --prefix none --format "{p}"
           if ($LASTEXITCODE -ne 0) { throw "headless dependency audit failed" }
           $headless | Write-Output
-          if ($headless -match '^(axiom-editor|axiom-harness|axiom-cli|axiom-wasm|wgpu|winit|egui|cpal|gilrs|reqwest|ureq)( |$)') { throw "unexpected headless game dependency" }
+          if ($headless -match '^(axiom-editor|axiom-harness|axiom-cli|axiom-wasm|wgpu|winit|egui|cpal|gilrs|reqwest|ureq|ufbx)( |$)') { throw "unexpected headless game dependency" }
           $desktop = cargo tree --locked -p axiom-project --features desktop -e normal,dev --prefix none --format "{p}"
           if ($LASTEXITCODE -ne 0) { throw "desktop dependency audit failed" }
           $desktop | Write-Output
-          if ($desktop -match '^(axiom-editor|axiom-harness|axiom-cli|axiom-wasm|egui|reqwest|ureq)( |$)') { throw "unexpected desktop game dependency" }
+          if ($desktop -match '^(axiom-editor|axiom-harness|axiom-cli|axiom-wasm|egui|reqwest|ureq|ufbx)( |$)') { throw "unexpected desktop game dependency" }
       - name: Verify the template as a standalone game outside the checkout
         shell: pwsh
         run: |

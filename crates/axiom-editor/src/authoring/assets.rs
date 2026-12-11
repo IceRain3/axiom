@@ -45,7 +45,36 @@ pub fn context(session: &ProjectSession, path: &str) -> Result<Value> {
             let imported = prefab
                 .as_ref()
                 .is_some_and(|prefab| session.root().join(prefab).is_file());
-            context["model_file"] = json!({"prefab": prefab, "imported": imported});
+            // The model's animation clips (anim-N.aanim in its folder).
+            let folder = prefab
+                .as_deref()
+                .map(|prefab| prefab.trim_end_matches(".aprefab").to_owned());
+            let mut clips: Vec<(usize, String)> = folder
+                .as_ref()
+                .and_then(|folder| std::fs::read_dir(session.root().join(folder)).ok())
+                .into_iter()
+                .flatten()
+                .flatten()
+                .filter_map(|entry| {
+                    let name = entry.file_name().to_string_lossy().into_owned();
+                    let number = name
+                        .strip_prefix("anim-")?
+                        .strip_suffix(".aanim")?
+                        .parse()
+                        .ok()?;
+                    Some((number, format!("{}/{name}", folder.as_deref()?)))
+                })
+                .collect();
+            clips.sort();
+            let clips: Vec<Value> = clips
+                .into_iter()
+                .take(64)
+                .map(|(_, path)| match session.clip_info(&path) {
+                    Ok(info) => json!({"path": path, "name": info.name, "duration": info.duration}),
+                    Err(error) => json!({"path": path, "error": error}),
+                })
+                .collect();
+            context["model_file"] = json!({"prefab": prefab, "imported": imported, "clips": clips});
         }
         "audio" => {
             context["previewing"] =

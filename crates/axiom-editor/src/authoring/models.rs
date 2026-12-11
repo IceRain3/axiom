@@ -1,4 +1,4 @@
-//! glTF/GLB import: a model file of the asset root is converted once into
+//! glTF/GLB/FBX import: a model file of the asset root is converted once into
 //! native meshes, textures and material manifests in a folder beside it,
 //! plus a prefab (`<folder>.aprefab`) whose root holds the model's node
 //! hierarchy. Dropping a model into the Scene or Hierarchy places that
@@ -12,7 +12,46 @@ use std::path::Path;
 
 pub fn is_model(path: &str) -> bool {
     let lower = path.to_ascii_lowercase();
-    lower.ends_with(".gltf") || lower.ends_with(".glb")
+    lower.ends_with(".gltf") || lower.ends_with(".glb") || lower.ends_with(".fbx")
+}
+
+/// Import `path` again (Unity's Reimport): the generated folder and prefab
+/// are replaced; on failure the previous ones are restored. Objects already
+/// placed keep working, since file names are the same.
+pub fn reimport(session: &mut ProjectSession, path: &str) -> Result<Value> {
+    if !is_model(path) {
+        return Err(Error(format!("{path} is not a .gltf, .glb or .fbx model")));
+    }
+    let root = session.root().to_path_buf();
+    let prefab = prefab_path(path).ok_or_else(|| Error("bad model path".into()))?;
+    let folder = prefab.trim_end_matches(".aprefab").to_owned();
+    // Resolve inside the asset root before touching anything.
+    crate::authoring::files::resolve(&root, path, false)?;
+    let backup = |name: &str| root.join(format!("{name}.reimport-backup"));
+    let moved: Vec<&str> = [prefab.as_str(), folder.as_str()]
+        .into_iter()
+        .filter(|name| root.join(name).exists())
+        .collect();
+    for name in &moved {
+        let _ = std::fs::remove_dir_all(backup(name));
+        let _ = std::fs::remove_file(backup(name));
+        std::fs::rename(root.join(name), backup(name)).map_err(|error| Error(error.to_string()))?;
+    }
+    let result = import(session, path);
+    for name in &moved {
+        let saved = backup(name);
+        if result.is_ok() {
+            if saved.is_dir() {
+                let _ = std::fs::remove_dir_all(&saved);
+            } else {
+                let _ = std::fs::remove_file(&saved);
+            }
+        } else {
+            let _ = std::fs::rename(&saved, root.join(name));
+        }
+    }
+    session.files_changed();
+    result
 }
 
 /// The prefab an import of `path` writes (or wrote): `Models/Duck.glb` →
@@ -22,11 +61,11 @@ pub fn prefab_path(path: &str) -> Option<String> {
     Some(format!("{stem}.aprefab"))
 }
 
-/// Convert `path` (a .gltf or .glb under the asset root). Returns
+/// Convert `path` (a .gltf, .glb or .fbx under the asset root). Returns
 /// `{prefab, folder, nodes, meshes, triangles, warnings}`.
 pub fn import(session: &mut ProjectSession, path: &str) -> Result<Value> {
     if !is_model(path) {
-        return Err(Error(format!("{path} is not a .gltf or .glb model")));
+        return Err(Error(format!("{path} is not a .gltf, .glb or .fbx model")));
     }
     let root = session.root().to_path_buf();
     let source = crate::authoring::files::resolve(&root, path, false)?;
@@ -42,7 +81,11 @@ pub fn import(session: &mut ProjectSession, path: &str) -> Result<Value> {
             "{folder} already exists; delete it to import again"
         )));
     }
-    let package = axiom_assets::gltf_import::convert(&source)?;
+    let package = if path.to_ascii_lowercase().ends_with(".fbx") {
+        axiom_assets::fbx_import::convert(&source)?
+    } else {
+        axiom_assets::gltf_import::convert(&source)?
+    };
     package.write_new(&root.join(&folder))?;
     let result = finish(session, &folder, &prefab, path);
     if result.is_err() {
@@ -244,6 +287,65 @@ mod tests {
             serde_json::from_slice(&std::fs::read(root.join(meshes[0])).unwrap()).unwrap();
         assert_eq!(settings.tint, manifest.tint);
         project.validate_assets(&root).unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn fbx_models_and_animation_files_import_and_share_clips() {
+        let root = std::env::temp_dir().join(format!("axiom-fbx-import-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("Models")).unwrap();
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/fbx");
+        for name in ["wave.fbx", "Wave Only.fbx"] {
+            std::fs::copy(source.join(name), root.join("Models").join(name)).unwrap();
+        }
+        let mut session = ProjectSession::new(&root).unwrap();
+        let report = import(&mut session, "Models/wave.fbx").unwrap();
+        assert_eq!(report["animations"], 1);
+        let report = import(&mut session, "Models/Wave Only.fbx").unwrap();
+        assert_eq!(
+            (report["animations"].as_u64(), report["meshes"].as_u64()),
+            (Some(1), Some(0))
+        );
+        // Reimport replaces the generated files and keeps working.
+        reimport(&mut session, "Models/wave.fbx").unwrap();
+        assert!(root.join("Models/wave/anim-0.aanim").is_file());
+        assert!(!root.join("Models/wave.reimport-backup").exists());
+        let prefab = prefab_for(&mut session, "Models/wave.fbx").unwrap();
+        let id = crate::authoring::prefabs::instantiate(&mut session, &prefab, None, None).unwrap();
+        let mut settings = session.project().animators.components[&id].clone();
+        settings.clips.push("Models/Wave Only/anim-0.aanim".into());
+        settings.clip = 1;
+        session.set_animator(id, Some(settings)).unwrap();
+        let reports = session.animator_reports(id);
+        assert_eq!(reports.len(), 2);
+        assert!(reports
+            .iter()
+            .all(|report| report.missing == 0 && !report.retargeted));
+        let joint = session
+            .project()
+            .scene
+            .nodes
+            .iter()
+            .find(|node| node.name == "mixamorig:Joint")
+            .unwrap()
+            .id;
+        let mut runtime = session.project().start_game(&root).unwrap();
+        // Half way through the looping clip: 45° of its 90°.
+        for _ in 0..30 {
+            runtime.advance(1.0 / 60.0).unwrap();
+        }
+        let game = runtime.game();
+        assert_eq!(
+            game.animator_status(id).unwrap().clip.as_deref(),
+            Some("Wave Only")
+        );
+        let turned = game.node_world(joint).unwrap().x_axis;
+        assert!(
+            (turned.y - std::f32::consts::FRAC_1_SQRT_2).abs() < 0.05,
+            "the joint turns towards +Y: {turned:?}"
+        );
+        drop(runtime);
         std::fs::remove_dir_all(&root).unwrap();
     }
 

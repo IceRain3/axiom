@@ -41,6 +41,9 @@ pub enum Ui {
         selected: bool,
         #[serde(default, skip_serializing_if = "is_false")]
         disabled: bool,
+        /// Shown when the pointer rests on the button.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        tooltip: String,
     },
     /// Small dimmed text (hints, status lines).
     Hint {
@@ -533,6 +536,7 @@ impl Ui {
             action: action.into(),
             selected: false,
             disabled: false,
+            tooltip: String::new(),
         }
     }
 
@@ -669,10 +673,13 @@ impl Ui {
         self
     }
 
-    /// Placeholder of a text input; no effect on other widgets.
+    /// Placeholder of a text input or tooltip of a button; no effect on
+    /// other widgets.
     pub fn with_hint(mut self, text: impl Into<String>) -> Self {
-        if let Self::TextInput { hint, .. } = &mut self {
-            *hint = text.into();
+        match &mut self {
+            Self::TextInput { hint, .. } => *hint = text.into(),
+            Self::Button { tooltip, .. } => *tooltip = text.into(),
+            _ => {}
         }
         self
     }

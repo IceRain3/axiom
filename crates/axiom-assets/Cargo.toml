@@ -8,6 +8,8 @@ repository.workspace = true
 [features]
 default = []
 gltf-import = ["dep:gltf", "dep:base64", "dep:glam", "dep:axiom-scene"]
+# FBX (Mixamo, Blender, Maya exports) through the ufbx C library.
+fbx-import = ["gltf-import", "dep:ufbx"]
 
 [dependencies]
 axiom-core.workspace = true
@@ -17,6 +19,7 @@ tobj = { version = "4.0", default-features = false }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "pnm"] }
 gltf = { version = "1.4", default-features = false, features = ["utils", "names"], optional = true }
 base64 = { version = "0.22", optional = true }
+ufbx = { version = "0.11.7", default-features = false, optional = true }
 glam = { version = "0.29", optional = true }
 axiom-scene = { workspace = true, optional = true }
 

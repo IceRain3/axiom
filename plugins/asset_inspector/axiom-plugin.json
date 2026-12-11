@@ -13,6 +13,7 @@
     "call:project_session.asset",
     "call:project_session.edit_material",
     "call:project_session.preview_clip",
-    "call:project_session.import_model"
+    "call:project_session.import_model",
+    "call:project_session.reimport_model"
   ]
 }

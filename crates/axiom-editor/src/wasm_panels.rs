@@ -1160,11 +1160,15 @@ fn render(ui: &mut egui::Ui, tree: &Ui, key: &PanelKey, events: &mut Vec<Event>,
             action,
             selected,
             disabled,
+            tooltip,
         } => {
-            if ui
-                .add_enabled(!*disabled, egui::Button::new(text).selected(*selected))
-                .clicked()
-            {
+            let response = ui.add_enabled(!*disabled, egui::Button::new(text).selected(*selected));
+            let response = if tooltip.is_empty() {
+                response
+            } else {
+                response.on_hover_text(tooltip)
+            };
+            if response.clicked() {
                 push(events, key, action, Value::Null);
             }
         }

@@ -15,10 +15,8 @@ struct AnimatorSection;
 fn clip_label(clip: &Value) -> String {
     let path = clip["path"].as_str().unwrap_or_default();
     match clip["name"].as_str() {
-        Some(name) => format!(
-            "{name} · {:.1} с",
-            clip["duration"].as_f64().unwrap_or_default()
-        ),
+        Some(name) if clip["missing"].as_u64().unwrap_or(0) > 0 => format!("⚠ {name}"),
+        Some(name) => name.to_owned(),
         None => format!(
             "⚠ {}: {}",
             path.rsplit('/').next().unwrap_or(path),
@@ -59,13 +57,35 @@ fn section(context: &Value) -> Ui {
                 )
                 .selected(previewing)
                 .disabled(playing || clip["name"].is_null())
-                .with_hint("Показать клип в окне сцены"),
+                .with_hint(format!(
+                    "Показать клип в окне сцены ({:.1} с)",
+                    clip["duration"].as_f64().unwrap_or_default()
+                )),
                 Ui::button("Старт", &format!("{}/{index}", action("start")))
                     .selected(index == start)
                     .with_hint("Этот клип играет при запуске игры"),
                 Ui::button("×", &format!("{}/{index}", action("remove_clip")))
                     .with_hint("Убрать клип из аниматора"),
             ])],
+        ));
+    }
+    let retargeted: Vec<String> = clips
+        .iter()
+        .filter(|clip| clip["retargeted"].as_bool().unwrap_or(false))
+        .filter_map(|clip| clip["name"].as_str().map(|name| format!("«{name}»")))
+        .collect();
+    if !retargeted.is_empty() {
+        rows.push(Ui::hint(format!(
+            "Humanoid-ретаргет (клип другой модели): {}",
+            retargeted.join(", ")
+        )));
+    }
+    if clips
+        .iter()
+        .any(|clip| clip["missing"].as_u64().unwrap_or(0) > 0)
+    {
+        rows.push(Ui::hint(
+            "⚠ — часть костей клипа не найдена в этой модели; они не двигаются.",
         ));
     }
     let used: Vec<&str> = clips
@@ -305,7 +325,8 @@ mod tests {
             "settings": {"clips": ["Hero/anim-0.aanim", "Hero/anim-1.aanim"], "clip": 1,
                 "play_on_start": true, "looping": true, "speed": 1.0},
             "clips": [
-                {"path": "Hero/anim-0.aanim", "name": "Idle", "duration": 2.0, "channels": 3},
+                {"path": "Hero/anim-0.aanim", "name": "Idle", "duration": 2.0, "channels": 3,
+                    "retargeted": true},
                 {"path": "Hero/anim-1.aanim", "name": "Run", "duration": 0.8, "channels": 3}
             ],
             "available": ["Hero/anim-0.aanim", "Hero/anim-1.aanim", "Dog/anim-0.aanim"],
@@ -324,8 +345,8 @@ mod tests {
         let ui = text(&section(&context()));
         for part in [
             "Animator",
-            "Idle · 2.0 с",
-            "Run · 0.8 с",
+            "Humanoid-ретаргет (клип другой модели): «Idle»",
+            "Run",
             "preview/4/0",
             "start/4/1",
             "remove_clip/4/0",
@@ -341,6 +362,9 @@ mod tests {
         let mut broken = context();
         broken["clips"][1] = json!({"path": "Hero/anim-1.aanim", "error": "missing"});
         assert!(text(&section(&broken)).contains("⚠ anim-1.aanim: missing"));
+        broken["clips"][0]["missing"] = json!(3);
+        let ui = text(&section(&broken));
+        assert!(ui.contains("⚠ Idle") && ui.contains("не найдена"));
         assert_eq!(section(&json!({"id": 4, "settings": null})), Ui::column([]));
     }
 

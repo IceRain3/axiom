@@ -14,12 +14,12 @@ use std::fs;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
-const MAX_INPUT: u64 = 64 * 1024 * 1024;
-const MAX_OUTPUT: usize = 64 * 1024 * 1024;
-const MAX_IMAGE: u64 = 16 * 1024 * 1024;
-const MAX_MESH: usize = 8 * 1024 * 1024;
+pub(crate) const MAX_INPUT: u64 = 64 * 1024 * 1024;
+pub(crate) const MAX_OUTPUT: usize = 256 * 1024 * 1024;
+pub(crate) const MAX_IMAGE: u64 = 16 * 1024 * 1024;
+pub(crate) const MAX_MESH: usize = crate::MAX_MESH_BYTES;
 
-fn error(message: impl Into<String>) -> Error {
+pub(crate) fn error(message: impl Into<String>) -> Error {
     Error(message.into())
 }
 
@@ -36,7 +36,7 @@ pub struct ImportReport {
 
 /// A validated conversion, with generated filenames independent of source names.
 pub struct Package {
-    files: BTreeMap<String, Vec<u8>>,
+    pub(crate) files: BTreeMap<String, Vec<u8>>,
     pub report: ImportReport,
 }
 
@@ -430,21 +430,7 @@ impl Builder<'_> {
 
     fn image(&mut self, name: String, source: gltf::Image<'_>) -> Result<String> {
         let bytes = image_bytes(self.root, &self.buffers, source)?;
-        // Decode with existing dimension/allocation limits before re-encoding.
-        let texture = decode_texture(&bytes)?;
-        let mut png = Vec::new();
-        use image::ImageEncoder;
-        image::codecs::png::PngEncoder::new(&mut png)
-            .write_image(
-                &texture.rgba,
-                texture.width,
-                texture.height,
-                image::ExtendedColorType::Rgba8,
-            )
-            .map_err(|e| error(e.to_string()))?;
-        if png.len() as u64 > MAX_IMAGE {
-            return Err(error("converted image exceeds native byte limit"));
-        }
+        let png = reencode_png(&bytes)?;
         self.insert(name.clone(), png)?;
         Ok(name)
     }
@@ -888,10 +874,30 @@ impl Builder<'_> {
     }
 }
 
+/// Decode an image with the native dimension/allocation limits and
+/// re-encode it as PNG.
+pub(crate) fn reencode_png(bytes: &[u8]) -> Result<Vec<u8>> {
+    let texture = decode_texture(bytes)?;
+    let mut png = Vec::new();
+    use image::ImageEncoder;
+    image::codecs::png::PngEncoder::new(&mut png)
+        .write_image(
+            &texture.rgba,
+            texture.width,
+            texture.height,
+            image::ExtendedColorType::Rgba8,
+        )
+        .map_err(|e| error(e.to_string()))?;
+    if png.len() as u64 > MAX_IMAGE {
+        return Err(error("converted image exceeds native byte limit"));
+    }
+    Ok(png)
+}
+
 /// A native transform (uniform scale) for `local`, and the remainder it
 /// cannot hold — nonuniform scale, shear or mirroring — to bake into
 /// meshes (`None` when exact).
-fn split_transform(local: &Mat4) -> Result<(Transform, Option<Mat4>)> {
+pub(crate) fn split_transform(local: &Mat4) -> Result<(Transform, Option<Mat4>)> {
     let (scale, rotation, translation) = local.to_scale_rotation_translation();
     let (x, y, z) = rotation.to_euler(EulerRot::XYZ);
     let uniform = Transform {
@@ -940,7 +946,7 @@ fn triangle_list(mode: gltf::mesh::Mode, raw: &[u32]) -> Vec<u32> {
 }
 
 /// Area-weighted vertex normals for meshes exported without them.
-fn smooth_normals(positions: &[[f32; 3]], indices: &[u32]) -> Vec<[f32; 3]> {
+pub(crate) fn smooth_normals(positions: &[[f32; 3]], indices: &[u32]) -> Vec<[f32; 3]> {
     let mut normals = vec![Vec3::ZERO; positions.len()];
     for triangle in indices.as_chunks::<3>().0 {
         let [a, b, c] = triangle.map(|i| i as usize);
@@ -960,7 +966,7 @@ fn smooth_normals(positions: &[[f32; 3]], indices: &[u32]) -> Vec<[f32; 3]> {
 }
 
 /// Path of every imported node from the model root ("Armature/Hips").
-fn node_paths(document: &Document) -> BTreeMap<u32, String> {
+pub(crate) fn node_paths(document: &Document) -> BTreeMap<u32, String> {
     let mut paths: BTreeMap<u32, String> = BTreeMap::new();
     // Parents are pushed before their children.
     for node in &document.nodes {
@@ -971,6 +977,39 @@ fn node_paths(document: &Document) -> BTreeMap<u32, String> {
         paths.insert(node.id, path);
     }
     paths
+}
+
+/// The imported hierarchy's rest pose for clip files (`skeleton`): parents
+/// first, as a scene document lists them.
+pub(crate) fn skeleton_json(document: &Document) -> Vec<serde_json::Value> {
+    let paths = node_paths(document);
+    let index: BTreeMap<u32, usize> = document
+        .nodes
+        .iter()
+        .enumerate()
+        .map(|(position, node)| (node.id, position))
+        .collect();
+    document
+        .nodes
+        .iter()
+        .map(|node| {
+            let (scale, rotation, translation) = node
+                .transform
+                .matrix()
+                .unwrap_or(Mat4::IDENTITY)
+                .to_scale_rotation_translation();
+            let mut bone = serde_json::json!({
+                "path": paths.get(&node.id).cloned().unwrap_or_default(),
+                "translation": translation.to_array(),
+                "rotation": rotation.to_array(),
+                "scale": scale.to_array(),
+            });
+            if let Some(parent) = node.parent.and_then(|parent| index.get(&parent)) {
+                bone["parent"] = serde_json::json!(parent);
+            }
+            bone
+        })
+        .collect()
 }
 
 /// An accessor of the given shape and one of the component types, without
@@ -989,8 +1028,8 @@ fn shaped(
 }
 
 /// Most bones in one skin and keys in one clip (see `axiom_animation::model`).
-const MAX_SKIN_JOINTS: usize = 256;
-const MAX_CLIP_KEYS: usize = 400_000;
+pub(crate) const MAX_SKIN_JOINTS: usize = 256;
+pub(crate) const MAX_CLIP_KEYS: usize = 400_000;
 
 /// Write the `.askin` files of skinned primitives: joint paths, inverse
 /// bind matrices and per-vertex influences. Returns how many were written.
@@ -1090,6 +1129,7 @@ fn write_animations(
     paths: &BTreeMap<u32, String>,
 ) -> Result<usize> {
     use gltf::animation::{util::ReadOutputs, Interpolation};
+    let skeleton = skeleton_json(&builder.document);
     let mut names = BTreeSet::new();
     let mut written = 0;
     for (index, animation) in gltf.animations().enumerate() {
@@ -1224,6 +1264,7 @@ fn write_animations(
             "name": name,
             "duration": duration,
             "channels": channels,
+            "skeleton": skeleton,
         }))
         .map_err(|e| error(e.to_string()))?;
         builder.insert(format!("anim-{index}.aanim"), bytes)?;
@@ -1278,14 +1319,15 @@ pub fn convert(source: &Path) -> Result<Package> {
     for node in scene.nodes() {
         builder.node(node, None, 1, Mat4::IDENTITY)?;
     }
-    if builder.primitives.values().flatten().next().is_none() {
-        return Err(error(
-            "selected glTF scene has no supported mesh primitives",
-        ));
-    }
     let paths = node_paths(&builder.document);
     let skins = write_skins(&mut builder, &gltf, &paths)?;
     let animations = write_animations(&mut builder, &gltf, &paths)?;
+    // Animation-only files (Mixamo "without skin") import as clips.
+    if builder.primitives.values().flatten().next().is_none() && animations == 0 {
+        return Err(error(
+            "the glTF scene has no supported meshes and no animations",
+        ));
+    }
     let scene = Scene::new(std::mem::take(&mut builder.document))?;
     let nodes = scene.document().nodes.len();
     let bytes = scene.to_json()?;

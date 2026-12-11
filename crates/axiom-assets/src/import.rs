@@ -66,7 +66,7 @@ pub(crate) fn read(path: &Path, limit: u64) -> Result<Vec<u8>> {
 
 /// Import triangulated OBJ groups into one indexed mesh. Normals and UVs are required.
 pub fn decode_mesh(bytes: &[u8]) -> Result<Mesh> {
-    if bytes.len() > 8 * 1024 * 1024 {
+    if bytes.len() > crate::MAX_MESH_BYTES {
         return Err(Error("OBJ exceeds byte limit".into()));
     }
     let (models, materials) = tobj::load_obj_buf(

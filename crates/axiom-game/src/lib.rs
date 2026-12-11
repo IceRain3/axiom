@@ -1534,6 +1534,7 @@ mod tests {
                 times: vec![0.0, 1.0],
                 values: vec![[0.0; 4], [0.0, 0.0, z, 0.0]],
             }],
+            skeleton: Vec::new(),
         };
         let clips = BTreeMap::from([
             ("a.aanim".to_owned(), clip("Idle", 0.0)),

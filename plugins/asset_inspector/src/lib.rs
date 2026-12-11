@@ -209,9 +209,37 @@ fn panel(context: &Value) -> Ui {
             let mut rows = Vec::new();
             if model["imported"].as_bool().unwrap_or(false) {
                 rows.push(Ui::property("Префаб", [Ui::label(prefab)]));
+                let clips: Vec<String> = model["clips"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|clip| match clip["name"].as_str() {
+                        Some(name) => format!(
+                            "{name} · {:.1} с",
+                            clip["duration"].as_f64().unwrap_or_default()
+                        ),
+                        None => {
+                            format!("⚠ {}", clip["error"].as_str().unwrap_or("клип не читается"))
+                        }
+                    })
+                    .collect();
+                if !clips.is_empty() {
+                    rows.push(Ui::property(
+                        "Анимации",
+                        [Ui::column(clips.into_iter().map(Ui::label))],
+                    ));
+                    rows.push(Ui::hint(
+                        "Клипы добавляются в Animator любого персонажа (список «Клип» в его \
+                         инспекторе).",
+                    ));
+                }
                 rows.push(Ui::hint(
                     "Перетащите модель или префаб в Сцену или Иерархию, чтобы поставить её.",
                 ));
+                rows.push(
+                    Ui::button("Переимпортировать", "reimport")
+                        .with_hint("Импортировать заново: папка модели и префаб пересоздаются"),
+                );
             } else {
                 rows.push(Ui::button("Импортировать", "import"));
                 rows.push(Ui::hint(format!(
@@ -219,7 +247,7 @@ fn panel(context: &Value) -> Ui {
                      Перетаскивание в Сцену импортирует автоматически."
                 )));
             }
-            Ui::component("asset/gltf", "Модель glTF", "model", [], rows)
+            Ui::component("asset/gltf", "Модель", "model", [], rows)
         }
         Some(_) if context["model"].is_object() => Ui::component(
             "asset/model",
@@ -312,6 +340,9 @@ impl AssetSection {
             }
             "import" => {
                 host::call("project_session.import_model", json!({ "path": path }))?;
+            }
+            "reimport" => {
+                host::call("project_session.reimport_model", json!({ "path": path }))?;
             }
             field => {
                 let context = host::call("project_session.asset", json!({ "path": path }))?;
