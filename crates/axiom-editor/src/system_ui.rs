@@ -23,6 +23,7 @@ use winit::{
 };
 
 mod docking;
+mod project_picker;
 use docking::EditorTab;
 
 const GITHUB: &str = "https://github.com/IceRain3/axiom";
@@ -47,7 +48,8 @@ pub fn provider() -> Result<Provider<'static>> {
 enum UiEvent {
     Repaint(WindowId, Instant),
     Wake(WindowId),
-    ProjectDialog(FileMode),
+    /// Create, open or save a project, or save the scene, at a picked path.
+    ProjectAction(FileMode, PathBuf),
     /// Save over the open scene (Ctrl+S); `exit` closes the editor after.
     Save {
         exit: bool,
@@ -106,8 +108,6 @@ enum FileMode {
     SaveScene,
 }
 
-const SCENE_FILTER: &[&str] = &["*.ascene"];
-
 /// Window menu: Unity's tabs and shortcuts.
 const WINDOW_TABS: [(EditorTab, &str); 6] = [
     (EditorTab::Scene, "Ctrl+1"),
@@ -143,29 +143,6 @@ fn scene_save_path(path: &Path) -> PathBuf {
     path.with_file_name(name)
 }
 
-/// Native dialogs are synchronous and called only on the UI thread.
-/// Fixed initial names avoid passing project-controlled text to OS helpers.
-fn choose_project(mode: FileMode) -> Option<PathBuf> {
-    match mode {
-        FileMode::NewProject => tinyfiledialogs::select_folder_dialog(
-            "Новый проект: выберите пустую папку (или создайте новую)",
-            "",
-        ),
-        FileMode::OpenProject => tinyfiledialogs::select_folder_dialog("Открыть проект", ""),
-        FileMode::SaveProjectAs => tinyfiledialogs::select_folder_dialog(
-            "Сохранить проект как: выберите пустую папку (или создайте новую)",
-            "",
-        ),
-        FileMode::SaveScene => tinyfiledialogs::save_file_dialog_with_filter(
-            "Сохранить сцену",
-            "Scene.ascene",
-            SCENE_FILTER,
-            "AXIOM scene (*.ascene)",
-        ),
-    }
-    .map(PathBuf::from)
-}
-
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
 enum SettingsPage {
     #[default]
@@ -175,6 +152,10 @@ enum SettingsPage {
 
 struct Menu {
     pending_dialog: Option<FileMode>,
+    /// The open project / scene dialog.
+    picker: Option<project_picker::ProjectPicker>,
+    /// A path picked in it, run after this frame.
+    project_action: Option<(FileMode, PathBuf)>,
     /// Ctrl+S was requested this frame.
     pending_save: bool,
     /// The person asked to close with unsaved changes.
@@ -206,6 +187,8 @@ impl Default for Menu {
     fn default() -> Self {
         Self {
             pending_dialog: None,
+            picker: None,
+            project_action: None,
             pending_save: false,
             confirm_exit: false,
             exit_now: false,
@@ -255,8 +238,10 @@ impl Menu {
         if session.poll_build().is_none() && session.is_building() {
             ctx.request_repaint_after(Duration::from_millis(200));
         }
-        self.history_shortcuts(ctx, session);
-        self.editor_shortcuts(ctx, session, canvas, panels);
+        if self.picker.is_none() {
+            self.history_shortcuts(ctx, session);
+            self.editor_shortcuts(ctx, session, canvas, panels);
+        }
         egui::TopBottomPanel::top("main_menu").show(ctx, |ui| {
             egui::menu::bar(ui, |ui| {
                 ui.menu_button("Файл", |ui| {
@@ -297,26 +282,9 @@ impl Menu {
                         self.settings = true;
                         ui.close_menu();
                     }
-                    for (label, namespace) in [
-                        ("Настройки Player Input", "project_settings"),
-                        ("Настройки Build", "build_settings"),
-                    ] {
-                        let panel = crate::wasm_panels::plugin_panel(namespace);
-                        let button = ui
-                            .add_enabled(panel.is_some(), egui::Button::new(label))
-                            .on_disabled_hover_text(format!("Плагин {namespace} не активен"));
-                        if button.clicked() {
-                            if let Some(id) = panel {
-                                panels.workspace.focus(EditorTab::Panel(id));
-                            }
-                            ui.close_menu();
-                        }
-                    }
+                    // Настройки Player Input / Build and other plugin items.
                     let entries = crate::wasm_panels::plugin_menu_entries("Файл");
-                    if !entries.is_empty() {
-                        ui.separator();
-                        crate::wasm_panels::menu_buttons(ui, &entries);
-                    }
+                    crate::wasm_panels::menu_buttons(ui, &entries);
                 });
                 ui.menu_button("Правка", |ui| {
                     let undo = ui.add_enabled(
@@ -436,6 +404,7 @@ impl Menu {
         self.delete_confirmation(ctx, session);
         self.file_delete_confirmation(ctx, session);
         self.open_confirmation(ctx);
+        self.project_picker(ctx, session);
         self.exit_confirmation(ctx, session);
     }
 
@@ -989,23 +958,29 @@ impl Menu {
         }
     }
 
-    fn project_dialog(&mut self, mode: FileMode, session: &mut ProjectSession) {
-        use crate::authoring::projects;
-        if matches!(mode, FileMode::NewProject | FileMode::OpenProject)
-            && session.is_dirty()
-            && tinyfiledialogs::message_box_yes_no(
-                "Несохранённые изменения",
-                "Изменения текущей сцены не сохранены и будут потеряны. Продолжить?",
-                tinyfiledialogs::MessageBoxIcon::Warning,
-                tinyfiledialogs::YesNo::No,
-            ) == tinyfiledialogs::YesNo::No
-        {
-            self.status = "Отменено".into();
-            return;
+    /// The project dialog, when open or requested.
+    fn project_picker(&mut self, ctx: &egui::Context, session: &ProjectSession) {
+        if let Some(mode) = self.pending_dialog.take() {
+            self.picker = Some(project_picker::ProjectPicker::new(mode, session));
         }
-        let Some(path) = choose_project(mode) else {
+        let Some(picker) = &mut self.picker else {
             return;
         };
+        match picker.ui(ctx, session.is_dirty()) {
+            Some(project_picker::Choice::Pick(path)) => {
+                self.project_action = Some((picker.mode(), path));
+                self.picker = None;
+            }
+            Some(project_picker::Choice::Cancel) => {
+                self.picker = None;
+                self.save_then_exit = false;
+            }
+            None => {}
+        }
+    }
+
+    fn run_project_action(&mut self, mode: FileMode, path: PathBuf, session: &mut ProjectSession) {
+        use crate::authoring::projects;
         let result = match mode {
             FileMode::NewProject => projects::new_project(session, &path),
             FileMode::OpenProject => {
@@ -1015,16 +990,7 @@ impl Menu {
                 projects::open_project(session, &folder, recent.scene_of(&folder))
             }
             FileMode::SaveProjectAs => projects::save_project_as(session, &path),
-            FileMode::SaveScene => {
-                // The dialog confirmed overwriting `path`, not a name with
-                // an added extension.
-                let target = scene_save_path(&path);
-                if target != path && target.exists() {
-                    Err(Error(format!("{} уже существует", target.display())))
-                } else {
-                    session.save_as(&target)
-                }
-            }
+            FileMode::SaveScene => session.save_as(&scene_save_path(&path)),
         };
         self.status = match result {
             Ok(()) => {
@@ -1046,6 +1012,11 @@ impl Menu {
 /// next start.
 fn remember_project(session: &ProjectSession) {
     let _ = crate::authoring::projects::Recent::load().remember(session.root(), session.path());
+}
+
+/// A plugin panel that lives in its own OS window (Player Input, Build).
+fn is_window_tab(tab: EditorTab) -> bool {
+    matches!(tab, EditorTab::Panel(id) if crate::wasm_panels::is_window_panel(id))
 }
 
 /// Whether a text field has keyboard focus (other focused widgets, such as
@@ -1491,11 +1462,19 @@ impl Desktop<'_> {
     fn refresh_panels(&mut self) {
         for (id, open) in self.panels.wasm.take_tab_requests() {
             let tab = EditorTab::Panel(id);
-            if open {
-                self.panels.workspace.focus(tab);
-            } else {
-                self.panels.workspace.close(tab);
+            let window = crate::wasm_panels::is_window_panel(id);
+            match (open, window) {
+                (true, true) => self.panels.workspace.open_window(tab),
+                (true, false) => self.panels.workspace.focus(tab),
+                (false, true) => {
+                    self.tool_windows.remove(&tab);
+                    self.panels.workspace.forget(tab);
+                }
+                (false, false) => self.panels.workspace.close(tab),
             }
+        }
+        for id in crate::wasm_panels::take_window_requests() {
+            self.panels.workspace.open_window(EditorTab::Panel(id));
         }
         let tabs = self.panels.workspace.panel_tabs();
         self.panels.wasm.set_open_tabs(tabs);
@@ -1540,9 +1519,22 @@ impl Desktop<'_> {
             if self.tool_windows.contains_key(&tab) {
                 continue;
             }
+            // Window panels (Player Input, Build) are sized like Settings.
+            let window_panel = is_window_tab(tab);
+            let (title, size) = if window_panel {
+                (
+                    format!("AXIOM Engine — {}", tab.title()),
+                    LogicalSize::new(720.0, 620.0),
+                )
+            } else {
+                (
+                    format!("AXIOM — {}", tab.title()),
+                    LogicalSize::new(560.0, 480.0),
+                )
+            };
             let mut attributes = Window::default_attributes()
-                .with_title(format!("AXIOM — {}", tab.title()))
-                .with_inner_size(LogicalSize::new(560.0, 480.0))
+                .with_title(title)
+                .with_inner_size(size)
                 .with_min_inner_size(LogicalSize::new(180.0, 120.0))
                 .with_resizable(true);
             if let Some(point) =
@@ -1576,6 +1568,12 @@ impl Desktop<'_> {
 
     fn dock_tool(&mut self, tab: EditorTab, point: Option<egui::Pos2>) {
         self.tool_windows.remove(&tab);
+        if is_window_tab(tab) {
+            // Closing a window panel closes it; it never docks.
+            self.panels.workspace.forget(tab);
+            self.redraw_authoring();
+            return;
+        }
         self.panels.workspace.attach(tab, point);
         self.redraw_authoring();
     }
@@ -1602,7 +1600,8 @@ impl Desktop<'_> {
                 if !typing(ctx) {
                     crate::wasm_panels::menu_shortcuts(ctx);
                 }
-                egui::TopBottomPanel::top("native_tool_tab").show(ctx, |ui| {
+                let strip = !is_window_tab(tab);
+                egui::TopBottomPanel::top("native_tool_tab").show_animated(ctx, strip, |ui| {
                     let response =
                         ui.add(egui::Label::new(tab.title()).sense(egui::Sense::click_and_drag()));
                     response.context_menu(|ui| {
@@ -1835,8 +1834,8 @@ impl Desktop<'_> {
             window.draw(self.scene.as_mut(), |ctx, canvas| {
                 ui.ui(ctx, session, canvas, panels)
             })?;
-            if let Some(mode) = ui.pending_dialog.take() {
-                let _ = self.proxy.send_event(UiEvent::ProjectDialog(mode));
+            if let Some((mode, path)) = ui.project_action.take() {
+                let _ = self.proxy.send_event(UiEvent::ProjectAction(mode, path));
             }
             if std::mem::take(&mut ui.pending_save) {
                 let exit = std::mem::take(&mut ui.save_then_exit);
@@ -1897,7 +1896,7 @@ impl Desktop<'_> {
 impl ApplicationHandler<UiEvent> for Desktop<'_> {
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UiEvent) {
         // Opening a scene or saving ends Play mode first.
-        if matches!(event, UiEvent::ProjectDialog(_) | UiEvent::OpenScene(_)) {
+        if matches!(event, UiEvent::ProjectAction(..) | UiEvent::OpenScene(_)) {
             self.stop_play();
         }
         match event {
@@ -1908,7 +1907,7 @@ impl ApplicationHandler<UiEvent> for Desktop<'_> {
                     }
                 }
             }
-            UiEvent::ProjectDialog(mode) => {
+            UiEvent::ProjectAction(mode, path) => {
                 let engine = self.app.engine_mut();
                 let exported = crate::wasm_panels::export_data(engine);
                 let mut opened = None;
@@ -1920,7 +1919,7 @@ impl ApplicationHandler<UiEvent> for Desktop<'_> {
                         }
                     }
                     let generation = session.document_generation();
-                    self.ui.project_dialog(mode, session);
+                    self.ui.run_project_action(mode, path, session);
                     if generation != session.document_generation() {
                         opened = Some(session.plugin_data().clone());
                     }
@@ -1964,9 +1963,8 @@ impl ApplicationHandler<UiEvent> for Desktop<'_> {
                     }
                 }
                 if dialog {
-                    let _ = self
-                        .proxy
-                        .send_event(UiEvent::ProjectDialog(FileMode::SaveScene));
+                    // A never-saved scene asks for a name in the editor.
+                    self.ui.pending_dialog = Some(FileMode::SaveScene);
                 }
                 if exit && saved {
                     self.object_window = None;
@@ -2088,11 +2086,19 @@ impl ApplicationHandler<UiEvent> for Desktop<'_> {
     }
 
     fn suspended(&mut self, _: &ActiveEventLoop) {
-        for (tab, _) in std::mem::take(&mut self.tool_windows) {
-            self.panels.workspace.attach(tab, None);
-        }
-        for (tab, _) in self.panels.workspace.take_pending() {
-            self.panels.workspace.attach(tab, None);
+        let tabs = std::mem::take(&mut self.tool_windows).into_keys();
+        let pending = self
+            .panels
+            .workspace
+            .take_pending()
+            .into_iter()
+            .map(|(tab, _)| tab);
+        for tab in tabs.chain(pending).collect::<Vec<_>>() {
+            if is_window_tab(tab) {
+                self.panels.workspace.forget(tab);
+            } else {
+                self.panels.workspace.attach(tab, None);
+            }
         }
         self.object_window = None;
         self.settings_window = None;

@@ -219,6 +219,10 @@ struct ToolState {
     menu_actions: Vec<(String, String, Option<String>)>,
     /// Text a menu action put on the clipboard, copied next frame.
     clipboard_out: Option<String>,
+    /// Extension panels shown in their own OS window (not in «Окно»).
+    windows: std::collections::BTreeSet<u16>,
+    /// Window panels a menu item asked to open this frame.
+    window_requests: Vec<u16>,
     /// Extension panels that can be opened as tabs: tab id → (key, title).
     panels: BTreeMap<u16, (PanelKey, String)>,
     /// Trees of the panel tabs open this frame.
@@ -265,19 +269,33 @@ pub(crate) fn plugin_panels() -> Vec<(u16, String)> {
     state
         .panels
         .iter()
+        .filter(|(id, _)| !state.windows.contains(id))
         .map(|(id, (_, title))| (*id, title.clone()))
         .collect()
 }
 
-/// The tab id of a plugin's (first) extension panel, by plugin id.
-pub(crate) fn plugin_panel(namespace: &str) -> Option<u16> {
-    let shared = tools();
-    let state = shared.borrow();
-    state
-        .panels
-        .iter()
-        .find(|(_, (key, _))| key.namespace == namespace)
-        .map(|(id, _)| *id)
+/// Whether an extension panel lives in its own OS window.
+pub(crate) fn is_window_panel(id: u16) -> bool {
+    tools().borrow().windows.contains(&id)
+}
+
+/// Window panels that menu items asked to open.
+pub(crate) fn take_window_requests() -> Vec<u16> {
+    std::mem::take(&mut tools().borrow_mut().window_requests)
+}
+
+/// Run a plugin menu item: open its window panel or queue its action.
+fn activate(namespace: &str, entry: &axiom_wasm::MenuEntry, pasted: Option<String>) {
+    match &entry.opens {
+        Some(panel) => {
+            let id = panel_tab_id(&PanelKey {
+                namespace: namespace.to_owned(),
+                id: panel.clone(),
+            });
+            tools().borrow_mut().window_requests.push(id);
+        }
+        None => queue_menu_action(namespace, &entry.action, pasted),
+    }
 }
 
 /// An extension panel in a dock tab or its own window.
@@ -307,12 +325,15 @@ pub(crate) fn panel_tab(ui: &mut egui::Ui, id: u16) {
 pub(crate) fn plugin_menu_entries(menu: &str) -> Vec<(String, axiom_wasm::MenuEntry)> {
     let shared = tools();
     let state = shared.borrow();
-    state
+    let mut entries: Vec<_> = state
         .menus
         .iter()
         .filter(|(_, entry)| entry.menu == menu)
         .cloned()
-        .collect()
+        .collect();
+    // Stable: equal orders keep the plugin order.
+    entries.sort_by_key(|(_, entry)| entry.order);
+    entries
 }
 
 /// Top-level menus that only plugins add, in order of appearance.
@@ -340,6 +361,7 @@ pub(crate) fn plugin_context_entries() -> Vec<(String, axiom_wasm::MenuEntry)> {
         .collect()
 }
 
+#[cfg(test)]
 pub(crate) fn run_menu_action(namespace: &str, action: &str) {
     queue_menu_action(namespace, action, None);
 }
@@ -362,7 +384,7 @@ pub(crate) fn menu_buttons(ui: &mut egui::Ui, entries: &[(String, axiom_wasm::Me
             button = button.shortcut_text(shortcut);
         }
         if ui.add(button).clicked() {
-            run_menu_action(namespace, &entry.action);
+            activate(namespace, entry, None);
             ui.close_menu();
         }
     }
@@ -448,7 +470,7 @@ pub(crate) fn menu_shortcuts(ctx: &egui::Context) {
             ))
         });
         if pressed {
-            queue_menu_action(&namespace, &entry.action, pasted);
+            activate(&namespace, &entry, pasted);
             ctx.request_repaint();
         }
     }
@@ -695,6 +717,7 @@ impl WasmPanels {
         let Some(host) = engine.services().get::<WasmHost>() else {
             self.plugins.clear();
             self.available.clear();
+            state.windows.clear();
             self.panel_contexts.clear();
             return;
         };
@@ -732,6 +755,16 @@ impl WasmPanels {
                     id: panel.id.clone(),
                 };
                 Some((key, panel.context.clone()?))
+            })
+            .collect();
+        state.windows = extension_panels
+            .iter()
+            .filter(|(_, panel)| panel.window)
+            .map(|(namespace, panel)| {
+                panel_tab_id(&PanelKey {
+                    namespace: namespace.clone(),
+                    id: panel.id.clone(),
+                })
             })
             .collect();
         self.available = extension_panels
@@ -2044,7 +2077,7 @@ mod tests {
             "audio_basic",
             "prefab_basic",
             "rigidbody_basic",
-            "project_settings",
+            "player_input",
             "asset_inspector",
             "particles_basic",
             "object_catalog",
@@ -2086,7 +2119,7 @@ mod tests {
                 .collect::<Vec<_>>(),
             [
                 ("lighting_basic", "Освещение"),
-                ("project_settings", "Настройки проекта")
+                ("player_input", "Player Input")
             ]
         );
         {
@@ -2764,13 +2797,21 @@ mod tests {
         let session = engine.services().get::<ProjectSession>().unwrap();
         assert!(!session.project().collider(car).unwrap().dynamic);
 
-        // Project Settings: a tab whose edits are written to
-        // ProjectSettings.json and drive the game's input.
+        // Player Input: a window (not listed in «Окно») opened from
+        // «Файл»; its edits are written to ProjectSettings.json and drive
+        // the game's input.
         let key = PanelKey {
-            namespace: "project_settings".into(),
-            id: "settings".into(),
+            namespace: "player_input".into(),
+            id: "input".into(),
         };
         let settings_tab = panel_tab_id(&key);
+        assert!(is_window_panel(settings_tab));
+        assert!(plugin_panels().iter().all(|(id, _)| *id != settings_tab));
+        let entries = plugin_menu_entries("Файл");
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].1.label, "Настройки Player Input");
+        activate(&entries[0].0, &entries[0].1, None);
+        assert_eq!(take_window_requests(), [settings_tab]);
         panels.set_open_tabs([settings_tab]);
         panels.refresh(engine);
         {
@@ -2780,20 +2821,14 @@ mod tests {
                 serde_json::to_string(state.panel_trees[&settings_tab].as_ref().unwrap()).unwrap();
             assert!(text.contains("add_key/2/positive"), "{text}");
         }
-        for (action, value) in [
-            ("product_name", json!("Car Demo")),
-            ("add_key/2/positive", json!("E")),
-        ] {
-            tools()
-                .borrow_mut()
-                .events
-                .push((key.clone(), action.into(), value));
-            assert!(panels.apply(engine));
-            assert_eq!(panels.status, None);
-        }
+        tools()
+            .borrow_mut()
+            .events
+            .push((key.clone(), "add_key/2/positive".into(), json!("E")));
+        assert!(panels.apply(engine));
+        assert_eq!(panels.status, None);
         let session = engine.services().get::<ProjectSession>().unwrap();
         let settings = session.project_settings().unwrap();
-        assert_eq!(settings.product_name, "Car Demo");
         assert_eq!(settings.input[2].positive, ["Space", "E"]);
         assert!(root.join(axiom_project::SETTINGS_FILE).is_file());
         let input = settings.compile_input().unwrap();

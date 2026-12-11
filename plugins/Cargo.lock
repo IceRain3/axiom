@@ -151,6 +151,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "player_input"
+version = "0.1.0"
+dependencies = [
+ "axiom-plugin-sdk",
+ "serde",
+]
+
+[[package]]
 name = "prefab_basic"
 version = "0.1.0"
 dependencies = [
@@ -177,14 +185,6 @@ dependencies = [
 
 [[package]]
 name = "project_browser"
-version = "0.1.0"
-dependencies = [
- "axiom-plugin-sdk",
- "serde",
-]
-
-[[package]]
-name = "project_settings"
 version = "0.1.0"
 dependencies = [
  "axiom-plugin-sdk",

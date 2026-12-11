@@ -74,6 +74,10 @@ pub struct Panel {
     /// capabilities must allow observing it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context: Option<String>,
+    /// Shown in its own OS window, opened by a menu entry with `opens`,
+    /// instead of a dock tab listed in «Окно».
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub window: bool,
 }
 
 /// An editor menu item: the host shows it under `menu` (an existing menu
@@ -92,6 +96,17 @@ pub struct MenuEntry {
     /// Also listed in the object context menu (Hierarchy, Scene).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub context: bool,
+    /// Instead of running `action` (then empty), open this window panel of
+    /// the plugin.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opens: Option<String>,
+    /// Position among the plugin items of the menu, lower first.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub order: i32,
+}
+
+fn is_zero(value: &i32) -> bool {
+    *value == 0
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]

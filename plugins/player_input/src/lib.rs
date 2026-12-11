@@ -1,19 +1,19 @@
-//! The Project Settings window as a dock tab (Окно → Настройки проекта):
-//! the product name and player window, and the input actions — axes with
-//! negative/positive keys and buttons — that scripts read as
-//! `ctx.input.<name>`, `ctx.pressed.<name>` and `ctx.released.<name>`.
-//! Settings live in `ProjectSettings.json` and are written through
+//! The Player Input window (Файл → Настройки Player Input, its own OS
+//! window like Settings): the input actions — axes with negative/positive
+//! keys and buttons — that scripts read as `ctx.input.<name>`,
+//! `ctx.pressed.<name>` and `ctx.released.<name>`. They live in
+//! `ProjectSettings.json` and are written through
 //! `project_session.set_project_settings` (validated by the host).
 use axiom_plugin_sdk::prelude::*;
 
-const PANEL: &str = "settings";
+const PANEL: &str = "input";
 const CONTEXT: &str = "project_session.project_settings";
 const REMOVE: &str = "— убрать —";
 const ADD: &str = "+ клавиша";
 const SIDES: [&str; 2] = ["negative", "positive"];
 
 #[derive(Default)]
-struct SettingsWindow;
+struct PlayerInput;
 
 fn keys(context: &Value) -> Vec<String> {
     context["keys"]
@@ -112,7 +112,7 @@ fn action_block(index: usize, action: &Value, all: &[String]) -> Ui {
 fn panel(context: &Value) -> Ui {
     let settings = &context["settings"];
     if !settings.is_object() {
-        return Ui::hint("Настройки проекта недоступны.");
+        return Ui::hint("Настройки ввода недоступны.");
     }
     let all = keys(context);
     let mut children = Vec::new();
@@ -124,50 +124,6 @@ fn panel(context: &Value) -> Ui {
     if context["playing"].as_bool().unwrap_or(false) {
         children.push(Ui::hint("Остановите игру, чтобы менять настройки."));
     }
-    let window = &settings["window"];
-    children.push(Ui::component(
-        "player",
-        "Игрок",
-        "window",
-        [],
-        [
-            Ui::property(
-                "Название",
-                [Ui::text_input(
-                    "",
-                    settings["product_name"].as_str().unwrap_or("Game"),
-                    "product_name",
-                )],
-            ),
-            Ui::property(
-                "Ширина",
-                [Ui::number(
-                    "",
-                    window["width"].as_f64().unwrap_or(1280.0),
-                    1.0,
-                    "width",
-                )],
-            ),
-            Ui::property(
-                "Высота",
-                [Ui::number(
-                    "",
-                    window["height"].as_f64().unwrap_or(720.0),
-                    1.0,
-                    "height",
-                )],
-            ),
-            Ui::property(
-                "Полный экран",
-                [Ui::checkbox(
-                    "",
-                    window["fullscreen"].as_bool().unwrap_or(false),
-                    "fullscreen",
-                )],
-            ),
-            Ui::hint("Название — заголовок окна и имя файла собранной игры."),
-        ],
-    ));
     let actions = settings["input"].as_array().cloned().unwrap_or_default();
     let mut input = vec![Ui::hint(
         "Скрипты читают ctx.input.<имя> (ось −1…1, кнопка 0/1), \
@@ -231,30 +187,12 @@ fn apply(settings: &mut Value, keys: &[String], action: &str, value: &Value) -> 
             .as_str()
             .ok_or_else(|| PluginError::invalid("expected text"))
     };
-    let float = || {
-        value
-            .as_f64()
-            .filter(|value| value.is_finite())
-            .ok_or_else(|| PluginError::invalid("expected a number"))
-    };
     let parts: Vec<&str> = action.split('/').collect();
     if !settings["input"].is_array() {
         settings["input"] = json!([]);
     }
     let len = settings["input"].as_array().map_or(0, Vec::len);
     match parts.as_slice() {
-        ["product_name"] => settings["product_name"] = json!(text()?.trim()),
-        ["width"] => {
-            settings["window"]["width"] = json!(float()?.round().clamp(320.0, 7680.0) as u32)
-        }
-        ["height"] => {
-            settings["window"]["height"] = json!(float()?.round().clamp(240.0, 4320.0) as u32)
-        }
-        ["fullscreen"] => {
-            settings["window"]["fullscreen"] = json!(value
-                .as_bool()
-                .ok_or_else(|| PluginError::invalid("expected true or false"))?)
-        }
         ["reset_input"] => settings["input"] = default_input(),
         ["add_action"] => {
             let used: Vec<String> = settings["input"]
@@ -358,7 +296,7 @@ fn apply(settings: &mut Value, keys: &[String], action: &str, value: &Value) -> 
     Ok(())
 }
 
-impl SettingsWindow {
+impl PlayerInput {
     fn event(&mut self, event: UiEvent) -> PluginResult {
         if event.panel != PANEL {
             return Err(PluginError::invalid(format!("no panel {}", event.panel)));
@@ -377,9 +315,11 @@ impl SettingsWindow {
     }
 }
 
-impl Plugin for SettingsWindow {
+impl Plugin for PlayerInput {
     fn describe() -> Description {
-        Description::new().panel_with_context(PANEL, "Настройки проекта", CONTEXT)
+        Description::new()
+            .window_with_context(PANEL, "Player Input", CONTEXT)
+            .menu(MenuEntry::opens("Файл", "Настройки Player Input", PANEL).order(10))
     }
 
     fn invoke(&mut self, name: &str, input: Value) -> PluginResult {
@@ -399,7 +339,7 @@ impl Plugin for SettingsWindow {
     }
 }
 
-axiom_plugin!(SettingsWindow);
+axiom_plugin!(PlayerInput);
 
 #[cfg(test)]
 mod tests {
@@ -422,14 +362,14 @@ mod tests {
     }
 
     #[test]
-    fn shows_player_and_input_sections() {
-        let mut plugin = SettingsWindow;
+    fn shows_input_actions_in_a_window() {
+        let mut plugin = PlayerInput;
         let panel = plugin
             .invoke("ui_panel", json!({"panel": PANEL, "context": context()}))
             .unwrap();
         let text = panel.to_string();
+        assert!(!text.contains("product_name"));
         for needle in [
-            "product_name",
             "key/0/negative/1",
             "add_key/2/positive",
             "remove/3",
@@ -440,6 +380,19 @@ mod tests {
         assert!(plugin
             .invoke("ui_panel", json!({"panel": "other", "context": context()}))
             .is_err());
+    }
+
+    #[test]
+    fn the_file_menu_opens_the_window() {
+        let description = PlayerInput::describe();
+        assert!(description.panels[0].window);
+        let entry = &description.menus[0];
+        assert_eq!(entry.menu, "Файл");
+        assert_eq!(entry.opens.as_deref(), Some(PANEL));
+        assert!(!description
+            .commands
+            .iter()
+            .any(|command| command.name == "menu"));
     }
 
     #[test]
@@ -456,37 +409,34 @@ mod tests {
             }
             Ok(state.borrow().clone())
         });
-        let mut plugin = SettingsWindow;
-        let send = |plugin: &mut SettingsWindow, action: &str, value: Value| {
+        let mut plugin = PlayerInput;
+        let send = |plugin: &mut PlayerInput, action: &str, value: Value| {
             plugin.invoke(
                 "ui_event",
                 json!({"panel": PANEL, "action": action, "value": value}),
             )
         };
-        send(&mut plugin, "product_name", json!("  Orb Run ")).unwrap();
         send(&mut plugin, "add_key/2/positive", json!("Shift")).unwrap();
         send(&mut plugin, "key/0/negative/1", json!(REMOVE)).unwrap();
         send(&mut plugin, "add_action", Value::Null).unwrap();
         send(&mut plugin, "name/4", json!("Use Item")).unwrap();
         send(&mut plugin, "kind/4", json!("Ось")).unwrap();
-        send(&mut plugin, "width", json!(100.0)).unwrap();
+        assert!(send(&mut plugin, "width", json!(100.0)).is_err());
         send(&mut plugin, "add_key/1/positive", json!(ADD)).unwrap();
         assert!(send(&mut plugin, "add_key/1/positive", json!("Escape")).is_err());
         assert!(send(&mut plugin, "name/9", json!("x")).is_err());
         let settings = current.borrow()["settings"].clone();
-        assert_eq!(settings["product_name"], "Orb Run");
         assert_eq!(settings["input"][2]["positive"], json!(["Space", "Shift"]));
         assert_eq!(settings["input"][0]["negative"], json!(["A"]));
         assert_eq!(settings["input"][4]["name"], "use_item");
         assert_eq!(settings["input"][4]["positive"], json!(["E"]));
         assert_eq!(settings["input"][4]["negative"], json!(["Q"]));
-        assert_eq!(settings["window"]["width"], 320);
         let writes = calls
             .borrow()
             .iter()
             .filter(|(name, _)| name == "project_session.set_project_settings")
             .count();
-        assert_eq!(writes, 7, "the no-op selection writes nothing");
+        assert_eq!(writes, 5, "the no-op selection writes nothing");
         send(&mut plugin, "reset_input", Value::Null).unwrap();
         assert_eq!(current.borrow()["settings"]["input"], default_input());
         mock::clear();

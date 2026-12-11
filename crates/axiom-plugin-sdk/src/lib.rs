@@ -141,6 +141,10 @@ pub struct PanelInfo {
     pub title: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context: Option<String>,
+    /// Opens in its own OS window from a menu item (see
+    /// [`MenuEntry::opens`]) instead of being a dock tab listed in «Окно».
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub window: bool,
 }
 
 /// An editor menu item (see [`Description::menu`]).
@@ -153,6 +157,16 @@ pub struct MenuEntry {
     pub shortcut: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub context: bool,
+    /// A window panel of this plugin that the item opens (no action runs).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opens: Option<String>,
+    /// Position among plugin items of the menu: lower first (default 0).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub order: i32,
+}
+
+fn is_zero(value: &i32) -> bool {
+    *value == 0
 }
 
 impl MenuEntry {
@@ -165,7 +179,24 @@ impl MenuEntry {
             action: action.into(),
             shortcut: None,
             context: false,
+            opens: None,
+            order: 0,
         }
+    }
+
+    /// An item that opens the window panel `panel` of this plugin
+    /// (declared with [`Description::window_with_context`]).
+    pub fn opens(menu: &str, label: &str, panel: &str) -> Self {
+        Self {
+            opens: Some(panel.into()),
+            ..Self::new(menu, label, "")
+        }
+    }
+
+    /// Position among plugin items of the menu: lower first.
+    pub fn order(mut self, order: i32) -> Self {
+        self.order = order;
+        self
     }
 
     /// Keyboard shortcut such as "Ctrl+D" or "Ctrl+Shift+V".
@@ -202,7 +233,7 @@ impl Description {
     /// Declare an editor menu item. Also adds the write command `menu`
     /// once; the editor calls it with `{"action": ...}`.
     pub fn menu(mut self, entry: MenuEntry) -> Self {
-        if self.menus.is_empty() {
+        if entry.opens.is_none() && !self.commands.iter().any(|command| command.name == "menu") {
             self.commands.push(
                 Command::write("menu")
                     .describe("Run an editor menu action. `clipboard` is the pasted text when a paste shortcut ran it; an output `clipboard` string is put on the system clipboard.")
@@ -232,6 +263,7 @@ impl Description {
             id: id.into(),
             title: title.into(),
             context: None,
+            window: false,
         });
         self
     }
@@ -243,6 +275,17 @@ impl Description {
         let mut description = self.panel(id, title);
         if let Some(panel) = description.panels.last_mut() {
             panel.context = Some(context.into());
+        }
+        description
+    }
+
+    /// Like [`Description::panel_with_context`], for a panel shown in its
+    /// own OS window (like Settings) and opened by a menu item made with
+    /// [`MenuEntry::opens`]; it is not listed in «Окно».
+    pub fn window_with_context(self, id: &str, title: &str, context: &str) -> Self {
+        let mut description = self.panel_with_context(id, title, context);
+        if let Some(panel) = description.panels.last_mut() {
+            panel.window = true;
         }
         description
     }

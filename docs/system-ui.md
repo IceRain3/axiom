@@ -35,18 +35,18 @@ Unity's menu bar, with each item's shortcut shown to its right (as in Office):
 
 | Menu | Items |
 | --- | --- |
-| **Файл** | **Новый проект…** (Ctrl+Shift+N), **Открыть проект…** (Ctrl+O), **Сохранить** (Ctrl+S, the open scene), **Сохранить проект как…** (Ctrl+Shift+S) — then **Настройки** (Ctrl+,: theme, zoom, plugins), **Настройки Player Input** (the `project_settings` tab: product, window, input actions), **Настройки Build** (the `build_settings` tab: Build / Build and Run) |
+| **Файл** | **Новый проект…** (Ctrl+Shift+N), **Открыть проект…** (Ctrl+O), **Сохранить** (Ctrl+S, the open scene), **Сохранить проект как…** (Ctrl+Shift+S) — then **Настройки** (Ctrl+,: theme, zoom, plugins), **Настройки Player Input** (the `player_input` window: input actions), **Настройки Build** (the `build_settings` window: product name, player window, Build / Build and Run) — both open in their own window like Настройки and are not listed in **Окно** |
 | **Правка** | **Отменить** (Ctrl+Z), **Повторить** (Ctrl+Y), plugin entries (Duplicate, Copy, Cut, Paste, Select All, prefabs…), **Играть / Пауза / Шаг** (Ctrl+P, Ctrl+Shift+P, Ctrl+Alt+P) |
-| **Окно** | Scene (Ctrl+1), Game (Ctrl+2), Inspector (Ctrl+3), Hierarchy (Ctrl+4), Project (Ctrl+5), Console (Ctrl+Shift+C), then every plugin tab by name and plugin «Окно» entries; new plugin tabs appear here automatically |
+| **Окно** | Scene (Ctrl+1), Game (Ctrl+2), Inspector (Ctrl+3), Hierarchy (Ctrl+4), Project (Ctrl+5), Console (Ctrl+Shift+C), then every plugin tab by name and plugin «Окно» entries; new plugin tabs appear here automatically (window panels such as Player Input do not) |
 | **Помощь** | AXIOM version and the GitHub link |
 
 Plugins may add items to **Файл**, **Правка** and **Окно**, or menus of their own, with `MenuEntry::new(menu, label, action).shortcut(…)`.
 
-A **project** is a folder whose `assets/` subfolder is the resource root (a folder without `assets/` is its own root):
+A **project** is a folder whose `assets/` subfolder is the resource root (a folder without `assets/` is its own root). New, Open and Save Project As use the editor's own project dialog — recent projects, a folder browser (with drive buttons on Windows), a path field and a name field — rather than OS dialogs, which could open hidden behind the editor and leave it waiting; a never-saved scene is named the same way (inside the project):
 
-- **Новый проект** asks for an empty folder (create one in the dialog), makes `assets/` with Scenes, Models, Materials, Scripts, Audio and Prefabs, default Project Settings named after the folder and `Scenes/Main.ascene` with a Main Camera and a Directional Light, and opens it.
+- **Новый проект** creates a folder with the given name (it must be new or empty), makes `assets/` with Scenes, Models, Materials, Scripts, Audio and Prefabs, default Project Settings named after the folder and `Scenes/Main.ascene` with a Main Camera and a Directional Light, and opens it.
 - **Открыть проект** opens the folder's last scene, else `Scenes/Main.ascene`, else its first `.ascene`, else an empty unsaved scene. Unsaved changes are confirmed first.
-- **Сохранить проект как** copies the resources to an empty folder, saves the open scene there (at the same path, or `Scenes/Main.ascene` if it was never saved) and continues in the copy.
+- **Сохранить проект как** copies the resources to a new folder, saves the open scene there (at the same path, or `Scenes/Main.ascene` if it was never saved) and continues in the copy.
 - The editor remembers the last 10 projects and the scene open in each (`editor.json` in `%APPDATA%\axiom` or `~/.config/axiom`, or `AXIOM_EDITOR_CONFIG`) and starts in the last one; without it, in `./assets`. The window title shows the project and the scene.
 
 ## Saving, Play mode and Console
@@ -65,7 +65,7 @@ A **project** is a folder whose `assets/` subfolder is the resource root (a fold
 - Like Unity, edits made during play are reverted on Stop. The revert is one undo step, so **Ctrl+Z** brings the edits back.
 - The **Console** tab collects `print()` and `debug()` from Rhai scripts (with script path and line), script errors (play stops and the console opens) and editor messages; the status bar shows the newest line. The console keeps the last 1000 lines and is cleared when Play starts unless **Очищать при запуске** is off. The tab is drawn by the `console_view` WASM plugin (`console_basic`): level filters with counts, search, **Свернуть** (collapse identical lines), details of the selected line, and a double click opens the script.
 - Agents use `project_session.save`, `console`, `clear_console`, `console_settings` and `log`; the editor's play controls are menu and keyboard actions.
-- Plugins add menu items with shortcuts (the **Правка** entries come from `edit_tools`) and extension tabs listed in **Окно** (**Освещение** comes from `lighting_basic` and **Настройки проекта** from `project_settings`; both open beside the Inspector). Lights are objects (Directional, Point, Spot Light) with a Light component edited by `light_basic`; sounds are Audio Source components edited by `audio_basic` and play in Play mode. Removing a plugin removes its entries and tab.
+- Plugins add menu items with shortcuts (the **Правка** entries come from `edit_tools`) and extension tabs listed in **Окно** (**Освещение** comes from `lighting_basic` and opens beside the Inspector; window panels such as **Настройки Player Input** from `player_input` open from **Файл** in their own window). Lights are objects (Directional, Point, Spot Light) with a Light component edited by `light_basic`; sounds are Audio Source components edited by `audio_basic` and play in Play mode. Removing a plugin removes its entries and tab.
 
 The sections below are the history of earlier increments; native hierarchy, inspector, explorer and component tools described there were replaced by WASM plugins.
 

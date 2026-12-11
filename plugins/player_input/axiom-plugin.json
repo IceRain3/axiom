@@ -1,0 +1,13 @@
+{
+  "abi": 1,
+  "id": "player_input",
+  "name": "Player Input",
+  "version": "0.1.0",
+  "description": "Player Input window (Файл → Настройки Player Input): input actions — axes and buttons with their keys — that scripts read as ctx.input, ctx.pressed and ctx.released.",
+  "module": "plugin.wasm",
+  "capabilities": [
+    "observe:project_session.project_settings",
+    "call:project_session.project_settings",
+    "call:project_session.set_project_settings"
+  ]
+}

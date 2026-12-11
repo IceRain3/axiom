@@ -1,7 +1,8 @@
-//! The Build Settings window (Unity's File → Build Settings, simplified):
-//! development build, sound and run-after options stored in
-//! ProjectSettings.json, Build / Build and Run, progress and the last
-//! result. Builds run in the host's background builder.
+//! The Build Settings window (Unity's File → Build Settings, simplified;
+//! its own OS window, opened from Файл → Настройки Build): the player —
+//! product name and window — development build, sound and run-after
+//! options stored in ProjectSettings.json, Build / Build and Run, progress
+//! and the last result. Builds run in the host's background builder.
 use axiom_plugin_sdk::prelude::*;
 
 const PANEL: &str = "build";
@@ -31,17 +32,45 @@ fn panel(context: &Value) -> Ui {
     let settings = &context["settings"];
     let building = context["building"].as_bool().unwrap_or(false);
     let available = context["available"].as_bool().unwrap_or(false);
+    let window = &context["window"];
     let mut rows = vec![
-        Ui::heading("Сборка игры"),
+        Ui::heading("Игрок"),
         Ui::property(
-            "Игра",
-            [Ui::label(
-                context["product_name"]
-                    .as_str()
-                    .unwrap_or("Game")
-                    .to_owned(),
+            "Название",
+            [Ui::text_input(
+                "",
+                context["product_name"].as_str().unwrap_or("Game"),
+                "product_name",
             )],
         ),
+        Ui::property(
+            "Ширина",
+            [Ui::number(
+                "",
+                window["width"].as_f64().unwrap_or(1280.0),
+                1.0,
+                "width",
+            )],
+        ),
+        Ui::property(
+            "Высота",
+            [Ui::number(
+                "",
+                window["height"].as_f64().unwrap_or(720.0),
+                1.0,
+                "height",
+            )],
+        ),
+        Ui::property(
+            "Полный экран",
+            [Ui::checkbox(
+                "",
+                window["fullscreen"].as_bool().unwrap_or(false),
+                "fullscreen",
+            )],
+        ),
+        Ui::hint("Название — заголовок окна и имя файла собранной игры."),
+        Ui::heading("Сборка"),
     ];
     for (key, label) in OPTIONS {
         rows.push(Ui::property(
@@ -95,7 +124,7 @@ fn panel(context: &Value) -> Ui {
         }
     }
     rows.push(Ui::hint(
-        "Название, окно и управление — в «Настройки проекта». Dev-сборка (Development Build) \
+        "Управление — в «Файл → Настройки Player Input». Dev-сборка (Development Build) \
          собирается быстрее, но игра работает медленнее. «Запуск после» — запустить игру, \
          когда сборка готова. Первая сборка может занять несколько минут; \
          готовые игры лежат в папке builds движка.",
@@ -103,9 +132,67 @@ fn panel(context: &Value) -> Ui {
     Ui::column(rows)
 }
 
+/// Apply an edit to the whole Project Settings and write them back.
+fn edit_settings(edit: impl FnOnce(&mut Value) -> PluginResult<()>) -> PluginResult<()> {
+    let current = host::call("project_session.project_settings", json!({}))?;
+    if current["playing"].as_bool().unwrap_or(false) {
+        return Err(PluginError::invalid("stop Play to change build settings"));
+    }
+    let mut settings = current["settings"].clone();
+    if !settings.is_object() {
+        return Err(PluginError::invalid("no project settings"));
+    }
+    edit(&mut settings)?;
+    if settings == current["settings"] {
+        return Ok(());
+    }
+    host::call(
+        "project_session.set_project_settings",
+        json!({ "settings": settings }),
+    )?;
+    Ok(())
+}
+
+/// The player's product name and window.
+fn player_edit(settings: &mut Value, action: &str, value: &Value) -> PluginResult<()> {
+    let float = || {
+        value
+            .as_f64()
+            .filter(|value| value.is_finite())
+            .ok_or_else(|| PluginError::invalid("expected a number"))
+    };
+    match action {
+        "product_name" => {
+            let name = value
+                .as_str()
+                .ok_or_else(|| PluginError::invalid("expected text"))?
+                .trim();
+            if name.is_empty() {
+                return Err(PluginError::invalid("введите название игры"));
+            }
+            settings["product_name"] = json!(name);
+        }
+        "width" => {
+            settings["window"]["width"] = json!(float()?.round().clamp(320.0, 7680.0) as u32)
+        }
+        "height" => {
+            settings["window"]["height"] = json!(float()?.round().clamp(240.0, 4320.0) as u32)
+        }
+        "fullscreen" => {
+            settings["window"]["fullscreen"] = json!(value
+                .as_bool()
+                .ok_or_else(|| PluginError::invalid("expected true or false"))?)
+        }
+        other => return Err(PluginError::invalid(format!("unknown action {other}"))),
+    }
+    Ok(())
+}
+
 impl Plugin for BuildSettings {
     fn describe() -> Description {
-        Description::new().panel_with_context(PANEL, "Сборка", CONTEXT)
+        Description::new()
+            .window_with_context(PANEL, "Build Settings", CONTEXT)
+            .menu(MenuEntry::opens("Файл", "Настройки Build", PANEL).order(20))
     }
 
     fn invoke(&mut self, name: &str, input: Value) -> PluginResult {
@@ -124,25 +211,22 @@ impl Plugin for BuildSettings {
                 if event.panel != PANEL {
                     return Err(PluginError::invalid(format!("no panel {}", event.panel)));
                 }
+                let player = ["product_name", "width", "height", "fullscreen"];
                 match event.action.split_once('/') {
                     Some(("option", key)) if OPTIONS.iter().any(|(known, _)| *known == key) => {
                         let value = event
                             .value
                             .as_bool()
                             .ok_or_else(|| PluginError::invalid("expected a checkbox value"))?;
-                        let current = host::call("project_session.project_settings", json!({}))?;
-                        if current["playing"].as_bool().unwrap_or(false) {
-                            return Err(PluginError::invalid("stop Play to change build settings"));
-                        }
-                        let mut settings = current["settings"].clone();
-                        if !settings.is_object() {
-                            return Err(PluginError::invalid("no project settings"));
-                        }
-                        settings["build"][key] = json!(value);
-                        host::call(
-                            "project_session.set_project_settings",
-                            json!({ "settings": settings }),
-                        )?;
+                        edit_settings(|settings| {
+                            settings["build"][key] = json!(value);
+                            Ok(())
+                        })?;
+                    }
+                    None if player.contains(&event.action.as_str()) => {
+                        edit_settings(|settings| {
+                            player_edit(settings, &event.action, &event.value)
+                        })?;
                     }
                     None if event.action == "build" || event.action == "build_run" => {
                         host::call(
@@ -179,7 +263,8 @@ mod tests {
 
     fn context() -> Value {
         json!({"settings": {"development": false, "sound": true, "run_after": false},
-            "product_name": "Orb Run", "building": false, "seconds": null,
+            "product_name": "Orb Run", "window": {"width": 1280, "height": 720, "fullscreen": false},
+            "building": false, "seconds": null,
             "last": {"ok": false, "path": null, "error": "player build failed\nline 1\nerror[E0]: boom",
                 "seconds": 42.0, "launched": false},
             "available": true})
@@ -191,6 +276,8 @@ mod tests {
         for part in [
             "Orb Run",
             "option/development",
+            "product_name",
+            "fullscreen",
             "build_run",
             "Ошибка сборки (42 с)",
             "boom",
@@ -228,6 +315,8 @@ mod tests {
             |action: &str, value: Value| json!({"panel": PANEL, "action": action, "value": value});
         for (action, value) in [
             ("option/development", json!(true)),
+            ("product_name", json!("  Orb Run 2 ")),
+            ("width", json!(100.0)),
             ("build_run", Value::Null),
             ("open_folder", Value::Null),
         ] {
@@ -236,13 +325,21 @@ mod tests {
         assert!(plugin
             .invoke("ui_event", event("option/shell", json!(true)))
             .is_err());
+        assert!(plugin
+            .invoke("ui_event", event("product_name", json!("  ")))
+            .is_err());
         let sent = sent.borrow();
         assert_eq!(sent[1].1["settings"]["build"]["development"], true);
+        assert_eq!(sent[3].1["settings"]["product_name"], "Orb Run 2");
+        assert_eq!(sent[5].1["settings"]["window"]["width"], 320);
         assert_eq!(
-            sent[2],
+            sent[6],
             ("project_session.build".into(), json!({"run": true}))
         );
-        assert_eq!(sent[3].0, "project_session.open_build_folder");
+        assert_eq!(sent[7].0, "project_session.open_build_folder");
+        let description = BuildSettings::describe();
+        assert!(description.panels[0].window);
+        assert_eq!(description.menus[0].opens.as_deref(), Some(PANEL));
         mock::clear();
     }
 }

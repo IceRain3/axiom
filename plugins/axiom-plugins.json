@@ -97,6 +97,11 @@
       "call:project_session.remove_particles",
       "call:project_session.restart_particles"
     ],
+    "player_input": [
+      "observe:project_session.project_settings",
+      "call:project_session.project_settings",
+      "call:project_session.set_project_settings"
+    ],
     "prefab_basic": [
       "call:project_session.prefab",
       "call:project_session.selection",
@@ -124,11 +129,6 @@
       "call:project_session.reveal",
       "call:project_session.open_external",
       "call:project_session.refresh_files"
-    ],
-    "project_settings": [
-      "observe:project_session.project_settings",
-      "call:project_session.project_settings",
-      "call:project_session.set_project_settings"
     ],
     "rigidbody_basic": [
       "call:project_session.object",

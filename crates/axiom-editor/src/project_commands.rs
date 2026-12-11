@@ -1183,7 +1183,7 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
     )?;
     context.read_command(
         "build_status",
-        "Build Settings panel context: {settings: {development, sound, run_after}, product_name, building, seconds (of the running build), last: {ok, path, error, seconds, launched} or null, available (a builder is installed)}.",
+        "Build Settings panel context: {settings: {development, sound, run_after}, product_name, window: {width, height, fullscreen} (the player window), building, seconds (of the running build), last: {ok, path, error, seconds, launched} or null, available (a builder is installed)}.",
         json!({"type":"object","additionalProperties":false}),
         json!({"type":"object"}),
         |services, _input| {
@@ -1196,6 +1196,7 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
             Ok(json!({
                 "settings": settings.build,
                 "product_name": settings.product_name,
+                "window": settings.window,
                 "building": running.is_some(),
                 "seconds": running,
                 "last": last,

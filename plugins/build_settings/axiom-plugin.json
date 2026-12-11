@@ -3,7 +3,7 @@
   "id": "build_settings",
   "name": "Build Settings",
   "version": "0.1.0",
-  "description": "Build Settings window (Окно → Сборка): development build, sound, run after build, Build and Build and Run, progress and the last result with its folder.",
+  "description": "Build Settings window (Файл → Настройки Build): player name and window, development build, sound, run after build, Build and Build and Run, progress and the last result with its folder.",
   "module": "plugin.wasm",
   "capabilities": [
     "observe:project_session.build_status",

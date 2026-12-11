@@ -40,7 +40,7 @@ Required update(ctx), optional start(ctx), both return ctx. All executable code 
 | ctx.entered / ctx.exited | IDs that started / stopped touching since the previous tick |
 | fn on_enter(ctx, other) / fn on_exit(ctx, other) | Optional; called once per entered / exited object before update, return ctx |
 
-Input actions are defined in **Окно → Настройки проекта** (`ProjectSettings.json` in the asset root). The defaults are `move_x` (A/D, ←/→), `move_z` (W/S, ↑/↓), `jump` (Space) and `fire` (left mouse button). A missing action reads as an absent map entry, so use `ctx.pressed.jump ?? false` in scripts meant for any project.
+Input actions are defined in **Файл → Настройки Player Input** (`ProjectSettings.json` in the asset root). The defaults are `move_x` (A/D, ←/→), `move_z` (W/S, ↑/↓), `jump` (Space) and `fire` (left mouse button). A missing action reads as an absent map entry, so use `ctx.pressed.jump ?? false` in scripts meant for any project.
 
 Collisions and triggers are observed after each physics step and reported at the next tick. A collider marked **Триггер** reports overlaps but never pushes bodies apart; contacts between two static colliders are not reported, so give the moving object a Rigidbody (or a dynamic collider):
 

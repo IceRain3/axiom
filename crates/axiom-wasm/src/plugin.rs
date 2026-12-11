@@ -165,7 +165,10 @@ pub(crate) fn validate_description(description: &Description) -> Result<()> {
         }
     }
     let mut panels = std::collections::BTreeSet::new();
-    for Panel { id, title, context } in &description.panels {
+    for Panel {
+        id, title, context, ..
+    } in &description.panels
+    {
         let command_ok = |name: &str| {
             name.len() <= 128 && name.split('.').all(crate::manifest::valid_identifier)
         };
@@ -192,9 +195,21 @@ pub(crate) fn validate_description(description: &Description) -> Result<()> {
     let mut actions = std::collections::BTreeSet::new();
     for entry in &description.menus {
         let text_ok = |text: &str| !text.trim().is_empty() && text.len() <= 64;
+        // An item either runs an action or opens a window panel.
+        let target_ok = match &entry.opens {
+            Some(panel) => {
+                entry.action.is_empty()
+                    && description
+                        .panels
+                        .iter()
+                        .any(|known| known.window && known.id == *panel)
+            }
+            None => crate::manifest::valid_identifier(&entry.action),
+        };
         if !text_ok(&entry.menu)
             || !text_ok(&entry.label)
-            || !crate::manifest::valid_identifier(&entry.action)
+            || !target_ok
+            || !(-1000..=1000).contains(&entry.order)
             || entry
                 .shortcut
                 .as_ref()
@@ -202,11 +217,13 @@ pub(crate) fn validate_description(description: &Description) -> Result<()> {
         {
             return Err(Error(format!("invalid menu entry {:?}", entry.label)));
         }
-        if !actions.insert(entry.action.as_str()) {
+        if entry.opens.is_none() && !actions.insert(entry.action.as_str()) {
             return Err(Error(format!("duplicate menu action {}", entry.action)));
         }
     }
-    if !description.menus.is_empty() && !has("menu", CommandAccess::Write) {
+    if description.menus.iter().any(|entry| entry.opens.is_none())
+        && !has("menu", CommandAccess::Write)
+    {
         return Err(Error(
             "plugins with menu entries must export write command menu".into(),
         ));
@@ -220,4 +237,40 @@ pub(crate) fn validate_description(description: &Description) -> Result<()> {
         ));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn description(value: serde_json::Value) -> Description {
+        serde_json::from_value(value).unwrap()
+    }
+
+    #[test]
+    fn menu_items_open_only_window_panels_of_the_plugin() {
+        let panel = |window: bool| {
+            json!({
+                "commands": [
+                    {"name": "ui_panel", "description": "", "access": "read"},
+                    {"name": "ui_event", "description": "", "access": "write"}
+                ],
+                "panels": [{"id": "input", "title": "Player Input", "window": window}],
+                "menus": [{"menu": "Файл", "label": "Настройки", "action": "", "opens": "input", "order": 10}]
+            })
+        };
+        // No `menu` command is needed for an item that opens a window.
+        validate_description(&description(panel(true))).unwrap();
+        assert!(validate_description(&description(panel(false))).is_err());
+        let mut other = panel(true);
+        other["menus"][0]["opens"] = json!("missing");
+        assert!(validate_description(&description(other)).is_err());
+        let mut action = panel(true);
+        action["menus"][0]["action"] = json!("run");
+        assert!(validate_description(&description(action)).is_err());
+        let mut far = panel(true);
+        far["menus"][0]["order"] = json!(5000);
+        assert!(validate_description(&description(far)).is_err());
+    }
 }

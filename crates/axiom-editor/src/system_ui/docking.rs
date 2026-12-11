@@ -143,6 +143,23 @@ impl Workspace {
         }
     }
 
+    /// Show a window panel in its own OS window (raised if already open).
+    pub(super) fn open_window(&mut self, tab: EditorTab) {
+        if self.detached.contains(&tab) {
+            self.raise = Some(tab);
+            return;
+        }
+        self.close(tab);
+        self.detached.insert(tab);
+        self.pending.push((tab, None));
+    }
+
+    /// A window panel's window was closed: the panel is no longer open.
+    pub(super) fn forget(&mut self, tab: EditorTab) {
+        self.detached.remove(&tab);
+        self.pending.retain(|(pending, _)| *pending != tab);
+    }
+
     pub(super) fn take_raise(&mut self) -> Option<EditorTab> {
         self.raise.take()
     }
