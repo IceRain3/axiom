@@ -204,6 +204,12 @@ impl Project {
                 play_on_start: source.play_on_start,
                 spatial: source.spatial,
                 range: source.range,
+                effects: self
+                    .audio_effects
+                    .components
+                    .get(&node)
+                    .map(crate::AudioEffectSettings::effects)
+                    .unwrap_or_default(),
             })
             .collect()
     }

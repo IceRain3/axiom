@@ -69,6 +69,7 @@ const EXPLORER_TOOL: &str = "explorer_view";
 const CAMERA_TOOL: &str = "camera_section";
 const LIGHT_TOOL: &str = "light_section";
 const AUDIO_TOOL: &str = "audio_section";
+const AUDIO_EFFECTS_TOOL: &str = "audio_effects_section";
 const PARTICLES_TOOL: &str = "particles_section";
 const ANIMATOR_TOOL: &str = "animator_section";
 const PREFAB_TOOL: &str = "prefab_section";
@@ -80,7 +81,7 @@ const ASSET_TOOL: &str = "asset_section";
 const CONSOLE_TOOL: &str = "console_view";
 const CATALOG_TOOL: &str = "object_catalog_view";
 
-pub(crate) const TOOL_ROLES: [ToolRole; 16] = [
+pub(crate) const TOOL_ROLES: [ToolRole; 17] = [
     ToolRole {
         role: HIERARCHY_TOOL,
         title: "Иерархия",
@@ -142,6 +143,13 @@ pub(crate) const TOOL_ROLES: [ToolRole; 16] = [
         title: "Инспектор · Звук",
         panel: "section",
         context: "project_session.audio",
+        kind: ToolKind::Section,
+    },
+    ToolRole {
+        role: AUDIO_EFFECTS_TOOL,
+        title: "Инспектор · Аудиокомпоненты",
+        panel: "section",
+        context: "project_session.audio_effects",
         kind: ToolKind::Section,
     },
     ToolRole {
@@ -337,11 +345,37 @@ pub(crate) fn plugin_menu_entries(menu: &str) -> Vec<(String, axiom_wasm::MenuEn
 }
 
 /// Top-level menus that only plugins add, in order of appearance.
+/// Menu entries in `"Компонент/<group>"` add components from the
+/// Inspector's Add Component menu instead of a menu bar menu.
+pub(crate) const COMPONENT_MENU: &str = "Компонент/";
+
+/// Plugin entries of the Add Component menu: (plugin, entry, group).
+pub(crate) fn component_entries() -> Vec<(String, axiom_wasm::MenuEntry, String)> {
+    let shared = tools();
+    let state = shared.borrow();
+    state
+        .menus
+        .iter()
+        .filter_map(|(namespace, entry)| {
+            let group = entry.menu.strip_prefix(COMPONENT_MENU)?;
+            Some((namespace.clone(), entry.clone(), group.to_owned()))
+        })
+        .collect()
+}
+
+/// Run a plugin entry of the Add Component menu.
+pub(crate) fn run_component_entry(namespace: &str, entry: &axiom_wasm::MenuEntry) {
+    activate(namespace, entry, None);
+}
+
 pub(crate) fn plugin_menu_names(builtin: &[&str]) -> Vec<String> {
     let shared = tools();
     let state = shared.borrow();
     let mut names: Vec<String> = Vec::new();
     for (_, entry) in &state.menus {
+        if entry.menu.starts_with(COMPONENT_MENU) {
+            continue;
+        }
         if !builtin.contains(&entry.menu.as_str()) && !names.contains(&entry.menu) {
             names.push(entry.menu.clone());
         }
@@ -536,9 +570,10 @@ fn scroll(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
 fn fills(tree: &Ui) -> bool {
     match tree {
         Ui::Split { .. } | Ui::Assets(_) => true,
-        Ui::Column { children } => children
-            .iter()
-            .any(|child| matches!(child, Ui::Split { .. } | Ui::Assets(_))),
+        // A tree with a search field or a header row scrolls its rows
+        // itself, so those stay on top.
+        Ui::Tree(tree) => tree.header.is_some() || tree.filter.is_some(),
+        Ui::Column { children } => children.iter().any(fills),
         _ => false,
     }
 }
@@ -635,11 +670,12 @@ fn draw_sections(ui: &mut egui::Ui) {
     }
 }
 
-const SECTIONS: [&str; 11] = [
+const SECTIONS: [&str; 12] = [
     PREFAB_TOOL,
     CAMERA_TOOL,
     LIGHT_TOOL,
     AUDIO_TOOL,
+    AUDIO_EFFECTS_TOOL,
     PARTICLES_TOOL,
     ANIMATOR_TOOL,
     COLLIDER_TOOL,
@@ -656,6 +692,8 @@ fn section_shared(project: &axiom_project::Project, role: &str, ids: &[u32]) -> 
         CAMERA_TOOL => all(&|id| project.cameras.components.contains_key(&id)),
         LIGHT_TOOL => all(&|id| project.lights.components.contains_key(&id)),
         AUDIO_TOOL => all(&|id| project.audio.components.contains_key(&id)),
+        // Each object's own components are shown (the primary one's).
+        AUDIO_EFFECTS_TOOL => all(&|id| project.audio_effects.components.contains_key(&id)),
         PARTICLES_TOOL => all(&|id| project.particles.components.contains_key(&id)),
         ANIMATOR_TOOL => all(&|id| project.animators.components.contains_key(&id)),
         COLLIDER_TOOL => all(&|id| project.collider(id).is_some()),
@@ -1425,6 +1463,16 @@ fn render(ui: &mut egui::Ui, tree: &Ui, key: &PanelKey, events: &mut Vec<Event>,
             items,
             search,
             wide,
+            groups,
+        } if !groups.is_empty() => {
+            crate::wasm_widgets::component_menu(ui, text, items, groups, key, events)
+        }
+        Ui::Menu {
+            text,
+            items,
+            search,
+            wide,
+            ..
         } => crate::wasm_widgets::menu(ui, text, items, *search, *wide, key, events),
         Ui::Image { path, size } => crate::wasm_widgets::image(ui, path, *size),
         Ui::Plot {

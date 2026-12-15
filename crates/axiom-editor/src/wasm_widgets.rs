@@ -1228,6 +1228,185 @@ pub(crate) fn menu(
     );
 }
 
+/// One choice of a component menu: an item of the panel's plugin or an
+/// entry of another plugin.
+enum Choice<'a> {
+    Item(&'a MenuItem),
+    Entry(&'a str, &'a axiom_wasm::MenuEntry),
+}
+
+/// A full-width row with a label, an optional note and a "›" arrow.
+fn menu_row(ui: &mut egui::Ui, label: &str, note: &str, arrow: bool) -> egui::Response {
+    let (rect, response) =
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), 22.0), Sense::click());
+    let visuals = ui.visuals();
+    if response.hovered() {
+        ui.painter()
+            .rect_filled(rect, 2.0, visuals.widgets.hovered.weak_bg_fill);
+    }
+    let painter = ui.painter().with_clip_rect(rect);
+    painter.text(
+        Pos2::new(rect.left() + 8.0, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        label,
+        egui::FontId::proportional(13.0),
+        visuals.text_color(),
+    );
+    let right = if arrow {
+        painter.text(
+            Pos2::new(rect.right() - 8.0, rect.center().y),
+            egui::Align2::RIGHT_CENTER,
+            "›",
+            egui::FontId::proportional(15.0),
+            visuals.weak_text_color(),
+        );
+        rect.right() - 22.0
+    } else {
+        rect.right() - 8.0
+    };
+    if !note.is_empty() {
+        painter.text(
+            Pos2::new(right, rect.center().y),
+            egui::Align2::RIGHT_CENTER,
+            note,
+            egui::FontId::proportional(11.5),
+            visuals.weak_text_color(),
+        );
+    }
+    response
+}
+
+/// `Ui::Menu` with groups: Unity's Add Component. Pages of components by
+/// category (all listed, also empty ones), a search over every component,
+/// and components that other plugins add with `"Компонент/<group>"` menu
+/// entries.
+pub(crate) fn component_menu(
+    ui: &mut egui::Ui,
+    text: &str,
+    items: &[MenuItem],
+    groups: &[String],
+    key: &PanelKey,
+    events: &mut Vec<Event>,
+) {
+    let popup = ui.id().with(("wasm_component_menu", text));
+    let width = ui.available_width().clamp(120.0, 260.0);
+    let button = ui
+        .vertical_centered(|ui| ui.add_sized([width, 26.0], egui::Button::new(text)))
+        .inner;
+    let state_id = popup.with("state");
+    if button.clicked() {
+        ui.memory_mut(|memory| memory.toggle_popup(popup));
+        ui.data_mut(|data| data.insert_temp(state_id, (String::new(), None::<String>)));
+    }
+    if !ui.memory(|memory| memory.is_popup_open(popup)) {
+        return;
+    }
+    let entries = crate::wasm_panels::component_entries();
+    let mut choices: Vec<(Choice<'_>, &str, &str)> = items
+        .iter()
+        .take(128)
+        .map(|item| (Choice::Item(item), item.label.as_str(), item.group.as_str()))
+        .collect();
+    choices.extend(entries.iter().map(|(namespace, entry, group)| {
+        (
+            Choice::Entry(namespace.as_str(), entry),
+            entry.label.as_str(),
+            group.as_str(),
+        )
+    }));
+    choices.sort_by_key(|(_, label, _)| label.to_lowercase());
+    let mut chosen = None;
+    egui::popup_below_widget(
+        ui,
+        popup,
+        &button,
+        egui::PopupCloseBehavior::CloseOnClickOutside,
+        |ui| {
+            ui.set_min_width(button.rect.width().max(240.0));
+            let (mut filter, mut page) = ui
+                .data(|data| data.get_temp::<(String, Option<String>)>(state_id))
+                .unwrap_or_default();
+            // Header: the page title, with a way back to the categories.
+            ui.horizontal(|ui| {
+                if page.is_some() && ui.small_button("‹").on_hover_text("Назад").clicked() {
+                    page = None;
+                }
+                let title = page.as_deref().unwrap_or("Компонент");
+                ui.centered_and_justified(|ui| ui.strong(title));
+            });
+            let edit = ui.add(
+                egui::TextEdit::singleline(&mut filter)
+                    .hint_text("🔍 Поиск")
+                    .desired_width(f32::INFINITY),
+            );
+            if !edit.has_focus() && filter.is_empty() && page.is_none() {
+                edit.request_focus();
+            }
+            ui.separator();
+            let needle = filter.trim().to_lowercase();
+            egui::ScrollArea::vertical()
+                .max_height(320.0)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    if !needle.is_empty() {
+                        let mut shown = 0;
+                        for (choice, label, group) in &choices {
+                            if !label.to_lowercase().contains(&needle) {
+                                continue;
+                            }
+                            shown += 1;
+                            let enter =
+                                shown == 1 && ui.input(|input| input.key_pressed(egui::Key::Enter));
+                            if menu_row(ui, label, group, false).clicked() || enter {
+                                chosen = Some(choice);
+                            }
+                        }
+                        if shown == 0 {
+                            ui.weak("Ничего не найдено");
+                        }
+                    } else if let Some(group) = &page {
+                        let mut shown = 0;
+                        for (choice, label, _) in choices.iter().filter(|(_, _, g)| g == group) {
+                            shown += 1;
+                            if menu_row(ui, label, "", false).clicked() {
+                                chosen = Some(choice);
+                            }
+                        }
+                        if shown == 0 {
+                            ui.add_space(4.0);
+                            ui.weak("Пока нет компонентов этой категории");
+                        }
+                    } else {
+                        for group in groups {
+                            if menu_row(ui, group, "", true).clicked() {
+                                page = Some(group.clone());
+                            }
+                        }
+                        // Items outside the listed categories come last.
+                        for (choice, label, _) in choices
+                            .iter()
+                            .filter(|(_, _, group)| !groups.iter().any(|known| known == group))
+                        {
+                            if menu_row(ui, label, "", false).clicked() {
+                                chosen = Some(choice);
+                            }
+                        }
+                    }
+                });
+            ui.data_mut(|data| data.insert_temp(state_id, (filter, page)));
+        },
+    );
+    if let Some(choice) = chosen {
+        match choice {
+            Choice::Item(item) => push(events, key, item.action.clone(), Value::Null),
+            Choice::Entry(namespace, entry) => {
+                crate::wasm_panels::run_component_entry(namespace, entry)
+            }
+        }
+        ui.memory_mut(|memory| memory.close_popup());
+    }
+}
+
 // ----------------------------------------------------------- inspector
 
 /// `Ui::Component`: header bar (fold arrow, icon, title, ⋮ menu) and the
@@ -1911,6 +2090,43 @@ pub(crate) fn tree(ui: &mut egui::Ui, tree: &Tree, key: &PanelKey, events: &mut 
     let mut rename = ui
         .data(|data| data.get_temp::<TreeRename>(rename_id))
         .unwrap_or_default();
+    if tree.header.is_some() || tree.filter.is_some() {
+        // The search field and the scene row stay on top; the rows scroll.
+        egui::ScrollArea::vertical()
+            .id_salt(("wasm_tree_rows", &tree.id))
+            .auto_shrink([false, false])
+            .drag_to_scroll(false)
+            .show(ui, |ui| tree_rows(ui, tree, key, events, &mut rename));
+    } else {
+        tree_rows(ui, tree, key, events, &mut rename);
+    }
+    // A renamed row that scrolled away or vanished stops editing.
+    if rename
+        .0
+        .as_ref()
+        .is_some_and(|(id, ..)| !tree.rows.iter().any(|row| row.id == *id))
+    {
+        rename.0 = None;
+    }
+    ui.data_mut(|data| data.insert_temp(rename_id, rename));
+    if tree.menu.iter().any(|item| !item.item_only) {
+        background.context_menu(|ui| area_menu(ui, tree, key, events));
+    }
+    paint_drag_preview(ui.ctx());
+}
+
+/// The rows of a tree (see [`tree`]).
+fn tree_rows(
+    ui: &mut egui::Ui,
+    tree: &Tree,
+    key: &PanelKey,
+    events: &mut Vec<Event>,
+    rename: &mut TreeRename,
+) {
+    if tree.rows.is_empty() && !tree.empty.is_empty() {
+        ui.add_space(4.0);
+        ui.weak(&tree.empty);
+    }
     let visuals = ui.visuals().clone();
     for row in tree.rows.iter().take(MAX_ITEMS) {
         let selected =
@@ -2119,19 +2335,6 @@ pub(crate) fn tree(ui: &mut egui::Ui, tree: &Tree, key: &PanelKey, events: &mut 
             rename.0 = Some((row.id.clone(), row.label.clone(), false));
         }
     }
-    // A renamed row that scrolled away or vanished stops editing.
-    if rename
-        .0
-        .as_ref()
-        .is_some_and(|(id, ..)| !tree.rows.iter().any(|row| row.id == *id))
-    {
-        rename.0 = None;
-    }
-    ui.data_mut(|data| data.insert_temp(rename_id, rename));
-    if tree.menu.iter().any(|item| !item.item_only) {
-        background.context_menu(|ui| area_menu(ui, tree, key, events));
-    }
-    paint_drag_preview(ui.ctx());
 }
 
 // -------------------------------------------------------------- assets

@@ -324,6 +324,7 @@ impl Project {
         }
         rekey(&mut self.lights.components, from, to);
         rekey(&mut self.audio.components, from, to);
+        rekey(&mut self.audio_effects.components, from, to);
         rekey(&mut self.particles.components, from, to);
         rekey(&mut self.animators.components, from, to);
         rekey(&mut self.scripts, from, to);

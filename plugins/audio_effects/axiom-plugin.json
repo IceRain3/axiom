@@ -1,0 +1,18 @@
+{
+  "abi": 1,
+  "id": "audio_effects",
+  "name": "Audio components",
+  "version": "0.1.0",
+  "description": "Unity's Audio components besides the Audio Source: Audio Listener, Audio Reverb Zone and the Chorus, Distortion, Echo, High Pass, Low Pass and Reverb filters. Adds them from Add Component › Аудио and edits them in the Inspector.",
+  "module": "plugin.wasm",
+  "role": {
+    "name": "audio_effects_section",
+    "revision": 1
+  },
+  "capabilities": [
+    "call:project_session.audio_effects",
+    "call:project_session.set_audio_effects",
+    "call:project_session.add_audio_component",
+    "call:project_session.remove_audio_component"
+  ]
+}

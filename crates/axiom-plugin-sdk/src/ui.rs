@@ -139,6 +139,11 @@ pub enum Ui {
         search: bool,
         #[serde(default, skip_serializing_if = "is_false")]
         wide: bool,
+        /// Categories, in order, shown as Unity's Add Component pages
+        /// (also when empty). Items name theirs in `MenuItem::group`;
+        /// plugins add items with menu entries in `"Компонент/<group>"`.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        groups: Vec<String>,
     },
     /// A collapsible component block with a header bar: fold arrow, icon,
     /// title and a "⋮" menu whose entries send their `action`. The host
@@ -570,6 +575,7 @@ impl Ui {
             items: items.into_iter().collect(),
             search: false,
             wide: false,
+            groups: Vec::new(),
         }
     }
 
@@ -580,6 +586,23 @@ impl Ui {
             items: items.into_iter().collect(),
             search: true,
             wide: true,
+            groups: Vec::new(),
+        }
+    }
+
+    /// Unity's Add Component: a full-width menu with search whose items
+    /// are sorted into `groups` (pages listed in this order).
+    pub fn component_menu(
+        text: impl Into<String>,
+        groups: impl IntoIterator<Item = impl Into<String>>,
+        items: impl IntoIterator<Item = MenuItem>,
+    ) -> Self {
+        Self::Menu {
+            text: text.into(),
+            items: items.into_iter().collect(),
+            search: true,
+            wide: true,
+            groups: groups.into_iter().map(Into::into).collect(),
         }
     }
 
@@ -850,7 +873,8 @@ pub fn graph_action(action: &str, value: &Value) -> Option<(String, GraphAction)
     Some((graph.to_owned(), parsed))
 }
 
-/// A host-drawn tree (hierarchy, outline, file list). The plugin supplies
+/// A host-drawn tree (hierarchy, outline, file list). With a `header` or
+/// `filter` the tree fills its tab and only the rows scroll. The plugin supplies
 /// visible rows in display order with their depth; the host draws rows,
 /// expand arrows, selection, drag and drop and a context menu, and sends
 /// `"<tree id>:select"`, `":toggle"`, `":move"`, `":menu"` and `":delete"`
@@ -893,6 +917,9 @@ pub struct Tree {
     /// (`rename` events).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub rename: bool,
+    /// Shown instead of rows when there are none (e.g. «Ничего не найдено»).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub empty: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -962,6 +989,9 @@ pub struct MenuItem {
     /// Only offered on an item (true) or also on the empty area (false).
     #[serde(default)]
     pub item_only: bool,
+    /// The page of a component menu this item is on.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub group: String,
 }
 
 impl MenuItem {
@@ -970,7 +1000,14 @@ impl MenuItem {
             label: label.into(),
             action: action.into(),
             item_only,
+            group: String::new(),
         }
+    }
+
+    /// Put the item on a page of a component menu.
+    pub fn group(mut self, group: &str) -> Self {
+        self.group = group.into();
+        self
     }
 }
 

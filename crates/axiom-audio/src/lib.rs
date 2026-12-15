@@ -3,11 +3,13 @@
 
 mod clip;
 mod commands;
+mod effects;
 #[cfg(feature = "output")]
 pub mod output;
 
 pub use clip::{Clip, CLIP_EXTENSIONS};
 pub use commands::AudioPlugin;
+pub use effects::{Chorus, Distortion, Echo, Effects, HighPass, LowPass, Reverb, MAX_ECHO_MS};
 
 use axiom_core::{Error, Result};
 use axiom_scene::Scene;
@@ -16,7 +18,9 @@ use serde::{Deserialize, Serialize};
 
 pub const MAX_VOICES: usize = 32;
 pub const MAX_CLIPS: usize = 32;
-pub const MAX_BATCH_COMMANDS: usize = 2 * MAX_VOICES + 1;
+pub const MAX_BATCH_COMMANDS: usize = 2 * MAX_VOICES + 4;
+/// Sources that can play through filters at once (others play dry).
+pub const EFFECT_SLOTS: usize = 8;
 /// About six minutes of 44.1 kHz mono across all clips of one mixer.
 const MAX_TOTAL_SAMPLES: usize = 16_000_000;
 
@@ -69,6 +73,9 @@ pub struct Source {
     /// Playback speed and pitch, 0.1..3 (1 is the original).
     #[serde(default = "unit_pitch")]
     pub pitch: f32,
+    /// Filters on this source (Unity's audio filter components).
+    #[serde(default, skip_serializing_if = "Effects::is_empty")]
+    pub effects: Effects,
 }
 
 fn unit_pitch() -> f32 {
@@ -83,6 +90,7 @@ impl Default for Source {
             range: 10.0,
             looping: false,
             pitch: 1.0,
+            effects: Effects::default(),
         }
     }
 }
@@ -96,7 +104,7 @@ impl Source {
         {
             return Err(Error("invalid audio source".into()));
         }
-        Ok(())
+        self.effects.validate()
     }
 
     /// Resolve a source's world position at a host-controlled scene boundary.
@@ -136,6 +144,48 @@ struct Voice {
     cursor: f64,
     source: Source,
     gains: [f32; 2],
+    /// Effect slot whose filter state this voice uses.
+    chain: Option<usize>,
+}
+
+/// Preallocated filter state: slots for filtered sources and the two
+/// channels of the listener's filters.
+struct EffectBank {
+    chains: Vec<effects::Chain>,
+    owners: [Option<usize>; EFFECT_SLOTS],
+    master: Vec<effects::Chain>,
+}
+
+impl EffectBank {
+    fn new(rate: u32) -> Self {
+        Self {
+            chains: (0..EFFECT_SLOTS)
+                .map(|_| effects::Chain::new(rate, 0))
+                .collect(),
+            owners: [None; EFFECT_SLOTS],
+            // The right channel's reverb lines are a little longer (stereo).
+            master: vec![effects::Chain::new(rate, 0), effects::Chain::new(rate, 23)],
+        }
+    }
+
+    /// A free slot for `slot`'s voice, reset and configured.
+    fn claim(&mut self, slot: usize, settings: &Effects) -> Option<usize> {
+        self.release(slot);
+        let free = self.owners.iter().position(Option::is_none)?;
+        self.owners[free] = Some(slot);
+        let chain = &mut self.chains[free];
+        chain.configure(settings);
+        chain.reset();
+        Some(free)
+    }
+
+    fn release(&mut self, slot: usize) {
+        for owner in &mut self.owners {
+            if *owner == Some(slot) {
+                *owner = None;
+            }
+        }
+    }
 }
 
 /// Commands contain no file paths, allocations or device handles.
@@ -155,6 +205,8 @@ pub enum Command {
     },
     Listener(Listener),
     Master(f32),
+    /// Filters on the listener: applied to the whole mix.
+    ListenerEffects(Effects),
 }
 
 /// Fixed-capacity command packet. One queue entry can carry a complete game
@@ -197,6 +249,9 @@ pub struct Mixer {
     samples: usize,
     listener: Listener,
     master: f32,
+    /// Filter state, when enabled with [`Mixer::enable_effects`].
+    effects: Option<EffectBank>,
+    listener_effects: Effects,
 }
 
 impl Default for Mixer {
@@ -208,6 +263,8 @@ impl Default for Mixer {
             samples: 0,
             listener: Listener::default(),
             master: 0.3,
+            effects: None,
+            listener_effects: Effects::default(),
         }
     }
 }
@@ -224,7 +281,23 @@ impl Mixer {
             return Err(Error("invalid audio sample rate".into()));
         }
         self.rate = rate;
+        if self.effects.is_some() {
+            self.enable_effects();
+        }
         Ok(())
+    }
+
+    /// Allocate the filter state (host-side, before the mixer moves into a
+    /// device callback). Without it filters are ignored.
+    pub fn enable_effects(&mut self) {
+        let mut bank = EffectBank::new(self.rate);
+        for chain in &mut bank.master {
+            chain.configure(&self.listener_effects);
+        }
+        for voice in self.voices.iter_mut().flatten() {
+            voice.chain = None;
+        }
+        self.effects = Some(bank);
     }
 
     pub fn sample_rate(&self) -> u32 {
@@ -266,6 +339,15 @@ impl Mixer {
                 }
                 self.master = gain;
             }
+            Command::ListenerEffects(effects) => {
+                effects.validate()?;
+                self.listener_effects = effects;
+                if let Some(bank) = &mut self.effects {
+                    for chain in &mut bank.master {
+                        chain.configure(&effects);
+                    }
+                }
+            }
             Command::Listener(listener) => {
                 listener.validate()?;
                 self.listener = listener;
@@ -278,11 +360,20 @@ impl Mixer {
                 if slot >= MAX_VOICES || clip >= self.clips.len() {
                     return Err(Error("unknown audio slot or clip".into()));
                 }
+                let chain = match &mut self.effects {
+                    Some(bank) if !source.effects.is_empty() => bank.claim(slot, &source.effects),
+                    Some(bank) => {
+                        bank.release(slot);
+                        None
+                    }
+                    None => None,
+                };
                 self.voices[slot] = Some(Voice {
                     clip,
                     cursor: 0.0,
                     source,
                     gains: source.stereo_gains(self.listener),
+                    chain,
                 });
             }
             Command::Stop { slot } => {
@@ -291,6 +382,9 @@ impl Mixer {
                     .get_mut(slot)
                     .ok_or_else(|| Error("unknown audio slot".into()))?;
                 *voice = None;
+                if let Some(bank) = &mut self.effects {
+                    bank.release(slot);
+                }
             }
             Command::Source { slot, source } => {
                 source.validate()?;
@@ -301,6 +395,16 @@ impl Mixer {
                     .ok_or_else(|| Error("inactive audio slot".into()))?;
                 voice.source = source;
                 voice.gains = source.stereo_gains(self.listener);
+                if let Some(bank) = &mut self.effects {
+                    match voice.chain {
+                        _ if source.effects.is_empty() => {
+                            bank.release(slot);
+                            voice.chain = None;
+                        }
+                        Some(chain) => bank.chains[chain].configure(&source.effects),
+                        None => voice.chain = bank.claim(slot, &source.effects),
+                    }
+                }
             }
         }
         Ok(())
@@ -309,20 +413,24 @@ impl Mixer {
     /// No allocations, locks, I/O or clip decoding in the sample loop.
     pub fn next_frame(&mut self) -> [f32; 2] {
         let mut mixed = [0.0; 2];
-        for slot in &mut self.voices {
+        for (index, slot) in self.voices.iter_mut().enumerate() {
             let Some(voice) = slot else { continue };
             let clip = &self.clips[voice.clip];
             let length = clip.samples.len();
-            let index = voice.cursor as usize;
-            let fraction = (voice.cursor - index as f64) as f32;
-            let next = if index + 1 < length {
-                index + 1
+            let cursor_index = voice.cursor as usize;
+            let fraction = (voice.cursor - cursor_index as f64) as f32;
+            let next = if cursor_index + 1 < length {
+                cursor_index + 1
             } else if voice.source.looping {
                 0
             } else {
                 index
             };
-            let sample = clip.samples[index] * (1.0 - fraction) + clip.samples[next] * fraction;
+            let mut sample =
+                clip.samples[cursor_index] * (1.0 - fraction) + clip.samples[next] * fraction;
+            if let (Some(chain), Some(bank)) = (voice.chain, &mut self.effects) {
+                sample = bank.chains[chain].process(sample);
+            }
             mixed[0] += sample * voice.gains[0];
             mixed[1] += sample * voice.gains[1];
             voice.cursor +=
@@ -332,7 +440,16 @@ impl Mixer {
                     voice.cursor %= length as f64;
                 } else {
                     *slot = None;
+                    if let Some(bank) = &mut self.effects {
+                        bank.release(index);
+                    }
                 }
+            }
+        }
+        if let Some(bank) = &mut self.effects {
+            if !self.listener_effects.is_empty() {
+                mixed[0] = bank.master[0].process(mixed[0]);
+                mixed[1] = bank.master[1].process(mixed[1]);
             }
         }
         mixed.map(|sample| (sample * self.master).clamp(-1.0, 1.0))
@@ -357,6 +474,109 @@ mod tests {
             .unwrap();
         mixer.apply(Command::Master(1.0)).unwrap();
         mixer
+    }
+
+    #[test]
+    fn filters_run_per_source_and_on_the_listener() {
+        let rate = 48000;
+        let mut mixer = Mixer::new(rate).unwrap();
+        mixer.enable_effects();
+        let tone = Clip::tone(rate, 2000.0, 1.0).unwrap();
+        mixer.add_clip(tone).unwrap();
+        mixer.apply(Command::Master(1.0)).unwrap();
+        let muffled = Source {
+            effects: Effects {
+                low_pass: Some(LowPass {
+                    cutoff: 300.0,
+                    resonance: 1.0,
+                }),
+                ..Effects::default()
+            },
+            ..Source::default()
+        };
+        let peak = |mixer: &mut Mixer| {
+            let mut frames = vec![[0.0; 2]; 4800];
+            mixer.render(&mut frames);
+            frames
+                .iter()
+                .skip(2400)
+                .map(|f| f[0].abs())
+                .fold(0.0, f32::max)
+        };
+        mixer
+            .apply(Command::Play {
+                slot: 0,
+                clip: 0,
+                source: Source::default(),
+            })
+            .unwrap();
+        let dry = peak(&mut mixer);
+        mixer
+            .apply(Command::Play {
+                slot: 0,
+                clip: 0,
+                source: muffled,
+            })
+            .unwrap();
+        let filtered = peak(&mut mixer);
+        assert!(filtered < dry * 0.1, "{filtered} vs {dry}");
+        // The same filter on the listener muffles every source.
+        mixer
+            .apply(Command::Play {
+                slot: 0,
+                clip: 0,
+                source: Source::default(),
+            })
+            .unwrap();
+        mixer
+            .apply(Command::ListenerEffects(muffled.effects))
+            .unwrap();
+        assert!(peak(&mut mixer) < dry * 0.1);
+        // Without the filter state, filters are ignored.
+        let mut plain = Mixer::new(rate).unwrap();
+        plain
+            .add_clip(Clip::tone(rate, 2000.0, 1.0).unwrap())
+            .unwrap();
+        plain.apply(Command::Master(1.0)).unwrap();
+        plain
+            .apply(Command::Play {
+                slot: 0,
+                clip: 0,
+                source: muffled,
+            })
+            .unwrap();
+        assert!(peak(&mut plain) > dry * 0.9);
+        // Only EFFECT_SLOTS voices are filtered; the rest play dry.
+        mixer
+            .apply(Command::ListenerEffects(Effects::default()))
+            .unwrap();
+        for slot in 0..=EFFECT_SLOTS {
+            mixer
+                .apply(Command::Play {
+                    slot,
+                    clip: 0,
+                    source: muffled,
+                })
+                .unwrap();
+        }
+        let filtered_voices = mixer
+            .voices
+            .iter()
+            .flatten()
+            .filter(|voice| voice.chain.is_some())
+            .count();
+        assert_eq!(filtered_voices, EFFECT_SLOTS);
+        mixer.apply(Command::Stop { slot: 0 }).unwrap();
+        mixer
+            .apply(Command::Source {
+                slot: EFFECT_SLOTS,
+                source: muffled,
+            })
+            .unwrap();
+        assert!(
+            mixer.voices[EFFECT_SLOTS].unwrap().chain.is_some(),
+            "a freed slot is reused"
+        );
     }
 
     #[test]

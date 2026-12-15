@@ -5,7 +5,9 @@
 //! file access or allocation-heavy work happens per frame.
 use crate::behaviors::SoundRequest;
 use crate::Game;
-use axiom_audio::{Clip, Command, CommandBatch, Listener, Mixer, Source, MAX_VOICES};
+use axiom_audio::{
+    Clip, Command, CommandBatch, Effects, Listener, Mixer, Reverb, Source, MAX_VOICES,
+};
 use axiom_core::{Error, Result};
 
 /// One Audio Source: its object, decoded clip and settings.
@@ -20,6 +22,66 @@ pub struct SceneSource {
     pub play_on_start: bool,
     pub spatial: bool,
     pub range: f32,
+    /// The object's audio filters.
+    pub effects: Effects,
+}
+
+/// An Audio Reverb Zone: inside `min_distance` of its object the listener
+/// hears the full reverb, fading out toward `max_distance`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SceneZone {
+    pub node: u32,
+    pub min_distance: f32,
+    pub max_distance: f32,
+    pub reverb: Reverb,
+}
+
+/// The listener side of a scene: the object with the Audio Listener (else
+/// the camera hosts pass in), its filters (applied to the whole mix) and
+/// reverb zones.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SceneListener {
+    pub node: Option<u32>,
+    pub effects: Effects,
+    pub zones: Vec<SceneZone>,
+}
+
+impl SceneListener {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// The listener's filters plus the strongest reverb zone around
+    /// `position` (when the listener has no reverb of its own).
+    pub fn effects_at(&self, game: &Game, position: [f32; 3]) -> Effects {
+        let mut effects = self.effects;
+        if effects.reverb.is_some() {
+            return effects;
+        }
+        let here = glam::Vec3::from_array(position);
+        let mut best: Option<(f32, Reverb)> = None;
+        for zone in &self.zones {
+            let Some(center) = node_position(game, zone.node) else {
+                continue;
+            };
+            let distance = here.distance(glam::Vec3::from_array(center));
+            let weight = if distance <= zone.min_distance {
+                1.0
+            } else if distance >= zone.max_distance {
+                0.0
+            } else {
+                1.0 - (distance - zone.min_distance) / (zone.max_distance - zone.min_distance)
+            };
+            if weight > 0.0 && best.is_none_or(|(strongest, _)| weight > strongest) {
+                best = Some((weight, zone.reverb));
+            }
+        }
+        if let Some((weight, mut reverb)) = best {
+            reverb.room *= weight;
+            effects.reverb = Some(reverb);
+        }
+        effects
+    }
 }
 
 /// Master gain of scene audio (headroom for several voices).
@@ -35,6 +97,7 @@ pub struct SceneAudio {
     playing: [Option<f64>; MAX_VOICES],
     epoch: Option<u64>,
     paused: bool,
+    listener: SceneListener,
 }
 
 impl SceneAudio {
@@ -65,12 +128,32 @@ impl SceneAudio {
             playing: [None; MAX_VOICES],
             epoch: None,
             paused: false,
+            listener: SceneListener::default(),
         })
     }
 
-    /// A mixer with `clips` registered at the scene master gain.
+    /// The scene's Audio Listener object, listener filters and reverb zones.
+    pub fn set_listener(&mut self, listener: SceneListener) -> Result<()> {
+        listener.effects.validate()?;
+        for zone in &listener.zones {
+            Effects {
+                reverb: Some(zone.reverb),
+                ..Effects::default()
+            }
+            .validate()?;
+            if !(zone.min_distance >= 0.0 && zone.max_distance > zone.min_distance) {
+                return Err(Error("invalid reverb zone distances".into()));
+            }
+        }
+        self.listener = listener;
+        Ok(())
+    }
+
+    /// A mixer with `clips` registered at the scene master gain, with
+    /// filter state allocated.
     pub fn mixer(clips: Vec<Clip>) -> Result<Mixer> {
         let mut mixer = Mixer::default();
+        mixer.enable_effects();
         mixer.apply(Command::Master(SCENE_MASTER))?;
         for clip in clips {
             mixer.add_clip(clip)?;
@@ -89,12 +172,14 @@ impl SceneAudio {
             range: source.range,
             looping: source.looping,
             pitch: source.pitch,
+            effects: source.effects,
         }
     }
 
-    /// Commands for this frame. `now` is a host clock in seconds; the
-    /// listener is the camera. Starts play-on-start sources when the game
-    /// (re)starts, applies script requests and moves 3D sources.
+    /// Commands for this frame. `now` is a host clock in seconds;
+    /// `listener` is the camera, used unless an object has the Audio
+    /// Listener. Starts play-on-start sources when the game (re)starts,
+    /// applies script requests and moves 3D sources.
     pub fn update(
         &mut self,
         game: &Game,
@@ -102,6 +187,11 @@ impl SceneAudio {
         requests: &[SoundRequest],
         now: f64,
     ) -> Result<CommandBatch> {
+        let listener = self
+            .listener
+            .node
+            .and_then(|node| node_listener(game, node))
+            .unwrap_or(listener);
         listener.validate()?;
         let mut batch = CommandBatch::default();
         let restart = self.epoch != Some(game.reset_epoch());
@@ -140,6 +230,9 @@ impl SceneAudio {
             }
         }
         batch.push(Command::Listener(listener))?;
+        batch.push(Command::ListenerEffects(
+            self.listener.effects_at(game, listener.position),
+        ))?;
         batch.push(Command::Master(if self.paused {
             0.0
         } else {
@@ -215,6 +308,20 @@ impl SceneAudio {
     }
 }
 
+/// A listener at an object, its right ear along the object's +X.
+fn node_listener(game: &Game, node: u32) -> Option<Listener> {
+    let matrix = game.node_world(node)?;
+    let right = matrix.x_axis.truncate().normalize_or_zero();
+    Some(Listener {
+        position: matrix.w_axis.truncate().to_array(),
+        right: if right.length_squared() > 0.5 {
+            right.to_array()
+        } else {
+            [1.0, 0.0, 0.0]
+        },
+    })
+}
+
 fn node_position(game: &Game, node: u32) -> Option<[f32; 3]> {
     game.node_world(node)
         .map(|matrix| matrix.w_axis.truncate().to_array())
@@ -247,8 +354,13 @@ pub struct DeviceSceneAudio {
 
 #[cfg(feature = "device-audio")]
 impl DeviceSceneAudio {
-    pub fn open(clips: Vec<Clip>, sources: Vec<SceneSource>) -> Result<Self> {
-        let (mixer, scene) = SceneAudio::prepare(clips, sources)?;
+    pub fn open(
+        clips: Vec<Clip>,
+        sources: Vec<SceneSource>,
+        listener: SceneListener,
+    ) -> Result<Self> {
+        let (mixer, mut scene) = SceneAudio::prepare(clips, sources)?;
+        scene.set_listener(listener)?;
         Ok(Self {
             output: axiom_audio::output::Output::open(mixer)?,
             scene,
@@ -319,7 +431,52 @@ mod tests {
             play_on_start,
             spatial: true,
             range: 20.0,
+            effects: Effects::default(),
         }
+    }
+
+    #[test]
+    fn the_listener_object_filters_and_reverb_zones_apply() {
+        let game = game();
+        let clip = Clip::tone(48000, 440.0, 0.5).unwrap();
+        let (_, mut audio) = SceneAudio::prepare(vec![clip], vec![source(1, true, true)]).unwrap();
+        let zone = SceneZone {
+            node: 1,
+            min_distance: 2.0,
+            max_distance: 10.0,
+            reverb: Reverb::default(),
+        };
+        audio
+            .set_listener(SceneListener {
+                node: Some(2),
+                effects: Effects::default(),
+                zones: vec![zone],
+            })
+            .unwrap();
+        let camera = camera_listener([0.0, 0.0, 5.0], [0.0, 0.0, 0.0]);
+        let batch = audio.update(&game, camera, &[], 0.0).unwrap();
+        let mut heard = None;
+        let mut effects = None;
+        for command in batch.as_slice() {
+            match command {
+                Command::Listener(listener) => heard = Some(*listener),
+                Command::ListenerEffects(value) => effects = Some(*value),
+                _ => {}
+            }
+        }
+        // Heard from object 2 at x = 3, six units from the zone at x = -3.
+        assert_eq!(heard.unwrap().position, [3.0, 0.0, 0.0]);
+        let reverb = effects.unwrap().reverb.unwrap();
+        assert!((reverb.room - Reverb::default().room * 0.5).abs() < 1e-4);
+        let bad = SceneListener {
+            zones: vec![SceneZone {
+                min_distance: 5.0,
+                max_distance: 1.0,
+                ..zone
+            }],
+            ..SceneListener::default()
+        };
+        assert!(audio.set_listener(bad).is_err());
     }
 
     #[test]

@@ -172,7 +172,6 @@ impl Hierarchy {
         self.selected = snapshot.selected;
         self.selection = snapshot.selection.clone();
         let searching = !self.filter.trim().is_empty();
-        let empty = rows.is_empty();
         let scene = if snapshot.scene.is_empty() {
             "Без имени"
         } else {
@@ -183,7 +182,7 @@ impl Hierarchy {
         } else {
             scene.to_owned()
         };
-        let mut children = vec![Ui::tree(Tree {
+        let children = vec![Ui::tree(Tree {
             id: TREE.into(),
             rows,
             selected: snapshot.selected.map(|id| id.to_string()),
@@ -194,6 +193,11 @@ impl Hierarchy {
             root: Some("Отпустите — в корень сцены".into()),
             filter: Some(self.filter.clone()),
             rename: true,
+            empty: if searching {
+                "Ничего не найдено".into()
+            } else {
+                String::new()
+            },
             menu: vec![
                 MenuItem::new("Добавить объект", "add", false),
                 MenuItem::new("Удалить", "delete", true),
@@ -201,9 +205,6 @@ impl Hierarchy {
             // Scripts dragged from the Project browser attach to objects.
             accept: vec![axiom_plugin_sdk::ui::ASSET.into()],
         })];
-        if searching && empty {
-            children.push(Ui::hint("Ничего не найдено"));
-        }
         Ui::column(children)
     }
 
@@ -689,7 +690,7 @@ mod tests {
             .unwrap();
         let panel = render(&mut plugin);
         assert!(labels(&panel).is_empty());
-        assert_eq!(panel["children"][1]["text"], "Ничего не найдено");
+        assert_eq!(panel["children"][0]["empty"], "Ничего не найдено");
 
         plugin
             .invoke(

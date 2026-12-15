@@ -13,6 +13,27 @@ struct Inspector {
     lock_scale: bool,
 }
 
+/// Pages of Add Component, in Unity's order. Other plugins add components
+/// to them with menu entries in "Компонент/<page>".
+const GROUPS: [&str; 16] = [
+    "Аудио",
+    "Эффекты",
+    "События",
+    "Ввод",
+    "Макет",
+    "Меш",
+    "Разное",
+    "Навигация",
+    "Физика",
+    "Playables",
+    "Рендеринг",
+    "Скрипты",
+    "Tilemap",
+    "UI Toolkit",
+    "UI",
+    "Видео",
+];
+
 const LOCK_HINT: &str = "Сохранять пропорции: менять X, Y и Z вместе";
 
 fn number(value: &Value, pointer: &str) -> f64 {
@@ -148,7 +169,7 @@ fn object_panel(object: &Value, lock: bool) -> Vec<Ui> {
         ),
         Ui::slot("inspector.components"),
         Ui::separator(),
-        Ui::search_menu("Добавить компонент", add_items(object)),
+        Ui::component_menu("Добавить компонент", GROUPS, add_items(object)),
     ];
     if let (true, None, Some(reason)) = (
         object["collider"].is_null(),
@@ -165,63 +186,47 @@ fn add_items(object: &Value) -> Vec<MenuItem> {
     let id = object["id"].as_u64().unwrap_or(0);
     let mut items = Vec::new();
     if object["collider"].is_null() && object["collider_add_blocked"].is_null() {
-        items.push(MenuItem::new(
-            "Box Collider",
-            &format!("add/{id}/box"),
-            false,
-        ));
-        items.push(MenuItem::new(
-            "Sphere Collider",
-            &format!("add/{id}/sphere"),
-            false,
-        ));
+        items.push(MenuItem::new("Box Collider", &format!("add/{id}/box"), false).group("Физика"));
+        items.push(
+            MenuItem::new("Sphere Collider", &format!("add/{id}/sphere"), false).group("Физика"),
+        );
     }
     // Absent on older hosts; null when a Rigidbody can be added.
     if object
         .get("rigidbody_add_blocked")
         .is_some_and(Value::is_null)
     {
-        items.push(MenuItem::new(
-            "Rigidbody",
-            &format!("add/{id}/rigidbody"),
-            false,
-        ));
+        items.push(
+            MenuItem::new("Rigidbody", &format!("add/{id}/rigidbody"), false).group("Физика"),
+        );
     }
     if object["script"].is_null() {
-        items.push(MenuItem::new(
-            "Скрипт (новый)",
-            &format!("add/{id}/script"),
-            false,
-        ));
+        items.push(
+            MenuItem::new("Скрипт (новый)", &format!("add/{id}/script"), false).group("Скрипты"),
+        );
     }
     if object["audio"].is_null() {
-        items.push(MenuItem::new(
-            "Audio Source",
-            &format!("add/{id}/audio"),
-            false,
-        ));
+        items.push(MenuItem::new("Audio Source", &format!("add/{id}/audio"), false).group("Аудио"));
     }
     if object["particles"].is_null() {
-        items.push(MenuItem::new(
-            "Particle System",
-            &format!("add/{id}/particles"),
-            false,
-        ));
+        items.push(
+            MenuItem::new("Particle System", &format!("add/{id}/particles"), false)
+                .group("Эффекты"),
+        );
     }
     if object["animator"].is_null() {
-        items.push(MenuItem::new(
-            "Animator",
-            &format!("add/{id}/animator"),
-            false,
-        ));
+        items.push(MenuItem::new("Animator", &format!("add/{id}/animator"), false).group("Разное"));
     }
     let mesh = object["asset"].is_string() && object["camera"].is_null();
     if mesh && object["material"].is_null() {
-        items.push(MenuItem::new(
-            "Материал (новый файл)",
-            &format!("add/{id}/material"),
-            false,
-        ));
+        items.push(
+            MenuItem::new(
+                "Материал (новый файл)",
+                &format!("add/{id}/material"),
+                false,
+            )
+            .group("Меш"),
+        );
         for name in object["materials"]
             .as_array()
             .into_iter()
@@ -229,11 +234,14 @@ fn add_items(object: &Value) -> Vec<MenuItem> {
             .filter_map(Value::as_str)
             .take(32)
         {
-            items.push(MenuItem::new(
-                format!("Материал: {name}"),
-                &format!("assign/{id}/{name}"),
-                false,
-            ));
+            items.push(
+                MenuItem::new(
+                    format!("Материал: {name}"),
+                    &format!("assign/{id}/{name}"),
+                    false,
+                )
+                .group("Меш"),
+            );
         }
     }
     items
@@ -357,7 +365,7 @@ fn multi_panel(object: &Value, multi: &Value, lock: bool) -> Vec<Ui> {
         ),
         Ui::slot("inspector.components"),
         Ui::separator(),
-        Ui::search_menu("Добавить компонент всем", multi_add_items(object)),
+        Ui::component_menu("Добавить компонент всем", GROUPS, multi_add_items(object)),
         Ui::hint("Показаны компоненты, которые есть у всех выбранных объектов; изменения применяются ко всем."),
     ]
 }
@@ -373,12 +381,12 @@ fn objects_word(count: usize) -> &'static str {
 /// Components that can be added to every selected object at once.
 fn multi_add_items(object: &Value) -> Vec<MenuItem> {
     let mut items = vec![
-        MenuItem::new("Box Collider", "m_add/box", false),
-        MenuItem::new("Sphere Collider", "m_add/sphere", false),
-        MenuItem::new("Rigidbody", "m_add/rigidbody", false),
-        MenuItem::new("Audio Source", "m_add/audio", false),
-        MenuItem::new("Particle System", "m_add/particles", false),
-        MenuItem::new("Animator", "m_add/animator", false),
+        MenuItem::new("Box Collider", "m_add/box", false).group("Физика"),
+        MenuItem::new("Sphere Collider", "m_add/sphere", false).group("Физика"),
+        MenuItem::new("Rigidbody", "m_add/rigidbody", false).group("Физика"),
+        MenuItem::new("Audio Source", "m_add/audio", false).group("Аудио"),
+        MenuItem::new("Particle System", "m_add/particles", false).group("Эффекты"),
+        MenuItem::new("Animator", "m_add/animator", false).group("Разное"),
     ];
     for name in object["materials"]
         .as_array()
@@ -387,11 +395,14 @@ fn multi_add_items(object: &Value) -> Vec<MenuItem> {
         .filter_map(Value::as_str)
         .take(32)
     {
-        items.push(MenuItem::new(
-            format!("Материал: {name}"),
-            &format!("m_assign/{name}"),
-            false,
-        ));
+        items.push(
+            MenuItem::new(
+                format!("Материал: {name}"),
+                &format!("m_assign/{name}"),
+                false,
+            )
+            .group("Меш"),
+        );
     }
     items
 }

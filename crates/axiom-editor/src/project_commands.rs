@@ -177,6 +177,34 @@ pub fn script(session: &ProjectSession, id: u32) -> Result<Value> {
 }
 
 /// Audio section context: the Audio Source, usable clip files and preview.
+/// Audio components section context: the object's Audio Listener, Reverb
+/// Zone and filters, whether it has an Audio Source, and the other object
+/// with the listener.
+pub fn audio_effects(session: &ProjectSession, id: u32) -> Result<Value> {
+    let project = session.project();
+    if !project.scene.nodes.iter().any(|node| node.id == id) {
+        return Err(Error(format!("no object {id}")));
+    }
+    let listener = project.audio_effects.listener();
+    let listener_name = listener.filter(|other| *other != id).and_then(|other| {
+        project
+            .scene
+            .nodes
+            .iter()
+            .find(|node| node.id == other)
+            .map(|node| node.name.clone())
+    });
+    Ok(json!({
+        "generation": session.document_generation(),
+        "revision": session.revision(),
+        "id": id,
+        "effects": project.audio_effects.components.get(&id).copied().unwrap_or_default(),
+        "source": project.audio.components.contains_key(&id),
+        "listener_elsewhere": listener_name,
+        "playing": session.audio().playing(),
+    }))
+}
+
 pub fn audio(session: &ProjectSession, id: u32) -> Result<Value> {
     let project = session.project();
     if !project.scene.nodes.iter().any(|node| node.id == id) {
@@ -1194,6 +1222,16 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
         },
     )?;
     context.read_command(
+        "audio_effects",
+        "Audio components section context: {id, effects: {listener, reverb_zone {min_distance, max_distance, room, decay_time, damping}, chorus {dry, wet, delay_ms, rate, depth}, distortion {level}, echo {delay_ms, decay, dry, wet}, high_pass {cutoff, resonance}, low_pass {cutoff, resonance}, reverb {dry, room, decay_time, damping}} (absent components omitted), source (has an Audio Source), listener_elsewhere (name of another object with the Audio Listener or null), playing}.",
+        json!({"type":"object","properties":{"id":{"type":"integer"}},"required":["id"],"additionalProperties":false}),
+        json!({"type":"object"}),
+        |services, input| {
+            let Id { id } = parse(input)?;
+            audio_effects(session(services)?, id)
+        },
+    )?;
+    context.read_command(
         "build_status",
         "Build Settings panel context: {settings: {development, sound, run_after}, product_name, window: {width, height, fullscreen} (the player window), building, seconds (of the running build), last: {ok, path, error, seconds, launched} or null, available (a builder is installed)}.",
         json!({"type":"object","additionalProperties":false}),
@@ -1535,6 +1573,60 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
         },
     )?;
     context.command(
+        "set_audio_effects",
+        "Replace an object's Audio Listener, Reverb Zone and audio filters with `effects` (the audio_effects shape; {} removes them); validated, one listener per scene, undoable.",
+        json!({"type":"object","properties":{"id":{"type":"integer"},"effects":{"type":"object"}},"required":["id","effects"],"additionalProperties":false}),
+        json!({"type":"null"}),
+        |services, input| {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct SetEffects {
+                id: u32,
+                effects: axiom_project::AudioEffectSettings,
+            }
+            let SetEffects { id, effects } = parse(input)?;
+            session_mut(services)?.set_audio_effects(id, effects)?;
+            Ok(Value::Null)
+        },
+    )?;
+    context.command(
+        "add_audio_component",
+        "Add an audio component with default settings to the given objects (default: the selection): kind is listener, reverb_zone, chorus, distortion, echo, high_pass, low_pass or reverb. One undo step.",
+        json!({"type":"object","properties":{"kind":{"type":"string"},"ids":{"type":"array","items":{"type":"integer"},"maxItems":64}},"required":["kind"],"additionalProperties":false}),
+        json!({"type":"null"}),
+        |services, input| {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Add {
+                kind: String,
+                #[serde(default)]
+                ids: Option<Vec<u32>>,
+            }
+            let Add { kind, ids } = parse(input)?;
+            let session = session_mut(services)?;
+            let ids = ids.unwrap_or_else(|| session.selection().to_vec());
+            session.set_audio_component(&ids, &kind, true)?;
+            Ok(Value::Null)
+        },
+    )?;
+    context.command(
+        "remove_audio_component",
+        "Remove an audio component (see add_audio_component) from an object (undoable).",
+        json!({"type":"object","properties":{"id":{"type":"integer"},"kind":{"type":"string"}},"required":["id","kind"],"additionalProperties":false}),
+        json!({"type":"null"}),
+        |services, input| {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Remove {
+                id: u32,
+                kind: String,
+            }
+            let Remove { id, kind } = parse(input)?;
+            session_mut(services)?.set_audio_component(&[id], &kind, false)?;
+            Ok(Value::Null)
+        },
+    )?;
+    context.command(
         "remove_audio",
         "Remove an object's Audio Source (undoable).",
         json!({"type":"object","properties":{"id":{"type":"integer"}},"required":["id"],"additionalProperties":false}),
@@ -1573,6 +1665,7 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
                 range: 1.0,
                 looping: false,
                 pitch: 1.0,
+                effects: Default::default(),
             };
             let root = session.root().to_path_buf();
             session.audio_mut().preview(FILE_PREVIEW, root, path, source);
@@ -1702,12 +1795,21 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
                 .clip
                 .clone()
                 .ok_or_else(|| Error("choose a clip first".into()))?;
+            // The preview plays through the object's filters too.
+            let effects = session
+                .project()
+                .audio_effects
+                .components
+                .get(&id)
+                .map(axiom_project::AudioEffectSettings::effects)
+                .unwrap_or_default();
             let source = axiom_audio::Source {
                 position: None,
                 gain: settings.volume,
                 range: settings.range,
                 looping: settings.looping,
                 pitch: settings.pitch,
+                effects,
             };
             let root = session.root().to_path_buf();
             session.audio_mut().preview(id, root, clip, source);

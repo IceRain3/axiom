@@ -3,6 +3,7 @@
 
 mod animators;
 mod audio;
+mod audio_effects;
 mod cameras;
 mod clipboard;
 mod colliders;
@@ -18,6 +19,10 @@ mod settings;
 pub use animators::{load_clip, AnimatorSettings, Animators, MAX_ANIMATORS};
 pub use audio::{
     check_audio_path, AudioSourceSettings, AudioSources, AUDIO_EXTENSIONS, MAX_AUDIO_SOURCES,
+};
+pub use audio_effects::{
+    AudioEffectSettings, AudioEffects, ChorusFilter, DistortionFilter, EchoFilter, PassFilter,
+    ReverbFilter, ReverbZone, AUDIO_EFFECT_KINDS, MAX_AUDIO_EFFECT_OBJECTS,
 };
 pub use axiom_input::keys::KEY_NAMES;
 pub use cameras::{CameraRig, CameraSettings};
@@ -128,6 +133,9 @@ pub struct Project {
     pub lights: Lights,
     #[serde(default, skip_serializing_if = "AudioSources::is_empty")]
     pub audio: AudioSources,
+    /// Audio Listener, Reverb Zone and audio filters by object.
+    #[serde(default, skip_serializing_if = "AudioEffects::is_empty")]
+    pub audio_effects: AudioEffects,
     #[serde(default, skip_serializing_if = "Particles::is_empty")]
     pub particles: Particles,
     #[serde(default, skip_serializing_if = "Animators::is_empty")]
@@ -220,6 +228,7 @@ impl Project {
             cameras: CameraRig::default(),
             lights: Lights::default(),
             audio: AudioSources::default(),
+            audio_effects: AudioEffects::default(),
             particles: Particles::default(),
             animators: Animators::default(),
             prefabs: BTreeMap::new(),
@@ -292,6 +301,7 @@ impl Project {
         self.cameras.validate(&scene, &self.empty_nodes)?;
         self.lights.validate(&scene, &self.empty_nodes)?;
         self.audio.validate(self)?;
+        self.audio_effects.validate(self)?;
         self.particles.validate(self)?;
         self.animators.validate(self)?;
         self.validate_prefab_links()?;
@@ -523,9 +533,9 @@ impl Project {
         if self.audio.is_empty() {
             return (game, None);
         }
-        let device = self
-            .load_scene_audio(root)
-            .and_then(|(clips, sources)| axiom_game::audio::DeviceSceneAudio::open(clips, sources));
+        let device = self.load_scene_audio(root).and_then(|(clips, sources)| {
+            axiom_game::audio::DeviceSceneAudio::open(clips, sources, self.scene_audio_listener())
+        });
         match device {
             Ok(audio) => (game.with_scene_audio(audio), None),
             Err(error) => (game, Some(error)),
@@ -650,6 +660,7 @@ mod tests {
             cameras: CameraRig::default(),
             lights: Lights::default(),
             audio: AudioSources::default(),
+            audio_effects: AudioEffects::default(),
             particles: Particles::default(),
             animators: Animators::default(),
             prefabs: BTreeMap::new(),

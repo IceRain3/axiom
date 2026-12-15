@@ -27,6 +27,12 @@
       "call:project_session.remove_audio",
       "call:project_session.preview_audio"
     ],
+    "audio_effects": [
+      "call:project_session.audio_effects",
+      "call:project_session.set_audio_effects",
+      "call:project_session.add_audio_component",
+      "call:project_session.remove_audio_component"
+    ],
     "build_settings": [
       "observe:project_session.build_status",
       "call:project_session.project_settings",

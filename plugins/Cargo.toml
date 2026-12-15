@@ -16,6 +16,7 @@ members = [
     "lighting_basic",
     "light_basic",
     "audio_basic",
+    "audio_effects",
     "prefab_basic",
     "rigidbody_basic",
     "player_input",

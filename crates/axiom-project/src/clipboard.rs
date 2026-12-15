@@ -49,6 +49,9 @@ pub struct ClipObject {
     pub light: Option<crate::LightSettings>,
     #[serde(default)]
     pub audio: Option<crate::AudioSourceSettings>,
+    /// Audio Listener, Reverb Zone and filters.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio_effects: Option<crate::AudioEffectSettings>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub particles: Option<crate::ParticleSettings>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -180,6 +183,7 @@ impl Project {
                 camera: self.cameras.components.get(&id).copied(),
                 light: self.lights.components.get(&id).copied(),
                 audio: self.audio.components.get(&id).cloned(),
+                audio_effects: self.audio_effects.components.get(&id).copied(),
                 particles: self.particles.components.get(&id).copied(),
                 animator: self.animators.components.get(&id).cloned(),
                 prefab: self.prefabs.get(&id).cloned(),
@@ -275,6 +279,16 @@ impl Project {
             if let Some(audio) = &object.audio {
                 audio.validate()?;
                 candidate.audio.components.insert(id, audio.clone());
+            }
+            if let Some(mut effects) = object.audio_effects {
+                effects.validate()?;
+                // A scene keeps one Audio Listener: copies leave it out.
+                if candidate.audio_effects.listener().is_some() {
+                    effects.listener = false;
+                }
+                if !effects.is_empty() {
+                    candidate.audio_effects.components.insert(id, effects);
+                }
             }
             if let Some(particles) = object.particles {
                 particles.validate()?;

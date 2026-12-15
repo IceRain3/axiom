@@ -1,0 +1,77 @@
+{
+  "role": "audio_effects_section",
+  "revision": 1,
+  "description": "Inspector section for the audio components of the selected object besides its Audio Source: Audio Listener, Audio Reverb Zone and the audio filters. ui_panel receives {panel: \"section\", context: <project_session.audio_effects result or null>}: {id, effects: {listener, reverb_zone, chorus, distortion, echo, high_pass, low_pass, reverb}, source, listener_elsewhere, playing}. ui_event uses project_session.set_audio_effects and remove_audio_component; the provider adds components from Add Component with menu entries in \"Компонент/Аудио\" (project_session.add_audio_component). Objects without such components render nothing.",
+  "commands": [
+    {
+      "name": "ui_panel",
+      "access": "read"
+    },
+    {
+      "name": "ui_event",
+      "access": "write"
+    }
+  ],
+  "tests": [
+    {
+      "name": "renders a sample context",
+      "steps": [
+        {
+          "command": "ui_panel",
+          "input": {
+            "panel": "section",
+            "context": {
+              "generation": 1,
+              "revision": 2,
+              "id": 2,
+              "effects": {
+                "listener": true,
+                "low_pass": {
+                  "cutoff": 5000.0,
+                  "resonance": 1.0
+                },
+                "reverb_zone": {
+                  "min_distance": 10.0,
+                  "max_distance": 15.0,
+                  "room": 0.6,
+                  "decay_time": 2.5,
+                  "damping": 0.5
+                }
+              },
+              "source": true,
+              "listener_elsewhere": null,
+              "playing": false
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "renders without context",
+      "steps": [
+        {
+          "command": "ui_panel",
+          "input": {
+            "panel": "section",
+            "context": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "rejects unknown panels",
+      "steps": [
+        {
+          "command": "ui_panel",
+          "input": {
+            "panel": "missing",
+            "context": null
+          },
+          "expect": {
+            "ok": false
+          }
+        }
+      ]
+    }
+  ]
+}

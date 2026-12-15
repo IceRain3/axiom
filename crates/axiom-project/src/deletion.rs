@@ -76,6 +76,10 @@ impl Project {
             .components
             .retain(|id, _| !removed.contains(id));
         candidate
+            .audio_effects
+            .components
+            .retain(|id, _| !removed.contains(id));
+        candidate
             .particles
             .components
             .retain(|id, _| !removed.contains(id));

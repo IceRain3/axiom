@@ -8,7 +8,7 @@
 use axiom_audio::output::Output;
 use axiom_audio::{Clip, Command, CommandBatch, Listener, Source};
 use axiom_core::{Error, Result};
-use axiom_game::audio::{SceneAudio, SceneSource};
+use axiom_game::audio::{SceneAudio, SceneListener, SceneSource};
 use axiom_game::Game;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -56,7 +56,7 @@ pub struct EditorAudio {
     /// Bindings of the running game, once its clips are decoded.
     scene: Option<SceneAudio>,
     /// Sources of the running game until the stream is ready.
-    pending: Option<Vec<SceneSource>>,
+    pending: Option<(Vec<SceneSource>, SceneListener)>,
     session: u64,
     clock: Option<Instant>,
 }
@@ -93,14 +93,20 @@ impl EditorAudio {
 
     /// Start the scene's sources for a Play session (decoding runs on the
     /// audio thread; sources start when it is done).
-    pub fn start(&mut self, root: PathBuf, clips: Vec<String>, sources: Vec<SceneSource>) {
+    pub fn start(
+        &mut self,
+        root: PathBuf,
+        clips: Vec<String>,
+        sources: Vec<SceneSource>,
+        listener: SceneListener,
+    ) {
         self.stop();
         self.stop_preview();
         if sources.is_empty() {
             return;
         }
         self.session += 1;
-        self.pending = Some(sources);
+        self.pending = Some((sources, listener));
         self.clock = Some(Instant::now());
         self.send(Request::Play {
             session: self.session,
@@ -120,8 +126,11 @@ impl EditorAudio {
                 .ok()
                 .and_then(|shared| shared.ready.clone())
                 .filter(|(session, _)| *session == self.session);
-            if let (Some((_, lengths)), Some(sources)) = (ready, self.pending.take()) {
-                match SceneAudio::new(lengths, sources) {
+            if let (Some((_, lengths)), Some((sources, listener))) = (ready, self.pending.take()) {
+                match SceneAudio::new(lengths, sources).and_then(|mut scene| {
+                    scene.set_listener(listener)?;
+                    Ok(scene)
+                }) {
                     Ok(scene) => self.scene = Some(scene),
                     Err(error) => self.report(error.0),
                 }

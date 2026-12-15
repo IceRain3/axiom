@@ -369,8 +369,9 @@ impl ProjectSession {
             .map(str::to_owned)
             .collect::<Vec<_>>();
         let sources = project.scene_audio_sources();
+        let listener = project.scene_audio_listener();
         let root = self.root.clone();
-        self.audio.start(root, clips, sources);
+        self.audio.start(root, clips, sources, listener);
     }
 
     /// Add (Some), replace or remove (None) an object's Audio Source.
@@ -383,6 +384,64 @@ impl ProjectSession {
             return Ok(());
         }
         let candidate = self.project.stage_audio(id, settings)?;
+        self.publish(candidate, false)
+    }
+
+    /// Replace an object's Audio Listener, Reverb Zone and audio filters
+    /// (empty settings remove them).
+    pub fn set_audio_effects(
+        &mut self,
+        id: u32,
+        settings: axiom_project::AudioEffectSettings,
+    ) -> Result<()> {
+        let current = self
+            .project
+            .audio_effects
+            .components
+            .get(&id)
+            .copied()
+            .unwrap_or_default();
+        if current == settings {
+            return Ok(());
+        }
+        let candidate = self.project.stage_audio_effects(id, settings)?;
+        self.publish(candidate, false)
+    }
+
+    /// Add (`on`) or remove an audio component (`listener`, `reverb_zone`,
+    /// `chorus`, `distortion`, `echo`, `high_pass`, `low_pass`, `reverb`)
+    /// on each object, as one undo step.
+    pub fn set_audio_component(&mut self, ids: &[u32], kind: &str, on: bool) -> Result<()> {
+        if ids.is_empty() || ids.len() > axiom_project::MAX_AUDIO_EFFECT_OBJECTS {
+            return Err(Error("select objects for the audio component".into()));
+        }
+        if on && kind == "listener" && ids.len() > 1 {
+            return Err(Error(
+                "a scene has one Audio Listener: select one object".into(),
+            ));
+        }
+        let mut candidate = self.project.clone();
+        for &id in ids {
+            let mut settings = candidate
+                .audio_effects
+                .components
+                .get(&id)
+                .copied()
+                .unwrap_or_default();
+            if settings.has(kind) == on {
+                if on {
+                    return Err(Error(format!(
+                        "the object already has this component ({kind})"
+                    )));
+                }
+                continue;
+            }
+            settings.set(kind, on)?;
+            candidate = candidate.stage_audio_effects(id, settings)?;
+        }
+        if candidate.audio_effects == self.project.audio_effects {
+            return Ok(());
+        }
         self.publish(candidate, false)
     }
 
@@ -2718,6 +2777,56 @@ mod tests {
             ..Default::default()
         });
         assert_eq!(session.profiler().report()["count"], 1);
+    }
+
+    #[test]
+    fn audio_components_are_added_edited_copied_and_removed() {
+        use crate::object_catalog::ObjectType;
+        let root = Temp::new();
+        let mut session = ProjectSession::new(&root.0).unwrap();
+        let add = |session: &mut ProjectSession| {
+            let request = crate::object_catalog::AddRequest {
+                parent: None,
+                generation: session.document_generation(),
+            };
+            session.add_object(request, ObjectType::Empty).unwrap()
+        };
+        let a = add(&mut session);
+        let b = add(&mut session);
+        session.set_audio_component(&[a, b], "echo", true).unwrap();
+        assert!(session.set_audio_component(&[a], "echo", true).is_err());
+        assert!(session
+            .set_audio_component(&[a, b], "listener", true)
+            .is_err());
+        session.set_audio_component(&[a], "listener", true).unwrap();
+        // One listener: adding it elsewhere moves it.
+        session.set_audio_component(&[b], "listener", true).unwrap();
+        let effects = &session.project().audio_effects;
+        assert_eq!(effects.listener(), Some(b));
+        assert!(effects.components[&a].echo.is_some());
+        let mut edited = effects.components[&a];
+        edited.echo.as_mut().unwrap().delay_ms = 250.0;
+        session.set_audio_effects(a, edited).unwrap();
+        edited.echo.as_mut().unwrap().delay_ms = 9000.0;
+        assert!(session.set_audio_effects(a, edited).is_err());
+        // A copy keeps the filters but not the listener.
+        let copy = session.duplicate(Some(&[b])).unwrap()[0];
+        let effects = &session.project().audio_effects;
+        assert!(effects.components[&copy].echo.is_some());
+        assert!(!effects.components[&copy].listener);
+        session.set_audio_component(&[a], "echo", false).unwrap();
+        assert!(!session.project().audio_effects.components.contains_key(&a));
+        session.undo().unwrap();
+        assert_eq!(
+            session.project().audio_effects.components[&a]
+                .echo
+                .unwrap()
+                .delay_ms,
+            250.0
+        );
+        let context = crate::project_commands::audio_effects(&session, a).unwrap();
+        assert_eq!(context["effects"]["echo"]["delay_ms"], 250.0);
+        assert!(context["listener_elsewhere"].is_string());
     }
 
     #[test]
