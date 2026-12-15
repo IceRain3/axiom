@@ -82,6 +82,7 @@ fn run(app: &mut Application) -> Result<()> {
         app,
         proxy,
         dialog: None,
+        after_save: None,
         dialog_waker,
         ui: Menu::default(),
         panels: Panels {
@@ -103,6 +104,21 @@ fn run(app: &mut Application) -> Result<()> {
         .run_app(&mut desktop)
         .map_err(|error| Error(error.to_string()))?;
     desktop.error.map_or(Ok(()), Err)
+}
+
+/// The result of saving the open scene.
+enum Saved {
+    Yes,
+    /// It was never saved: it needs a name first.
+    NeedsName,
+    No,
+}
+
+/// What a save asked for by a question goes on with.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum AfterSave {
+    Exit,
+    Project(FileMode),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -168,8 +184,6 @@ struct Menu {
     logged_status: String,
     /// Newest console entry shown in the status bar.
     status_seq: u64,
-    /// Exit once the requested save succeeds.
-    save_then_exit: bool,
     pending_delete: Option<PreparedDeletion>,
     /// Resource deletion waiting for confirmation.
     pending_file_delete: Option<crate::authoring::files::FileDeletion>,
@@ -194,7 +208,6 @@ impl Default for Menu {
             pending_save: false,
             logged_status: String::new(),
             status_seq: 0,
-            save_then_exit: false,
             pending_delete: None,
             pending_file_delete: None,
             pending_open: None,
@@ -1384,6 +1397,8 @@ struct Desktop<'a> {
     proxy: EventLoopProxy<UiEvent>,
     /// The system dialog being shown; the editor keeps running meanwhile.
     dialog: Option<dialogs::Pending>,
+    /// What follows once a never-saved scene has been named and saved.
+    after_save: Option<AfterSave>,
     dialog_waker: std::task::Waker,
     ui: Menu,
     panels: Panels,
@@ -1419,26 +1434,113 @@ impl Desktop<'_> {
         if self.dialog.is_some() {
             return;
         }
+        let dirty = self
+            .app
+            .engine()
+            .services()
+            .get::<ProjectSession>()
+            .is_some_and(ProjectSession::is_dirty);
+        if matches!(mode, FileMode::NewProject | FileMode::OpenProject) && dirty {
+            let parent = self.main_parent();
+            let dialog = dialogs::save_first(mode, &self.scene_name(), parent.as_deref());
+            self.open_dialog(event_loop, dialog);
+        } else {
+            self.choose(event_loop, mode);
+        }
+    }
+
+    /// The open scene's file name, for questions.
+    fn scene_name(&self) -> String {
+        self.app
+            .engine()
+            .services()
+            .get::<ProjectSession>()
+            .and_then(|session| session.path())
+            .and_then(|path| path.file_name())
+            .map_or_else(
+                || "Новая сцена".into(),
+                |name| name.to_string_lossy().into_owned(),
+            )
+    }
+
+    /// Ask for the path of a project action in a system dialog.
+    fn choose(&mut self, event_loop: &ActiveEventLoop, mode: FileMode) {
+        use crate::authoring::projects;
         let parent = self.main_parent();
         let Some(session) = self.app.engine().services().get::<ProjectSession>() else {
             return;
         };
-        let dialog =
-            if matches!(mode, FileMode::NewProject | FileMode::OpenProject) && session.is_dirty() {
-                dialogs::confirm_discard(mode, parent.as_deref())
-            } else {
-                use crate::authoring::projects;
-                let root = session.root().to_path_buf();
-                let project = projects::project_folder(&root);
-                let project_name = projects::project_name(&project);
-                let start = dialogs::Start {
-                    root: &root,
-                    project: &project,
-                    project_name: &project_name,
-                };
-                dialogs::choose(mode, &start, parent.as_deref())
-            };
+        let root = session.root().to_path_buf();
+        let project = projects::project_folder(&root);
+        let project_name = projects::project_name(&project);
+        let start = dialogs::Start {
+            root: &root,
+            project: &project,
+            project_name: &project_name,
+        };
+        let dialog = dialogs::choose(mode, &start, parent.as_deref());
         self.open_dialog(event_loop, dialog);
+    }
+
+    /// Save the open scene with the plugins' data.
+    fn save_scene(&mut self) -> Saved {
+        let playing = self
+            .scene
+            .as_ref()
+            .is_some_and(|view| view.play_state() != PlayState::Stopped);
+        let engine = self.app.engine_mut();
+        let exported = crate::wasm_panels::export_data(engine);
+        let Some(session) = engine.services_mut().get_mut::<ProjectSession>() else {
+            return Saved::No;
+        };
+        if playing {
+            self.ui.status = "Нельзя сохранить во время игры: остановите её (Ctrl+P)".into();
+            return Saved::No;
+        }
+        if session.path().is_none() {
+            return Saved::NeedsName;
+        }
+        if let Some(data) = exported {
+            if let Err(error) = session.set_plugin_data(data) {
+                self.ui.status = format!("Ошибка данных плагинов: {error}");
+            }
+        }
+        match session.save() {
+            Ok(()) => {
+                remember_project(session);
+                self.ui.status = "Сцена сохранена".into();
+                Saved::Yes
+            }
+            Err(error) => {
+                self.ui.status = format!("Ошибка сохранения: {error}");
+                Saved::No
+            }
+        }
+    }
+
+    /// Save, then go on with `then` (naming a never-saved scene first).
+    fn save_then(&mut self, event_loop: &ActiveEventLoop, then: AfterSave) {
+        match self.save_scene() {
+            Saved::Yes => self.after_saving(event_loop, then),
+            Saved::NeedsName => {
+                self.after_save = Some(then);
+                self.choose(event_loop, FileMode::SaveScene);
+            }
+            Saved::No => {
+                if self.ui.status.starts_with("Ошибка") {
+                    let parent = self.main_parent();
+                    let dialog = dialogs::error(&self.ui.status.clone(), parent.as_deref());
+                    self.open_dialog(event_loop, dialog);
+                }
+            }
+        }
+    }
+
+    fn after_saving(&mut self, event_loop: &ActiveEventLoop, then: AfterSave) {
+        match then {
+            AfterSave::Exit => self.quit(event_loop),
+            AfterSave::Project(mode) => self.choose(event_loop, mode),
+        }
     }
 
     /// Act on the system dialog's answer, if it has one.
@@ -1453,37 +1555,28 @@ impl Desktop<'_> {
         self.dialog = None;
         self.ui.system_dialog = false;
         match (step, answer) {
-            (dialogs::Step::Discard(mode), dialogs::Answer::Yes) => {
-                // Changes may be dropped: ask for the path without asking again.
-                let parent = self.main_parent();
-                if let Some(session) = self.app.engine().services().get::<ProjectSession>() {
-                    use crate::authoring::projects;
-                    let root = session.root().to_path_buf();
-                    let project = projects::project_folder(&root);
-                    let project_name = projects::project_name(&project);
-                    let start = dialogs::Start {
-                        root: &root,
-                        project: &project,
-                        project_name: &project_name,
-                    };
-                    let dialog = dialogs::choose(mode, &start, parent.as_deref());
-                    self.open_dialog(event_loop, dialog);
-                }
+            // Да: save, then go on; Нет: go on; Отмена: stay.
+            (dialogs::Step::SaveFirst(mode), dialogs::Answer::Yes) => {
+                self.save_then(event_loop, AfterSave::Project(mode))
             }
-            (dialogs::Step::Discard(_), _) => self.ui.status = "Отменено".into(),
+            (dialogs::Step::SaveFirst(mode), dialogs::Answer::No) => self.choose(event_loop, mode),
+            (dialogs::Step::SaveFirst(_), _) => self.ui.status = "Отменено".into(),
+            (dialogs::Step::Exit, dialogs::Answer::Yes) => {
+                self.save_then(event_loop, AfterSave::Exit)
+            }
+            (dialogs::Step::Exit, dialogs::Answer::No) => self.quit(event_loop),
             (dialogs::Step::Choose(mode), dialogs::Answer::Path(path)) => {
                 self.finish_project(mode, path);
+                let then = self.after_save.take();
                 if let Some(error) = self.ui.failure.take() {
                     let parent = self.main_parent();
                     let dialog = dialogs::error(&error, parent.as_deref());
                     self.open_dialog(event_loop, dialog);
+                } else if let (FileMode::SaveScene, Some(then)) = (mode, then) {
+                    self.after_saving(event_loop, then);
                 }
             }
-            (dialogs::Step::Exit, dialogs::Answer::Yes) => {
-                self.ui.pending_save = true;
-                self.ui.save_then_exit = true;
-            }
-            (dialogs::Step::Exit, dialogs::Answer::No) => self.quit(event_loop),
+            (dialogs::Step::Choose(_), _) => self.after_save = None,
             _ => {}
         }
         self.redraw_authoring();
@@ -1929,8 +2022,7 @@ impl Desktop<'_> {
                 let _ = self.proxy.send_event(UiEvent::ProjectDialog(mode));
             }
             if std::mem::take(&mut ui.pending_save) {
-                let exit = std::mem::take(&mut ui.save_then_exit);
-                let _ = self.proxy.send_event(UiEvent::Save { exit });
+                let _ = self.proxy.send_event(UiEvent::Save { exit: false });
             }
             if let Some(request) = session.take_add_request() {
                 session.set_catalog_target(Some(request));
@@ -2001,47 +2093,10 @@ impl ApplicationHandler<UiEvent> for Desktop<'_> {
             UiEvent::ProjectDialog(mode) => self.project_dialog(event_loop, mode),
             UiEvent::Dialog => self.poll_dialog(event_loop),
             UiEvent::Save { exit } => {
-                let playing = self
-                    .scene
-                    .as_ref()
-                    .is_some_and(|view| view.play_state() != PlayState::Stopped);
-                let engine = self.app.engine_mut();
-                let exported = crate::wasm_panels::export_data(engine);
-                let mut saved = false;
-                let mut dialog = false;
-                if let Some(session) = engine.services_mut().get_mut::<ProjectSession>() {
-                    if playing {
-                        self.ui.status =
-                            "Нельзя сохранить во время игры: остановите её (Ctrl+P)".into();
-                    } else if session.path().is_none() {
-                        dialog = true;
-                    } else {
-                        if let Some(data) = exported {
-                            if let Err(error) = session.set_plugin_data(data) {
-                                self.ui.status = format!("Ошибка данных плагинов: {error}");
-                            }
-                        }
-                        match session.save() {
-                            Ok(()) => {
-                                saved = true;
-                                remember_project(session);
-                                self.ui.status = "Сцена сохранена".into();
-                            }
-                            Err(error) => self.ui.status = format!("Ошибка сохранения: {error}"),
-                        }
-                    }
-                }
-                if dialog {
-                    let _ = self
-                        .proxy
-                        .send_event(UiEvent::ProjectDialog(FileMode::SaveScene));
-                }
-                if exit && saved {
-                    self.object_window = None;
-                    self.settings_window = None;
-                    self.tool_windows.clear();
-                    event_loop.exit();
-                    return;
+                if exit {
+                    self.save_then(event_loop, AfterSave::Exit);
+                } else if let Saved::NeedsName = self.save_scene() {
+                    self.project_dialog(event_loop, FileMode::SaveScene);
                 }
                 self.redraw_authoring();
             }
@@ -2236,17 +2291,7 @@ impl ApplicationHandler<UiEvent> for Desktop<'_> {
                     // A system dialog owned by the editor window; the editor
                     // keeps running until it is answered.
                     let parent = self.main_parent();
-                    let scene = self
-                        .app
-                        .engine()
-                        .services()
-                        .get::<ProjectSession>()
-                        .and_then(|session| session.path())
-                        .and_then(|path| path.file_name())
-                        .map_or_else(
-                            || "Новая сцена".into(),
-                            |name| name.to_string_lossy().into_owned(),
-                        );
+                    let scene = self.scene_name();
                     let dialog = dialogs::save_before_exit(&scene, parent.as_deref());
                     self.open_dialog(event_loop, dialog);
                     return;

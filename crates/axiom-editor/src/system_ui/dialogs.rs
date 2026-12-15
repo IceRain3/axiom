@@ -16,8 +16,8 @@ use winit::window::Window;
 /// What an open dialog is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Step {
-    /// «Unsaved changes will be lost» before choosing a project.
-    Discard(FileMode),
+    /// «Save changes?» before New / Open Project.
+    SaveFirst(FileMode),
     /// Choosing the path for a project action.
     Choose(FileMode),
     /// «Save changes before closing?»
@@ -167,15 +167,22 @@ fn message(
     }
 }
 
-/// «Unsaved changes will be lost. Continue?» before New / Open Project.
-pub(super) fn confirm_discard(mode: FileMode, parent: Option<&Window>) -> Pending {
+/// «Save changes?» before New / Open Project: Yes saves and goes on, No
+/// goes on without saving, Cancel stays.
+pub(super) fn save_first(mode: FileMode, scene: &str, parent: Option<&Window>) -> Pending {
+    let action = match mode {
+        FileMode::NewProject => "созданием нового проекта",
+        _ => "открытием другого проекта",
+    };
     Pending::new(
-        Step::Discard(mode),
+        Step::SaveFirst(mode),
         message(
             MessageLevel::Warning,
-            "Несохранённые изменения",
-            "Изменения текущей сцены не сохранены и будут потеряны. Продолжить?",
-            MessageButtons::YesNo,
+            "Сохранить изменения?",
+            &format!(
+                "В сцене «{scene}» есть несохранённые изменения. Сохранить их перед {action}?"
+            ),
+            MessageButtons::YesNoCancel,
             parent,
         ),
     )
