@@ -9,7 +9,7 @@ repository.workspace = true
 
 [features]
 default = []
-desktop = ["dep:axiom-game", "dep:axiom-assets", "dep:axiom-render", "dep:egui", "dep:egui-wgpu", "dep:egui-winit", "dep:wgpu", "dep:winit", "dep:pollster", "dep:serde", "dep:serde_json", "dep:axiom-animation", "dep:axiom-project", "dep:egui_dock", "dep:image", "dep:axiom-wasm", "dep:axiom-plugin-sdk", "dep:axiom-audio", "dep:reqwest", "dep:url", "axiom-game/device-audio", "axiom-game/render", "axiom-project/audio", "axiom-assets/fbx-import"]
+desktop = ["dep:axiom-game", "dep:axiom-assets", "dep:axiom-render", "dep:egui", "dep:egui-wgpu", "dep:egui-winit", "dep:wgpu", "dep:winit", "dep:pollster", "dep:serde", "dep:serde_json", "dep:axiom-animation", "dep:axiom-project", "dep:rfd", "dep:egui_dock", "dep:image", "dep:axiom-wasm", "dep:axiom-plugin-sdk", "dep:axiom-audio", "dep:reqwest", "dep:url", "axiom-game/device-audio", "axiom-game/render", "axiom-project/audio", "axiom-assets/fbx-import"]
 
 [dependencies]
 reqwest = { version = "0.12.28", default-features = false, features = ["blocking", "json", "rustls-tls"], optional = true }
@@ -26,6 +26,8 @@ axiom-assets = { workspace = true, optional = true }
 axiom-render = { workspace = true, features = ["gpu"], optional = true }
 egui = { version = "0.31.1", optional = true }
 egui_dock = { version = "=0.16.0", optional = true }
+# Native file and folder dialogs (Windows IFileDialog, macOS NSOpenPanel, xdg portal / zenity).
+rfd = { version = "=0.15.4", optional = true }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "pnm"], optional = true }
 egui-wgpu = { version = "0.31.1", optional = true }
 egui-winit = { version = "0.31.1", default-features = false, features = ["x11", "wayland"], optional = true }

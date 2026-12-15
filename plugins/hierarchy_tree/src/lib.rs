@@ -45,6 +45,11 @@ struct Snapshot {
     selection: Vec<u32>,
     #[serde(default)]
     nodes: Vec<Node>,
+    /// The open scene's name and whether it has unsaved changes.
+    #[serde(default)]
+    scene: String,
+    #[serde(default)]
+    dirty: bool,
 }
 
 #[derive(Default)]
@@ -54,6 +59,8 @@ struct Hierarchy {
     visible: Vec<u32>,
     selected: Option<u32>,
     selection: Vec<u32>,
+    /// The search text: rows are then the matching objects, flat.
+    filter: String,
 }
 
 fn is_audio(path: &str) -> bool {
@@ -73,6 +80,58 @@ impl Hierarchy {
     /// document order; collapsed subtrees are hidden.
     fn rows(&self, snapshot: &Snapshot) -> Vec<TreeRow> {
         let known: BTreeSet<u32> = snapshot.nodes.iter().map(|node| node.id).collect();
+        let parents: BTreeMap<u32, Option<u32>> = snapshot
+            .nodes
+            .iter()
+            .map(|node| (node.id, node.parent.filter(|parent| known.contains(parent))))
+            .collect();
+        let prefabs: BTreeSet<u32> = snapshot
+            .nodes
+            .iter()
+            .filter(|node| node.prefab.is_some())
+            .map(|node| node.id)
+            .collect();
+        // Objects of a prefab instance (its root and everything under it)
+        // are drawn blue, as in Unity.
+        let in_prefab = |mut id: u32| {
+            for _ in 0..=parents.len() {
+                if prefabs.contains(&id) {
+                    return true;
+                }
+                match parents.get(&id).copied().flatten() {
+                    Some(parent) => id = parent,
+                    None => return false,
+                }
+            }
+            false
+        };
+        let row_of = |node: &Node, depth: u32| {
+            let light = node.light.as_deref().map(|kind| format!("{kind}_light"));
+            let icon = match (&light, node.camera) {
+                _ if node.prefab.is_some() => "prefab",
+                (Some(light), _) => light.as_str(),
+                (None, true) => "camera",
+                (None, false) if node.audio && node.asset.is_none() => "speaker",
+                (None, false) if node.particles && node.asset.is_none() => "particles",
+                (None, false) if node.animator && node.asset.is_none() => "animator",
+                (None, false) => "object",
+            };
+            let row = TreeRow::new(node.id.to_string(), node.name.clone(), depth).icon(icon);
+            if in_prefab(node.id) {
+                row.accent()
+            } else {
+                row
+            }
+        };
+        let query = self.filter.trim().to_lowercase();
+        if !query.is_empty() {
+            return snapshot
+                .nodes
+                .iter()
+                .filter(|node| node.name.to_lowercase().contains(&query))
+                .map(|node| row_of(node, 0))
+                .collect();
+        }
         let mut children: BTreeMap<Option<u32>, Vec<&Node>> = BTreeMap::new();
         for node in &snapshot.nodes {
             let parent = node.parent.filter(|parent| known.contains(parent));
@@ -90,17 +149,7 @@ impl Hierarchy {
             }
             let kids = children.get(&Some(node.id));
             let expanded = !self.collapsed.contains(&node.id);
-            let light = node.light.as_deref().map(|kind| format!("{kind}_light"));
-            let icon = match (&light, node.camera) {
-                _ if node.prefab.is_some() => "prefab",
-                (Some(light), _) => light.as_str(),
-                (None, true) => "camera",
-                (None, false) if node.audio && node.asset.is_none() => "speaker",
-                (None, false) if node.particles && node.asset.is_none() => "particles",
-                (None, false) if node.animator && node.asset.is_none() => "animator",
-                (None, false) => "object",
-            };
-            let mut row = TreeRow::new(node.id.to_string(), node.name.clone(), depth).icon(icon);
+            let mut row = row_of(node, depth);
             if kids.is_some() {
                 row = row.expandable(expanded);
             }
@@ -122,12 +171,29 @@ impl Hierarchy {
         self.visible = rows.iter().filter_map(|row| row.id.parse().ok()).collect();
         self.selected = snapshot.selected;
         self.selection = snapshot.selection.clone();
+        let searching = !self.filter.trim().is_empty();
+        let empty = rows.is_empty();
+        let scene = if snapshot.scene.is_empty() {
+            "Без имени"
+        } else {
+            snapshot.scene.as_str()
+        };
+        let header = if snapshot.dirty {
+            format!("{scene}*")
+        } else {
+            scene.to_owned()
+        };
         let mut children = vec![Ui::tree(Tree {
             id: TREE.into(),
             rows,
             selected: snapshot.selected.map(|id| id.to_string()),
             selection: snapshot.selection.iter().map(ToString::to_string).collect(),
-            root: Some("Scene  ·  перетащите сюда, чтобы отцепить".into()),
+            // The scene row: dropping an object on it moves it to the root.
+            header: Some(header),
+            header_icon: "scene".into(),
+            root: Some("Отпустите — в корень сцены".into()),
+            filter: Some(self.filter.clone()),
+            rename: true,
             menu: vec![
                 MenuItem::new("Добавить объект", "add", false),
                 MenuItem::new("Удалить", "delete", true),
@@ -135,22 +201,8 @@ impl Hierarchy {
             // Scripts dragged from the Project browser attach to objects.
             accept: vec![axiom_plugin_sdk::ui::ASSET.into()],
         })];
-        if snapshot.selection.len() > 1 {
-            children.push(Ui::separator());
-            children.push(Ui::label(format!(
-                "Выбрано объектов: {}",
-                snapshot.selection.len()
-            )));
-        } else if let Some(node) = snapshot
-            .selected
-            .and_then(|id| snapshot.nodes.iter().find(|node| node.id == id))
-        {
-            children.push(Ui::separator());
-            children.push(Ui::text_input(
-                "Имя",
-                node.name.clone(),
-                &format!("rename/{}", node.id),
-            ));
+        if searching && empty {
+            children.push(Ui::hint("Ничего не найдено"));
         }
         Ui::column(children)
     }
@@ -226,6 +278,15 @@ impl Hierarchy {
                     other => Err(PluginError::invalid(format!("unknown menu action {other}"))),
                 },
                 TreeAction::Delete(node) => self.delete(id(&node)?),
+                TreeAction::Filter(text) => {
+                    self.filter = text.chars().take(128).collect();
+                    Ok(())
+                }
+                TreeAction::Rename { id: node, name } => host::call(
+                    "project_session.rename",
+                    json!({"id": id(&node)?, "name": name}),
+                )
+                .map(|_| ()),
                 TreeAction::Drop {
                     id: Some(node),
                     item,
@@ -380,7 +441,11 @@ mod tests {
             .unwrap();
         assert_eq!(labels(&panel), ["Car", "Wheel", "View"]);
         assert_eq!(panel["children"][0]["rows"][1]["depth"], 1);
-        assert_eq!(panel["children"][2]["action"], "rename/2");
+        let tree = &panel["children"][0];
+        assert_eq!(tree["header"], "Без имени");
+        assert_eq!(tree["filter"], "");
+        assert_eq!(tree["rename"], true);
+        assert_eq!(panel["children"].as_array().unwrap().len(), 1);
 
         let event = |action: TreeAction| {
             let (action, value) = action.to_event(TREE);
@@ -535,7 +600,6 @@ mod tests {
             )
             .unwrap();
         assert_eq!(panel["children"][0]["selection"], json!(["3", "1"]));
-        assert_eq!(panel["children"][2]["text"], "Выбрано объектов: 2");
         let event = |action: TreeAction| {
             let (action, value) = action.to_event(TREE);
             json!({"panel": PANEL, "action": action, "value": value})
@@ -578,6 +642,71 @@ mod tests {
             )
         );
         mock::clear();
+    }
+
+    #[test]
+    fn search_lists_matches_and_prefabs_are_blue() {
+        let calls = Rc::new(RefCell::new(Vec::new()));
+        let log = calls.clone();
+        mock::install(move |name, input| {
+            log.borrow_mut().push((name.to_owned(), input));
+            Ok(Value::Null)
+        });
+        let mut context = snapshot();
+        context["scene"] = json!("Level");
+        context["dirty"] = json!(true);
+        context["nodes"][0]["prefab"] = json!("Prefabs/Car.aprefab");
+        let render = |plugin: &mut Hierarchy| {
+            plugin
+                .invoke(
+                    "ui_panel",
+                    json!({"panel": "hierarchy", "context": context.clone()}),
+                )
+                .unwrap()
+        };
+        let event = |action: TreeAction| {
+            let (action, value) = action.to_event(TREE);
+            json!({"panel": PANEL, "action": action, "value": value})
+        };
+        let mut plugin = Hierarchy::default();
+        let panel = render(&mut plugin);
+        let rows = &panel["children"][0]["rows"];
+        assert_eq!(panel["children"][0]["header"], "Level*");
+        // The prefab root and its child are blue; the camera is not.
+        assert_eq!(rows[0]["accent"], true);
+        assert_eq!(rows[1]["accent"], true);
+        assert!(rows[2].get("accent").is_none());
+
+        plugin
+            .invoke("ui_event", event(TreeAction::Filter("WHE".into())))
+            .unwrap();
+        let panel = render(&mut plugin);
+        assert_eq!(labels(&panel), ["Wheel"]);
+        assert_eq!(panel["children"][0]["rows"][0]["depth"], 0);
+        assert_eq!(panel["children"][0]["filter"], "WHE");
+        plugin
+            .invoke("ui_event", event(TreeAction::Filter("zzz".into())))
+            .unwrap();
+        let panel = render(&mut plugin);
+        assert!(labels(&panel).is_empty());
+        assert_eq!(panel["children"][1]["text"], "Ничего не найдено");
+
+        plugin
+            .invoke(
+                "ui_event",
+                event(TreeAction::Rename {
+                    id: "2".into(),
+                    name: "Tyre".into(),
+                }),
+            )
+            .unwrap();
+        assert_eq!(
+            calls.borrow().last().unwrap(),
+            &(
+                "project_session.rename".to_owned(),
+                json!({"id": 2, "name": "Tyre"})
+            )
+        );
     }
 
     #[test]

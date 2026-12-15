@@ -22,8 +22,8 @@ use winit::{
     window::{Window, WindowAttributes, WindowId},
 };
 
+mod dialogs;
 mod docking;
-mod project_picker;
 use docking::EditorTab;
 
 const GITHUB: &str = "https://github.com/IceRain3/axiom";
@@ -48,8 +48,9 @@ pub fn provider() -> Result<Provider<'static>> {
 enum UiEvent {
     Repaint(WindowId, Instant),
     Wake(WindowId),
-    /// Create, open or save a project, or save the scene, at a picked path.
-    ProjectAction(FileMode, PathBuf),
+    /// Ask for a path in a native dialog, then create, open or save a
+    /// project, or save the scene.
+    ProjectDialog(FileMode),
     /// Save over the open scene (Ctrl+S); `exit` closes the editor after.
     Save {
         exit: bool,
@@ -152,10 +153,6 @@ enum SettingsPage {
 
 struct Menu {
     pending_dialog: Option<FileMode>,
-    /// The open project / scene dialog.
-    picker: Option<project_picker::ProjectPicker>,
-    /// A path picked in it, run after this frame.
-    project_action: Option<(FileMode, PathBuf)>,
     /// Ctrl+S was requested this frame.
     pending_save: bool,
     /// The person asked to close with unsaved changes.
@@ -187,8 +184,6 @@ impl Default for Menu {
     fn default() -> Self {
         Self {
             pending_dialog: None,
-            picker: None,
-            project_action: None,
             pending_save: false,
             confirm_exit: false,
             exit_now: false,
@@ -238,10 +233,8 @@ impl Menu {
         if session.poll_build().is_none() && session.is_building() {
             ctx.request_repaint_after(Duration::from_millis(200));
         }
-        if self.picker.is_none() {
-            self.history_shortcuts(ctx, session);
-            self.editor_shortcuts(ctx, session, canvas, panels);
-        }
+        self.history_shortcuts(ctx, session);
+        self.editor_shortcuts(ctx, session, canvas, panels);
         egui::TopBottomPanel::top("main_menu").show(ctx, |ui| {
             egui::menu::bar(ui, |ui| {
                 ui.menu_button("Файл", |ui| {
@@ -404,7 +397,6 @@ impl Menu {
         self.delete_confirmation(ctx, session);
         self.file_delete_confirmation(ctx, session);
         self.open_confirmation(ctx);
-        self.project_picker(ctx, session);
         self.exit_confirmation(ctx, session);
     }
 
@@ -958,24 +950,51 @@ impl Menu {
         }
     }
 
-    /// The project dialog, when open or requested.
-    fn project_picker(&mut self, ctx: &egui::Context, session: &ProjectSession) {
-        if let Some(mode) = self.pending_dialog.take() {
-            self.picker = Some(project_picker::ProjectPicker::new(mode, session));
+    /// Ask for a path in a native dialog owned by `parent` and run `mode`.
+    fn project_dialog(
+        &mut self,
+        mode: FileMode,
+        session: &mut ProjectSession,
+        parent: Option<&Window>,
+    ) {
+        use crate::authoring::projects;
+        if matches!(mode, FileMode::NewProject | FileMode::OpenProject)
+            && session.is_dirty()
+            && !dialogs::confirm_discard(parent)
+        {
+            self.status = "Отменено".into();
+            return;
         }
-        let Some(picker) = &mut self.picker else {
+        let root = session.root().to_path_buf();
+        let project = projects::project_folder(&root);
+        let project_name = projects::project_name(&project);
+        let start = dialogs::Start {
+            root: &root,
+            project: &project,
+            project_name: &project_name,
+        };
+        let Some(path) = dialogs::choose(mode, &start, parent) else {
             return;
         };
-        match picker.ui(ctx, session.is_dirty()) {
-            Some(project_picker::Choice::Pick(path)) => {
-                self.project_action = Some((picker.mode(), path));
-                self.picker = None;
+        if mode == FileMode::SaveScene {
+            // A scene refers to resources by paths inside the project.
+            let inside = path
+                .parent()
+                .and_then(|folder| folder.canonicalize().ok())
+                .is_some_and(|folder| folder.starts_with(&root));
+            if !inside {
+                let text = format!(
+                    "Сцена сохраняется внутри папки проекта:\n{}",
+                    root.display()
+                );
+                dialogs::error(&text, parent);
+                self.status = "Сцена не сохранена: выберите папку внутри проекта".into();
+                return;
             }
-            Some(project_picker::Choice::Cancel) => {
-                self.picker = None;
-                self.save_then_exit = false;
-            }
-            None => {}
+        }
+        self.run_project_action(mode, path, session);
+        if let Some(error) = self.status.strip_prefix("Ошибка: ") {
+            dialogs::error(error, parent);
         }
     }
 
@@ -1834,8 +1853,8 @@ impl Desktop<'_> {
             window.draw(self.scene.as_mut(), |ctx, canvas| {
                 ui.ui(ctx, session, canvas, panels)
             })?;
-            if let Some((mode, path)) = ui.project_action.take() {
-                let _ = self.proxy.send_event(UiEvent::ProjectAction(mode, path));
+            if let Some(mode) = ui.pending_dialog.take() {
+                let _ = self.proxy.send_event(UiEvent::ProjectDialog(mode));
             }
             if std::mem::take(&mut ui.pending_save) {
                 let exit = std::mem::take(&mut ui.save_then_exit);
@@ -1896,7 +1915,7 @@ impl Desktop<'_> {
 impl ApplicationHandler<UiEvent> for Desktop<'_> {
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UiEvent) {
         // Opening a scene or saving ends Play mode first.
-        if matches!(event, UiEvent::ProjectAction(..) | UiEvent::OpenScene(_)) {
+        if matches!(event, UiEvent::ProjectDialog(_) | UiEvent::OpenScene(_)) {
             self.stop_play();
         }
         match event {
@@ -1907,7 +1926,8 @@ impl ApplicationHandler<UiEvent> for Desktop<'_> {
                     }
                 }
             }
-            UiEvent::ProjectAction(mode, path) => {
+            UiEvent::ProjectDialog(mode) => {
+                let parent = self.main_window.as_ref().map(|main| main.window.clone());
                 let engine = self.app.engine_mut();
                 let exported = crate::wasm_panels::export_data(engine);
                 let mut opened = None;
@@ -1919,7 +1939,7 @@ impl ApplicationHandler<UiEvent> for Desktop<'_> {
                         }
                     }
                     let generation = session.document_generation();
-                    self.ui.run_project_action(mode, path, session);
+                    self.ui.project_dialog(mode, session, parent.as_deref());
                     if generation != session.document_generation() {
                         opened = Some(session.plugin_data().clone());
                     }
@@ -1963,8 +1983,9 @@ impl ApplicationHandler<UiEvent> for Desktop<'_> {
                     }
                 }
                 if dialog {
-                    // A never-saved scene asks for a name in the editor.
-                    self.ui.pending_dialog = Some(FileMode::SaveScene);
+                    let _ = self
+                        .proxy
+                        .send_event(UiEvent::ProjectDialog(FileMode::SaveScene));
                 }
                 if exit && saved {
                     self.object_window = None;

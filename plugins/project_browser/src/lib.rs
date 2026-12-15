@@ -648,6 +648,8 @@ impl Browser {
                 }
                 TreeAction::Delete(path) if !path.is_empty() => self.delete(&path),
                 TreeAction::Delete(_) => Ok(()),
+                // The folder tree has no search field or inline rename.
+                TreeAction::Filter(_) | TreeAction::Rename { .. } => Ok(()),
                 TreeAction::Menu { action, id } => {
                     let path = id.unwrap_or_default();
                     match action.as_str() {

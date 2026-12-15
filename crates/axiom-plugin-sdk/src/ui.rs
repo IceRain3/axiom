@@ -877,6 +877,22 @@ pub struct Tree {
     /// onto rows or the root zone (`drop` events).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub accept: Vec<String>,
+    /// A header row above the rows (Unity's scene row: bold, with
+    /// `header_icon` and a ⋮ menu of the empty-area `menu` entries). With
+    /// `root` it is the root drop zone and shows `root` while an item is
+    /// dragged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub header: Option<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub header_icon: String,
+    /// A search field above the rows showing this text; edits send
+    /// `filter` events (the plugin filters its rows).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filter: Option<String>,
+    /// F2 and a «Переименовать» menu entry edit a row's label in place
+    /// (`rename` events).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub rename: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -898,6 +914,9 @@ pub struct TreeRow {
     /// camera and object).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub icon: String,
+    /// Drawn in the accent colour (Unity's prefab instances are blue).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub accent: bool,
 }
 
 fn yes() -> bool {
@@ -914,7 +933,13 @@ impl TreeRow {
             expanded: false,
             draggable: true,
             icon: String::new(),
+            accent: false,
         }
+    }
+
+    pub fn accent(mut self) -> Self {
+        self.accent = true;
+        self
     }
 
     pub fn expandable(mut self, expanded: bool) -> Self {
@@ -979,6 +1004,13 @@ pub enum TreeAction {
         source: String,
         item: String,
     },
+    /// The search field changed.
+    Filter(String),
+    /// A row was renamed in place.
+    Rename {
+        id: String,
+        name: String,
+    },
 }
 
 impl TreeAction {
@@ -994,6 +1026,8 @@ impl TreeAction {
             Self::Drop { id, source, item } => {
                 ("drop", json!({"id": id, "source": source, "item": item}))
             }
+            Self::Filter(text) => ("filter", json!({ "text": text })),
+            Self::Rename { id, name } => ("rename", json!({"id": id, "name": name})),
         };
         (format!("{tree}:{kind}"), value)
     }
@@ -1023,6 +1057,11 @@ pub fn tree_action(action: &str, value: &Value) -> Option<(String, TreeAction)> 
             id: text("id"),
             source: text("source")?,
             item: text("item")?,
+        },
+        "filter" => TreeAction::Filter(text("text")?),
+        "rename" => TreeAction::Rename {
+            id: text("id")?,
+            name: text("name")?,
         },
         _ => return None,
     };

@@ -1571,31 +1571,228 @@ fn tree_drop(
     }
 }
 
+/// Unity's prefab-instance blue.
+const ACCENT: Color32 = Color32::from_rgb(110, 168, 250);
+
+/// Inline rename state of one tree: (row, edited text, focused yet).
+#[derive(Clone, Default)]
+struct TreeRename(Option<(String, String, bool)>);
+
+/// The empty-area entries of a tree's context menu.
+fn area_menu(ui: &mut egui::Ui, tree: &Tree, key: &PanelKey, events: &mut Vec<Event>) {
+    for item in tree.menu.iter().filter(|item| !item.item_only) {
+        if ui.button(&item.label).clicked() {
+            tree_send(
+                events,
+                key,
+                &tree.id,
+                TreeAction::Menu {
+                    action: item.action.clone(),
+                    id: None,
+                },
+            );
+            ui.close_menu();
+        }
+    }
+}
+
+/// The search field above a tree (`Tree::filter`).
+fn tree_filter(
+    ui: &mut egui::Ui,
+    tree: &Tree,
+    text: &str,
+    key: &PanelKey,
+    events: &mut Vec<Event>,
+) {
+    ui.horizontal(|ui| {
+        if tree.menu.iter().any(|item| !item.item_only) {
+            ui.menu_button(" + ", |ui| area_menu(ui, tree, key, events))
+                .response
+                .on_hover_text("Создать");
+        }
+        let id = ui.id().with(("wasm_tree_filter", &tree.id));
+        let mut edited = ui
+            .data(|data| data.get_temp::<String>(id))
+            .unwrap_or_else(|| text.to_owned());
+        let clear = !edited.is_empty();
+        let button = 20.0 + ui.spacing().item_spacing.x;
+        let width = ui.available_width() - if clear { button + 4.0 } else { 4.0 };
+        let response = ui.add(
+            egui::TextEdit::singleline(&mut edited)
+                .hint_text("🔍 Поиск")
+                .desired_width(width.max(60.0)),
+        );
+        let mut changed = response.changed();
+        if clear
+            && ui
+                .add_sized([20.0, 18.0], egui::Button::new("×"))
+                .on_hover_text("Очистить")
+                .clicked()
+        {
+            edited.clear();
+            changed = true;
+        }
+        if changed {
+            tree_send(events, key, &tree.id, TreeAction::Filter(edited.clone()));
+        }
+        if response.has_focus() || changed {
+            ui.data_mut(|data| data.insert_temp(id, edited));
+        } else {
+            ui.data_mut(|data| data.remove::<String>(id));
+        }
+    });
+    ui.add_space(2.0);
+}
+
+/// The scene row above a tree (`Tree::header`): bold, with an icon and a ⋮
+/// menu; the root drop zone, labelled with `root` while an item is dragged.
+fn tree_header(
+    ui: &mut egui::Ui,
+    tree: &Tree,
+    header: &str,
+    key: &PanelKey,
+    events: &mut Vec<Event>,
+) {
+    let visuals = ui.visuals().clone();
+    let (rect, response) = ui.allocate_exact_size(
+        Vec2::new(ui.available_width().max(80.0), 22.0),
+        Sense::click(),
+    );
+    let dragging = egui::DragAndDrop::payload::<ItemDrag>(ui.ctx())
+        .is_some_and(|payload| accept(&payload, key, &tree.id, &tree.accept).is_some());
+    let hovered_drop = tree.root.is_some()
+        && response
+            .dnd_hover_payload::<ItemDrag>()
+            .is_some_and(|payload| accept(&payload, key, &tree.id, &tree.accept).is_some());
+    let fill = if hovered_drop {
+        visuals.selection.bg_fill.gamma_multiply(0.6)
+    } else {
+        visuals.faint_bg_color
+    };
+    ui.painter().rect_filled(rect, 0.0, fill);
+    if dragging && tree.root.is_some() {
+        ui.painter().rect_stroke(
+            rect.shrink(1.0),
+            2.0,
+            Stroke::new(1.0_f32, visuals.selection.stroke.color),
+            egui::StrokeKind::Inside,
+        );
+    }
+    let icon = if tree.header_icon.is_empty() {
+        "scene"
+    } else {
+        tree.header_icon.as_str()
+    };
+    paint_icon(
+        ui.painter(),
+        Rect::from_center_size(
+            Pos2::new(rect.left() + 12.0, rect.center().y),
+            Vec2::splat(16.0),
+        ),
+        icon,
+        &visuals,
+    );
+    let menu_rect = Rect::from_center_size(
+        Pos2::new(rect.right() - 11.0, rect.center().y),
+        Vec2::new(18.0, 20.0),
+    );
+    let painter = ui.painter().with_clip_rect(rect);
+    if let (true, Some(root)) = (dragging, &tree.root) {
+        // The «universal button»: drop here to move to the scene root.
+        painter.text(
+            Pos2::new(rect.left() + 24.0, rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            root,
+            egui::FontId::proportional(12.5),
+            visuals.selection.stroke.color,
+        );
+    } else {
+        painter.text(
+            Pos2::new(rect.left() + 24.0, rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            header,
+            egui::FontId::proportional(13.5),
+            visuals.strong_text_color(),
+        );
+    }
+    let drop_hint = dragging && tree.root.is_some();
+    if !drop_hint && tree.menu.iter().any(|item| !item.item_only) {
+        let menu = ui.interact(
+            menu_rect,
+            ui.id().with(("wasm_tree_header_menu", &tree.id)),
+            Sense::click(),
+        );
+        let color = if menu.hovered() {
+            visuals.strong_text_color()
+        } else {
+            visuals.weak_text_color()
+        };
+        // ⋮ (the glyph is missing from the default fonts).
+        for dy in [-4.5, 0.0, 4.5] {
+            painter.circle_filled(menu_rect.center() + Vec2::new(0.0, dy), 1.6, color);
+        }
+        let popup = ui.id().with(("wasm_tree_header_popup", &tree.id));
+        if menu.clicked() {
+            ui.memory_mut(|memory| memory.toggle_popup(popup));
+        }
+        egui::popup_below_widget(
+            ui,
+            popup,
+            &menu,
+            egui::PopupCloseBehavior::CloseOnClick,
+            |ui| {
+                ui.set_min_width(160.0);
+                area_menu(ui, tree, key, events);
+            },
+        );
+        response.context_menu(|ui| area_menu(ui, tree, key, events));
+    }
+    if let (Some(_), Some(payload)) = (&tree.root, response.dnd_release_payload::<ItemDrag>()) {
+        tree_drop(events, key, tree, &payload, None);
+    }
+    if tree.root.is_some() {
+        response.on_hover_text("Перетащите объект сюда, чтобы отцепить его в корень сцены");
+    }
+}
+
 /// `Ui::Tree`: rows with expand arrows, icons, selection, drag and drop,
-/// a context menu and the Delete key.
+/// a context menu, the Delete key, and optionally a scene header, a
+/// search field and inline rename (F2).
 pub(crate) fn tree(ui: &mut egui::Ui, tree: &Tree, key: &PanelKey, events: &mut Vec<Event>) {
+    // Registered first so that the widgets drawn over it get the clicks.
     let background = ui.interact(
         ui.max_rect(),
         ui.id().with(("wasm_tree_background", &tree.id)),
         Sense::click(),
     );
-    if let Some(root) = &tree.root {
-        let (_, dropped) = ui.dnd_drop_zone::<ItemDrag, _>(
-            egui::Frame::group(ui.style()).inner_margin(egui::Margin::same(3)),
-            |ui| {
-                ui.set_min_width(ui.available_width());
-                ui.label(root);
-            },
-        );
-        if let Some(payload) = dropped {
-            tree_drop(events, key, tree, &payload, None);
-        }
+    if let Some(text) = &tree.filter {
+        tree_filter(ui, tree, text, key, events);
     }
+    match (&tree.header, &tree.root) {
+        (Some(header), _) => tree_header(ui, tree, header, key, events),
+        (None, Some(root)) => {
+            let (_, dropped) = ui.dnd_drop_zone::<ItemDrag, _>(
+                egui::Frame::group(ui.style()).inner_margin(egui::Margin::same(3)),
+                |ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.label(root);
+                },
+            );
+            if let Some(payload) = dropped {
+                tree_drop(events, key, tree, &payload, None);
+            }
+        }
+        (None, None) => {}
+    }
+    let rename_id = ui.id().with(("wasm_tree_rename", &tree.id));
+    let mut rename = ui
+        .data(|data| data.get_temp::<TreeRename>(rename_id))
+        .unwrap_or_default();
     let visuals = ui.visuals().clone();
     for row in tree.rows.iter().take(MAX_ITEMS) {
         let selected =
             tree.selected.as_deref() == Some(row.id.as_str()) || tree.selection.contains(&row.id);
-        let height = 22.0;
+        let height = 20.0;
         let (rect, response) = ui.allocate_exact_size(
             Vec2::new(ui.available_width().max(80.0), height),
             Sense::click_and_drag(),
@@ -1614,11 +1811,11 @@ pub(crate) fn tree(ui: &mut egui::Ui, tree: &Tree, key: &PanelKey, events: &mut 
         } else {
             Color32::TRANSPARENT
         };
-        ui.painter().rect_filled(rect, 3.0, fill);
+        ui.painter().rect_filled(rect, 0.0, fill);
         if hovered_drop {
             ui.painter().rect_stroke(
                 rect,
-                3.0,
+                0.0,
                 visuals.selection.stroke,
                 egui::StrokeKind::Inside,
             );
@@ -1657,7 +1854,7 @@ pub(crate) fn tree(ui: &mut egui::Ui, tree: &Tree, key: &PanelKey, events: &mut 
         if !row.icon.is_empty() {
             paint_icon(
                 ui.painter(),
-                Rect::from_center_size(Pos2::new(x + 8.0, rect.center().y), Vec2::splat(16.0)),
+                Rect::from_center_size(Pos2::new(x + 8.0, rect.center().y), Vec2::splat(15.0)),
                 &row.icon,
                 &visuals,
             );
@@ -1665,16 +1862,51 @@ pub(crate) fn tree(ui: &mut egui::Ui, tree: &Tree, key: &PanelKey, events: &mut 
         }
         let text_color = if selected {
             visuals.selection.stroke.color
+        } else if row.accent {
+            ACCENT
         } else {
             visuals.text_color()
         };
-        ui.painter().with_clip_rect(rect).text(
-            Pos2::new(x, rect.center().y),
-            egui::Align2::LEFT_CENTER,
-            &row.label,
-            egui::FontId::proportional(13.0),
-            text_color,
-        );
+        let editing = rename.0.as_ref().is_some_and(|(id, ..)| *id == row.id);
+        if editing {
+            if let Some((_, text, focused)) = &mut rename.0 {
+                let field = Rect::from_min_max(
+                    Pos2::new(x - 2.0, rect.top() + 1.0),
+                    Pos2::new(rect.right() - 2.0, rect.bottom() - 1.0),
+                );
+                let edit = ui.put(
+                    field,
+                    egui::TextEdit::singleline(text).margin(egui::Margin::symmetric(2, 0)),
+                );
+                if !*focused {
+                    edit.request_focus();
+                    *focused = true;
+                } else if edit.lost_focus() {
+                    let cancelled = ui.input(|input| input.key_pressed(egui::Key::Escape));
+                    let name = text.trim().to_owned();
+                    if !cancelled && !name.is_empty() && name != row.label {
+                        tree_send(
+                            events,
+                            key,
+                            &tree.id,
+                            TreeAction::Rename {
+                                id: row.id.clone(),
+                                name,
+                            },
+                        );
+                    }
+                    rename.0 = None;
+                }
+            }
+        } else {
+            ui.painter().with_clip_rect(rect).text(
+                Pos2::new(x, rect.center().y),
+                egui::Align2::LEFT_CENTER,
+                &row.label,
+                egui::FontId::proportional(13.0),
+                text_color,
+            );
+        }
         if response.clicked() {
             // Focus the row's own (focusable) widget: egui drops focus from
             // ids that no widget registers, so Delete would never arrive.
@@ -1699,7 +1931,7 @@ pub(crate) fn tree(ui: &mut egui::Ui, tree: &Tree, key: &PanelKey, events: &mut 
         if response.double_clicked() && row.expandable {
             tree_send(events, key, &tree.id, TreeAction::Toggle(row.id.clone()));
         }
-        if row.draggable {
+        if row.draggable && !editing {
             response.dnd_set_drag_payload(ItemDrag {
                 namespace: key.namespace.clone(),
                 source: tree.id.clone(),
@@ -1723,8 +1955,16 @@ pub(crate) fn tree(ui: &mut egui::Ui, tree: &Tree, key: &PanelKey, events: &mut 
                 TreeAction::Select(Some(row.id.clone())),
             );
         }
-        if !tree.menu.is_empty() || hierarchy {
+        if !tree.menu.is_empty() || hierarchy || tree.rename {
             response.context_menu(|ui| {
+                if tree.rename
+                    && ui
+                        .add(egui::Button::new("Переименовать").shortcut_text("F2"))
+                        .clicked()
+                {
+                    rename.0 = Some((row.id.clone(), row.label.clone(), false));
+                    ui.close_menu();
+                }
                 for item in &tree.menu {
                     if ui.button(&item.label).clicked() {
                         tree_send(
@@ -1748,30 +1988,25 @@ pub(crate) fn tree(ui: &mut egui::Ui, tree: &Tree, key: &PanelKey, events: &mut 
                 }
             });
         }
-        if selected
-            && ui.memory(|memory| memory.has_focus(response.id))
-            && ui.input(|input| input.key_pressed(egui::Key::Delete))
-        {
+        let focused = selected && ui.memory(|memory| memory.has_focus(response.id));
+        if focused && ui.input(|input| input.key_pressed(egui::Key::Delete)) {
             tree_send(events, key, &tree.id, TreeAction::Delete(row.id.clone()));
         }
+        if focused && tree.rename && ui.input(|input| input.key_pressed(egui::Key::F2)) {
+            rename.0 = Some((row.id.clone(), row.label.clone(), false));
+        }
     }
+    // A renamed row that scrolled away or vanished stops editing.
+    if rename
+        .0
+        .as_ref()
+        .is_some_and(|(id, ..)| !tree.rows.iter().any(|row| row.id == *id))
+    {
+        rename.0 = None;
+    }
+    ui.data_mut(|data| data.insert_temp(rename_id, rename));
     if tree.menu.iter().any(|item| !item.item_only) {
-        background.context_menu(|ui| {
-            for item in tree.menu.iter().filter(|item| !item.item_only) {
-                if ui.button(&item.label).clicked() {
-                    tree_send(
-                        events,
-                        key,
-                        &tree.id,
-                        TreeAction::Menu {
-                            action: item.action.clone(),
-                            id: None,
-                        },
-                    );
-                    ui.close_menu();
-                }
-            }
-        });
+        background.context_menu(|ui| area_menu(ui, tree, key, events));
     }
     paint_drag_preview(ui.ctx());
 }

@@ -52,11 +52,23 @@ pub fn nodes(session: &ProjectSession) -> Value {
             })
         })
         .collect();
+    // The scene's name: its file without extensions, or Untitled.
+    let scene = session
+        .path()
+        .and_then(|path| path.file_name())
+        .map(|name| {
+            let name = name.to_string_lossy();
+            let name = name.strip_suffix(".ascene").unwrap_or(&name);
+            name.strip_suffix(".axiom.json").unwrap_or(name).to_owned()
+        })
+        .unwrap_or_else(|| "Без имени".into());
     json!({
         "generation": session.document_generation(),
         "revision": session.revision(),
         "selected": session.selected(),
         "selection": session.selection(),
+        "scene": scene,
+        "dirty": session.is_dirty(),
         "nodes": nodes,
     })
 }
@@ -1935,7 +1947,7 @@ pub(crate) fn register(context: &mut PluginContext) -> Result<()> {
         "nodes",
         "Scene objects in document order with parent, name, camera flag and asset, plus the selection and the generation/revision guards.",
         empty,
-        json!({"type":"object","properties":{"generation":{"type":"integer"},"revision":{"type":"integer"},"selected":{"type":["integer","null"]},"selection":{"type":"array","items":{"type":"integer"}},"nodes":{"type":"array"}}}),
+        json!({"type":"object","properties":{"generation":{"type":"integer"},"revision":{"type":"integer"},"selected":{"type":["integer","null"]},"selection":{"type":"array","items":{"type":"integer"}},"scene":{"type":"string"},"dirty":{"type":"boolean"},"nodes":{"type":"array"}}}),
         |services, _| Ok(nodes(session(services)?)),
     )?;
     context.command(

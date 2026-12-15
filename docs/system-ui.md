@@ -13,7 +13,8 @@ Unity-style editing of the open scene:
 | Tools: Hand, Move, Rotate, Scale | toolbar or **Q W E R** (pointer over the view) |
 | Select / deselect | left click on an object / on empty space; right click opens the object menu |
 | Multi-select | **Ctrl**+click toggles an object, **Shift**+click adds it; every selected object is outlined, and the gizmo of the last one moves, rotates or scales them all together |
-| Add an object | **ПКМ → Добавить объект** in the Scene or Hierarchy: a window with categories (Пустой, 3D, 2D, Свет, Аудио, Эффекты, Камера), icon cards and search; click creates, Esc closes. The window's content is the `object_catalog` WASM plugin (`object_catalog_view` role); without it the built-in catalog is shown (Enter creates the first match there) |
+| Hierarchy | The scene row on top (name, `*` while unsaved, ⋮ menu) — drag an object onto it to move it to the scene root; **+** and the search field above it (matching objects listed flat); **F2** or **ПКМ → Переименовать** renames in place; prefab instances and their children are blue |
+| Add an object | **ПКМ → Добавить объект** (or **+**) in the Scene or Hierarchy: a window with categories (Пустой, 3D, 2D, Свет, Аудио, Эффекты, Камера), icon cards and search; click creates, Esc closes. The window's content is the `object_catalog` WASM plugin (`object_catalog_view` role); without it the built-in catalog is shown (Enter creates the first match there) |
 | Duplicate / copy / paste | **Ctrl+D**, **Ctrl+C**, **Ctrl+X**, **Ctrl+V**, **Ctrl+Shift+V** (as child), **Ctrl+A** — from the `edit_tools` WASM plugin |
 | Move | drag an axis arrow, a plane square (two axes) or the centre ring (screen plane) |
 | Rotate | drag an axis ring or the outer view ring; the far half of a ring is dimmed |
@@ -42,11 +43,11 @@ Unity's menu bar, with each item's shortcut shown to its right (as in Office):
 
 Plugins may add items to **Файл**, **Правка** and **Окно**, or menus of their own, with `MenuEntry::new(menu, label, action).shortcut(…)`.
 
-A **project** is a folder whose `assets/` subfolder is the resource root (a folder without `assets/` is its own root). New, Open and Save Project As use the editor's own project dialog — recent projects, a folder browser (with drive buttons on Windows), a path field and a name field — rather than OS dialogs, which could open hidden behind the editor and leave it waiting; a never-saved scene is named the same way (inside the project):
+A **project** is a folder whose `assets/` subfolder is the resource root (a folder without `assets/` is its own root). New, Open and Save Project As use the system's dialogs (Explorer on Windows, panels on macOS, the desktop portal or zenity on Linux), owned by the editor window so they open on top of it; a never-saved scene is named in a save dialog too (inside the project):
 
-- **Новый проект** creates a folder with the given name (it must be new or empty), makes `assets/` with Scenes, Models, Materials, Scripts, Audio and Prefabs, default Project Settings named after the folder and `Scenes/Main.ascene` with a Main Camera and a Directional Light, and opens it.
+- **Новый проект** asks for a location and a name in a save dialog and creates that folder (it must be new or empty), makes `assets/` with Scenes, Models, Materials, Scripts, Audio and Prefabs, default Project Settings named after the folder and `Scenes/Main.ascene` with a Main Camera and a Directional Light, and opens it.
 - **Открыть проект** opens the folder's last scene, else `Scenes/Main.ascene`, else its first `.ascene`, else an empty unsaved scene. Unsaved changes are confirmed first.
-- **Сохранить проект как** copies the resources to a new folder, saves the open scene there (at the same path, or `Scenes/Main.ascene` if it was never saved) and continues in the copy.
+- **Сохранить проект как** asks for a location and a name the same way, copies the resources to that new folder, saves the open scene there (at the same path, or `Scenes/Main.ascene` if it was never saved) and continues in the copy.
 - The editor remembers the last 10 projects and the scene open in each (`editor.json` in `%APPDATA%\axiom` or `~/.config/axiom`, or `AXIOM_EDITOR_CONFIG`) and starts in the last one; without it, in `./assets`. The window title shows the project and the scene.
 
 ## Saving, Play mode and Console
