@@ -571,21 +571,27 @@ impl Drag {
             }
             (Tool::Scale, handle) => {
                 let moved = pointer - self.start_pointer;
-                let amount = match handle {
+                // An axis handle stretches that axis; the centre scales all.
+                let (amount, axes) = match handle {
                     Handle::Axis(axis) => {
                         let a = view.screen(self.gizmo.origin)?;
                         let b = view.screen(self.gizmo.end(axis))?;
                         let direction = b - a;
-                        moved.dot(direction) / direction.length_sq().max(1.0)
+                        let mut axes = [false; 3];
+                        axes[axis] = true;
+                        (moved.dot(direction) / direction.length_sq().max(1.0), axes)
                     }
-                    _ => (moved.x - moved.y) / SIZE_PX,
+                    _ => ((moved.x - moved.y) / SIZE_PX, [true; 3]),
                 };
-                let mut scale = (self.start.scale * (1.0 + amount)).clamp(0.001, 1000.0);
-                if snapping {
-                    scale = snap(scale, SCALE_SNAP).max(SCALE_SNAP);
+                let factor = 1.0 + amount;
+                for (axis, _) in axes.iter().enumerate().filter(|(_, on)| **on) {
+                    let mut scale = (self.start.scale[axis] * factor).clamp(0.001, 1000.0);
+                    if snapping {
+                        scale = snap(scale, SCALE_SNAP).max(SCALE_SNAP);
+                    }
+                    transform.scale[axis] = scale;
                 }
-                transform.scale = scale;
-                self.readout = format!("× {:.2}", scale / self.start.scale);
+                self.readout = format!("× {factor:.2}");
             }
             (Tool::Hand, _) => return None,
         }
@@ -756,11 +762,13 @@ mod tests {
         .unwrap();
         let twice = tip + (tip - center);
         let scaled = drag.update(&view, twice, false).unwrap();
-        assert!((scaled.scale - 2.0).abs() < 0.05, "{scaled:?}");
+        // The X handle stretches X only.
+        assert!((scaled.scale[0] - 2.0).abs() < 0.05, "{scaled:?}");
+        assert_eq!(scaled.scale[1..], [1.0, 1.0]);
         assert!(
             drag.update(&view, center - egui::vec2(5000.0, 0.0), false)
                 .unwrap()
-                .scale
+                .scale[0]
                 >= 0.001
         );
     }

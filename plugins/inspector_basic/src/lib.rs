@@ -7,7 +7,13 @@ use axiom_plugin_sdk::prelude::*;
 const PANEL: &str = "inspector";
 
 #[derive(Default)]
-struct Inspector;
+struct Inspector {
+    /// Unity's «Constrain Proportions»: editing one scale axis scales the
+    /// others by the same factor.
+    lock_scale: bool,
+}
+
+const LOCK_HINT: &str = "Сохранять пропорции: менять X, Y и Z вместе";
 
 fn number(value: &Value, pointer: &str) -> f64 {
     value
@@ -16,7 +22,46 @@ fn number(value: &Value, pointer: &str) -> f64 {
         .unwrap_or(0.0)
 }
 
-fn object_panel(object: &Value) -> Vec<Ui> {
+/// An object's scale per axis (one number in older contexts is uniform).
+fn scale_of(transform: &Value) -> [f64; 3] {
+    match &transform["scale"] {
+        Value::Array(axes) => {
+            let axis = |index: usize| axes.get(index).and_then(Value::as_f64).unwrap_or(1.0);
+            [axis(0), axis(1), axis(2)]
+        }
+        other => [other.as_f64().unwrap_or(1.0); 3],
+    }
+}
+
+/// Set one scale axis to `value`; with `lock` the other axes change by the
+/// same factor (as Unity does with Constrain Proportions).
+fn scaled(scale: [f64; 3], axis: usize, value: f64, lock: bool) -> [f64; 3] {
+    let value = value.clamp(0.001, 1000.0);
+    if !lock {
+        let mut scale = scale;
+        scale[axis] = value;
+        return scale;
+    }
+    let factor = value / scale[axis].max(0.001);
+    let mut result = scale.map(|axis| (axis * factor).clamp(0.001, 1000.0));
+    result[axis] = value;
+    result
+}
+
+/// `{axis, value}` of a vector edit.
+fn axis_value(value: &Value) -> PluginResult<(usize, f64)> {
+    let axis = value["axis"]
+        .as_u64()
+        .filter(|axis| *axis < 3)
+        .ok_or_else(|| PluginError::invalid("axis must be 0, 1 or 2"))? as usize;
+    let number = value["value"]
+        .as_f64()
+        .filter(|number| number.is_finite())
+        .ok_or_else(|| PluginError::invalid("expected a number"))?;
+    Ok((axis, number))
+}
+
+fn object_panel(object: &Value, lock: bool) -> Vec<Ui> {
     let id = object["id"].as_u64().unwrap_or(0);
     let name = object["name"].as_str().unwrap_or_default();
     let light = object
@@ -83,12 +128,10 @@ fn object_panel(object: &Value) -> Vec<Ui> {
                 ),
                 Ui::property(
                     "Масштаб",
-                    [Ui::number(
-                        "",
-                        number(object, "/transform/scale"),
-                        0.01,
-                        &format!("scale/{id}"),
-                    )],
+                    [
+                        Ui::checkbox(LOCK_HINT, lock, "lock_scale"),
+                        Ui::vector(scale_of(&object["transform"]), 0.01, &format!("scale/{id}")),
+                    ],
                 ),
             ],
         ),
@@ -229,7 +272,7 @@ fn with_free_name(
 /// Several selected objects: their shared transform (differing values
 /// show "—"; an edit sets that value on all of them), the components all
 /// of them have, and components that can be added to all.
-fn multi_panel(object: &Value, multi: &Value) -> Vec<Ui> {
+fn multi_panel(object: &Value, multi: &Value, lock: bool) -> Vec<Ui> {
     let objects = multi["objects"].as_array().cloned().unwrap_or_default();
     let count = objects.len();
     let names: Vec<&str> = objects
@@ -272,7 +315,6 @@ fn multi_panel(object: &Value, multi: &Value) -> Vec<Ui> {
         )
         .mixed(axes.iter().map(|(_, mixed)| *mixed))
     };
-    let (scale, scale_mixed) = column("scale", None);
     vec![
         Ui::property(
             "",
@@ -295,7 +337,10 @@ fn multi_panel(object: &Value, multi: &Value) -> Vec<Ui> {
                 Ui::property("Поворот", [vector("rotation", true, 1.0, "m_rotation")]),
                 Ui::property(
                     "Масштаб",
-                    [Ui::number("", scale, 0.01, "m_scale").mixed([scale_mixed])],
+                    [
+                        Ui::checkbox(LOCK_HINT, lock, "lock_scale"),
+                        vector("scale", false, 0.01, "m_scale"),
+                    ],
                 ),
             ],
         ),
@@ -340,12 +385,12 @@ fn multi_add_items(object: &Value) -> Vec<MenuItem> {
     items
 }
 
-fn panel(context: &Value) -> Ui {
+fn panel(context: &Value, lock: bool) -> Ui {
     if let Some(object) = context.get("object").filter(|value| value.is_object()) {
         if let Some(multi) = context.get("multi").filter(|value| value.is_object()) {
-            return Ui::column(multi_panel(object, multi));
+            return Ui::column(multi_panel(object, multi, lock));
         }
-        return Ui::column(object_panel(object));
+        return Ui::column(object_panel(object, lock));
     }
     if let Some(file) = context.get("file").filter(|value| value.is_object()) {
         return Ui::column(file_panel(file));
@@ -424,7 +469,7 @@ fn each(ids: &[u64], mut apply: impl FnMut(u64) -> PluginResult<Value>) -> Plugi
 }
 
 /// An edit of several selected objects; the host undoes it as one step.
-fn multi_event(parts: &[&str], value: &Value) -> PluginResult<()> {
+fn multi_event(parts: &[&str], value: &Value, lock: bool) -> PluginResult<()> {
     let context = host::call("project_session.inspect", json!({}))?;
     let objects = context["multi"]["objects"]
         .as_array()
@@ -467,17 +512,16 @@ fn multi_event(parts: &[&str], value: &Value) -> PluginResult<()> {
             };
             set_all(&|transform| transform[field][axis] = json!(number))
         }
+        // Each object keeps its own proportions when locked.
         ["m_scale"] => {
-            let number = value
-                .as_f64()
-                .filter(|number| number.is_finite())
-                .ok_or_else(|| PluginError::invalid("expected a number"))?;
-            set_all(&|transform| transform["scale"] = json!(number))
+            let (axis, number) = axis_value(value)?;
+            set_all(&|transform| {
+                transform["scale"] = json!(scaled(scale_of(transform), axis, number, lock))
+            })
         }
-        ["m_reset"] => set_all(&|transform| {
-            *transform =
-                json!({"translation": [0.0, 0.0, 0.0], "rotation": [0.0, 0.0, 0.0], "scale": 1.0})
-        }),
+        ["m_reset"] => set_all(
+            &|transform| *transform = json!({"translation": [0.0, 0.0, 0.0], "rotation": [0.0, 0.0, 0.0], "scale": [1.0, 1.0, 1.0]}),
+        ),
         ["m_add", kind] => {
             if !matches!(
                 *kind,
@@ -514,7 +558,7 @@ fn parse_id(text: &str) -> PluginResult<u64> {
         .map_err(|_| PluginError::invalid(format!("not an object id: {text}")))
 }
 
-fn event(event: UiEvent) -> PluginResult<()> {
+fn event(event: UiEvent, lock: bool) -> PluginResult<()> {
     if event.panel != PANEL {
         return Err(PluginError::invalid(format!("no panel {}", event.panel)));
     }
@@ -527,7 +571,7 @@ fn event(event: UiEvent) -> PluginResult<()> {
     };
     let object = |id: u64| host::call("project_session.object", json!({ "id": id }));
     if parts[0].starts_with("m_") {
-        return multi_event(&parts, value);
+        return multi_event(&parts, value, lock);
     }
     match parts.as_slice() {
         ["rename", id] => {
@@ -564,7 +608,7 @@ fn event(event: UiEvent) -> PluginResult<()> {
             host::call(
                 "project_session.set_transform",
                 json!({"id": parse_id(id)?, "transform": {
-                    "translation": [0.0, 0.0, 0.0], "rotation": [0.0, 0.0, 0.0], "scale": 1.0}}),
+                    "translation": [0.0, 0.0, 0.0], "rotation": [0.0, 0.0, 0.0], "scale": [1.0, 1.0, 1.0]}}),
             )?;
         }
         ["assign", id, name @ ..] if !name.is_empty() => {
@@ -638,10 +682,18 @@ fn event(event: UiEvent) -> PluginResult<()> {
                 json!({"id": id, "transform": transform}),
             )?;
         }
+        // `{axis, value}` from the vector; a plain number sets all axes.
         ["scale", id] => {
             let id = parse_id(id)?;
             let mut transform = object(id)?["transform"].clone();
-            transform["scale"] = json!(float()?);
+            let scale = match value.as_f64() {
+                Some(number) => [number.clamp(0.001, 1000.0); 3],
+                None => {
+                    let (axis, number) = axis_value(value)?;
+                    scaled(scale_of(&transform), axis, number, lock)
+                }
+            };
+            transform["scale"] = json!(scale);
             host::call(
                 "project_session.set_transform",
                 json!({"id": id, "transform": transform}),
@@ -696,15 +748,34 @@ impl Plugin for Inspector {
                     return Err(PluginError::invalid(format!("no panel {requested}")));
                 }
                 let context = input.get("context").cloned().unwrap_or(Value::Null);
-                serde_json::to_value(panel(&context))
+                serde_json::to_value(panel(&context, self.lock_scale))
                     .map_err(|error| PluginError::invalid(error.to_string()))
             }
             "ui_event" => {
-                event(parse(input)?)?;
+                let event: UiEvent = parse(input)?;
+                if event.panel == PANEL && event.action == "lock_scale" {
+                    self.lock_scale = event
+                        .value
+                        .as_bool()
+                        .ok_or_else(|| PluginError::invalid("expected true or false"))?;
+                    return Ok(Value::Null);
+                }
+                self::event(event, self.lock_scale)?;
                 Ok(Value::Null)
             }
             _ => Err(PluginError::unknown_command(name)),
         }
+    }
+
+    fn save_state(&self) -> Vec<u8> {
+        save_json(&self.lock_scale)
+    }
+
+    fn load_state(&mut self, state: &[u8]) -> PluginResult<()> {
+        if let Some(lock) = load_json(state)? {
+            self.lock_scale = lock;
+        }
+        Ok(())
     }
 }
 
@@ -730,8 +801,20 @@ mod tests {
     }
 
     #[test]
+    fn locked_scale_keeps_proportions() {
+        assert_eq!(scaled([1.0, 2.0, 4.0], 1, 4.0, false), [1.0, 4.0, 4.0]);
+        assert_eq!(scaled([1.0, 2.0, 4.0], 1, 4.0, true), [2.0, 4.0, 8.0]);
+        assert_eq!(scaled([1.0, 1.0, 1.0], 0, 0.0, false)[0], 0.001);
+        assert_eq!(scale_of(&json!({"scale": 2.0})), [2.0; 3]);
+        assert_eq!(
+            scale_of(&json!({"scale": [1.0, 2.0, 3.0]})),
+            [1.0, 2.0, 3.0]
+        );
+    }
+
+    #[test]
     fn edits_several_objects_at_once() {
-        let panel = serde_json::to_value(panel(&multi_context())).unwrap();
+        let panel = serde_json::to_value(panel(&multi_context(), false)).unwrap();
         let text = panel.to_string();
         assert!(text.contains("2 объекта"), "{text}");
         assert!(text.contains(r#""mixed":[true,false,false]"#), "{text}");
@@ -749,7 +832,7 @@ mod tests {
                 _ => Ok(Value::Null),
             }
         });
-        let mut plugin = Inspector;
+        let mut plugin = Inspector::default();
         let send = |plugin: &mut Inspector, action: &str, value: Value| {
             plugin.invoke(
                 "ui_event",
@@ -810,7 +893,7 @@ mod tests {
         let send =
             |action: &str, value: Value| json!({"panel": PANEL, "action": action, "value": value});
         let send_event = send;
-        let mut plugin = Inspector;
+        let mut plugin = Inspector::default();
         let tree = plugin
             .invoke(
                 "ui_panel",
@@ -860,6 +943,37 @@ mod tests {
         plugin
             .invoke("ui_event", send("reset/2", Value::Null))
             .unwrap();
+        // Scale per axis; with the lock the other axes follow.
+        plugin
+            .invoke(
+                "ui_event",
+                send("scale/2", json!({"axis": 0, "value": 2.0})),
+            )
+            .unwrap();
+        plugin
+            .invoke("ui_event", send("lock_scale", json!(true)))
+            .unwrap();
+        let state = plugin.save_state();
+        let mut restored = Inspector::default();
+        restored.load_state(&state).unwrap();
+        assert!(restored.lock_scale);
+        plugin
+            .invoke(
+                "ui_event",
+                send("scale/2", json!({"axis": 1, "value": 3.0})),
+            )
+            .unwrap();
+        let tree = plugin
+            .invoke(
+                "ui_panel",
+                json!({"panel": PANEL, "context": {"object": object(), "file": null}}),
+            )
+            .unwrap();
+        assert!(
+            tree.to_string()
+                .contains(r#""action":"lock_scale","type":"checkbox","value":true"#)
+                || tree.to_string().contains(r#""value":true"#)
+        );
         let calls = calls.borrow();
         let edits: Vec<_> = calls
             .iter()
@@ -878,7 +992,9 @@ mod tests {
         assert_eq!(edits[3].0, "project_session.edit_camera");
         assert_eq!(edits[3].1["main"], true);
         assert_eq!(edits[3].1["settings"]["fov_degrees"], 60.0);
-        assert_eq!(edits[4].1["transform"]["scale"], 1.0);
+        assert_eq!(edits[4].1["transform"]["scale"], json!([1.0, 1.0, 1.0]));
+        assert_eq!(edits[5].1["transform"]["scale"], json!([2.0, 1.0, 1.0]));
+        assert_eq!(edits[6].1["transform"]["scale"], json!([3.0, 3.0, 3.0]));
         assert_eq!(
             edits[4].1["transform"]["translation"],
             json!([0.0, 0.0, 0.0])
@@ -888,7 +1004,7 @@ mod tests {
 
     #[test]
     fn renders_files_and_empty_selection() {
-        let mut plugin = Inspector;
+        let mut plugin = Inspector::default();
         let tree = plugin
             .invoke("ui_panel", json!({"panel": PANEL, "context": {"object": null, "file": {"path": "a.txt", "size": 3}}}))
             .unwrap();

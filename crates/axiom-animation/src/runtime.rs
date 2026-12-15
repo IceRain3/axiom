@@ -228,7 +228,7 @@ mod tests {
                         Keyframe {
                             time: 1.0,
                             transform: Transform {
-                                scale: 100.0,
+                                scale: [100.0; 3],
                                 ..Default::default()
                             },
                         },

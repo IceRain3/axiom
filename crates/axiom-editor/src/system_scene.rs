@@ -2054,14 +2054,14 @@ fn parent_world(worlds: &BTreeMap<u32, Mat4>, session: &ProjectSession, id: u32)
         .unwrap_or(Mat4::IDENTITY)
 }
 
-/// A local matrix as a scene transform (XYZ Euler, uniform scale).
+/// A local matrix as a scene transform (XYZ Euler, per-axis scale).
 fn decompose(local: Mat4) -> axiom_scene::Transform {
     let (scale, rotation, translation) = local.to_scale_rotation_translation();
     let (x, y, z) = rotation.to_euler(glam::EulerRot::XYZ);
     axiom_scene::Transform {
         translation: translation.to_array(),
         rotation: [x, y, z],
-        scale: (scale.x + scale.y + scale.z) / 3.0,
+        scale: scale.to_array(),
     }
 }
 

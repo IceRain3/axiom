@@ -122,7 +122,7 @@ fn number(min: f32, max: f32) -> Value {
 fn clip_schema() -> Value {
     let v = json!({"type":"array","minItems":3,"maxItems":3,"items":number(-1e6,1e6)});
     let transform = object(
-        json!({"translation":v,"rotation":v,"scale":number(0.001,1000.0)}),
+        json!({"translation":v,"rotation":v,"scale":axiom_scene::scale_schema()}),
         &["translation", "rotation", "scale"],
     );
     let key = object(

@@ -41,8 +41,14 @@ fn transform_schema() -> Value {
     json!({"type": "object", "additionalProperties": false,
     "required": ["translation", "rotation", "scale"], "properties": {
         "translation": vector, "rotation": vector,
-        "scale": {"type": "number", "minimum": 0.001, "maximum": 1000}
+        "scale": scale_schema()
     }})
+}
+
+/// A scale per axis `[x, y, z]`, or one number for a uniform scale.
+pub fn scale_schema() -> Value {
+    let axis = json!({"type": "number", "minimum": 0.001, "maximum": 1000});
+    json!({"oneOf": [axis, {"type": "array", "minItems": 3, "maxItems": 3, "items": axis}]})
 }
 
 pub struct ScenePlugin;

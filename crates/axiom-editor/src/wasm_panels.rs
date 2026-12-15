@@ -1534,9 +1534,21 @@ fn field(ui: &mut egui::Ui, tree: &Ui, key: &PanelKey, events: &mut Vec<Event>, 
                 push(events, key, action, json!(current));
             }
         }
-        Ui::Checkbox { value, action, .. } => {
+        Ui::Checkbox {
+            value,
+            action,
+            text,
+        } => {
             let mut checked = *value;
-            if ui.checkbox(&mut checked, "").changed() {
+            // Inside a property the label column names the row, so the
+            // checkbox's own text becomes its tooltip.
+            let response = ui.checkbox(&mut checked, "");
+            let response = if text.is_empty() {
+                response
+            } else {
+                response.on_hover_text(text)
+            };
+            if response.changed() {
                 push(events, key, action, json!(checked));
             }
         }

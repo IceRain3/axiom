@@ -289,13 +289,10 @@ pub fn load(path: &Path, mesh_node: usize, animation_index: usize) -> Result<Imp
                     return Err(Error("duplicate scale channel".into()));
                 }
                 for (key, scale) in entry.track.keys.iter_mut().zip(values) {
-                    if scale.iter().any(|value| !(0.001..=1000.0).contains(value))
-                        || (scale[0] - scale[1]).abs() > 1e-5
-                        || (scale[0] - scale[2]).abs() > 1e-5
-                    {
-                        return Err(Error("nonuniform animated scale is unsupported".into()));
+                    if scale.iter().any(|value| !(0.001..=1000.0).contains(value)) {
+                        return Err(Error("animated scale must be within 0.001..1000".into()));
                     }
-                    key.transform.scale = scale[0];
+                    key.transform.scale = scale;
                 }
             }
             ReadOutputs::MorphTargetWeights(_) => {

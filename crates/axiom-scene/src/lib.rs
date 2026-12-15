@@ -10,11 +10,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Write};
 use std::path::{Component, Path};
 
-pub use commands::ScenePlugin;
+pub use commands::{scale_schema, ScenePlugin};
 
 pub const MAX_NODES: usize = 4096;
 const MAX_DEPTH: usize = 32;
 const MAX_BYTES: u64 = 4 * 1024 * 1024;
+
+/// The valid range of each scale axis.
+pub const SCALE_RANGE: std::ops::RangeInclusive<f32> = 0.001..=1000.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -22,8 +25,26 @@ pub struct Transform {
     pub translation: [f32; 3],
     /// Local XYZ Euler angles in radians.
     pub rotation: [f32; 3],
-    /// Positive uniform scale keeps composed transforms free of shear.
-    pub scale: f32,
+    /// Positive local scale per axis (Unity's localScale). Older files
+    /// store one number for a uniform scale; it still loads.
+    #[serde(deserialize_with = "scale_from_number_or_axes")]
+    pub scale: [f32; 3],
+}
+
+/// A scale written as `2` (uniform, older files) or `[x, y, z]`.
+fn scale_from_number_or_axes<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<[f32; 3], D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Scale {
+        Uniform(f32),
+        Axes([f32; 3]),
+    }
+    Ok(match Scale::deserialize(deserializer)? {
+        Scale::Uniform(value) => [value; 3],
+        Scale::Axes(axes) => axes,
+    })
 }
 
 impl Default for Transform {
@@ -31,12 +52,25 @@ impl Default for Transform {
         Self {
             translation: [0.0; 3],
             rotation: [0.0; 3],
-            scale: 1.0,
+            scale: [1.0; 3],
         }
     }
 }
 
 impl Transform {
+    /// One number for the scale, for sizes that cannot stretch per axis
+    /// (sphere radii, light ranges): the largest axis.
+    pub fn uniform_scale(&self) -> f32 {
+        self.scale[0].max(self.scale[1]).max(self.scale[2])
+    }
+
+    /// Whether every axis has the same scale.
+    pub fn is_uniform(&self) -> bool {
+        let [x, y, z] = self.scale;
+        let tolerance = 1.0e-5 * x.abs().max(1.0);
+        (x - y).abs() <= tolerance && (x - z).abs() <= tolerance
+    }
+
     pub fn matrix(&self) -> Result<Mat4> {
         if self
             .translation
@@ -46,13 +80,13 @@ impl Transform {
                 .rotation
                 .iter()
                 .any(|v| !v.is_finite() || v.abs() > 1e6)
-            || !(0.001..=1000.0).contains(&self.scale)
+            || self.scale.iter().any(|axis| !SCALE_RANGE.contains(axis))
         {
             return Err(Error("invalid local transform".into()));
         }
         let [x, y, z] = self.rotation;
         Ok(Mat4::from_scale_rotation_translation(
-            Vec3::splat(self.scale),
+            Vec3::from_array(self.scale),
             Quat::from_euler(EulerRot::XYZ, x, y, z),
             Vec3::from_array(self.translation),
         ))
@@ -162,10 +196,11 @@ impl Scene {
                     (matrices[parent_index] * local, depths[parent_index] + 1)
                 }
             };
-            let scale = matrix.x_axis.truncate().length();
+            let scales =
+                [matrix.x_axis, matrix.y_axis, matrix.z_axis].map(|axis| axis.truncate().length());
             if depth > MAX_DEPTH
                 || !matrix.is_finite()
-                || !(0.001..=1000.0).contains(&scale)
+                || !scales.iter().all(|scale| (0.001..=1000.0).contains(scale))
                 || matrix.w_axis.truncate().abs().max_element() > 1e6
             {
                 return Err(Error(
@@ -261,37 +296,29 @@ impl Scene {
             ));
         }
         let (scale, rotation, translation) = local.to_scale_rotation_translation();
-        let tolerance = 1.0e-4 * scale.x.abs().max(scale.y.abs()).max(scale.z.abs()).max(1.0);
         if !scale.is_finite()
             || scale.min_element() <= 0.0
-            || (scale.x - scale.y).abs() > tolerance
-            || (scale.x - scale.z).abs() > tolerance
-            || !(0.001..=1000.0).contains(&scale.x)
+            || !scale
+                .to_array()
+                .iter()
+                .all(|axis| SCALE_RANGE.contains(axis))
             || !rotation.is_finite()
             || !translation.is_finite()
         {
             return Err(Error(
-                "reparent requires a positive uniform local scale".into(),
+                "reparent requires a positive local scale within 0.001..1000".into(),
             ));
         }
         let (rx, ry, rz) = rotation.to_euler(EulerRot::XYZ);
+        // A rotated parent with a non-uniform scale shears its children;
+        // like Unity, the child keeps the closest position, rotation and
+        // per-axis scale (exact whenever there is no shear).
         let transform = Transform {
             translation: translation.to_array(),
             rotation: [rx, ry, rz],
-            scale: scale.x,
+            scale: scale.to_array(),
         };
-        let reconstructed = transform.matrix()?;
-        let expected = local.to_cols_array();
-        let actual = reconstructed.to_cols_array();
-        if expected
-            .iter()
-            .zip(actual)
-            .any(|(a, b)| (a - b).abs() > 2.0e-4 * a.abs().max(1.0))
-        {
-            return Err(Error(
-                "reparent cannot represent the resulting local transform".into(),
-            ));
-        }
+        transform.matrix()?;
 
         let mut document = self.document.clone();
         let mut children = BTreeMap::<Option<u32>, Vec<u32>>::new();
@@ -387,7 +414,7 @@ mod tests {
     fn document() -> Document {
         let mut root = node(1, None);
         root.transform.translation = [10.0, 0.0, 0.0];
-        root.transform.scale = 2.0;
+        root.transform.scale = [2.0; 3];
         let mut child = node(2, Some(1));
         child.transform.translation = [1.0, 0.0, 0.0];
         Document {
@@ -402,19 +429,19 @@ mod tests {
         a.transform = Transform {
             translation: [8.0, 1.0, -2.0],
             rotation: [0.2, 0.7, -0.1],
-            scale: 2.0,
+            scale: [2.0; 3],
         };
         let mut b = node(2, None);
         b.transform = Transform {
             translation: [-3.0, 4.0, 2.0],
             rotation: [-0.4, 0.1, 0.8],
-            scale: 0.5,
+            scale: [0.5; 3],
         };
         let mut child = node(3, Some(1));
         child.transform = Transform {
             translation: [1.0, 2.0, 3.0],
             rotation: [0.4, -0.3, 0.2],
-            scale: 1.25,
+            scale: [1.25; 3],
         };
         let mut leaf = node(4, Some(3));
         leaf.transform.translation = [-2.0, 0.5, 1.0];
@@ -481,6 +508,42 @@ mod tests {
     }
 
     #[test]
+    fn scale_is_per_axis_and_old_uniform_files_load() {
+        let old: Transform =
+            serde_json::from_str(r#"{"translation":[0,0,0],"rotation":[0,0,0],"scale":2}"#)
+                .unwrap();
+        assert_eq!(old.scale, [2.0; 3]);
+        assert!(old.is_uniform());
+        let new: Transform =
+            serde_json::from_str(r#"{"translation":[0,0,0],"rotation":[0,0,0],"scale":[1,2,3]}"#)
+                .unwrap();
+        assert_eq!(new.scale, [1.0, 2.0, 3.0]);
+        assert!(!new.is_uniform());
+        assert_eq!(new.uniform_scale(), 3.0);
+        assert_eq!(
+            serde_json::to_value(new).unwrap()["scale"],
+            serde_json::json!([1.0, 2.0, 3.0])
+        );
+        let matrix = new.matrix().unwrap();
+        assert_eq!(matrix.transform_point3(Vec3::ONE), Vec3::new(1.0, 2.0, 3.0));
+        let mut bad = new;
+        bad.scale[1] = 0.0;
+        assert!(bad.matrix().is_err());
+
+        // A child keeps its world pose under a stretched parent.
+        let mut doc = document();
+        doc.nodes[0].transform.scale = [2.0, 1.0, 4.0];
+        doc.nodes[1].parent = None;
+        doc.nodes[1].transform.translation = [12.0, 3.0, 8.0];
+        let mut scene = Scene::new(doc).unwrap();
+        scene.reparent_preserving_world(2, Some(1)).unwrap();
+        let world = scene.world_matrix(2).unwrap().w_axis;
+        assert!((world.truncate() - Vec3::new(12.0, 3.0, 8.0)).length() < 1e-4);
+        let local = scene.document().nodes[1].transform;
+        assert!((local.scale[0] - 0.5).abs() < 1e-5 && (local.scale[2] - 0.25).abs() < 1e-5);
+    }
+
+    #[test]
     fn parent_transform_propagates() {
         let mut scene = Scene::new(document()).unwrap();
         assert_eq!(scene.world_matrix(2).unwrap().w_axis.x, 12.0);
@@ -512,7 +575,7 @@ mod tests {
             .set_transform(
                 1,
                 Transform {
-                    scale: 0.0,
+                    scale: [0.0; 3],
                     ..Transform::default()
                 }
             )

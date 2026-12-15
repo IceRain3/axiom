@@ -38,7 +38,7 @@
                   0.5,
                   0
                 ],
-                "scale": 1
+                "scale": [1, 1, 1]
               },
               "camera": null,
               "collider": null,

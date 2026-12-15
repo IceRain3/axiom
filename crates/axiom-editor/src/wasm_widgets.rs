@@ -1381,9 +1381,13 @@ fn fixed_width(child: &Ui) -> Option<f32> {
     }
 }
 
+/// Width of a checkbox at the end of a property's label column.
+const LEADING: f32 = 26.0;
+
 /// `Ui::Property`: label column (none when the text is empty), then the
 /// value widgets: icons, checkboxes and small menus keep their size, the
-/// others share the rest of the row.
+/// others share the rest of the row. A leading checkbox of a labelled row
+/// sits at the end of the label column (Unity's scale lock).
 pub(crate) fn property(
     ui: &mut egui::Ui,
     text: &str,
@@ -1398,15 +1402,30 @@ pub(crate) fn property(
     ui.horizontal(|ui| {
         // Narrow fields may be smaller than egui's default minimum.
         ui.spacing_mut().interact_size.x = 16.0;
+        let leading = match children.first() {
+            Some(checkbox @ Ui::Checkbox { .. }) if label > 40.0 => Some(checkbox),
+            _ => None,
+        };
+        let children = if leading.is_some() {
+            &children[1..]
+        } else {
+            children
+        };
         if label > 0.0 {
-            let (rect, response) = ui.allocate_exact_size(Vec2::new(label, 20.0), Sense::hover());
+            let text_width = if leading.is_some() {
+                label - LEADING
+            } else {
+                label
+            };
+            let (rect, response) =
+                ui.allocate_exact_size(Vec2::new(text_width, 20.0), Sense::hover());
             let font = egui::FontId::proportional(13.0);
             let full = ui
                 .painter()
                 .layout_no_wrap(text.to_owned(), font.clone(), Color32::WHITE)
                 .size()
                 .x;
-            if full > label - 2.0 {
+            if full > text_width - 2.0 {
                 response.on_hover_text(text);
             }
             ui.painter().with_clip_rect(rect).text(
@@ -1416,6 +1435,18 @@ pub(crate) fn property(
                 font,
                 ui.visuals().text_color(),
             );
+            if let Some(checkbox) = leading {
+                // Takes the rest of the label column, like the gap it replaces.
+                let width = LEADING - ui.spacing().item_spacing.x;
+                ui.allocate_ui_with_layout(
+                    Vec2::new(width, 20.0),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        ui.set_width(width);
+                        field(ui, checkbox);
+                    },
+                );
+            }
         }
         let children = &children[..children.len().min(16)];
         let spacing = ui.spacing().item_spacing.x;

@@ -74,6 +74,26 @@ pub(super) fn confirm_discard(parent: Option<&Window>) -> bool {
     dialog.show() == MessageDialogResult::Yes
 }
 
+/// Closing with unsaved changes: Some(true) save first, Some(false) quit
+/// without saving, None cancel.
+pub(super) fn save_before_exit(scene: &str, parent: Option<&Window>) -> Option<bool> {
+    let mut dialog = MessageDialog::new()
+        .set_level(MessageLevel::Warning)
+        .set_title("Сохранить изменения?")
+        .set_description(format!(
+            "В сцене «{scene}» есть несохранённые изменения. Сохранить их перед выходом?"
+        ))
+        .set_buttons(MessageButtons::YesNoCancel);
+    if let Some(parent) = parent {
+        dialog = dialog.set_parent(parent);
+    }
+    match dialog.show() {
+        MessageDialogResult::Yes => Some(true),
+        MessageDialogResult::No => Some(false),
+        _ => None,
+    }
+}
+
 /// Show why a project action failed.
 pub(super) fn error(text: &str, parent: Option<&Window>) {
     let mut dialog = MessageDialog::new()

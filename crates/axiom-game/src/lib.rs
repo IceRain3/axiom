@@ -992,9 +992,13 @@ impl Game {
         };
         let mut matrix = base.unwrap_or(object.matrix);
         if body.angular.is_some() {
-            let scale = matrix.x_axis.truncate().length();
+            let scale = Vec3::new(
+                matrix.x_axis.truncate().length(),
+                matrix.y_axis.truncate().length(),
+                matrix.z_axis.truncate().length(),
+            );
             matrix = Mat4::from_scale_rotation_translation(
-                Vec3::splat(scale),
+                scale,
                 body.orientation(),
                 Vec3::from_array(body.position),
             );
@@ -1163,7 +1167,7 @@ impl Game {
                         );
                     } else if body.angular.is_some() {
                         matrix = Mat4::from_scale_rotation_translation(
-                            Vec3::splat(visual.transform.scale),
+                            Vec3::from_array(visual.transform.scale),
                             body.orientation(),
                             Vec3::from_array(body.position),
                         );

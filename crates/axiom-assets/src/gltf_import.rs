@@ -182,7 +182,7 @@ pub fn native_transform(node: &gltf::Node<'_>) -> Result<Transform> {
     let native = Transform {
         translation: translation.to_array(),
         rotation: [x, y, z],
-        scale: scale.x,
+        scale: scale.to_array(),
     };
     let reconstructed = native.matrix()?;
     if source
@@ -192,7 +192,7 @@ pub fn native_transform(node: &gltf::Node<'_>) -> Result<Transform> {
         .any(|(a, b)| (a - b).abs() > 1e-4 * a.abs().max(1.0))
     {
         return Err(error(format!(
-            "node {} has nonuniform scale or shear; apply scale in Blender",
+            "node {} has shear; apply scale in Blender",
             node.index()
         )));
     }
@@ -894,18 +894,18 @@ pub(crate) fn reencode_png(bytes: &[u8]) -> Result<Vec<u8>> {
     Ok(png)
 }
 
-/// A native transform (uniform scale) for `local`, and the remainder it
-/// cannot hold — nonuniform scale, shear or mirroring — to bake into
-/// meshes (`None` when exact).
+/// A native transform (per-axis scale) for `local`, and the remainder it
+/// cannot hold — shear or mirroring — to bake into meshes (`None` when
+/// exact).
 pub(crate) fn split_transform(local: &Mat4) -> Result<(Transform, Option<Mat4>)> {
     let (scale, rotation, translation) = local.to_scale_rotation_translation();
     let (x, y, z) = rotation.to_euler(EulerRot::XYZ);
     let uniform = Transform {
         translation: translation.to_array(),
         rotation: [x, y, z],
-        scale: scale.x,
+        scale: scale.to_array(),
     };
-    if scale.x > 0.0 {
+    if scale.min_element() > 0.0 {
         if let Ok(matrix) = uniform.matrix() {
             let exact = local
                 .to_cols_array()
@@ -918,7 +918,7 @@ pub(crate) fn split_transform(local: &Mat4) -> Result<(Transform, Option<Mat4>)>
         }
     }
     let native = Transform {
-        scale: 1.0,
+        scale: [1.0; 3],
         ..uniform
     };
     let residual = native.matrix()?.inverse() * *local;
@@ -1384,7 +1384,7 @@ mod tests {
     }
 
     #[test]
-    fn converts_glb_and_rejects_nonuniform_scale() {
+    fn converts_glb_and_keeps_nonuniform_scale() {
         let raw = fs::read(DEMO).unwrap();
         let mut doc: serde_json::Value = serde_json::from_slice(&raw).unwrap();
         let uri = doc["buffers"][0]["uri"].as_str().unwrap();
@@ -1418,10 +1418,10 @@ mod tests {
         let baked = convert(&bad);
         fs::remove_dir_all(&target).unwrap();
         assert_eq!(result.unwrap().report.asset_bundles, 2);
-        // Nonuniform scale is baked into a separate copy of the mesh.
-        let baked = baked.unwrap();
-        assert_eq!(baked.report.asset_bundles, 3);
-        assert!(baked.report.warnings.iter().any(|w| w.contains("baked")));
+        // A per-axis scale is kept on the node, not baked into a mesh copy.
+        let kept = baked.unwrap();
+        assert_eq!(kept.report.asset_bundles, 2);
+        assert!(!kept.report.warnings.iter().any(|w| w.contains("baked")));
     }
 
     #[test]

@@ -2140,7 +2140,7 @@ mod tests {
         let transform = Transform {
             translation: [1.0, 2.0, 3.0],
             rotation: [0.0, 0.5, 0.0],
-            scale: 2.0,
+            scale: [2.0; 3],
         };
         session.edit_node(id, "Edited".into(), transform).unwrap();
         let revision = session.revision();
@@ -2150,7 +2150,7 @@ mod tests {
                 id,
                 "Invalid".into(),
                 Transform {
-                    scale: 0.0,
+                    scale: [0.0; 3],
                     ..transform
                 }
             )
@@ -2360,7 +2360,7 @@ mod tests {
                 Transform {
                     translation: [7.0, 1.0, 0.0],
                     rotation: [0.0, 0.4, 0.0],
-                    scale: 2.0,
+                    scale: [2.0; 3],
                 },
             )
             .unwrap();
@@ -2371,7 +2371,7 @@ mod tests {
                 Transform {
                     translation: [-3.0, 0.0, 2.0],
                     rotation: [0.0, -0.6, 0.0],
-                    scale: 0.5,
+                    scale: [0.5; 3],
                 },
             )
             .unwrap();
@@ -2382,7 +2382,7 @@ mod tests {
                 Transform {
                     translation: [1.0, 2.0, 3.0],
                     rotation: [0.2, 0.0, 0.1],
-                    scale: 1.25,
+                    scale: [1.25; 3],
                 },
             )
             .unwrap();
@@ -2865,7 +2865,7 @@ mod tests {
             .unwrap()
             .clone();
         let mut moved = child.transform;
-        moved.scale = 0.5;
+        moved.scale = [0.5; 3];
         session
             .edit_node(child.id, child.name.clone(), moved)
             .unwrap();
@@ -2880,7 +2880,7 @@ mod tests {
                 .find(|node| node.parent == Some(parent))
                 .unwrap()
                 .transform
-                .scale
+                .scale[0]
         };
         assert_eq!(scale_of(&session, body), 0.5);
         assert_eq!(prefabs::info(&session, body)["instance"]["modified"], false);
@@ -2904,7 +2904,7 @@ mod tests {
             .unwrap()
             .clone();
         let mut grown = child.transform;
-        grown.scale = 2.0;
+        grown.scale = [2.0; 3];
         session
             .edit_node(child.id, child.name.clone(), grown)
             .unwrap();

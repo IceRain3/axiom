@@ -155,10 +155,6 @@ struct Menu {
     pending_dialog: Option<FileMode>,
     /// Ctrl+S was requested this frame.
     pending_save: bool,
-    /// The person asked to close with unsaved changes.
-    confirm_exit: bool,
-    /// Close the editor after this frame.
-    exit_now: bool,
     /// Last status mirrored to the console.
     logged_status: String,
     /// Newest console entry shown in the status bar.
@@ -185,8 +181,6 @@ impl Default for Menu {
         Self {
             pending_dialog: None,
             pending_save: false,
-            confirm_exit: false,
-            exit_now: false,
             logged_status: String::new(),
             status_seq: 0,
             save_then_exit: false,
@@ -397,7 +391,6 @@ impl Menu {
         self.delete_confirmation(ctx, session);
         self.file_delete_confirmation(ctx, session);
         self.open_confirmation(ctx);
-        self.exit_confirmation(ctx, session);
     }
 
     fn file_delete_confirmation(&mut self, ctx: &egui::Context, session: &mut ProjectSession) {
@@ -665,52 +658,6 @@ impl Menu {
         };
         if let Some(command) = command {
             self.play(session, canvas, panels, command);
-        }
-    }
-
-    /// "Save changes?" when closing with unsaved changes.
-    fn exit_confirmation(&mut self, ctx: &egui::Context, session: &ProjectSession) {
-        if !self.confirm_exit {
-            return;
-        }
-        let name = session
-            .path()
-            .and_then(|path| path.file_name())
-            .map_or_else(
-                || "Новая сцена".into(),
-                |name| name.to_string_lossy().into_owned(),
-            );
-        let dialog = egui::Modal::new(egui::Id::new("confirm_exit")).show(ctx, |ui| {
-            ui.set_max_width(420.0);
-            ui.heading("Сохранить изменения?");
-            ui.label(format!("В сцене «{name}» есть несохранённые изменения."));
-            ui.horizontal(|ui| {
-                if ui.button("Сохранить").clicked() {
-                    Some(1)
-                } else if ui.button("Не сохранять").clicked() {
-                    Some(2)
-                } else if ui.button("Отмена").clicked() {
-                    Some(0)
-                } else {
-                    None
-                }
-            })
-            .inner
-        });
-        let choice = dialog.inner.or_else(|| dialog.should_close().then_some(0));
-        match choice {
-            Some(1) => {
-                self.confirm_exit = false;
-                self.pending_save = true;
-                self.exit_now = false;
-                self.save_then_exit = true;
-            }
-            Some(2) => {
-                self.confirm_exit = false;
-                self.exit_now = true;
-            }
-            Some(_) => self.confirm_exit = false,
-            None => {}
         }
     }
 
@@ -2179,10 +2126,31 @@ impl ApplicationHandler<UiEvent> for Desktop<'_> {
                     .services()
                     .get::<ProjectSession>()
                     .is_some_and(ProjectSession::is_dirty);
-                if dirty && !self.ui.exit_now {
-                    self.ui.confirm_exit = true;
-                    self.redraw_authoring();
-                    return;
+                if dirty {
+                    // A system dialog owned by the editor window, so it is
+                    // always on top of it.
+                    let parent = self.main_window.as_ref().map(|main| main.window.clone());
+                    let scene = self
+                        .app
+                        .engine()
+                        .services()
+                        .get::<ProjectSession>()
+                        .and_then(|session| session.path())
+                        .and_then(|path| path.file_name())
+                        .map_or_else(
+                            || "Новая сцена".into(),
+                            |name| name.to_string_lossy().into_owned(),
+                        );
+                    match dialogs::save_before_exit(&scene, parent.as_deref()) {
+                        Some(true) => {
+                            self.ui.pending_save = true;
+                            self.ui.save_then_exit = true;
+                            self.redraw_authoring();
+                            return;
+                        }
+                        Some(false) => {}
+                        None => return,
+                    }
                 }
                 self.object_window = None;
                 self.settings_window = None;
@@ -2218,13 +2186,6 @@ impl ApplicationHandler<UiEvent> for Desktop<'_> {
         }
         if matches!(event, WindowEvent::RedrawRequested) {
             let result = self.draw(settings, object);
-            if std::mem::take(&mut self.ui.exit_now) {
-                self.object_window = None;
-                self.settings_window = None;
-                self.tool_windows.clear();
-                event_loop.exit();
-                return;
-            }
             if let Err(error) = result {
                 if object {
                     self.object_catalog = None;

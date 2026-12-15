@@ -98,7 +98,7 @@ mod tests {
             pose.document().nodes[2].transform.translation,
             [-3.0, 2.0, 0.0]
         );
-        assert_eq!(pose.document().nodes[3].transform.scale, 0.75);
+        assert_eq!(pose.document().nodes[3].transform.scale, [0.75; 3]);
         assert_eq!(scene.document(), &base);
         assert_eq!(player.time(), 0.0);
         assert!(!player.playing());
@@ -120,7 +120,7 @@ mod tests {
             4,
             Transform {
                 translation: [0.0, 1.0, 0.0],
-                scale: 3.0,
+                scale: [3.0; 3],
                 ..Default::default()
             },
         );
@@ -129,7 +129,7 @@ mod tests {
             pose.document().nodes[2].transform.translation,
             [-3.0, 3.0, 0.0]
         );
-        assert_eq!(pose.document().nodes[3].transform.scale, 2.0);
+        assert_eq!(pose.document().nodes[3].transform.scale, [2.0; 3]);
         assert_eq!(pose.document().nodes[1], scene.document().nodes[1]);
     }
 
@@ -188,7 +188,7 @@ mod tests {
         })
         .unwrap();
         let scale = Transform {
-            scale: 100.0,
+            scale: [100.0; 3],
             ..Default::default()
         };
         let a = constant(&scene, 1, scale);

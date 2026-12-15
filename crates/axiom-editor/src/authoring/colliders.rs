@@ -34,8 +34,12 @@ pub(crate) fn fit(session: &ProjectSession, spec: &mut BodySpec) -> Result<()> {
             radius = radius.max(point.length());
         }
     } else {
-        extents = Vec3::splat(matrix.x_axis.truncate().length() * 0.5);
-        radius = extents.x;
+        extents = Vec3::new(
+            matrix.x_axis.truncate().length(),
+            matrix.y_axis.truncate().length(),
+            matrix.z_axis.truncate().length(),
+        ) * 0.5;
+        radius = extents.max_element();
     }
     spec.half_extents = match spec.shape {
         ColliderShape::Box => extents.max(Vec3::splat(0.005)).to_array(),

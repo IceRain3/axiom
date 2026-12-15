@@ -278,7 +278,10 @@ fn interpolate(a: Transform, b: Transform, t: f32) -> Transform {
             .lerp(Vec3::from_array(b.translation), t)
             .to_array(),
         rotation: [x, y, z],
-        scale: (a.scale + (b.scale - a.scale) * t).clamp(0.001, 1000.0),
+        scale: Vec3::from_array(a.scale)
+            .lerp(Vec3::from_array(b.scale), t)
+            .clamp(Vec3::splat(0.001), Vec3::splat(1000.0))
+            .to_array(),
     }
 }
 
@@ -304,7 +307,7 @@ mod tests {
                         time: 2.0,
                         transform: Transform {
                             translation: [4.0, 0.0, 0.0],
-                            scale: 2.0,
+                            scale: [2.0; 3],
                             ..Default::default()
                         },
                     },
@@ -343,7 +346,7 @@ mod tests {
         let mut player = Player::new(clip, &scene).unwrap();
         player.seek(1.0).unwrap();
         let pose = player.pose(&scene).unwrap();
-        assert_eq!(pose.document().nodes[0].transform.scale, 1.5);
+        assert_eq!(pose.document().nodes[0].transform.scale, [1.5; 3]);
         assert_eq!(pose.world_matrix(2).unwrap().w_axis.x, 3.5);
         assert_eq!(scene.world_matrix(2).unwrap().w_axis.x, 1.0);
     }

@@ -128,12 +128,16 @@ pub enum Mode {
 }
 
 /// Move uses parent-local coordinates; Rotate edits the selected local Euler
-/// component; Scale remains uniform, matching the authoring scene format.
+/// component; Scale changes every axis together (uniform).
 pub fn adjust(mut transform: Transform, mode: Mode, axis: usize, delta: f32) -> Transform {
     match mode {
         Mode::Move => transform.translation[axis] += delta,
         Mode::Rotate => transform.rotation[axis] += delta,
-        Mode::Scale => transform.scale = (transform.scale * delta.exp()).clamp(0.001, 1000.0),
+        Mode::Scale => {
+            transform.scale = transform
+                .scale
+                .map(|scale| (scale * delta.exp()).clamp(0.001, 1000.0))
+        }
     }
     transform
 }
@@ -184,6 +188,6 @@ mod tests {
         assert_eq!(rotated.rotation, [0.0, 0.5, 0.0]);
         assert_eq!(rotated.translation, moved.translation);
         let scaled = adjust(rotated, Mode::Scale, 0, 2.0_f32.ln());
-        assert!((scaled.scale - 2.0).abs() < 1e-6);
+        assert!(scaled.scale.iter().all(|axis| (axis - 2.0).abs() < 1e-6));
     }
 }
