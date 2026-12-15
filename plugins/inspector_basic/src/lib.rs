@@ -33,17 +33,28 @@ fn scale_of(transform: &Value) -> [f64; 3] {
     }
 }
 
+/// A scale axis within 0.001..1000 in magnitude, keeping its sign (a
+/// negative scale mirrors, as in Unity).
+fn clamp_scale(value: f64) -> f64 {
+    let magnitude = value.abs().clamp(0.001, 1000.0);
+    if value < 0.0 {
+        -magnitude
+    } else {
+        magnitude
+    }
+}
+
 /// Set one scale axis to `value`; with `lock` the other axes change by the
 /// same factor (as Unity does with Constrain Proportions).
 fn scaled(scale: [f64; 3], axis: usize, value: f64, lock: bool) -> [f64; 3] {
-    let value = value.clamp(0.001, 1000.0);
+    let value = clamp_scale(value);
     if !lock {
         let mut scale = scale;
         scale[axis] = value;
         return scale;
     }
-    let factor = value / scale[axis].max(0.001);
-    let mut result = scale.map(|axis| (axis * factor).clamp(0.001, 1000.0));
+    let factor = value / clamp_scale(scale[axis]);
+    let mut result = scale.map(|axis| clamp_scale(axis * factor));
     result[axis] = value;
     result
 }
@@ -687,7 +698,7 @@ fn event(event: UiEvent, lock: bool) -> PluginResult<()> {
             let id = parse_id(id)?;
             let mut transform = object(id)?["transform"].clone();
             let scale = match value.as_f64() {
-                Some(number) => [number.clamp(0.001, 1000.0); 3],
+                Some(number) => [clamp_scale(number); 3],
                 None => {
                     let (axis, number) = axis_value(value)?;
                     scaled(scale_of(&transform), axis, number, lock)
@@ -805,6 +816,9 @@ mod tests {
         assert_eq!(scaled([1.0, 2.0, 4.0], 1, 4.0, false), [1.0, 4.0, 4.0]);
         assert_eq!(scaled([1.0, 2.0, 4.0], 1, 4.0, true), [2.0, 4.0, 8.0]);
         assert_eq!(scaled([1.0, 1.0, 1.0], 0, 0.0, false)[0], 0.001);
+        // Negative scale mirrors; the lock carries the sign to all axes.
+        assert_eq!(scaled([1.0, 2.0, 1.0], 0, -1.0, false), [-1.0, 2.0, 1.0]);
+        assert_eq!(scaled([1.0, 2.0, 1.0], 0, -2.0, true), [-2.0, -4.0, -2.0]);
         assert_eq!(scale_of(&json!({"scale": 2.0})), [2.0; 3]);
         assert_eq!(
             scale_of(&json!({"scale": [1.0, 2.0, 3.0]})),

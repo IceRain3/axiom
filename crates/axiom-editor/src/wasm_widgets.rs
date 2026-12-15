@@ -1478,7 +1478,99 @@ pub(crate) fn property(
 
 /// `Ui::Vector`: X/Y/Z(/W) fields with coloured axis labels.
 /// A drag value that shows "—" while the selected objects differ.
+/// Typed into a number field: a decimal comma or point (`1,7`, `,7`),
+/// and arithmetic with + - * / and brackets (`1-0,5`, `2*(3+1)`), as in
+/// Unity's fields.
+pub(crate) fn parse_number(text: &str) -> Option<f64> {
+    struct Parser<'a> {
+        chars: std::iter::Peekable<std::str::Chars<'a>>,
+        depth: u32,
+    }
+    impl Parser<'_> {
+        fn skip(&mut self) {
+            while self.chars.next_if(|c| c.is_whitespace()).is_some() {}
+        }
+        fn peek(&mut self) -> Option<char> {
+            self.skip();
+            self.chars.peek().copied()
+        }
+        fn expression(&mut self) -> Option<f64> {
+            let mut value = self.term()?;
+            while let Some(op @ ('+' | '-')) = self.peek() {
+                self.chars.next();
+                let right = self.term()?;
+                value = if op == '+' {
+                    value + right
+                } else {
+                    value - right
+                };
+            }
+            Some(value)
+        }
+        fn term(&mut self) -> Option<f64> {
+            let mut value = self.factor()?;
+            while let Some(op @ ('*' | '/')) = self.peek() {
+                self.chars.next();
+                let right = self.factor()?;
+                value = if op == '*' {
+                    value * right
+                } else {
+                    value / right
+                };
+            }
+            Some(value)
+        }
+        fn factor(&mut self) -> Option<f64> {
+            match self.peek()? {
+                '-' => {
+                    self.chars.next();
+                    Some(-self.factor()?)
+                }
+                '+' => {
+                    self.chars.next();
+                    self.factor()
+                }
+                '(' => {
+                    self.depth += 1;
+                    if self.depth > 32 {
+                        return None;
+                    }
+                    self.chars.next();
+                    let value = self.expression()?;
+                    (self.peek()? == ')').then_some(())?;
+                    self.chars.next();
+                    self.depth -= 1;
+                    Some(value)
+                }
+                _ => {
+                    let mut number = String::new();
+                    while let Some(c) = self
+                        .chars
+                        .next_if(|c| c.is_ascii_digit() || matches!(c, '.' | ',' | 'e' | 'E'))
+                    {
+                        number.push(if c == ',' { '.' } else { c });
+                    }
+                    if number.starts_with('.') {
+                        number.insert(0, '0');
+                    }
+                    number.parse().ok()
+                }
+            }
+        }
+    }
+    if text.len() > 256 {
+        return None;
+    }
+    let mut parser = Parser {
+        chars: text.chars().peekable(),
+        depth: 0,
+    };
+    let value = parser.expression()?;
+    (parser.peek().is_none() && value.is_finite()).then_some(value)
+}
+
 pub(crate) fn mixed_drag(drag: egui::DragValue<'_>, mixed: bool) -> egui::DragValue<'_> {
+    let drag = drag.custom_parser(parse_number);
     if mixed {
         drag.custom_formatter(|_, _| "—".to_owned())
     } else {
@@ -2567,6 +2659,33 @@ pub(crate) fn assets(ui: &mut egui::Ui, assets: &Assets, key: &PanelKey, events:
     }
     ui.data_mut(|data| data.insert_temp(id, state));
     paint_drag_preview(ui.ctx());
+}
+
+#[cfg(test)]
+mod number_tests {
+    use super::parse_number;
+
+    #[test]
+    fn number_fields_take_commas_and_arithmetic() {
+        for (text, value) in [
+            ("1.7", 1.7),
+            ("1,7", 1.7),
+            (",7", 0.7),
+            (".7", 0.7),
+            ("-,5", -0.5),
+            ("1-0.5", 0.5),
+            ("1-0,5", 0.5),
+            (" 2 * (3 + 1) ", 8.0),
+            ("-2", -2.0),
+            ("10/4", 2.5),
+            ("1e2", 100.0),
+        ] {
+            assert_eq!(parse_number(text), Some(value), "{text}");
+        }
+        for text in ["", "abc", "1+", "(1", "1/0", "1,2,3"] {
+            assert_eq!(parse_number(text), None, "{text}");
+        }
+    }
 }
 
 #[cfg(test)]

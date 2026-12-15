@@ -289,8 +289,10 @@ pub fn load(path: &Path, mesh_node: usize, animation_index: usize) -> Result<Imp
                     return Err(Error("duplicate scale channel".into()));
                 }
                 for (key, scale) in entry.track.keys.iter_mut().zip(values) {
-                    if scale.iter().any(|value| !(0.001..=1000.0).contains(value)) {
-                        return Err(Error("animated scale must be within 0.001..1000".into()));
+                    if !scale.iter().all(|value| axiom_scene::valid_scale(*value)) {
+                        return Err(Error(
+                            "animated scale must be within 0.001..1000 in magnitude".into(),
+                        ));
                     }
                     key.transform.scale = scale;
                 }

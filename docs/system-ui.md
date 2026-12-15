@@ -13,12 +13,13 @@ Unity-style editing of the open scene:
 | Tools: Hand, Move, Rotate, Scale | toolbar or **Q W E R** (pointer over the view) |
 | Select / deselect | left click on an object / on empty space; right click opens the object menu |
 | Multi-select | **Ctrl**+click toggles an object, **Shift**+click adds it; every selected object is outlined, and the gizmo of the last one moves, rotates or scales them all together |
+| Number fields | type `1,7` or `1.7`, `,7`, and arithmetic such as `1-0,5` or `2*(3+1)`; drag to change |
 | Hierarchy | The scene row on top (name, `*` while unsaved, ⋮ menu) — drag an object onto it to move it to the scene root; **+** and the search field above it (matching objects listed flat); **F2** or **ПКМ → Переименовать** renames in place; prefab instances and their children are blue |
 | Add an object | **ПКМ → Добавить объект** (or **+**) in the Scene or Hierarchy: a window with categories (Пустой, 3D, 2D, Свет, Аудио, Эффекты, Камера), icon cards and search; click creates, Esc closes. The window's content is the `object_catalog` WASM plugin (`object_catalog_view` role); without it the built-in catalog is shown (Enter creates the first match there) |
 | Duplicate / copy / paste | **Ctrl+D**, **Ctrl+C**, **Ctrl+X**, **Ctrl+V**, **Ctrl+Shift+V** (as child), **Ctrl+A** — from the `edit_tools` WASM plugin |
 | Move | drag an axis arrow, a plane square (two axes) or the centre ring (screen plane) |
 | Rotate | drag an axis ring or the outer view ring; the far half of a ring is dimmed |
-| Scale | drag an axis cube to stretch that axis, or the centre cube to scale all three. In the Inspector, **Масштаб** has X, Y and Z fields; the checkbox before them (Unity's Constrain Proportions) changes all three by the same factor when one is edited, and is remembered |
+| Scale | drag an axis cube to stretch that axis, or the centre cube to scale all three. Dragging an axis through the centre, or typing a negative value, mirrors it. In the Inspector, **Масштаб** has X, Y and Z fields; the checkbox before them (Unity's Constrain Proportions) changes all three by the same factor when one is edited, and is remembered |
 | Snapping | **Привязка** toggle, or hold **Ctrl** while dragging: 0.25 units, 15°, 0.1 |
 | Gizmo axes | **🌐 Global / Local** or **X** |
 | Look around / fly | hold the right button and move; **W A S D**, **Q E** down/up, **Shift** faster |
@@ -59,7 +60,7 @@ A **project** is a folder whose `assets/` subfolder is the resource root (a fold
 | Pause / Step one frame | **⏸** / **⏭**, or **Ctrl+Shift+P** / **Ctrl+Alt+P** |
 | Show a tab | **Окно** menu or its shortcut |
 
-- The window title shows the project, the scene name and `*` while there are unsaved changes. Closing the window with unsaved changes asks in a system dialog owned by the editor window (**Да** saves, **Нет** quits without saving, **Отмена** stays); opening another scene asks **Сохранить / Не сохранять / Отмена**. Saving writes a temporary file next to the scene and replaces it, so a failed save never leaves a half-written file.
+- The window title shows the project, the scene name and `*` while there are unsaved changes. Closing the window with unsaved changes asks in a system dialog owned by the editor window (**Да** saves, **Нет** quits without saving, **Отмена** stays). System dialogs run without freezing the editor, which shows «Ответьте в системном окне» until they are answered; opening another scene asks **Сохранить / Не сохранять / Отмена**. Saving writes a temporary file next to the scene and replaces it, so a failed save never leaves a half-written file.
 - The **Game** tab (next to Scene) shows the game through the main camera (or the project's default view); the camera follows its object and parents while playing. Play switches to it and gives it input; **Esc** releases input. Saving is refused while playing.
 - Scene and Game are separate views rendered into textures on one GPU device: put them side by side and the Scene view stays a free editor camera over the running game (navigation and selection; the gizmo is hidden because edits made during play are reverted). The game advances once per editor frame whichever tabs are visible.
 - Every tab — Scene, Game, Hierarchy, Inspector, Project, Console — can live in its own OS window: drag its tab out of the editor or use **Открыть в отдельном окне** in the tab's context menu; drag the window's title strip back into the editor or close the window to dock it again. **Окно** brings a detached tab's window to the front.

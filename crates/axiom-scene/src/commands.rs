@@ -45,9 +45,11 @@ fn transform_schema() -> Value {
     }})
 }
 
-/// A scale per axis `[x, y, z]`, or one number for a uniform scale.
+/// A scale per axis `[x, y, z]`, or one number for a uniform scale
+/// (validated further by `Transform::matrix`).
 pub fn scale_schema() -> Value {
-    let axis = json!({"type": "number", "minimum": 0.001, "maximum": 1000});
+    // Each axis is 0.001..1000 in magnitude; a negative axis mirrors.
+    let axis = json!({"type": "number", "minimum": -1000, "maximum": 1000});
     json!({"oneOf": [axis, {"type": "array", "minItems": 3, "maxItems": 3, "items": axis}]})
 }
 

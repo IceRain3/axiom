@@ -16,8 +16,28 @@ pub const MAX_NODES: usize = 4096;
 const MAX_DEPTH: usize = 32;
 const MAX_BYTES: u64 = 4 * 1024 * 1024;
 
-/// The valid range of each scale axis.
+/// The valid magnitude of each scale axis; a negative axis mirrors.
 pub const SCALE_RANGE: std::ops::RangeInclusive<f32> = 0.001..=1000.0;
+
+/// Whether a scale axis is valid: finite, not near zero, at most 1000 in
+/// magnitude (negative values mirror, as in Unity).
+pub fn valid_scale(axis: f32) -> bool {
+    SCALE_RANGE.contains(&axis.abs())
+}
+
+/// Clamp a scale axis into the valid range, keeping its sign (zero becomes
+/// the smallest positive scale).
+pub fn clamp_scale(axis: f32) -> f32 {
+    if !axis.is_finite() {
+        return 1.0;
+    }
+    let magnitude = axis.abs().clamp(*SCALE_RANGE.start(), *SCALE_RANGE.end());
+    if axis < 0.0 {
+        -magnitude
+    } else {
+        magnitude
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -25,8 +45,8 @@ pub struct Transform {
     pub translation: [f32; 3],
     /// Local XYZ Euler angles in radians.
     pub rotation: [f32; 3],
-    /// Positive local scale per axis (Unity's localScale). Older files
-    /// store one number for a uniform scale; it still loads.
+    /// Local scale per axis (Unity's localScale); a negative axis mirrors.
+    /// Older files store one number for a uniform scale; it still loads.
     #[serde(deserialize_with = "scale_from_number_or_axes")]
     pub scale: [f32; 3],
 }
@@ -59,9 +79,12 @@ impl Default for Transform {
 
 impl Transform {
     /// One number for the scale, for sizes that cannot stretch per axis
-    /// (sphere radii, light ranges): the largest axis.
+    /// (sphere radii, light ranges): the largest axis magnitude.
     pub fn uniform_scale(&self) -> f32 {
-        self.scale[0].max(self.scale[1]).max(self.scale[2])
+        self.scale[0]
+            .abs()
+            .max(self.scale[1].abs())
+            .max(self.scale[2].abs())
     }
 
     /// Whether every axis has the same scale.
@@ -80,7 +103,7 @@ impl Transform {
                 .rotation
                 .iter()
                 .any(|v| !v.is_finite() || v.abs() > 1e6)
-            || self.scale.iter().any(|axis| !SCALE_RANGE.contains(axis))
+            || !self.scale.iter().all(|axis| valid_scale(*axis))
         {
             return Err(Error("invalid local transform".into()));
         }
@@ -297,16 +320,12 @@ impl Scene {
         }
         let (scale, rotation, translation) = local.to_scale_rotation_translation();
         if !scale.is_finite()
-            || scale.min_element() <= 0.0
-            || !scale
-                .to_array()
-                .iter()
-                .all(|axis| SCALE_RANGE.contains(axis))
+            || !scale.to_array().iter().all(|axis| valid_scale(*axis))
             || !rotation.is_finite()
             || !translation.is_finite()
         {
             return Err(Error(
-                "reparent requires a positive local scale within 0.001..1000".into(),
+                "reparent requires a local scale within 0.001..1000 in magnitude".into(),
             ));
         }
         let (rx, ry, rz) = rotation.to_euler(EulerRot::XYZ);
@@ -529,6 +548,14 @@ mod tests {
         let mut bad = new;
         bad.scale[1] = 0.0;
         assert!(bad.matrix().is_err());
+        // A negative axis mirrors.
+        let mut mirrored = new;
+        mirrored.scale[0] = -1.0;
+        assert!(mirrored.matrix().unwrap().determinant() < 0.0);
+        assert_eq!(mirrored.uniform_scale(), 3.0);
+        assert_eq!(clamp_scale(-5000.0), -1000.0);
+        assert_eq!(clamp_scale(-0.0001), -0.001);
+        assert_eq!(clamp_scale(0.0), 0.001);
 
         // A child keeps its world pose under a stretched parent.
         let mut doc = document();

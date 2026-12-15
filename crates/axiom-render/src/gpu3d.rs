@@ -440,12 +440,60 @@ fn mesh_layouts() -> [wgpu::VertexBufferLayout<'static>; 2] {
     ]
 }
 
+/// The mesh pipelines of one shader: direct and HDR output, each for
+/// ordinary instances and for mirrored ones (negative scale flips the
+/// triangle winding, so those cull the other face).
+struct MeshPipelines {
+    direct: wgpu::RenderPipeline,
+    hdr: wgpu::RenderPipeline,
+    direct_mirrored: wgpu::RenderPipeline,
+    hdr_mirrored: wgpu::RenderPipeline,
+}
+
+impl MeshPipelines {
+    fn new(
+        device: &wgpu::Device,
+        layout: &wgpu::PipelineLayout,
+        shader: &wgpu::ShaderModule,
+        format: wgpu::TextureFormat,
+        [direct, hdr]: [&str; 2],
+    ) -> Self {
+        let build =
+            |format, entry, cull| mesh_pipeline(device, layout, shader, format, entry, cull);
+        Self {
+            direct: build(format, direct, wgpu::Face::Back),
+            hdr: build(HDR_FORMAT, hdr, wgpu::Face::Back),
+            direct_mirrored: build(format, direct, wgpu::Face::Front),
+            hdr_mirrored: build(HDR_FORMAT, hdr, wgpu::Face::Front),
+        }
+    }
+
+    fn pick(&self, hdr: bool, mirrored: bool) -> &wgpu::RenderPipeline {
+        match (hdr, mirrored) {
+            (false, false) => &self.direct,
+            (true, false) => &self.hdr,
+            (false, true) => &self.direct_mirrored,
+            (true, true) => &self.hdr_mirrored,
+        }
+    }
+}
+
+/// Whether an instance's model matrix mirrors (negative determinant).
+fn mirrored(instance: &Instance3d) -> bool {
+    let [a, b, c, _] = instance.model;
+    let x = Vec3::new(a[0], a[1], a[2]);
+    let y = Vec3::new(b[0], b[1], b[2]);
+    let z = Vec3::new(c[0], c[1], c[2]);
+    x.cross(y).dot(z) < 0.0
+}
+
 fn mesh_pipeline(
     device: &wgpu::Device,
     layout: &wgpu::PipelineLayout,
     shader: &wgpu::ShaderModule,
     format: wgpu::TextureFormat,
     entry_point: &str,
+    cull: wgpu::Face,
 ) -> wgpu::RenderPipeline {
     let layouts = mesh_layouts();
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -458,7 +506,7 @@ fn mesh_pipeline(
             buffers: &layouts,
         },
         primitive: wgpu::PrimitiveState {
-            cull_mode: Some(wgpu::Face::Back),
+            cull_mode: Some(cull),
             ..Default::default()
         },
         depth_stencil: Some(wgpu::DepthStencilState {
@@ -549,11 +597,10 @@ type ExtensionEncoder = dyn for<'a> FnMut(RenderExtensionContext<'a>) -> Result<
 pub struct Renderer3d {
     gpu: GpuSurface,
     depth: wgpu::TextureView,
-    pipeline: wgpu::RenderPipeline,
-    hdr_pipeline: wgpu::RenderPipeline,
+    pipelines: MeshPipelines,
     pipeline_layout: wgpu::PipelineLayout,
-    custom_pipelines: Option<(wgpu::RenderPipeline, wgpu::RenderPipeline)>,
-    surface_pipelines: BTreeMap<u32, (wgpu::RenderPipeline, wgpu::RenderPipeline)>,
+    custom_pipelines: Option<MeshPipelines>,
+    surface_pipelines: BTreeMap<u32, MeshPipelines>,
     post: Option<PostProcess>,
     post_settings: PostSettings,
     meshes: MeshPool<GpuMesh>,
@@ -562,7 +609,8 @@ pub struct Renderer3d {
     camera: wgpu::Buffer,
     camera_group: wgpu::BindGroup,
     visible: Vec<Instance3d>,
-    draws: Vec<(u32, u32, u32)>,
+    /// (mesh, first instance, end, mirrored)
+    draws: Vec<(u32, u32, u32, bool)>,
     culling: bool,
     lighting: Lighting,
     environment: EnvironmentSettings,
@@ -701,14 +749,14 @@ impl Renderer3d {
             bind_group_layouts: &[&camera_layout, &material_layout],
             push_constant_ranges: &[],
         });
-        let pipeline = mesh_pipeline(
+        let pipelines = MeshPipelines::new(
             device,
             &pipeline_layout,
             &shader,
             gpu.config.format,
-            "fs_main",
+            ["fs_main", "fs_hdr"],
         );
-        let hdr_pipeline = mesh_pipeline(device, &pipeline_layout, &shader, HDR_FORMAT, "fs_hdr");
+        let pipeline = &pipelines.direct;
         let instances = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Axiom mesh instances"),
             size: (MAX_ENTITIES * std::mem::size_of::<Instance3d>()) as u64,
@@ -753,14 +801,13 @@ impl Renderer3d {
                 },
             ],
         });
-        let mesh = GpuMesh::new(&gpu, &pipeline, asset, [None; 2])?;
+        let mesh = GpuMesh::new(&gpu, pipeline, asset, [None; 2])?;
         let depth = depth(&gpu);
         let timer = GpuTimer::new(&gpu.device, &gpu.queue);
         Ok(Self {
             gpu,
             depth,
-            pipeline,
-            hdr_pipeline,
+            pipelines,
             pipeline_layout,
             custom_pipelines: None,
             surface_pipelines: BTreeMap::new(),
@@ -796,36 +843,26 @@ impl Renderer3d {
         Ok(())
     }
 
-    async fn compile_shader(
-        &self,
-        shader: &CustomShader,
-    ) -> Result<(wgpu::RenderPipeline, wgpu::RenderPipeline)> {
+    async fn compile_shader(&self, shader: &CustomShader) -> Result<MeshPipelines> {
         let device = &self.gpu.device;
         device.push_error_scope(wgpu::ErrorFilter::Validation);
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Axiom custom mesh shader"),
             source: wgpu::ShaderSource::Wgsl(shader.source().into()),
         });
-        let direct = mesh_pipeline(
+        let pipelines = MeshPipelines::new(
             device,
             &self.pipeline_layout,
             &module,
             self.gpu.config.format,
-            "fs_custom_main",
-        );
-        let hdr = mesh_pipeline(
-            device,
-            &self.pipeline_layout,
-            &module,
-            HDR_FORMAT,
-            "fs_custom_hdr",
+            ["fs_custom_main", "fs_custom_hdr"],
         );
         if let Some(error) = device.pop_error_scope().await {
             return Err(Error(format!(
                 "custom mesh pipeline validation failed: {error}"
             )));
         }
-        Ok((direct, hdr))
+        Ok(pipelines)
     }
 
     /// Assign a validated shader only to this mesh/material batch.
@@ -1018,7 +1055,7 @@ impl Renderer3d {
 
     pub fn upload_asset(&mut self, asset: &Asset) -> Result<u32> {
         let gpu = &self.gpu;
-        let pipeline = &self.pipeline;
+        let pipeline = &self.pipelines.direct;
         self.meshes
             .insert_with(|| GpuMesh::new(gpu, pipeline, Some(asset), [None; 2]))
     }
@@ -1035,7 +1072,7 @@ impl Renderer3d {
 
     pub fn upload_asset_maps(&mut self, asset: &Asset, maps: [Option<&Texture>; 2]) -> Result<u32> {
         let gpu = &self.gpu;
-        let pipeline = &self.pipeline;
+        let pipeline = &self.pipelines.direct;
         self.meshes
             .insert_with(|| GpuMesh::new(gpu, pipeline, Some(asset), maps))
     }
@@ -1055,7 +1092,7 @@ impl Renderer3d {
             .meshes
             .get_mut(handle)
             .ok_or_else(|| Error("unknown GPU mesh handle".into()))?;
-        let replacement = GpuMesh::new(&self.gpu, &self.pipeline, Some(asset), [None; 2])?;
+        let replacement = GpuMesh::new(&self.gpu, &self.pipelines.direct, Some(asset), [None; 2])?;
         *mesh = replacement;
         self.surface_pipelines.remove(&handle);
         Ok(())
@@ -1285,21 +1322,34 @@ impl Renderer3d {
         self.visible.clear();
         self.draws.clear();
         let mut visible_count = 0usize;
+        // Mirrored instances are drawn separately, culling the other face.
+        // With culling off and nothing mirrored, the batches are uploaded
+        // as they are.
+        let pack = self.culling
+            || batches
+                .iter()
+                .any(|(_, instances)| instances.iter().any(mirrored));
         for &(id, instances) in batches {
-            let first = visible_count as u32;
-            if self.culling {
-                let bounds = self.meshes.get(id).expect("validated mesh handle").bounds;
-                self.visible
-                    .extend(instances.iter().copied().filter(|instance| {
-                        frustum.visible(Mat4::from_cols_array_2d(&instance.model), bounds)
-                    }));
-                visible_count = self.visible.len();
-            } else {
-                visible_count += instances.len();
-            }
-            let end = visible_count as u32;
-            if end != first {
-                self.draws.push((id, first, end));
+            let bounds = self.meshes.get(id).expect("validated mesh handle").bounds;
+            for mirror in [false, true] {
+                let first = visible_count as u32;
+                if pack {
+                    let culling = self.culling;
+                    self.visible
+                        .extend(instances.iter().copied().filter(|instance| {
+                            mirrored(instance) == mirror
+                                && (!culling
+                                    || frustum
+                                        .visible(Mat4::from_cols_array_2d(&instance.model), bounds))
+                        }));
+                    visible_count = self.visible.len();
+                } else if !mirror {
+                    visible_count += instances.len();
+                }
+                let end = visible_count as u32;
+                if end != first {
+                    self.draws.push((id, first, end, mirror));
+                }
             }
         }
         let cull_ms = start.elapsed().as_secs_f64() * 1000.0;
@@ -1347,7 +1397,7 @@ impl Renderer3d {
         self.gpu
             .queue
             .write_buffer(&self.camera, 0, bytemuck::bytes_of(&uniform));
-        if self.culling {
+        if pack {
             if !self.visible.is_empty() {
                 self.gpu.queue.write_buffer(
                     &self.instances,
@@ -1443,15 +1493,13 @@ impl Renderer3d {
                         pass.set_scissor_rect(x, y, width, height);
                         pass.set_bind_group(0, &self.camera_group, &[]);
                         pass.set_vertex_buffer(1, self.instances.slice(..));
-                        for &(id, first, end) in &self.draws {
-                            let (direct, hdr) = self
+                        for &(id, first, end, mirror) in &self.draws {
+                            let pipelines = self
                                 .surface_pipelines
                                 .get(&id)
                                 .or(self.custom_pipelines.as_ref())
-                                .map_or((&self.pipeline, &self.hdr_pipeline), |(direct, hdr)| {
-                                    (direct, hdr)
-                                });
-                            pass.set_pipeline(if post.is_some() { hdr } else { direct });
+                                .unwrap_or(&self.pipelines);
+                            pass.set_pipeline(pipelines.pick(post.is_some(), mirror));
                             let mesh = self.meshes.get(id).expect("validated mesh handle");
                             pass.set_bind_group(1, &mesh.material_group, &[]);
                             pass.set_vertex_buffer(0, mesh.vertices.slice(..));

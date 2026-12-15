@@ -280,8 +280,8 @@ fn interpolate(a: Transform, b: Transform, t: f32) -> Transform {
         rotation: [x, y, z],
         scale: Vec3::from_array(a.scale)
             .lerp(Vec3::from_array(b.scale), t)
-            .clamp(Vec3::splat(0.001), Vec3::splat(1000.0))
-            .to_array(),
+            .to_array()
+            .map(axiom_scene::clamp_scale),
     }
 }
 

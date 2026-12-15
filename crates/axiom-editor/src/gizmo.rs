@@ -585,11 +585,12 @@ impl Drag {
                 };
                 let factor = 1.0 + amount;
                 for (axis, _) in axes.iter().enumerate().filter(|(_, on)| **on) {
-                    let mut scale = (self.start.scale[axis] * factor).clamp(0.001, 1000.0);
+                    let mut scale = self.start.scale[axis] * factor;
                     if snapping {
-                        scale = snap(scale, SCALE_SNAP).max(SCALE_SNAP);
+                        scale = snap(scale, SCALE_SNAP);
                     }
-                    transform.scale[axis] = scale;
+                    // Dragging through zero mirrors, as in Unity.
+                    transform.scale[axis] = axiom_scene::clamp_scale(scale);
                 }
                 self.readout = format!("× {factor:.2}");
             }
@@ -765,11 +766,11 @@ mod tests {
         // The X handle stretches X only.
         assert!((scaled.scale[0] - 2.0).abs() < 0.05, "{scaled:?}");
         assert_eq!(scaled.scale[1..], [1.0, 1.0]);
-        assert!(
-            drag.update(&view, center - egui::vec2(5000.0, 0.0), false)
-                .unwrap()
-                .scale[0]
-                >= 0.001
-        );
+        // Dragging through the centre mirrors the axis.
+        let mirrored = drag
+            .update(&view, center - egui::vec2(5000.0, 0.0), false)
+            .unwrap()
+            .scale[0];
+        assert!((-1000.0..=-0.001).contains(&mirrored), "{mirrored}");
     }
 }

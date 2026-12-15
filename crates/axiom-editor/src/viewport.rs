@@ -136,7 +136,7 @@ pub fn adjust(mut transform: Transform, mode: Mode, axis: usize, delta: f32) -> 
         Mode::Scale => {
             transform.scale = transform
                 .scale
-                .map(|scale| (scale * delta.exp()).clamp(0.001, 1000.0))
+                .map(|scale| axiom_scene::clamp_scale(scale * delta.exp()))
         }
     }
     transform
