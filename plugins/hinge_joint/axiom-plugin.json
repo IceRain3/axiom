@@ -1,0 +1,18 @@
+{
+  "abi": 1,
+  "id": "hinge_joint",
+  "name": "Hinge Joint (WASM)",
+  "version": "0.1.0",
+  "description": "Unity's Hinge Joint: turns the object around an axis through its anchor, with a spring toward an angle, a motor, angle limits, break force and torque. Adds it (and a Rigidbody if missing) from Add Component › Физика.",
+  "module": "plugin.wasm",
+  "role": {
+    "name": "hinge_joint_section",
+    "revision": 1
+  },
+  "capabilities": [
+    "call:project_session.hinge_joint",
+    "call:project_session.set_physics",
+    "call:project_session.add_physics",
+    "call:project_session.remove_physics"
+  ]
+}

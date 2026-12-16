@@ -185,21 +185,8 @@ fn object_panel(object: &Value, lock: bool) -> Vec<Ui> {
 fn add_items(object: &Value) -> Vec<MenuItem> {
     let id = object["id"].as_u64().unwrap_or(0);
     let mut items = Vec::new();
-    if object["collider"].is_null() && object["collider_add_blocked"].is_null() {
-        items.push(MenuItem::new("Box Collider", &format!("add/{id}/box"), false).group("Физика"));
-        items.push(
-            MenuItem::new("Sphere Collider", &format!("add/{id}/sphere"), false).group("Физика"),
-        );
-    }
-    // Absent on older hosts; null when a Rigidbody can be added.
-    if object
-        .get("rigidbody_add_blocked")
-        .is_some_and(Value::is_null)
-    {
-        items.push(
-            MenuItem::new("Rigidbody", &format!("add/{id}/rigidbody"), false).group("Физика"),
-        );
-    }
+    // Colliders, Rigidbody and the other physics components come from
+    // their own plugins (group "Физика").
     if object["script"].is_null() {
         items.push(
             MenuItem::new("Скрипт (новый)", &format!("add/{id}/script"), false).group("Скрипты"),
@@ -381,9 +368,6 @@ fn objects_word(count: usize) -> &'static str {
 /// Components that can be added to every selected object at once.
 fn multi_add_items(object: &Value) -> Vec<MenuItem> {
     let mut items = vec![
-        MenuItem::new("Box Collider", "m_add/box", false).group("Физика"),
-        MenuItem::new("Sphere Collider", "m_add/sphere", false).group("Физика"),
-        MenuItem::new("Rigidbody", "m_add/rigidbody", false).group("Физика"),
         MenuItem::new("Audio Source", "m_add/audio", false).group("Аудио"),
         MenuItem::new("Particle System", "m_add/particles", false).group("Эффекты"),
         MenuItem::new("Animator", "m_add/animator", false).group("Разное"),
@@ -844,7 +828,9 @@ mod tests {
         assert!(text.contains("2 объекта"), "{text}");
         assert!(text.contains(r#""mixed":[true,false,false]"#), "{text}");
         assert!(!text.contains(r#""mixed":true"#), "scale is shared: {text}");
-        assert!(text.contains("m_add/rigidbody") && text.contains("m_assign/Steel"));
+        assert!(text.contains("m_add/audio") && text.contains("m_assign/Steel"));
+        // Colliders and Rigidbody come from their own plugins.
+        assert!(!text.contains("m_add/rigidbody"));
         let calls = Rc::new(RefCell::new(Vec::new()));
         let log = calls.clone();
         mock::install(move |name, input| {
@@ -938,12 +924,10 @@ mod tests {
             "rigidbody_add_blocked": null, "script": null,
             "material": null, "materials": ["Steel"]});
         let items = serde_json::to_string(&add_items(&bare)).unwrap();
+        assert!(!items.contains("add/5/box") && !items.contains("add/5/rigidbody"));
         for action in [
-            "add/5/box",
-            "add/5/sphere",
             "add/5/script",
             "add/5/audio",
-            "add/5/rigidbody",
             "add/5/material",
             "assign/5/Steel",
         ] {

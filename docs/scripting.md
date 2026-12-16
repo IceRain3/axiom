@@ -48,6 +48,11 @@ Required update(ctx), optional start(ctx), both return ctx. All executable code 
 | ctx.join_player | On any script: set a device number (0 keyboard, 1–4 gamepads) to join the next player with it |
 | ctx.destination | On a NavMesh Agent's object: where the agent goes — `[x, y, z]` or `()`; set it to `[x, y, z]` or an object id to send the agent there (the object's position at that moment), `()` to stop (see [navigation.md](navigation.md)) |
 | ctx.remaining_distance / ctx.has_path / ctx.on_link / ctx.on_navmesh / ctx.agent_speed | On a NavMesh Agent's object: path length left, whether it is walking a path, crossing an Off Mesh Link, standing on the floors, its speed |
+| ctx.add_force / ctx.add_torque | Set `[x, y, z]` to push / turn this object's Rigidbody for this step (newtons, newton-metres) |
+| ctx.move / ctx.simple_move | On a Character Controller's object: `ctx.move = [dx, dy, dz]` moves by that much this step; `ctx.simple_move = [x, 0, z]` walks at that speed (m/s) with gravity |
+| ctx.is_grounded / ctx.controller_velocity | On a Character Controller's object: standing on walkable ground; its last velocity `[x, y, z]` |
+| ctx.motor_torque / ctx.brake_torque / ctx.steer_angle | On a Wheel Collider's object (that wheel) or on the vehicle's object (its driven / steered wheels, all brakes); read back the current values |
+| ctx.rpm / ctx.wheel_grounded | On a Wheel Collider's object: wheel speed and whether it touches the ground (see [physics-components.md](physics-components.md)) |
 | ctx.screen / ctx.rect | With a Canvas in the scene: the game screen `[width, height]` in pixels, and this object's laid-out rectangle `[x, y, w, h]` — screen pixels from the top left on a screen-space canvas, canvas units from its lower left on a world-space one; absent for objects outside canvases (see [ui-layout.md](ui-layout.md)) |
 
 Input actions are defined in **Файл → Настройки Player Input** (`ProjectSettings.json` in the asset root). The defaults are `move_x` (A/D, ←/→), `move_z` (W/S, ↑/↓), `jump` (Space) and `fire` (left mouse button). A missing action reads as an absent map entry, so use `ctx.pressed.jump ?? false` in scripts meant for any project.

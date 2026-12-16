@@ -1,0 +1,97 @@
+{
+  "role": "constant_force_section",
+  "revision": 1,
+  "description": "Inspector section for the Constant Force component of the selected object (Add Component › Физика). ui_panel receives {panel: \"section\", context: <project_session.constant_force result or null>}: {id, kind, settings (null without the component), selection, objects [{id, name}], has_rigidbody, has_mesh, vehicle, articulated_parent, playing}. ui_event changes settings with project_session.set_physics and removes the component with remove_physics; the provider adds the component with a menu entry in \"Компонент/Физика\" (project_session.add_physics). Objects without the component render nothing.",
+  "commands": [
+    {
+      "name": "ui_panel",
+      "access": "read"
+    },
+    {
+      "name": "ui_event",
+      "access": "write"
+    }
+  ],
+  "tests": [
+    {
+      "name": "renders a sample context",
+      "steps": [
+        {
+          "command": "ui_panel",
+          "input": {
+            "panel": "section",
+            "context": {
+              "generation": 1,
+              "revision": 2,
+              "id": 2,
+              "kind": "constant_force",
+              "settings": {
+                "force": [
+                  0.0,
+                  0.0,
+                  0.0
+                ],
+                "relative_force": [
+                  0.0,
+                  0.0,
+                  0.0
+                ],
+                "torque": [
+                  0.0,
+                  0.0,
+                  0.0
+                ],
+                "relative_torque": [
+                  0.0,
+                  0.0,
+                  0.0
+                ]
+              },
+              "selection": [
+                2
+              ],
+              "playing": false,
+              "objects": [
+                {
+                  "id": 2,
+                  "name": "Object"
+                }
+              ],
+              "has_rigidbody": true,
+              "has_mesh": true,
+              "vehicle": null,
+              "articulated_parent": null
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "renders without context",
+      "steps": [
+        {
+          "command": "ui_panel",
+          "input": {
+            "panel": "section",
+            "context": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "rejects unknown panels",
+      "steps": [
+        {
+          "command": "ui_panel",
+          "input": {
+            "panel": "missing",
+            "context": null
+          },
+          "expect": {
+            "ok": false
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -9,6 +9,11 @@ fn axes(body: &Body3d) -> [Vec3; 3] {
 
 pub(crate) fn world_extents(body: &Body3d) -> Vec3 {
     let e = Vec3::from_array(body.half_extents);
+    if body.shape == ColliderShape::Capsule && body.angular.is_some() {
+        let radius = e.x;
+        let axis = body.orientation() * Vec3::Y * (e.y - radius).max(0.0);
+        return axis.abs() + Vec3::splat(radius);
+    }
     if !body.oriented_box() {
         return e;
     }
@@ -97,7 +102,7 @@ pub(crate) fn oriented_contact(a: &Body3d, b: &Body3d, tolerance: f32) -> Option
         (ColliderShape::Box, ColliderShape::Sphere) => {
             sphere_box(b, a, tolerance).map(|(n, d)| (-n, d))
         }
-        (ColliderShape::Sphere, ColliderShape::Sphere) => None,
+        _ => None,
     }
 }
 

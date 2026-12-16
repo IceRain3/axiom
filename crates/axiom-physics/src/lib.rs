@@ -2,10 +2,13 @@
 #![forbid(unsafe_code)]
 
 mod ccd;
+pub mod character;
 pub mod contacts;
 mod geometry;
+pub mod joint3d;
 pub mod joints;
 pub mod queries;
+pub mod shapes;
 mod solver;
 
 use axiom_core::{Error, Plugin, PluginContext, Result};
@@ -20,13 +23,18 @@ pub(crate) const MAX_SPEED: f32 = 200.0;
 pub(crate) const MAX_POSITION: f32 = 1e6;
 pub const MAX_ANGULAR_SPEED: f32 = 200.0;
 
-/// Boxes (oriented with angular state) and spheres. Sphere extents equal the radius.
+/// Boxes (oriented with angular state), spheres (extents equal the radius),
+/// capsules (radius in X and Z, half the total height in Y, along local Y)
+/// and static triangle meshes (Mesh and Terrain, see [`shapes`]).
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ColliderShape {
     #[default]
     Box,
     Sphere,
+    Capsule,
+    Mesh,
+    Terrain,
 }
 
 impl ColliderShape {
@@ -138,6 +146,30 @@ pub struct Body3d {
     /// Overlaps are reported but never pushed apart (a trigger zone).
     #[serde(default, skip_serializing_if = "is_false")]
     pub trigger: bool,
+    /// Entity holding the triangles of a Mesh or Terrain shape.
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub mesh: u32,
+    /// Frozen axes: bits 0..2 position X/Y/Z, bits 3..5 rotation X/Y/Z.
+    #[serde(default, skip_serializing_if = "is_zero_u8")]
+    pub locks: u8,
+    /// Angular drag per second.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub angular_damping: f32,
+}
+
+fn is_zero_u32(value: &u32) -> bool {
+    *value == 0
+}
+
+fn is_zero_u8(value: &u8) -> bool {
+    *value == 0
+}
+
+/// Position X/Y/Z and rotation X/Y/Z lock bits of [`Body3d::locks`].
+pub mod lock {
+    pub const POSITION: [u8; 3] = [1, 2, 4];
+    pub const ROTATION: [u8; 3] = [8, 16, 32];
+    pub const ALL_ROTATION: u8 = 8 | 16 | 32;
 }
 
 fn is_false(value: &bool) -> bool {
@@ -172,6 +204,9 @@ impl Body3d {
             gravity_scale: 1.0,
             damping: 0.0,
             trigger: false,
+            mesh: 0,
+            locks: 0,
+            angular_damping: 0.0,
         }
     }
 
@@ -229,6 +264,50 @@ impl Body3d {
         self.shape == ColliderShape::Box && self.angular.is_some()
     }
 
+    /// 1 for free linear axes, 0 for frozen ones.
+    pub(crate) fn linear_mask(&self) -> Vec3 {
+        Vec3::from_array(lock::POSITION.map(|bit| f32::from(u8::from(self.locks & bit == 0))))
+    }
+
+    /// 1 for free rotation axes, 0 for frozen ones.
+    pub(crate) fn angular_mask(&self) -> Vec3 {
+        Vec3::from_array(lock::ROTATION.map(|bit| f32::from(u8::from(self.locks & bit == 0))))
+    }
+
+    /// Zero frozen velocity components (after any velocity change).
+    pub(crate) fn enforce_locks(&mut self) {
+        if self.locks == 0 {
+            return;
+        }
+        self.velocity = (Vec3::from_array(self.velocity) * self.linear_mask()).to_array();
+        let mask = self.angular_mask();
+        if let Some(angular) = &mut self.angular {
+            angular.velocity = (Vec3::from_array(angular.velocity) * mask).to_array();
+        }
+    }
+
+    /// Apply an impulse at a world point: linear and (with rotation) angular.
+    pub fn apply_impulse_at(&mut self, impulse: Vec3, point: Vec3) {
+        if self.inverse_mass == 0.0 || !impulse.is_finite() {
+            return;
+        }
+        let limit = Vec3::splat(MAX_SPEED);
+        self.velocity = (Vec3::from_array(self.velocity) + impulse * self.inverse_mass)
+            .clamp(-limit, limit)
+            .to_array();
+        let offset = point - Vec3::from_array(self.position);
+        let change = self.angular_response(offset.cross(impulse), self.inverse_mass);
+        if let Some(angular) = &mut self.angular {
+            angular.velocity = (Vec3::from_array(angular.velocity) + change)
+                .clamp(
+                    Vec3::splat(-MAX_ANGULAR_SPEED),
+                    Vec3::splat(MAX_ANGULAR_SPEED),
+                )
+                .to_array();
+        }
+        self.enforce_locks();
+    }
+
     pub fn fixed_sphere(position: [f32; 3], radius: f32) -> Self {
         Self {
             inverse_mass: 0.0,
@@ -252,6 +331,12 @@ impl Body3d {
                 .any(|v| !(0.005..=500.0).contains(v))
             || (self.shape == ColliderShape::Sphere
                 && self.half_extents != [self.half_extents[0]; 3])
+            || (self.shape == ColliderShape::Capsule
+                && (self.half_extents[2] != self.half_extents[0]
+                    || self.half_extents[1] < self.half_extents[0]))
+            || (shapes::is_mesh(self.shape) && (self.inverse_mass != 0.0 || self.mesh == 0))
+            || self.locks > 63
+            || !(0.0..=100.0).contains(&self.angular_damping)
             || !(0.0..=1000.0).contains(&self.inverse_mass)
             || !(0.0..=1.0).contains(&self.restitution)
             || !(0.0..=1.0).contains(&self.friction)
@@ -266,7 +351,8 @@ impl Body3d {
         }
         if let Some(angular) = self.angular {
             if self.inverse_mass == 0.0
-                && (self.shape != ColliderShape::Box || angular.velocity != [0.0; 3])
+                && (!matches!(self.shape, ColliderShape::Box | ColliderShape::Capsule)
+                    || angular.velocity != [0.0; 3])
             {
                 return Err(Error(
                     "static angular state requires a stationary box".into(),
@@ -299,15 +385,21 @@ impl Body3d {
         }
         let e = Vec3::from_array(self.half_extents);
         if self.shape == ColliderShape::Sphere {
-            return torque * (2.5 * inverse_mass / e.x.powi(2));
+            return torque * (2.5 * inverse_mass / e.x.powi(2)) * self.angular_mask();
         }
         let rotation = self.orientation();
+        // Boxes; capsules use their bounding box (an approximation).
         let diagonal = Vec3::new(
             3.0 * inverse_mass / (e.y * e.y + e.z * e.z),
             3.0 * inverse_mass / (e.x * e.x + e.z * e.z),
             3.0 * inverse_mass / (e.x * e.x + e.y * e.y),
         );
-        rotation * ((rotation.conjugate() * torque) * diagonal)
+        let response = rotation * ((rotation.conjugate() * torque) * diagonal);
+        if self.locks & lock::ALL_ROTATION == 0 {
+            response
+        } else {
+            response * self.angular_mask()
+        }
     }
 
     pub fn apply_angular_impulse(&mut self, impulse: [f32; 3]) -> Result<()> {
@@ -346,7 +438,7 @@ impl Body3d {
                 "position": vector(-MAX_POSITION, MAX_POSITION),
                 "velocity": vector(-MAX_SPEED, MAX_SPEED),
                 "half_extents": vector(0.005, 500.0),
-                "shape": {"type": "string", "enum": ["box", "sphere"], "default": "box", "description": "Sphere requires all half_extents equal to its radius."},
+                "shape": {"type": "string", "enum": ["box", "sphere", "capsule", "mesh", "terrain"], "default": "box", "description": "Sphere requires all half_extents equal to its radius; a capsule has radius X = Z and half height Y >= radius along local Y; mesh and terrain are static and name their triangles' entity in mesh."},
                 "angular": {"anyOf": [{"type":"null"}, {"type":"object", "additionalProperties":false, "required":["orientation","velocity"], "properties":{"orientation":{"type":"array","minItems":4,"maxItems":4,"items":{"type":"number","minimum":-1.001,"maximum":1.001}}, "velocity":vector(-MAX_ANGULAR_SPEED, MAX_ANGULAR_SPEED)}}], "description":"Optional rotation for dynamic spheres/boxes and fixed orientation for static boxes; quaternion XYZW must be unit length."},
                 "ccd": {"type":"boolean","default":false,"description":"Sweep dynamic spheres against static boxes."},
                 "collision": CollisionFilter::schema(),
@@ -355,7 +447,10 @@ impl Body3d {
                 "friction": {"type": "number", "minimum": 0, "maximum": 1},
                 "gravity_scale": {"type": "number", "minimum": -10, "maximum": 10, "default": 1},
                 "damping": {"type": "number", "minimum": 0, "maximum": 100, "default": 0},
-                "trigger": {"type": "boolean", "default": false, "description": "Report overlaps without pushing bodies apart."}
+                "trigger": {"type": "boolean", "default": false, "description": "Report overlaps without pushing bodies apart."},
+                "mesh": {"type": "integer", "minimum": 0, "maximum": u32::MAX, "default": 0, "description": "Entity holding collider_mesh triangles (mesh and terrain shapes)."},
+                "locks": {"type": "integer", "minimum": 0, "maximum": 63, "default": 0, "description": "Frozen axes: bits 0-2 position X/Y/Z, 3-5 rotation X/Y/Z."},
+                "angular_damping": {"type": "number", "minimum": 0, "maximum": 100, "default": 0}
             }
         })
     }
@@ -378,14 +473,23 @@ impl Body3d {
 }
 
 fn physics_system(_: &[Entity], components: &mut Components, dt: f64) {
-    if let Ok((joints, bodies)) = components.columns_read_write::<joints::DistanceJoint, Body3d>(
+    let dt = dt as f32;
+    let shapes = shapes::Shapes::from_components(components);
+    let distance = match components.columns_read_write::<joints::DistanceJoint, Body3d>(
         joints::DISTANCE_COMPONENT,
         BODY_COMPONENT,
     ) {
-        let constraints = joints::compile(joints, bodies);
-        solver::step_with_joints(bodies.values_mut(), dt as f32, &constraints);
+        Ok((joints, bodies)) => joints::compile(joints, bodies),
+        Err(_) => Vec::new(),
+    };
+    if let Ok((joints, bodies)) =
+        components.columns_mut::<joint3d::Joint3d, Body3d>(joint3d::JOINT_COMPONENT, BODY_COMPONENT)
+    {
+        let mut compiled = joint3d::compile(joints, bodies);
+        solver::step_full(bodies.values_mut(), dt, &distance, &mut compiled, &shapes);
+        joint3d::write_back(joints, &compiled, dt);
     } else if let Ok(column) = components.column_mut::<Body3d>(BODY_COMPONENT) {
-        solver::step(column.values_mut(), dt as f32);
+        solver::step_full(column.values_mut(), dt, &distance, &mut [], &shapes);
     }
 }
 

@@ -1,0 +1,18 @@
+{
+  "abi": 1,
+  "id": "spring_joint",
+  "name": "Spring Joint (WASM)",
+  "version": "0.1.0",
+  "description": "Unity's Spring Joint: a spring and damper between the object's anchor and a connected object or point, active outside a min/max distance, with break force and torque. Adds it (and a Rigidbody if missing) from Add Component › Физика.",
+  "module": "plugin.wasm",
+  "role": {
+    "name": "spring_joint_section",
+    "revision": 1
+  },
+  "capabilities": [
+    "call:project_session.spring_joint",
+    "call:project_session.set_physics",
+    "call:project_session.add_physics",
+    "call:project_session.remove_physics"
+  ]
+}

@@ -80,6 +80,9 @@ pub struct ClipObject {
     /// Constraints, keyed by 0 (references keep their ids).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub constraints: Option<crate::ConstraintComponents>,
+    /// Joints, controllers, wheels…, keyed by 0 (references keep ids).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub physics: Option<crate::PhysicsComponents>,
     /// Prefab file of an instance root.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prefab: Option<String>,
@@ -91,7 +94,7 @@ pub struct ClipObject {
     pub material: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ClipCollider {
     pub half_extents: [f32; 3],
@@ -103,6 +106,8 @@ pub struct ClipCollider {
     pub dynamic: bool,
     #[serde(default, skip_serializing_if = "BodyPhysics::is_default")]
     pub physics: BodyPhysics,
+    #[serde(default, skip_serializing_if = "crate::ColliderExtra::is_default")]
+    pub extra: crate::ColliderExtra,
 }
 
 /// Where pasted roots go.
@@ -233,6 +238,12 @@ impl Project {
                     constraints
                 })
                 .filter(|constraints| !constraints.is_empty()),
+                physics: Some({
+                    let mut physics = crate::PhysicsComponents::default();
+                    physics.copy_object(&self.physics, id, 0, &|other| other);
+                    physics
+                })
+                .filter(|physics| !physics.is_empty()),
                 prefab: self.prefabs.get(&id).cloned(),
                 script: self.scripts.get(&id).cloned(),
                 collider: self.collider(id).map(|body| ClipCollider {
@@ -241,6 +252,7 @@ impl Project {
                     collision: body.collision,
                     dynamic: body.dynamic,
                     physics: body.physics,
+                    extra: body.collider.clone(),
                 }),
                 material,
             });
@@ -379,6 +391,11 @@ impl Project {
                     .constraints
                     .copy_object(constraints, 0, id, &|_| None);
             }
+            if let Some(physics) = &object.physics {
+                candidate
+                    .physics
+                    .copy_object(physics, 0, id, &|other| other);
+            }
             if let Some(path) = &object.script {
                 candidate.scripts.insert(id, path.clone());
             }
@@ -398,11 +415,12 @@ impl Project {
         }
         // Colliders after all nodes exist.
         for object in &clip.objects {
-            if let Some(collider) = object.collider {
+            if let Some(collider) = object.collider.clone() {
                 let id = ids[&object.key];
                 candidate = candidate.stage_collider(
                     id,
                     Some(BodySpec {
+                        collider: collider.extra,
                         physics: collider.physics,
                         node: id,
                         half_extents: collider.half_extents,
@@ -440,8 +458,24 @@ impl Project {
                 }
             }
         }
+        for id in &pasted {
+            for kind in crate::PhysicsKind::ALL {
+                if !kind.is_joint() {
+                    continue;
+                }
+                if let Some(mut value) = candidate.physics.get(*id, kind) {
+                    if let Some(old) = value["connected_body"].as_u64() {
+                        if let Some(copy) = ids.get(&(old as u32)) {
+                            value["connected_body"] = serde_json::json!(copy);
+                            candidate.physics.set(*id, kind, Some(value))?;
+                        }
+                    }
+                }
+            }
+        }
         let known: std::collections::BTreeSet<u32> =
             candidate.scene.nodes.iter().map(|node| node.id).collect();
+        candidate.physics.retain(|id| known.contains(&id));
         candidate.navigation.retain(|id| known.contains(&id));
         candidate.constraints.retain(|id| known.contains(&id));
         if let PasteTarget::Under(Some(parent)) = target {
@@ -497,6 +531,7 @@ mod tests {
             .stage_collider(
                 1,
                 Some(BodySpec {
+                    collider: Default::default(),
                     physics: Default::default(),
                     node: 1,
                     half_extents: [0.5; 3],

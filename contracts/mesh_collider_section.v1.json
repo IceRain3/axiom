@@ -1,7 +1,7 @@
 {
-  "role": "collider_section",
+  "role": "mesh_collider_section",
   "revision": 1,
-  "description": "Inspector section for the collider of the selected object. collider.physics (optional) holds friction, bounciness and the trigger flag besides Rigidbody settings. ui_panel receives {panel: \"section\", context: <project_session.object result or null>} and returns a UI tree; ui_event applies edits through project_session.* commands. An active provider replaces the built-in Colliders section.",
+  "description": "Inspector section for the Mesh Collider of the selected object (a collider whose shape is \"mesh\"; other shapes have their own sections). collider.physics (optional) holds friction, bounciness and the trigger flag besides Rigidbody settings; collider.collider holds center, direction and convex. ui_panel receives {panel: \"section\", context: <project_session.object result or null>} and returns a UI tree; ui_event applies edits through project_session.* commands; menu \"add\" adds the collider to the selection.",
   "commands": [
     {
       "name": "ui_panel",
@@ -38,7 +38,11 @@
                   0.5,
                   0
                 ],
-                "scale": [1, 1, 1]
+                "scale": [
+                  1,
+                  1,
+                  1
+                ]
               },
               "camera": {
                 "settings": {
@@ -53,7 +57,8 @@
                   0.5,
                   0.5
                 ],
-                "dynamic": true
+                "dynamic": true,
+                "shape": "mesh"
               },
               "script": "scripts/player.rhai",
               "material": {

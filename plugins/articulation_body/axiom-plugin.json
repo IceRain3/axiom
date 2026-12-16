@@ -1,0 +1,18 @@
+{
+  "abi": 1,
+  "id": "articulation_body",
+  "name": "Articulation Body (WASM)",
+  "version": "0.1.0",
+  "description": "Unity's Articulation Body: bodies linked down the hierarchy by fixed, prismatic, revolute or spherical joints with limits and drives; an immovable root, mass, gravity and damping. Adds it from Add Component › Физика.",
+  "module": "plugin.wasm",
+  "role": {
+    "name": "articulation_body_section",
+    "revision": 1
+  },
+  "capabilities": [
+    "call:project_session.articulation_body",
+    "call:project_session.set_physics",
+    "call:project_session.add_physics",
+    "call:project_session.remove_physics"
+  ]
+}

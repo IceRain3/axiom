@@ -1,0 +1,102 @@
+{
+  "role": "articulation_body_section",
+  "revision": 1,
+  "description": "Inspector section for the Articulation Body component of the selected object (Add Component › Физика). ui_panel receives {panel: \"section\", context: <project_session.articulation_body result or null>}: {id, kind, settings (null without the component), selection, objects [{id, name}], has_rigidbody, has_mesh, vehicle, articulated_parent, playing}. ui_event changes settings with project_session.set_physics and removes the component with remove_physics; the provider adds the component with a menu entry in \"Компонент/Физика\" (project_session.add_physics). Objects without the component render nothing.",
+  "commands": [
+    {
+      "name": "ui_panel",
+      "access": "read"
+    },
+    {
+      "name": "ui_event",
+      "access": "write"
+    }
+  ],
+  "tests": [
+    {
+      "name": "renders a sample context",
+      "steps": [
+        {
+          "command": "ui_panel",
+          "input": {
+            "panel": "section",
+            "context": {
+              "generation": 1,
+              "revision": 2,
+              "id": 2,
+              "kind": "articulation_body",
+              "settings": {
+                "immovable": false,
+                "mass": 1.0,
+                "use_gravity": true,
+                "linear_damping": 0.05,
+                "angular_damping": 0.05,
+                "joint_type": "fixed",
+                "anchor": [
+                  0.0,
+                  0.0,
+                  0.0
+                ],
+                "axis": [
+                  1.0,
+                  0.0,
+                  0.0
+                ],
+                "motion": "free",
+                "low": -45.0,
+                "high": 45.0,
+                "swing": 45.0,
+                "stiffness": 0.0,
+                "damping": 0.0,
+                "force_limit": 1000000.0,
+                "target": 0.0,
+                "target_velocity": 0.0
+              },
+              "selection": [
+                2
+              ],
+              "playing": false,
+              "objects": [
+                {
+                  "id": 2,
+                  "name": "Object"
+                }
+              ],
+              "has_rigidbody": true,
+              "has_mesh": true,
+              "vehicle": null,
+              "articulated_parent": null
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "renders without context",
+      "steps": [
+        {
+          "command": "ui_panel",
+          "input": {
+            "panel": "section",
+            "context": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "rejects unknown panels",
+      "steps": [
+        {
+          "command": "ui_panel",
+          "input": {
+            "panel": "missing",
+            "context": null
+          },
+          "expect": {
+            "ok": false
+          }
+        }
+      ]
+    }
+  ]
+}

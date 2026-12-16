@@ -1,0 +1,18 @@
+{
+  "abi": 1,
+  "id": "terrain_collider",
+  "name": "Terrain Collider (WASM)",
+  "version": "0.1.0",
+  "description": "Unity's Terrain Collider: collides with the object's Terrain heightfield; trigger, friction, bounciness and layers. Adds it from Add Component › Физика.",
+  "module": "plugin.wasm",
+  "role": {
+    "name": "terrain_collider_section",
+    "revision": 1
+  },
+  "capabilities": [
+    "call:project_session.object",
+    "call:project_session.add_collider",
+    "call:project_session.set_collider",
+    "call:project_session.remove_collider"
+  ]
+}

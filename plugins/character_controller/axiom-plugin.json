@@ -1,0 +1,18 @@
+{
+  "abi": 1,
+  "id": "character_controller",
+  "name": "Character Controller (WASM)",
+  "version": "0.1.0",
+  "description": "Unity's Character Controller: a scripted capsule (ctx.move, ctx.simple_move, ctx.is_grounded) with slope limit, step offset, skin width, center, radius and height. Adds it from Add Component › Физика.",
+  "module": "plugin.wasm",
+  "role": {
+    "name": "character_controller_section",
+    "revision": 1
+  },
+  "capabilities": [
+    "call:project_session.character_controller",
+    "call:project_session.set_physics",
+    "call:project_session.add_physics",
+    "call:project_session.remove_physics"
+  ]
+}

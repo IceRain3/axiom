@@ -118,7 +118,21 @@ const VISUAL_EFFECT_TOOL: &str = "visual_effect_section";
 const PARTICLES_TOOL: &str = "particles_section";
 const ANIMATOR_TOOL: &str = "animator_section";
 const PREFAB_TOOL: &str = "prefab_section";
-const COLLIDER_TOOL: &str = "collider_section";
+const BOX_COLLIDER_TOOL: &str = "box_collider_section";
+const SPHERE_COLLIDER_TOOL: &str = "sphere_collider_section";
+const CAPSULE_COLLIDER_TOOL: &str = "capsule_collider_section";
+const MESH_COLLIDER_TOOL: &str = "mesh_collider_section";
+const TERRAIN_COLLIDER_TOOL: &str = "terrain_collider_section";
+const CHARACTER_CONTROLLER_TOOL: &str = "character_controller_section";
+const ARTICULATION_TOOL: &str = "articulation_body_section";
+const CONSTANT_FORCE_TOOL: &str = "constant_force_section";
+const FIXED_JOINT_TOOL: &str = "fixed_joint_section";
+const HINGE_JOINT_TOOL: &str = "hinge_joint_section";
+const SPRING_JOINT_TOOL: &str = "spring_joint_section";
+const CHARACTER_JOINT_TOOL: &str = "character_joint_section";
+const CONFIGURABLE_JOINT_TOOL: &str = "configurable_joint_section";
+const WHEEL_TOOL: &str = "wheel_collider_section";
+const CLOTH_TOOL: &str = "cloth_section";
 const RIGIDBODY_TOOL: &str = "rigidbody_section";
 const SCRIPT_TOOL: &str = "script_section";
 const MATERIAL_TOOL: &str = "material_section";
@@ -126,7 +140,7 @@ const ASSET_TOOL: &str = "asset_section";
 const CONSOLE_TOOL: &str = "console_view";
 const CATALOG_TOOL: &str = "object_catalog_view";
 
-pub(crate) const TOOL_ROLES: [ToolRole; 61] = [
+pub(crate) const TOOL_ROLES: [ToolRole; 75] = [
     ToolRole {
         role: HIERARCHY_TOOL,
         title: "Иерархия",
@@ -520,10 +534,108 @@ pub(crate) const TOOL_ROLES: [ToolRole; 61] = [
         kind: ToolKind::Section,
     },
     ToolRole {
-        role: COLLIDER_TOOL,
-        title: "Инспектор · Коллайдер",
+        role: BOX_COLLIDER_TOOL,
+        title: "Инспектор · Box Collider",
         panel: "section",
         context: "project_session.object",
+        kind: ToolKind::Section,
+    },
+    ToolRole {
+        role: SPHERE_COLLIDER_TOOL,
+        title: "Инспектор · Sphere Collider",
+        panel: "section",
+        context: "project_session.object",
+        kind: ToolKind::Section,
+    },
+    ToolRole {
+        role: CAPSULE_COLLIDER_TOOL,
+        title: "Инспектор · Capsule Collider",
+        panel: "section",
+        context: "project_session.object",
+        kind: ToolKind::Section,
+    },
+    ToolRole {
+        role: MESH_COLLIDER_TOOL,
+        title: "Инспектор · Mesh Collider",
+        panel: "section",
+        context: "project_session.object",
+        kind: ToolKind::Section,
+    },
+    ToolRole {
+        role: TERRAIN_COLLIDER_TOOL,
+        title: "Инспектор · Terrain Collider",
+        panel: "section",
+        context: "project_session.object",
+        kind: ToolKind::Section,
+    },
+    ToolRole {
+        role: CHARACTER_CONTROLLER_TOOL,
+        title: "Инспектор · Character Controller",
+        panel: "section",
+        context: "project_session.character_controller",
+        kind: ToolKind::Section,
+    },
+    ToolRole {
+        role: ARTICULATION_TOOL,
+        title: "Инспектор · Articulation Body",
+        panel: "section",
+        context: "project_session.articulation_body",
+        kind: ToolKind::Section,
+    },
+    ToolRole {
+        role: CONSTANT_FORCE_TOOL,
+        title: "Инспектор · Constant Force",
+        panel: "section",
+        context: "project_session.constant_force",
+        kind: ToolKind::Section,
+    },
+    ToolRole {
+        role: FIXED_JOINT_TOOL,
+        title: "Инспектор · Fixed Joint",
+        panel: "section",
+        context: "project_session.fixed_joint",
+        kind: ToolKind::Section,
+    },
+    ToolRole {
+        role: HINGE_JOINT_TOOL,
+        title: "Инспектор · Hinge Joint",
+        panel: "section",
+        context: "project_session.hinge_joint",
+        kind: ToolKind::Section,
+    },
+    ToolRole {
+        role: SPRING_JOINT_TOOL,
+        title: "Инспектор · Spring Joint",
+        panel: "section",
+        context: "project_session.spring_joint",
+        kind: ToolKind::Section,
+    },
+    ToolRole {
+        role: CHARACTER_JOINT_TOOL,
+        title: "Инспектор · Character Joint",
+        panel: "section",
+        context: "project_session.character_joint",
+        kind: ToolKind::Section,
+    },
+    ToolRole {
+        role: CONFIGURABLE_JOINT_TOOL,
+        title: "Инспектор · Configurable Joint",
+        panel: "section",
+        context: "project_session.configurable_joint",
+        kind: ToolKind::Section,
+    },
+    ToolRole {
+        role: WHEEL_TOOL,
+        title: "Инспектор · Wheel Collider",
+        panel: "section",
+        context: "project_session.wheel_collider",
+        kind: ToolKind::Section,
+    },
+    ToolRole {
+        role: CLOTH_TOOL,
+        title: "Инспектор · Cloth",
+        panel: "section",
+        context: "project_session.cloth",
         kind: ToolKind::Section,
     },
     ToolRole {
@@ -1030,7 +1142,7 @@ fn draw_sections(ui: &mut egui::Ui) {
     }
 }
 
-const SECTIONS: [&str; 56] = [
+const SECTIONS: [&str; 70] = [
     MESH_FILTER_TOOL,
     MESH_RENDERER_TOOL,
     SKINNED_RENDERER_TOOL,
@@ -1082,8 +1194,22 @@ const SECTIONS: [&str; 56] = [
     GRID_TOOL,
     VOLUME_TOOL,
     TERRAIN_TOOL,
-    COLLIDER_TOOL,
+    BOX_COLLIDER_TOOL,
+    SPHERE_COLLIDER_TOOL,
+    CAPSULE_COLLIDER_TOOL,
+    MESH_COLLIDER_TOOL,
+    TERRAIN_COLLIDER_TOOL,
+    CHARACTER_CONTROLLER_TOOL,
     RIGIDBODY_TOOL,
+    ARTICULATION_TOOL,
+    CONSTANT_FORCE_TOOL,
+    FIXED_JOINT_TOOL,
+    HINGE_JOINT_TOOL,
+    SPRING_JOINT_TOOL,
+    CHARACTER_JOINT_TOOL,
+    CONFIGURABLE_JOINT_TOOL,
+    WHEEL_TOOL,
+    CLOTH_TOOL,
     SCRIPT_TOOL,
     MATERIAL_TOOL,
     ASSET_TOOL,
@@ -1273,7 +1399,77 @@ fn section_shared(session: &ProjectSession, role: &str, ids: &[u32]) -> bool {
                 .has(id, axiom_project::EffectKind::VisualEffect)
         }),
         ANIMATOR_TOOL => all(&|id| project.animators.components.contains_key(&id)),
-        COLLIDER_TOOL => all(&|id| project.collider(id).is_some()),
+        BOX_COLLIDER_TOOL => all(&|id| {
+            project
+                .collider(id)
+                .is_some_and(|spec| spec.shape == axiom_game::ColliderShape::Box)
+        }),
+        SPHERE_COLLIDER_TOOL => all(&|id| {
+            project
+                .collider(id)
+                .is_some_and(|spec| spec.shape == axiom_game::ColliderShape::Sphere)
+        }),
+        CAPSULE_COLLIDER_TOOL => all(&|id| {
+            project
+                .collider(id)
+                .is_some_and(|spec| spec.shape == axiom_game::ColliderShape::Capsule)
+        }),
+        MESH_COLLIDER_TOOL => all(&|id| {
+            project
+                .collider(id)
+                .is_some_and(|spec| spec.shape == axiom_game::ColliderShape::Mesh)
+        }),
+        TERRAIN_COLLIDER_TOOL => all(&|id| {
+            project
+                .collider(id)
+                .is_some_and(|spec| spec.shape == axiom_game::ColliderShape::Terrain)
+        }),
+        CHARACTER_CONTROLLER_TOOL => all(&|id| {
+            project
+                .physics
+                .has(id, axiom_project::PhysicsKind::CharacterController)
+        }),
+        ARTICULATION_TOOL => all(&|id| {
+            project
+                .physics
+                .has(id, axiom_project::PhysicsKind::ArticulationBody)
+        }),
+        CONSTANT_FORCE_TOOL => all(&|id| {
+            project
+                .physics
+                .has(id, axiom_project::PhysicsKind::ConstantForce)
+        }),
+        FIXED_JOINT_TOOL => all(&|id| {
+            project
+                .physics
+                .has(id, axiom_project::PhysicsKind::FixedJoint)
+        }),
+        HINGE_JOINT_TOOL => all(&|id| {
+            project
+                .physics
+                .has(id, axiom_project::PhysicsKind::HingeJoint)
+        }),
+        SPRING_JOINT_TOOL => all(&|id| {
+            project
+                .physics
+                .has(id, axiom_project::PhysicsKind::SpringJoint)
+        }),
+        CHARACTER_JOINT_TOOL => all(&|id| {
+            project
+                .physics
+                .has(id, axiom_project::PhysicsKind::CharacterJoint)
+        }),
+        CONFIGURABLE_JOINT_TOOL => all(&|id| {
+            project
+                .physics
+                .has(id, axiom_project::PhysicsKind::ConfigurableJoint)
+        }),
+        WHEEL_TOOL => all(&|id| {
+            project
+                .physics
+                .has(id, axiom_project::PhysicsKind::WheelCollider)
+        }),
+        CLOTH_TOOL => all(&|id| project.physics.has(id, axiom_project::PhysicsKind::Cloth)),
         RIGIDBODY_TOOL => all(&|id| project.collider(id).is_some_and(|spec| spec.dynamic)),
         SCRIPT_TOOL => all(&|id| project.scripts.contains_key(&id)),
         MATERIAL_TOOL => all(&|id| {
@@ -2705,7 +2901,7 @@ mod tests {
             "inspector_basic",
             "project_browser",
             "camera_basic",
-            "collider_basic",
+            "box_collider",
             "script_basic",
             "material_basic",
             "console_basic",
@@ -2787,7 +2983,7 @@ mod tests {
             let shared = tools();
             let state = shared.borrow();
             assert_eq!(state.providers[HIERARCHY_TOOL], "hierarchy_tree");
-            assert_eq!(state.providers[COLLIDER_TOOL], "collider_basic");
+            assert_eq!(state.providers[BOX_COLLIDER_TOOL], "box_collider");
         }
 
         // Every tool tab draws its WASM provider.
@@ -2922,7 +3118,7 @@ mod tests {
             .select(Some(wheel))
             .unwrap();
         panels.refresh(engine);
-        for role in [COLLIDER_TOOL, SCRIPT_TOOL, MATERIAL_TOOL] {
+        for role in [BOX_COLLIDER_TOOL, SCRIPT_TOOL, MATERIAL_TOOL] {
             let state = tools();
             let state = state.borrow();
             let active = &state.active[role];
@@ -2975,13 +3171,13 @@ mod tests {
             let inspector =
                 serde_json::to_string(state.active[INSPECTOR_TOOL].tree.as_ref().unwrap()).unwrap();
             assert!(inspector.contains(COMPONENTS_SLOT));
-            for role in [COLLIDER_TOOL, SCRIPT_TOOL] {
+            for role in [BOX_COLLIDER_TOOL, SCRIPT_TOOL] {
                 let tree = serde_json::to_value(state.active[role].tree.as_ref().unwrap()).unwrap();
                 assert_eq!(tree["type"], "component", "{role}");
             }
         }
         tool_event(
-            COLLIDER_TOOL,
+            BOX_COLLIDER_TOOL,
             "section",
             format!("size/{wheel}/0"),
             json!(3.0),
@@ -3404,7 +3600,7 @@ mod tests {
             json!(0.5),
         );
         tool_event(
-            COLLIDER_TOOL,
+            BOX_COLLIDER_TOOL,
             "section",
             format!("trigger/{car}"),
             json!(true),
@@ -3505,7 +3701,7 @@ mod tests {
             let text =
                 serde_json::to_string(state.active[INSPECTOR_TOOL].tree.as_ref().unwrap()).unwrap();
             assert!(text.contains("2 объекта"), "{text}");
-            assert!(state.active.contains_key(COLLIDER_TOOL));
+            assert!(state.active.contains_key(BOX_COLLIDER_TOOL));
             assert!(
                 state.active.contains_key(AUDIO_TOOL),
                 "both have a sound now"
@@ -3513,7 +3709,7 @@ mod tests {
             assert!(!state.active.contains_key(PREFAB_TOOL));
         }
         tool_event(
-            COLLIDER_TOOL,
+            BOX_COLLIDER_TOOL,
             "section",
             format!("trigger/{wheel}"),
             json!(true),
@@ -4736,6 +4932,364 @@ mod tests {
         );
         assert!(panels.apply(engine));
         assert!(!state(engine).navigation.has(cube, Nav::NavMeshAgent));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn wasm_tools_add_edit_and_remove_physics_components() {
+        use axiom_project::PhysicsKind;
+        let Some(source) = std::env::var_os("AXIOM_TEST_PLUGINS") else {
+            eprintln!("skipped: AXIOM_TEST_PLUGINS not set");
+            return;
+        };
+        let source = std::path::PathBuf::from(source);
+        let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let root = std::env::temp_dir().join(format!("axiom-physics-e2e-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("contracts")).unwrap();
+        for entry in std::fs::read_dir(repo.join("contracts")).unwrap() {
+            let path = entry.unwrap().path();
+            std::fs::copy(
+                &path,
+                root.join("contracts").join(path.file_name().unwrap()),
+            )
+            .unwrap();
+        }
+        let ids = [
+            "box_collider",
+            "sphere_collider",
+            "capsule_collider",
+            "mesh_collider",
+            "terrain_collider",
+            "rigidbody_basic",
+            "fixed_joint",
+            "hinge_joint",
+            "spring_joint",
+            "character_joint",
+            "configurable_joint",
+            "articulation_body",
+            "constant_force",
+            "character_controller",
+            "wheel_collider",
+            "cloth",
+        ];
+        for id in ids {
+            let plugin = root.join("plugins").join(id);
+            std::fs::create_dir_all(&plugin).unwrap();
+            for file in ["axiom-plugin.json", "plugin.wasm"] {
+                std::fs::copy(source.join(id).join(file), plugin.join(file)).unwrap();
+            }
+            axiom_wasm::approve(&root.join("plugins"), id).unwrap();
+        }
+        let mut app = crate::shell::build_with_wasm_plugins(
+            &root,
+            Vec::new(),
+            Vec::new(),
+            None,
+            Some(&root.join("plugins")),
+        )
+        .unwrap();
+        let engine = app.engine_mut();
+        let session = engine.services_mut().get_mut::<ProjectSession>().unwrap();
+        let add = |session: &mut ProjectSession, kind: &str| {
+            let request = crate::object_catalog::AddRequest {
+                parent: None,
+                generation: session.document_generation(),
+            };
+            let kind = crate::object_catalog::ObjectType::parse(kind).unwrap();
+            session.add_object(request, kind).unwrap()
+        };
+        let door = add(session, "cube");
+        let frame = add(session, "cube");
+        let hero = add(session, "empty");
+        let flag = add(session, "cube");
+        session
+            .edit_transforms(vec![
+                (
+                    door,
+                    axiom_scene::Transform {
+                        translation: [0.0, 1.0, 0.0],
+                        ..Default::default()
+                    },
+                ),
+                (
+                    frame,
+                    axiom_scene::Transform {
+                        translation: [3.0, 1.0, 0.0],
+                        ..Default::default()
+                    },
+                ),
+                (
+                    hero,
+                    axiom_scene::Transform {
+                        translation: [-3.0, 1.1, 0.0],
+                        ..Default::default()
+                    },
+                ),
+                (
+                    flag,
+                    axiom_scene::Transform {
+                        translation: [0.0, 3.0, -4.0],
+                        ..Default::default()
+                    },
+                ),
+            ])
+            .unwrap();
+        let mut panels = WasmPanels::default();
+        panels.refresh(engine);
+        let entries: Vec<_> = component_entries()
+            .into_iter()
+            .filter(|(_, _, group)| group == "Физика")
+            .collect();
+        assert_eq!(
+            entries.len(),
+            16,
+            "{:?}",
+            entries
+                .iter()
+                .map(|e| e.1.label.clone())
+                .collect::<Vec<_>>()
+        );
+        let select = |engine: &mut axiom_core::Engine, id: u32| {
+            engine
+                .services_mut()
+                .get_mut::<ProjectSession>()
+                .unwrap()
+                .select(Some(id))
+                .unwrap();
+        };
+        let run = |title: &str| {
+            let (namespace, entry, _) = entries
+                .iter()
+                .find(|(_, entry, _)| entry.label == title)
+                .unwrap_or_else(|| panic!("{title}"))
+                .clone();
+            run_component_entry(&namespace, &entry);
+        };
+        let project = |engine: &axiom_core::Engine| {
+            engine
+                .services()
+                .get::<ProjectSession>()
+                .unwrap()
+                .project()
+                .clone()
+        };
+        // The door: a box, a hinge (bringing a Rigidbody) and a push.
+        select(engine, door);
+        run("Box Collider");
+        run("Hinge Joint");
+        run("Constant Force");
+        assert!(panels.apply(engine));
+        assert_eq!(panels.status, None);
+        let current = project(engine);
+        assert_eq!(
+            current.collider(door).unwrap().shape,
+            axiom_game::ColliderShape::Box
+        );
+        assert!(
+            current.collider(door).unwrap().dynamic,
+            "the joint added a Rigidbody"
+        );
+        assert!(current.physics.has(door, PhysicsKind::HingeJoint));
+        panels.refresh(engine);
+        tool_event(
+            HINGE_JOINT_TOOL,
+            "section",
+            format!("use_limits/{door}"),
+            json!(true),
+        );
+        tool_event(
+            HINGE_JOINT_TOOL,
+            "section",
+            format!("axis/{door}"),
+            json!({"axis": 1, "value": 1.0}),
+        );
+        tool_event(
+            HINGE_JOINT_TOOL,
+            "section",
+            format!("axis/{door}"),
+            json!({"axis": 0, "value": 0.0}),
+        );
+        tool_event(
+            HINGE_JOINT_TOOL,
+            "section",
+            format!("anchor/{door}"),
+            json!({"axis": 2, "value": -0.5}),
+        );
+        tool_event(
+            CONSTANT_FORCE_TOOL,
+            "section",
+            format!("force/{door}"),
+            json!({"axis": 0, "value": 20.0}),
+        );
+        tool_event(
+            BOX_COLLIDER_TOOL,
+            "section",
+            format!("center/{door}"),
+            json!({"axis": 1, "value": 0.1}),
+        );
+        tool_event(
+            RIGIDBODY_TOOL,
+            "section",
+            format!("lock.3/{door}"),
+            json!(true),
+        );
+        assert!(panels.apply(engine));
+        assert_eq!(panels.status, None);
+        let current = project(engine);
+        let hinge = &current.physics.hinge_joints[&door];
+        assert!(hinge.use_limits);
+        assert_eq!(hinge.axis, [0.0, 1.0, 0.0]);
+        assert_eq!(hinge.anchor, [0.0, 0.0, -0.5]);
+        assert_eq!(
+            current.physics.constant_forces[&door].force,
+            [20.0, 0.0, 0.0]
+        );
+        assert_eq!(
+            current.collider(door).unwrap().collider.center,
+            [0.0, 0.1, 0.0]
+        );
+        assert_eq!(current.collider(door).unwrap().physics.locks, 8);
+        // The frame: a capsule on its side, connected to the door by a
+        // spring joint.
+        select(engine, frame);
+        run("Capsule Collider");
+        run("Spring Joint");
+        assert!(panels.apply(engine));
+        assert_eq!(panels.status, None);
+        panels.refresh(engine);
+        tool_event(
+            CAPSULE_COLLIDER_TOOL,
+            "section",
+            format!("direction/{frame}"),
+            json!("Ось X"),
+        );
+        let door_label = format!(
+            "{} ({door})",
+            project(engine)
+                .scene
+                .nodes
+                .iter()
+                .find(|n| n.id == door)
+                .unwrap()
+                .name
+        );
+        tool_event(
+            SPRING_JOINT_TOOL,
+            "section",
+            format!("connected_body/{frame}"),
+            json!(door_label),
+        );
+        assert!(panels.apply(engine));
+        assert_eq!(panels.status, None);
+        let current = project(engine);
+        assert_eq!(
+            current.collider(frame).unwrap().collider.direction,
+            axiom_game::Axis::X
+        );
+        assert_eq!(
+            current.physics.spring_joints[&frame].connected_body,
+            Some(door)
+        );
+        // The hero: a Character Controller, which refuses a collider.
+        select(engine, hero);
+        run("Character Controller");
+        assert!(panels.apply(engine));
+        assert_eq!(panels.status, None);
+        run("Box Collider");
+        panels.apply(engine);
+        assert!(
+            panels
+                .status
+                .as_deref()
+                .is_some_and(|text| text.contains("Character Controller")),
+            "{:?}",
+            panels.status
+        );
+        assert!(project(engine).collider(hero).is_none());
+        panels.status = None;
+        // The flag: cloth on a mesh, with a mesh collider refused nowhere.
+        select(engine, flag);
+        run("Cloth");
+        run("Sphere Collider");
+        assert!(panels.apply(engine));
+        assert_eq!(panels.status, None);
+        panels.refresh(engine);
+        tool_event(
+            CLOTH_TOOL,
+            "section",
+            format!("pin/{flag}"),
+            json!("Углы верха"),
+        );
+        tool_event(
+            SPHERE_COLLIDER_TOOL,
+            "section",
+            format!("radius/{flag}"),
+            json!(0.2),
+        );
+        tool_event(
+            SPHERE_COLLIDER_TOOL,
+            "section",
+            format!("trigger/{flag}"),
+            json!(true),
+        );
+        assert!(panels.apply(engine));
+        assert_eq!(panels.status, None);
+        assert_eq!(
+            project(engine).physics.cloths[&flag].pin,
+            axiom_project::ClothPin::TopCorners
+        );
+        // The game runs with all of it: the door swings, the cloth hangs.
+        let current = project(engine);
+        let mut runtime = current.start_portable_game(&root).unwrap();
+        for _ in 0..60 {
+            runtime.advance(axiom_game::FIXED_DT).unwrap();
+        }
+        let game = runtime.game();
+        assert!(game.cloth_vertices(flag).is_some());
+        let swung = game.node_world(door).unwrap().w_axis.truncate();
+        assert!(
+            (swung - glam::Vec3::new(0.0, 1.0, 0.0)).length() > 0.05,
+            "{swung}"
+        );
+        runtime.shutdown().unwrap();
+        // Joint and component removal.
+        panels.refresh(engine);
+        tool_event(
+            HINGE_JOINT_TOOL,
+            "section",
+            format!("remove/{door}"),
+            Value::Null,
+        );
+        assert!(panels.apply(engine));
+        assert!(!project(engine).physics.has(door, PhysicsKind::HingeJoint));
+        // Mesh and Terrain colliders: a mesh object, and the Terrain.
+        select(engine, frame);
+        tool_event(
+            CAPSULE_COLLIDER_TOOL,
+            "section",
+            format!("remove/{frame}"),
+            Value::Null,
+        );
+        tool_event(
+            CAPSULE_COLLIDER_TOOL,
+            "section",
+            format!("confirm_remove/{frame}"),
+            Value::Null,
+        );
+        assert!(panels.apply(engine));
+        assert_eq!(panels.status, None);
+        run("Mesh Collider");
+        assert!(panels.apply(engine));
+        assert_eq!(panels.status, None);
+        assert_eq!(
+            project(engine).collider(frame).unwrap().shape,
+            axiom_game::ColliderShape::Mesh
+        );
+        select(engine, hero);
+        run("Terrain Collider");
+        panels.apply(engine);
+        assert!(panels.status.is_some(), "no Terrain, no Terrain Collider");
         let _ = std::fs::remove_dir_all(&root);
     }
 

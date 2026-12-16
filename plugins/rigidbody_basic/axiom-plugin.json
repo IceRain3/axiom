@@ -3,12 +3,16 @@
   "id": "rigidbody_basic",
   "name": "Rigidbody (WASM)",
   "version": "0.1.0",
-  "description": "Inspector section for Rigidbodies: mass, gravity scale, drag, rolling and removal; trigger callbacks reach scripts as ctx.entered / on_enter.",
+  "description": "Unity's Rigidbody: mass, gravity scale, drag, angular drag, rolling, Is Kinematic, continuous collision (spheres), frozen position and rotation axes; trigger callbacks reach scripts as ctx.entered / on_enter. Adds it from Add Component › Физика.",
   "module": "plugin.wasm",
-  "role": { "name": "rigidbody_section", "revision": 1 },
+  "role": {
+    "name": "rigidbody_section",
+    "revision": 1
+  },
   "capabilities": [
     "call:project_session.object",
     "call:project_session.set_collider",
-    "call:project_session.remove_rigidbody"
+    "call:project_session.remove_rigidbody",
+    "call:project_session.add_rigidbody"
   ]
 }

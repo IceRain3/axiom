@@ -1,0 +1,18 @@
+{
+  "abi": 1,
+  "id": "character_joint",
+  "name": "Character Joint (WASM)",
+  "version": "0.1.0",
+  "description": "Unity's Character Joint: a ball joint with twist and swing limits and soft-limit springs, for ragdolls; break force and torque. Adds it (and a Rigidbody if missing) from Add Component › Физика.",
+  "module": "plugin.wasm",
+  "role": {
+    "name": "character_joint_section",
+    "revision": 1
+  },
+  "capabilities": [
+    "call:project_session.character_joint",
+    "call:project_session.set_physics",
+    "call:project_session.add_physics",
+    "call:project_session.remove_physics"
+  ]
+}

@@ -177,6 +177,15 @@ fn kind_color(kind: &str) -> Color32 {
         "grid" => Color32::from_rgb(170, 180, 200),
         "volume" => Color32::from_rgb(200, 150, 240),
         "terrain" => Color32::from_rgb(120, 180, 100),
+        "box_collider" | "sphere_collider" | "capsule_collider" | "mesh_collider"
+        | "terrain_collider" => Color32::from_rgb(120, 220, 140),
+        "fixed_joint" | "hinge_joint" | "spring_joint" | "character_joint"
+        | "configurable_joint" => Color32::from_rgb(230, 190, 110),
+        "articulation_body" => Color32::from_rgb(240, 150, 120),
+        "constant_force" => Color32::from_rgb(240, 120, 120),
+        "character_controller" => Color32::from_rgb(110, 190, 250),
+        "wheel_collider" => Color32::from_rgb(170, 175, 185),
+        "cloth" => Color32::from_rgb(220, 140, 200),
         "skinned_mesh" => Color32::from_rgb(230, 170, 120),
         "nav_agent" => Color32::from_rgb(110, 170, 255),
         "nav_obstacle" => Color32::from_rgb(240, 130, 110),
@@ -712,6 +721,161 @@ pub(crate) fn paint_icon(painter: &egui::Painter, rect: Rect, kind: &str, visual
             painter.rect_filled(frame, 2.0, color.gamma_multiply(0.35));
             painter.rect_stroke(frame, 2.0, line, egui::StrokeKind::Inside);
             painter.circle_filled(frame.center(), size * 0.12, color);
+        }
+        "box_collider" => {
+            let a = r.shrink(size * 0.16);
+            let shift = Vec2::new(size * 0.14, -size * 0.14);
+            let thin = Stroke::new(1.0_f32, color);
+            painter.rect_stroke(
+                a.translate(-shift * 0.5),
+                0.0,
+                thin,
+                egui::StrokeKind::Inside,
+            );
+            painter.rect_stroke(
+                a.translate(shift * 0.5),
+                0.0,
+                line,
+                egui::StrokeKind::Inside,
+            );
+        }
+        "sphere_collider" => {
+            painter.circle_stroke(r.center(), size * 0.38, line);
+            painter.add(egui::Shape::ellipse_stroke(
+                r.center(),
+                Vec2::new(size * 0.38, size * 0.12),
+                Stroke::new(1.0_f32, color),
+            ));
+        }
+        "capsule_collider" | "character_controller" => {
+            let w = size * 0.24;
+            let body = Rect::from_center_size(r.center(), Vec2::new(w * 2.0, size * 0.82));
+            painter.rect_stroke(body, w, line, egui::StrokeKind::Inside);
+            if kind == "character_controller" {
+                painter.circle_filled(Pos2::new(r.center().x, body.top() + w), size * 0.08, color);
+            }
+        }
+        "mesh_collider" => {
+            let p = |x: f32, y: f32| Pos2::new(r.left() + r.width() * x, r.top() + r.height() * y);
+            let points = [p(0.1, 0.8), p(0.4, 0.2), p(0.9, 0.55), p(0.55, 0.9)];
+            for (a, b) in [(0, 1), (1, 2), (2, 3), (3, 0), (1, 3)] {
+                painter.line_segment([points[a], points[b]], line);
+            }
+        }
+        "terrain_collider" => {
+            let base = r.bottom() - r.height() * 0.2;
+            let points: Vec<Pos2> = (0..=8)
+                .map(|k| {
+                    let t = k as f32 / 8.0;
+                    Pos2::new(
+                        r.left() + r.width() * t,
+                        base - r.height() * ((t * 6.0).sin() * 0.15 + 0.3),
+                    )
+                })
+                .collect();
+            painter.add(egui::Shape::line(points, line));
+            painter.line_segment(
+                [Pos2::new(r.left(), base), Pos2::new(r.right(), base)],
+                Stroke::new(1.0_f32, color),
+            );
+        }
+        "fixed_joint" | "hinge_joint" | "spring_joint" | "character_joint"
+        | "configurable_joint" => {
+            // Two links and what joins them.
+            let a = Pos2::new(r.left() + size * 0.18, r.bottom() - size * 0.18);
+            let b = Pos2::new(r.right() - size * 0.18, r.top() + size * 0.18);
+            let middle = a + (b - a) * 0.5;
+            painter.circle_stroke(a, size * 0.12, line);
+            painter.circle_stroke(b, size * 0.12, line);
+            match kind {
+                "spring_joint" => {
+                    let points: Vec<Pos2> = (0..=10)
+                        .map(|k| {
+                            let t = 0.2 + 0.6 * k as f32 / 10.0;
+                            let side = if k % 2 == 0 { -1.0 } else { 1.0 } * size * 0.08;
+                            a + (b - a) * t + Vec2::new(side, side)
+                        })
+                        .collect();
+                    painter.add(egui::Shape::line(points, line));
+                }
+                "hinge_joint" => {
+                    painter.line_segment([a, b], line);
+                    painter.circle_filled(middle, size * 0.1, color);
+                }
+                "character_joint" => {
+                    painter.line_segment([a, b], line);
+                    painter.circle_stroke(middle, size * 0.16, Stroke::new(1.0_f32, color));
+                }
+                "configurable_joint" => {
+                    painter.line_segment([a, b], line);
+                    painter.rect_stroke(
+                        Rect::from_center_size(middle, Vec2::splat(size * 0.22)),
+                        0.0,
+                        line,
+                        egui::StrokeKind::Inside,
+                    );
+                }
+                _ => {
+                    painter.line_segment([a, b], Stroke::new(line.width * 1.8, color));
+                }
+            }
+        }
+        "articulation_body" => {
+            let points = [
+                Pos2::new(r.left() + size * 0.15, r.bottom() - size * 0.12),
+                Pos2::new(r.left() + size * 0.35, r.center().y),
+                Pos2::new(r.center().x + size * 0.1, r.top() + size * 0.2),
+                Pos2::new(r.right() - size * 0.12, r.top() + size * 0.3),
+            ];
+            painter.add(egui::Shape::line(points.to_vec(), line));
+            for point in points {
+                painter.circle_filled(point, size * 0.07, color);
+            }
+        }
+        "constant_force" => {
+            for k in 0..3 {
+                let y = r.top() + r.height() * (0.25 + 0.25 * k as f32);
+                painter.arrow(
+                    Pos2::new(r.left() + size * 0.1, y),
+                    Vec2::new(r.width() * 0.75, 0.0),
+                    line,
+                );
+            }
+        }
+        "wheel_collider" => {
+            painter.circle_stroke(r.center(), size * 0.4, line);
+            painter.circle_stroke(r.center(), size * 0.14, line);
+            for k in 0..6 {
+                let angle = k as f32 * std::f32::consts::TAU / 6.0;
+                let d = Vec2::angled(angle);
+                painter.line_segment(
+                    [r.center() + d * size * 0.14, r.center() + d * size * 0.4],
+                    Stroke::new(1.0_f32, color),
+                );
+            }
+        }
+        "cloth" => {
+            // A sheet hanging from a rod.
+            let top = r.top() + size * 0.15;
+            painter.line_segment(
+                [
+                    Pos2::new(r.left() + size * 0.05, top),
+                    Pos2::new(r.right() - size * 0.05, top),
+                ],
+                line,
+            );
+            let points: Vec<Pos2> = (0..=8)
+                .map(|k| {
+                    let t = k as f32 / 8.0;
+                    Pos2::new(
+                        r.left() + size * 0.15 + r.width() * 0.7 * t,
+                        r.bottom() - size * 0.1 - (t * 9.0).sin() * size * 0.06,
+                    )
+                })
+                .collect();
+            painter.line_segment([Pos2::new(r.left() + size * 0.15, top), points[0]], line);
+            painter.line_segment([Pos2::new(r.right() - size * 0.15, top), points[8]], line);
+            painter.add(egui::Shape::line(points, line));
         }
         "terrain" => {
             // Hills over a ground line.

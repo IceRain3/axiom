@@ -388,6 +388,8 @@ struct Viewport {
     meshes: BTreeMap<String, (u32, [f32; 4], Bounds)>,
     /// Skinned objects by node.
     skins: BTreeMap<u32, SkinSlot>,
+    /// Cloth objects' own GPU mesh copies and the cloth stamp drawn.
+    cloths: BTreeMap<u32, (u32, [f32; 4], Option<u64>)>,
     /// Game tick the skins were last deformed at while playing.
     skin_stamp: Option<(u64, u64)>,
     edit_animation: Option<EditAnimation>,
@@ -509,6 +511,7 @@ impl Viewport {
             handles: Vec::new(),
             meshes: BTreeMap::new(),
             skins: BTreeMap::new(),
+            cloths: BTreeMap::new(),
             skin_stamp: None,
             edit_animation: None,
             notice: String::new(),
@@ -556,6 +559,7 @@ impl Viewport {
         self.clear_instances();
         self.meshes.clear();
         self.skins.clear();
+        self.cloths.clear();
         self.skin_stamp = None;
         self.variants.clear();
         self.content = None;
@@ -656,6 +660,29 @@ impl Viewport {
                 Ok(None) => {}
                 Err(error) => self.notice = format!("{}: {error}", node.name),
             }
+        }
+        // Cloth objects get their own copy too (deformed while playing).
+        for &id in project.physics.cloths.keys() {
+            let Some(path) = project
+                .scene
+                .nodes
+                .iter()
+                .find(|node| node.id == id)
+                .and_then(|node| node.asset.as_deref())
+            else {
+                continue;
+            };
+            let Some(&(_, tint, _)) = self.meshes.get(path) else {
+                continue;
+            };
+            let loaded = assets.load(session.root(), Path::new(path))?;
+            let asset = assets.get(loaded)?;
+            let handle = self.renderer.upload_asset(&asset)?;
+            self.handles.push(handle);
+            if let Some(settings) = project.visual.materials.get(path) {
+                self.renderer.set_material(handle, *settings)?;
+            }
+            self.cloths.insert(id, (handle, tint, None));
         }
         self.rebuild(session)
     }
@@ -1013,6 +1040,8 @@ impl Viewport {
             }
             let (handle, tint) = if let Some(slot) = self.skins.get(&object.node) {
                 (slot.handle, slot.tint)
+            } else if let Some(&(handle, tint, _)) = self.cloths.get(&object.node) {
+                (handle, tint)
             } else if let Some(&(handle, tint, _)) = self.node_surfaces.get(&object.node) {
                 (handle, tint)
             } else {
@@ -1043,6 +1072,23 @@ impl Viewport {
                 model: object.matrix.to_cols_array_2d(),
                 color,
             });
+        }
+        // Cloth meshes take the simulated vertices when they change.
+        for (&id, (handle, _, drawn)) in &mut self.cloths {
+            if let Some((vertices, stamp)) = game.cloth_vertices(id) {
+                if *drawn != Some(stamp) {
+                    let vertices: Vec<axiom_assets::Vertex> = vertices
+                        .iter()
+                        .map(|v| axiom_assets::Vertex {
+                            position: v.position,
+                            normal: v.normal,
+                            uv: v.uv,
+                        })
+                        .collect();
+                    self.renderer.update_mesh_vertices(*handle, &vertices)?;
+                    *drawn = Some(stamp);
+                }
+            }
         }
         // Skinned meshes follow their bones once per game tick.
         let stamp = (game.reset_epoch(), game.world().tick());
@@ -1304,6 +1350,87 @@ impl Viewport {
                             line(origin, target.w_axis.truncate(), accent);
                         }
                     }
+                }
+            }
+            // Physics: joint anchors and axes, controllers, wheels, forces.
+            let physics = &project.physics;
+            let joint_stroke = egui::Stroke::new(1.6_f32, egui::Color32::from_rgb(240, 200, 110));
+            for (_, owner, joint) in physics.all_joints() {
+                if owner != id {
+                    continue;
+                }
+                let anchor = world.transform_point3(Vec3::from_array(joint.anchor));
+                let (_, rotation, _) = world.to_scale_rotation_translation();
+                let axis = (rotation * Vec3::from_array(joint.axis)).normalize_or_zero();
+                line(anchor - axis * 0.6, anchor + axis * 0.6, joint_stroke);
+                ring(Mat4::from_translation(anchor), 0.08, 1, joint_stroke);
+                let target = match joint.connected_body {
+                    Some(other) => self.worlds.get(&other).map(|m| m.w_axis.truncate()),
+                    None => None,
+                };
+                if let Some(target) = target {
+                    line(anchor, target, soft);
+                }
+            }
+            if let Some(controller) = physics.character_controllers.get(&id) {
+                let center = origin + Vec3::from_array(controller.center);
+                let [r, half, _] = controller.half_extents();
+                let stroke = egui::Stroke::new(1.4_f32, egui::Color32::from_rgb(110, 190, 250));
+                let top = center + Vec3::Y * (half - r);
+                let bottom = center - Vec3::Y * (half - r);
+                for end in [top, bottom] {
+                    ring(Mat4::from_translation(end), r, 1, stroke);
+                }
+                for side in [Vec3::X, -Vec3::X, Vec3::Z, -Vec3::Z] {
+                    line(top + side * r, bottom + side * r, stroke);
+                }
+                line(top, top + Vec3::Y * r, stroke);
+                line(bottom, bottom - Vec3::Y * r, stroke);
+            }
+            if let Some(wheel) = physics.wheels.get(&id) {
+                let center = origin + Vec3::from_array(wheel.center);
+                let (_, rotation, _) = world.to_scale_rotation_translation();
+                let up = rotation * Vec3::Y;
+                let stroke = egui::Stroke::new(1.4_f32, egui::Color32::from_rgb(120, 230, 140));
+                // The wheel at rest (suspension extended) and its travel.
+                let rest = center - up * wheel.suspension_distance;
+                ring(
+                    Mat4::from_rotation_translation(rotation, rest),
+                    wheel.radius,
+                    0,
+                    stroke,
+                );
+                line(center, rest - up * wheel.radius, stroke);
+            }
+            if let Some(force) = physics.constant_forces.get(&id) {
+                let (_, rotation, _) = world.to_scale_rotation_translation();
+                let total = Vec3::from_array(force.force)
+                    + rotation * Vec3::from_array(force.relative_force);
+                if total.length() > 1e-4 {
+                    let tip = origin + total.normalize() * 1.2;
+                    let stroke = egui::Stroke::new(2.0_f32, egui::Color32::from_rgb(240, 120, 120));
+                    line(origin, tip, stroke);
+                    if let (Some(a), Some(b)) = (view.screen(origin), view.screen(tip)) {
+                        painter.arrow(a, b - a, stroke);
+                    }
+                }
+            }
+            if let Some(articulation) = physics.articulations.get(&id) {
+                let anchor = world.transform_point3(Vec3::from_array(articulation.anchor));
+                let (_, rotation, _) = world.to_scale_rotation_translation();
+                let axis = (rotation * Vec3::from_array(articulation.axis)).normalize_or_zero();
+                line(anchor - axis * 0.5, anchor + axis * 0.5, joint_stroke);
+                let parents: BTreeMap<u32, u32> = project
+                    .scene
+                    .nodes
+                    .iter()
+                    .filter_map(|node| Some((node.id, node.parent?)))
+                    .collect();
+                if let Some(parent) =
+                    axiom_game::physics_runtime::articulated_parent(physics, &parents, id)
+                        .and_then(|parent| self.worlds.get(&parent))
+                {
+                    line(anchor, parent.w_axis.truncate(), soft);
                 }
             }
             let effects = &project.effects;

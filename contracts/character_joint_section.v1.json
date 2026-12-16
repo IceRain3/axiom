@@ -1,0 +1,155 @@
+{
+  "role": "character_joint_section",
+  "revision": 1,
+  "description": "Inspector section for the Character Joint component of the selected object (Add Component › Физика). ui_panel receives {panel: \"section\", context: <project_session.character_joint result or null>}: {id, kind, settings (null without the component), selection, objects [{id, name}], has_rigidbody, has_mesh, vehicle, articulated_parent, playing}. ui_event changes settings with project_session.set_physics and removes the component with remove_physics; the provider adds the component with a menu entry in \"Компонент/Физика\" (project_session.add_physics). Objects without the component render nothing.",
+  "commands": [
+    {
+      "name": "ui_panel",
+      "access": "read"
+    },
+    {
+      "name": "ui_event",
+      "access": "write"
+    }
+  ],
+  "tests": [
+    {
+      "name": "renders a sample context",
+      "steps": [
+        {
+          "command": "ui_panel",
+          "input": {
+            "panel": "section",
+            "context": {
+              "generation": 1,
+              "revision": 2,
+              "id": 2,
+              "kind": "character_joint",
+              "settings": {
+                "connected_body": null,
+                "anchor": [
+                  0.0,
+                  0.0,
+                  0.0
+                ],
+                "axis": [
+                  1.0,
+                  0.0,
+                  0.0
+                ],
+                "secondary_axis": [
+                  0.0,
+                  1.0,
+                  0.0
+                ],
+                "auto_connect": true,
+                "connected_anchor": [
+                  0.0,
+                  0.0,
+                  0.0
+                ],
+                "break_force": null,
+                "break_torque": null,
+                "enable_collision": false,
+                "use_limits": false,
+                "min": -45.0,
+                "max": 45.0,
+                "use_spring": false,
+                "spring": 0.0,
+                "damper": 0.0,
+                "target_angle": 0.0,
+                "use_motor": false,
+                "motor_speed": 90.0,
+                "motor_force": 100.0,
+                "min_distance": 0.0,
+                "max_distance": 0.0,
+                "low_twist": -20.0,
+                "high_twist": 70.0,
+                "swing1": 40.0,
+                "swing2": 0.0,
+                "limit_spring": 0.0,
+                "limit_damper": 0.0,
+                "motion": [
+                  "free",
+                  "free",
+                  "free"
+                ],
+                "angular_motion": [
+                  "free",
+                  "free",
+                  "free"
+                ],
+                "linear_limit": 0.0,
+                "target_position": [
+                  0.0,
+                  0.0,
+                  0.0
+                ],
+                "target_velocity": [
+                  0.0,
+                  0.0,
+                  0.0
+                ],
+                "max_force": 1000000.0,
+                "angular_spring": 0.0,
+                "angular_damper": 0.0,
+                "angular_max_force": 1000000.0,
+                "target_rotation": [
+                  0.0,
+                  0.0,
+                  0.0
+                ],
+                "target_angular_velocity": [
+                  0.0,
+                  0.0,
+                  0.0
+                ]
+              },
+              "selection": [
+                2
+              ],
+              "playing": false,
+              "objects": [
+                {
+                  "id": 2,
+                  "name": "Object"
+                }
+              ],
+              "has_rigidbody": true,
+              "has_mesh": true,
+              "vehicle": null,
+              "articulated_parent": null
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "renders without context",
+      "steps": [
+        {
+          "command": "ui_panel",
+          "input": {
+            "panel": "section",
+            "context": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "rejects unknown panels",
+      "steps": [
+        {
+          "command": "ui_panel",
+          "input": {
+            "panel": "missing",
+            "context": null
+          },
+          "expect": {
+            "ok": false
+          }
+        }
+      ]
+    }
+  ]
+}

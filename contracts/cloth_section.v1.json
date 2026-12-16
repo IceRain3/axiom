@@ -1,0 +1,96 @@
+{
+  "role": "cloth_section",
+  "revision": 1,
+  "description": "Inspector section for the Cloth component of the selected object (Add Component › Физика). ui_panel receives {panel: \"section\", context: <project_session.cloth result or null>}: {id, kind, settings (null without the component), selection, objects [{id, name}], has_rigidbody, has_mesh, vehicle, articulated_parent, playing}. ui_event changes settings with project_session.set_physics and removes the component with remove_physics; the provider adds the component with a menu entry in \"Компонент/Физика\" (project_session.add_physics). Objects without the component render nothing.",
+  "commands": [
+    {
+      "name": "ui_panel",
+      "access": "read"
+    },
+    {
+      "name": "ui_event",
+      "access": "write"
+    }
+  ],
+  "tests": [
+    {
+      "name": "renders a sample context",
+      "steps": [
+        {
+          "command": "ui_panel",
+          "input": {
+            "panel": "section",
+            "context": {
+              "generation": 1,
+              "revision": 2,
+              "id": 2,
+              "kind": "cloth",
+              "settings": {
+                "stretching_stiffness": 1.0,
+                "bending_stiffness": 0.5,
+                "use_gravity": true,
+                "damping": 0.05,
+                "external_acceleration": [
+                  0.0,
+                  0.0,
+                  0.0
+                ],
+                "random_acceleration": [
+                  0.0,
+                  0.0,
+                  0.0
+                ],
+                "friction": 0.5,
+                "solver_frequency": 120.0,
+                "pin": "top",
+                "collide": true,
+                "wind": true
+              },
+              "selection": [
+                2
+              ],
+              "playing": false,
+              "objects": [
+                {
+                  "id": 2,
+                  "name": "Object"
+                }
+              ],
+              "has_rigidbody": true,
+              "has_mesh": true,
+              "vehicle": null,
+              "articulated_parent": null
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "renders without context",
+      "steps": [
+        {
+          "command": "ui_panel",
+          "input": {
+            "panel": "section",
+            "context": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "rejects unknown panels",
+      "steps": [
+        {
+          "command": "ui_panel",
+          "input": {
+            "panel": "missing",
+            "context": null
+          },
+          "expect": {
+            "ok": false
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -206,6 +206,9 @@ pub struct ScriptEvents<'a> {
     pub ui: Option<&'a crate::ui::UiLayout>,
     /// NavMesh Agents (`ctx.destination` and the agent's state).
     pub navigation: Option<&'a crate::navigation::NavRuntime>,
+    /// Character Controllers and Wheel Colliders (`ctx.is_grounded`,
+    /// `ctx.rpm`…).
+    pub physics: Option<&'a crate::physics_runtime::PhysicsRuntime>,
 }
 
 /// Where a script sends its NavMesh Agent (`ctx.destination`).
@@ -371,6 +374,8 @@ pub(crate) struct Behaviors {
     join_requests: Vec<usize>,
     /// `ctx.destination` changes of the last step, by agent object.
     destinations: Vec<(u32, Destination)>,
+    /// `ctx.move`, `ctx.add_force`, wheel inputs… of the last step.
+    physics: Vec<(u32, crate::physics_runtime::PhysicsRequest)>,
 }
 
 /// Most touching pairs tracked for scripts.
@@ -427,6 +432,7 @@ impl Behaviors {
             select_request: None,
             join_requests: Vec::new(),
             destinations: Vec::new(),
+            physics: Vec::new(),
         })
     }
 
@@ -440,6 +446,12 @@ impl Behaviors {
         self.instances
             .iter()
             .any(|instance| instance.node == node && instance.handlers.contains(function))
+    }
+
+    /// Physics requests of the last step (Character Controller moves,
+    /// forces, wheel inputs).
+    pub(crate) fn take_physics(&mut self) -> Vec<(u32, crate::physics_runtime::PhysicsRequest)> {
+        std::mem::take(&mut self.physics)
     }
 
     /// Destinations scripts gave their agents in the last step.
@@ -564,6 +576,7 @@ impl Behaviors {
             players,
             ui,
             navigation,
+            physics,
         } = events;
         self.destinations.clear();
         // Action values and this tick's press/release edges, shared by
@@ -777,6 +790,45 @@ impl Behaviors {
                     Dynamic::from(status.velocity.length() as FLOAT),
                 );
             }
+            for key in ["move", "simple_move", "add_force", "add_torque"] {
+                ctx.insert(key.into(), Dynamic::UNIT);
+            }
+            let physics_in = physics.and_then(|physics| physics.status(instance.node));
+            if let Some(status) = physics_in {
+                if status.controller {
+                    ctx.insert("is_grounded".into(), Dynamic::from(status.grounded));
+                    ctx.insert(
+                        "controller_velocity".into(),
+                        Dynamic::from(
+                            status
+                                .velocity
+                                .to_array()
+                                .iter()
+                                .map(|v| Dynamic::from(*v as FLOAT))
+                                .collect::<Array>(),
+                        ),
+                    );
+                }
+                if status.wheel {
+                    ctx.insert("rpm".into(), Dynamic::from(status.rpm as FLOAT));
+                    ctx.insert(
+                        "wheel_grounded".into(),
+                        Dynamic::from(status.wheel_grounded),
+                    );
+                }
+                ctx.insert(
+                    "motor_torque".into(),
+                    Dynamic::from(status.motor_torque as FLOAT),
+                );
+                ctx.insert(
+                    "brake_torque".into(),
+                    Dynamic::from(status.brake_torque as FLOAT),
+                );
+                ctx.insert(
+                    "steer_angle".into(),
+                    Dynamic::from(status.steer_angle as FLOAT),
+                );
+            }
             ctx.insert("entered".into(), Dynamic::from(entered.clone()));
             ctx.insert("exited".into(), Dynamic::from(exited.clone()));
             let id = |node: Option<u32>| Dynamic::from(node.map_or(-1, |node| node as INT));
@@ -870,6 +922,65 @@ impl Behaviors {
                             Error("script destination must be [x, y, z], an object id or ()".into())
                         })?;
                         self.destinations.push((instance.node, request));
+                    }
+                }
+            }
+            {
+                use crate::physics_runtime::PhysicsRequest;
+                let vector = |key: &str| -> Result<Option<Vec3>> {
+                    match ctx.get(key) {
+                        None => Ok(None),
+                        Some(value) if value.is_unit() => Ok(None),
+                        Some(value) => {
+                            let items = value
+                                .clone()
+                                .try_cast::<Array>()
+                                .filter(|items| items.len() == 3)
+                                .ok_or_else(|| Error(format!("script {key} must be [x, y, z]")))?;
+                            let mut out = [0.0f32; 3];
+                            for (slot, item) in out.iter_mut().zip(items) {
+                                let number = item
+                                    .as_float()
+                                    .ok()
+                                    .or_else(|| item.as_int().ok().map(|v| v as FLOAT))
+                                    .filter(|v| v.is_finite() && v.abs() <= 1e6)
+                                    .ok_or_else(|| {
+                                        Error(format!("script {key} must hold numbers"))
+                                    })?;
+                                *slot = number;
+                            }
+                            Ok(Some(Vec3::from_array(out)))
+                        }
+                    }
+                };
+                let node = instance.node;
+                for (key, make) in [
+                    ("move", PhysicsRequest::Move as fn(Vec3) -> PhysicsRequest),
+                    ("simple_move", PhysicsRequest::SimpleMove),
+                    ("add_force", PhysicsRequest::Force),
+                    ("add_torque", PhysicsRequest::Torque),
+                ] {
+                    if let Some(value) = vector(key)? {
+                        self.physics.push((node, make(value)));
+                    }
+                }
+                if let Some(before) = physics_in {
+                    for (key, old, make) in [
+                        (
+                            "motor_torque",
+                            before.motor_torque,
+                            PhysicsRequest::Motor as fn(f32) -> PhysicsRequest,
+                        ),
+                        ("brake_torque", before.brake_torque, PhysicsRequest::Brake),
+                        ("steer_angle", before.steer_angle, PhysicsRequest::Steer),
+                    ] {
+                        let value = number(&ctx, key)?;
+                        if !value.is_finite() || value.abs() > 1e7 {
+                            return Err(Error(format!("script {key} is out of range")));
+                        }
+                        if value != old {
+                            self.physics.push((node, make(value)));
+                        }
                     }
                 }
             }

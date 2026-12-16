@@ -26,6 +26,10 @@ fn physics(collider: &Value) -> Value {
         "bounciness": number(physics, "bounciness", 0.0),
         "rotate": physics["rotate"].as_bool().unwrap_or(false),
         "trigger": physics["trigger"].as_bool().unwrap_or(false),
+        "kinematic": physics["kinematic"].as_bool().unwrap_or(false),
+        "locks": physics["locks"].as_u64().unwrap_or(0),
+        "angular_damping": number(physics, "angular_damping", 0.0),
+        "continuous": physics["continuous"].as_bool().unwrap_or(false),
     })
 }
 
@@ -70,6 +74,16 @@ fn section(object: &Value) -> Ui {
             )],
         ),
         Ui::property(
+            "Угл. затух.",
+            [Ui::slider(
+                "",
+                settings["angular_damping"].as_f64().unwrap_or(0.0),
+                0.0,
+                10.0,
+                &action("angular_damping"),
+            )],
+        ),
+        Ui::property(
             "Вращение",
             [Ui::checkbox(
                 "катится и кувыркается",
@@ -77,7 +91,43 @@ fn section(object: &Value) -> Ui {
                 &action("rotate"),
             )],
         ),
+        Ui::property(
+            "Кинематик",
+            [Ui::checkbox(
+                "двигают только скрипты",
+                settings["kinematic"].as_bool().unwrap_or(false),
+                &action("kinematic"),
+            )],
+        ),
+        Ui::property(
+            "Непрерыв.",
+            [Ui::checkbox(
+                "не пролетать насквозь",
+                settings["continuous"].as_bool().unwrap_or(false),
+                &action("continuous"),
+            )],
+        ),
     ];
+    let locks = settings["locks"].as_u64().unwrap_or(0);
+    for (label, offset) in [("Замор. поз.", 0), ("Замор. пов.", 3)] {
+        rows.push(Ui::property(
+            label,
+            [Ui::row(["X", "Y", "Z"].iter().enumerate().map(
+                |(axis, name)| {
+                    Ui::checkbox(
+                        *name,
+                        locks & (1 << (offset + axis)) != 0,
+                        &format!("lock.{}/{id}", offset + axis),
+                    )
+                },
+            ))],
+        ));
+    }
+    if settings["continuous"] == true && collider["shape"].as_str() != Some("sphere") {
+        rows.push(Ui::hint(
+            "Непрерывное обнаружение работает только у шаров (Sphere Collider).",
+        ));
+    }
     if settings["trigger"].as_bool().unwrap_or(false) {
         rows.push(Ui::hint(
             "Коллайдер — триггер: тело проходит сквозь другие и сообщает о касаниях.",
@@ -151,23 +201,56 @@ fn edit(event: &UiEvent, field: &str, id: u64) -> PluginResult<()> {
         "mass" => settings["mass"] = json!(float()?.clamp(0.01, 1000.0)),
         "gravity_scale" => settings["gravity_scale"] = json!(float()?.clamp(-10.0, 10.0)),
         "damping" => settings["damping"] = json!(float()?.clamp(0.0, 100.0)),
-        "rotate" => {
-            settings["rotate"] = json!(event
+        "angular_damping" => settings["angular_damping"] = json!(float()?.clamp(0.0, 100.0)),
+        flag @ ("rotate" | "kinematic" | "continuous") => {
+            settings[flag] = json!(event
                 .value
                 .as_bool()
                 .ok_or_else(|| PluginError::invalid("expected true or false"))?)
+        }
+        lock if lock.starts_with("lock.") => {
+            let bit: u64 = lock[5..]
+                .parse()
+                .ok()
+                .filter(|bit| *bit < 6)
+                .ok_or_else(|| PluginError::invalid("bad axis"))?;
+            let on = event
+                .value
+                .as_bool()
+                .ok_or_else(|| PluginError::invalid("expected true or false"))?;
+            let locks = settings["locks"].as_u64().unwrap_or(0);
+            settings["locks"] = json!(if on {
+                locks | 1 << bit
+            } else {
+                locks & !(1 << bit)
+            });
         }
         "reset" => {
             settings["mass"] = json!(1.0);
             settings["gravity_scale"] = json!(1.0);
             settings["damping"] = json!(0.0);
             settings["rotate"] = json!(false);
+            settings["kinematic"] = json!(false);
+            settings["locks"] = json!(0);
+            settings["angular_damping"] = json!(0.0);
+            settings["continuous"] = json!(false);
         }
         _ => {
             return Err(PluginError::invalid(format!(
                 "unknown action {}",
                 event.action
             )))
+        }
+    }
+    // Defaults are left out of the saved settings.
+    for (key, default) in [
+        ("kinematic", json!(false)),
+        ("locks", json!(0)),
+        ("angular_damping", json!(0.0)),
+        ("continuous", json!(false)),
+    ] {
+        if settings[key] == default {
+            settings.as_object_mut().expect("object").remove(key);
         }
     }
     spec["physics"] = settings;
@@ -180,7 +263,9 @@ fn edit(event: &UiEvent, field: &str, id: u64) -> PluginResult<()> {
 
 impl Plugin for RigidbodySection {
     fn describe() -> Description {
-        Description::new().panel(PANEL, "Rigidbody (WASM)")
+        Description::new()
+            .panel(PANEL, "Rigidbody (WASM)")
+            .menu(MenuEntry::new("Компонент/Физика", "Rigidbody", "add"))
     }
 
     fn invoke(&mut self, name: &str, input: Value) -> PluginResult {
@@ -198,6 +283,17 @@ impl Plugin for RigidbodySection {
             }
             "ui_event" => {
                 event(parse(input)?)?;
+                Ok(Value::Null)
+            }
+            "menu" => {
+                let action = input
+                    .get("action")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| PluginError::invalid("menu expects an action"))?;
+                if action != "add" {
+                    return Err(PluginError::invalid(format!("unknown action {action}")));
+                }
+                host::call("project_session.add_rigidbody", json!({}))?;
                 Ok(Value::Null)
             }
             _ => Err(PluginError::unknown_command(name)),
@@ -267,6 +363,9 @@ mod tests {
         send(&mut plugin, "mass/4", json!(-3.0)).unwrap();
         send(&mut plugin, "rotate/4", json!(true)).unwrap();
         send(&mut plugin, "remove/4", Value::Null).unwrap();
+        send(&mut plugin, "lock.4/4", json!(true)).unwrap();
+        send(&mut plugin, "kinematic/4", json!(true)).unwrap();
+        plugin.invoke("menu", json!({"action": "add"})).unwrap();
         assert!(send(&mut plugin, "fly/4", json!(1.0)).is_err());
         let calls = calls.borrow();
         let writes: Vec<_> = calls
@@ -281,6 +380,10 @@ mod tests {
         assert_eq!(writes[2].1["spec"]["physics"]["rotate"], true);
         assert_eq!(writes[0].1["spec"]["half_extents"], json!([0.5, 0.5, 0.5]));
         assert_eq!(writes[3].0, "project_session.remove_rigidbody");
+        assert_eq!(writes[4].1["spec"]["physics"]["locks"], 16);
+        assert_eq!(writes[5].1["spec"]["physics"]["kinematic"], true);
+        assert!(writes[5].1["spec"]["physics"].get("continuous").is_none());
+        assert_eq!(writes[6].0, "project_session.add_rigidbody");
         mock::clear();
     }
 }

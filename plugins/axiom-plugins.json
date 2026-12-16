@@ -26,6 +26,12 @@
       "call:project_session.remove_animator",
       "call:project_session.preview_animator"
     ],
+    "articulation_body": [
+      "call:project_session.articulation_body",
+      "call:project_session.set_physics",
+      "call:project_session.add_physics",
+      "call:project_session.remove_physics"
+    ],
     "aspect_ratio_fitter": [
       "call:project_session.aspect_ratio_fitter",
       "call:project_session.set_ui_component",
@@ -57,6 +63,13 @@
       "call:project_session.add_effect",
       "call:project_session.remove_effect"
     ],
+    "box_collider": [
+      "call:project_session.object",
+      "call:project_session.add_collider",
+      "call:project_session.set_collider",
+      "call:project_session.fit_collider",
+      "call:project_session.remove_collider"
+    ],
     "build_settings": [
       "observe:project_session.build_status",
       "call:project_session.project_settings",
@@ -86,12 +99,36 @@
       "call:project_session.add_ui_component",
       "call:project_session.remove_ui_component"
     ],
-    "collider_basic": [
+    "capsule_collider": [
       "call:project_session.object",
       "call:project_session.add_collider",
       "call:project_session.set_collider",
       "call:project_session.fit_collider",
       "call:project_session.remove_collider"
+    ],
+    "character_controller": [
+      "call:project_session.character_controller",
+      "call:project_session.set_physics",
+      "call:project_session.add_physics",
+      "call:project_session.remove_physics"
+    ],
+    "character_joint": [
+      "call:project_session.character_joint",
+      "call:project_session.set_physics",
+      "call:project_session.add_physics",
+      "call:project_session.remove_physics"
+    ],
+    "cloth": [
+      "call:project_session.cloth",
+      "call:project_session.set_physics",
+      "call:project_session.add_physics",
+      "call:project_session.remove_physics"
+    ],
+    "configurable_joint": [
+      "call:project_session.configurable_joint",
+      "call:project_session.set_physics",
+      "call:project_session.add_physics",
+      "call:project_session.remove_physics"
     ],
     "console_basic": [
       "call:project_session.console",
@@ -99,6 +136,12 @@
       "call:project_session.console_settings",
       "call:project_session.open_external",
       "call:project_session.select_file"
+    ],
+    "constant_force": [
+      "call:project_session.constant_force",
+      "call:project_session.set_physics",
+      "call:project_session.add_physics",
+      "call:project_session.remove_physics"
     ],
     "content_size_fitter": [
       "call:project_session.content_size_fitter",
@@ -127,6 +170,12 @@
       "call:project_session.add_event_component",
       "call:project_session.remove_event_component"
     ],
+    "fixed_joint": [
+      "call:project_session.fixed_joint",
+      "call:project_session.set_physics",
+      "call:project_session.add_physics",
+      "call:project_session.remove_physics"
+    ],
     "graphic_raycaster": [
       "call:project_session.graphic_raycaster",
       "call:project_session.set_event_component",
@@ -153,6 +202,12 @@
     ],
     "hierarchy_tree": [
       "call:project_session.*"
+    ],
+    "hinge_joint": [
+      "call:project_session.hinge_joint",
+      "call:project_session.set_physics",
+      "call:project_session.add_physics",
+      "call:project_session.remove_physics"
     ],
     "horizontal_layout_group": [
       "call:project_session.horizontal_layout_group",
@@ -206,6 +261,12 @@
       "call:project_session.export_material",
       "call:project_session.material",
       "call:project_session.new_material"
+    ],
+    "mesh_collider": [
+      "call:project_session.object",
+      "call:project_session.add_collider",
+      "call:project_session.set_collider",
+      "call:project_session.remove_collider"
     ],
     "mesh_filter": [
       "call:project_session.mesh_filter",
@@ -335,7 +396,8 @@
     "rigidbody_basic": [
       "call:project_session.object",
       "call:project_session.set_collider",
-      "call:project_session.remove_rigidbody"
+      "call:project_session.remove_rigidbody",
+      "call:project_session.add_rigidbody"
     ],
     "rotation_constraint": [
       "call:project_session.rotation_constraint",
@@ -367,6 +429,19 @@
       "call:project_session.remove_mesh_component",
       "call:project_session.assign_material"
     ],
+    "sphere_collider": [
+      "call:project_session.object",
+      "call:project_session.add_collider",
+      "call:project_session.set_collider",
+      "call:project_session.fit_collider",
+      "call:project_session.remove_collider"
+    ],
+    "spring_joint": [
+      "call:project_session.spring_joint",
+      "call:project_session.set_physics",
+      "call:project_session.add_physics",
+      "call:project_session.remove_physics"
+    ],
     "sprite_mask": [
       "call:project_session.sprite_mask",
       "call:project_session.set_effect",
@@ -394,6 +469,12 @@
       "call:project_session.add_effect",
       "call:project_session.remove_effect"
     ],
+    "terrain_collider": [
+      "call:project_session.object",
+      "call:project_session.add_collider",
+      "call:project_session.set_collider",
+      "call:project_session.remove_collider"
+    ],
     "trail_renderer": [
       "call:project_session.trail_renderer",
       "call:project_session.set_effect",
@@ -418,6 +499,12 @@
       "call:project_session.set_effect",
       "call:project_session.add_effect",
       "call:project_session.remove_effect"
+    ],
+    "wheel_collider": [
+      "call:project_session.wheel_collider",
+      "call:project_session.set_physics",
+      "call:project_session.add_physics",
+      "call:project_session.remove_physics"
     ],
     "wind_zone": [
       "call:project_session.wind_zone",

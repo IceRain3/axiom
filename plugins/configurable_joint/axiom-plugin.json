@@ -1,0 +1,18 @@
+{
+  "abi": 1,
+  "id": "configurable_joint",
+  "name": "Configurable Joint (WASM)",
+  "version": "0.1.0",
+  "description": "Unity's Configurable Joint: each linear and angular axis locked, limited or free, linear and angular limits with soft springs, position and rotation drives toward targets, break force and torque. Adds it (and a Rigidbody if missing) from Add Component › Физика.",
+  "module": "plugin.wasm",
+  "role": {
+    "name": "configurable_joint_section",
+    "revision": 1
+  },
+  "capabilities": [
+    "call:project_session.configurable_joint",
+    "call:project_session.set_physics",
+    "call:project_session.add_physics",
+    "call:project_session.remove_physics"
+  ]
+}

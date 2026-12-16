@@ -340,6 +340,8 @@ pub struct DesktopGame {
     /// were last deformed at.
     skins: Vec<(String, crate::skinning::SkinnedMesh)>,
     skin_stamp: Option<(u64, u64)>,
+    /// Cloth stamps already uploaded, by object.
+    cloth_stamps: BTreeMap<u32, u64>,
     particles: crate::particles::SceneParticles,
     particle_batches: Option<crate::particles::ParticleBatches>,
     effects: crate::effects::SceneEffects,
@@ -398,6 +400,7 @@ impl DesktopGame {
             batches,
             skins,
             skin_stamp: None,
+            cloth_stamps: BTreeMap::new(),
             particles,
             particle_batches: None,
             effects,
@@ -558,6 +561,30 @@ impl DesktopGame {
             };
             batches.insert(key.clone(), skinned);
             skins.push((key, mesh));
+        }
+        // Each Cloth object draws its own simulated copy of the mesh.
+        let cloth_nodes: Vec<u32> = game
+            .physics()
+            .map(|physics| physics.cloths().map(|cloth| cloth.node).collect())
+            .unwrap_or_default();
+        for object in game.render_objects() {
+            if !cloth_nodes.contains(&object.node) {
+                continue;
+            }
+            let Some(batch) = object.asset.and_then(|path| batches.get(path)) else {
+                continue;
+            };
+            let cloth = Batch {
+                asset: batch.asset.clone(),
+                settings: batch.settings,
+                maps: [None, None],
+                shader: None,
+                handle: 0,
+                instances: Vec::new(),
+                skin: None,
+                skin_stamp: None,
+            };
+            batches.insert(format!("#cloth/{}", object.node), cloth);
         }
         Ok((batches, skins))
     }
@@ -799,10 +826,32 @@ impl DesktopGame {
             }
             self.skin_stamp = Some(stamp);
         }
+        // Cloth meshes take the simulated vertices when they change.
+        if let Some(physics) = game.physics() {
+            for cloth in physics.cloths() {
+                if self.cloth_stamps.get(&cloth.node) == Some(&cloth.stamp) {
+                    continue;
+                }
+                if let Some(batch) = self.batches.get(&format!("#cloth/{}", cloth.node)) {
+                    let vertices: Vec<axiom_assets::Vertex> = cloth
+                        .vertices()
+                        .iter()
+                        .map(|v| axiom_assets::Vertex {
+                            position: v.position,
+                            normal: v.normal,
+                            uv: v.uv,
+                        })
+                        .collect();
+                    renderer.update_mesh_vertices(batch.handle, &vertices)?;
+                    self.cloth_stamps.insert(cloth.node, cloth.stamp);
+                }
+            }
+        }
         for object in game.render_objects() {
             if self.settings.hidden_nodes.contains(&object.node) {
                 continue;
             }
+            let cloth_key = format!("#cloth/{}", object.node);
             let skinned = self
                 .skins
                 .iter()
@@ -819,6 +868,7 @@ impl DesktopGame {
             };
             let key = match skinned {
                 Some(key) => std::borrow::Cow::Owned(key),
+                None if self.batches.contains_key(&cloth_key) => std::borrow::Cow::Owned(cloth_key),
                 None => self
                     .settings
                     .surfaces

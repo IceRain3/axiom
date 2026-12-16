@@ -10,8 +10,10 @@ use std::path::Path;
 
 pub type Wireframe = Vec<[Vec3; 2]>;
 
-/// Fit a world-axis box or centered sphere to the actual transformed mesh.
-/// This is explicit authoring I/O, not frame-loop asset loading.
+/// Fit the collider to the actual transformed mesh: its center (world
+/// offset) and a world-axis box, a sphere, a capsule along its direction or
+/// a terrain's size. This is explicit authoring I/O, not frame-loop asset
+/// loading.
 pub(crate) fn fit(session: &ProjectSession, spec: &mut BodySpec) -> Result<()> {
     let scene = Scene::new(session.project().scene.clone())?;
     let node = scene
@@ -21,29 +23,54 @@ pub(crate) fn fit(session: &ProjectSession, spec: &mut BodySpec) -> Result<()> {
         .find(|node| node.id == spec.node)
         .ok_or_else(|| Error("unknown collider object".into()))?;
     let matrix = scene.world_matrix(spec.node)?;
-    let center = matrix.w_axis.truncate();
-    let mut extents = Vec3::splat(0.005);
-    let mut radius = 0.005_f32;
-    if let Some(path) = &node.asset {
+    let origin = matrix.w_axis.truncate();
+    let mut lo = Vec3::splat(f32::INFINITY);
+    let mut hi = Vec3::splat(f32::NEG_INFINITY);
+    let mut points = Vec::new();
+    if let Some(settings) = session.project().effects.terrains.get(&spec.node) {
+        let size = Vec3::from_array(settings.size);
+        for corner in [Vec3::ZERO, size] {
+            points.push(matrix.transform_point3(corner) - origin);
+        }
+    } else if let Some(path) = &node.asset {
         let mut store = AssetStore::default();
         let id = store.load(session.root(), Path::new(path))?;
         let asset = store.get(id)?;
         for vertex in &asset.mesh.vertices {
-            let point = matrix.transform_point3(Vec3::from_array(vertex.position)) - center;
-            extents = extents.max(point.abs());
-            radius = radius.max(point.length());
+            points.push(matrix.transform_point3(Vec3::from_array(vertex.position)) - origin);
         }
     } else {
-        extents = Vec3::new(
+        let half = Vec3::new(
             matrix.x_axis.truncate().length(),
             matrix.y_axis.truncate().length(),
             matrix.z_axis.truncate().length(),
         ) * 0.5;
-        radius = extents.max_element();
+        points.extend([-half, half]);
     }
+    for point in &points {
+        lo = lo.min(*point);
+        hi = hi.max(*point);
+    }
+    let center = (lo + hi) * 0.5;
+    let extents = ((hi - lo) * 0.5).max(Vec3::splat(0.005));
+    let radius = points
+        .iter()
+        .map(|point| point.distance(center))
+        .fold(0.005_f32, f32::max);
+    // Snap tiny offsets of symmetric meshes to zero.
+    let snapped = center
+        .to_array()
+        .map(|v| if v.abs() < 1e-4 { 0.0 } else { v });
+    spec.collider.center = snapped;
     spec.half_extents = match spec.shape {
-        ColliderShape::Box => extents.max(Vec3::splat(0.005)).to_array(),
         ColliderShape::Sphere => [radius.max(0.005); 3],
+        ColliderShape::Capsule => {
+            let axis = spec.collider.direction.index();
+            let others: Vec<f32> = (0..3).filter(|&i| i != axis).map(|i| extents[i]).collect();
+            let r = others.iter().copied().fold(0.005_f32, f32::max);
+            [r, extents[axis].max(r), r]
+        }
+        _ => extents.min(Vec3::splat(500.0)).to_array(),
     };
     Ok(())
 }
@@ -51,7 +78,9 @@ pub(crate) fn fit(session: &ProjectSession, spec: &mut BodySpec) -> Result<()> {
 pub(crate) fn add_reason(session: &ProjectSession, id: u32) -> Option<&'static str> {
     let project = session.project();
     if project.collider(id).is_some() {
-        Some("A collider is already attached. Edit its Shape instead.")
+        Some("A collider is already attached: remove it first.")
+    } else if project.physics.character_controllers.contains_key(&id) {
+        Some("A Character Controller is already the object's capsule.")
     } else if project.cameras.components.contains_key(&id) {
         Some("Camera objects do not support colliders yet.")
     } else if project.lights.components.contains_key(&id) {
@@ -71,7 +100,26 @@ pub(crate) fn add(session: &mut ProjectSession, id: u32, shape: ColliderShape) -
     if let Some(reason) = add_reason(session, id) {
         return Err(Error(reason.into()));
     }
+    let project = session.project();
+    match shape {
+        ColliderShape::Terrain if !project.effects.terrains.contains_key(&id) => {
+            return Err(Error(
+                "A Terrain Collider needs a Terrain on the object.".into(),
+            ))
+        }
+        ColliderShape::Mesh
+            if !project
+                .scene
+                .nodes
+                .iter()
+                .any(|node| node.id == id && node.asset.is_some()) =>
+        {
+            return Err(Error("A Mesh Collider needs an object with a mesh.".into()))
+        }
+        _ => {}
+    }
     let mut spec = BodySpec {
+        collider: Default::default(),
         physics: Default::default(),
         node: id,
         half_extents: [0.5; 3],
@@ -104,6 +152,23 @@ pub(crate) fn add_rigidbody(session: &mut ProjectSession, id: u32) -> Result<()>
     if let Some(reason) = rigidbody_reason(session, id) {
         return Err(Error(reason.into()));
     }
+    let spec = rigidbody_spec(session, id)?;
+    session.set_collider(id, spec)
+}
+
+/// The body an object gets with a Rigidbody: its collider made dynamic, or
+/// a box fitted to its mesh.
+pub(crate) fn rigidbody_spec(session: &ProjectSession, id: u32) -> Result<BodySpec> {
+    if session
+        .project()
+        .physics
+        .character_controllers
+        .contains_key(&id)
+    {
+        return Err(Error(
+            "an object with a Character Controller cannot have a Rigidbody".into(),
+        ));
+    }
     let spec = match session.project().collider(id) {
         Some(spec) => BodySpec {
             dynamic: true,
@@ -111,6 +176,7 @@ pub(crate) fn add_rigidbody(session: &mut ProjectSession, id: u32) -> Result<()>
         },
         None => {
             let mut spec = BodySpec {
+                collider: Default::default(),
                 physics: Default::default(),
                 node: id,
                 half_extents: [0.5; 3],
@@ -122,7 +188,7 @@ pub(crate) fn add_rigidbody(session: &mut ProjectSession, id: u32) -> Result<()>
             spec
         }
     };
-    session.set_collider(id, spec)
+    Ok(spec)
 }
 
 /// Keep the collider, its material and trigger flag; drop the Rigidbody.
@@ -147,11 +213,62 @@ pub(crate) fn remove_rigidbody(session: &mut ProjectSession, id: u32) -> Result<
     session.set_collider(id, spec)
 }
 
-/// World-space geometry exactly matching BodySpec's centered AABB or sphere.
-pub fn wireframe(spec: &BodySpec, center: Vec3) -> Wireframe {
+/// World-space lines matching the collider's shape around `origin` (the
+/// object's position): box (also the bounds of mesh and terrain
+/// colliders), sphere or capsule.
+pub fn wireframe(spec: &BodySpec, origin: Vec3) -> Wireframe {
+    let center = origin + Vec3::from_array(spec.collider.center);
     let extents = Vec3::from_array(spec.half_extents);
+    const STEPS: usize = 32;
+    let circle =
+        |lines: &mut Wireframe, middle: Vec3, a: Vec3, b: Vec3, r: f32, from: f32, to: f32| {
+            let point = |index: usize| {
+                let angle = from + (to - from) * index as f32 / STEPS as f32;
+                middle + (a * angle.cos() + b * angle.sin()) * r
+            };
+            for i in 0..STEPS {
+                lines.push([point(i), point(i + 1)]);
+            }
+        };
     match spec.shape {
-        ColliderShape::Box => {
+        ColliderShape::Sphere => {
+            let mut lines = Vec::with_capacity(STEPS * 3);
+            for (a, b) in [(Vec3::X, Vec3::Y), (Vec3::X, Vec3::Z), (Vec3::Y, Vec3::Z)] {
+                circle(
+                    &mut lines,
+                    center,
+                    a,
+                    b,
+                    extents.x,
+                    0.0,
+                    std::f32::consts::TAU,
+                );
+            }
+            lines
+        }
+        ColliderShape::Capsule => {
+            let r = extents.x;
+            let half = (extents.y - r).max(0.0);
+            let (up, a, b) = match spec.collider.direction {
+                axiom_game::Axis::X => (Vec3::X, Vec3::Y, Vec3::Z),
+                axiom_game::Axis::Y => (Vec3::Y, Vec3::X, Vec3::Z),
+                axiom_game::Axis::Z => (Vec3::Z, Vec3::X, Vec3::Y),
+            };
+            let (top, bottom) = (center + up * half, center - up * half);
+            let mut lines = Vec::new();
+            for end in [top, bottom] {
+                circle(&mut lines, end, a, b, r, 0.0, std::f32::consts::TAU);
+            }
+            let pi = std::f32::consts::PI;
+            for side in [a, b] {
+                lines.push([top + side * r, bottom + side * r]);
+                lines.push([top - side * r, bottom - side * r]);
+                circle(&mut lines, top, side, up, r, 0.0, pi);
+                circle(&mut lines, bottom, side, -up, r, 0.0, pi);
+            }
+            lines
+        }
+        _ => {
             let corners: [Vec3; 8] = std::array::from_fn(|index| {
                 center
                     + Vec3::new(
@@ -182,20 +299,6 @@ pub fn wireframe(spec: &BodySpec, center: Vec3) -> Wireframe {
             }
             lines
         }
-        ColliderShape::Sphere => {
-            const STEPS: usize = 32;
-            let mut lines = Vec::with_capacity(STEPS * 3);
-            for (a, b) in [(Vec3::X, Vec3::Y), (Vec3::X, Vec3::Z), (Vec3::Y, Vec3::Z)] {
-                let point = |index: usize| {
-                    let angle = std::f32::consts::TAU * index as f32 / STEPS as f32;
-                    center + (a * angle.cos() + b * angle.sin()) * extents.x
-                };
-                for i in 0..STEPS {
-                    lines.push([point(i), point(i + 1)]);
-                }
-            }
-            lines
-        }
     }
 }
 
@@ -222,6 +325,7 @@ mod tests {
     fn wireframes_match_physics_shape_and_world_center() {
         let center = Vec3::new(1.0, 2.0, 3.0);
         let mut spec = BodySpec {
+            collider: Default::default(),
             physics: Default::default(),
             node: 1,
             half_extents: [0.5, 1.0, 2.0],

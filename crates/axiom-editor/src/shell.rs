@@ -1130,6 +1130,85 @@ impl ProjectSession {
             .unwrap_or_default()
     }
 
+    /// Replace a physics component's settings (joints, Articulation Body,
+    /// Constant Force, Character Controller, Wheel Collider, Cloth).
+    pub fn set_physics(
+        &mut self,
+        id: u32,
+        kind: axiom_project::PhysicsKind,
+        settings: serde_json::Value,
+    ) -> Result<()> {
+        if !self.project.physics.has(id, kind) {
+            return Err(Error(format!("the object has no {}", kind.title())));
+        }
+        let mut candidate = self.project.clone();
+        candidate.physics.set(id, kind, Some(settings))?;
+        if candidate.physics == self.project.physics {
+            return Ok(());
+        }
+        candidate.validated_scene()?;
+        self.publish(candidate, false)
+    }
+
+    /// Add a physics component with its defaults to each object (one undo
+    /// step). Joints and Constant Forces bring a Rigidbody when missing,
+    /// as in Unity.
+    pub fn add_physics(&mut self, ids: &[u32], kind: axiom_project::PhysicsKind) -> Result<()> {
+        if ids.is_empty() || ids.len() > 64 {
+            return Err(Error(format!("select objects for the {}", kind.title())));
+        }
+        let mut candidate = self.project.clone();
+        for &id in ids {
+            let node = candidate
+                .scene
+                .nodes
+                .iter()
+                .find(|node| node.id == id)
+                .ok_or_else(|| Error(format!("no object {id}")))?;
+            let has_mesh = node.asset.is_some();
+            if candidate.physics.has(id, kind) {
+                return Err(Error(format!("the object already has a {}", kind.title())));
+            }
+            match kind {
+                axiom_project::PhysicsKind::CharacterController
+                    if candidate.collider(id).is_some() =>
+                {
+                    return Err(Error(
+                        "a Character Controller is its own capsule: remove the object's collider and Rigidbody first"
+                            .into(),
+                    ))
+                }
+                axiom_project::PhysicsKind::Cloth if !has_mesh => {
+                    return Err(Error("Cloth needs an object with a mesh".into()))
+                }
+                kind if kind.needs_rigidbody()
+                    && !candidate.collider(id).is_some_and(|spec| spec.dynamic) =>
+                {
+                    if candidate.physics.character_controllers.contains_key(&id) {
+                        return Err(Error(
+                            "an object with a Character Controller cannot have a Rigidbody".into(),
+                        ));
+                    }
+                    let spec = crate::authoring::colliders::rigidbody_spec(self, id)?;
+                    candidate = candidate.stage_collider(id, Some(spec))?;
+                }
+                _ => {}
+            }
+            candidate.physics.set(id, kind, Some(kind.defaults()))?;
+        }
+        candidate.validated_scene()?;
+        self.publish(candidate, false)
+    }
+
+    pub fn remove_physics(&mut self, id: u32, kind: axiom_project::PhysicsKind) -> Result<()> {
+        if !self.project.physics.has(id, kind) {
+            return Err(Error(format!("the object has no {}", kind.title())));
+        }
+        let mut candidate = self.project.clone();
+        candidate.physics.set(id, kind, None)?;
+        self.publish(candidate, false)
+    }
+
     /// Replace a constraint's settings.
     pub fn set_constraint(
         &mut self,
@@ -3097,6 +3176,7 @@ mod tests {
             .add_object(request, ObjectType::Mesh(Primitive::Cube))
             .unwrap();
         let spec = BodySpec {
+            collider: Default::default(),
             physics: Default::default(),
             node: id,
             half_extents: [0.5; 3],

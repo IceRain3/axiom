@@ -1,4 +1,5 @@
 //! Read-only spatial queries on the current native collider column.
+use crate::shapes::{self, Shapes};
 use crate::{ccd, Body3d, ColliderShape, BODY_COMPONENT, MAX_POSITION};
 use axiom_core::{Error, PluginContext, Result, Services};
 use axiom_runtime::World;
@@ -136,9 +137,20 @@ fn extents(body: &Body3d) -> DVec3 {
     Vec3::from_array(body.half_extents).as_dvec3()
 }
 
-fn overlaps(origin: DVec3, radius: f64, body: &Body3d) -> bool {
+fn overlaps(origin: DVec3, radius: f64, body: &Body3d, shapes: &Shapes) -> bool {
     let relative = origin - center(body);
     match body.shape {
+        ColliderShape::Capsule => {
+            let (p, q, r) = shapes::round(body);
+            let point = origin.as_vec3();
+            let closest = shapes::closest_on_segment(p, q, point);
+            f64::from(closest.distance(point)) <= radius + f64::from(r)
+        }
+        ColliderShape::Mesh | ColliderShape::Terrain => {
+            let probe =
+                Body3d::dynamic_sphere(origin.as_vec3().to_array(), radius.max(1e-4) as f32);
+            shapes::contact(body, &probe, shapes, 0.0).is_some()
+        }
         ColliderShape::Box => {
             let e = extents(body);
             let local = body.orientation().as_dquat().conjugate() * relative;
@@ -192,6 +204,90 @@ fn ray_box(origin: DVec3, dir: DVec3, e: DVec3) -> Option<(f64, DVec3)> {
     Some((enter, normal))
 }
 
+/// A ray (from `origin`, relative to the segment start) against a capsule
+/// along `axis` with radius `r`.
+fn ray_capsule(origin: DVec3, dir: DVec3, axis: DVec3, r: f64) -> Option<(f64, DVec3)> {
+    let mut best: Option<(f64, DVec3)> = None;
+    let mut keep = |hit: Option<(f64, DVec3)>| {
+        if let Some(hit) = hit {
+            if best.is_none_or(|old| hit.0 < old.0) {
+                best = Some(hit);
+            }
+        }
+    };
+    keep(ray_sphere(origin, dir, r));
+    keep(ray_sphere(origin - axis, dir, r));
+    let length = axis.length();
+    if length > 1e-9 {
+        let n = axis / length;
+        // Infinite cylinder, then within the segment.
+        let o = origin - n * origin.dot(n);
+        let d = dir - n * dir.dot(n);
+        let a = d.length_squared();
+        if a > 1e-12 {
+            let b = o.dot(d);
+            let c = o.length_squared() - r * r;
+            let disc = b * b - a * c;
+            if disc >= 0.0 {
+                let t = (-b - disc.sqrt()) / a;
+                if t >= 0.0 {
+                    let along = (origin + dir * t).dot(n);
+                    if (0.0..=length).contains(&along) {
+                        let point = origin + dir * t;
+                        keep(Some((t, (point - n * along).normalize_or_zero())));
+                    }
+                }
+            }
+        }
+    }
+    best
+}
+
+/// A ray (radius 0) or a moving sphere against a static mesh: exact for
+/// rays; spheres are marched in half-radius steps and refined.
+fn mesh_cast(
+    shapes: &Shapes,
+    body: &Body3d,
+    origin: DVec3,
+    dir: DVec3,
+    distance: f32,
+    radius: f64,
+) -> Option<(f64, DVec3)> {
+    let mesh = shapes.get(body.mesh)?;
+    let local = (origin - center(body)).as_vec3();
+    if radius == 0.0 {
+        return mesh
+            .raycast(local, dir.as_vec3(), distance)
+            .map(|(t, n)| (f64::from(t), n.as_dvec3()));
+    }
+    let probe = |t: f64| {
+        let at = origin + dir * t;
+        let sphere = Body3d::dynamic_sphere(at.as_vec3().to_array(), radius as f32);
+        shapes::contact(body, &sphere, shapes, 0.0)
+    };
+    let step = (radius * 0.5).max(0.01);
+    let steps = ((f64::from(distance) / step).ceil() as usize).min(20_000);
+    let mut previous = 0.0;
+    for index in 1..=steps {
+        let t = (index as f64 * step).min(f64::from(distance));
+        if probe(t).is_some() {
+            let (mut lo, mut hi) = (previous, t);
+            for _ in 0..16 {
+                let mid = (lo + hi) * 0.5;
+                if probe(mid).is_some() {
+                    hi = mid;
+                } else {
+                    lo = mid;
+                }
+            }
+            let normal = probe(hi).map_or(DVec3::ZERO, |contact| contact.normal.as_dvec3());
+            return Some((hi, normal));
+        }
+        previous = t;
+    }
+    None
+}
+
 fn cast(
     world: &World,
     origin: DVec3,
@@ -201,17 +297,30 @@ fn cast(
     filter: Filter,
 ) -> Result<Option<Hit>> {
     let bodies = world.components().column::<Body3d>(BODY_COMPONENT)?;
+    let shapes = Shapes::from_components(world.components());
     let mut best: Option<Hit> = None;
     for (id, body) in bodies.iter() {
         if !filter.accepts(id, body) {
             continue;
         }
-        let initial_overlap = overlaps(origin, radius, body);
+        let initial_overlap = overlaps(origin, radius, body, &shapes);
         let relative = origin - center(body);
         let contact = if initial_overlap {
             Some((0.0, DVec3::ZERO))
         } else {
             match body.shape {
+                ColliderShape::Capsule => {
+                    let (p, q, r) = shapes::round(body);
+                    ray_capsule(
+                        origin - p.as_dvec3(),
+                        dir,
+                        (q - p).as_dvec3(),
+                        radius + f64::from(r),
+                    )
+                }
+                ColliderShape::Mesh | ColliderShape::Terrain => {
+                    mesh_cast(&shapes, body, origin, dir, distance, radius)
+                }
                 ColliderShape::Sphere => ray_sphere(relative, dir, radius + extents(body).x),
                 ColliderShape::Box if radius == 0.0 => {
                     let rotation = body.orientation().as_dquat();
@@ -284,10 +393,11 @@ pub fn overlap_sphere(world: &World, query: SphereOverlap) -> Result<Overlap> {
         return Err(Error("invalid overlap result limit".into()));
     }
     let bodies = world.components().column::<Body3d>(BODY_COMPONENT)?;
+    let shapes = Shapes::from_components(world.components());
     let mut total = 0;
     let mut ids = BinaryHeap::with_capacity(query.limit);
     for (id, body) in bodies.iter() {
-        if query.filter.accepts(id, body) && overlaps(origin, radius, body) {
+        if query.filter.accepts(id, body) && overlaps(origin, radius, body, &shapes) {
             total += 1;
             if ids.len() < query.limit {
                 ids.push(id);

@@ -858,6 +858,71 @@ pub fn constraint(
     }))
 }
 
+/// Context of a physics component section (joints, Articulation Body,
+/// Constant Force, Character Controller, Wheel Collider, Cloth).
+pub fn physics(
+    session: &ProjectSession,
+    id: u32,
+    kind: axiom_project::PhysicsKind,
+) -> Result<Value> {
+    let project = session.project();
+    let node = project
+        .scene
+        .nodes
+        .iter()
+        .find(|node| node.id == id)
+        .ok_or_else(|| Error(format!("no object {id}")))?;
+    let selection: Vec<u32> = selection_of(session, id)
+        .into_iter()
+        .filter(|other| project.physics.has(*other, kind))
+        .collect();
+    let objects: Vec<Value> = project
+        .scene
+        .nodes
+        .iter()
+        .take(2000)
+        .map(|node| json!({"id": node.id, "name": node.name}))
+        .collect();
+    // A Wheel Collider drives the nearest Rigidbody above it.
+    let mut vehicle = None;
+    let mut current = node.parent;
+    while let Some(parent) = current {
+        if project.collider(parent).is_some_and(|spec| spec.dynamic) {
+            vehicle = Some(parent);
+            break;
+        }
+        current = project
+            .scene
+            .nodes
+            .iter()
+            .find(|node| node.id == parent)
+            .and_then(|node| node.parent);
+    }
+    let articulated_parent = {
+        let parents: std::collections::BTreeMap<u32, u32> = project
+            .scene
+            .nodes
+            .iter()
+            .filter_map(|node| Some((node.id, node.parent?)))
+            .collect();
+        axiom_game::physics_runtime::articulated_parent(&project.physics, &parents, id)
+    };
+    Ok(json!({
+        "generation": session.document_generation(),
+        "revision": session.revision(),
+        "id": id,
+        "kind": kind.name(),
+        "settings": project.physics.get(id, kind),
+        "selection": selection,
+        "objects": objects,
+        "has_rigidbody": project.collider(id).is_some_and(|spec| spec.dynamic),
+        "has_mesh": node.asset.is_some(),
+        "vehicle": vehicle,
+        "articulated_parent": articulated_parent,
+        "playing": session.is_playing(),
+    }))
+}
+
 /// Animation clip files (`.aanim`) of the project, at most 256.
 pub fn animation_files(session: &ProjectSession) -> Vec<String> {
     files(session)["entries"]
@@ -1223,7 +1288,10 @@ struct WriteScript {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct AddCollider {
-    id: u32,
+    #[serde(default)]
+    id: Option<u32>,
+    #[serde(default)]
+    ids: Option<Vec<u32>>,
     shape: axiom_game::ColliderShape,
 }
 
@@ -2359,6 +2427,63 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
             Ok(Value::Null)
         },
     )?;
+    for kind in axiom_project::PhysicsKind::ALL {
+        context.read_command(
+            kind.name(),
+            "Physics section context: {id, kind, settings (or null without the component), selection, objects [{id, name}], has_rigidbody, has_mesh, vehicle (Rigidbody above a wheel), articulated_parent, playing}.",
+            json!({"type":"object","properties":{"id":{"type":"integer"}},"required":["id"],"additionalProperties":false}),
+            json!({"type":"object"}),
+            move |services, input| {
+                let Id { id } = parse(input)?;
+                physics(session(services)?, id, kind)
+            },
+        )?;
+    }
+    fn physics_kind(name: &str) -> Result<axiom_project::PhysicsKind> {
+        axiom_project::PhysicsKind::parse(name).ok_or_else(|| {
+            Error(format!(
+                "unknown physics component {name}: use fixed_joint, hinge_joint, spring_joint, character_joint, configurable_joint, articulation_body, constant_force, character_controller, wheel_collider or cloth"
+            ))
+        })
+    }
+    context.command(
+        "set_physics",
+        "Replace a physics component's settings (undoable). Joints: connected_body, anchor, axis, secondary_axis (object space), auto_connect, connected_anchor, break_force, break_torque, enable_collision; hinge use_limits/min/max, use_spring/spring/damper/target_angle, use_motor/motor_speed/motor_force (degrees); spring min_distance/max_distance/spring/damper; character low_twist/high_twist/swing1/swing2/limit_spring/limit_damper; configurable motion/angular_motion [locked|limited|free ×3], linear_limit, drives. Articulation: immovable, mass, use_gravity, damping, joint_type fixed|prismatic|revolute|spherical, anchor, axis, motion, low/high, swing, stiffness/damping/force_limit/target/target_velocity. Constant Force: force, relative_force, torque, relative_torque. Character Controller: slope_limit, step_offset, skin_width, min_move_distance, center, radius, height. Wheel: mass, radius, damping_rate, suspension_distance, force_point, center, spring, damper, target_position, forward/sideways friction, motor, steer. Cloth: stretching_stiffness, bending_stiffness, use_gravity, damping, external/random_acceleration, friction, solver_frequency, pin, collide, wind.",
+        json!({"type":"object","properties":{"id":{"type":"integer"},"kind":{"type":"string"},"settings":{"type":"object"}},"required":["id","kind","settings"],"additionalProperties":false}),
+        json!({"type":"null"}),
+        |services, input| {
+            let EffectInput { kind, id, settings, .. } = parse(input)?;
+            let id = id.ok_or_else(|| Error("id is required".into()))?;
+            let settings = settings.ok_or_else(|| Error("settings are required".into()))?;
+            session_mut(services)?.set_physics(id, physics_kind(&kind)?, settings)?;
+            Ok(Value::Null)
+        },
+    )?;
+    context.command(
+        "add_physics",
+        "Add a physics component with default settings to the given objects (default: the selection); joints and Constant Forces add a Rigidbody when missing. One undo step.",
+        json!({"type":"object","properties":{"kind":{"type":"string"},"ids":{"type":"array","items":{"type":"integer"},"maxItems":64}},"required":["kind"],"additionalProperties":false}),
+        json!({"type":"null"}),
+        |services, input| {
+            let EffectInput { kind, ids, .. } = parse(input)?;
+            let session = session_mut(services)?;
+            let ids = ids.unwrap_or_else(|| session.selection().to_vec());
+            session.add_physics(&ids, physics_kind(&kind)?)?;
+            Ok(Value::Null)
+        },
+    )?;
+    context.command(
+        "remove_physics",
+        "Remove a physics component from an object (undoable).",
+        json!({"type":"object","properties":{"id":{"type":"integer"},"kind":{"type":"string"}},"required":["id","kind"],"additionalProperties":false}),
+        json!({"type":"null"}),
+        |services, input| {
+            let EffectInput { kind, id, .. } = parse(input)?;
+            let id = id.ok_or_else(|| Error("id is required".into()))?;
+            session_mut(services)?.remove_physics(id, physics_kind(&kind)?)?;
+            Ok(Value::Null)
+        },
+    )?;
     for kind in axiom_project::ConstraintKind::ALL {
         context.read_command(
             kind.name(),
@@ -2996,23 +3121,53 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
     )?;
     context.command(
         "add_collider",
-        "Add a collider of shape \"box\" or \"sphere\" fitted to the object's mesh.",
-        json!({"type":"object","properties":{"id":{"type":"integer"},"shape":{"enum":["box","sphere"]}},"required":["id","shape"],"additionalProperties":false}),
+        "Add a Box, Sphere, Capsule, Mesh or Terrain Collider fitted to the object's mesh, to id, ids or (default) the selection. A Mesh Collider needs a mesh, a Terrain Collider a Terrain.",
+        json!({"type":"object","properties":{"id":{"type":"integer"},"ids":{"type":"array","items":{"type":"integer"},"maxItems":64},"shape":{"enum":["box","sphere","capsule","mesh","terrain"]}},"required":["shape"],"additionalProperties":false}),
         json!({"type":"null"}),
         |services, input| {
-            let AddCollider { id, shape } = parse(input)?;
-            crate::authoring::colliders::add(session_mut(services)?, id, shape)?;
+            let AddCollider { id, ids, shape } = parse(input)?;
+            let session = session_mut(services)?;
+            let ids = match (id, ids) {
+                (Some(id), _) => vec![id],
+                (None, Some(ids)) => ids,
+                (None, None) => session.selection().to_vec(),
+            };
+            if ids.is_empty() {
+                return Err(Error("select objects for the collider".into()));
+            }
+            for id in ids {
+                crate::authoring::colliders::add(session, id, shape)?;
+            }
             Ok(Value::Null)
         },
     )?;
     context.command(
         "add_rigidbody",
-        "Make an object a dynamic Rigidbody; objects without a collider get a box fitted to the mesh.",
-        json!({"type":"object","properties":{"id":{"type":"integer"}},"required":["id"],"additionalProperties":false}),
+        "Make objects (id, ids or the selection) dynamic Rigidbodies; objects without a collider get a box fitted to the mesh.",
+        json!({"type":"object","properties":{"id":{"type":"integer"},"ids":{"type":"array","items":{"type":"integer"},"maxItems":64}},"additionalProperties":false}),
         json!({"type":"null"}),
         |services, input| {
-            let Id { id } = parse(input)?;
-            crate::authoring::colliders::add_rigidbody(session_mut(services)?, id)?;
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Targets {
+                #[serde(default)]
+                id: Option<u32>,
+                #[serde(default)]
+                ids: Option<Vec<u32>>,
+            }
+            let Targets { id, ids } = parse(input)?;
+            let session = session_mut(services)?;
+            let ids = match (id, ids) {
+                (Some(id), _) => vec![id],
+                (None, Some(ids)) => ids,
+                (None, None) => session.selection().to_vec(),
+            };
+            if ids.is_empty() {
+                return Err(Error("select objects for the Rigidbody".into()));
+            }
+            for id in ids {
+                crate::authoring::colliders::add_rigidbody(session, id)?;
+            }
             Ok(Value::Null)
         },
     )?;

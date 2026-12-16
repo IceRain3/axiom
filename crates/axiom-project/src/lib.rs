@@ -16,6 +16,7 @@ mod materials;
 mod navigation;
 mod parenting;
 mod particles;
+mod physics;
 mod prefab;
 mod scripts;
 mod settings;
@@ -47,6 +48,11 @@ pub use axiom_game::navigation::{
     BakeSettings, NavComponentKind, NavComponents, NavMesh, NavMeshAgentSettings,
     NavMeshObstacleSettings, NavSolid, ObstacleShape, OffMeshLinkSettings,
 };
+pub use axiom_game::physics::{
+    ArticulationSettings, ArticulationType, Axis, CharacterControllerSettings, ClothPin,
+    ClothSettings, ColliderExtra, ConstantForceSettings, Friction, JointSettings,
+    PhysicsComponents, PhysicsKind, WheelSettings,
+};
 pub use axiom_game::players::{
     Behavior as PlayerBehavior, JoinBehavior, PlayerComponentKind, PlayerComponents,
     PlayerInputManagerSettings, PlayerInputSettings, Scheme as PlayerScheme,
@@ -56,6 +62,7 @@ pub use axiom_game::ui::{
     ScaleMode as UiScaleMode, UiComponentKind, UiComponents, UiLayout, UiNode,
 };
 pub use axiom_input::keys::{KEY_NAMES, PAD_NAMES};
+pub use axiom_physics::joint3d::Motion;
 pub use cameras::{CameraRig, CameraSettings};
 pub use clipboard::{ClipCollider, ClipObject, ObjectClip, PasteTarget, CLIP_VERSION};
 pub use deletion::DeletionImpact;
@@ -193,6 +200,10 @@ pub struct Project {
     /// Aim, Look At, Parent, Position, Rotation and Scale Constraints.
     #[serde(default, skip_serializing_if = "ConstraintComponents::is_empty")]
     pub constraints: ConstraintComponents,
+    /// Joints, Articulation Bodies, Constant Forces, Character
+    /// Controllers, Wheel Colliders and Cloth by object.
+    #[serde(default, skip_serializing_if = "PhysicsComponents::is_empty")]
+    pub physics: PhysicsComponents,
     #[serde(default, skip_serializing_if = "Animators::is_empty")]
     pub animators: Animators,
     /// Prefab instance roots and their `.aprefab` files.
@@ -292,6 +303,7 @@ impl Project {
             meshes: MeshComponents::default(),
             navigation: NavComponents::default(),
             constraints: ConstraintComponents::default(),
+            physics: PhysicsComponents::default(),
             animators: Animators::default(),
             prefabs: BTreeMap::new(),
             scripts: BTreeMap::new(),
@@ -391,6 +403,7 @@ impl Project {
             .validate(|id| self.scene.nodes.iter().any(|node| node.id == id))?;
         self.constraints
             .validate(|id| self.scene.nodes.iter().any(|node| node.id == id))?;
+        self.validate_physics()?;
         self.animators.validate(self)?;
         self.validate_prefab_links()?;
         if self
@@ -522,6 +535,18 @@ impl Project {
                 }
                 setup.set_ui(self.ui.clone())?;
                 setup.set_constraints(self.constraints.clone())?;
+                setup.set_collider_meshes(self.collider_meshes(root)?)?;
+                if !self.physics.is_empty() {
+                    setup.set_physics(
+                        &self.physics,
+                        &self.cloth_meshes(root)?,
+                        self.effects
+                            .wind_zones
+                            .iter()
+                            .map(|(&id, wind)| (id, *wind))
+                            .collect(),
+                    )?;
+                }
                 if !self.navigation.is_empty() {
                     let bounds = self.mesh_bounds(root)?;
                     let solids = self.nav_solids_with(
@@ -783,6 +808,7 @@ mod tests {
             meshes: MeshComponents::default(),
             navigation: NavComponents::default(),
             constraints: ConstraintComponents::default(),
+            physics: PhysicsComponents::default(),
             animators: Animators::default(),
             prefabs: BTreeMap::new(),
             scripts: BTreeMap::new(),

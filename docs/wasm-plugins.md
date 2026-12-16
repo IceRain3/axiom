@@ -215,7 +215,9 @@ The **Add Object** window is the `object_catalog` plugin (`object_catalog_view` 
 
 ### Rigidbody and triggers (`rigidbody_basic`)
 
-**Добавить компонент → Rigidbody** makes an object a dynamic body; an object without a collider gets a box fitted to its mesh in the same undo step. The `rigidbody_section` plugin edits **Масса**, **Гравитация** (gravity multiplier: 0 floats, negative falls up), **Затухание** (linear drag) and **Вращение** (spheres roll, boxes tumble); **Удалить компонент** keeps the collider. The collider section (`collider_basic`) edits **Триггер** and the physic material — **Трение** and **Упругость** (bounciness). A trigger never blocks movement and is drawn in amber in the Scene view. Scripts see contacts and trigger overlaps as `ctx.touching`, `ctx.entered`, `ctx.exited` and the optional `on_enter(ctx, other)` / `on_exit(ctx, other)` (see [scripting](scripting.md)). Settings are stored as `physics` on the body in the scene's rules; `project_session.add_rigidbody` / `remove_rigidbody` / `set_collider` are the agent commands.
+**Добавить компонент → Физика → Rigidbody** (`rigidbody_basic`, now with its own menu entry) makes an object a dynamic body; an object without a collider gets a box fitted to its mesh in the same undo step. The `rigidbody_section` plugin edits **Масса**, **Гравитация** (gravity multiplier: 0 floats, negative falls up), **Затухание** (linear drag), **Угл. затух.** (angular drag), **Вращение** (spheres roll, boxes tumble), **Кинематик** (Is Kinematic: moved only by scripts), **Непрерывно** (continuous collision, spheres only) and **Замор. поз. / Замор. пов.** (frozen position and rotation axes); **Удалить компонент** keeps the collider. The collider sections edit **Триггер** and the physic material — **Трение** and **Упругость** (bounciness). A trigger never blocks movement and is drawn in amber in the Scene view. Scripts see contacts and trigger overlaps as `ctx.touching`, `ctx.entered`, `ctx.exited` and the optional `on_enter(ctx, other)` / `on_exit(ctx, other)` (see [scripting](scripting.md)). Settings are stored as `physics` on the body in the scene's rules; `project_session.add_rigidbody` / `remove_rigidbody` / `set_collider` are the agent commands.
+
+Physics components (Unity's **Add Component › Physics**, here **Физика**), one plugin each with a `"Компонент/Физика"` entry (see [physics-components.md](physics-components.md)). Colliders replace the former single `collider_basic` plugin and its `collider_section` role (an intentional change: each collider is its own component, as in Unity): **Box Collider** (`box_collider`), **Sphere Collider** (`sphere_collider`), **Capsule Collider** (`capsule_collider`: radius, height, direction), **Mesh Collider** (`mesh_collider`: the mesh's triangles; convex on a Rigidbody) and **Terrain Collider** (`terrain_collider`), all through `add_collider` / `set_collider` / `fit_collider` / `remove_collider`, each showing only its own shape. **Fixed / Hinge / Spring / Character / Configurable Joint** (`fixed_joint`, `hinge_joint`, `spring_joint`, `character_joint`, `configurable_joint`), **Articulation Body** (`articulation_body`), **Constant Force** (`constant_force`), **Character Controller** (`character_controller`), **Wheel Collider** (`wheel_collider`) and **Cloth** (`cloth`) go through `add_physics` / `set_physics` / `remove_physics` and the `project_session.<kind>` contexts; joints and Constant Force add a Rigidbody when the object has none.
 
 ### Material files and the asset inspector (`asset_inspector`)
 
@@ -316,7 +318,21 @@ The editor compiles in only the system plugins that need native access: `ui` (wi
 | `aspect_ratio_fitter_section` | Aspect Ratio Fitters | Inspector section | `project_session.aspect_ratio_fitter` | `aspect_ratio_fitter` |
 | `animator_section` | animators | Inspector section | `project_session.animator` | `animator_basic` |
 | `object_catalog_view` | Add Object window | window (while open) | `project_session.add_object_target` | `object_catalog` |
-| `collider_section` | colliders | Inspector section | `project_session.object` | `collider_basic` |
+| `box_collider_section` | Box Colliders | Inspector section | `project_session.object` | `box_collider` |
+| `sphere_collider_section` | Sphere Colliders | Inspector section | `project_session.object` | `sphere_collider` |
+| `capsule_collider_section` | Capsule Colliders | Inspector section | `project_session.object` | `capsule_collider` |
+| `mesh_collider_section` | Mesh Colliders | Inspector section | `project_session.object` | `mesh_collider` |
+| `terrain_collider_section` | Terrain Colliders | Inspector section | `project_session.object` | `terrain_collider` |
+| `fixed_joint_section` | Fixed Joints | Inspector section | `project_session.fixed_joint` | `fixed_joint` |
+| `hinge_joint_section` | Hinge Joints | Inspector section | `project_session.hinge_joint` | `hinge_joint` |
+| `spring_joint_section` | Spring Joints | Inspector section | `project_session.spring_joint` | `spring_joint` |
+| `character_joint_section` | Character Joints | Inspector section | `project_session.character_joint` | `character_joint` |
+| `configurable_joint_section` | Configurable Joints | Inspector section | `project_session.configurable_joint` | `configurable_joint` |
+| `articulation_body_section` | Articulation Bodies | Inspector section | `project_session.articulation_body` | `articulation_body` |
+| `constant_force_section` | Constant Forces | Inspector section | `project_session.constant_force` | `constant_force` |
+| `character_controller_section` | Character Controllers | Inspector section | `project_session.character_controller` | `character_controller` |
+| `wheel_collider_section` | Wheel Colliders | Inspector section | `project_session.wheel_collider` | `wheel_collider` |
+| `cloth_section` | Cloths | Inspector section | `project_session.cloth` | `cloth` |
 | `rigidbody_section` | rigidbodies | Inspector section | `project_session.object` | `rigidbody_basic` |
 | `script_section` | scripts | Inspector section | `project_session.script` | `script_basic` |
 | `material_section` | materials | Inspector section | `project_session.material` | `material_basic` |

@@ -1,10 +1,14 @@
-//! A WASM provider of the Inspector's `collider_section` role: add a box or
-//! sphere collider, edit shape, size, trigger flag, physic material
-//! (friction, bounciness) and collision layers, fit to the mesh and remove
-//! with confirmation. Mass and gravity live in the Rigidbody section.
+//! A WASM provider of the Inspector's `box_collider_section` role: Unity's Box Collider
+//! on the selected object — a box with its center and size (world units, along the world axes). Trigger, physic
+//! material (friction, bounciness) and collision layers are shared by every
+//! collider; mass and gravity live in the Rigidbody section. One collider
+//! per object.
 use axiom_plugin_sdk::prelude::*;
 
 const PANEL: &str = "section";
+const SHAPE: &str = "box";
+const TITLE: &str = "Box Collider";
+const MENU: &str = "Компонент/Физика";
 
 #[derive(Default)]
 struct ColliderSection {
@@ -20,7 +24,7 @@ fn number(value: &Value, pointer: &str, default: f64) -> f64 {
 }
 
 /// The object and, when it is part of a multi-selection, every selected
-/// object: an edit applies to all of them (one undo step).
+/// object: an edit applies to all of them (one undo step each).
 fn targets(id: u64) -> PluginResult<Vec<u64>> {
     let object = host::call("project_session.object", json!({ "id": id }))?;
     let selection: Vec<u64> = object["selection"]
@@ -44,6 +48,34 @@ fn physics(spec: &mut Value) -> &mut Value {
     &mut spec["physics"]
 }
 
+/// The spec's collider settings (center, direction, convex), created when
+/// missing.
+fn extra(spec: &mut Value) -> &mut Value {
+    if !spec["collider"].is_object() {
+        spec["collider"] = json!({});
+    }
+    &mut spec["collider"]
+}
+
+fn axis_edit(value: &Value, axis: Option<&str>) -> PluginResult<(usize, f64)> {
+    let (axis, number) = match axis {
+        Some(axis) => (axis.parse::<usize>().ok(), value.as_f64()),
+        None => (
+            value["axis"].as_u64().map(|axis| axis as usize),
+            value["value"].as_f64(),
+        ),
+    };
+    let axis = axis
+        .filter(|axis| *axis < 3)
+        .ok_or_else(|| PluginError::invalid("axis must be 0, 1 or 2"))?;
+    let number = number
+        .filter(|value| value.is_finite())
+        .ok_or_else(|| PluginError::invalid("expected a number"))?;
+    Ok((axis, number))
+}
+
+const DIRECTIONS: [(&str, &str); 3] = [("x", "Ось X"), ("y", "Ось Y"), ("z", "Ось Z")];
+
 impl ColliderSection {
     fn panel(&self, object: Option<&Value>) -> Ui {
         let Some(object) = object else {
@@ -51,40 +83,20 @@ impl ColliderSection {
         };
         let id = object["id"].as_u64().unwrap_or(0);
         let collider = &object["collider"];
-        // No collider: nothing here; the Inspector's Add Component adds one.
-        if collider.is_null() {
+        // Without this kind of collider: nothing here.
+        if collider.is_null() || collider["shape"].as_str().unwrap_or("box") != SHAPE {
             return Ui::column([]);
         }
-        let sphere = collider["shape"].as_str() == Some("sphere");
-        let mut children = vec![Ui::property(
-            "Форма",
-            [Ui::select(
-                "",
-                if sphere { "sphere" } else { "box" },
-                ["box".to_string(), "sphere".to_string()],
-                &format!("shape/{id}"),
-            )],
-        )];
-        if sphere {
-            children.push(Ui::property(
-                "Радиус",
-                [Ui::number(
-                    "",
-                    number(collider, "/half_extents/0", 0.5),
-                    0.01,
-                    &format!("radius/{id}"),
-                )],
-            ));
-        } else {
-            children.push(Ui::property(
-                "Размер",
-                [Ui::vector(
-                    (0..3)
-                        .map(|axis| number(collider, &format!("/half_extents/{axis}"), 0.5) * 2.0),
-                    0.01,
-                    &format!("size/{id}"),
-                )],
-            ));
+        let center: Vec<f64> = (0..3)
+            .map(|axis| number(collider, &format!("/collider/center/{axis}"), 0.0))
+            .collect();
+        let mut children = Vec::new();
+        if self.confirm_remove == Some(id) {
+            children.push(Ui::row([
+                Ui::label("Удалить коллайдер?"),
+                Ui::button("Удалить", &format!("confirm_remove/{id}")),
+                Ui::button("Отмена", "cancel_remove"),
+            ]));
         }
         children.push(Ui::property(
             "Триггер",
@@ -92,6 +104,22 @@ impl ColliderSection {
                 "",
                 collider["physics"]["trigger"].as_bool().unwrap_or(false),
                 &format!("trigger/{id}"),
+            )],
+        ));
+        children.push(Ui::property(
+            "Центр",
+            [Ui::vector(
+                (0..3).map(|axis| number(collider, &format!("/collider/center/{axis}"), 0.0)),
+                0.01,
+                &format!("center/{id}"),
+            )],
+        ));
+        children.push(Ui::property(
+            "Размер",
+            [Ui::vector(
+                (0..3).map(|axis| number(collider, &format!("/half_extents/{axis}"), 0.5) * 2.0),
+                0.01,
+                &format!("size/{id}"),
             )],
         ));
         children.push(Ui::property(
@@ -132,18 +160,26 @@ impl ColliderSection {
                 &format!("mask/{id}"),
             )],
         ));
+        children.push(Ui::hint("Коробка вокруг объекта. Центр и Размер — в метрах мира; «Подогнать под меш» ставит их по мешу. Триггер не толкает, а сообщает скриптам о касании (on_enter / on_exit)."));
+        let _ = &center;
+        let mut menu = Vec::new();
+        if true {
+            menu.push(MenuItem::new(
+                "Подогнать под меш",
+                &format!("fit/{id}"),
+                false,
+            ));
+        }
+        menu.push(MenuItem::new(
+            "Удалить компонент",
+            &format!("remove/{id}"),
+            false,
+        ));
         Ui::component(
             &format!("collider/{id}"),
-            if sphere {
-                "Sphere Collider"
-            } else {
-                "Box Collider"
-            },
-            "collider",
-            [
-                MenuItem::new("Подогнать под меш", &format!("fit/{id}"), false),
-                MenuItem::new("Удалить компонент", &format!("confirm_remove/{id}"), false),
-            ],
+            TITLE,
+            "box_collider",
+            menu,
             children,
         )
     }
@@ -165,10 +201,10 @@ impl ColliderSection {
                 .ok_or_else(|| PluginError::invalid("expected a number"))
         };
         match parts.as_slice() {
-            ["add", object, shape] => {
+            ["add", object] => {
                 host::call(
                     "project_session.add_collider",
-                    json!({"id": id(object)?, "shape": shape}),
+                    json!({"id": id(object)?, "shape": SHAPE}),
                 )?;
             }
             ["fit", object] => {
@@ -199,43 +235,46 @@ impl ColliderSection {
                         spec["collision"] = json!({"layers": 1, "mask": u32::MAX});
                     }
                     match (*field, rest) {
-                        ("shape", []) => {
-                            let shape = event
-                                .value
-                                .as_str()
-                                .filter(|shape| matches!(*shape, "box" | "sphere"))
-                                .ok_or_else(|| PluginError::invalid("shape is box or sphere"))?;
-                            spec["shape"] = json!(shape);
-                            if shape == "sphere" {
-                                let radius = number(&spec, "/half_extents/0", 0.5);
+                        ("size", rest) => {
+                            let (axis, size) = axis_edit(&event.value, rest.first().copied())?;
+                            spec["half_extents"][axis] = json!((size / 2.0).clamp(0.005, 500.0));
+                        }
+                        ("center", rest) => {
+                            let (axis, value) = axis_edit(&event.value, rest.first().copied())?;
+                            if !extra(&mut spec)["center"].is_array() {
+                                extra(&mut spec)["center"] = json!([0.0, 0.0, 0.0]);
+                            }
+                            extra(&mut spec)["center"][axis] =
+                                json!(value.clamp(-10000.0, 10000.0));
+                        }
+                        ("radius", []) => {
+                            let radius = float()?.clamp(0.005, 500.0);
+                            if SHAPE == "capsule" {
+                                let half = number(&spec, "/half_extents/1", 1.0).max(radius);
+                                spec["half_extents"] = json!([radius, half, radius]);
+                            } else {
                                 spec["half_extents"] = json!([radius, radius, radius]);
                             }
                         }
-                        ("size", []) => {
-                            let axis = event.value["axis"]
-                                .as_u64()
-                                .filter(|axis| *axis < 3)
-                                .ok_or_else(|| PluginError::invalid("axis must be 0, 1 or 2"))?
-                                as usize;
-                            let size = event.value["value"]
-                                .as_f64()
-                                .filter(|value| value.is_finite())
-                                .ok_or_else(|| PluginError::invalid("expected a number"))?;
-                            spec["half_extents"][axis] = json!((size / 2.0).max(0.005));
+                        ("height", []) => {
+                            let radius = number(&spec, "/half_extents/0", 0.5);
+                            let half = (float()? / 2.0).clamp(radius, 500.0);
+                            spec["half_extents"][1] = json!(half);
                         }
-                        ("size", [axis]) => {
-                            let axis: usize =
-                                axis.parse().ok().filter(|axis| *axis < 3).ok_or_else(|| {
-                                    PluginError::invalid("axis must be 0, 1 or 2")
-                                })?;
-                            spec["half_extents"][axis] = json!((float()? / 2.0).max(0.005));
+                        ("direction", []) => {
+                            let label = event
+                                .value
+                                .as_str()
+                                .ok_or_else(|| PluginError::invalid("expected an axis"))?;
+                            let direction = DIRECTIONS
+                                .iter()
+                                .find(|(key, text)| *key == label || *text == label)
+                                .map(|(key, _)| *key)
+                                .ok_or_else(|| PluginError::invalid("direction is x, y or z"))?;
+                            extra(&mut spec)["direction"] = json!(direction);
                         }
-                        ("radius", []) => {
-                            let radius = float()?.max(0.005);
-                            spec["half_extents"] = json!([radius, radius, radius]);
-                        }
-                        ("dynamic", []) => {
-                            spec["dynamic"] = json!(event
+                        ("convex", []) => {
+                            extra(&mut spec)["convex"] = json!(event
                                 .value
                                 .as_bool()
                                 .ok_or_else(|| PluginError::invalid("expected true or false"))?);
@@ -280,7 +319,9 @@ impl ColliderSection {
 
 impl Plugin for ColliderSection {
     fn describe() -> Description {
-        Description::new().panel(PANEL, "Коллайдер (WASM)")
+        Description::new()
+            .panel(PANEL, "Box Collider (WASM)")
+            .menu(MenuEntry::new(MENU, TITLE, "add"))
     }
 
     fn invoke(&mut self, name: &str, input: Value) -> PluginResult {
@@ -298,6 +339,17 @@ impl Plugin for ColliderSection {
                 self.event(parse(input)?)?;
                 Ok(Value::Null)
             }
+            "menu" => {
+                let action = input
+                    .get("action")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| PluginError::invalid("menu expects an action"))?;
+                if action != "add" {
+                    return Err(PluginError::invalid(format!("unknown action {action}")));
+                }
+                host::call("project_session.add_collider", json!({ "shape": SHAPE }))?;
+                Ok(Value::Null)
+            }
             _ => Err(PluginError::unknown_command(name)),
         }
     }
@@ -313,11 +365,12 @@ mod tests {
     use std::rc::Rc;
 
     fn object() -> Value {
-        json!({"id": 3, "generation": 1, "revision": 7, "collider": {"node": 3, "half_extents": [0.5, 1.0, 0.5], "dynamic": false}, "collider_add_blocked": null})
+        json!({"id": 3, "generation": 1, "revision": 7, "selection": [3],
+            "collider": {"node": 3, "shape": SHAPE, "half_extents": [0.5, 1.0, 0.5], "dynamic": false},
+            "collider_add_blocked": null})
     }
 
-    #[test]
-    fn edits_size_layers_and_confirms_removal() {
+    fn run(actions: &[(&str, Value)]) -> Vec<(String, Value)> {
         let calls = Rc::new(RefCell::new(Vec::new()));
         let log = calls.clone();
         mock::install(move |name, input| {
@@ -329,52 +382,67 @@ mod tests {
             })
         });
         let mut plugin = ColliderSection::default();
-        let send = |plugin: &mut ColliderSection, action: &str, value: Value| {
+        for (action, value) in actions {
             plugin
                 .invoke(
                     "ui_event",
                     json!({"panel": PANEL, "action": action, "value": value}),
                 )
-                .unwrap()
-        };
-        send(&mut plugin, "size/3/1", json!(4.0));
-        send(&mut plugin, "layers/3", json!(5.0));
-        send(&mut plugin, "trigger/3", json!(true));
-        send(&mut plugin, "bounciness/3", json!(1.5));
-        send(&mut plugin, "remove/3", Value::Null);
-        let panel = plugin
-            .invoke("ui_panel", json!({"panel": PANEL, "context": object()}))
-            .unwrap();
-        assert!(panel.to_string().contains("confirm_remove/3"));
-        send(&mut plugin, "confirm_remove/3", Value::Null);
-        let calls = calls.borrow();
-        let writes: Vec<_> = calls
-            .iter()
-            .filter(|(name, _)| name != "project_session.object")
-            .collect();
-        assert_eq!(writes[0].1["spec"]["half_extents"], json!([0.5, 2.0, 0.5]));
-        assert_eq!(
-            writes[1].1["spec"]["collision"],
-            json!({"layers": 5, "mask": u32::MAX})
-        );
-        assert_eq!(writes[2].1["spec"]["physics"], json!({"trigger": true}));
-        assert_eq!(writes[3].1["spec"]["physics"], json!({"bounciness": 1.0}));
-        assert_eq!(writes[4].0, "project_session.remove_collider");
-        assert_eq!(writes[4].1["revision"], 7);
+                .unwrap();
+        }
+        plugin.invoke("menu", json!({"action": "add"})).unwrap();
         mock::clear();
+        let calls = calls.borrow().clone();
+        calls
+            .into_iter()
+            .filter(|(name, _)| name != "project_session.object")
+            .collect()
     }
 
     #[test]
-    fn shows_nothing_without_a_collider() {
+    fn edits_material_layers_and_removes_after_confirmation() {
+        let writes = run(&[
+            ("layers/3", json!(5.0)),
+            ("trigger/3", json!(true)),
+            ("bounciness/3", json!(1.5)),
+            ("center/3", json!({"axis": 1, "value": 0.25})),
+            ("remove/3", Value::Null),
+            ("confirm_remove/3", Value::Null),
+        ]);
+        assert_eq!(
+            writes[0].1["spec"]["collision"],
+            json!({"layers": 5, "mask": u32::MAX})
+        );
+        assert_eq!(writes[1].1["spec"]["physics"], json!({"trigger": true}));
+        assert_eq!(writes[2].1["spec"]["physics"], json!({"bounciness": 1.0}));
+        assert_eq!(
+            writes[3].1["spec"]["collider"]["center"],
+            json!([0.0, 0.25, 0.0])
+        );
+        assert_eq!(writes[4].0, "project_session.remove_collider");
+        assert_eq!(writes[4].1["revision"], 7);
+        assert_eq!(writes[5].0, "project_session.add_collider");
+        assert_eq!(writes[5].1["shape"], SHAPE);
+    }
+
+    #[test]
+    fn shows_only_its_own_shape() {
         let plugin = ColliderSection::default();
         let none = json!({"id": 3, "collider": null, "collider_add_blocked": null});
         assert_eq!(
             serde_json::to_value(plugin.panel(Some(&none))).unwrap(),
             json!({"type": "column", "children": []})
         );
+        let other =
+            json!({"id": 3, "collider": {"shape": "sphere", "half_extents": [1.0, 1.0, 1.0]}});
+        assert_eq!(
+            serde_json::to_value(plugin.panel(Some(&other))).unwrap(),
+            json!({"type": "column", "children": []})
+        );
         let panel = serde_json::to_value(plugin.panel(Some(&object()))).unwrap();
         assert_eq!(panel["type"], "component");
-        assert_eq!(panel["title"], "Box Collider");
-        assert!(panel.to_string().contains("confirm_remove/3"));
+        assert_eq!(panel["title"], TITLE);
+        assert!(panel.to_string().contains("remove/3"));
+        assert!(panel.to_string().contains("size/3"));
     }
 }

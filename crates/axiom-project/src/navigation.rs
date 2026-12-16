@@ -78,19 +78,35 @@ impl Project {
             if skip.contains(&node.id) || under_canvas(node.id) {
                 continue;
             }
-            if let Some(body) = self.collider(node.id) {
+            // Mesh and Terrain colliders bake from their meshes below.
+            if let Some(body) = self.collider(node.id).filter(|body| {
+                !matches!(
+                    body.shape,
+                    axiom_physics::ColliderShape::Mesh | axiom_physics::ColliderShape::Terrain
+                )
+            }) {
                 if !body.dynamic && !body.physics.trigger {
-                    let center = matrix.w_axis.truncate();
-                    let half = Vec3::from_array(body.half_extents);
+                    let center = matrix.w_axis.truncate() + Vec3::from_array(body.collider.center);
+                    let mut half = Vec3::from_array(body.half_extents);
                     solids.push(match body.shape {
                         axiom_physics::ColliderShape::Sphere => NavSolid::Sphere {
                             center,
                             radius: half.x,
                         },
-                        axiom_physics::ColliderShape::Box => NavSolid::Box {
-                            center,
-                            axes: [Vec3::X * half.x, Vec3::Y * half.y, Vec3::Z * half.z],
-                        },
+                        // Boxes, and capsules as their boxes.
+                        _ => {
+                            if body.shape == axiom_physics::ColliderShape::Capsule {
+                                half = match body.collider.direction {
+                                    crate::Axis::X => Vec3::new(half.y, half.x, half.z),
+                                    crate::Axis::Z => Vec3::new(half.x, half.z, half.y),
+                                    crate::Axis::Y => half,
+                                };
+                            }
+                            NavSolid::Box {
+                                center,
+                                axes: [Vec3::X * half.x, Vec3::Y * half.y, Vec3::Z * half.z],
+                            }
+                        }
                     });
                 }
                 continue;
@@ -208,6 +224,7 @@ mod tests {
         let project = crate::events::tests_project();
         // A static floor collider on 3; 1 is the agent, 2 a link to 3.
         let floor = axiom_game::BodySpec {
+            collider: Default::default(),
             node: 3,
             half_extents: [5.0, 0.5, 5.0],
             shape: Default::default(),

@@ -1,0 +1,18 @@
+{
+  "abi": 1,
+  "id": "wheel_collider",
+  "name": "Wheel Collider (WASM)",
+  "version": "0.1.0",
+  "description": "Unity's Wheel Collider: ray-cast suspension (distance, spring, damper) and tire friction under the Rigidbody above it, driven by scripts (ctx.motor_torque, ctx.steer_angle, ctx.brake_torque); the wheel object turns and steers. Adds it from Add Component › Физика.",
+  "module": "plugin.wasm",
+  "role": {
+    "name": "wheel_collider_section",
+    "revision": 1
+  },
+  "capabilities": [
+    "call:project_session.wheel_collider",
+    "call:project_session.set_physics",
+    "call:project_session.add_physics",
+    "call:project_session.remove_physics"
+  ]
+}

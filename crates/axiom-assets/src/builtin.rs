@@ -72,7 +72,8 @@ impl Primitive {
                     mesh.face(normal, u, v, 0.5, 0.5);
                 }
             }
-            Self::Plane => mesh.face([0., 1., 0.], [1., 0., 0.], [0., 0., -1.], 0., 5.),
+            // 10 × 10 cells like Unity's plane (Cloth bends along them).
+            Self::Plane => mesh.grid([0., 1., 0.], [1., 0., 0.], [0., 0., -1.], 5., 10),
             Self::Quad => {
                 mesh.face([0., 0., 1.], [1., 0., 0.], [0., 1., 0.], 0., 0.5);
                 mesh.face([0., 0., -1.], [-1., 0., 0.], [0., 1., 0.], 0., 0.5);
@@ -150,6 +151,29 @@ impl Builder {
         }
         self.indices
             .extend([base, base + 1, base + 2, base, base + 2, base + 3]);
+    }
+
+    /// A square face of `cells` × `cells` quads.
+    fn grid(&mut self, normal: [f32; 3], u: [f32; 3], v: [f32; 3], radius: f32, cells: u32) {
+        let base = self.vertices.len() as u32;
+        for j in 0..=cells {
+            for i in 0..=cells {
+                let x = i as f32 / cells as f32 * 2. - 1.;
+                let y = j as f32 / cells as f32 * 2. - 1.;
+                self.vertices.push(Vertex {
+                    position: std::array::from_fn(|k| (u[k] * x + v[k] * y) * radius),
+                    normal,
+                    uv: [(x + 1.) * 0.5, (y + 1.) * 0.5],
+                });
+            }
+        }
+        for j in 0..cells {
+            for i in 0..cells {
+                let a = base + j * (cells + 1) + i;
+                let b = a + cells + 1;
+                self.indices.extend([a, a + 1, b + 1, a, b + 1, b]);
+            }
+        }
     }
 
     fn lathe(&mut self, rings: &[(f32, f32, f32, f32)]) {

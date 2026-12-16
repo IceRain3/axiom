@@ -1,0 +1,18 @@
+{
+  "abi": 1,
+  "id": "fixed_joint",
+  "name": "Fixed Joint (WASM)",
+  "version": "0.1.0",
+  "description": "Unity's Fixed Joint: holds the object rigidly to a connected object or the world, with break force and torque and optional collisions between them. Adds it (and a Rigidbody if missing) from Add Component › Физика.",
+  "module": "plugin.wasm",
+  "role": {
+    "name": "fixed_joint_section",
+    "revision": 1
+  },
+  "capabilities": [
+    "call:project_session.fixed_joint",
+    "call:project_session.set_physics",
+    "call:project_session.add_physics",
+    "call:project_session.remove_physics"
+  ]
+}

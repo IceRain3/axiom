@@ -90,6 +90,7 @@ impl Project {
         candidate.meshes.retain(|id| !removed.contains(&id));
         candidate.navigation.retain(|id| !removed.contains(&id));
         candidate.constraints.retain(|id| !removed.contains(&id));
+        candidate.physics.retain(|id| !removed.contains(&id));
         candidate
             .animators
             .legacy

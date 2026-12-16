@@ -1,0 +1,18 @@
+{
+  "abi": 1,
+  "id": "constant_force",
+  "name": "Constant Force (WASM)",
+  "version": "0.1.0",
+  "description": "Unity's Constant Force: world and relative forces and torques applied to the Rigidbody every physics step. Adds it (and a Rigidbody if missing) from Add Component › Физика.",
+  "module": "plugin.wasm",
+  "role": {
+    "name": "constant_force_section",
+    "revision": 1
+  },
+  "capabilities": [
+    "call:project_session.constant_force",
+    "call:project_session.set_physics",
+    "call:project_session.add_physics",
+    "call:project_session.remove_physics"
+  ]
+}

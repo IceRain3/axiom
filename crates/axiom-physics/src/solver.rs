@@ -1,10 +1,15 @@
 //! Discrete AABB sweep-and-prune and sequential linear contact impulses.
 use crate::geometry;
 use crate::joints::Constraint;
-use crate::{ccd, Body3d, ColliderShape, GRAVITY, MAX_ANGULAR_SPEED, MAX_POSITION, MAX_SPEED};
+use crate::shapes::{self, Shapes};
+use crate::{
+    ccd, joint3d, Body3d, ColliderShape, GRAVITY, MAX_ANGULAR_SPEED, MAX_POSITION, MAX_SPEED,
+};
 use glam::{Quat, Vec3};
 
 const ITERATIONS: usize = 4;
+/// Joint passes per iteration: joints converge slower than contacts.
+const JOINT_PASSES: usize = 3;
 const RESTITUTION_THRESHOLD: f32 = 0.5;
 
 fn clamp_velocity(v: Vec3) -> Vec3 {
@@ -20,11 +25,25 @@ fn keep_in_bounds(body: &mut Body3d) {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn step(bodies: &mut [Body3d], dt: f32) {
-    step_with_joints(bodies, dt, &[]);
+    step_full(bodies, dt, &[], &mut [], &Shapes::default());
 }
 
+#[cfg(test)]
 pub(crate) fn step_with_joints(bodies: &mut [Body3d], dt: f32, joints: &[Constraint]) {
+    step_full(bodies, dt, joints, &mut [], &Shapes::default());
+}
+
+/// One fixed step: velocities (gravity, drag, joint drives), positions,
+/// then iterations of joints and contacts.
+pub(crate) fn step_full(
+    bodies: &mut [Body3d],
+    dt: f32,
+    distance: &[Constraint],
+    joints: &mut [joint3d::Compiled],
+    shapes: &Shapes,
+) {
     let fixed_boxes = if bodies.iter().any(|body| body.ccd) {
         bodies
             .iter()
@@ -34,21 +53,40 @@ pub(crate) fn step_with_joints(bodies: &mut [Body3d], dt: f32, joints: &[Constra
     } else {
         Vec::new()
     };
+    let mut jointed = vec![false; if joints.is_empty() { 0 } else { bodies.len() }];
+    joint3d::mark_jointed(joints, &mut jointed);
+    let ignored = joint3d::ignored_pairs(joints);
     for body in bodies.iter_mut().filter(|body| body.inverse_mass > 0.0) {
         let mut velocity =
             Vec3::from_array(body.velocity) + Vec3::Y * GRAVITY * body.gravity_scale * dt;
         if body.damping > 0.0 {
             velocity /= 1.0 + body.damping * dt;
         }
-        let velocity = clamp_velocity(velocity);
-        body.velocity = velocity.to_array();
+        body.velocity = clamp_velocity(velocity).to_array();
+        if body.angular_damping > 0.0 {
+            if let Some(angular) = &mut body.angular {
+                angular.velocity = (Vec3::from_array(angular.velocity)
+                    / (1.0 + body.angular_damping * dt))
+                    .to_array();
+            }
+        }
+        body.enforce_locks();
+    }
+    for joint in joints.iter_mut() {
+        joint.drive(bodies, dt);
+    }
+    for (index, body) in bodies.iter_mut().enumerate() {
+        if body.inverse_mass == 0.0 {
+            continue;
+        }
+        let velocity = Vec3::from_array(body.velocity);
         if body.ccd && !fixed_boxes.is_empty() {
             sweep_body(body, &fixed_boxes, dt);
         } else {
             body.position = (Vec3::from_array(body.position) + velocity * dt).to_array();
         }
         keep_in_bounds(body);
-        if body.oriented_box() {
+        if body.shape != ColliderShape::Sphere || jointed.get(index).copied().unwrap_or(false) {
             integrate_rotation(body, dt);
         }
     }
@@ -56,9 +94,15 @@ pub(crate) fn step_with_joints(bodies: &mut [Body3d], dt: f32, joints: &[Constra
     // One scratch allocation per tick; refreshed each solver iteration because
     // positional correction can change the candidate intervals.
     let mut order = Vec::with_capacity(bodies.len());
+    let mut scratch = Vec::new();
     for _ in 0..ITERATIONS {
-        for joint in joints {
+        for joint in distance {
             joint.solve(bodies);
+        }
+        for _ in 0..JOINT_PASSES {
+            for joint in joints.iter_mut() {
+                joint.solve(bodies, dt);
+            }
         }
         order.clear();
         order.extend(bodies.iter().enumerate().map(|(i, body)| {
@@ -72,18 +116,84 @@ pub(crate) fn step_with_joints(bodies: &mut [Body3d], dt: f32, joints: &[Constra
                     break;
                 }
                 let (left, right) = if a < b { (a, b) } else { (b, a) };
+                if !ignored.is_empty() && ignored.binary_search(&(left, right)).is_ok() {
+                    continue;
+                }
                 let (before, after) = bodies.split_at_mut(right);
-                resolve(&mut before[left], &mut after[0]);
+                if shapes::general(&before[left], &after[0]) {
+                    resolve_general(&mut before[left], &mut after[0], shapes, &mut scratch);
+                } else {
+                    resolve(&mut before[left], &mut after[0]);
+                }
             }
         }
     }
 
-    for body in bodies.iter_mut().filter(|body| body.inverse_mass > 0.0) {
+    for (index, body) in bodies.iter_mut().enumerate() {
+        if body.inverse_mass == 0.0 {
+            continue;
+        }
         keep_in_bounds(body);
-        if body.shape == ColliderShape::Sphere {
+        if body.shape == ColliderShape::Sphere && !jointed.get(index).copied().unwrap_or(false) {
             integrate_rotation(body, dt);
         }
     }
+}
+
+/// Pairs with a capsule or a static mesh: each contact moves the bodies
+/// apart (by inverse mass) and exchanges an impulse at its point. A mesh
+/// gives one contact per touching triangle, each found at the current
+/// positions so neighbouring coplanar triangles do not push twice.
+fn resolve_general(a: &mut Body3d, b: &mut Body3d, shapes: &Shapes, scratch: &mut Vec<u32>) {
+    let mass = a.inverse_mass + b.inverse_mass;
+    if mass == 0.0 || a.trigger || b.trigger || !a.collision.allows(b.collision) {
+        return;
+    }
+    let a_mesh = shapes::is_mesh(a.shape);
+    if a_mesh || shapes::is_mesh(b.shape) {
+        let (shape, mesh_body, flip) = if a_mesh {
+            (b, &*a, false)
+        } else {
+            (a, &*b, true)
+        };
+        let Some(mesh) = shapes.get(mesh_body.mesh) else {
+            return;
+        };
+        let mut fixed = *mesh_body;
+        shapes::mesh_candidates(shape, mesh_body, mesh, 0.0, scratch);
+        for &triangle in scratch.iter() {
+            let Some(contact) =
+                shapes::mesh_triangle_contact(shape, mesh_body, mesh, triangle, 0.0)
+            else {
+                continue;
+            };
+            if contact.depth <= 0.0 {
+                continue;
+            }
+            // Normal from the mesh toward the shape: the mesh is "a".
+            let _ = flip;
+            apply_contact(&mut fixed, shape, contact, shape.inverse_mass);
+        }
+        return;
+    }
+    if let Some(contact) = shapes::contact(a, b, shapes, 0.0) {
+        if contact.depth > 0.0 {
+            apply_contact(a, b, contact, mass);
+        }
+    }
+}
+
+fn apply_contact(a: &mut Body3d, b: &mut Body3d, contact: shapes::Contact, mass: f32) {
+    let correction = contact.normal * contact.depth;
+    a.position = (Vec3::from_array(a.position)
+        - correction * (a.inverse_mass / mass) * a.linear_mask())
+    .to_array();
+    b.position = (Vec3::from_array(b.position)
+        + correction * (b.inverse_mass / mass) * b.linear_mask())
+    .to_array();
+    resolve_at_point(a, b, contact.normal, contact.point, mass);
+    a.enforce_locks();
+    b.enforce_locks();
 }
 
 fn integrate_rotation(body: &mut Body3d, dt: f32) {
@@ -110,14 +220,16 @@ fn resolve(a: &mut Body3d, b: &mut Body3d) {
     let weight_a = a.inverse_mass / mass;
     let weight_b = b.inverse_mass / mass;
     let correction = normal * depth;
-    a.position = (pa - correction * weight_a).to_array();
-    b.position = (pb + correction * weight_b).to_array();
+    a.position = (pa - correction * weight_a * a.linear_mask()).to_array();
+    b.position = (pb + correction * weight_b * b.linear_mask()).to_array();
 
     if let Some(point) = point {
         resolve_at_point(a, b, normal, point, mass);
     } else {
         resolve_velocity(a, b, normal, mass);
     }
+    a.enforce_locks();
+    b.enforce_locks();
 }
 
 fn surface_velocity(body: &Body3d, offset: Vec3) -> Vec3 {
@@ -352,6 +464,8 @@ fn contact(a: &Body3d, b: &Body3d) -> Option<(Vec3, f32)> {
         (ColliderShape::Box, ColliderShape::Sphere) => {
             sphere_box(pb - pa, eb.x, ea).map(|(n, depth)| (-n, depth))
         }
+        // Capsules and meshes take resolve_general.
+        _ => None,
     }
 }
 
@@ -392,6 +506,100 @@ fn sphere_box(center: Vec3, radius: f32, extents: Vec3) -> Option<(Vec3, f32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn terrain() -> (Body3d, Shapes) {
+        // A 20 m slope-free grid of triangles, 2 m cells.
+        let mut vertices = Vec::new();
+        let mut triangles = Vec::new();
+        for z in 0..=10 {
+            for x in 0..=10 {
+                vertices.push([x as f32 * 2.0 - 10.0, 0.0, z as f32 * 2.0 - 10.0]);
+            }
+        }
+        for z in 0..10u32 {
+            for x in 0..10u32 {
+                let i = z * 11 + x;
+                triangles.push([i, i + 11, i + 1]);
+                triangles.push([i + 1, i + 11, i + 12]);
+            }
+        }
+        let mut shapes = Shapes::default();
+        shapes.insert(
+            7,
+            std::sync::Arc::new(shapes::TriMesh::new(vertices, triangles, true).unwrap()),
+        );
+        let mut ground = Body3d::fixed([0.0; 3], [10.0, 0.01, 10.0]);
+        ground.shape = ColliderShape::Terrain;
+        ground.mesh = 7;
+        (ground, shapes)
+    }
+
+    #[test]
+    fn capsules_spheres_and_boxes_land_on_meshes_and_rest() {
+        let (ground, shapes) = terrain();
+        let mut capsule = Body3d::dynamic([0.3, 3.0, 0.7], [0.4, 1.0, 0.4]);
+        capsule.shape = ColliderShape::Capsule;
+        let mut tumbling = Body3d::rotating_box([3.1, 2.0, -2.9], [0.5; 3]);
+        tumbling.angular.as_mut().unwrap().velocity = [1.0, 0.0, 2.0];
+        let ball = Body3d::rolling_sphere([-3.0, 1.5, 3.0], 0.5);
+        let mut bodies = [ground, capsule, tumbling, ball];
+        for _ in 0..240 {
+            step_full(&mut bodies, 1.0 / 60.0, &[], &mut [], &shapes);
+        }
+        assert!(
+            (bodies[1].position[1] - 1.0).abs() < 0.03,
+            "{:?}",
+            bodies[1].position
+        );
+        assert!(bodies[1].velocity[1].abs() < 0.1);
+        let cube = bodies[2].position[1];
+        assert!((0.45..0.9).contains(&cube), "{cube}");
+        assert!(
+            (bodies[3].position[1] - 0.5).abs() < 0.03,
+            "{:?}",
+            bodies[3].position
+        );
+        // A capsule lying along X rests at its radius.
+        let mut lying = Body3d::dynamic([0.0, 2.0, 0.0], [0.4, 1.0, 0.4]);
+        lying.shape = ColliderShape::Capsule;
+        lying.angular = Some(crate::AngularMotion {
+            orientation: shapes::axis_rotation(0).to_array(),
+            velocity: [0.0; 3],
+        });
+        lying.locks = crate::lock::ALL_ROTATION;
+        let mut bodies = [ground, lying];
+        for _ in 0..180 {
+            step_full(&mut bodies, 1.0 / 60.0, &[], &mut [], &shapes);
+        }
+        assert!(
+            (bodies[1].position[1] - 0.4).abs() < 0.03,
+            "{:?}",
+            bodies[1].position
+        );
+        assert!(
+            bodies[1]
+                .orientation()
+                .angle_between(shapes::axis_rotation(0))
+                < 1e-4
+        );
+    }
+
+    #[test]
+    fn frozen_axes_stay_put() {
+        let floor = Body3d::fixed([0.0, -0.5, 0.0], [10.0, 0.5, 10.0]);
+        let mut slider = Body3d::rotating_box([0.0, 2.0, 0.0], [0.5; 3]);
+        slider.velocity = [3.0, 0.0, 2.0];
+        slider.angular.as_mut().unwrap().velocity = [0.0, 4.0, 3.0];
+        slider.locks = crate::lock::POSITION[0] | crate::lock::ROTATION[1];
+        let mut bodies = [floor, slider];
+        for _ in 0..120 {
+            step(&mut bodies, 1.0 / 60.0);
+        }
+        assert_eq!(bodies[1].position[0], 0.0);
+        assert!(bodies[1].position[2] > 0.5, "moves in Z");
+        assert!(bodies[1].position[1] < 1.0, "falls");
+        assert_eq!(bodies[1].angular.unwrap().velocity[1], 0.0);
+    }
 
     #[test]
     fn contact_masks_require_both_bodies_to_opt_in() {

@@ -1,0 +1,19 @@
+{
+  "abi": 1,
+  "id": "capsule_collider",
+  "name": "Capsule Collider (WASM)",
+  "version": "0.1.0",
+  "description": "Unity's Capsule Collider: center, radius, height and direction, trigger, friction, bounciness and layers. Adds it from Add Component › Физика.",
+  "module": "plugin.wasm",
+  "role": {
+    "name": "capsule_collider_section",
+    "revision": 1
+  },
+  "capabilities": [
+    "call:project_session.object",
+    "call:project_session.add_collider",
+    "call:project_session.set_collider",
+    "call:project_session.fit_collider",
+    "call:project_session.remove_collider"
+  ]
+}

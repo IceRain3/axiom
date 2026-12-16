@@ -345,6 +345,9 @@ impl Project {
         self.constraints = self
             .constraints
             .rekey(|id| Some(if id == from { to } else { id }));
+        self.physics = self
+            .physics
+            .rekey(|id| Some(if id == from { to } else { id }));
         rekey(&mut self.animators.components, from, to);
         rekey(&mut self.animators.legacy, from, to);
         rekey(&mut self.scripts, from, to);

@@ -1,0 +1,269 @@
+//! Physics components of the project: validation, and the geometry a game
+//! needs from assets (Mesh and Terrain collider triangles, cloth meshes).
+use super::Project;
+use axiom_assets::AssetStore;
+use axiom_core::{Error, Result};
+use axiom_game::{cloth, ColliderMesh, ColliderShape};
+use glam::Vec3;
+use std::collections::BTreeMap;
+use std::path::Path;
+
+impl Project {
+    /// Physics components on known objects, and no Character Controller
+    /// on an object with a collider (it is its own capsule).
+    pub(crate) fn validate_physics(&self) -> Result<()> {
+        self.physics
+            .validate(|id| self.scene.nodes.iter().any(|node| node.id == id))?;
+        for &id in self.physics.character_controllers.keys() {
+            if self.collider(id).is_some() {
+                return Err(Error(format!(
+                    "object {id}: a Character Controller cannot share its object with a collider or Rigidbody"
+                )));
+            }
+        }
+        for &id in self.physics.cloths.keys() {
+            let mesh = self
+                .scene
+                .nodes
+                .iter()
+                .any(|node| node.id == id && node.asset.is_some());
+            if !mesh {
+                return Err(Error(format!(
+                    "object {id}: Cloth needs an object with a mesh"
+                )));
+            }
+        }
+        if let Some(rules) = &self.rules {
+            for body in &rules.bodies {
+                if body.shape == ColliderShape::Terrain
+                    && !self.effects.terrains.contains_key(&body.node)
+                {
+                    return Err(Error(format!(
+                        "object {}: a Terrain Collider needs a Terrain",
+                        body.node
+                    )));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// World-space triangles of every Mesh and Terrain collider.
+    pub fn collider_meshes(&self, root: &Path) -> Result<BTreeMap<u32, ColliderMesh>> {
+        let mut out = BTreeMap::new();
+        let Some(rules) = &self.rules else {
+            return Ok(out);
+        };
+        let scene = self.validated_scene()?;
+        let mut store = AssetStore::default();
+        for body in &rules.bodies {
+            let world = scene.world_matrix(body.node)?;
+            match body.shape {
+                ColliderShape::Terrain => {
+                    let settings = self.effects.terrains.get(&body.node).ok_or_else(|| {
+                        Error(format!(
+                            "object {}: a Terrain Collider needs a Terrain",
+                            body.node
+                        ))
+                    })?;
+                    let heights = self
+                        .terrain_heights(root, body.node)
+                        .unwrap_or_else(|| vec![0.0; (settings.resolution as usize).pow(2)]);
+                    out.insert(body.node, terrain_mesh(settings, &heights, world));
+                }
+                ColliderShape::Mesh => {
+                    let path = if body.collider.mesh.is_empty() {
+                        self.scene
+                            .nodes
+                            .iter()
+                            .find(|node| node.id == body.node)
+                            .and_then(|node| node.asset.clone())
+                            .ok_or_else(|| {
+                                Error(format!(
+                                    "object {}: the Mesh Collider has no mesh",
+                                    body.node
+                                ))
+                            })?
+                    } else {
+                        body.collider.mesh.clone()
+                    };
+                    let id = store.load(root, Path::new(&path))?;
+                    let asset = store.get(id)?;
+                    let vertices = asset
+                        .mesh
+                        .vertices
+                        .iter()
+                        .map(|v| {
+                            world
+                                .transform_point3(Vec3::from_array(v.position))
+                                .to_array()
+                        })
+                        .collect();
+                    let triangles = asset
+                        .mesh
+                        .indices
+                        .as_chunks::<3>()
+                        .0
+                        .iter()
+                        .map(|t| [t[0], t[1], t[2]])
+                        .collect();
+                    out.insert(
+                        body.node,
+                        ColliderMesh {
+                            vertices,
+                            triangles,
+                            one_sided: false,
+                        },
+                    );
+                }
+                _ => {}
+            }
+        }
+        Ok(out)
+    }
+
+    /// The meshes of objects with Cloth (object space).
+    pub fn cloth_meshes(&self, root: &Path) -> Result<BTreeMap<u32, cloth::Mesh>> {
+        let mut out = BTreeMap::new();
+        let mut store = AssetStore::default();
+        for &id in self.physics.cloths.keys() {
+            let path = self
+                .scene
+                .nodes
+                .iter()
+                .find(|node| node.id == id)
+                .and_then(|node| node.asset.clone())
+                .ok_or_else(|| Error(format!("object {id}: Cloth needs an object with a mesh")))?;
+            let handle = store.load(root, Path::new(&path))?;
+            let asset = store.get(handle)?;
+            out.insert(
+                id,
+                cloth::Mesh {
+                    vertices: asset
+                        .mesh
+                        .vertices
+                        .iter()
+                        .map(|v| cloth::Vertex {
+                            position: v.position,
+                            normal: v.normal,
+                            uv: v.uv,
+                        })
+                        .collect(),
+                    indices: asset.mesh.indices.clone(),
+                },
+            );
+        }
+        Ok(out)
+    }
+}
+
+/// A terrain's heightfield as world triangles, matching the generated
+/// terrain mesh (from the object's corner along +X and +Z).
+pub fn terrain_mesh(
+    settings: &axiom_game::effects::TerrainSettings,
+    heights: &[f32],
+    world: glam::Mat4,
+) -> ColliderMesh {
+    let n = settings.resolution as usize;
+    let [width, height, length] = settings.size;
+    let step = [width / (n - 1) as f32, length / (n - 1) as f32];
+    let at = |i: usize, j: usize| heights.get(j * n + i).copied().unwrap_or(0.0) * height;
+    let mut vertices = Vec::with_capacity(n * n);
+    for j in 0..n {
+        for i in 0..n {
+            let local = Vec3::new(i as f32 * step[0], at(i, j), j as f32 * step[1]);
+            vertices.push(world.transform_point3(local).to_array());
+        }
+    }
+    let mut triangles = Vec::with_capacity((n - 1) * (n - 1) * 2);
+    for j in 0..n - 1 {
+        for i in 0..n - 1 {
+            let a = (j * n + i) as u32;
+            let b = a + 1;
+            let c = a + n as u32;
+            let d = c + 1;
+            triangles.push([a, c, b]);
+            triangles.push([b, c, d]);
+        }
+    }
+    ColliderMesh {
+        vertices,
+        triangles,
+        one_sided: true,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{CharacterControllerSettings, ClothSettings, JointSettings, PhysicsKind};
+
+    #[test]
+    fn physics_components_validate_save_run_and_follow_deletion() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata");
+        let mut project = Project::load(&root.join("projects/orb-run.ascene")).unwrap();
+        // Hang the player from a world hinge.
+        project.physics.hinge_joints.insert(
+            1,
+            JointSettings {
+                anchor: [0.0, 1.0, 0.0],
+                connected_body: Some(7),
+                ..JointSettings::new(PhysicsKind::HingeJoint)
+            },
+        );
+        project.validated_scene().unwrap();
+        let text = serde_json::to_string(&project).unwrap();
+        let loaded: Project = serde_json::from_str(&text).unwrap();
+        assert_eq!(loaded.physics, project.physics);
+        let mut runtime = project.start_portable_game(&root).unwrap();
+        runtime.shutdown().unwrap();
+        // A Character Controller replaces a collider.
+        let mut conflict = project.clone();
+        conflict
+            .physics
+            .character_controllers
+            .insert(7, CharacterControllerSettings::default());
+        assert!(conflict.validated_scene().is_err());
+        // Cloth needs a mesh.
+        let empty = project
+            .scene
+            .nodes
+            .iter()
+            .find(|node| node.asset.is_none())
+            .map(|node| node.id);
+        if let Some(empty) = empty {
+            let mut cloth = project.clone();
+            cloth.physics.cloths.insert(empty, ClothSettings::default());
+            assert!(cloth.validated_scene().is_err());
+        }
+        // Deleting the connected object makes the hinge hold to the world.
+        let (removed, _) = project.stage_delete(7).unwrap();
+        assert_eq!(removed.physics.hinge_joints[&1].connected_body, None);
+    }
+
+    #[test]
+    fn terrain_colliders_follow_the_generated_terrain() {
+        let settings = axiom_game::effects::TerrainSettings {
+            size: [10.0, 2.0, 20.0],
+            resolution: 9,
+            ..Default::default()
+        };
+        let heights: Vec<f32> = (0..81).map(|i| (i % 9) as f32 / 8.0).collect();
+        let mesh = terrain_mesh(
+            &settings,
+            &heights,
+            glam::Mat4::from_translation(Vec3::new(1.0, 0.0, 0.0)),
+        );
+        assert_eq!(mesh.vertices.len(), 81);
+        assert_eq!(mesh.triangles.len(), 128);
+        assert_eq!(mesh.vertices[80], [11.0, 2.0, 20.0]);
+        assert!(mesh.one_sided);
+        let shape =
+            axiom_physics::shapes::TriMesh::new(mesh.vertices, mesh.triangles, true).unwrap();
+        let (t, normal) = shape
+            .raycast(Vec3::new(6.0, 10.0, 5.0), Vec3::NEG_Y, 20.0)
+            .unwrap();
+        assert!((10.0 - t - 1.0).abs() < 1e-4, "{t}");
+        assert!(normal.y > 0.9, "faces up: {normal}");
+    }
+}

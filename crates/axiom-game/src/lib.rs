@@ -5,6 +5,7 @@ pub mod animators;
 #[cfg(feature = "audio")]
 pub mod audio;
 pub mod behaviors;
+pub mod cloth;
 pub mod constraints;
 #[cfg(feature = "desktop")]
 pub mod desktop;
@@ -14,6 +15,8 @@ pub mod meshes;
 pub mod native;
 pub mod navigation;
 pub mod particles;
+pub mod physics;
+pub mod physics_runtime;
 pub mod players;
 pub mod probe;
 pub mod runtime;
@@ -34,8 +37,9 @@ use axiom_physics::{
 pub use axiom_physics::{ColliderShape, CollisionFilter};
 use axiom_runtime::{Component, SystemFn, SystemSpec, World};
 use axiom_scene::Scene;
-use glam::{Mat4, Vec2, Vec3, Vec4};
+use glam::{Mat4, Quat, Vec2, Vec3, Vec4};
 use native::{NativeLogic, NativeTick, RuntimeVisual, RUNTIME_VISUAL};
+pub use physics::{Axis, ColliderExtra};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
@@ -68,6 +72,9 @@ pub struct BodySpec {
     /// Mass, material and behaviour (Rigidbody and physic material).
     #[serde(default, skip_serializing_if = "BodyPhysics::is_default")]
     pub physics: BodyPhysics,
+    /// Center, capsule direction and Mesh Collider settings.
+    #[serde(default, skip_serializing_if = "ColliderExtra::is_default")]
+    pub collider: ColliderExtra,
 }
 
 /// Rigidbody and physic-material settings of a body; defaults match the
@@ -89,6 +96,14 @@ pub struct BodyPhysics {
     pub rotate: bool,
     /// Reports overlaps (ctx.trigger_enter) without blocking movement.
     pub trigger: bool,
+    /// Moved only by scripts and animation, never by forces.
+    pub kinematic: bool,
+    /// Frozen position (bits 0-2) and rotation (bits 3-5) axes.
+    pub locks: u8,
+    /// Angular drag per second.
+    pub angular_damping: f32,
+    /// Continuous collision detection (spheres).
+    pub continuous: bool,
 }
 
 impl Default for BodyPhysics {
@@ -101,6 +116,10 @@ impl Default for BodyPhysics {
             bounciness: 0.0,
             rotate: false,
             trigger: false,
+            kinematic: false,
+            locks: 0,
+            angular_damping: 0.0,
+            continuous: false,
         }
     }
 }
@@ -116,6 +135,8 @@ impl BodyPhysics {
             || !(0.0..=100.0).contains(&self.damping)
             || !(0.0..=1.0).contains(&self.friction)
             || !(0.0..=1.0).contains(&self.bounciness)
+            || self.locks > 63
+            || !(0.0..=100.0).contains(&self.angular_damping)
         {
             return Err(Error("invalid rigidbody settings".into()));
         }
@@ -126,9 +147,12 @@ impl BodyPhysics {
     pub fn apply(&self, body: &mut Body3d) {
         if body.inverse_mass > 0.0 {
             body.inverse_mass = 1.0 / self.mass;
-            if self.rotate {
+            if self.rotate && body.angular.is_none() {
                 body.angular = Some(axiom_physics::AngularMotion::default());
             }
+            body.locks = self.locks;
+            body.angular_damping = self.angular_damping;
+            body.ccd = self.continuous && body.shape == ColliderShape::Sphere;
         }
         body.gravity_scale = self.gravity_scale;
         body.damping = self.damping;
@@ -214,6 +238,10 @@ struct Object {
     local: Mat4,
     pickup: bool,
     render_proxy: bool,
+    /// The object's offset and rotation in its body's frame: drawn at
+    /// body position − q·offset with rotation q·rotation.
+    body_offset: Vec3,
+    body_rotation: Quat,
 }
 
 pub struct RenderObject<'a> {
@@ -245,9 +273,134 @@ pub struct GameSetup<'a> {
     ui: &'a mut Option<ui::UiComponents>,
     navigation: &'a mut Option<navigation::NavRuntime>,
     constraints: &'a mut Option<constraints::ConstraintComponents>,
+    /// Mesh and Terrain colliders waiting for their triangles.
+    pending_meshes: &'a mut BTreeMap<u32, BodySpec>,
+    /// Bodies' frames relative to their objects (offset, rotation).
+    body_frames: &'a mut BTreeMap<u32, (Vec3, Quat)>,
+    /// Objects given bodies during setup.
+    created_bodies: &'a mut BTreeSet<u32>,
+    physics: &'a mut Option<physics_runtime::PhysicsRuntime>,
+}
+
+/// Triangles of a Mesh or Terrain collider in world space.
+#[derive(Debug, Clone, Default)]
+pub struct ColliderMesh {
+    pub vertices: Vec<[f32; 3]>,
+    pub triangles: Vec<[u32; 3]>,
+    /// Terrains push out along their faces.
+    pub one_sided: bool,
 }
 
 impl GameSetup<'_> {
+    /// Give Mesh and Terrain colliders their triangles (world space). A
+    /// Mesh Collider on a Rigidbody (convex) collides as its bounds' box.
+    pub fn set_collider_meshes(&mut self, meshes: BTreeMap<u32, ColliderMesh>) -> Result<()> {
+        for (node, mesh) in meshes {
+            let Some(spec) = self.pending_meshes.remove(&node) else {
+                continue;
+            };
+            let entity = *self
+                .entities
+                .get(&node)
+                .ok_or_else(|| Error("unknown mesh collider object".into()))?;
+            let (mut lo, mut hi) = (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY));
+            for vertex in &mesh.vertices {
+                lo = lo.min(Vec3::from_array(*vertex));
+                hi = hi.max(Vec3::from_array(*vertex));
+            }
+            if mesh.vertices.is_empty() || !lo.is_finite() || !hi.is_finite() {
+                return Err(Error(format!(
+                    "object {node}: the mesh collider has no triangles"
+                )));
+            }
+            let center = (lo + hi) * 0.5;
+            let half = ((hi - lo) * 0.5)
+                .max(Vec3::splat(0.005))
+                .min(Vec3::splat(500.0));
+            let origin = self.scene.world_matrix(node)?;
+            let (_, rotation, translation) = origin.to_scale_rotation_translation();
+            let mut body = if spec.dynamic && !spec.physics.kinematic {
+                Body3d::dynamic(center.to_array(), half.to_array())
+            } else {
+                Body3d::fixed(center.to_array(), half.to_array())
+            };
+            body.collision = spec.collision;
+            spec.physics.validate()?;
+            spec.physics.apply(&mut body);
+            if body.inverse_mass == 0.0 {
+                // Static: the triangles themselves.
+                axiom_physics::shapes::initialize(self.world)?;
+                let relative = mesh
+                    .vertices
+                    .iter()
+                    .map(|v| (Vec3::from_array(*v) - center).to_array())
+                    .collect();
+                let shape =
+                    axiom_physics::shapes::TriMesh::new(relative, mesh.triangles, mesh.one_sided)?;
+                self.world.insert_component(
+                    entity,
+                    axiom_physics::shapes::MESH_COMPONENT,
+                    axiom_physics::shapes::MeshShape(std::sync::Arc::new(shape)),
+                )?;
+                body.shape = if spec.shape == ColliderShape::Terrain {
+                    ColliderShape::Terrain
+                } else {
+                    ColliderShape::Mesh
+                };
+                body.mesh = entity;
+            }
+            body.validate()?;
+            self.world.insert_component(entity, BODY_COMPONENT, body)?;
+            self.body_frames
+                .insert(node, (center - translation, rotation));
+        }
+        Ok(())
+    }
+
+    /// Install joints, articulations, Constant Forces, Character
+    /// Controllers, Wheel Colliders and Cloth. `cloth_meshes` are the
+    /// cloth objects' meshes, `winds` the scene's Wind Zones.
+    pub fn set_physics(
+        &mut self,
+        components: &physics::PhysicsComponents,
+        cloth_meshes: &BTreeMap<u32, cloth::Mesh>,
+        winds: Vec<(u32, effects::WindZoneSettings)>,
+    ) -> Result<()> {
+        if components.is_empty() {
+            return Ok(());
+        }
+        components.validate(|id| self.entities.contains_key(&id))?;
+        let document = self.scene.document();
+        let parents: BTreeMap<u32, u32> = document
+            .nodes
+            .iter()
+            .filter_map(|node| Some((node.id, node.parent?)))
+            .collect();
+        let worlds: BTreeMap<u32, Mat4> = self
+            .scene
+            .iter()
+            .map(|(node, matrix)| (node.id, *matrix))
+            .collect();
+        let mut scene = physics_runtime::PhysicsScene {
+            world: self.world,
+            entities: self.entities,
+            parents: &parents,
+            worlds: &worlds,
+        };
+        let (runtime, created) =
+            physics_runtime::PhysicsRuntime::new(components, &mut scene, cloth_meshes, winds)?;
+        for node in created {
+            self.created_bodies.insert(node);
+            if let Some(settings) = components.character_controllers.get(&node) {
+                let (_, rotation, _) = worlds[&node].to_scale_rotation_translation();
+                self.body_frames
+                    .insert(node, (Vec3::from_array(settings.center), rotation));
+            }
+        }
+        *self.physics = Some(runtime);
+        Ok(())
+    }
+
     /// Install the scene's Aim, Look At, Parent, Position, Rotation and
     /// Scale Constraints.
     pub fn set_constraints(&mut self, components: constraints::ConstraintComponents) -> Result<()> {
@@ -538,6 +691,12 @@ pub struct Game {
     navigation: Option<navigation::NavRuntime>,
     /// Constraints applied to world matrices.
     constraints: Option<constraints::ConstraintComponents>,
+    /// Local matrices set by physics (wheel suspension, steering, spin).
+    posed: Vec<Option<Mat4>>,
+    /// Joints, controllers, wheels, forces and cloth.
+    physics: Option<physics_runtime::PhysicsRuntime>,
+    /// Static bodies placed by the runtime (character capsules).
+    self_driven: BTreeSet<u32>,
 }
 
 impl Game {
@@ -607,6 +766,7 @@ impl Game {
         }
         let mut objects = Vec::with_capacity(nodes.len());
         let mut entities = BTreeMap::new();
+        let mut pending_meshes = BTreeMap::new();
         for (node, matrix) in scene.iter() {
             if native_mode {
                 if let Some(path) = &node.asset {
@@ -615,18 +775,48 @@ impl Game {
             }
             let entity = world.spawn(node.name.clone(), [0.0; 2], [0.0; 2])?;
             entities.insert(node.id, entity);
+            let (_, authored_rotation, _) = matrix.to_scale_rotation_translation();
+            let mut frame = (Vec3::ZERO, authored_rotation);
             if let Some(spec) = specs.get(&node.id) {
-                let position = matrix.w_axis.truncate().to_array();
-                let mut body = if spec.dynamic {
-                    Body3d::dynamic(position, spec.half_extents)
+                spec.collider.validate()?;
+                if matches!(spec.shape, ColliderShape::Mesh | ColliderShape::Terrain) {
+                    // Created with its triangles (GameSetup::set_collider_meshes).
+                    pending_meshes.insert(node.id, (*spec).clone());
                 } else {
-                    Body3d::fixed(position, spec.half_extents)
-                };
-                body.shape = spec.shape;
-                body.collision = spec.collision;
-                spec.physics.validate()?;
-                spec.physics.apply(&mut body);
-                world.insert_component(entity, BODY_COMPONENT, body)?;
+                    let center = Vec3::from_array(spec.collider.center);
+                    let position = (matrix.w_axis.truncate() + center).to_array();
+                    let mut body = if spec.dynamic && !spec.physics.kinematic {
+                        Body3d::dynamic(position, spec.half_extents)
+                    } else {
+                        Body3d::fixed(position, spec.half_extents)
+                    };
+                    body.shape = spec.shape;
+                    body.collision = spec.collision;
+                    spec.physics.validate()?;
+                    if spec.shape == ColliderShape::Capsule {
+                        let axis =
+                            axiom_physics::shapes::axis_rotation(spec.collider.direction.index());
+                        if axis != Quat::IDENTITY {
+                            body.angular = Some(axiom_physics::AngularMotion {
+                                orientation: axis.to_array(),
+                                velocity: [0.0; 3],
+                            });
+                            if !spec.physics.rotate {
+                                body.locks |= axiom_physics::lock::ALL_ROTATION;
+                            }
+                        }
+                    }
+                    spec.physics.apply(&mut body);
+                    if spec.shape == ColliderShape::Capsule
+                        && body.angular.is_some()
+                        && !spec.physics.rotate
+                    {
+                        body.locks |= axiom_physics::lock::ALL_ROTATION;
+                    }
+                    let q0 = body.orientation();
+                    frame = (q0.conjugate() * center, q0.conjugate() * authored_rotation);
+                    world.insert_component(entity, BODY_COMPONENT, body)?;
+                }
             }
             objects.push(Object {
                 node: node.id,
@@ -638,6 +828,8 @@ impl Game {
                 local: Mat4::IDENTITY,
                 pickup: pickups.contains(&node.id),
                 render_proxy: false,
+                body_offset: frame.0,
+                body_rotation: frame.1,
             });
         }
         let index: BTreeMap<u32, usize> = objects
@@ -669,6 +861,9 @@ impl Game {
         let mut ui_components = None;
         let mut navigation = None;
         let mut constraint_components = None;
+        let mut body_frames = BTreeMap::new();
+        let mut created_bodies = BTreeSet::new();
+        let mut physics = None;
         configure(&mut GameSetup {
             world: &mut world,
             entities: &entities,
@@ -687,7 +882,30 @@ impl Game {
             ui: &mut ui_components,
             navigation: &mut navigation,
             constraints: &mut constraint_components,
+            pending_meshes: &mut pending_meshes,
+            body_frames: &mut body_frames,
+            created_bodies: &mut created_bodies,
+            physics: &mut physics,
         })?;
+        // Mesh colliders whose triangles were not given (rule checks without
+        // assets) stay without a body.
+        drop(pending_meshes);
+        for object in &mut objects {
+            if let Some(&(offset, rotation)) = body_frames.get(&object.node) {
+                // Frames of bodies made during setup start unrotated.
+                let q0 = world
+                    .components()
+                    .column::<Body3d>(BODY_COMPONENT)?
+                    .get(object.entity)
+                    .map_or(Quat::IDENTITY, Body3d::orientation);
+                object.body_offset = q0.conjugate() * offset;
+                object.body_rotation = q0.conjugate() * rotation;
+            }
+        }
+        let self_driven: BTreeSet<u32> = physics
+            .as_ref()
+            .map(|runtime: &physics_runtime::PhysicsRuntime| runtime.controlled().collect())
+            .unwrap_or_default();
         if behaviors.is_some() && native_logic.is_some() {
             return Err(Error(
                 "script components and native gameplay hooks cannot be mixed".into(),
@@ -711,9 +929,14 @@ impl Game {
         if !render_proxies.is_empty() {
             session_definition["render_proxies"] = serde_json::json!(render_proxies);
         }
-        let body_entities = specs.keys().map(|node| entities[node]).collect();
+        let body_entities = specs
+            .keys()
+            .chain(&created_bodies)
+            .map(|node| entities[node])
+            .collect();
         let checkpoint = world.checkpoint()?;
         let animated = vec![None; objects.len()];
+        let objects_len = objects.len();
         let mut game = Self {
             world,
             objects,
@@ -745,6 +968,9 @@ impl Game {
             screen: [1280.0, 720.0],
             navigation,
             constraints: constraint_components,
+            posed: vec![None; objects_len],
+            physics,
+            self_driven,
         };
         game.refresh_animated();
         Ok(game)
@@ -995,6 +1221,12 @@ impl Game {
         if let Some(navigation) = &mut self.navigation {
             navigation.reset();
         }
+        if let Some(physics) = &mut self.physics {
+            physics.reset();
+        }
+        for slot in &mut self.posed {
+            *slot = None;
+        }
         self.reset_epoch = next_epoch;
         self.event_baseline = 0;
         if let Some(script) = &mut self.script {
@@ -1120,6 +1352,7 @@ impl Game {
                     players: Some(&self.players),
                     ui: self.ui.as_ref().map(|_| &self.ui_layout),
                     navigation: self.navigation.as_ref(),
+                    physics: self.physics.as_ref(),
                 },
             )?;
             for device in behaviors.take_joins() {
@@ -1138,7 +1371,9 @@ impl Game {
         }
         self.step_navigation()?;
         self.carry_static_children()?;
+        self.step_physics_before()?;
         self.world.step(1)?;
+        self.step_physics_after()?;
         if let Some(script) = &mut self.script {
             script.step(&mut self.world, &self.entities, self.animation.as_ref())?;
         } else if !self.native_mode {
@@ -1161,6 +1396,71 @@ impl Game {
             contacts.sample(&self.world)?;
         }
         Ok(())
+    }
+
+    /// Script physics requests, Constant Forces, Wheel Colliders and
+    /// Character Controllers, before the physics step.
+    fn step_physics_before(&mut self) -> Result<()> {
+        let Some(mut physics) = self.physics.take() else {
+            return Ok(());
+        };
+        if let Some(behaviors) = &mut self.behaviors {
+            for (node, request) in behaviors.take_physics() {
+                physics.request(node, request);
+            }
+        }
+        // Wheels ray-cast from their unposed (suspension top) matrices.
+        let saved = std::mem::replace(&mut self.posed, vec![None; self.objects.len()]);
+        let worlds = self.world_matrices();
+        self.posed = saved;
+        let index: BTreeMap<u32, usize> = self
+            .objects
+            .iter()
+            .enumerate()
+            .map(|(index, object)| (object.node, index))
+            .collect();
+        let world_of = |node: u32| index.get(&node).map(|&slot| worlds[slot]);
+        let objects = &self.objects;
+        let entity_of = |node: u32| index.get(&node).map(|&slot| objects[slot].entity);
+        let result = physics.before_step(&mut self.world, FIXED_DT as f32, &world_of, &entity_of);
+        self.physics = Some(physics);
+        result
+    }
+
+    /// Cloth and wheel poses, after the physics step.
+    fn step_physics_after(&mut self) -> Result<()> {
+        let Some(mut physics) = self.physics.take() else {
+            return Ok(());
+        };
+        for (node, pose) in physics.wheel_poses() {
+            if let Some(slot) = self.objects.iter().position(|object| object.node == node) {
+                self.posed[slot] = Some(pose);
+            }
+        }
+        let worlds = self.world_matrices();
+        let index: BTreeMap<u32, usize> = self
+            .objects
+            .iter()
+            .enumerate()
+            .map(|(index, object)| (object.node, index))
+            .collect();
+        let world_of = |node: u32| index.get(&node).map(|&slot| worlds[slot]);
+        let time = self.world.tick() as f32 * FIXED_DT as f32;
+        let result = physics.after_step(&self.world, FIXED_DT as f32, time, &world_of);
+        self.physics = Some(physics);
+        result
+    }
+
+    /// Joints, controllers, wheels, forces and cloth (None without them).
+    pub fn physics(&self) -> Option<&physics_runtime::PhysicsRuntime> {
+        self.physics.as_ref()
+    }
+
+    /// The deformed vertices of an object's Cloth (object space) and a
+    /// stamp that changes with them.
+    pub fn cloth_vertices(&self, node: u32) -> Option<(&[cloth::Vertex], u64)> {
+        let cloth = self.physics.as_ref()?.cloth(node)?;
+        Some((cloth.vertices(), cloth.stamp))
     }
 
     /// Apply scripts' destinations, then move the agents; bodies of agents
@@ -1574,11 +1874,16 @@ impl Game {
             });
         // A static body under a parent is carried by it (see
         // carry_static_children), so it follows the parent's pose.
-        let Some(body) = body.filter(|body| !(body.inverse_mass == 0.0 && object.parent.is_some()))
-        else {
+        let Some(body) = body.filter(|body| {
+            !(body.inverse_mass == 0.0
+                && object.parent.is_some()
+                && !self.self_driven.contains(&object.entity))
+        }) else {
             return base;
         };
         let mut matrix = base.unwrap_or(object.matrix);
+        let q = body.orientation();
+        let position = Vec3::from_array(body.position) - q * object.body_offset;
         if body.angular.is_some() {
             let scale = Vec3::new(
                 matrix.x_axis.truncate().length(),
@@ -1587,12 +1892,11 @@ impl Game {
             );
             matrix = Mat4::from_scale_rotation_translation(
                 scale,
-                body.orientation(),
-                Vec3::from_array(body.position),
+                (q * object.body_rotation).normalize(),
+                position,
             );
         } else {
-            let [x, y, z] = body.position;
-            matrix.w_axis = Vec4::new(x, y, z, 1.0);
+            matrix.w_axis = position.extend(1.0);
         }
         Some(matrix)
     }
@@ -1621,9 +1925,19 @@ impl Game {
                 let object = &self.objects[index];
                 let matrix = self
                     .driven_matrix(index, bodies.get(object.entity))
-                    .unwrap_or_else(|| match object.parent.and_then(|parent| worlds[parent]) {
-                        Some(parent) => parent * self.animated[index].unwrap_or(object.local),
-                        None => object.matrix,
+                    .unwrap_or_else(|| {
+                        let local = self.animated[index].unwrap_or(object.local);
+                        let local = match self.posed[index] {
+                            Some(pose) => local * pose,
+                            None => local,
+                        };
+                        match object.parent.and_then(|parent| worlds[parent]) {
+                            Some(parent) => parent * local,
+                            None => match self.posed[index] {
+                                Some(pose) => object.matrix * pose,
+                                None => object.matrix,
+                            },
+                        }
                     });
                 worlds[index] = Some(matrix);
             }
@@ -1657,9 +1971,11 @@ impl Game {
         let targets: Vec<(u32, Vec3)> = self
             .objects
             .iter()
+            .filter(|object| !self.self_driven.contains(&object.entity))
             .filter_map(|object| {
                 let parent = object.parent?;
-                let position = (worlds[parent] * object.local).w_axis.truncate();
+                let position =
+                    (worlds[parent] * object.local).w_axis.truncate() + object.body_offset;
                 Some((object.entity, position))
             })
             .collect();
@@ -1723,11 +2039,16 @@ impl Game {
                 }
                 // A collider-only node renders as its collider box.
                 let matrix = match body {
-                    Some(body) if object.asset.is_none() => Mat4::from_scale_rotation_translation(
-                        Vec3::from_array(body.half_extents) * 2.0,
-                        body.orientation(),
-                        Vec3::from_array(body.position),
-                    ),
+                    Some(body)
+                        if object.asset.is_none()
+                            && matches!(body.shape, ColliderShape::Box | ColliderShape::Sphere) =>
+                    {
+                        Mat4::from_scale_rotation_translation(
+                            Vec3::from_array(body.half_extents) * 2.0,
+                            body.orientation(),
+                            Vec3::from_array(body.position),
+                        )
+                    }
                     _ => matrix,
                 };
                 let tint = if self.native_mode {
@@ -1818,6 +2139,7 @@ mod tests {
             player: 1,
             bodies: vec![
                 BodySpec {
+                    collider: Default::default(),
                     physics: Default::default(),
                     node: 1,
                     half_extents: [0.5; 3],
@@ -1826,6 +2148,7 @@ mod tests {
                     dynamic: true,
                 },
                 BodySpec {
+                    collider: Default::default(),
                     physics: Default::default(),
                     node: 2,
                     half_extents: [8.0, 0.5, 8.0],
@@ -1921,6 +2244,7 @@ mod tests {
         })
         .unwrap();
         let body = |node, half_extents, dynamic| BodySpec {
+            collider: Default::default(),
             physics: Default::default(),
             node,
             half_extents,
@@ -2000,6 +2324,7 @@ mod tests {
         })
         .unwrap();
         let spec = |node, dynamic, physics| BodySpec {
+            collider: Default::default(),
             physics,
             node,
             half_extents: [0.5; 3],
@@ -2083,6 +2408,7 @@ mod tests {
         })
         .unwrap();
         let rules = Rules::physics_only(vec![BodySpec {
+            collider: Default::default(),
             physics: BodyPhysics::default(),
             node: 2,
             half_extents: [0.5; 3],
@@ -2682,6 +3008,7 @@ mod tests {
             },
         });
         rules.bodies.push(BodySpec {
+            collider: Default::default(),
             physics: Default::default(),
             node: 4,
             half_extents: [0.2, 0.5, 2.0],

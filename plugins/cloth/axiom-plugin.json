@@ -1,0 +1,18 @@
+{
+  "abi": 1,
+  "id": "cloth",
+  "name": "Cloth (WASM)",
+  "version": "0.1.0",
+  "description": "Unity's Cloth: the object's mesh simulated as fabric, pinned at a side, with stretch and bend stiffness, gravity, damping, accelerations, Wind Zones and collisions with sphere, capsule and box colliders. Adds it from Add Component › Физика.",
+  "module": "plugin.wasm",
+  "role": {
+    "name": "cloth_section",
+    "revision": 1
+  },
+  "capabilities": [
+    "call:project_session.cloth",
+    "call:project_session.set_physics",
+    "call:project_session.add_physics",
+    "call:project_session.remove_physics"
+  ]
+}

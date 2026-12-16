@@ -136,6 +136,7 @@ impl ContactTracker {
             return Err(Error("clear contact tracker after rollback".into()));
         }
         let bodies = world.components().column::<Body3d>(BODY_COMPONENT)?;
+        let shapes = crate::shapes::Shapes::from_components(world.components());
         let tolerance = f64::from(self.config.tolerance);
         self.order.clear();
         self.candidate.clear();
@@ -163,7 +164,7 @@ impl ContactTracker {
                 if !self.config.include_nonresponding && !left.collision.allows(right.collision) {
                     continue;
                 }
-                if !touching(left, right, tolerance) {
+                if !touching(left, right, tolerance, &shapes) {
                     continue;
                 }
                 if self.candidate.len() == self.config.max_pairs {
@@ -213,7 +214,10 @@ impl ContactTracker {
     }
 }
 
-fn touching(a: &Body3d, b: &Body3d, tolerance: f64) -> bool {
+fn touching(a: &Body3d, b: &Body3d, tolerance: f64, shapes: &crate::shapes::Shapes) -> bool {
+    if crate::shapes::general(a, b) {
+        return crate::shapes::contact(a, b, shapes, tolerance as f32).is_some();
+    }
     if a.oriented_box() || b.oriented_box() {
         return crate::geometry::oriented_contact(a, b, tolerance as f32).is_some();
     }
@@ -237,6 +241,7 @@ fn touching(a: &Body3d, b: &Body3d, tolerance: f64) -> bool {
         (ColliderShape::Box, ColliderShape::Sphere) => {
             (relative - relative.clamp(-ea, ea)).length_squared() <= (eb.x + tolerance).powi(2)
         }
+        _ => false,
     }
 }
 

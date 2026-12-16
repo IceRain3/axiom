@@ -1,0 +1,18 @@
+{
+  "abi": 1,
+  "id": "mesh_collider",
+  "name": "Mesh Collider (WASM)",
+  "version": "0.1.0",
+  "description": "Unity's Mesh Collider: collides with the triangles of the object's mesh (convex: its bounding box on a Rigidbody), trigger, friction, bounciness and layers. Adds it from Add Component › Физика.",
+  "module": "plugin.wasm",
+  "role": {
+    "name": "mesh_collider_section",
+    "revision": 1
+  },
+  "capabilities": [
+    "call:project_session.object",
+    "call:project_session.add_collider",
+    "call:project_session.set_collider",
+    "call:project_session.remove_collider"
+  ]
+}
