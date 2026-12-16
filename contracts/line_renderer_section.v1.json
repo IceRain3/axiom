@@ -1,0 +1,101 @@
+{
+  "role": "line_renderer_section",
+  "revision": 1,
+  "description": "Inspector section for the Line Renderer component of the selected object (Add Component › Эффекты). ui_panel receives {panel: \"section\", context: <project_session.line_renderer result or null>}: {id, kind, settings (null without the component), selection, images, playing}. ui_event changes settings with project_session.set_effect and removes the component with remove_effect; the provider adds the component with a menu entry in \"Компонент/Эффекты\" (project_session.add_effect). Objects without the component render nothing.",
+  "commands": [
+    {
+      "name": "ui_panel",
+      "access": "read"
+    },
+    {
+      "name": "ui_event",
+      "access": "write"
+    }
+  ],
+  "tests": [
+    {
+      "name": "renders a sample context",
+      "steps": [
+        {
+          "command": "ui_panel",
+          "input": {
+            "panel": "section",
+            "context": {
+              "generation": 1,
+              "revision": 2,
+              "id": 2,
+              "kind": "line_renderer",
+              "settings": {
+                "points": [
+                  [
+                    0.0,
+                    0.0,
+                    0.0
+                  ],
+                  [
+                    0.0,
+                    0.0,
+                    1.0
+                  ]
+                ],
+                "world_space": false,
+                "looped": false,
+                "width": [
+                  0.1,
+                  0.1
+                ],
+                "color_start": [
+                  1.0,
+                  1.0,
+                  1.0,
+                  1.0
+                ],
+                "color_end": [
+                  1.0,
+                  1.0,
+                  1.0,
+                  1.0
+                ],
+                "brightness": 1.0,
+                "blend": "alpha",
+                "soft_edges": false
+              },
+              "selection": [
+                2
+              ],
+              "images": [],
+              "playing": false
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "renders without context",
+      "steps": [
+        {
+          "command": "ui_panel",
+          "input": {
+            "panel": "section",
+            "context": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "rejects unknown panels",
+      "steps": [
+        {
+          "command": "ui_panel",
+          "input": {
+            "panel": "missing",
+            "context": null
+          },
+          "expect": {
+            "ok": false
+          }
+        }
+      ]
+    }
+  ]
+}

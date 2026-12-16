@@ -1,0 +1,75 @@
+{
+  "role": "halo_section",
+  "revision": 1,
+  "description": "Inspector section for the Halo component of the selected object (Add Component › Эффекты). ui_panel receives {panel: \"section\", context: <project_session.halo result or null>}: {id, kind, settings (null without the component), selection, images, playing}. ui_event changes settings with project_session.set_effect and removes the component with remove_effect; the provider adds the component with a menu entry in \"Компонент/Эффекты\" (project_session.add_effect). Objects without the component render nothing.",
+  "commands": [
+    {
+      "name": "ui_panel",
+      "access": "read"
+    },
+    {
+      "name": "ui_event",
+      "access": "write"
+    }
+  ],
+  "tests": [
+    {
+      "name": "renders a sample context",
+      "steps": [
+        {
+          "command": "ui_panel",
+          "input": {
+            "panel": "section",
+            "context": {
+              "generation": 1,
+              "revision": 2,
+              "id": 2,
+              "kind": "halo",
+              "settings": {
+                "color": [
+                  1.0,
+                  0.9,
+                  0.6
+                ],
+                "size": 1.0,
+                "brightness": 1.0
+              },
+              "selection": [
+                2
+              ],
+              "images": [],
+              "playing": false
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "renders without context",
+      "steps": [
+        {
+          "command": "ui_panel",
+          "input": {
+            "panel": "section",
+            "context": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "rejects unknown panels",
+      "steps": [
+        {
+          "command": "ui_panel",
+          "input": {
+            "panel": "missing",
+            "context": null
+          },
+          "expect": {
+            "ok": false
+          }
+        }
+      ]
+    }
+  ]
+}

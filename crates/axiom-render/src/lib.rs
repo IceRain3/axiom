@@ -1,6 +1,7 @@
 //! Inspectable 2D and 3D rendering with native frame extraction.
 #![forbid(unsafe_code)]
 
+pub mod effects;
 pub mod environment;
 #[cfg(feature = "gpu")]
 pub mod gpu;
@@ -26,6 +27,14 @@ mod shader_tests {
     #[test]
     fn mesh_shader_validates_without_gpu() {
         validate(include_str!("mesh.wgsl"));
+    }
+
+    #[cfg(feature = "gpu")]
+    #[test]
+    fn effect_shaders_validate_without_gpu() {
+        for source in crate::gpu3d::effect_shader_sources() {
+            validate(&source);
+        }
     }
 
     fn validate(source: &str) {

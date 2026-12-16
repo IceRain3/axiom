@@ -205,6 +205,53 @@ pub fn audio_effects(session: &ProjectSession, id: u32) -> Result<Value> {
     }))
 }
 
+/// Context of an effect component section (Halo, Lens Flare, Line and
+/// Trail Renderer, Projector, Visual Effect): the object's settings or
+/// null, the selected objects with the same component, and (for
+/// projectors) the project's images.
+pub fn effect(session: &ProjectSession, id: u32, kind: axiom_project::EffectKind) -> Result<Value> {
+    let project = session.project();
+    if !project.scene.nodes.iter().any(|node| node.id == id) {
+        return Err(Error(format!("no object {id}")));
+    }
+    let selection: Vec<u32> = session
+        .selection()
+        .iter()
+        .copied()
+        .filter(|&other| project.effects.has(other, kind))
+        .collect();
+    let images: Vec<Value> = if kind == axiom_project::EffectKind::Projector {
+        files(session)["entries"]
+            .as_array()
+            .map(|entries| {
+                entries
+                    .iter()
+                    .filter_map(|entry| entry["path"].as_str())
+                    .filter(|path| {
+                        let lower = path.to_ascii_lowercase();
+                        [".png", ".jpg", ".jpeg"]
+                            .iter()
+                            .any(|extension| lower.ends_with(extension))
+                    })
+                    .map(|path| json!(path))
+                    .collect()
+            })
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    Ok(json!({
+        "generation": session.document_generation(),
+        "revision": session.revision(),
+        "id": id,
+        "kind": kind.name(),
+        "settings": project.effects.get(id, kind),
+        "selection": selection,
+        "images": images,
+        "playing": session.is_playing(),
+    }))
+}
+
 pub fn audio(session: &ProjectSession, id: u32) -> Result<Value> {
     let project = session.project();
     if !project.scene.nodes.iter().any(|node| node.id == id) {
@@ -1606,6 +1653,74 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
             let session = session_mut(services)?;
             let ids = ids.unwrap_or_else(|| session.selection().to_vec());
             session.set_audio_component(&ids, &kind, true)?;
+            Ok(Value::Null)
+        },
+    )?;
+    for kind in axiom_project::EffectKind::ALL {
+        context.read_command(
+            kind.name(),
+            "Effect section context: {id, kind, settings (the component's settings, or null when the object has none), selection (selected ids with this component), images (project PNG/JPEG paths, projectors only), playing}. See set_effect for the settings of each kind.",
+            json!({"type":"object","properties":{"id":{"type":"integer"}},"required":["id"],"additionalProperties":false}),
+            json!({"type":"object"}),
+            move |services, input| {
+                let Id { id } = parse(input)?;
+                effect(session(services)?, id, kind)
+            },
+        )?;
+    }
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct EffectInput {
+        kind: String,
+        #[serde(default)]
+        id: Option<u32>,
+        #[serde(default)]
+        ids: Option<Vec<u32>>,
+        #[serde(default)]
+        settings: Option<Value>,
+    }
+    fn effect_kind(name: &str) -> Result<axiom_project::EffectKind> {
+        axiom_project::EffectKind::parse(name).ok_or_else(|| {
+            Error(format!(
+                "unknown effect {name}: use halo, lens_flare, line_renderer, trail_renderer, projector or visual_effect"
+            ))
+        })
+    }
+    context.command(
+        "set_effect",
+        "Replace an effect component's settings (undoable). kind: halo {color, size, brightness}; lens_flare {color, brightness, directional}; line_renderer {points [[x,y,z]…] 2..256, world_space, looped, width [start,end], color_start, color_end, brightness, blend alpha|additive, soft_edges}; trail_renderer {time, min_vertex_distance, width, color_start, color_end, brightness, blend, soft_edges, emitting}; projector {orthographic, fov, size, aspect, near, far, color, brightness, blend multiply|additive|alpha, shape disc|square|texture, texture (project image path), falloff}; visual_effect {capacity ≤131072, rate, burst, looping, play_on_start, shape point|sphere|cone|box, radius, angle, box_size, lifetime [min,max], speed [min,max], gravity [x,y,z], drag, turbulence, frequency, swirl, color_start, color_end, brightness, size [start,end], world_space, blend}. Omitted fields take their defaults; colours are 0..1.",
+        json!({"type":"object","properties":{"id":{"type":"integer"},"kind":{"type":"string"},"settings":{"type":"object"}},"required":["id","kind","settings"],"additionalProperties":false}),
+        json!({"type":"null"}),
+        |services, input| {
+            let EffectInput { kind, id, settings, .. } = parse(input)?;
+            let id = id.ok_or_else(|| Error("id is required".into()))?;
+            let settings = settings.ok_or_else(|| Error("settings are required".into()))?;
+            session_mut(services)?.set_effect(id, effect_kind(&kind)?, settings)?;
+            Ok(Value::Null)
+        },
+    )?;
+    context.command(
+        "add_effect",
+        "Add an effect component with default settings to the given objects (default: the selection): kind is halo, lens_flare, line_renderer, trail_renderer, projector or visual_effect. One undo step.",
+        json!({"type":"object","properties":{"kind":{"type":"string"},"ids":{"type":"array","items":{"type":"integer"},"maxItems":64}},"required":["kind"],"additionalProperties":false}),
+        json!({"type":"null"}),
+        |services, input| {
+            let EffectInput { kind, ids, .. } = parse(input)?;
+            let session = session_mut(services)?;
+            let ids = ids.unwrap_or_else(|| session.selection().to_vec());
+            session.add_effect(&ids, effect_kind(&kind)?)?;
+            Ok(Value::Null)
+        },
+    )?;
+    context.command(
+        "remove_effect",
+        "Remove an effect component (see add_effect) from an object (undoable).",
+        json!({"type":"object","properties":{"id":{"type":"integer"},"kind":{"type":"string"}},"required":["id","kind"],"additionalProperties":false}),
+        json!({"type":"null"}),
+        |services, input| {
+            let EffectInput { kind, id, .. } = parse(input)?;
+            let id = id.ok_or_else(|| Error("id is required".into()))?;
+            session_mut(services)?.remove_effect(id, effect_kind(&kind)?)?;
             Ok(Value::Null)
         },
     )?;

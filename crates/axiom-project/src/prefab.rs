@@ -326,6 +326,9 @@ impl Project {
         rekey(&mut self.audio.components, from, to);
         rekey(&mut self.audio_effects.components, from, to);
         rekey(&mut self.particles.components, from, to);
+        self.effects = self
+            .effects
+            .rekey(|id| Some(if id == from { to } else { id }));
         rekey(&mut self.animators.components, from, to);
         rekey(&mut self.scripts, from, to);
         rekey(&mut self.surfaces.assignments, from, to);

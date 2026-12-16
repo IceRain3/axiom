@@ -83,6 +83,7 @@ impl Project {
             .particles
             .components
             .retain(|id, _| !removed.contains(id));
+        candidate.effects.retain(|id| !removed.contains(&id));
         candidate
             .animators
             .components

@@ -1,0 +1,117 @@
+{
+  "role": "visual_effect_section",
+  "revision": 1,
+  "description": "Inspector section for the Visual Effect component of the selected object (Add Component › Эффекты). ui_panel receives {panel: \"section\", context: <project_session.visual_effect result or null>}: {id, kind, settings (null without the component), selection, images, playing}. ui_event changes settings with project_session.set_effect and removes the component with remove_effect; the provider adds the component with a menu entry in \"Компонент/Эффекты\" (project_session.add_effect). Objects without the component render nothing.",
+  "commands": [
+    {
+      "name": "ui_panel",
+      "access": "read"
+    },
+    {
+      "name": "ui_event",
+      "access": "write"
+    }
+  ],
+  "tests": [
+    {
+      "name": "renders a sample context",
+      "steps": [
+        {
+          "command": "ui_panel",
+          "input": {
+            "panel": "section",
+            "context": {
+              "generation": 1,
+              "revision": 2,
+              "id": 2,
+              "kind": "visual_effect",
+              "settings": {
+                "capacity": 20000,
+                "rate": 2000.0,
+                "burst": 0,
+                "looping": true,
+                "play_on_start": true,
+                "shape": "sphere",
+                "radius": 0.5,
+                "angle": 25.0,
+                "box_size": [
+                  1.0,
+                  1.0,
+                  1.0
+                ],
+                "lifetime": [
+                  1.0,
+                  2.0
+                ],
+                "speed": [
+                  0.2,
+                  0.8
+                ],
+                "gravity": [
+                  0.0,
+                  0.0,
+                  0.0
+                ],
+                "drag": 1.0,
+                "turbulence": 0.5,
+                "frequency": 1.0,
+                "swirl": 0.0,
+                "color_start": [
+                  0.4,
+                  0.7,
+                  1.0,
+                  1.0
+                ],
+                "color_end": [
+                  0.8,
+                  0.3,
+                  1.0,
+                  0.0
+                ],
+                "brightness": 2.0,
+                "size": [
+                  0.06,
+                  0.0
+                ],
+                "world_space": true,
+                "blend": "additive"
+              },
+              "selection": [
+                2
+              ],
+              "images": [],
+              "playing": false
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "renders without context",
+      "steps": [
+        {
+          "command": "ui_panel",
+          "input": {
+            "panel": "section",
+            "context": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "rejects unknown panels",
+      "steps": [
+        {
+          "command": "ui_panel",
+          "input": {
+            "panel": "missing",
+            "context": null
+          },
+          "expect": {
+            "ok": false
+          }
+        }
+      ]
+    }
+  ]
+}

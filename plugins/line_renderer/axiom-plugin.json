@@ -1,0 +1,18 @@
+{
+  "abi": 1,
+  "id": "line_renderer",
+  "name": "Line Renderer (WASM)",
+  "version": "0.1.0",
+  "description": "Unity's Line Renderer: a camera-facing ribbon through editable points (local or world space, loop), width and colour from start to end, alpha or additive blending. Adds it from Add Component › Эффекты.",
+  "module": "plugin.wasm",
+  "role": {
+    "name": "line_renderer_section",
+    "revision": 1
+  },
+  "capabilities": [
+    "call:project_session.line_renderer",
+    "call:project_session.set_effect",
+    "call:project_session.add_effect",
+    "call:project_session.remove_effect"
+  ]
+}

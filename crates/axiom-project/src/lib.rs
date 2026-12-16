@@ -8,6 +8,7 @@ mod cameras;
 mod clipboard;
 mod colliders;
 mod deletion;
+mod effects;
 mod lighting;
 mod lights;
 mod materials;
@@ -23,6 +24,10 @@ pub use audio::{
 pub use audio_effects::{
     AudioEffectSettings, AudioEffects, ChorusFilter, DistortionFilter, EchoFilter, PassFilter,
     ReverbFilter, ReverbZone, AUDIO_EFFECT_KINDS, MAX_AUDIO_EFFECT_OBJECTS,
+};
+pub use axiom_game::effects::{
+    Blend as EffectBlend, EffectComponents, EffectKind, HaloSettings, LensFlareSettings,
+    LineSettings, ProjectorSettings, TrailSettings, VisualEffectSettings,
 };
 pub use axiom_input::keys::KEY_NAMES;
 pub use cameras::{CameraRig, CameraSettings};
@@ -138,6 +143,10 @@ pub struct Project {
     pub audio_effects: AudioEffects,
     #[serde(default, skip_serializing_if = "Particles::is_empty")]
     pub particles: Particles,
+    /// Halo, Lens Flare, Line/Trail Renderer, Projector and Visual Effect
+    /// components by object.
+    #[serde(default, skip_serializing_if = "EffectComponents::is_empty")]
+    pub effects: EffectComponents,
     #[serde(default, skip_serializing_if = "Animators::is_empty")]
     pub animators: Animators,
     /// Prefab instance roots and their `.aprefab` files.
@@ -230,6 +239,7 @@ impl Project {
             audio: AudioSources::default(),
             audio_effects: AudioEffects::default(),
             particles: Particles::default(),
+            effects: EffectComponents::default(),
             animators: Animators::default(),
             prefabs: BTreeMap::new(),
             scripts: BTreeMap::new(),
@@ -303,6 +313,8 @@ impl Project {
         self.audio.validate(self)?;
         self.audio_effects.validate(self)?;
         self.particles.validate(self)?;
+        self.effects
+            .validate(|id| self.scene.nodes.iter().any(|node| node.id == id))?;
         self.animators.validate(self)?;
         self.validate_prefab_links()?;
         if self
@@ -491,6 +503,7 @@ impl Project {
             controls: Default::default(),
             window: Default::default(),
             particles: self.particles.components.clone(),
+            effects: self.effects.clone(),
         }
     }
 
@@ -662,6 +675,7 @@ mod tests {
             audio: AudioSources::default(),
             audio_effects: AudioEffects::default(),
             particles: Particles::default(),
+            effects: EffectComponents::default(),
             animators: Animators::default(),
             prefabs: BTreeMap::new(),
             scripts: BTreeMap::new(),

@@ -224,6 +224,8 @@ pub struct DesktopSettings {
     pub window: DesktopWindow,
     /// Particle Systems by object id.
     pub particles: BTreeMap<u32, crate::particles::ParticleSettings>,
+    /// Halos, lens flares, lines, trails, projectors and Visual Effects.
+    pub effects: crate::effects::EffectComponents,
 }
 
 /// The player window. With a title the window shows only it (a shipped
@@ -266,6 +268,7 @@ impl Default for DesktopSettings {
             controls: DesktopControls::default(),
             window: DesktopWindow::default(),
             particles: BTreeMap::new(),
+            effects: Default::default(),
         }
     }
 }
@@ -296,6 +299,7 @@ impl DesktopSettings {
         for settings in self.particles.values() {
             settings.validate()?;
         }
+        self.effects.validate(|_| true)?;
         Ok(())
     }
 
@@ -333,6 +337,11 @@ pub struct DesktopGame {
     skin_stamp: Option<(u64, u64)>,
     particles: crate::particles::SceneParticles,
     particle_batches: Option<crate::particles::ParticleBatches>,
+    effects: crate::effects::SceneEffects,
+    effect_textures: crate::effects::EffectTextures,
+    effect_steps: Vec<axiom_render::effects::VisualEffectDraw>,
+    /// Project folder (projector images are loaded from it).
+    root: std::path::PathBuf,
     window: Option<Arc<Window>>,
     renderer: Option<Renderer3d>,
     last: Instant,
@@ -354,8 +363,10 @@ impl DesktopGame {
     pub fn new(root: &Path, mut runtime: GameRuntime, settings: DesktopSettings) -> Result<Self> {
         let result = Self::prepare(root, &runtime, &settings);
         let mut particles = crate::particles::SceneParticles::default();
+        let mut effects = crate::effects::SceneEffects::default();
         let (batches, skins) = match result.and_then(|prepared| {
             particles.sync(&settings.particles)?;
+            effects.sync(&settings.effects)?;
             Ok(prepared)
         }) {
             Ok(prepared) => prepared,
@@ -373,6 +384,10 @@ impl DesktopGame {
             skin_stamp: None,
             particles,
             particle_batches: None,
+            effects,
+            effect_textures: Default::default(),
+            effect_steps: Vec::new(),
+            root: root.to_path_buf(),
             window: None,
             renderer: None,
             last: Instant::now(),
@@ -765,6 +780,25 @@ impl DesktopGame {
         if let Some(particle_batches) = &mut self.particle_batches {
             particle_batches.fill(&self.particles, glam::Vec3::from_array(camera.eye));
         }
+        // Effects: trails and Visual Effects follow game time too.
+        self.effects.follow_epoch(game.reset_epoch());
+        renderer.effects_mut().clear();
+        if !self.effects.is_empty() {
+            let worlds = game.node_worlds(self.effects.components().objects());
+            let find = |id: u32| worlds.iter().find(|(node, _)| *node == id).map(|e| e.1);
+            self.effects.update(dt, find, |_| true);
+            self.effects
+                .visual_effect_steps(find, &mut self.effect_steps);
+            renderer.step_visual_effects(dt, &self.effect_steps)?;
+            let textures = &self.effect_textures;
+            self.effects.fill(
+                renderer.effects_mut(),
+                glam::Vec3::from_array(camera.eye),
+                glam::Vec3::from_array(camera.target),
+                find,
+                |path| textures.get(path),
+            );
+        }
         let mut batches: Vec<_> = self
             .batches
             .values()
@@ -879,6 +913,12 @@ impl ApplicationHandler for DesktopGame {
             if !self.particles.is_empty() {
                 self.particle_batches =
                     Some(crate::particles::ParticleBatches::upload(&mut renderer)?);
+            }
+            for error in
+                self.effect_textures
+                    .sync(&mut renderer, &self.root, self.effects.components())
+            {
+                eprintln!("{error}");
             }
             for batch in self.batches.values_mut() {
                 if let Some(asset) = &batch.asset {

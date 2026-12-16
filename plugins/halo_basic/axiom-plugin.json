@@ -1,0 +1,18 @@
+{
+  "abi": 1,
+  "id": "halo_basic",
+  "name": "Halo (WASM)",
+  "version": "0.1.0",
+  "description": "Unity's Halo: a soft camera-facing glow around the object with colour, size and brightness. Adds it from Add Component › Эффекты.",
+  "module": "plugin.wasm",
+  "role": {
+    "name": "halo_section",
+    "revision": 1
+  },
+  "capabilities": [
+    "call:project_session.halo",
+    "call:project_session.set_effect",
+    "call:project_session.add_effect",
+    "call:project_session.remove_effect"
+  ]
+}

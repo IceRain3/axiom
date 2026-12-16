@@ -1,0 +1,467 @@
+//! Transparent effects drawn after the opaque scene: glows (Halo), ribbons
+//! (Line and Trail Renderer), lens flares, projectors (decals) and GPU
+//! particle effects (Visual Effect). This module is plain data and CPU
+//! geometry helpers; `gpu3d` draws an [`EffectFrame`] that a host fills
+//! once per view before rendering it. Nothing here allocates per vertex or
+//! serializes anything per frame.
+use axiom_core::{Error, Result};
+use glam::{Mat4, Vec3};
+
+/// Most vertices of one frame's effect triangles (each blend mode).
+pub const MAX_EFFECT_VERTICES: usize = 131_072;
+/// Most lens flares drawn in one frame.
+pub const MAX_FLARES: usize = 16;
+/// Most projectors drawn in one frame.
+pub const MAX_PROJECTORS: usize = 32;
+/// Most Visual Effects alive in one renderer.
+pub const MAX_VISUAL_EFFECTS: usize = 16;
+/// Most particles of one Visual Effect.
+pub const MAX_VISUAL_EFFECT_CAPACITY: u32 = 131_072;
+/// Most effect textures (projector images) loaded in one renderer.
+pub const MAX_EFFECT_TEXTURES: usize = 32;
+
+/// Fragment shape of an [`EffectVertex`] (its `shape` field).
+pub mod shape {
+    /// Flat colour.
+    pub const SOLID: f32 = 0.0;
+    /// A soft round glow: bright centre fading to the quad's edge.
+    pub const GLOW: f32 = 1.0;
+    /// A ribbon fading across its width (v from 0 to 1).
+    pub const RIBBON: f32 = 2.0;
+    /// A thin soft ring.
+    pub const RING: f32 = 3.0;
+    /// A disc with a soft rim (lens-flare ghosts).
+    pub const DISC: f32 = 4.0;
+}
+
+/// One vertex of an effect triangle, in world space (in clip space for
+/// lens flares). `uv` runs 0..1 across the quad or ribbon.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[cfg_attr(feature = "gpu", derive(bytemuck::Pod, bytemuck::Zeroable))]
+pub struct EffectVertex {
+    pub position: [f32; 3],
+    pub shape: f32,
+    /// Linear colour; values above 1 bloom with HDR post-processing.
+    pub color: [f32; 4],
+    pub uv: [f32; 2],
+}
+
+/// How effect triangles are blended with what is behind them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum EffectBlend {
+    /// Ordinary transparency (colour over the scene by alpha).
+    #[default]
+    Alpha,
+    /// Light added to the scene: glows, fire, magic.
+    Additive,
+}
+
+/// A lens flare source.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FlareDraw {
+    /// World position, or the direction light travels for `directional`.
+    pub position: [f32; 3],
+    /// A light infinitely far away (the sun): `position` is a direction.
+    pub directional: bool,
+    pub color: [f32; 3],
+    pub brightness: f32,
+}
+
+/// How a projector combines with the surfaces it lands on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ProjectorBlend {
+    /// Darkens (blob shadows): surface × mix(1, colour, mask).
+    #[default]
+    Multiply,
+    /// Adds light (spots, magic circles).
+    Additive,
+    /// Paints over the surface by alpha (decals).
+    Alpha,
+}
+
+/// The image a projector casts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ProjectorShape {
+    /// A soft round spot.
+    #[default]
+    Disc,
+    /// A soft-edged square.
+    Square,
+    /// An effect texture (see `Renderer3d::upload_effect_texture`).
+    Texture(u32),
+}
+
+/// A projector: what lies inside its frustum gets `color` × its shape.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ProjectorDraw {
+    /// World → projector clip space (x, y in -1..1, z in 0..1 inside).
+    pub view_projection: [[f32; 4]; 4],
+    pub color: [f32; 4],
+    pub blend: ProjectorBlend,
+    pub shape: ProjectorShape,
+    /// Fade towards the far plane (0 none, 1 fades over the whole depth).
+    pub falloff: f32,
+}
+
+/// The spawn volume of a Visual Effect, in its object's space.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub enum VfxShape {
+    #[default]
+    Point,
+    /// Inside a sphere; particles move outwards.
+    Sphere { radius: f32 },
+    /// From a disc of `radius`, moving along +Y within `angle` degrees.
+    Cone { radius: f32, angle: f32 },
+    /// Inside a box of `size`; particles move along +Y.
+    Box { size: [f32; 3] },
+}
+
+/// One Visual Effect for a renderer step: GPU-simulated particles.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct VisualEffectDraw {
+    /// Stable id (the scene object's).
+    pub id: u32,
+    pub capacity: u32,
+    pub emitter: [[f32; 4]; 4],
+    pub shape: VfxShape,
+    /// Seconds, min and max.
+    pub lifetime: [f32; 2],
+    /// Start speed, min and max.
+    pub speed: [f32; 2],
+    pub gravity: [f32; 3],
+    pub drag: f32,
+    /// Noise force strength and its spatial frequency.
+    pub turbulence: f32,
+    pub frequency: f32,
+    /// Swirl around the object's +Y axis (radians per second at radius 1).
+    pub swirl: f32,
+    /// Colour at birth and death (linear, HDR, alpha fades).
+    pub color: [[f32; 4]; 2],
+    /// Billboard size at birth and death.
+    pub size: [f32; 2],
+    /// Simulate in world space (trails stay behind) or follow the object.
+    pub world_space: bool,
+    pub blend: EffectBlend,
+    /// Particles to spawn this step.
+    pub spawn: u32,
+    /// Kill every particle before this step (restart).
+    pub restart: bool,
+}
+
+impl VisualEffectDraw {
+    pub fn validate(&self) -> Result<()> {
+        let finite = |values: &[f32]| values.iter().all(|value| value.is_finite());
+        let shape_ok = match self.shape {
+            VfxShape::Point => true,
+            VfxShape::Sphere { radius } => (0.0..=1000.0).contains(&radius),
+            VfxShape::Cone { radius, angle } => {
+                (0.0..=1000.0).contains(&radius) && (0.0..=180.0).contains(&angle)
+            }
+            VfxShape::Box { size } => size.iter().all(|side| (0.0..=1000.0).contains(side)),
+        };
+        if !(1..=MAX_VISUAL_EFFECT_CAPACITY).contains(&self.capacity)
+            || !shape_ok
+            || !finite(&self.emitter.concat())
+            || !finite(&self.lifetime)
+            || !finite(&self.speed)
+            || !finite(&self.gravity)
+            || !finite(&self.color.concat())
+            || !finite(&self.size)
+            || !finite(&[self.drag, self.turbulence, self.frequency, self.swirl])
+            || !(0.01..=60.0).contains(&self.lifetime[0])
+            || self.lifetime[1] < self.lifetime[0]
+            || self.lifetime[1] > 60.0
+            || self.speed[1] < self.speed[0]
+            || self.size.iter().any(|size| !(0.0..=1000.0).contains(size))
+            || self.drag < 0.0
+            || self.frequency < 0.0
+            || self.spawn > self.capacity
+        {
+            return Err(Error("invalid visual effect".into()));
+        }
+        Ok(())
+    }
+}
+
+/// What a host asks a renderer to draw after the opaque scene, for the
+/// next rendered view. Billboards and ribbons face that view's camera, so
+/// a host refills it for every view it renders.
+#[derive(Debug, Default, Clone)]
+pub struct EffectFrame {
+    /// Triangles blended by alpha (three vertices each).
+    pub alpha: Vec<EffectVertex>,
+    /// Triangles added to the scene.
+    pub additive: Vec<EffectVertex>,
+    pub flares: Vec<FlareDraw>,
+    pub projectors: Vec<ProjectorDraw>,
+    /// Ids of Visual Effects (stepped with `step_visual_effects`) to draw.
+    pub visual_effects: Vec<u32>,
+}
+
+impl EffectFrame {
+    pub fn clear(&mut self) {
+        self.alpha.clear();
+        self.additive.clear();
+        self.flares.clear();
+        self.projectors.clear();
+        self.visual_effects.clear();
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.alpha.is_empty()
+            && self.additive.is_empty()
+            && self.flares.is_empty()
+            && self.projectors.is_empty()
+            && self.visual_effects.is_empty()
+    }
+
+    /// The triangle list of `blend`.
+    pub fn triangles(&mut self, blend: EffectBlend) -> &mut Vec<EffectVertex> {
+        match blend {
+            EffectBlend::Alpha => &mut self.alpha,
+            EffectBlend::Additive => &mut self.additive,
+        }
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        if self.alpha.len() > MAX_EFFECT_VERTICES
+            || self.additive.len() > MAX_EFFECT_VERTICES
+            || !self.alpha.len().is_multiple_of(3)
+            || !self.additive.len().is_multiple_of(3)
+        {
+            return Err(Error("effect triangle limit exceeded".into()));
+        }
+        if self.flares.len() > MAX_FLARES || self.projectors.len() > MAX_PROJECTORS {
+            return Err(Error("too many lens flares or projectors".into()));
+        }
+        let finite = |values: &[f32]| values.iter().all(|value| value.is_finite());
+        if !self
+            .alpha
+            .iter()
+            .chain(&self.additive)
+            .all(|vertex| finite(&vertex.position) && finite(&vertex.color) && finite(&vertex.uv))
+            || !self.flares.iter().all(|flare| {
+                finite(&flare.position) && finite(&flare.color) && flare.brightness.is_finite()
+            })
+            || !self.projectors.iter().all(|projector| {
+                finite(&projector.view_projection.concat())
+                    && finite(&projector.color)
+                    && projector.falloff.is_finite()
+            })
+        {
+            return Err(Error("invalid effect geometry".into()));
+        }
+        Ok(())
+    }
+
+    /// A camera-facing quad of `size` (full width) at `center`, with the
+    /// camera's `right` and `up` axes. Returns false when the vertex limit
+    /// is reached.
+    pub fn billboard(
+        &mut self,
+        blend: EffectBlend,
+        center: Vec3,
+        [right, up]: [Vec3; 2],
+        size: [f32; 2],
+        color: [f32; 4],
+        shape: f32,
+    ) -> bool {
+        let list = self.triangles(blend);
+        if list.len() + 6 > MAX_EFFECT_VERTICES {
+            return false;
+        }
+        let x = right * size[0] * 0.5;
+        let y = up * size[1] * 0.5;
+        let corner = |dx: f32, dy: f32, uv: [f32; 2]| EffectVertex {
+            position: (center + x * dx + y * dy).to_array(),
+            shape,
+            color,
+            uv,
+        };
+        let [a, b, c, d] = [
+            corner(-1.0, -1.0, [0.0, 1.0]),
+            corner(1.0, -1.0, [1.0, 1.0]),
+            corner(1.0, 1.0, [1.0, 0.0]),
+            corner(-1.0, 1.0, [0.0, 0.0]),
+        ];
+        list.extend_from_slice(&[a, b, c, a, c, d]);
+        true
+    }
+
+    /// A camera-facing ribbon through `points` (world space): each point has
+    /// a width and colour; `u` runs along the ribbon and v across it.
+    /// Returns false when the vertex limit cut it short.
+    pub fn ribbon(
+        &mut self,
+        blend: EffectBlend,
+        eye: Vec3,
+        points: impl ExactSizeIterator<Item = (Vec3, f32, [f32; 4])> + Clone,
+        shape: f32,
+    ) -> bool {
+        let count = points.len();
+        if count < 2 {
+            return true;
+        }
+        let list = self.triangles(blend);
+        let positions: Vec<Vec3> = points.clone().map(|(point, _, _)| point).collect();
+        let mut previous: Option<(EffectVertex, EffectVertex)> = None;
+        for (index, (point, width, color)) in points.enumerate() {
+            let before = positions[index.saturating_sub(1)];
+            let after = positions[(index + 1).min(count - 1)];
+            let tangent = (after - before).normalize_or_zero();
+            let view = (eye - point).normalize_or_zero();
+            let mut side = tangent.cross(view).normalize_or_zero();
+            if side == Vec3::ZERO {
+                side = tangent.any_orthonormal_vector();
+            }
+            let u = index as f32 / (count - 1) as f32;
+            let edge = |sign: f32, v: f32| EffectVertex {
+                position: (point + side * (width * 0.5 * sign)).to_array(),
+                shape,
+                color,
+                uv: [u, v],
+            };
+            let pair = (edge(1.0, 0.0), edge(-1.0, 1.0));
+            if let Some((a, b)) = previous {
+                if list.len() + 6 > MAX_EFFECT_VERTICES {
+                    return false;
+                }
+                list.extend_from_slice(&[a, b, pair.1, a, pair.1, pair.0]);
+            }
+            previous = Some(pair);
+        }
+        true
+    }
+}
+
+/// The right and up axes of a camera looking from `eye` at `target`.
+pub fn camera_axes(eye: Vec3, target: Vec3) -> [Vec3; 2] {
+    let forward = (target - eye).normalize_or_zero();
+    let mut right = forward.cross(Vec3::Y).normalize_or_zero();
+    if right == Vec3::ZERO {
+        right = Vec3::X;
+    }
+    [right, right.cross(forward).normalize_or_zero()]
+}
+
+/// A projector's world → clip matrix: perspective with `fov` degrees, or
+/// orthographic with `size` (half height) when `fov` is `None`. Like the
+/// engine's cameras, a projector looks along its object's -Z axis; the
+/// object's scale is ignored.
+pub fn projector_matrix(
+    world: Mat4,
+    fov: Option<f32>,
+    size: f32,
+    aspect: f32,
+    near: f32,
+    far: f32,
+) -> Mat4 {
+    let (_, rotation, translation) = world.to_scale_rotation_translation();
+    let view = Mat4::from_rotation_translation(rotation, translation).inverse();
+    let projection = match fov {
+        Some(fov) => Mat4::perspective_rh(fov.to_radians(), aspect, near, far),
+        None => Mat4::orthographic_rh(-size * aspect, size * aspect, -size, size, near, far),
+    };
+    projection * view
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ribbons_and_billboards_build_triangles_within_limits() {
+        let mut frame = EffectFrame::default();
+        let axes = camera_axes(Vec3::new(0.0, 0.0, 5.0), Vec3::ZERO);
+        assert!(frame.billboard(
+            EffectBlend::Additive,
+            Vec3::ZERO,
+            axes,
+            [2.0, 2.0],
+            [1.0; 4],
+            shape::GLOW,
+        ));
+        assert_eq!(frame.additive.len(), 6);
+        // The quad faces the camera: all corners at z = 0.
+        assert!(frame
+            .additive
+            .iter()
+            .all(|vertex| vertex.position[2] == 0.0));
+        let points = [Vec3::ZERO, Vec3::X, Vec3::new(2.0, 1.0, 0.0)];
+        assert!(frame.ribbon(
+            EffectBlend::Alpha,
+            Vec3::new(0.0, 0.0, 5.0),
+            points.iter().map(|&point| (point, 0.5, [1.0; 4])),
+            shape::RIBBON,
+        ));
+        assert_eq!(frame.alpha.len(), 12, "two segments of two triangles");
+        // Half the width either side of the first point, across the view.
+        let first = frame.alpha[0].position;
+        assert!((first[1].abs() - 0.25).abs() < 1e-5);
+        frame.validate().unwrap();
+        frame.alpha.push(EffectVertex::default());
+        assert!(frame.validate().is_err(), "not whole triangles");
+        frame.clear();
+        assert!(frame.is_empty());
+        // The vertex limit stops a ribbon instead of growing without bound.
+        frame
+            .additive
+            .resize(MAX_EFFECT_VERTICES - 3, EffectVertex::default());
+        assert!(!frame.billboard(
+            EffectBlend::Additive,
+            Vec3::ZERO,
+            axes,
+            [1.0, 1.0],
+            [1.0; 4],
+            shape::SOLID
+        ));
+    }
+
+    #[test]
+    fn visual_effects_are_validated() {
+        let mut effect = VisualEffectDraw {
+            id: 1,
+            capacity: 1000,
+            emitter: Mat4::IDENTITY.to_cols_array_2d(),
+            shape: VfxShape::Sphere { radius: 1.0 },
+            lifetime: [1.0, 2.0],
+            speed: [0.0, 1.0],
+            gravity: [0.0, -1.0, 0.0],
+            drag: 0.1,
+            turbulence: 1.0,
+            frequency: 1.0,
+            swirl: 0.0,
+            color: [[1.0; 4], [1.0, 1.0, 1.0, 0.0]],
+            size: [0.1, 0.0],
+            world_space: true,
+            blend: EffectBlend::Additive,
+            spawn: 10,
+            restart: false,
+        };
+        effect.validate().unwrap();
+        effect.capacity = MAX_VISUAL_EFFECT_CAPACITY + 1;
+        assert!(effect.validate().is_err());
+        effect.capacity = 5;
+        assert!(effect.validate().is_err(), "spawn more than capacity");
+        effect.capacity = 1000;
+        effect.lifetime = [2.0, 1.0];
+        assert!(effect.validate().is_err());
+    }
+
+    #[test]
+    fn projector_matrices_map_their_frustum() {
+        // A projector 4 m above the origin looking down.
+        let world = Mat4::from_rotation_translation(
+            glam::Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2),
+            Vec3::new(0.0, 4.0, 0.0),
+        );
+        let matrix = projector_matrix(world, Some(60.0), 1.0, 1.0, 0.1, 10.0);
+        let centre = matrix.project_point3(Vec3::ZERO);
+        assert!(centre.x.abs() < 1e-4 && centre.y.abs() < 1e-4);
+        assert!((0.0..1.0).contains(&centre.z));
+        let ortho = projector_matrix(world, None, 2.0, 1.0, 0.1, 10.0);
+        let edge = ortho.project_point3(Vec3::new(2.0, 0.0, 0.0));
+        assert!((edge.x - 1.0).abs() < 1e-4);
+    }
+}

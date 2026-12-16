@@ -70,6 +70,13 @@ const CAMERA_TOOL: &str = "camera_section";
 const LIGHT_TOOL: &str = "light_section";
 const AUDIO_TOOL: &str = "audio_section";
 const AUDIO_EFFECTS_TOOL: &str = "audio_effects_section";
+const HALO_TOOL: &str = "halo_section";
+const LENS_FLARE_TOOL: &str = "lens_flare_section";
+const LINE_TOOL: &str = "line_renderer_section";
+const TRAIL_TOOL: &str = "trail_renderer_section";
+const PROJECTOR_TOOL: &str = "projector_section";
+const VISUAL_EFFECT_TOOL: &str = "visual_effect_section";
+
 const PARTICLES_TOOL: &str = "particles_section";
 const ANIMATOR_TOOL: &str = "animator_section";
 const PREFAB_TOOL: &str = "prefab_section";
@@ -81,7 +88,7 @@ const ASSET_TOOL: &str = "asset_section";
 const CONSOLE_TOOL: &str = "console_view";
 const CATALOG_TOOL: &str = "object_catalog_view";
 
-pub(crate) const TOOL_ROLES: [ToolRole; 17] = [
+pub(crate) const TOOL_ROLES: [ToolRole; 23] = [
     ToolRole {
         role: HIERARCHY_TOOL,
         title: "Иерархия",
@@ -150,6 +157,48 @@ pub(crate) const TOOL_ROLES: [ToolRole; 17] = [
         title: "Инспектор · Аудиокомпоненты",
         panel: "section",
         context: "project_session.audio_effects",
+        kind: ToolKind::Section,
+    },
+    ToolRole {
+        role: HALO_TOOL,
+        title: "Инспектор · Halo",
+        panel: "section",
+        context: "project_session.halo",
+        kind: ToolKind::Section,
+    },
+    ToolRole {
+        role: LENS_FLARE_TOOL,
+        title: "Инспектор · Lens Flare",
+        panel: "section",
+        context: "project_session.lens_flare",
+        kind: ToolKind::Section,
+    },
+    ToolRole {
+        role: LINE_TOOL,
+        title: "Инспектор · Line Renderer",
+        panel: "section",
+        context: "project_session.line_renderer",
+        kind: ToolKind::Section,
+    },
+    ToolRole {
+        role: TRAIL_TOOL,
+        title: "Инспектор · Trail Renderer",
+        panel: "section",
+        context: "project_session.trail_renderer",
+        kind: ToolKind::Section,
+    },
+    ToolRole {
+        role: PROJECTOR_TOOL,
+        title: "Инспектор · Projector",
+        panel: "section",
+        context: "project_session.projector",
+        kind: ToolKind::Section,
+    },
+    ToolRole {
+        role: VISUAL_EFFECT_TOOL,
+        title: "Инспектор · Visual Effect",
+        panel: "section",
+        context: "project_session.visual_effect",
         kind: ToolKind::Section,
     },
     ToolRole {
@@ -542,12 +591,14 @@ fn draw_tool(ui: &mut egui::Ui, role: &'static str, subject: Option<u32>) -> boo
         id: tool(role).map_or("", |tool| tool.panel).into(),
     };
     let mut events = Vec::new();
-    match &tree {
+    // Sections share one Inspector column: widget ids are kept apart per
+    // role, so two plugins may use the same action names.
+    ui.push_id(("wasm_tool", role), |ui| match &tree {
         Ok(tree) => render(ui, tree, &key, &mut events, 0),
         Err(error) => {
             ui.colored_label(ui.visuals().error_fg_color, error);
         }
-    }
+    });
     tools().borrow_mut().events.extend(events);
     true
 }
@@ -670,13 +721,19 @@ fn draw_sections(ui: &mut egui::Ui) {
     }
 }
 
-const SECTIONS: [&str; 12] = [
+const SECTIONS: [&str; 18] = [
     PREFAB_TOOL,
     CAMERA_TOOL,
     LIGHT_TOOL,
     AUDIO_TOOL,
     AUDIO_EFFECTS_TOOL,
     PARTICLES_TOOL,
+    HALO_TOOL,
+    LENS_FLARE_TOOL,
+    LINE_TOOL,
+    TRAIL_TOOL,
+    PROJECTOR_TOOL,
+    VISUAL_EFFECT_TOOL,
     ANIMATOR_TOOL,
     COLLIDER_TOOL,
     RIGIDBODY_TOOL,
@@ -695,6 +752,24 @@ fn section_shared(project: &axiom_project::Project, role: &str, ids: &[u32]) -> 
         // Each object's own components are shown (the primary one's).
         AUDIO_EFFECTS_TOOL => all(&|id| project.audio_effects.components.contains_key(&id)),
         PARTICLES_TOOL => all(&|id| project.particles.components.contains_key(&id)),
+        HALO_TOOL => all(&|id| project.effects.has(id, axiom_project::EffectKind::Halo)),
+        LENS_FLARE_TOOL => all(&|id| {
+            project
+                .effects
+                .has(id, axiom_project::EffectKind::LensFlare)
+        }),
+        LINE_TOOL => all(&|id| project.effects.has(id, axiom_project::EffectKind::Line)),
+        TRAIL_TOOL => all(&|id| project.effects.has(id, axiom_project::EffectKind::Trail)),
+        PROJECTOR_TOOL => all(&|id| {
+            project
+                .effects
+                .has(id, axiom_project::EffectKind::Projector)
+        }),
+        VISUAL_EFFECT_TOOL => all(&|id| {
+            project
+                .effects
+                .has(id, axiom_project::EffectKind::VisualEffect)
+        }),
         ANIMATOR_TOOL => all(&|id| project.animators.components.contains_key(&id)),
         COLLIDER_TOOL => all(&|id| project.collider(id).is_some()),
         RIGIDBODY_TOOL => all(&|id| project.collider(id).is_some_and(|spec| spec.dynamic)),
@@ -3300,6 +3375,163 @@ mod tests {
 
     fn panels_refresh(engine: &Engine) {
         WasmPanels::default().refresh(engine);
+    }
+
+    /// The Effects category with real modules: Add Component lists the six
+    /// effect plugins, their sections edit the components (every Visual
+    /// Effect preset passes the engine's validation) and remove them.
+    #[test]
+    fn wasm_tools_add_edit_and_remove_effect_components() {
+        use axiom_project::EffectKind;
+        let Some(source) = std::env::var_os("AXIOM_TEST_PLUGINS") else {
+            eprintln!("skipped: AXIOM_TEST_PLUGINS not set");
+            return;
+        };
+        let source = std::path::PathBuf::from(source);
+        let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let root = std::env::temp_dir().join(format!("axiom-effects-e2e-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("contracts")).unwrap();
+        for entry in std::fs::read_dir(repo.join("contracts")).unwrap() {
+            let path = entry.unwrap().path();
+            std::fs::copy(
+                &path,
+                root.join("contracts").join(path.file_name().unwrap()),
+            )
+            .unwrap();
+        }
+        let plugins = [
+            "halo_basic",
+            "lens_flare_basic",
+            "line_renderer",
+            "trail_renderer",
+            "projector_basic",
+            "visual_effect",
+        ];
+        for id in plugins {
+            let plugin = root.join("plugins").join(id);
+            std::fs::create_dir_all(&plugin).unwrap();
+            for file in ["axiom-plugin.json", "plugin.wasm"] {
+                std::fs::copy(source.join(id).join(file), plugin.join(file)).unwrap();
+            }
+            axiom_wasm::approve(&root.join("plugins"), id).unwrap();
+        }
+        let mut app = crate::shell::build_with_wasm_plugins(
+            &root,
+            Vec::new(),
+            Vec::new(),
+            None,
+            Some(&root.join("plugins")),
+        )
+        .unwrap();
+        let engine = app.engine_mut();
+        let session = engine.services_mut().get_mut::<ProjectSession>().unwrap();
+        let id = session.add_cube().unwrap();
+        session.select(Some(id)).unwrap();
+        let mut panels = WasmPanels::default();
+        panels.refresh(engine);
+        // Add Component › Эффекты: one entry per plugin.
+        let entries: Vec<_> = component_entries()
+            .into_iter()
+            .filter(|(_, _, group)| group == "Эффекты")
+            .collect();
+        let mut titles: Vec<&str> = entries
+            .iter()
+            .map(|(_, entry, _)| entry.label.as_str())
+            .collect();
+        titles.sort();
+        assert_eq!(
+            titles,
+            [
+                "Halo",
+                "Lens Flare",
+                "Line Renderer",
+                "Projector",
+                "Trail Renderer",
+                "Visual Effect"
+            ]
+        );
+        for (namespace, entry, _) in &entries {
+            run_component_entry(namespace, entry);
+        }
+        assert!(panels.apply(engine));
+        assert_eq!(panels.status, None);
+        let effects = |engine: &axiom_core::Engine| {
+            engine
+                .services()
+                .get::<ProjectSession>()
+                .unwrap()
+                .project()
+                .effects
+                .clone()
+        };
+        assert_eq!(effects(engine).kinds(id).len(), 6);
+        panels.refresh(engine);
+        for role in [
+            HALO_TOOL,
+            LENS_FLARE_TOOL,
+            LINE_TOOL,
+            TRAIL_TOOL,
+            PROJECTOR_TOOL,
+            VISUAL_EFFECT_TOOL,
+        ] {
+            let state = tools();
+            let state = state.borrow();
+            let active = &state.active[role];
+            assert_eq!(active.subject, Some(id), "{role}");
+            let text = serde_json::to_string(active.tree.as_ref().unwrap()).unwrap();
+            assert!(text.contains(&format!("remove/{id}")), "{role}: {text}");
+        }
+        tool_event(HALO_TOOL, "section", format!("size/{id}"), json!(3.0));
+        tool_event(
+            LENS_FLARE_TOOL,
+            "section",
+            format!("directional/{id}"),
+            json!(true),
+        );
+        tool_event(LINE_TOOL, "section", format!("point_add/{id}"), Value::Null);
+        tool_event(TRAIL_TOOL, "section", format!("time/{id}"), json!(2.0));
+        tool_event(
+            PROJECTOR_TOOL,
+            "section",
+            format!("projection/{id}"),
+            json!("Параллельная"),
+        );
+        assert!(panels.apply(engine));
+        assert_eq!(panels.status, None);
+        let current = effects(engine);
+        assert_eq!(current.halos[&id].size, 3.0);
+        assert!(current.lens_flares[&id].directional);
+        assert_eq!(current.lines[&id].points.len(), 3);
+        assert_eq!(current.trails[&id].time, 2.0);
+        assert!(current.projectors[&id].orthographic);
+        // Every preset is valid for the engine (else set_effect fails).
+        for preset in [
+            "Светлячки",
+            "Галактика",
+            "Фонтан",
+            "Снегопад",
+            "Магическая сфера",
+            "Искры",
+        ] {
+            tool_event(
+                VISUAL_EFFECT_TOOL,
+                "section",
+                format!("preset/{id}"),
+                json!(preset),
+            );
+            assert!(panels.apply(engine));
+            assert_eq!(panels.status, None, "{preset}");
+        }
+        assert_eq!(
+            effects(engine).visual_effects[&id].burst,
+            3000,
+            "the last preset"
+        );
+        tool_event(HALO_TOOL, "section", format!("remove/{id}"), Value::Null);
+        assert!(panels.apply(engine));
+        assert!(!effects(engine).has(id, EffectKind::Halo));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

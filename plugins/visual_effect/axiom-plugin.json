@@ -1,0 +1,19 @@
+{
+  "abi": 1,
+  "id": "visual_effect",
+  "name": "Visual Effect (WASM)",
+  "version": "0.1.0",
+  "description": "Unity's Visual Effect without the node graph: GPU-simulated particles (up to 131072 per effect) with Spawn, Initialize, Update and Output blocks as settings — rate, burst, spawn shape, lifetime, speed, gravity, drag, turbulence, swirl, colour, brightness and size over life — and presets. Adds it from Add Component › Эффекты.",
+  "module": "plugin.wasm",
+  "role": {
+    "name": "visual_effect_section",
+    "revision": 1
+  },
+  "capabilities": [
+    "call:project_session.visual_effect",
+    "call:project_session.set_effect",
+    "call:project_session.add_effect",
+    "call:project_session.remove_effect",
+    "call:project_session.restart_particles"
+  ]
+}

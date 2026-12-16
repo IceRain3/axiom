@@ -27,6 +27,12 @@ members = [
     "build_settings",
     "agent_chat",
     "animator_basic",
+    "halo_basic",
+    "lens_flare_basic",
+    "line_renderer",
+    "trail_renderer",
+    "projector_basic",
+    "visual_effect",
 ]
 resolver = "2"
 

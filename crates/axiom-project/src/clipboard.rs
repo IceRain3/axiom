@@ -54,6 +54,9 @@ pub struct ClipObject {
     pub audio_effects: Option<crate::AudioEffectSettings>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub particles: Option<crate::ParticleSettings>,
+    /// Effect components, keyed by 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effects: Option<crate::EffectComponents>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub animator: Option<crate::AnimatorSettings>,
     /// Prefab file of an instance root.
@@ -185,6 +188,8 @@ impl Project {
                 audio: self.audio.components.get(&id).cloned(),
                 audio_effects: self.audio_effects.components.get(&id).copied(),
                 particles: self.particles.components.get(&id).copied(),
+                effects: Some(self.effects.rekey(|key| (key == id).then_some(0)))
+                    .filter(|effects| !effects.is_empty()),
                 animator: self.animators.components.get(&id).cloned(),
                 prefab: self.prefabs.get(&id).cloned(),
                 script: self.scripts.get(&id).cloned(),
@@ -289,6 +294,9 @@ impl Project {
                 if !effects.is_empty() {
                     candidate.audio_effects.components.insert(id, effects);
                 }
+            }
+            if let Some(effects) = &object.effects {
+                candidate.effects.copy_object(effects, 0, id);
             }
             if let Some(particles) = object.particles {
                 particles.validate()?;

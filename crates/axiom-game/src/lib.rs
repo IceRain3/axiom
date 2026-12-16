@@ -7,6 +7,7 @@ pub mod audio;
 pub mod behaviors;
 #[cfg(feature = "desktop")]
 pub mod desktop;
+pub mod effects;
 pub mod native;
 pub mod particles;
 pub mod probe;

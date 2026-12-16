@@ -67,11 +67,23 @@
       "call:project_session.duplicate",
       "call:project_session.request_delete"
     ],
+    "halo_basic": [
+      "call:project_session.halo",
+      "call:project_session.set_effect",
+      "call:project_session.add_effect",
+      "call:project_session.remove_effect"
+    ],
     "hierarchy_tree": [
       "call:project_session.*"
     ],
     "inspector_basic": [
       "call:project_session.*"
+    ],
+    "lens_flare_basic": [
+      "call:project_session.lens_flare",
+      "call:project_session.set_effect",
+      "call:project_session.add_effect",
+      "call:project_session.remove_effect"
     ],
     "light_basic": [
       "call:project_session.object",
@@ -83,6 +95,12 @@
       "call:project_session.set_lighting",
       "call:project_session.select",
       "call:project_session.add_object"
+    ],
+    "line_renderer": [
+      "call:project_session.line_renderer",
+      "call:project_session.set_effect",
+      "call:project_session.add_effect",
+      "call:project_session.remove_effect"
     ],
     "material_basic": [
       "call:project_session.assign_material",
@@ -136,6 +154,12 @@
       "call:project_session.open_external",
       "call:project_session.refresh_files"
     ],
+    "projector_basic": [
+      "call:project_session.projector",
+      "call:project_session.set_effect",
+      "call:project_session.add_effect",
+      "call:project_session.remove_effect"
+    ],
     "rigidbody_basic": [
       "call:project_session.object",
       "call:project_session.set_collider",
@@ -152,6 +176,19 @@
     ],
     "state_graph": [
       "data"
+    ],
+    "trail_renderer": [
+      "call:project_session.trail_renderer",
+      "call:project_session.set_effect",
+      "call:project_session.add_effect",
+      "call:project_session.remove_effect"
+    ],
+    "visual_effect": [
+      "call:project_session.visual_effect",
+      "call:project_session.set_effect",
+      "call:project_session.add_effect",
+      "call:project_session.remove_effect",
+      "call:project_session.restart_particles"
     ]
   }
 }

@@ -388,7 +388,7 @@ impl Browser {
         let empty = if self.searching() {
             "Ничего не найдено"
         } else {
-            "Папка пуста. ПКМ → Создать"
+            "Папка пуста. ПКМ › Создать"
         };
         let assets = Assets {
             id: FILES.into(),

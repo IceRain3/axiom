@@ -352,6 +352,17 @@ struct Viewport {
     /// Restart requests seen and the time of the last particle update.
     particle_restarts: u64,
     particle_clock: Instant,
+    /// Halos, lens flares, lines, trails, projectors and Visual Effects:
+    /// runtime state, projector images, this frame's GPU steps and the
+    /// world matrices of their objects.
+    effects: axiom_game::effects::SceneEffects,
+    effect_textures: axiom_game::effects::EffectTextures,
+    effect_steps: Vec<axiom_render::effects::VisualEffectDraw>,
+    effect_worlds: BTreeMap<u32, Mat4>,
+    effect_restarts: u64,
+    effect_clock: Instant,
+    /// Objects with effect components: world matrix and marker icon.
+    effect_markers: Vec<(u32, Mat4, &'static str)>,
     /// Profiler: start of the last frame, the last simulation step
     /// (milliseconds, ticks) and the last view's render statistics.
     frame_clock: Option<Instant>,
@@ -467,6 +478,13 @@ impl Viewport {
             particle_batches: None,
             particle_restarts: 0,
             particle_clock: Instant::now(),
+            effects: Default::default(),
+            effect_textures: Default::default(),
+            effect_steps: Vec::new(),
+            effect_worlds: BTreeMap::new(),
+            effect_restarts: 0,
+            effect_clock: Instant::now(),
+            effect_markers: Vec::new(),
             frame_clock: None,
             last_game: (0.0, 0),
             last_stats: Default::default(),
@@ -514,6 +532,7 @@ impl Viewport {
         self.lights.clear();
         self.sounds.clear();
         self.emitters.clear();
+        self.effect_markers.clear();
         self.main_camera = None;
         self.node_surfaces.clear();
         self.worlds.clear();
@@ -693,6 +712,21 @@ impl Viewport {
                     self.objects.push((node.id, pick, Bounds::CUBE));
                 }
             }
+            if let Some(&kind) = project.effects.kinds(node.id).first() {
+                self.effect_markers
+                    .push((node.id, *matrix, effect_icon(kind)));
+                // An empty object with only effects is picked by its icon.
+                if project.empty_nodes.contains(&node.id)
+                    && !project.particles.components.contains_key(&node.id)
+                    && !project.audio.components.contains_key(&node.id)
+                    && !project.lights.components.contains_key(&node.id)
+                    && !project.cameras.components.contains_key(&node.id)
+                    && project.collider(node.id).is_none()
+                {
+                    let pick = *matrix * Mat4::from_scale(Vec3::splat(0.6));
+                    self.objects.push((node.id, pick, Bounds::CUBE));
+                }
+            }
             if let Some(light) = project.lights.components.get(&node.id) {
                 self.lights.push((node.id, *matrix, *light));
                 let pick = *matrix * Mat4::from_scale(Vec3::splat(0.6));
@@ -752,6 +786,7 @@ impl Viewport {
             .main
             .and_then(|id| Some((id, project.cameras.components.get(&id)?.fov_degrees)));
         self.particles.restart();
+        self.effects.restart();
         self.preview = Some(Preview {
             runtime,
             last: Instant::now(),
@@ -765,6 +800,7 @@ impl Viewport {
     fn stop_preview(&mut self, session: &ProjectSession) {
         self.preview = None;
         self.particles.restart();
+        self.effects.restart();
         self.paused = false;
         self.step = false;
         // Restore authored render batches, not simulated transforms.
@@ -896,6 +932,20 @@ impl Viewport {
                 |id| emitters.iter().find(|(node, _)| *node == id).map(|e| e.1),
                 |_| true,
             );
+        }
+        // Trails and Visual Effects follow game time; every one runs.
+        self.effects.follow_epoch(game.reset_epoch());
+        self.effect_worlds.clear();
+        if !self.effects.is_empty() {
+            self.effect_worlds
+                .extend(game.node_worlds(self.effects.components().objects()));
+            let worlds = &self.effect_worlds;
+            self.effects
+                .update(dt as f32, |id| worlds.get(&id).copied(), |_| true);
+            self.effects
+                .visual_effect_steps(|id| worlds.get(&id).copied(), &mut self.effect_steps);
+            self.renderer
+                .step_visual_effects((dt as f32).min(0.25), &self.effect_steps)?;
         }
         // Picking in the Scene view follows the simulated objects.
         let mut moved = BTreeMap::new();
@@ -1520,6 +1570,9 @@ impl SceneView for Viewport {
         if self.edit_particles(session) {
             ui.ctx().request_repaint();
         }
+        if self.edit_effects(session) {
+            ui.ctx().request_repaint();
+        }
         if self.edit_animators(session) {
             ui.ctx().request_repaint();
         }
@@ -1637,6 +1690,14 @@ impl SceneView for Viewport {
         }
         for &(id, matrix) in &self.emitters {
             draw_particles_marker(&painter, &view, matrix, selection.contains(&id));
+        }
+        let project = session.project();
+        for &(id, matrix, icon) in &self.effect_markers {
+            let selected = selection.contains(&id);
+            draw_effect_marker(&painter, &view, matrix, icon, selected);
+            if let Some(projector) = project.effects.projectors.get(&id).filter(|_| selected) {
+                draw_projector_frustum(&painter, &view, matrix, projector);
+            }
         }
         for (_, model, bounds) in self
             .objects
@@ -1793,6 +1854,18 @@ impl SceneView for Viewport {
         if let Some(particle_batches) = &self.particle_batches {
             batches.extend(particle_batches.batches());
         }
+        // Effects face this view's camera.
+        let (effects, worlds, textures) =
+            (&self.effects, &self.effect_worlds, &self.effect_textures);
+        let frame = self.renderer.effects_mut();
+        frame.clear();
+        effects.fill(
+            frame,
+            Vec3::from_array(camera.eye),
+            Vec3::from_array(camera.target),
+            |id| worlds.get(&id).copied(),
+            |path| textures.get(path),
+        );
         self.renderer.render_to(target, size, &batches, &camera)?;
         // The profiler shows the Game view while playing, else the Scene.
         if (kind == ViewKind::Game) == self.preview.is_some() {
@@ -1934,6 +2007,69 @@ impl Viewport {
         true
     }
 
+    /// Keep the effects in step with the project and load projector
+    /// images. In edit mode trails follow the selected objects (and those
+    /// under them) and Visual Effects play, like Unity; while playing,
+    /// `advance_preview` runs them. Returns whether a frame is needed.
+    fn edit_effects(&mut self, session: &mut ProjectSession) -> bool {
+        let now = Instant::now();
+        let dt = now
+            .duration_since(self.effect_clock)
+            .as_secs_f32()
+            .min(0.25);
+        self.effect_clock = now;
+        if let Err(error) = self.effects.sync(&session.project().effects) {
+            self.error = error.to_string();
+            return false;
+        }
+        for message in self.effect_textures.sync(
+            &mut self.renderer,
+            session.root(),
+            self.effects.components(),
+        ) {
+            session.log(LogLevel::Warning, "effects", message, None, None);
+        }
+        if self.preview.is_some() || self.effects.is_empty() {
+            if self.preview.is_none() {
+                self.effect_worlds.clear();
+            }
+            return false;
+        }
+        if std::mem::replace(&mut self.effect_restarts, session.particle_restarts())
+            != session.particle_restarts()
+        {
+            self.effects.restart();
+        }
+        let project = session.project();
+        let selection = session.selection();
+        let trails: Vec<u32> = project
+            .effects
+            .trails
+            .keys()
+            .copied()
+            .filter(|&id| selected_or_under(project, selection, id))
+            .collect();
+        self.effects
+            .restart_where(|id| project.effects.trails.contains_key(&id) && !trails.contains(&id));
+        self.effect_worlds.clear();
+        for id in project.effects.objects() {
+            if let Some(&matrix) = self.worlds.get(&id) {
+                self.effect_worlds.insert(id, matrix);
+            }
+        }
+        let worlds = &self.effect_worlds;
+        let running =
+            |id: u32| project.effects.visual_effects.contains_key(&id) || trails.contains(&id);
+        self.effects
+            .update(dt, |id| worlds.get(&id).copied(), running);
+        self.effects
+            .visual_effect_steps(|id| worlds.get(&id).copied(), &mut self.effect_steps);
+        if let Err(error) = self.renderer.step_visual_effects(dt, &self.effect_steps) {
+            self.error = error.to_string();
+        }
+        !self.effect_steps.is_empty() || !trails.is_empty()
+    }
+
     fn edit_particles(&mut self, session: &ProjectSession) -> bool {
         let now = Instant::now();
         let dt = now.duration_since(self.particle_clock).as_secs_f32();
@@ -2017,6 +2153,100 @@ fn animated_worlds(
 }
 
 /// Particle icon at a Particle System object.
+/// The marker icon of an effect component.
+fn effect_icon(kind: axiom_project::EffectKind) -> &'static str {
+    use axiom_project::EffectKind;
+    match kind {
+        EffectKind::Halo => "halo",
+        EffectKind::LensFlare => "flare",
+        EffectKind::Line => "line",
+        EffectKind::Trail => "trail",
+        EffectKind::Projector => "projector",
+        EffectKind::VisualEffect => "vfx",
+    }
+}
+
+/// Whether `id` or one of its parents is selected.
+fn selected_or_under(project: &axiom_project::Project, selection: &[u32], id: u32) -> bool {
+    let mut current = Some(id);
+    let mut steps = 0;
+    while let Some(node) = current {
+        if selection.contains(&node) {
+            return true;
+        }
+        steps += 1;
+        if steps > 64 {
+            break;
+        }
+        current = project
+            .scene
+            .nodes
+            .iter()
+            .find(|item| item.id == node)
+            .and_then(|item| item.parent);
+    }
+    false
+}
+
+fn draw_effect_marker(
+    painter: &egui::Painter,
+    view: &gizmo::View,
+    matrix: Mat4,
+    icon: &str,
+    selected: bool,
+) {
+    let Some(center) = view.screen(matrix.w_axis.truncate()) else {
+        return;
+    };
+    let at = center + egui::vec2(14.0, -14.0);
+    if selected {
+        painter.circle_filled(
+            at,
+            12.0,
+            egui::Color32::from_rgba_unmultiplied(150, 170, 255, 60),
+        );
+    }
+    crate::wasm_widgets::paint_icon(
+        painter,
+        egui::Rect::from_center_size(at, egui::vec2(18.0, 18.0)),
+        icon,
+        &egui::Visuals::dark(),
+    );
+}
+
+/// The selected projector's frustum (or box), like Unity's gizmo.
+fn draw_projector_frustum(
+    painter: &egui::Painter,
+    view: &gizmo::View,
+    matrix: Mat4,
+    projector: &axiom_project::ProjectorSettings,
+) {
+    let inverse = axiom_render::effects::projector_matrix(
+        matrix,
+        (!projector.orthographic).then_some(projector.fov),
+        projector.size,
+        projector.aspect,
+        projector.near,
+        projector.far,
+    )
+    .inverse();
+    let corner = |x: f32, y: f32, z: f32| inverse.project_point3(Vec3::new(x, y, z));
+    let near = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)].map(|(x, y)| corner(x, y, 0.0));
+    let far = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)].map(|(x, y)| corner(x, y, 1.0));
+    let stroke = egui::Stroke::new(1.2_f32, egui::Color32::from_rgb(200, 170, 240));
+    let segment = |a: Vec3, b: Vec3| {
+        if let (Some(a), Some(b)) = (view.screen(a), view.screen(b)) {
+            painter.line_segment([a, b], stroke);
+        }
+    };
+    for index in 0..4 {
+        let next = (index + 1) % 4;
+        segment(near[index], near[next]);
+        segment(far[index], far[next]);
+        segment(near[index], far[index]);
+    }
+}
+
 fn draw_particles_marker(
     painter: &egui::Painter,
     view: &gizmo::View,

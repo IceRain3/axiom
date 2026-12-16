@@ -445,6 +445,46 @@ impl ProjectSession {
         self.publish(candidate, false)
     }
 
+    /// Replace the settings of an object's effect component (Halo, Lens
+    /// Flare, Line/Trail Renderer, Projector, Visual Effect) from JSON.
+    pub fn set_effect(
+        &mut self,
+        id: u32,
+        kind: axiom_project::EffectKind,
+        settings: serde_json::Value,
+    ) -> Result<()> {
+        if !self.project.effects.has(id, kind) {
+            return Err(Error(format!("the object has no {}", kind.title())));
+        }
+        let candidate = self.project.stage_effect(id, kind, Some(Some(settings)))?;
+        if candidate.effects == self.project.effects {
+            return Ok(());
+        }
+        self.publish(candidate, false)
+    }
+
+    /// Add an effect component with its defaults to each object, as one
+    /// undo step.
+    pub fn add_effect(&mut self, ids: &[u32], kind: axiom_project::EffectKind) -> Result<()> {
+        if ids.is_empty() || ids.len() > 64 {
+            return Err(Error(format!("select objects for the {}", kind.title())));
+        }
+        let mut candidate = self.project.clone();
+        for &id in ids {
+            if candidate.effects.has(id, kind) {
+                return Err(Error(format!("the object already has a {}", kind.title())));
+            }
+            candidate = candidate.stage_effect(id, kind, Some(None))?;
+        }
+        self.publish(candidate, false)
+    }
+
+    /// Remove an object's effect component.
+    pub fn remove_effect(&mut self, id: u32, kind: axiom_project::EffectKind) -> Result<()> {
+        let candidate = self.project.stage_effect(id, kind, None)?;
+        self.publish(candidate, false)
+    }
+
     /// Add (Some), replace or remove (None) an object's Particle System.
     pub fn set_particles(
         &mut self,
@@ -574,7 +614,8 @@ impl ProjectSession {
         reports
     }
 
-    /// Ask the Scene view to start the Particle Systems over (Restart).
+    /// Ask the Scene view to start the Particle Systems, trails and Visual
+    /// Effects over (Restart).
     pub fn restart_particles(&mut self) {
         self.particle_restarts = self.particle_restarts.wrapping_add(1);
     }

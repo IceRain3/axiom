@@ -143,6 +143,12 @@ fn kind_color(kind: &str) -> Color32 {
         "speaker" => Color32::from_rgb(120, 200, 230),
         "rigidbody" => Color32::from_rgb(240, 150, 90),
         "particles" => Color32::from_rgb(250, 190, 90),
+        "halo" => Color32::from_rgb(255, 224, 140),
+        "flare" => Color32::from_rgb(255, 200, 120),
+        "line" => Color32::from_rgb(130, 200, 255),
+        "trail" => Color32::from_rgb(140, 220, 250),
+        "projector" => Color32::from_rgb(200, 170, 240),
+        "vfx" => Color32::from_rgb(150, 160, 255),
         "animator" | "animation" => Color32::from_rgb(120, 210, 160),
         "keyboard" | "axis" => Color32::from_rgb(150, 200, 120),
         "window" => Color32::from_rgb(130, 170, 230),
@@ -411,6 +417,99 @@ pub(crate) fn paint_icon(painter: &egui::Painter, rect: Rect, kind: &str, visual
             ] {
                 let center = Pos2::new(base.x + r.width() * dx, base.y + r.height() * dy);
                 painter.circle_filled(center, r.width() * radius, color.gamma_multiply(0.8));
+            }
+        }
+        "halo" => {
+            // A soft glow: a bright core in fading rings.
+            let c = r.center();
+            for (radius, alpha) in [(0.48, 0.18), (0.36, 0.3), (0.24, 0.5)] {
+                painter.circle_filled(c, r.width() * radius, color.gamma_multiply(alpha));
+            }
+            painter.circle_filled(c, r.width() * 0.13, color);
+        }
+        "flare" => {
+            // A star with a streak and a ghost.
+            let c = Pos2::new(r.left() + r.width() * 0.36, r.top() + r.height() * 0.38);
+            painter.circle_filled(c, r.width() * 0.13, color);
+            painter.line_segment(
+                [
+                    Pos2::new(c.x - r.width() * 0.34, c.y),
+                    Pos2::new(c.x + r.width() * 0.34, c.y),
+                ],
+                line,
+            );
+            painter.line_segment(
+                [
+                    Pos2::new(c.x, c.y - r.height() * 0.3),
+                    Pos2::new(c.x, c.y + r.height() * 0.3),
+                ],
+                line,
+            );
+            let ghost = Pos2::new(r.left() + r.width() * 0.8, r.top() + r.height() * 0.8);
+            painter.circle_stroke(ghost, r.width() * 0.12, line);
+        }
+        "line" => {
+            // A polyline through three points.
+            let points = [(0.05, 0.75), (0.38, 0.3), (0.62, 0.65), (0.95, 0.2)]
+                .map(|(x, y)| Pos2::new(r.left() + r.width() * x, r.top() + r.height() * y));
+            for pair in points.windows(2) {
+                painter.line_segment([pair[0], pair[1]], line);
+            }
+            for point in &points[1..3] {
+                painter.circle_filled(*point, r.width() * 0.07, color);
+            }
+        }
+        "trail" => {
+            // A ball leaving a tapering streak.
+            let head = Pos2::new(r.left() + r.width() * 0.78, r.top() + r.height() * 0.3);
+            painter.circle_filled(head, r.width() * 0.14, color);
+            for (index, width) in [0.12, 0.09, 0.06, 0.035].iter().enumerate() {
+                let t = index as f32 * 0.16 + 0.12;
+                let a = Pos2::new(head.x - r.width() * t, head.y + r.height() * t * 0.85);
+                let b = Pos2::new(a.x - r.width() * 0.16, a.y + r.height() * 0.14);
+                painter.line_segment(
+                    [a, b],
+                    Stroke::new(
+                        r.width() * width,
+                        color.gamma_multiply(0.8 - index as f32 * 0.15),
+                    ),
+                );
+            }
+        }
+        "projector" => {
+            // A lamp casting a cone onto a spot.
+            let top = Pos2::new(r.center().x, r.top() + r.height() * 0.15);
+            let spot = Rect::from_center_size(
+                Pos2::new(r.center().x, r.bottom() - r.height() * 0.15),
+                Vec2::new(r.width() * 0.8, r.height() * 0.22),
+            );
+            painter.add(egui::Shape::convex_polygon(
+                vec![top, spot.right_center(), spot.left_center()],
+                color.gamma_multiply(0.25),
+                Stroke::NONE,
+            ));
+            painter.line_segment([top, spot.left_center()], line);
+            painter.line_segment([top, spot.right_center()], line);
+            painter.add(egui::Shape::ellipse_filled(
+                spot.center(),
+                spot.size() * 0.5,
+                color.gamma_multiply(0.7),
+            ));
+            painter.circle_filled(top, r.width() * 0.1, color);
+        }
+        "vfx" => {
+            // A swirl of sparks.
+            let c = r.center();
+            for index in 0..9 {
+                let t = index as f32 / 9.0;
+                let angle = t * std::f32::consts::TAU * 1.4;
+                let radius = r.width() * (0.12 + 0.34 * t);
+                let at = Pos2::new(c.x + angle.cos() * radius, c.y + angle.sin() * radius);
+                painter.circle_filled(
+                    at,
+                    r.width() * (0.04 + 0.05 * t),
+                    color.gamma_multiply(0.5 + 0.5 * t),
+                );
             }
         }
         "rigidbody" => {
@@ -1280,6 +1379,9 @@ fn menu_row(ui: &mut egui::Ui, label: &str, note: &str, arrow: bool) -> egui::Re
 /// category (all listed, also empty ones), a search over every component,
 /// and components that other plugins add with `"Компонент/<group>"` menu
 /// entries.
+/// Height of the Add Component list: about 18 rows.
+const COMPONENT_LIST_HEIGHT: f32 = 400.0;
+
 pub(crate) fn component_menu(
     ui: &mut egui::Ui,
     text: &str,
@@ -1316,10 +1418,22 @@ pub(crate) fn component_menu(
     }));
     choices.sort_by_key(|(_, label, _)| label.to_lowercase());
     let mut chosen = None;
-    egui::popup_below_widget(
+    // Like Unity's popup: a fixed-height list (about 18 rows), opened on
+    // the side of the button with more room so it is never squeezed.
+    let screen = ui.ctx().screen_rect();
+    let below = screen.bottom() - button.rect.bottom();
+    let above = button.rect.top() - screen.top();
+    let side = if below >= COMPONENT_LIST_HEIGHT + 90.0 || below >= above {
+        egui::AboveOrBelow::Below
+    } else {
+        egui::AboveOrBelow::Above
+    };
+    let list_height = (below.max(above) - 90.0).clamp(140.0, COMPONENT_LIST_HEIGHT);
+    egui::popup_above_or_below_widget(
         ui,
         popup,
         &button,
+        side,
         egui::PopupCloseBehavior::CloseOnClickOutside,
         |ui| {
             ui.set_min_width(button.rect.width().max(240.0));
@@ -1345,8 +1459,9 @@ pub(crate) fn component_menu(
             ui.separator();
             let needle = filter.trim().to_lowercase();
             egui::ScrollArea::vertical()
-                .max_height(320.0)
-                .auto_shrink([false, true])
+                .min_scrolled_height(list_height)
+                .max_height(list_height)
+                .auto_shrink([false, false])
                 .show(ui, |ui| {
                     if !needle.is_empty() {
                         let mut shown = 0;

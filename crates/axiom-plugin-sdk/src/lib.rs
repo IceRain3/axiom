@@ -29,6 +29,7 @@
 //! `axiom plugin build <crate-dir>`. Outside wasm32 the host functions return
 //! `host_unavailable`, so plugin logic can be unit-tested natively.
 
+pub mod form;
 pub mod host;
 pub mod ui;
 
@@ -438,6 +439,7 @@ macro_rules! axiom_plugin {
 }
 
 pub mod prelude {
+    pub use crate::form::{self, Field};
     pub use crate::host::{self, log};
     pub use crate::ui::{
         self, AssetItem, AssetView, Assets, Crumb, Edge, GraphNode, MenuItem, Tree, TreeRow, Ui,

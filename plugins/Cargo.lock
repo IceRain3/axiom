@@ -91,6 +91,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "halo_basic"
+version = "0.1.0"
+dependencies = [
+ "axiom-plugin-sdk",
+]
+
+[[package]]
 name = "hierarchy_tree"
 version = "0.1.0"
 dependencies = [
@@ -113,6 +120,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 
 [[package]]
+name = "lens_flare_basic"
+version = "0.1.0"
+dependencies = [
+ "axiom-plugin-sdk",
+]
+
+[[package]]
 name = "light_basic"
 version = "0.1.0"
 dependencies = [
@@ -126,6 +140,13 @@ version = "0.1.0"
 dependencies = [
  "axiom-plugin-sdk",
  "serde",
+]
+
+[[package]]
+name = "line_renderer"
+version = "0.1.0"
+dependencies = [
+ "axiom-plugin-sdk",
 ]
 
 [[package]]
@@ -197,6 +218,13 @@ version = "0.1.0"
 dependencies = [
  "axiom-plugin-sdk",
  "serde",
+]
+
+[[package]]
+name = "projector_basic"
+version = "0.1.0"
+dependencies = [
+ "axiom-plugin-sdk",
 ]
 
 [[package]]
@@ -287,10 +315,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "trail_renderer"
+version = "0.1.0"
+dependencies = [
+ "axiom-plugin-sdk",
+]
+
+[[package]]
 name = "unicode-ident"
 version = "1.0.27"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
+
+[[package]]
+name = "visual_effect"
+version = "0.1.0"
+dependencies = [
+ "axiom-plugin-sdk",
+]
 
 [[package]]
 name = "zmij"

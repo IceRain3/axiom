@@ -1,0 +1,18 @@
+{
+  "abi": 1,
+  "id": "trail_renderer",
+  "name": "Trail Renderer (WASM)",
+  "version": "0.1.0",
+  "description": "Unity's Trail Renderer: a camera-facing ribbon left behind a moving object, with lifetime, minimum vertex distance, width and colour over the trail, alpha or additive blending. Adds it from Add Component › Эффекты.",
+  "module": "plugin.wasm",
+  "role": {
+    "name": "trail_renderer_section",
+    "revision": 1
+  },
+  "capabilities": [
+    "call:project_session.trail_renderer",
+    "call:project_session.set_effect",
+    "call:project_session.add_effect",
+    "call:project_session.remove_effect"
+  ]
+}

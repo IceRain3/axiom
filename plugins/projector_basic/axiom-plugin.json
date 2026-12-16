@@ -1,0 +1,18 @@
+{
+  "abi": 1,
+  "id": "projector_basic",
+  "name": "Projector (WASM)",
+  "version": "0.1.0",
+  "description": "Unity's Projector: casts a soft spot, a square or a project image onto the surfaces inside its frustum, darkening (blob shadows), adding light or painting over (decals); perspective or orthographic. Adds it from Add Component › Эффекты.",
+  "module": "plugin.wasm",
+  "role": {
+    "name": "projector_section",
+    "revision": 1
+  },
+  "capabilities": [
+    "call:project_session.projector",
+    "call:project_session.set_effect",
+    "call:project_session.add_effect",
+    "call:project_session.remove_effect"
+  ]
+}

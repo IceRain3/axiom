@@ -1,0 +1,18 @@
+{
+  "abi": 1,
+  "id": "lens_flare_basic",
+  "name": "Lens Flare (WASM)",
+  "version": "0.1.0",
+  "description": "Unity's Lens Flare with the engine's built-in flare: colour, brightness and a directional (sun) mode; hidden when the source is covered. Adds it from Add Component › Эффекты.",
+  "module": "plugin.wasm",
+  "role": {
+    "name": "lens_flare_section",
+    "revision": 1
+  },
+  "capabilities": [
+    "call:project_session.lens_flare",
+    "call:project_session.set_effect",
+    "call:project_session.add_effect",
+    "call:project_session.remove_effect"
+  ]
+}

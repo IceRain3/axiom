@@ -1,6 +1,7 @@
 //! Instanced indexed mesh rendering with depth testing and directional lighting.
 use crate::gpu::surface::GpuSurface;
 pub use crate::gpu::GpuContext;
+mod effects;
 mod environment;
 mod post;
 mod shadow;
@@ -10,6 +11,7 @@ use self::environment::EnvironmentMaps;
 use self::post::{PostProcess, HDR_FORMAT};
 use self::shadow::ShadowMap;
 use self::timing::GpuTimer;
+use crate::effects::{EffectFrame, VisualEffectDraw};
 use crate::environment::{EnvironmentSettings, RADIANCE_SCALE, SPECULAR_LEVELS};
 use crate::graph::{ExtensionSpec, ExtensionStage, FrameConfig, FramePass, FramePlan};
 use crate::lighting::{validate_local_lights, LightRig, Lighting, LocalLight, MAX_LOCAL_LIGHTS};
@@ -28,6 +30,12 @@ use std::sync::Arc;
 use std::time::Instant;
 use wgpu::util::DeviceExt;
 use winit::window::Window;
+
+/// The effect shaders as compiled (validation tests).
+#[cfg(test)]
+pub(crate) fn effect_shader_sources() -> [String; 3] {
+    effects::shader_sources()
+}
 
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
@@ -197,7 +205,8 @@ fn depth_texture(device: &wgpu::Device, [width, height]: [u32; 2]) -> wgpu::Text
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: DEPTH_FORMAT,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            // Effects read the opaque depth (projectors, lens flares).
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
         })
         .create_view(&Default::default())
@@ -406,6 +415,8 @@ pub struct RenderStats {
     pub shadow_uploaded_bytes: usize,
     pub post_draw_calls: usize,
     pub extension_passes: usize,
+    /// Draws of the effect passes (projectors, transparent, lens flares).
+    pub effect_draw_calls: usize,
     pub acquire_ms: f64,
     pub cull_ms: f64,
     pub encode_submit_ms: f64,
@@ -623,6 +634,8 @@ pub struct Renderer3d {
     frame_plan: FramePlan,
     extension_specs: Vec<ExtensionSpec>,
     extensions: Vec<Box<ExtensionEncoder>>,
+    effect_gpu: effects::EffectRenderer,
+    effect_frame: EffectFrame,
 }
 
 /// An offscreen view (e.g. an editor Scene or Game tab): color texture
@@ -804,6 +817,7 @@ impl Renderer3d {
         let mesh = GpuMesh::new(&gpu, pipeline, asset, [None; 2])?;
         let depth = depth(&gpu);
         let timer = GpuTimer::new(&gpu.device, &gpu.queue);
+        let effect_gpu = effects::EffectRenderer::new(&gpu.device, &gpu.queue);
         Ok(Self {
             gpu,
             depth,
@@ -832,7 +846,41 @@ impl Renderer3d {
             frame_plan: FramePlan::new(FrameConfig::new(false, PostSettings::default()))?,
             extension_specs: Vec::new(),
             extensions: Vec::new(),
+            effect_gpu,
+            effect_frame: EffectFrame::default(),
         })
+    }
+
+    /// The effects drawn after the opaque scene in the next rendered view
+    /// (and every later one until changed). Billboards face the camera
+    /// they were built for, so hosts refill this for each view.
+    pub fn effects_mut(&mut self) -> &mut EffectFrame {
+        &mut self.effect_frame
+    }
+
+    /// Upload an image for projectors ([`crate::effects::ProjectorShape::Texture`]).
+    pub fn upload_effect_texture(&mut self, texture: &Texture) -> Result<u32> {
+        self.effect_gpu
+            .upload_texture(&self.gpu.device, &self.gpu.queue, texture)
+    }
+
+    pub fn unload_effect_texture(&mut self, handle: u32) -> Result<()> {
+        self.effect_gpu.unload_texture(handle)
+    }
+
+    /// Advance GPU-simulated Visual Effects by `dt` seconds (once per game
+    /// frame, not per view). Effects not listed are released.
+    pub fn step_visual_effects(&mut self, dt: f32, effects: &[VisualEffectDraw]) -> Result<()> {
+        self.effect_gpu
+            .step(&self.gpu.device, &self.gpu.queue, dt, effects)
+    }
+
+    /// Live Visual Effects and their total particle capacity.
+    pub fn visual_effect_usage(&self) -> (usize, u64) {
+        (
+            self.effect_gpu.visual_effect_count(),
+            self.effect_gpu.particle_capacity(),
+        )
     }
 
     /// Compile both opaque variants before publishing either one. Validation
@@ -1286,7 +1334,7 @@ impl Renderer3d {
         if total > MAX_ENTITIES {
             return Err(Error("mesh instance limit exceeded".into()));
         }
-        Ok(())
+        self.effect_gpu.validate(&self.effect_frame)
     }
 
     fn encode_frame(
@@ -1436,6 +1484,8 @@ impl Renderer3d {
         let mut shadow_draw_calls = 0;
         let mut post_draw_calls = 0;
         let mut extension_passes = 0;
+        let mut effect_draw_calls = 0;
+        let keep_depth = self.effect_gpu.active(&self.effect_frame);
         let mut overlay = overlay;
         for &kind in self.frame_plan.passes() {
             match kind {
@@ -1470,7 +1520,12 @@ impl Renderer3d {
                                     view: depth,
                                     depth_ops: Some(wgpu::Operations {
                                         load: wgpu::LoadOp::Clear(1.0),
-                                        store: wgpu::StoreOp::Discard,
+                                        // Effects test against it later.
+                                        store: if keep_depth {
+                                            wgpu::StoreOp::Store
+                                        } else {
+                                            wgpu::StoreOp::Discard
+                                        },
                                     }),
                                     stencil_ops: None,
                                 },
@@ -1513,6 +1568,23 @@ impl Renderer3d {
                     if let Some(timer) = self.timer.as_ref().filter(|_| measure) {
                         timer.resolve(&mut encoder);
                     }
+                    let format = if post.is_some() {
+                        HDR_FORMAT
+                    } else {
+                        self.gpu.config.format
+                    };
+                    effect_draw_calls = self.effect_gpu.encode(
+                        &self.gpu.device,
+                        &self.gpu.queue,
+                        &mut encoder,
+                        color_view,
+                        format,
+                        depth,
+                        viewport,
+                        camera,
+                        view_projection,
+                        &self.effect_frame,
+                    )?;
                 }
                 FramePass::BloomExtract
                 | FramePass::BloomHorizontal
@@ -1569,6 +1641,7 @@ impl Renderer3d {
             },
             post_draw_calls,
             extension_passes,
+            effect_draw_calls,
             acquire_ms,
             cull_ms,
             encode_submit_ms: encode_start.elapsed().as_secs_f64() * 1000.0,
@@ -1661,6 +1734,150 @@ mod tests {
             .render_to(&mut game, [40, 20], &[(0, &cube)], &looking)
             .unwrap();
         assert_eq!(game.unwrap().size(), [40, 20]);
+    }
+
+    #[test]
+    fn effects_draw_glows_projectors_flares_and_visual_effects() {
+        use crate::effects::*;
+        let Ok(context) = pollster::block_on(GpuContext::headless()) else {
+            eprintln!("no GPU adapter; skipped");
+            return;
+        };
+        let mut renderer = pollster::block_on(Renderer3d::offscreen(
+            &context,
+            wgpu::TextureFormat::Rgba8Unorm,
+        ))
+        .unwrap();
+        let camera = Camera3d {
+            eye: [0.0, 0.0, 6.0],
+            target: [0.0; 3],
+            fov_degrees: 45.0,
+        };
+        // A grey wall (a flattened cube) behind everything.
+        let wall = [Instance3d {
+            model: (glam::Mat4::from_translation(Vec3::new(0.0, 0.0, -2.0))
+                * glam::Mat4::from_scale(Vec3::new(20.0, 20.0, 0.1)))
+            .to_cols_array_2d(),
+            color: [0.5, 0.5, 0.5, 2.0],
+        }];
+        let mut target = None;
+        let mut draw = |renderer: &mut Renderer3d| {
+            renderer
+                .render_to(&mut target, [64, 64], &[(0, &wall)], &camera)
+                .unwrap();
+            let target = target.as_ref().unwrap();
+            [
+                read_pixel(&context, target, [32, 32]),
+                read_pixel(&context, target, [4, 4]),
+            ]
+        };
+        let [plain, corner] = draw(&mut renderer);
+        assert!(plain[0] > 50, "the unlit wall is grey: {plain:?}");
+        // An additive glow brightens the centre only.
+        let axes = camera_axes(Vec3::from_array(camera.eye), Vec3::ZERO);
+        renderer.effects_mut().billboard(
+            EffectBlend::Additive,
+            Vec3::ZERO,
+            axes,
+            [1.0, 1.0],
+            [1.0, 0.2, 0.2, 1.0],
+            shape::GLOW,
+        );
+        let [lit, still] = draw(&mut renderer);
+        assert!(lit[0] > plain[0] + 40, "{lit:?} vs {plain:?}");
+        assert_eq!(still, corner);
+        assert!(renderer.stats().effect_draw_calls >= 1);
+        // A glow behind the wall is hidden by the depth test.
+        renderer.effects_mut().clear();
+        renderer.effects_mut().billboard(
+            EffectBlend::Additive,
+            Vec3::new(0.0, 0.0, -4.0),
+            axes,
+            [3.0, 3.0],
+            [1.0, 1.0, 1.0, 1.0],
+            shape::SOLID,
+        );
+        assert_eq!(draw(&mut renderer)[0], plain);
+        // A multiplying projector darkens the wall where it points.
+        renderer.effects_mut().clear();
+        let world = glam::Mat4::from_translation(Vec3::new(0.0, 0.0, 3.0));
+        renderer.effects_mut().projectors.push(ProjectorDraw {
+            view_projection: projector_matrix(world, Some(20.0), 1.0, 1.0, 0.1, 10.0)
+                .to_cols_array_2d(),
+            color: [0.0, 0.0, 0.0, 1.0],
+            blend: ProjectorBlend::Multiply,
+            shape: ProjectorShape::Disc,
+            falloff: 0.0,
+        });
+        let [shadowed, outside] = draw(&mut renderer);
+        assert!(shadowed[0] < plain[0] / 2, "{shadowed:?}");
+        assert_eq!(outside, corner);
+        // A lens flare in front of the wall shows; behind it, it does not.
+        renderer.effects_mut().clear();
+        let flare = FlareDraw {
+            position: [0.0, 0.0, 1.0],
+            directional: false,
+            color: [1.0, 1.0, 1.0],
+            brightness: 1.0,
+        };
+        renderer.effects_mut().flares.push(flare);
+        assert!(draw(&mut renderer)[0][0] > plain[0] + 40);
+        renderer.effects_mut().flares[0].position = [0.0, 0.0, -5.0];
+        assert_eq!(draw(&mut renderer)[0], plain, "occluded by the wall");
+        // A missing projector texture is an error, not a silent draw.
+        renderer.effects_mut().clear();
+        renderer.effects_mut().projectors.push(ProjectorDraw {
+            shape: ProjectorShape::Texture(99),
+            view_projection: glam::Mat4::IDENTITY.to_cols_array_2d(),
+            color: [1.0; 4],
+            blend: ProjectorBlend::Alpha,
+            falloff: 0.0,
+        });
+        assert!(renderer
+            .render_to(&mut None, [8, 8], &[(0, &wall)], &camera)
+            .is_err());
+        let texture = renderer
+            .upload_effect_texture(&axiom_assets::Texture::white())
+            .unwrap();
+        renderer.effects_mut().projectors[0].shape = ProjectorShape::Texture(texture);
+        draw(&mut renderer);
+        renderer.unload_effect_texture(texture).unwrap();
+        // GPU particles: spawned by a step, drawn around the origin.
+        renderer.effects_mut().clear();
+        let effect = VisualEffectDraw {
+            id: 7,
+            capacity: 4096,
+            emitter: glam::Mat4::IDENTITY.to_cols_array_2d(),
+            shape: VfxShape::Sphere { radius: 0.3 },
+            lifetime: [5.0, 5.0],
+            speed: [0.0, 0.0],
+            gravity: [0.0; 3],
+            drag: 0.0,
+            turbulence: 0.0,
+            frequency: 1.0,
+            swirl: 0.0,
+            color: [[1.0, 1.0, 1.0, 1.0]; 2],
+            size: [0.3, 0.3],
+            world_space: true,
+            blend: EffectBlend::Additive,
+            spawn: 4096,
+            restart: false,
+        };
+        renderer.step_visual_effects(0.016, &[effect]).unwrap();
+        assert_eq!(renderer.visual_effect_usage(), (1, 4096));
+        renderer.effects_mut().visual_effects.push(7);
+        assert!(draw(&mut renderer)[0][0] > plain[0] + 40);
+        // Restarting kills them; dropping the effect frees it.
+        let restart = VisualEffectDraw {
+            spawn: 0,
+            restart: true,
+            ..effect
+        };
+        renderer.step_visual_effects(0.016, &[restart]).unwrap();
+        assert_eq!(draw(&mut renderer)[0], plain);
+        renderer.step_visual_effects(0.016, &[]).unwrap();
+        assert_eq!(renderer.visual_effect_usage(), (0, 0));
+        assert!(renderer.step_visual_effects(f32::NAN, &[]).is_err());
     }
 
     #[test]
