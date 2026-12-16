@@ -1,0 +1,101 @@
+{
+  "role": "event_trigger_section",
+  "revision": 1,
+  "description": "Inspector section for the Event Trigger component of the selected object (Add Component › События). ui_panel receives {panel: \"section\", context: <project_session.event_trigger result or null>}: {id, kind, settings (null without the component), selection, objects, actions, functions, has_camera, event_system, playing}. ui_event changes settings with project_session.set_event_component and removes the component with remove_event_component; the provider adds the component with a menu entry in \"Компонент/События\" (project_session.add_event_component). Objects without the component render nothing.",
+  "commands": [
+    {
+      "name": "ui_panel",
+      "access": "read"
+    },
+    {
+      "name": "ui_event",
+      "access": "write"
+    }
+  ],
+  "tests": [
+    {
+      "name": "renders a sample context",
+      "steps": [
+        {
+          "command": "ui_panel",
+          "input": {
+            "panel": "section",
+            "context": {
+              "generation": 1,
+              "revision": 2,
+              "id": 2,
+              "kind": "event_trigger",
+              "settings": {
+                "entries": [
+                  {
+                    "event": "pointer_click",
+                    "target": null,
+                    "action": "call",
+                    "argument": "on_click"
+                  }
+                ]
+              },
+              "selection": [
+                2
+              ],
+              "playing": false,
+              "objects": [
+                {
+                  "id": 1,
+                  "name": "Main Camera"
+                },
+                {
+                  "id": 2,
+                  "name": "Button"
+                }
+              ],
+              "actions": [
+                "move_x",
+                "move_z",
+                "jump"
+              ],
+              "functions": {
+                "2": [
+                  "on_click"
+                ]
+              },
+              "has_camera": true,
+              "event_system": {
+                "id": 2,
+                "name": "Button",
+                "module": true
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "renders without context",
+      "steps": [
+        {
+          "command": "ui_panel",
+          "input": {
+            "panel": "section",
+            "context": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "rejects unknown panels",
+      "steps": [
+        {
+          "command": "ui_panel",
+          "input": {
+            "panel": "missing",
+            "context": null
+          },
+          "expect": {
+            "ok": false
+          }
+        }
+      ]
+    }
+  ]
+}

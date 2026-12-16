@@ -57,6 +57,9 @@ pub struct ClipObject {
     /// Effect components, keyed by 0.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effects: Option<crate::EffectComponents>,
+    /// Event components, keyed by 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub events: Option<crate::EventComponents>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub animator: Option<crate::AnimatorSettings>,
     /// Prefab file of an instance root.
@@ -190,6 +193,8 @@ impl Project {
                 particles: self.particles.components.get(&id).copied(),
                 effects: Some(self.effects.rekey(|key| (key == id).then_some(0)))
                     .filter(|effects| !effects.is_empty()),
+                events: Some(self.events.rekey(|key| (key == id).then_some(0)))
+                    .filter(|events| !events.is_empty()),
                 animator: self.animators.components.get(&id).cloned(),
                 prefab: self.prefabs.get(&id).cloned(),
                 script: self.scripts.get(&id).cloned(),
@@ -297,6 +302,13 @@ impl Project {
             }
             if let Some(effects) = &object.effects {
                 candidate.effects.copy_object(effects, 0, id);
+            }
+            if let Some(events) = &object.events {
+                // A scene keeps one Event System: a copy leaves it out.
+                candidate.events.copy_object(events, 0, id);
+                if !candidate.cameras.components.contains_key(&id) {
+                    candidate.events.physics_raycasters.remove(&id);
+                }
             }
             if let Some(particles) = object.particles {
                 particles.validate()?;

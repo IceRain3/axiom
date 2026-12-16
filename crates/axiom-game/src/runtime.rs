@@ -244,6 +244,13 @@ impl GameRuntime {
         self.input_mut().clear_controls();
     }
 
+    /// The pointer over the game view this frame (Event System input).
+    pub fn set_pointer(&mut self, pointer: crate::events::PointerInput) {
+        if let Some(game) = self.app.engine_mut().services_mut().get_mut::<Game>() {
+            game.set_pointer(pointer);
+        }
+    }
+
     pub fn state(&self) -> ApplicationState {
         self.app.state()
     }

@@ -62,8 +62,13 @@ const ITEMS: [(&str, &str, &str, &str, &str); 15] = [
         "effects",
     ),
     ("camera", "Camera", "camera", "Вид игрока в игре", "camera"),
-    // Placeholder so the UI category is listed; filtered out below.
-    ("", "", "", "", "canvas"),
+    (
+        "event_system",
+        "Event System",
+        "event_system",
+        "Мышь и клавиши для объектов",
+        "canvas",
+    ),
 ];
 
 /// (id, name) in display order; "all" lists everything.
@@ -299,7 +304,7 @@ mod tests {
     #[test]
     fn categories_and_search_filter_the_tiles() {
         let mut catalog = Catalog::default();
-        assert_eq!(catalog.shown().len(), 14);
+        assert_eq!(catalog.shown().len(), 15);
         catalog
             .invoke("ui_event", event("category/light", Value::Null))
             .unwrap();
@@ -322,10 +327,8 @@ mod tests {
         catalog
             .invoke("ui_event", event("category/canvas", Value::Null))
             .unwrap();
-        assert!(catalog.shown().is_empty());
-        assert!(serde_json::to_string(&catalog.ui(&Value::Null))
-            .unwrap()
-            .contains("UI-холст"));
+        let kinds: Vec<_> = catalog.shown().iter().map(|item| item.0).collect();
+        assert_eq!(kinds, ["event_system"]);
         assert!(catalog
             .invoke("ui_event", event("category/nope", Value::Null))
             .is_err());

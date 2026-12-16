@@ -1,0 +1,18 @@
+{
+  "abi": 1,
+  "id": "event_system",
+  "name": "Event System (WASM)",
+  "version": "0.1.0",
+  "description": "Unity's Event System: the scene's one dispatcher of pointer and navigation events, with the first selected object, navigation events and drag threshold. Adds it from Add Component › События.",
+  "module": "plugin.wasm",
+  "role": {
+    "name": "event_system_section",
+    "revision": 1
+  },
+  "capabilities": [
+    "call:project_session.event_system",
+    "call:project_session.set_event_component",
+    "call:project_session.add_event_component",
+    "call:project_session.remove_event_component"
+  ]
+}

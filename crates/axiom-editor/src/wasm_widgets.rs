@@ -149,6 +149,11 @@ fn kind_color(kind: &str) -> Color32 {
         "trail" => Color32::from_rgb(140, 220, 250),
         "projector" => Color32::from_rgb(200, 170, 240),
         "vfx" => Color32::from_rgb(150, 160, 255),
+        "event_system" => Color32::from_rgb(120, 200, 255),
+        "input_module" => Color32::from_rgb(150, 200, 120),
+        "raycaster" => Color32::from_rgb(240, 160, 90),
+        "graphic_raycaster" => Color32::from_rgb(230, 130, 200),
+        "trigger" => Color32::from_rgb(250, 210, 90),
         "animator" | "animation" => Color32::from_rgb(120, 210, 160),
         "keyboard" | "axis" => Color32::from_rgb(150, 200, 120),
         "window" => Color32::from_rgb(130, 170, 230),
@@ -511,6 +516,78 @@ pub(crate) fn paint_icon(painter: &egui::Painter, rect: Rect, kind: &str, visual
                     color.gamma_multiply(0.5 + 0.5 * t),
                 );
             }
+        }
+        "event_system" => {
+            // A pointer arrow sending rings.
+            let tip = Pos2::new(r.left() + r.width() * 0.22, r.top() + r.height() * 0.18);
+            let arrow = [
+                tip,
+                Pos2::new(tip.x, tip.y + r.height() * 0.58),
+                Pos2::new(tip.x + r.width() * 0.16, tip.y + r.height() * 0.44),
+                Pos2::new(tip.x + r.width() * 0.4, tip.y + r.height() * 0.42),
+            ];
+            painter.add(egui::Shape::convex_polygon(
+                arrow.to_vec(),
+                color,
+                Stroke::NONE,
+            ));
+            let c = Pos2::new(r.left() + r.width() * 0.68, r.top() + r.height() * 0.68);
+            painter.circle_stroke(c, r.width() * 0.12, line);
+            painter.circle_stroke(
+                c,
+                r.width() * 0.26,
+                Stroke::new(line.width, color.gamma_multiply(0.6)),
+            );
+        }
+        "input_module" => {
+            // A mouse with a key beside it.
+            let body = Rect::from_center_size(
+                Pos2::new(r.left() + r.width() * 0.34, r.center().y),
+                Vec2::new(r.width() * 0.42, r.height() * 0.7),
+            );
+            painter.rect_stroke(body, r.width() * 0.2, line, egui::StrokeKind::Inside);
+            painter.line_segment(
+                [
+                    Pos2::new(body.center().x, body.top()),
+                    Pos2::new(body.center().x, body.top() + body.height() * 0.35),
+                ],
+                line,
+            );
+            let key = Rect::from_center_size(
+                Pos2::new(r.left() + r.width() * 0.8, r.top() + r.height() * 0.66),
+                Vec2::splat(r.width() * 0.3),
+            );
+            painter.rect_stroke(key, 2.0, line, egui::StrokeKind::Inside);
+        }
+        "raycaster" | "graphic_raycaster" => {
+            // A ray from an eye to a target (a box or a square).
+            let eye = Pos2::new(r.left() + r.width() * 0.12, r.center().y);
+            let hit = Pos2::new(r.left() + r.width() * 0.68, r.center().y);
+            painter.circle_filled(eye, r.width() * 0.1, color);
+            painter.line_segment([eye, hit], line);
+            let target = Rect::from_center_size(
+                Pos2::new(r.left() + r.width() * 0.8, r.center().y),
+                Vec2::new(r.width() * 0.24, r.height() * 0.6),
+            );
+            if kind == "raycaster" {
+                painter.rect_filled(target, 2.0, color.gamma_multiply(0.45));
+            }
+            painter.rect_stroke(target, 2.0, line, egui::StrokeKind::Inside);
+            painter.circle_filled(hit, r.width() * 0.06, color);
+        }
+        "trigger" => {
+            // A lightning bolt.
+            let at = |x: f32, y: f32| Pos2::new(r.left() + r.width() * x, r.top() + r.height() * y);
+            painter.add(egui::Shape::convex_polygon(
+                vec![at(0.58, 0.05), at(0.22, 0.55), at(0.5, 0.55), at(0.5, 0.45)],
+                color,
+                Stroke::NONE,
+            ));
+            painter.add(egui::Shape::convex_polygon(
+                vec![at(0.5, 0.45), at(0.78, 0.45), at(0.42, 0.95), at(0.5, 0.55)],
+                color,
+                Stroke::NONE,
+            ));
         }
         "rigidbody" => {
             // A falling ball with a downward arrow.

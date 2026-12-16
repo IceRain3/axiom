@@ -67,6 +67,24 @@
       "call:project_session.duplicate",
       "call:project_session.request_delete"
     ],
+    "event_system": [
+      "call:project_session.event_system",
+      "call:project_session.set_event_component",
+      "call:project_session.add_event_component",
+      "call:project_session.remove_event_component"
+    ],
+    "event_trigger": [
+      "call:project_session.event_trigger",
+      "call:project_session.set_event_component",
+      "call:project_session.add_event_component",
+      "call:project_session.remove_event_component"
+    ],
+    "graphic_raycaster": [
+      "call:project_session.graphic_raycaster",
+      "call:project_session.set_event_component",
+      "call:project_session.add_event_component",
+      "call:project_session.remove_event_component"
+    ],
     "halo_basic": [
       "call:project_session.halo",
       "call:project_session.set_effect",
@@ -121,6 +139,12 @@
       "call:project_session.remove_particles",
       "call:project_session.restart_particles"
     ],
+    "physics_raycaster": [
+      "call:project_session.physics_raycaster",
+      "call:project_session.set_event_component",
+      "call:project_session.add_event_component",
+      "call:project_session.remove_event_component"
+    ],
     "player_input": [
       "observe:project_session.project_settings",
       "call:project_session.project_settings",
@@ -173,6 +197,12 @@
       "call:project_session.set_script",
       "call:project_session.open_external",
       "call:project_session.select_file"
+    ],
+    "standalone_input_module": [
+      "call:project_session.standalone_input_module",
+      "call:project_session.set_event_component",
+      "call:project_session.add_event_component",
+      "call:project_session.remove_event_component"
     ],
     "state_graph": [
       "data"

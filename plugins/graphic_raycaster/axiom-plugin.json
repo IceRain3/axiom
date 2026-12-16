@@ -1,0 +1,18 @@
+{
+  "abi": 1,
+  "id": "graphic_raycaster",
+  "name": "Graphic Raycaster (WASM)",
+  "version": "0.1.0",
+  "description": "Unity's Graphic Raycaster for scenes without a UI canvas: finds the visible objects (mesh boxes) of its hierarchy under the pointer through the game camera, optionally blocked by colliders. Adds it from Add Component › События.",
+  "module": "plugin.wasm",
+  "role": {
+    "name": "graphic_raycaster_section",
+    "revision": 1
+  },
+  "capabilities": [
+    "call:project_session.graphic_raycaster",
+    "call:project_session.set_event_component",
+    "call:project_session.add_event_component",
+    "call:project_session.remove_event_component"
+  ]
+}

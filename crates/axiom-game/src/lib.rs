@@ -8,6 +8,7 @@ pub mod behaviors;
 #[cfg(feature = "desktop")]
 pub mod desktop;
 pub mod effects;
+pub mod events;
 pub mod native;
 pub mod particles;
 pub mod probe;
@@ -233,6 +234,8 @@ pub struct GameSetup<'a> {
     spawn_assets: &'a mut BTreeSet<String>,
     render_proxies: &'a mut BTreeSet<u32>,
     behaviors: &'a mut Option<Behaviors>,
+    events: &'a mut Option<events::EventRuntime>,
+    event_bounds: &'a mut BTreeMap<String, (Vec3, Vec3)>,
 }
 
 impl GameSetup<'_> {
@@ -251,6 +254,26 @@ impl GameSetup<'_> {
             ));
         }
         *self.behaviors = Some(Behaviors::new(self.scene, sources)?);
+        Ok(())
+    }
+
+    /// Install the scene's event components. `cameras` gives the field of
+    /// view of each object with a Camera (Physics Raycasters cast through
+    /// it), `bounds` the local mesh box of each asset path (Graphic
+    /// Raycasters hit those boxes).
+    pub fn set_events(
+        &mut self,
+        components: events::EventComponents,
+        cameras: BTreeMap<u32, f32>,
+        bounds: BTreeMap<String, (Vec3, Vec3)>,
+    ) -> Result<()> {
+        if components.is_empty() {
+            return Ok(());
+        }
+        let known = |id: u32| self.entities.contains_key(&id);
+        components.validate(known, |id| cameras.contains_key(&id))?;
+        *self.events = Some(events::EventRuntime::new(components, cameras));
+        *self.event_bounds = bounds;
         Ok(())
     }
 
@@ -444,6 +467,14 @@ pub struct Game {
     /// Animated local matrix of each object (index-aligned with objects).
     animated: Vec<Option<Mat4>>,
     contacts: Option<ContactTracker>,
+    /// Event System, raycasters and Event Triggers (see [`events`]).
+    events: Option<events::EventRuntime>,
+    /// Local mesh boxes by asset path (Graphic Raycasters).
+    event_bounds: BTreeMap<String, (Vec3, Vec3)>,
+    event_input_tick: Option<u64>,
+    /// Sound and particle requests of Event Trigger entries.
+    event_sounds: std::sync::Mutex<Vec<behaviors::SoundRequest>>,
+    event_particles: std::sync::Mutex<Vec<behaviors::ParticleRequest>>,
 }
 
 impl Game {
@@ -569,6 +600,8 @@ impl Game {
         let mut native_logic = None;
         let mut render_proxies = BTreeSet::new();
         let mut behaviors = None;
+        let mut events = None;
+        let mut event_bounds = BTreeMap::new();
         configure(&mut GameSetup {
             world: &mut world,
             entities: &entities,
@@ -581,6 +614,8 @@ impl Game {
             spawn_assets: &mut spawn_assets,
             render_proxies: &mut render_proxies,
             behaviors: &mut behaviors,
+            events: &mut events,
+            event_bounds: &mut event_bounds,
         })?;
         if behaviors.is_some() && native_logic.is_some() {
             return Err(Error(
@@ -628,6 +663,11 @@ impl Game {
             animators,
             animated,
             contacts,
+            events,
+            event_bounds,
+            event_input_tick: None,
+            event_sounds: Default::default(),
+            event_particles: Default::default(),
         };
         game.refresh_animated();
         Ok(game)
@@ -742,19 +782,45 @@ impl Game {
     /// `ctx.play_particles` / `stop_particles` / `emit_particles` requests
     /// of behavior scripts since the last call.
     pub fn drain_particle_requests(&self) -> Vec<behaviors::ParticleRequest> {
-        self.behaviors
+        let mut requests = self
+            .behaviors
             .as_ref()
             .map(Behaviors::drain_particles)
-            .unwrap_or_default()
+            .unwrap_or_default();
+        if let Ok(mut events) = self.event_particles.lock() {
+            requests.append(&mut events);
+        }
+        requests
     }
 
     /// `ctx.play_sound` / `ctx.stop_sound` requests of behavior scripts
     /// since the last call.
     pub fn drain_sound_requests(&self) -> Vec<behaviors::SoundRequest> {
-        self.behaviors
+        let mut requests = self
+            .behaviors
             .as_ref()
             .map(Behaviors::drain_sounds)
-            .unwrap_or_default()
+            .unwrap_or_default();
+        if let Ok(mut events) = self.event_sounds.lock() {
+            requests.append(&mut events);
+        }
+        requests
+    }
+
+    /// The pointer over the game view this frame (Event System input).
+    pub fn set_pointer(&mut self, pointer: events::PointerInput) {
+        if let Some(events) = &mut self.events {
+            events.set_pointer(pointer);
+        }
+    }
+
+    /// The object under the pointer and the selected object, when the
+    /// scene has an Event System.
+    pub fn event_status(&self) -> Option<behaviors::EventStatus> {
+        self.events.as_ref().map(|events| behaviors::EventStatus {
+            hovered: events.hovered(),
+            selected: events.selected(),
+        })
     }
 
     pub fn behavior_status(&self) -> Option<String> {
@@ -830,6 +896,9 @@ impl Game {
         self.world.rollback(self.checkpoint)?;
         if let Some(behaviors) = &mut self.behaviors {
             behaviors.reset();
+        }
+        if let Some(events) = &mut self.events {
+            events.reset();
         }
         self.reset_epoch = next_epoch;
         self.event_baseline = 0;
@@ -929,6 +998,8 @@ impl Game {
             body.velocity[0] = direction.x;
             body.velocity[2] = direction.y;
         }
+        let calls = self.step_events(input)?;
+        let status = self.event_status().unwrap_or_default();
         if let Some(behaviors) = &mut self.behaviors {
             behaviors.step(
                 &mut self.world,
@@ -936,7 +1007,14 @@ impl Game {
                 self.animation.as_ref(),
                 direction,
                 input,
+                behaviors::ScriptEvents {
+                    calls: &calls,
+                    status,
+                },
             )?;
+            if let (Some(request), Some(events)) = (behaviors.take_select(), &mut self.events) {
+                events.request_select(request);
+            }
             let requests = behaviors.drain_animations();
             if !requests.is_empty() {
                 for request in &requests {
@@ -969,6 +1047,149 @@ impl Game {
             contacts.sample(&self.world)?;
         }
         Ok(())
+    }
+
+    /// One step of the Event System: raycast, dispatch Event Trigger
+    /// actions and return the script calls (hooks and trigger functions).
+    fn step_events(
+        &mut self,
+        input: Option<&axiom_input::InputState>,
+    ) -> Result<Vec<behaviors::ScriptCall>> {
+        use events::{EventObject, TriggerAction};
+        let Some(mut runtime) = self.events.take() else {
+            return Ok(Vec::new());
+        };
+        let worlds = self.world_matrices();
+        let index: BTreeMap<usize, u32> = self
+            .objects
+            .iter()
+            .enumerate()
+            .map(|(index, object)| (index, object.node))
+            .collect();
+        let objects: Vec<EventObject> = self
+            .objects
+            .iter()
+            .zip(&worlds)
+            .map(|(object, matrix)| EventObject {
+                node: object.node,
+                parent: object.parent.and_then(|parent| index.get(&parent).copied()),
+                matrix: *matrix,
+                bounds: object
+                    .asset
+                    .as_ref()
+                    .and_then(|path| self.event_bounds.get(path).copied()),
+                alive: self.world.get(object.entity).is_ok(),
+            })
+            .collect();
+        let node_of: BTreeMap<u32, u32> = self
+            .objects
+            .iter()
+            .map(|object| (object.entity, object.node))
+            .collect();
+        let world = &self.world;
+        let raycast = |origin: Vec3, direction: Vec3, distance: f32, layers: u32| {
+            let hit = axiom_physics::queries::raycast(
+                world,
+                axiom_physics::queries::Ray {
+                    origin: origin.to_array(),
+                    direction: direction.to_array(),
+                    distance,
+                    filter: axiom_physics::queries::Filter {
+                        layers,
+                        ..Default::default()
+                    },
+                },
+            )
+            .ok()
+            .flatten()?;
+            Some((*node_of.get(&hit.id)?, hit.distance as f32))
+        };
+        let behaviors = self.behaviors.as_ref();
+        let triggers = runtime.components().triggers.clone();
+        let handles = |node: u32, kind: events::EventKind| {
+            behaviors.is_some_and(|behaviors| behaviors.has_handler(node, kind.hook()))
+                || triggers
+                    .get(&node)
+                    .is_some_and(|trigger| trigger.handles(kind))
+        };
+        // Presses count once per sampled input, however many steps run.
+        let fresh = input.is_some_and(|input| self.event_input_tick != Some(input.tick()));
+        self.event_input_tick = input.map(|input| input.tick());
+        let actions = |name: &str| {
+            let value = input?.action(name).ok()?;
+            Some((value.value, value.pressed && fresh))
+        };
+        let dispatches = runtime.step(FIXED_DT as f32, &objects, raycast, handles, actions);
+        let mut calls = Vec::new();
+        let mut animated = false;
+        for dispatch in &dispatches {
+            let kind = dispatch.data.kind;
+            if behaviors.is_some_and(|behaviors| behaviors.has_handler(dispatch.node, kind.hook()))
+            {
+                calls.push(behaviors::ScriptCall {
+                    node: dispatch.node,
+                    function: kind.hook().into(),
+                    event: dispatch.data,
+                });
+            }
+            let Some(trigger) = triggers.get(&dispatch.node) else {
+                continue;
+            };
+            for entry in trigger.entries.iter().filter(|entry| entry.event == kind) {
+                let target = entry.target.unwrap_or(dispatch.node);
+                match entry.action {
+                    TriggerAction::Call => calls.push(behaviors::ScriptCall {
+                        node: target,
+                        function: entry.argument.clone(),
+                        event: dispatch.data,
+                    }),
+                    TriggerAction::PlaySound | TriggerAction::StopSound => {
+                        if let Ok(mut sounds) = self.event_sounds.lock() {
+                            if sounds.len() < 256 {
+                                sounds.push(behaviors::SoundRequest {
+                                    node: target,
+                                    play: entry.action == TriggerAction::PlaySound,
+                                });
+                            }
+                        }
+                    }
+                    TriggerAction::PlayParticles | TriggerAction::StopParticles => {
+                        if let Ok(mut particles) = self.event_particles.lock() {
+                            if particles.len() < 256 {
+                                particles.push(behaviors::ParticleRequest {
+                                    node: target,
+                                    action: if entry.action == TriggerAction::PlayParticles {
+                                        behaviors::ParticleAction::Play
+                                    } else {
+                                        behaviors::ParticleAction::Stop
+                                    },
+                                });
+                            }
+                        }
+                    }
+                    TriggerAction::PlayAnimation => {
+                        self.animators.apply(&animators::AnimationRequest {
+                            node: target,
+                            action: animators::AnimationAction::Play(entry.argument.clone()),
+                        });
+                        animated = true;
+                    }
+                    TriggerAction::Destroy => {
+                        if let Some(&entity) = self.entities.get(&target) {
+                            if self.world.get(entity).is_ok() {
+                                self.world.despawn(entity)?;
+                            }
+                        }
+                    }
+                    TriggerAction::Select => runtime.request_select(Some(target)),
+                }
+            }
+        }
+        self.events = Some(runtime);
+        if animated {
+            self.refresh_animated();
+        }
+        Ok(calls)
     }
 
     /// The world matrix of an object driven this frame by a script,
@@ -1459,6 +1680,121 @@ mod tests {
             ..BodyPhysics::default()
         };
         assert!(weightless.validate().is_err());
+    }
+
+    #[test]
+    fn clicks_through_a_physics_raycaster_reach_hooks_and_triggers() {
+        use events::{EventComponentKind, PointerInput};
+        let node = |id: u32, translation: [f32; 3]| Node {
+            id,
+            name: format!("N{id}"),
+            parent: None,
+            transform: Transform {
+                translation,
+                ..Transform::default()
+            },
+            asset: None,
+        };
+        let scene = Scene::new(Document {
+            version: 1,
+            nodes: vec![
+                node(1, [0.0, 0.0, 10.0]),
+                node(2, [0.0, 0.0, 0.0]),
+                node(3, [0.0, 0.0, 0.0]),
+            ],
+        })
+        .unwrap();
+        let rules = Rules::physics_only(vec![BodySpec {
+            physics: BodyPhysics::default(),
+            node: 2,
+            half_extents: [0.5; 3],
+            shape: ColliderShape::Box,
+            collision: CollisionFilter::default(),
+            dynamic: false,
+        }]);
+        let script = ScriptSource {
+            node: 2,
+            path: "Scripts/button.rhai".into(),
+            source: "fn on_pointer_click(ctx, event) { \
+                       ctx.state.clicks = if \"clicks\" in ctx.state { ctx.state.clicks + 1 } else { 1 }; \
+                       ctx.state.button = event.button; ctx } \
+                     fn lit(ctx, event) { ctx.state.lit = event.kind; ctx } \
+                     fn update(ctx) { ctx.state.hovered = ctx.hovered; ctx }"
+                .into(),
+        };
+        let mut components = events::EventComponents::default();
+        components
+            .set(3, EventComponentKind::EventSystem, Some(None))
+            .unwrap();
+        components
+            .set(3, EventComponentKind::InputModule, Some(None))
+            .unwrap();
+        components
+            .set(1, EventComponentKind::PhysicsRaycaster, Some(None))
+            .unwrap();
+        components
+            .set(
+                2,
+                EventComponentKind::Trigger,
+                Some(Some(serde_json::json!({"entries": [
+                    {"event": "pointer_enter", "action": "call", "argument": "lit"},
+                    {"event": "pointer_click", "action": "play_sound"}
+                ]}))),
+            )
+            .unwrap();
+        let cameras = BTreeMap::from([(1, 60.0)]);
+        let mut game = Game::with_setup(&scene, &rules, |setup| {
+            setup.set_behaviors(std::slice::from_ref(&script))?;
+            setup.set_events(components.clone(), cameras.clone(), BTreeMap::new())
+        })
+        .unwrap();
+        let pointer = |down: bool| PointerInput {
+            position: [50.0, 50.0],
+            size: [100.0, 100.0],
+            inside: true,
+            buttons: [down, false, false],
+            ..PointerInput::default()
+        };
+        game.set_pointer(pointer(false));
+        game.step(Input::default()).unwrap();
+        game.set_pointer(pointer(true));
+        game.step(Input::default()).unwrap();
+        game.set_pointer(pointer(false));
+        game.step(Input::default()).unwrap();
+        game.step(Input::default()).unwrap();
+        let state = game.behaviors.as_ref().unwrap().instances[0].state.clone();
+        let int = |key: &str| state.get(key).and_then(|v| v.as_int().ok());
+        assert_eq!(int("clicks"), Some(1));
+        assert_eq!(int("button"), Some(0));
+        assert_eq!(int("hovered"), Some(2));
+        assert_eq!(
+            state.get("lit").map(|value| value.to_string()),
+            Some("pointer_enter".into())
+        );
+        assert_eq!(
+            game.drain_sound_requests(),
+            [behaviors::SoundRequest {
+                node: 2,
+                play: true
+            }]
+        );
+        assert_eq!(game.event_status().unwrap().hovered, Some(2));
+        // The pointer off the box leaves nothing hovered; a reset starts over.
+        game.set_pointer(PointerInput {
+            position: [2.0, 2.0],
+            ..pointer(false)
+        });
+        game.step(Input::default()).unwrap();
+        assert_eq!(game.event_status().unwrap().hovered, None);
+        game.reset().unwrap();
+        // A raycaster needs a camera.
+        let mut lost = components.clone();
+        lost.set(2, EventComponentKind::PhysicsRaycaster, Some(None))
+            .unwrap();
+        assert!(Game::with_setup(&scene, &rules, |setup| {
+            setup.set_events(lost.clone(), cameras.clone(), BTreeMap::new())
+        })
+        .is_err());
     }
 
     #[test]

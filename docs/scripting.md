@@ -39,6 +39,9 @@ Required update(ctx), optional start(ctx), both return ctx. All executable code 
 | ctx.touching | IDs of objects whose colliders touch or overlap this one (triggers included) |
 | ctx.entered / ctx.exited | IDs that started / stopped touching since the previous tick |
 | fn on_enter(ctx, other) / fn on_exit(ctx, other) | Optional; called once per entered / exited object before update, return ctx |
+| fn on_pointer_click(ctx, event) and the other `on_<event>(ctx, event)` | Optional; called before update when the Event System sends that event to this object (see below), return ctx |
+| ctx.hovered / ctx.selected | Object under the pointer / the selected object (-1 for none); needs an Event System |
+| ctx.select | Set an object id to select it, -1 to select nothing |
 
 Input actions are defined in **Файл → Настройки Player Input** (`ProjectSettings.json` in the asset root). The defaults are `move_x` (A/D, ←/→), `move_z` (W/S, ↑/↓), `jump` (Space) and `fire` (left mouse button). A missing action reads as an absent map entry, so use `ctx.pressed.jump ?? false` in scripts meant for any project.
 
@@ -60,3 +63,17 @@ Use the dynamic velocity fields for Rigidbody-like movement and let physics adva
 See the [Rhai language book](https://rhai.rs/book/) for language syntax. Not all library features are enabled by AXIOM.
 
 New Script now opens a filename dialog. Enter a name such as PlayerMovement (the .rhai extension is appended); existing files are not overwritten, and Cancel makes no changes.
+
+## Pointer and navigation events
+
+With an **Event System** and its **Standalone Input Module** in the scene (**Добавить объект → UI → Event System**), the mouse over the game view and the navigation actions become events of objects, like Unity's `IPointerClickHandler` and friends. A **Physics Raycaster** on a camera object finds colliders under the pointer; a **Graphic Raycaster** finds the visible objects (mesh boxes) of its object's hierarchy through the camera showing the game. The nearest hit wins. An event goes to the hit object or, when it has no handler, to the first parent that has one. Events: `pointer_enter`, `pointer_exit` (along the hierarchy, as in Unity), `pointer_down`, `pointer_up`, `pointer_click` (released over the object it was pressed on, not after a drag), `initialize_potential_drag`, `begin_drag` (after the Event System's drag threshold), `drag`, `end_drag`, `drop` (on the object under the pointer, `event.other` is the dragged one), `scroll`, `select`, `deselect` (pressing an object that handles `select` selects it; pressing empty space deselects), `update_selected` (every tick), `move` (the input module's axes, with repeat delay and rate), `submit` and `cancel`.
+
+A script handles an event with `fn on_<event>(ctx, event)`; `event` has `kind`, `button` (0 left, 1 right, 2 middle), `x`, `y` (pixels in the view), `dx`, `dy`, `scroll`, `point` ([x, y, z] of the hit or `()`), `distance`, `other` (object id or -1) and `move_x`, `move_y` (-1, 0 or 1; up is +1). An **Event Trigger** component lists events of its object with an action each: call a script function `name(ctx, event)` on a target object, play or stop its sound or particles, play an Animator clip, destroy it or select it.
+
+```rust
+// A button: click to toggle a door, glow while hovered.
+fn on_pointer_enter(ctx, event) { ctx.play_particles = true; ctx }
+fn on_pointer_exit(ctx, event) { ctx.stop_particles = true; ctx }
+fn on_pointer_click(ctx, event) { ctx.globals.door_open = !(ctx.globals.door_open ?? false); ctx }
+fn update(ctx) { ctx }
+```

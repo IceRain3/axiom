@@ -342,6 +342,10 @@ pub struct DesktopGame {
     effect_steps: Vec<axiom_render::effects::VisualEffectDraw>,
     /// Project folder (projector images are loaded from it).
     root: std::path::PathBuf,
+    /// The mouse over the window and the camera of the last frame, for
+    /// the Event System.
+    pointer: crate::events::PointerInput,
+    last_camera: Option<Camera3d>,
     window: Option<Arc<Window>>,
     renderer: Option<Renderer3d>,
     last: Instant,
@@ -388,6 +392,8 @@ impl DesktopGame {
             effect_textures: Default::default(),
             effect_steps: Vec::new(),
             root: root.to_path_buf(),
+            pointer: Default::default(),
+            last_camera: None,
             window: None,
             renderer: None,
             last: Instant::now(),
@@ -690,6 +696,19 @@ impl DesktopGame {
         if let Some(gamepad) = &mut self.gamepad {
             gamepad.poll(&mut self.runtime, self.focused)?;
         }
+        if let Some(window) = &self.window {
+            let size = window.inner_size();
+            self.pointer.size = [size.width as f32, size.height as f32];
+        }
+        self.pointer.camera = self.last_camera.map(|camera| crate::events::ViewCamera {
+            eye: camera.eye,
+            target: camera.target,
+            fov_degrees: camera.fov_degrees,
+        });
+        self.runtime.set_pointer(self.pointer);
+        self.pointer.scroll = 0.0;
+        self.pointer.pressed = [false; 3];
+        self.pointer.released = [false; 3];
         self.runtime.advance(elapsed)?;
         #[cfg(feature = "device-audio")]
         self.sync_audio()?;
@@ -758,6 +777,7 @@ impl DesktopGame {
         if let Some(update) = self.presentation.camera {
             update(game, &mut camera)?;
         }
+        self.last_camera = Some(camera);
         // Particles follow game time (still while paused) and restart
         // with the game.
         self.particles.follow_epoch(game.reset_epoch());
@@ -992,7 +1012,42 @@ impl ApplicationHandler for DesktopGame {
                     Ok(())
                 }
             }
+            WindowEvent::CursorMoved { position, .. } => {
+                self.pointer.position = [position.x as f32, position.y as f32];
+                self.pointer.inside = true;
+                Ok(())
+            }
+            WindowEvent::CursorLeft { .. } => {
+                self.pointer.inside = false;
+                Ok(())
+            }
+            WindowEvent::CursorEntered { .. } => {
+                self.pointer.inside = true;
+                Ok(())
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                self.pointer.scroll += match delta {
+                    winit::event::MouseScrollDelta::LineDelta(_, y) => y,
+                    winit::event::MouseScrollDelta::PixelDelta(pixels) => pixels.y as f32 / 40.0,
+                };
+                Ok(())
+            }
             WindowEvent::MouseInput { state, button, .. } => {
+                let index = match button {
+                    winit::event::MouseButton::Left => Some(0),
+                    winit::event::MouseButton::Right => Some(1),
+                    winit::event::MouseButton::Middle => Some(2),
+                    _ => None,
+                };
+                if let Some(index) = index {
+                    let down = state == ElementState::Pressed;
+                    self.pointer.buttons[index] = down;
+                    if down {
+                        self.pointer.pressed[index] = true;
+                    } else {
+                        self.pointer.released[index] = true;
+                    }
+                }
                 if let Some(slot) = self.settings.controls.button(button) {
                     self.runtime
                         .set_control(slot, f32::from(u8::from(state == ElementState::Pressed)))

@@ -33,6 +33,11 @@ members = [
     "trail_renderer",
     "projector_basic",
     "visual_effect",
+    "event_system",
+    "standalone_input_module",
+    "physics_raycaster",
+    "graphic_raycaster",
+    "event_trigger",
 ]
 resolver = "2"
 

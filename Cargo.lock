@@ -502,6 +502,7 @@ dependencies = [
  "axiom-render",
  "axiom-runtime",
  "axiom-scene",
+ "glam",
  "serde",
  "serde_json",
 ]

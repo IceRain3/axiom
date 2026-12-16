@@ -1,0 +1,18 @@
+{
+  "abi": 1,
+  "id": "physics_raycaster",
+  "name": "Physics Raycaster (WASM)",
+  "version": "0.1.0",
+  "description": "Unity's Physics Raycaster: on a camera object, finds the collider under the pointer for the Event System, with an event layer mask and a maximum distance. Adds it from Add Component › События.",
+  "module": "plugin.wasm",
+  "role": {
+    "name": "physics_raycaster_section",
+    "revision": 1
+  },
+  "capabilities": [
+    "call:project_session.physics_raycaster",
+    "call:project_session.set_event_component",
+    "call:project_session.add_event_component",
+    "call:project_session.remove_event_component"
+  ]
+}

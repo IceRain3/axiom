@@ -1,0 +1,18 @@
+{
+  "abi": 1,
+  "id": "standalone_input_module",
+  "name": "Standalone Input Module (WASM)",
+  "version": "0.1.0",
+  "description": "Unity's Standalone Input Module: mouse and navigation input of the Event System — horizontal, vertical, submit and cancel actions of the project, repeat rate and delay. Adds it (with the Event System) from Add Component › События.",
+  "module": "plugin.wasm",
+  "role": {
+    "name": "standalone_input_module_section",
+    "revision": 1
+  },
+  "capabilities": [
+    "call:project_session.standalone_input_module",
+    "call:project_session.set_event_component",
+    "call:project_session.add_event_component",
+    "call:project_session.remove_event_component"
+  ]
+}

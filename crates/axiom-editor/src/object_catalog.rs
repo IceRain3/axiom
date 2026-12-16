@@ -22,6 +22,8 @@ pub enum ObjectType {
     Light(LightKind),
     Audio,
     Particles,
+    /// An empty object with the Event System and its input module.
+    EventSystem,
     Mesh(Primitive),
 }
 
@@ -33,6 +35,7 @@ impl ObjectType {
             Self::Light(light) => light.name(),
             Self::Audio => "Audio Source",
             Self::Particles => "Particle System",
+            Self::EventSystem => "EventSystem",
             Self::Mesh(primitive) => primitive.name(),
         }
     }
@@ -47,6 +50,7 @@ impl ObjectType {
             "spot_light" => Self::Light(LightKind::Spot),
             "audio_source" => Self::Audio,
             "particle_system" => Self::Particles,
+            "event_system" => Self::EventSystem,
             _ => Self::Mesh(
                 Primitive::ALL
                     .into_iter()

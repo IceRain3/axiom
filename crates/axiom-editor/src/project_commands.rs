@@ -252,6 +252,110 @@ pub fn effect(session: &ProjectSession, id: u32, kind: axiom_project::EffectKind
     }))
 }
 
+/// Functions taking `(ctx, event)` in a script's source (event handlers).
+fn event_handlers(source: &str) -> Vec<String> {
+    let mut names = Vec::new();
+    let mut rest = source;
+    while let Some(start) = rest.find("fn ") {
+        let after = &rest[start + 3..];
+        rest = after;
+        let name: String = after
+            .trim_start()
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+            .collect();
+        let Some(open) = after.find('(') else { break };
+        let Some(close) = after[open..].find(')') else {
+            break;
+        };
+        let params = &after[open + 1..open + close];
+        if !name.is_empty()
+            && params
+                .split(',')
+                .filter(|param| !param.trim().is_empty())
+                .count()
+                == 2
+            && !names.contains(&name)
+            && names.len() < 64
+        {
+            names.push(name);
+        }
+    }
+    names
+}
+
+/// Context of an event component section: the object's settings or null,
+/// the selected objects with it, and what the section offers: scene
+/// objects, input actions, the scripts' event functions, whether the
+/// object has a camera and where the Event System is.
+pub fn event_component(
+    session: &ProjectSession,
+    id: u32,
+    kind: axiom_project::EventComponentKind,
+) -> Result<Value> {
+    let project = session.project();
+    if !project.scene.nodes.iter().any(|node| node.id == id) {
+        return Err(Error(format!("no object {id}")));
+    }
+    let selection: Vec<u32> = session
+        .selection()
+        .iter()
+        .copied()
+        .filter(|&other| project.events.has(other, kind))
+        .collect();
+    let objects: Vec<Value> = project
+        .scene
+        .nodes
+        .iter()
+        .take(512)
+        .map(|node| json!({"id": node.id, "name": node.name}))
+        .collect();
+    let actions: Vec<String> = session
+        .project_settings()
+        .map(|settings| {
+            settings
+                .input
+                .iter()
+                .map(|action| action.name.clone())
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut functions = serde_json::Map::new();
+    if kind == axiom_project::EventComponentKind::Trigger {
+        for (node, path) in &project.scripts {
+            let source = axiom_assets::surfaces::resource_path(session.root(), path)
+                .ok()
+                .filter(|file| file.metadata().is_ok_and(|meta| meta.len() <= 256 * 1024))
+                .and_then(|file| std::fs::read_to_string(file).ok())
+                .unwrap_or_default();
+            functions.insert(node.to_string(), json!(event_handlers(&source)));
+        }
+    }
+    let event_system = project.events.event_system().map(|system| {
+        let name = project
+            .scene
+            .nodes
+            .iter()
+            .find(|node| node.id == system)
+            .map_or(String::new(), |node| node.name.clone());
+        json!({"id": system, "name": name, "module": project.events.input_modules.contains_key(&system)})
+    });
+    Ok(json!({
+        "generation": session.document_generation(),
+        "revision": session.revision(),
+        "id": id,
+        "kind": kind.name(),
+        "settings": project.events.get(id, kind),
+        "selection": selection,
+        "objects": objects,
+        "actions": actions,
+        "functions": functions,
+        "has_camera": project.cameras.components.contains_key(&id),
+        "event_system": event_system,
+        "playing": session.is_playing(),
+    }))
+}
+
 pub fn audio(session: &ProjectSession, id: u32) -> Result<Value> {
     let project = session.project();
     if !project.scene.nodes.iter().any(|node| node.id == id) {
@@ -1195,7 +1299,7 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
     )?;
     context.command(
         "add_object",
-        "Create an object and select it: type empty, camera, directional_light, point_light, spot_light, audio_source, particle_system, cube, sphere, cylinder, capsule, plane, quad or circle; optional parent id. Returns {id}.",
+        "Create an object and select it: type empty, camera, directional_light, point_light, spot_light, audio_source, particle_system, event_system (an EventSystem with its Standalone Input Module; one per scene), cube, sphere, cylinder, capsule, plane, quad or circle; optional parent id. Returns {id}.",
         json!({"type":"object","properties":{"type":{"type":"string"},"parent":{"type":["integer","null"]}},"required":["type"],"additionalProperties":false}),
         json!({"type":"object","properties":{"id":{"type":"integer"}}}),
         |services, input| {
@@ -1721,6 +1825,63 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
             let EffectInput { kind, id, .. } = parse(input)?;
             let id = id.ok_or_else(|| Error("id is required".into()))?;
             session_mut(services)?.remove_effect(id, effect_kind(&kind)?)?;
+            Ok(Value::Null)
+        },
+    )?;
+    for kind in axiom_project::EventComponentKind::ALL {
+        context.read_command(
+            kind.name(),
+            "Event component section context: {id, kind, settings (or null without the component), selection, objects [{id, name}], actions (input action names), functions {object id: [script functions taking (ctx, event)]} (Event Trigger only), has_camera, event_system {id, name, module} or null, playing}. See set_event_component for the settings.",
+            json!({"type":"object","properties":{"id":{"type":"integer"}},"required":["id"],"additionalProperties":false}),
+            json!({"type":"object"}),
+            move |services, input| {
+                let Id { id } = parse(input)?;
+                event_component(session(services)?, id, kind)
+            },
+        )?;
+    }
+    fn event_kind(name: &str) -> Result<axiom_project::EventComponentKind> {
+        axiom_project::EventComponentKind::parse(name).ok_or_else(|| {
+            Error(format!(
+                "unknown event component {name}: use event_system, standalone_input_module, physics_raycaster, graphic_raycaster or event_trigger"
+            ))
+        })
+    }
+    context.command(
+        "set_event_component",
+        "Replace an event component's settings (undoable). kind: event_system {first_selected (object id or null), send_navigation_events, drag_threshold (pixels)}; standalone_input_module {horizontal, vertical, submit, cancel (input action names; vertical negative is up), actions_per_second, repeat_delay}; physics_raycaster {event_mask (collision layers), max_distance} (needs a Camera on the object); graphic_raycaster {ignore_reversed, blocking none|three_d, blocking_mask} (hits the visible objects of its hierarchy); event_trigger {entries: [{event, target (object id or null: itself), action call|play_sound|stop_sound|play_particles|stop_particles|play_animation|destroy|select, argument (function or clip name)}]}. Events: pointer_enter, pointer_exit, pointer_down, pointer_up, pointer_click, initialize_potential_drag, begin_drag, drag, end_drag, drop, scroll, update_selected, select, deselect, move, submit, cancel. Scripts receive them as fn on_<event>(ctx, event).",
+        json!({"type":"object","properties":{"id":{"type":"integer"},"kind":{"type":"string"},"settings":{"type":"object"}},"required":["id","kind","settings"],"additionalProperties":false}),
+        json!({"type":"null"}),
+        |services, input| {
+            let EffectInput { kind, id, settings, .. } = parse(input)?;
+            let id = id.ok_or_else(|| Error("id is required".into()))?;
+            let settings = settings.ok_or_else(|| Error("settings are required".into()))?;
+            session_mut(services)?.set_event_component(id, event_kind(&kind)?, settings)?;
+            Ok(Value::Null)
+        },
+    )?;
+    context.command(
+        "add_event_component",
+        "Add an event component with default settings to the given objects (default: the selection): kind is event_system, standalone_input_module (adds the Event System too), physics_raycaster (on a camera), graphic_raycaster or event_trigger. One undo step.",
+        json!({"type":"object","properties":{"kind":{"type":"string"},"ids":{"type":"array","items":{"type":"integer"},"maxItems":64}},"required":["kind"],"additionalProperties":false}),
+        json!({"type":"null"}),
+        |services, input| {
+            let EffectInput { kind, ids, .. } = parse(input)?;
+            let session = session_mut(services)?;
+            let ids = ids.unwrap_or_else(|| session.selection().to_vec());
+            session.add_event_component(&ids, event_kind(&kind)?)?;
+            Ok(Value::Null)
+        },
+    )?;
+    context.command(
+        "remove_event_component",
+        "Remove an event component (see add_event_component) from an object (undoable). The Event System stays while its Standalone Input Module is there.",
+        json!({"type":"object","properties":{"id":{"type":"integer"},"kind":{"type":"string"}},"required":["id","kind"],"additionalProperties":false}),
+        json!({"type":"null"}),
+        |services, input| {
+            let EffectInput { kind, id, .. } = parse(input)?;
+            let id = id.ok_or_else(|| Error("id is required".into()))?;
+            session_mut(services)?.remove_event_component(id, event_kind(&kind)?)?;
             Ok(Value::Null)
         },
     )?;
@@ -2319,4 +2480,13 @@ pub(crate) fn register(context: &mut PluginContext) -> Result<()> {
             Ok(Value::Null)
         },
     )
+}
+
+#[cfg(test)]
+mod event_handler_tests {
+    #[test]
+    fn script_event_functions_are_found() {
+        let source = "fn update(ctx) { ctx }\nfn on_pointer_click(ctx, event) { ctx }\nfn open( ctx , e ) { ctx }\nfn three(a, b, c) {}";
+        assert_eq!(super::event_handlers(source), ["on_pointer_click", "open"]);
+    }
 }

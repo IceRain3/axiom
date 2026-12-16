@@ -70,6 +70,11 @@ const CAMERA_TOOL: &str = "camera_section";
 const LIGHT_TOOL: &str = "light_section";
 const AUDIO_TOOL: &str = "audio_section";
 const AUDIO_EFFECTS_TOOL: &str = "audio_effects_section";
+const EVENT_SYSTEM_TOOL: &str = "event_system_section";
+const INPUT_MODULE_TOOL: &str = "standalone_input_module_section";
+const PHYSICS_RAYCASTER_TOOL: &str = "physics_raycaster_section";
+const GRAPHIC_RAYCASTER_TOOL: &str = "graphic_raycaster_section";
+const EVENT_TRIGGER_TOOL: &str = "event_trigger_section";
 const HALO_TOOL: &str = "halo_section";
 const LENS_FLARE_TOOL: &str = "lens_flare_section";
 const LINE_TOOL: &str = "line_renderer_section";
@@ -88,7 +93,7 @@ const ASSET_TOOL: &str = "asset_section";
 const CONSOLE_TOOL: &str = "console_view";
 const CATALOG_TOOL: &str = "object_catalog_view";
 
-pub(crate) const TOOL_ROLES: [ToolRole; 23] = [
+pub(crate) const TOOL_ROLES: [ToolRole; 28] = [
     ToolRole {
         role: HIERARCHY_TOOL,
         title: "Иерархия",
@@ -199,6 +204,41 @@ pub(crate) const TOOL_ROLES: [ToolRole; 23] = [
         title: "Инспектор · Visual Effect",
         panel: "section",
         context: "project_session.visual_effect",
+        kind: ToolKind::Section,
+    },
+    ToolRole {
+        role: EVENT_SYSTEM_TOOL,
+        title: "Инспектор · Event System",
+        panel: "section",
+        context: "project_session.event_system",
+        kind: ToolKind::Section,
+    },
+    ToolRole {
+        role: INPUT_MODULE_TOOL,
+        title: "Инспектор · Standalone Input Module",
+        panel: "section",
+        context: "project_session.standalone_input_module",
+        kind: ToolKind::Section,
+    },
+    ToolRole {
+        role: PHYSICS_RAYCASTER_TOOL,
+        title: "Инспектор · Physics Raycaster",
+        panel: "section",
+        context: "project_session.physics_raycaster",
+        kind: ToolKind::Section,
+    },
+    ToolRole {
+        role: GRAPHIC_RAYCASTER_TOOL,
+        title: "Инспектор · Graphic Raycaster",
+        panel: "section",
+        context: "project_session.graphic_raycaster",
+        kind: ToolKind::Section,
+    },
+    ToolRole {
+        role: EVENT_TRIGGER_TOOL,
+        title: "Инспектор · Event Trigger",
+        panel: "section",
+        context: "project_session.event_trigger",
         kind: ToolKind::Section,
     },
     ToolRole {
@@ -721,7 +761,7 @@ fn draw_sections(ui: &mut egui::Ui) {
     }
 }
 
-const SECTIONS: [&str; 18] = [
+const SECTIONS: [&str; 23] = [
     PREFAB_TOOL,
     CAMERA_TOOL,
     LIGHT_TOOL,
@@ -734,6 +774,11 @@ const SECTIONS: [&str; 18] = [
     TRAIL_TOOL,
     PROJECTOR_TOOL,
     VISUAL_EFFECT_TOOL,
+    EVENT_SYSTEM_TOOL,
+    INPUT_MODULE_TOOL,
+    PHYSICS_RAYCASTER_TOOL,
+    GRAPHIC_RAYCASTER_TOOL,
+    EVENT_TRIGGER_TOOL,
     ANIMATOR_TOOL,
     COLLIDER_TOOL,
     RIGIDBODY_TOOL,
@@ -752,6 +797,31 @@ fn section_shared(project: &axiom_project::Project, role: &str, ids: &[u32]) -> 
         // Each object's own components are shown (the primary one's).
         AUDIO_EFFECTS_TOOL => all(&|id| project.audio_effects.components.contains_key(&id)),
         PARTICLES_TOOL => all(&|id| project.particles.components.contains_key(&id)),
+        EVENT_SYSTEM_TOOL => all(&|id| {
+            project
+                .events
+                .has(id, axiom_project::EventComponentKind::EventSystem)
+        }),
+        INPUT_MODULE_TOOL => all(&|id| {
+            project
+                .events
+                .has(id, axiom_project::EventComponentKind::InputModule)
+        }),
+        PHYSICS_RAYCASTER_TOOL => all(&|id| {
+            project
+                .events
+                .has(id, axiom_project::EventComponentKind::PhysicsRaycaster)
+        }),
+        GRAPHIC_RAYCASTER_TOOL => all(&|id| {
+            project
+                .events
+                .has(id, axiom_project::EventComponentKind::GraphicRaycaster)
+        }),
+        EVENT_TRIGGER_TOOL => all(&|id| {
+            project
+                .events
+                .has(id, axiom_project::EventComponentKind::Trigger)
+        }),
         HALO_TOOL => all(&|id| project.effects.has(id, axiom_project::EffectKind::Halo)),
         LENS_FLARE_TOOL => all(&|id| {
             project
@@ -3531,6 +3601,186 @@ mod tests {
         tool_event(HALO_TOOL, "section", format!("remove/{id}"), Value::Null);
         assert!(panels.apply(engine));
         assert!(!effects(engine).has(id, EffectKind::Halo));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The Events category with real modules: Add Component lists the five
+    /// event plugins, they follow Unity's rules (one Event System, a
+    /// camera for the Physics Raycaster) and their sections edit them.
+    #[test]
+    fn wasm_tools_add_edit_and_remove_event_components() {
+        use crate::object_catalog::ObjectType;
+        use axiom_project::EventComponentKind;
+        let Some(source) = std::env::var_os("AXIOM_TEST_PLUGINS") else {
+            eprintln!("skipped: AXIOM_TEST_PLUGINS not set");
+            return;
+        };
+        let source = std::path::PathBuf::from(source);
+        let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let root = std::env::temp_dir().join(format!("axiom-events-e2e-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("contracts")).unwrap();
+        for entry in std::fs::read_dir(repo.join("contracts")).unwrap() {
+            let path = entry.unwrap().path();
+            std::fs::copy(
+                &path,
+                root.join("contracts").join(path.file_name().unwrap()),
+            )
+            .unwrap();
+        }
+        for id in [
+            "event_system",
+            "standalone_input_module",
+            "physics_raycaster",
+            "graphic_raycaster",
+            "event_trigger",
+        ] {
+            let plugin = root.join("plugins").join(id);
+            std::fs::create_dir_all(&plugin).unwrap();
+            for file in ["axiom-plugin.json", "plugin.wasm"] {
+                std::fs::copy(source.join(id).join(file), plugin.join(file)).unwrap();
+            }
+            axiom_wasm::approve(&root.join("plugins"), id).unwrap();
+        }
+        let mut app = crate::shell::build_with_wasm_plugins(
+            &root,
+            Vec::new(),
+            Vec::new(),
+            None,
+            Some(&root.join("plugins")),
+        )
+        .unwrap();
+        let engine = app.engine_mut();
+        let session = engine.services_mut().get_mut::<ProjectSession>().unwrap();
+        let button = session.add_cube().unwrap();
+        session.request_add_object(None);
+        let request = session.take_add_request().unwrap();
+        let camera = session.add_object(request, ObjectType::Camera).unwrap();
+        session.select(Some(button)).unwrap();
+        let name = session
+            .project()
+            .scene
+            .nodes
+            .iter()
+            .find(|node| node.id == button)
+            .unwrap()
+            .name
+            .clone();
+        let mut panels = WasmPanels::default();
+        panels.refresh(engine);
+        let entries: Vec<_> = component_entries()
+            .into_iter()
+            .filter(|(_, _, group)| group == "События")
+            .collect();
+        let entry = |title: &str| {
+            entries
+                .iter()
+                .find(|(_, entry, _)| entry.label == title)
+                .unwrap_or_else(|| panic!("{title}"))
+                .clone()
+        };
+        assert_eq!(entries.len(), 5);
+        // A Physics Raycaster needs a camera: refused on the cube.
+        let (namespace, raycaster, _) = entry("Physics Raycaster");
+        run_component_entry(&namespace, &raycaster);
+        panels.apply(engine);
+        assert!(panels.status.is_some(), "no camera on the cube");
+        panels.status = None;
+        for title in [
+            "Standalone Input Module",
+            "Graphic Raycaster",
+            "Event Trigger",
+        ] {
+            let (namespace, item, _) = entry(title);
+            run_component_entry(&namespace, &item);
+            assert!(panels.apply(engine));
+            assert_eq!(panels.status, None, "{title}");
+        }
+        let events = |engine: &axiom_core::Engine| {
+            engine
+                .services()
+                .get::<ProjectSession>()
+                .unwrap()
+                .project()
+                .events
+                .clone()
+        };
+        // The input module brought the Event System along.
+        assert_eq!(events(engine).kinds(button).len(), 5 - 1);
+        engine
+            .services_mut()
+            .get_mut::<ProjectSession>()
+            .unwrap()
+            .select(Some(camera))
+            .unwrap();
+        run_component_entry(&namespace, &raycaster);
+        assert!(panels.apply(engine));
+        assert_eq!(panels.status, None);
+        assert!(events(engine).has(camera, EventComponentKind::PhysicsRaycaster));
+        engine
+            .services_mut()
+            .get_mut::<ProjectSession>()
+            .unwrap()
+            .select(Some(button))
+            .unwrap();
+        panels.refresh(engine);
+        for role in [
+            EVENT_SYSTEM_TOOL,
+            INPUT_MODULE_TOOL,
+            GRAPHIC_RAYCASTER_TOOL,
+            EVENT_TRIGGER_TOOL,
+        ] {
+            let state = tools();
+            let state = state.borrow();
+            let active = &state.active[role];
+            assert_eq!(active.subject, Some(button), "{role}");
+            assert!(active.tree.is_ok(), "{role}: {:?}", active.tree);
+        }
+        tool_event(
+            EVENT_TRIGGER_TOOL,
+            "section",
+            format!("entry_add/{button}"),
+            json!("PointerClick"),
+        );
+        tool_event(
+            EVENT_SYSTEM_TOOL,
+            "section",
+            format!("first_selected/{button}"),
+            json!(format!("{name} #{button}")),
+        );
+        tool_event(
+            INPUT_MODULE_TOOL,
+            "section",
+            format!("cancel/{button}"),
+            json!("jump"),
+        );
+        tool_event(
+            GRAPHIC_RAYCASTER_TOOL,
+            "section",
+            format!("blocking/{button}"),
+            json!("Коллайдеры"),
+        );
+        assert!(panels.apply(engine));
+        assert_eq!(panels.status, None);
+        let current = events(engine);
+        assert_eq!(
+            current.triggers[&button].entries[0].argument,
+            "on_pointer_click"
+        );
+        assert_eq!(current.event_systems[&button].first_selected, Some(button));
+        assert_eq!(current.input_modules[&button].cancel, "jump");
+        assert_eq!(
+            current.graphic_raycasters[&button].blocking,
+            axiom_game::events::Blocking::ThreeD
+        );
+        tool_event(
+            EVENT_TRIGGER_TOOL,
+            "section",
+            format!("remove/{button}"),
+            Value::Null,
+        );
+        assert!(panels.apply(engine));
+        assert!(!events(engine).has(button, EventComponentKind::Trigger));
         let _ = std::fs::remove_dir_all(&root);
     }
 

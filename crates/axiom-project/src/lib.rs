@@ -9,6 +9,7 @@ mod clipboard;
 mod colliders;
 mod deletion;
 mod effects;
+mod events;
 mod lighting;
 mod lights;
 mod materials;
@@ -28,6 +29,10 @@ pub use audio_effects::{
 pub use axiom_game::effects::{
     Blend as EffectBlend, EffectComponents, EffectKind, HaloSettings, LensFlareSettings,
     LineSettings, ProjectorSettings, TrailSettings, VisualEffectSettings,
+};
+pub use axiom_game::events::{
+    EventComponentKind, EventComponents, EventKind, EventSystemSettings, EventTriggerSettings,
+    InputModuleSettings, TriggerAction, TriggerEntry,
 };
 pub use axiom_input::keys::KEY_NAMES;
 pub use cameras::{CameraRig, CameraSettings};
@@ -147,6 +152,10 @@ pub struct Project {
     /// components by object.
     #[serde(default, skip_serializing_if = "EffectComponents::is_empty")]
     pub effects: EffectComponents,
+    /// Event System, Standalone Input Module, Physics/Graphic Raycasters
+    /// and Event Triggers by object.
+    #[serde(default, skip_serializing_if = "EventComponents::is_empty")]
+    pub events: EventComponents,
     #[serde(default, skip_serializing_if = "Animators::is_empty")]
     pub animators: Animators,
     /// Prefab instance roots and their `.aprefab` files.
@@ -240,6 +249,7 @@ impl Project {
             audio_effects: AudioEffects::default(),
             particles: Particles::default(),
             effects: EffectComponents::default(),
+            events: EventComponents::default(),
             animators: Animators::default(),
             prefabs: BTreeMap::new(),
             scripts: BTreeMap::new(),
@@ -315,6 +325,10 @@ impl Project {
         self.particles.validate(self)?;
         self.effects
             .validate(|id| self.scene.nodes.iter().any(|node| node.id == id))?;
+        self.events.validate(
+            |id| self.scene.nodes.iter().any(|node| node.id == id),
+            |id| self.cameras.components.contains_key(&id),
+        )?;
         self.animators.validate(self)?;
         self.validate_prefab_links()?;
         if self
@@ -441,6 +455,17 @@ impl Project {
                     setup.set_animators(&self.animators.components, &clips)?;
                 }
                 setup.set_behaviors(&sources)?;
+                if !self.events.is_empty() {
+                    setup.set_events(
+                        self.events.clone(),
+                        self.cameras
+                            .components
+                            .iter()
+                            .map(|(&id, camera)| (id, camera.fov_degrees))
+                            .collect(),
+                        self.graphic_bounds(root)?,
+                    )?;
+                }
                 configure(setup)?;
                 // Additional assets declared by trusted game code still
                 // have to resolve under the project root before Start hooks.
@@ -676,6 +701,7 @@ mod tests {
             audio_effects: AudioEffects::default(),
             particles: Particles::default(),
             effects: EffectComponents::default(),
+            events: EventComponents::default(),
             animators: Animators::default(),
             prefabs: BTreeMap::new(),
             scripts: BTreeMap::new(),

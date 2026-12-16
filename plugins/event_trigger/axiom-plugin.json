@@ -1,0 +1,18 @@
+{
+  "abi": 1,
+  "id": "event_trigger",
+  "name": "Event Trigger (WASM)",
+  "version": "0.1.0",
+  "description": "Unity's Event Trigger: the object's events (pointer, drag, scroll, selection, navigation), each calling a script function (ctx, event) or playing a sound, particles or an animation, destroying or selecting a target object. Adds it from Add Component › События.",
+  "module": "plugin.wasm",
+  "role": {
+    "name": "event_trigger_section",
+    "revision": 1
+  },
+  "capabilities": [
+    "call:project_session.event_trigger",
+    "call:project_session.set_event_component",
+    "call:project_session.add_event_component",
+    "call:project_session.remove_event_component"
+  ]
+}

@@ -485,6 +485,62 @@ impl ProjectSession {
         self.publish(candidate, false)
     }
 
+    /// Replace the settings of an object's event component (Event System,
+    /// Standalone Input Module, Physics/Graphic Raycaster, Event Trigger).
+    pub fn set_event_component(
+        &mut self,
+        id: u32,
+        kind: axiom_project::EventComponentKind,
+        settings: serde_json::Value,
+    ) -> Result<()> {
+        if !self.project.events.has(id, kind) {
+            return Err(Error(format!("the object has no {}", kind.title())));
+        }
+        let candidate = self.project.stage_event(id, kind, Some(Some(settings)))?;
+        if candidate.events == self.project.events {
+            return Ok(());
+        }
+        self.publish(candidate, false)
+    }
+
+    /// Add an event component with its defaults to each object, as one
+    /// undo step. Like Unity, a Standalone Input Module brings the Event
+    /// System it needs.
+    pub fn add_event_component(
+        &mut self,
+        ids: &[u32],
+        kind: axiom_project::EventComponentKind,
+    ) -> Result<()> {
+        use axiom_project::EventComponentKind;
+        if ids.is_empty() || ids.len() > 64 {
+            return Err(Error(format!("select objects for the {}", kind.title())));
+        }
+        let mut candidate = self.project.clone();
+        for &id in ids {
+            if candidate.events.has(id, kind) {
+                return Err(Error(format!("the object already has a {}", kind.title())));
+            }
+            if kind == EventComponentKind::InputModule
+                && !candidate.events.has(id, EventComponentKind::EventSystem)
+            {
+                candidate =
+                    candidate.stage_event(id, EventComponentKind::EventSystem, Some(None))?;
+            }
+            candidate = candidate.stage_event(id, kind, Some(None))?;
+        }
+        self.publish(candidate, false)
+    }
+
+    /// Remove an object's event component.
+    pub fn remove_event_component(
+        &mut self,
+        id: u32,
+        kind: axiom_project::EventComponentKind,
+    ) -> Result<()> {
+        let candidate = self.project.stage_event(id, kind, None)?;
+        self.publish(candidate, false)
+    }
+
     /// Add (Some), replace or remove (None) an object's Particle System.
     pub fn set_particles(
         &mut self,
@@ -1235,6 +1291,23 @@ impl ProjectSession {
                     .particles
                     .components
                     .insert(id, axiom_project::ParticleSettings::default());
+                None
+            }
+            ObjectType::EventSystem => {
+                if let Some(other) = candidate.events.event_system() {
+                    return Err(Error(format!(
+                        "the scene already has an Event System (object {other})"
+                    )));
+                }
+                candidate.empty_nodes.insert(id);
+                candidate
+                    .events
+                    .event_systems
+                    .insert(id, axiom_project::EventSystemSettings::default());
+                candidate
+                    .events
+                    .input_modules
+                    .insert(id, axiom_project::InputModuleSettings::default());
                 None
             }
             ObjectType::Audio => {
@@ -2876,6 +2949,22 @@ mod tests {
         let root = Temp::new();
         let mut session = ProjectSession::new(&root.0).unwrap();
         let request = crate::object_catalog::AddRequest {
+            parent: None,
+            generation: session.document_generation(),
+        };
+        let events = session
+            .add_object(request, ObjectType::EventSystem)
+            .unwrap();
+        assert_eq!(session.project().events.kinds(events).len(), 2);
+        let again = AddRequest {
+            parent: None,
+            generation: session.document_generation(),
+        };
+        assert!(
+            session.add_object(again, ObjectType::EventSystem).is_err(),
+            "one per scene"
+        );
+        let request = AddRequest {
             parent: None,
             generation: session.document_generation(),
         };

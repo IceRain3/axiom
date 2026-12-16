@@ -91,6 +91,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "event_system"
+version = "0.1.0"
+dependencies = [
+ "axiom-plugin-sdk",
+]
+
+[[package]]
+name = "event_trigger"
+version = "0.1.0"
+dependencies = [
+ "axiom-plugin-sdk",
+]
+
+[[package]]
+name = "graphic_raycaster"
+version = "0.1.0"
+dependencies = [
+ "axiom-plugin-sdk",
+]
+
+[[package]]
 name = "halo_basic"
 version = "0.1.0"
 dependencies = [
@@ -177,6 +198,13 @@ version = "0.1.0"
 dependencies = [
  "axiom-plugin-sdk",
  "serde",
+]
+
+[[package]]
+name = "physics_raycaster"
+version = "0.1.0"
+dependencies = [
+ "axiom-plugin-sdk",
 ]
 
 [[package]]
@@ -293,6 +321,13 @@ dependencies = [
  "serde",
  "serde_core",
  "zmij",
+]
+
+[[package]]
+name = "standalone_input_module"
+version = "0.1.0"
+dependencies = [
+ "axiom-plugin-sdk",
 ]
 
 [[package]]

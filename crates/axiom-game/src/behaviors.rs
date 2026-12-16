@@ -156,6 +156,64 @@ struct Hooks {
     exit: bool,
 }
 
+/// A script function called for an event: an `on_<event>(ctx, event)`
+/// hook or an Event Trigger's `function(ctx, event)`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ScriptCall {
+    pub node: u32,
+    pub function: String,
+    pub event: crate::events::EventData,
+}
+
+/// This step's event calls and event-system status.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ScriptEvents<'a> {
+    pub calls: &'a [ScriptCall],
+    pub status: EventStatus,
+}
+
+/// What scripts see of the event system: `ctx.hovered`, `ctx.selected`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct EventStatus {
+    pub hovered: Option<u32>,
+    pub selected: Option<u32>,
+}
+
+fn event_map(event: &crate::events::EventData) -> Map {
+    let mut map = Map::new();
+    let id = |node: Option<u32>| Dynamic::from(node.map_or(-1, |node| node as INT));
+    map.insert(
+        "kind".into(),
+        Dynamic::from(ImmutableString::from(event.kind.name())),
+    );
+    map.insert("button".into(), Dynamic::from(event.button as INT));
+    map.insert("x".into(), Dynamic::from(event.position[0]));
+    map.insert("y".into(), Dynamic::from(event.position[1]));
+    map.insert("dx".into(), Dynamic::from(event.delta[0]));
+    map.insert("dy".into(), Dynamic::from(event.delta[1]));
+    map.insert("scroll".into(), Dynamic::from(event.scroll));
+    map.insert("distance".into(), Dynamic::from(event.distance));
+    map.insert(
+        "point".into(),
+        event.point.map_or(Dynamic::UNIT, |point| {
+            Dynamic::from(point.iter().copied().map(Dynamic::from).collect::<Array>())
+        }),
+    );
+    map.insert("other".into(), id(event.other));
+    map.insert("move_x".into(), Dynamic::from(event.direction[0] as INT));
+    map.insert("move_y".into(), Dynamic::from(event.direction[1] as INT));
+    map
+}
+
+/// Two-parameter functions of a script (event handlers).
+fn handlers(ast: &AST) -> std::collections::BTreeSet<String> {
+    ast.iter_functions()
+        .filter(|function| function.params.len() == 2)
+        .map(|function| function.name.to_string())
+        .take(256)
+        .collect()
+}
+
 fn compile(engine: &Engine, source: &str) -> Result<(AST, Hooks)> {
     if source.len() > MAX_SOURCE_BYTES {
         return Err(Error("script exceeds source byte limit".into()));
@@ -191,6 +249,8 @@ pub(crate) struct Instance {
     path: String,
     ast: AST,
     hooks: Hooks,
+    /// Functions taking (ctx, event).
+    handlers: std::collections::BTreeSet<String>,
     started: bool,
     authored: Mat4,
     pose: Mat4,
@@ -213,6 +273,8 @@ pub(crate) struct Behaviors {
     /// active state then.
     input_tick: Option<u64>,
     input_active: Vec<bool>,
+    /// `ctx.select` of the last step: select an object or nothing.
+    select_request: Option<Option<u32>>,
 }
 
 /// Most touching pairs tracked for scripts.
@@ -239,6 +301,7 @@ impl Behaviors {
             instances.push(Instance {
                 node: source.node,
                 path: source.path.clone(),
+                handlers: handlers(&ast),
                 ast,
                 hooks,
                 started: false,
@@ -265,7 +328,20 @@ impl Behaviors {
             })?,
             input_tick: None,
             input_active: Vec::new(),
+            select_request: None,
         })
+    }
+
+    /// Whether the script on `node` has `function(ctx, event)`.
+    pub(crate) fn has_handler(&self, node: u32, function: &str) -> bool {
+        self.instances
+            .iter()
+            .any(|instance| instance.node == node && instance.handlers.contains(function))
+    }
+
+    /// A selection asked for with `ctx.select` in the last step.
+    pub(crate) fn take_select(&mut self) -> Option<Option<u32>> {
+        self.select_request.take()
     }
 
     /// Script output since the last call.
@@ -356,7 +432,9 @@ impl Behaviors {
         animation: Option<&RuntimePose>,
         input: Vec2,
         actions: Option<&axiom_input::InputState>,
+        events: ScriptEvents<'_>,
     ) -> Result<()> {
+        let ScriptEvents { calls, status } = events;
         // Action values and this tick's press/release edges, shared by
         // every script.
         // A frame samples input once but may run zero or several fixed
@@ -497,6 +575,10 @@ impl Behaviors {
             ctx.insert("released".into(), Dynamic::from(released.clone()));
             ctx.insert("entered".into(), Dynamic::from(entered.clone()));
             ctx.insert("exited".into(), Dynamic::from(exited.clone()));
+            let id = |node: Option<u32>| Dynamic::from(node.map_or(-1, |node| node as INT));
+            ctx.insert("hovered".into(), id(status.hovered));
+            ctx.insert("selected".into(), id(status.selected));
+            ctx.insert("select".into(), Dynamic::from(-2 as INT));
             if !instance.started && instance.hooks.start {
                 ctx = call(&self.engine, instance, "start", (ctx,))?;
             }
@@ -508,6 +590,16 @@ impl Behaviors {
             if instance.hooks.exit {
                 for other in exited {
                     ctx = call(&self.engine, instance, "on_exit", (ctx, other))?;
+                }
+            }
+            for event in calls.iter().filter(|call| call.node == instance.node) {
+                if instance.handlers.contains(&event.function) {
+                    ctx = call(
+                        &self.engine,
+                        instance,
+                        &event.function,
+                        (ctx, event_map(&event.event)),
+                    )?;
                 }
             }
             ctx = call(&self.engine, instance, "update", (ctx,))?;
@@ -549,6 +641,20 @@ impl Behaviors {
                     })? as u32,
             };
             let stop_animation = flag("stop_animation")?;
+            match ctx.get("select") {
+                None => {}
+                Some(value) => match value.clone().try_cast::<INT>() {
+                    Some(-2) => {}
+                    Some(-1) => self.select_request = Some(None),
+                    Some(id) => {
+                        let id = u32::try_from(id).map_err(|_| {
+                            Error("script select must be an object id or -1".into())
+                        })?;
+                        self.select_request = Some(Some(id));
+                    }
+                    None => return Err(Error("script select must be an object id or -1".into())),
+                },
+            }
             let play_animation = match ctx.get("play_animation") {
                 None => String::new(),
                 Some(value) => value

@@ -363,6 +363,8 @@ struct Viewport {
     effect_clock: Instant,
     /// Objects with effect components: world matrix and marker icon.
     effect_markers: Vec<(u32, Mat4, &'static str)>,
+    /// The pointer over the Game tab this frame (Event System input).
+    game_pointer: axiom_game::events::PointerInput,
     /// Profiler: start of the last frame, the last simulation step
     /// (milliseconds, ticks) and the last view's render statistics.
     frame_clock: Option<Instant>,
@@ -485,6 +487,7 @@ impl Viewport {
             effect_restarts: 0,
             effect_clock: Instant::now(),
             effect_markers: Vec::new(),
+            game_pointer: Default::default(),
             frame_clock: None,
             last_game: (0.0, 0),
             last_stats: Default::default(),
@@ -868,6 +871,10 @@ impl Viewport {
         if std::mem::take(&mut self.reset) {
             preview.runtime.reset()?;
         }
+        // The Game tab reports the pointer while it is drawn; otherwise the
+        // pointer is away.
+        let pointer = std::mem::take(&mut self.game_pointer);
+        preview.runtime.set_pointer(pointer);
         // Held keys are reported by the focused Game tab every frame.
         let mut controls = std::mem::take(&mut self.controls);
         controls.resize(preview.slots.len(), false);
@@ -1116,6 +1123,39 @@ impl Viewport {
         }
         if response.has_focus() && ui.input(|input| input.key_pressed(egui::Key::Escape)) {
             response.surrender_focus();
+        }
+        // The mouse over the view, in its pixels, for the Event System.
+        if let Some(preview) = &self.preview {
+            let ppp = ui.ctx().pixels_per_point();
+            let rect = response.rect;
+            let camera = preview.camera;
+            let buttons = [
+                egui::PointerButton::Primary,
+                egui::PointerButton::Secondary,
+                egui::PointerButton::Middle,
+            ];
+            self.game_pointer = ui.input(|input| {
+                let at = input.pointer.latest_pos().unwrap_or(rect.min);
+                axiom_game::events::PointerInput {
+                    position: [(at.x - rect.left()) * ppp, (at.y - rect.top()) * ppp],
+                    size: [rect.width() * ppp, rect.height() * ppp],
+                    inside: response.hovered(),
+                    buttons: buttons.map(|button| input.pointer.button_down(button)),
+                    pressed: buttons.map(|button| input.pointer.button_pressed(button)),
+                    released: buttons.map(|button| input.pointer.button_released(button)),
+                    // egui scrolls 50 points per wheel line.
+                    scroll: if response.hovered() {
+                        input.raw_scroll_delta.y / 50.0
+                    } else {
+                        0.0
+                    },
+                    camera: Some(axiom_game::events::ViewCamera {
+                        eye: camera.eye,
+                        target: camera.target,
+                        fov_degrees: camera.fov_degrees,
+                    }),
+                }
+            });
         }
         let active = response.has_focus() && ui.input(|input| input.focused);
         if let (true, Some(preview)) = (active, &self.preview) {

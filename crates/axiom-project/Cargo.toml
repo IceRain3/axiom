@@ -22,6 +22,7 @@ axiom-audio = { workspace = true, optional = true }
 axiom-input.workspace = true
 axiom-animation.workspace = true
 axiom-render.workspace = true
+glam = "0.29"
 serde.workspace = true
 serde_json.workspace = true
 
