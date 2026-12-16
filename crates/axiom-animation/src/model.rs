@@ -863,6 +863,9 @@ impl Clock {
 #[cfg(feature = "skin")]
 pub struct Deformer {
     inverse_binds: Vec<Mat4>,
+    /// Normalized influences as imported, and those used (limited by
+    /// [`Deformer::set_max_influences`]).
+    imported: Vec<Influence>,
     influences: Vec<Influence>,
     bind: Vec<axiom_assets::Vertex>,
     vertices: Vec<axiom_assets::Vertex>,
@@ -903,6 +906,7 @@ impl Deformer {
                 .collect(),
             matrices: vec![Mat4::IDENTITY; joints],
             normals: vec![Mat4::IDENTITY; joints],
+            imported: influences.clone(),
             influences,
             bind: bind.to_vec(),
             vertices: bind.to_vec(),
@@ -911,6 +915,48 @@ impl Deformer {
 
     pub fn joint_count(&self) -> usize {
         self.inverse_binds.len()
+    }
+
+    /// Use at most `count` (1..=4) bones per vertex, the strongest ones,
+    /// renormalized (Unity's Skinned Mesh Renderer quality).
+    pub fn set_max_influences(&mut self, count: usize) {
+        let count = count.clamp(1, 4);
+        for (target, source) in self.influences.iter_mut().zip(&self.imported) {
+            let mut order = [0usize, 1, 2, 3];
+            order.sort_by(|a, b| source.weights[*b].total_cmp(&source.weights[*a]));
+            let mut limited = Influence {
+                joints: source.joints,
+                weights: [0.0; 4],
+            };
+            for &slot in &order[..count] {
+                limited.weights[slot] = source.weights[slot];
+            }
+            let total: f32 = limited.weights.iter().sum();
+            if total > 1e-6 {
+                for weight in &mut limited.weights {
+                    *weight /= total;
+                }
+                *target = limited;
+            } else {
+                *target = *source;
+            }
+        }
+    }
+
+    /// Box around the bind pose in the mesh's space: (min, max).
+    pub fn bind_bounds(&self) -> (Vec3, Vec3) {
+        let mut min = Vec3::splat(f32::INFINITY);
+        let mut max = Vec3::splat(f32::NEG_INFINITY);
+        for vertex in &self.bind {
+            let position = Vec3::from_array(vertex.position);
+            min = min.min(position);
+            max = max.max(position);
+        }
+        if min.is_finite() && max.is_finite() {
+            (min, max)
+        } else {
+            (Vec3::ZERO, Vec3::ZERO)
+        }
     }
 
     pub fn vertices(&self) -> &[axiom_assets::Vertex] {
@@ -1313,5 +1359,41 @@ mod tests {
         );
         assert!(!deformer.deform(mesh, &worlds(&pose)[..1]), "joint count");
         assert!(Deformer::new(&skin, &bind[..1]).is_err());
+        let (min, max) = deformer.bind_bounds();
+        assert_eq!((min.x, max.x), (0.5, 2.0));
+    }
+
+    #[cfg(feature = "skin")]
+    #[test]
+    fn fewer_bones_per_vertex_keep_the_strongest() {
+        use axiom_assets::Vertex;
+        let skin = ModelSkin {
+            version: 1,
+            joints: vec!["A".into(), "B".into()],
+            inverse_binds: vec![Mat4::IDENTITY.to_cols_array(); 2],
+            influences: vec![Influence {
+                joints: [0, 1, 0, 0],
+                weights: [0.25, 0.75, 0.0, 0.0],
+            }],
+        };
+        let bind = [Vertex {
+            position: [0.0; 3],
+            normal: [0.0, 1.0, 0.0],
+            uv: [0.0; 2],
+        }];
+        let mut deformer = Deformer::new(&skin, &bind).unwrap();
+        // Bone B moved up by 4: blended 3, alone 4.
+        let worlds = [Mat4::IDENTITY, Mat4::from_translation(Vec3::Y * 4.0)];
+        assert!(deformer.deform(Mat4::IDENTITY, &worlds));
+        assert!((deformer.vertices()[0].position[1] - 3.0).abs() < 1e-5);
+        deformer.set_max_influences(1);
+        assert!(deformer.deform(Mat4::IDENTITY, &worlds));
+        assert!((deformer.vertices()[0].position[1] - 4.0).abs() < 1e-5);
+        deformer.set_max_influences(4);
+        assert!(deformer.deform(Mat4::IDENTITY, &worlds));
+        assert!(
+            (deformer.vertices()[0].position[1] - 3.0).abs() < 1e-5,
+            "restored"
+        );
     }
 }

@@ -87,6 +87,12 @@ const GRID_GROUP_TOOL: &str = "grid_layout_group_section";
 const LAYOUT_ELEMENT_TOOL: &str = "layout_element_section";
 const CONTENT_FITTER_TOOL: &str = "content_size_fitter_section";
 const ASPECT_FITTER_TOOL: &str = "aspect_ratio_fitter_section";
+const MESH_FILTER_TOOL: &str = "mesh_filter_section";
+const MESH_RENDERER_TOOL: &str = "mesh_renderer_section";
+const SKINNED_RENDERER_TOOL: &str = "skinned_mesh_renderer_section";
+const NAV_AGENT_TOOL: &str = "nav_mesh_agent_section";
+const NAV_OBSTACLE_TOOL: &str = "nav_mesh_obstacle_section";
+const OFF_MESH_LINK_TOOL: &str = "off_mesh_link_section";
 const HALO_TOOL: &str = "halo_section";
 const LENS_FLARE_TOOL: &str = "lens_flare_section";
 const LINE_TOOL: &str = "line_renderer_section";
@@ -105,7 +111,7 @@ const ASSET_TOOL: &str = "asset_section";
 const CONSOLE_TOOL: &str = "console_view";
 const CATALOG_TOOL: &str = "object_catalog_view";
 
-pub(crate) const TOOL_ROLES: [ToolRole; 40] = [
+pub(crate) const TOOL_ROLES: [ToolRole; 46] = [
     ToolRole {
         role: HIERARCHY_TOOL,
         title: "Иерархия",
@@ -335,6 +341,48 @@ pub(crate) const TOOL_ROLES: [ToolRole; 40] = [
         title: "Инспектор · Aspect Ratio Fitter",
         panel: "section",
         context: "project_session.aspect_ratio_fitter",
+        kind: ToolKind::Section,
+    },
+    ToolRole {
+        role: MESH_FILTER_TOOL,
+        title: "Инспектор · Mesh Filter",
+        panel: "section",
+        context: "project_session.mesh_filter",
+        kind: ToolKind::Section,
+    },
+    ToolRole {
+        role: MESH_RENDERER_TOOL,
+        title: "Инспектор · Mesh Renderer",
+        panel: "section",
+        context: "project_session.mesh_renderer",
+        kind: ToolKind::Section,
+    },
+    ToolRole {
+        role: SKINNED_RENDERER_TOOL,
+        title: "Инспектор · Skinned Mesh Renderer",
+        panel: "section",
+        context: "project_session.skinned_mesh_renderer",
+        kind: ToolKind::Section,
+    },
+    ToolRole {
+        role: NAV_AGENT_TOOL,
+        title: "Инспектор · NavMesh Agent",
+        panel: "section",
+        context: "project_session.nav_mesh_agent",
+        kind: ToolKind::Section,
+    },
+    ToolRole {
+        role: NAV_OBSTACLE_TOOL,
+        title: "Инспектор · NavMesh Obstacle",
+        panel: "section",
+        context: "project_session.nav_mesh_obstacle",
+        kind: ToolKind::Section,
+    },
+    ToolRole {
+        role: OFF_MESH_LINK_TOOL,
+        title: "Инспектор · Off Mesh Link",
+        panel: "section",
+        context: "project_session.off_mesh_link",
         kind: ToolKind::Section,
     },
     ToolRole {
@@ -857,7 +905,10 @@ fn draw_sections(ui: &mut egui::Ui) {
     }
 }
 
-const SECTIONS: [&str; 35] = [
+const SECTIONS: [&str; 41] = [
+    MESH_FILTER_TOOL,
+    MESH_RENDERER_TOOL,
+    SKINNED_RENDERER_TOOL,
     RECT_TRANSFORM_TOOL,
     CANVAS_TOOL,
     CANVAS_SCALER_TOOL,
@@ -868,6 +919,9 @@ const SECTIONS: [&str; 35] = [
     LAYOUT_ELEMENT_TOOL,
     CONTENT_FITTER_TOOL,
     ASPECT_FITTER_TOOL,
+    NAV_AGENT_TOOL,
+    NAV_OBSTACLE_TOOL,
+    OFF_MESH_LINK_TOOL,
     PREFAB_TOOL,
     CAMERA_TOOL,
     LIGHT_TOOL,
@@ -896,9 +950,28 @@ const SECTIONS: [&str; 35] = [
 ];
 
 /// Whether every selected object has the component a section edits.
-fn section_shared(project: &axiom_project::Project, role: &str, ids: &[u32]) -> bool {
+fn section_shared(session: &ProjectSession, role: &str, ids: &[u32]) -> bool {
+    let project = session.project();
     let all = |has: &dyn Fn(u32) -> bool| ids.iter().all(|&id| has(id));
     match role {
+        MESH_FILTER_TOOL => all(&|id| session.mesh_components(id).0),
+        MESH_RENDERER_TOOL => all(&|id| session.mesh_components(id).1),
+        SKINNED_RENDERER_TOOL => all(&|id| session.mesh_components(id).2),
+        NAV_AGENT_TOOL => all(&|id| {
+            project
+                .navigation
+                .has(id, axiom_project::NavComponentKind::NavMeshAgent)
+        }),
+        NAV_OBSTACLE_TOOL => all(&|id| {
+            project
+                .navigation
+                .has(id, axiom_project::NavComponentKind::NavMeshObstacle)
+        }),
+        OFF_MESH_LINK_TOOL => all(&|id| {
+            project
+                .navigation
+                .has(id, axiom_project::NavComponentKind::OffMeshLink)
+        }),
         CAMERA_TOOL => all(&|id| project.cameras.components.contains_key(&id)),
         LIGHT_TOOL => all(&|id| project.lights.components.contains_key(&id)),
         AUDIO_TOOL => all(&|id| project.audio.components.contains_key(&id)),
@@ -1150,7 +1223,7 @@ impl WasmPanels {
                     Some(_)
                         if selection.len() > 1
                             && !session.is_some_and(|session| {
-                                section_shared(session.project(), tool.role, &selection)
+                                section_shared(session, tool.role, &selection)
                             }) =>
                     {
                         continue
@@ -4283,6 +4356,191 @@ mod tests {
         );
         assert!(panels.apply(engine));
         assert!(!ui(engine).has(canvas, Kind::HorizontalLayoutGroup));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn wasm_tools_add_edit_and_remove_mesh_and_navigation_components() {
+        use axiom_project::NavComponentKind as Nav;
+        let Some(source) = std::env::var_os("AXIOM_TEST_PLUGINS") else {
+            eprintln!("skipped: AXIOM_TEST_PLUGINS not set");
+            return;
+        };
+        let source = std::path::PathBuf::from(source);
+        let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let root = std::env::temp_dir().join(format!("axiom-meshnav-e2e-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("contracts")).unwrap();
+        for entry in std::fs::read_dir(repo.join("contracts")).unwrap() {
+            let path = entry.unwrap().path();
+            std::fs::copy(
+                &path,
+                root.join("contracts").join(path.file_name().unwrap()),
+            )
+            .unwrap();
+        }
+        for id in [
+            "mesh_filter",
+            "mesh_renderer",
+            "skinned_mesh_renderer",
+            "nav_mesh_agent",
+            "nav_mesh_obstacle",
+            "off_mesh_link",
+        ] {
+            let plugin = root.join("plugins").join(id);
+            std::fs::create_dir_all(&plugin).unwrap();
+            for file in ["axiom-plugin.json", "plugin.wasm"] {
+                std::fs::copy(source.join(id).join(file), plugin.join(file)).unwrap();
+            }
+            axiom_wasm::approve(&root.join("plugins"), id).unwrap();
+        }
+        let mut app = crate::shell::build_with_wasm_plugins(
+            &root,
+            Vec::new(),
+            Vec::new(),
+            None,
+            Some(&root.join("plugins")),
+        )
+        .unwrap();
+        let engine = app.engine_mut();
+        let session = engine.services_mut().get_mut::<ProjectSession>().unwrap();
+        let add = |session: &mut ProjectSession| {
+            let request = crate::object_catalog::AddRequest {
+                parent: None,
+                generation: session.document_generation(),
+            };
+            let kind = crate::object_catalog::ObjectType::parse("cube").unwrap();
+            session.add_object(request, kind).unwrap()
+        };
+        let cube = add(session);
+        let other = add(session);
+        session.select(Some(cube)).unwrap();
+        let mut panels = WasmPanels::default();
+        panels.refresh(engine);
+        let entries: Vec<_> = component_entries();
+        let entry = |group: &str, title: &str| {
+            entries
+                .iter()
+                .find(|(_, entry, found)| entry.label == title && found == group)
+                .unwrap_or_else(|| panic!("{group} {title}"))
+                .clone()
+        };
+        let state = |engine: &axiom_core::Engine| {
+            engine
+                .services()
+                .get::<ProjectSession>()
+                .unwrap()
+                .project()
+                .clone()
+        };
+        // A cube has a Mesh Filter and a Mesh Renderer.
+        for role in [MESH_FILTER_TOOL, MESH_RENDERER_TOOL] {
+            let tools = tools();
+            let tools = tools.borrow();
+            let active = &tools.active[role];
+            assert_eq!(active.subject, Some(cube), "{role}");
+            assert!(active.tree.is_ok(), "{role}: {:?}", active.tree);
+        }
+        tool_event(
+            MESH_FILTER_TOOL,
+            "section",
+            format!("mesh/{cube}"),
+            json!("Sphere"),
+        );
+        tool_event(
+            MESH_RENDERER_TOOL,
+            "section",
+            format!("cast_shadows/{cube}"),
+            json!("Только тень"),
+        );
+        assert!(panels.apply(engine));
+        assert_eq!(panels.status, None);
+        let project = state(engine);
+        let node = project
+            .scene
+            .nodes
+            .iter()
+            .find(|node| node.id == cube)
+            .unwrap();
+        assert_eq!(node.asset.as_deref(), Some("__axiom_builtin__/sphere.json"));
+        assert_eq!(
+            project.meshes.renderers[&cube].cast_shadows,
+            axiom_project::ShadowCasting::ShadowsOnly
+        );
+        // Removing the renderer hides the mesh; adding it back shows it.
+        tool_event(
+            MESH_RENDERER_TOOL,
+            "section",
+            format!("remove/{cube}"),
+            Value::Null,
+        );
+        assert!(panels.apply(engine));
+        assert!(state(engine).meshes.without_renderer.contains(&cube));
+        let (namespace, renderer, _) = entry("Меш", "Mesh Renderer");
+        run_component_entry(&namespace, &renderer);
+        assert!(panels.apply(engine));
+        assert!(!state(engine).meshes.without_renderer.contains(&cube));
+        // A cube has no bones.
+        let (namespace, skinned, _) = entry("Меш", "Skinned Mesh Renderer");
+        run_component_entry(&namespace, &skinned);
+        panels.apply(engine);
+        assert!(panels
+            .status
+            .as_deref()
+            .is_some_and(|text| text.contains("bones")));
+        panels.status = None;
+        // Navigation: an agent following the other cube, an obstacle and
+        // a link between them.
+        let (namespace, agent, _) = entry("Навигация", "NavMesh Agent");
+        run_component_entry(&namespace, &agent);
+        let (namespace, link, _) = entry("Навигация", "Off Mesh Link");
+        run_component_entry(&namespace, &link);
+        assert!(panels.apply(engine));
+        assert_eq!(panels.status, None);
+        let (namespace, obstacle, _) = entry("Навигация", "NavMesh Obstacle");
+        run_component_entry(&namespace, &obstacle);
+        panels.apply(engine);
+        assert!(panels.status.is_some(), "an agent is not an obstacle");
+        panels.status = None;
+        panels.refresh(engine);
+        let label = format!("Cube {other} ({other})");
+        tool_event(
+            NAV_AGENT_TOOL,
+            "section",
+            format!("target/{cube}"),
+            json!(label),
+        );
+        tool_event(
+            NAV_AGENT_TOOL,
+            "section",
+            format!("speed/{cube}"),
+            json!(6.0),
+        );
+        tool_event(
+            OFF_MESH_LINK_TOOL,
+            "section",
+            format!("end/{cube}"),
+            json!(label),
+        );
+        assert!(panels.apply(engine));
+        assert_eq!(panels.status, None);
+        let project = state(engine);
+        let agent = project.navigation.agents[&cube];
+        assert_eq!((agent.target, agent.speed), (Some(other), 6.0));
+        assert!(
+            agent.base_offset > 0.4,
+            "the cube's bottom on the floor: {agent:?}"
+        );
+        assert_eq!(project.navigation.links[&cube].end, Some(other));
+        assert!(project.navigation.has(cube, Nav::NavMeshAgent));
+        tool_event(
+            NAV_AGENT_TOOL,
+            "section",
+            format!("remove/{cube}"),
+            Value::Null,
+        );
+        assert!(panels.apply(engine));
+        assert!(!state(engine).navigation.has(cube, Nav::NavMeshAgent));
         let _ = std::fs::remove_dir_all(&root);
     }
 

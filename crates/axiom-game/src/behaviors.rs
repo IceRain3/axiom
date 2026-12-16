@@ -8,7 +8,7 @@ use axiom_runtime::World;
 use axiom_scene::Scene;
 use glam::{Mat4, Vec2, Vec3};
 use rhai::{
-    Array, CallFnOptions, Dynamic, Engine, FuncArgs, ImmutableString, Map, Scope, AST, INT,
+    Array, CallFnOptions, Dynamic, Engine, FuncArgs, ImmutableString, Map, Scope, AST, FLOAT, INT,
 };
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -204,6 +204,17 @@ pub struct ScriptEvents<'a> {
     pub players: Option<&'a crate::players::PlayerRuntime>,
     /// The canvases' layout (`ctx.rect`, `ctx.screen`).
     pub ui: Option<&'a crate::ui::UiLayout>,
+    /// NavMesh Agents (`ctx.destination` and the agent's state).
+    pub navigation: Option<&'a crate::navigation::NavRuntime>,
+}
+
+/// Where a script sends its NavMesh Agent (`ctx.destination`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Destination {
+    Point(glam::Vec3),
+    /// An object's current position.
+    Object(u32),
+    Stop,
 }
 
 /// An action state as script maps: values, presses and releases. Without
@@ -295,6 +306,32 @@ fn compile(engine: &Engine, source: &str) -> Result<(AST, Hooks)> {
     Ok((ast, hooks))
 }
 
+/// `ctx.destination` as a request: `[x, y, z]`, an object id or `()`.
+fn destination_request(value: &Dynamic) -> Option<Destination> {
+    if value.is_unit() {
+        return Some(Destination::Stop);
+    }
+    if let Some(id) = value.clone().try_cast::<INT>() {
+        return u32::try_from(id).ok().map(Destination::Object);
+    }
+    let array = value.clone().try_cast::<Array>()?;
+    if array.len() != 3 {
+        return None;
+    }
+    let mut point = [0.0_f32; 3];
+    for (slot, item) in point.iter_mut().zip(array) {
+        let number = item
+            .clone()
+            .try_cast::<FLOAT>()
+            .or_else(|| item.try_cast::<INT>().map(|v| v as FLOAT))?;
+        if !number.is_finite() || number.abs() > 100_000.0 {
+            return None;
+        }
+        *slot = number;
+    }
+    Some(Destination::Point(glam::Vec3::from_array(point)))
+}
+
 pub fn validate_source(source: &str) -> Result<()> {
     compile(&engine(), source).map(|_| ())
 }
@@ -332,6 +369,8 @@ pub(crate) struct Behaviors {
     select_request: Option<Option<u32>>,
     /// `ctx.join_player` devices of the last step.
     join_requests: Vec<usize>,
+    /// `ctx.destination` changes of the last step, by agent object.
+    destinations: Vec<(u32, Destination)>,
 }
 
 /// Most touching pairs tracked for scripts.
@@ -387,6 +426,7 @@ impl Behaviors {
             input_active: Vec::new(),
             select_request: None,
             join_requests: Vec::new(),
+            destinations: Vec::new(),
         })
     }
 
@@ -400,6 +440,27 @@ impl Behaviors {
         self.instances
             .iter()
             .any(|instance| instance.node == node && instance.handlers.contains(function))
+    }
+
+    /// Destinations scripts gave their agents in the last step.
+    pub(crate) fn take_destinations(&mut self) -> Vec<(u32, Destination)> {
+        std::mem::take(&mut self.destinations)
+    }
+
+    /// Place the script's object where something else (a NavMesh Agent)
+    /// moved it, so `ctx.x`, `ctx.y`, `ctx.z` and `ctx.yaw` read it.
+    pub(crate) fn sync_pose(&mut self, node: u32, matrix: Mat4) {
+        if let Some(instance) = self
+            .instances
+            .iter_mut()
+            .find(|instance| instance.node == node)
+        {
+            instance.pose = matrix;
+            let forward = matrix.z_axis.truncate();
+            if forward.x.abs() + forward.z.abs() > 1e-6 {
+                instance.yaw = forward.x.atan2(forward.z).to_degrees().rem_euclid(360.0);
+            }
+        }
     }
 
     /// A selection asked for with `ctx.select` in the last step.
@@ -502,7 +563,9 @@ impl Behaviors {
             status,
             players,
             ui,
+            navigation,
         } = events;
+        self.destinations.clear();
         // Action values and this tick's press/release edges, shared by
         // every script.
         // A frame samples input once but may run zero or several fixed
@@ -688,6 +751,32 @@ impl Behaviors {
                     ctx.insert("rect".into(), array(&bounds));
                 }
             }
+            // The agent on this object: where it goes and how far it is.
+            let agent = navigation.and_then(|navigation| navigation.status(instance.node));
+            let destination_in = agent.map(|status| match status.destination {
+                Some(point) => Dynamic::from(
+                    point
+                        .to_array()
+                        .iter()
+                        .map(|v| Dynamic::from(*v as FLOAT))
+                        .collect::<Array>(),
+                ),
+                None => Dynamic::UNIT,
+            });
+            if let (Some(status), Some(destination)) = (agent, &destination_in) {
+                ctx.insert("destination".into(), destination.clone());
+                ctx.insert(
+                    "remaining_distance".into(),
+                    Dynamic::from(status.remaining_distance as FLOAT),
+                );
+                ctx.insert("has_path".into(), Dynamic::from(status.has_path));
+                ctx.insert("on_link".into(), Dynamic::from(status.on_link));
+                ctx.insert("on_navmesh".into(), Dynamic::from(status.on_navmesh));
+                ctx.insert(
+                    "agent_speed".into(),
+                    Dynamic::from(status.velocity.length() as FLOAT),
+                );
+            }
             ctx.insert("entered".into(), Dynamic::from(entered.clone()));
             ctx.insert("exited".into(), Dynamic::from(exited.clone()));
             let id = |node: Option<u32>| Dynamic::from(node.map_or(-1, |node| node as INT));
@@ -770,6 +859,18 @@ impl Behaviors {
                     return Err(Error(
                         "script join_player must be a device 0..4 or -1".into(),
                     ))
+                }
+            }
+            if let Some(before) = &destination_in {
+                if let Some(value) = ctx.get("destination") {
+                    if value.to_string() != before.to_string()
+                        || value.type_name() != before.type_name()
+                    {
+                        let request = destination_request(value).ok_or_else(|| {
+                            Error("script destination must be [x, y, z], an object id or ()".into())
+                        })?;
+                        self.destinations.push((instance.node, request));
+                    }
                 }
             }
             match ctx.get("select") {

@@ -1,0 +1,18 @@
+{
+  "abi": 1,
+  "id": "mesh_filter",
+  "name": "Mesh Filter (WASM)",
+  "version": "0.1.0",
+  "description": "Unity's Mesh Filter: picks the object's mesh among the built-in primitives and the project's model meshes, or none. Adds it from Add Component › Меш.",
+  "module": "plugin.wasm",
+  "role": {
+    "name": "mesh_filter_section",
+    "revision": 1
+  },
+  "capabilities": [
+    "call:project_session.mesh_filter",
+    "call:project_session.add_mesh_component",
+    "call:project_session.remove_mesh_component",
+    "call:project_session.set_mesh"
+  ]
+}

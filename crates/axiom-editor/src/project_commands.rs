@@ -446,6 +446,192 @@ pub fn ui_component(
     }))
 }
 
+/// Meshes a Mesh Filter can hold: the built-in primitives, then the
+/// project's model meshes (not skinned ones), as `{path, label}`.
+fn mesh_choices(session: &ProjectSession) -> Vec<Value> {
+    let mut out: Vec<Value> = axiom_assets::builtin::Primitive::ALL
+        .into_iter()
+        .map(|primitive| json!({"path": primitive.path(), "label": primitive.name()}))
+        .collect();
+    let mut paths: std::collections::BTreeSet<String> = session
+        .project()
+        .scene
+        .nodes
+        .iter()
+        .filter_map(|node| node.asset.clone())
+        .filter(|path| axiom_assets::builtin::Primitive::from_path(Path::new(path)).is_none())
+        .collect();
+    let files = files(session);
+    for entry in files["entries"].as_array().into_iter().flatten() {
+        let Some(path) = entry["path"].as_str() else {
+            continue;
+        };
+        let name = path.rsplit('/').next().unwrap_or(path);
+        if entry["dir"] == false && name.starts_with("material-") && name.ends_with(".json") {
+            paths.insert(path.to_owned());
+        }
+    }
+    for path in paths.into_iter().take(300) {
+        if !session.is_skinned(&path) {
+            out.push(json!({"path": path, "label": path}));
+        }
+    }
+    out
+}
+
+/// Context of a Mesh Filter, Mesh Renderer or Skinned Mesh Renderer
+/// section (`kind`: mesh_filter, mesh_renderer, skinned_mesh_renderer).
+pub fn mesh_component(session: &ProjectSession, id: u32, kind: &str) -> Result<Value> {
+    let project = session.project();
+    let node = project
+        .scene
+        .nodes
+        .iter()
+        .find(|node| node.id == id)
+        .ok_or_else(|| Error(format!("no object {id}")))?;
+    let (filter, renderer, skinned) = session.mesh_components(id);
+    let has = |other: u32| {
+        let (f, r, s) = session.mesh_components(other);
+        match kind {
+            "mesh_filter" => f,
+            "mesh_renderer" => r,
+            _ => s,
+        }
+    };
+    let selection: Vec<u32> = selection_of(session, id)
+        .into_iter()
+        .filter(|other| has(*other))
+        .collect();
+    let mut out = json!({
+        "generation": session.document_generation(),
+        "revision": session.revision(),
+        "id": id,
+        "kind": kind,
+        "selection": selection,
+        "mesh": node.asset,
+        "playing": session.is_playing(),
+    });
+    match kind {
+        "mesh_filter" => {
+            out["settings"] = if filter {
+                json!({ "mesh": node.asset })
+            } else {
+                Value::Null
+            };
+            out["meshes"] = json!(mesh_choices(session));
+        }
+        "mesh_renderer" => {
+            out["settings"] = if renderer {
+                json!(project
+                    .meshes
+                    .renderers
+                    .get(&id)
+                    .copied()
+                    .unwrap_or_default())
+            } else {
+                Value::Null
+            };
+            out["material"] = json!(project.surfaces.assignments.get(&id));
+            out["materials"] = json!(crate::authoring::material_choices(session));
+            out["has_mesh"] = json!(node.asset.is_some());
+        }
+        "skinned_mesh_renderer" => {
+            out["settings"] = if skinned {
+                json!(project.meshes.skin(id))
+            } else {
+                Value::Null
+            };
+            // The skin's bones: how many, and the first (the root bone).
+            let skin = node.asset.as_deref().and_then(|path| {
+                let file = axiom_assets::resolve_file(session.root(), Path::new(path)).ok()?;
+                let manifest: Value =
+                    serde_json::from_str(&std::fs::read_to_string(file).ok()?).ok()?;
+                let skin_path = manifest["skin"].as_str()?;
+                let file = axiom_assets::resolve_file(session.root(), Path::new(skin_path)).ok()?;
+                axiom_animation::model::ModelSkin::load(&file).ok()
+            });
+            out["bones"] = json!(skin.as_ref().map(|skin| skin.joints.len()));
+            out["root_bone"] = json!(skin.as_ref().and_then(|skin| skin.joints.first()));
+            out["material"] = json!(project.surfaces.assignments.get(&id));
+            out["materials"] = json!(crate::authoring::material_choices(session));
+        }
+        other => return Err(Error(format!("unknown mesh component {other}"))),
+    }
+    Ok(out)
+}
+
+/// Context of a navigation section: settings or null, selection, the
+/// scene's objects (targets, link ends), and the baked floors.
+pub fn nav_component(
+    session: &ProjectSession,
+    id: u32,
+    kind: axiom_project::NavComponentKind,
+) -> Result<Value> {
+    let project = session.project();
+    if !project.scene.nodes.iter().any(|node| node.id == id) {
+        return Err(Error(format!("no object {id}")));
+    }
+    let selection: Vec<u32> = selection_of(session, id)
+        .into_iter()
+        .filter(|other| project.navigation.has(*other, kind))
+        .collect();
+    let objects: Vec<Value> = project
+        .scene
+        .nodes
+        .iter()
+        .take(2000)
+        .map(|node| json!({"id": node.id, "name": node.name}))
+        .collect();
+    let mesh = session.nav_mesh();
+    let scene = axiom_scene::Scene::new(project.scene.clone()).ok();
+    let position = |node: u32| {
+        scene
+            .as_ref()
+            .and_then(|scene| scene.world_matrix(node).ok())
+            .map(|matrix| matrix.w_axis.truncate())
+    };
+    // Whether the object (or a link end) stands on the floors.
+    let on_floor = |node: Option<u32>, lift: f32, range: f32| -> Value {
+        match (node.and_then(position), &mesh) {
+            (Some(point), Some(mesh)) => json!(mesh
+                .nearest(point - glam::Vec3::Y * lift, range, &[])
+                .is_some()),
+            _ => Value::Null,
+        }
+    };
+    let mut out = json!({
+        "generation": session.document_generation(),
+        "revision": session.revision(),
+        "id": id,
+        "kind": kind.name(),
+        "settings": project.navigation.get(id, kind),
+        "selection": selection,
+        "objects": objects,
+        "baked": mesh.as_ref().map(|mesh| json!({
+            "walkable": mesh.walkable_count(),
+            "cell": mesh.cell_size(),
+        })),
+        "playing": session.is_playing(),
+    });
+    match kind {
+        axiom_project::NavComponentKind::NavMeshAgent => {
+            let lift = project
+                .navigation
+                .agents
+                .get(&id)
+                .map_or(0.0, |agent| agent.base_offset);
+            out["on_navmesh"] = on_floor(Some(id), lift, 2.0);
+        }
+        axiom_project::NavComponentKind::OffMeshLink => {
+            let link = project.navigation.links.get(&id);
+            out["start_connected"] = on_floor(link.and_then(|link| link.start), 0.0, 1.5);
+            out["end_connected"] = on_floor(link.and_then(|link| link.end), 0.0, 1.5);
+        }
+        axiom_project::NavComponentKind::NavMeshObstacle => {}
+    }
+    Ok(out)
+}
+
 /// Context of a Player Input or Player Input Manager section: settings or
 /// null, the selected objects with it, the project's input actions and
 /// the scene's Player Input objects (in player order) and manager.
@@ -2053,6 +2239,130 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
             let EffectInput { kind, id, .. } = parse(input)?;
             let id = id.ok_or_else(|| Error("id is required".into()))?;
             session_mut(services)?.remove_ui_component(id, ui_kind(&kind)?)?;
+            Ok(Value::Null)
+        },
+    )?;
+    for kind in ["mesh_filter", "mesh_renderer", "skinned_mesh_renderer"] {
+        context.read_command(
+            kind,
+            "Mesh section context: {id, kind, settings (or null without the component), selection, mesh (the object's asset), playing}; mesh_filter adds meshes [{path, label}] (built-in primitives and the project's model meshes), mesh_renderer adds material, materials and has_mesh, skinned_mesh_renderer adds bones, root_bone, material and materials.",
+            json!({"type":"object","properties":{"id":{"type":"integer"}},"required":["id"],"additionalProperties":false}),
+            json!({"type":"object"}),
+            move |services, input| {
+                let Id { id } = parse(input)?;
+                mesh_component(session(services)?, id, kind)
+            },
+        )?;
+    }
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct MeshInput {
+        id: u32,
+        mesh: Option<String>,
+    }
+    context.command(
+        "set_mesh",
+        "Set the mesh of an object's Mesh Filter (undoable): a built-in primitive path (__axiom_builtin__/cube.json …) or a model mesh manifest from project_session.mesh_filter's meshes; null empties it. Skinned meshes are refused (place the model instead).",
+        json!({"type":"object","properties":{"id":{"type":"integer"},"mesh":{"type":["string","null"]}},"required":["id","mesh"],"additionalProperties":false}),
+        json!({"type":"null"}),
+        |services, input| {
+            let MeshInput { id, mesh } = parse(input)?;
+            session_mut(services)?.set_mesh(id, mesh.as_deref())?;
+            Ok(Value::Null)
+        },
+    )?;
+    context.command(
+        "set_mesh_component",
+        "Replace a renderer's settings (undoable). kind mesh_renderer: {enabled, cast_shadows off|on|shadows_only, receive_shadows}; skinned_mesh_renderer: the same plus quality auto|one_bone|two_bones|four_bones and update_when_offscreen.",
+        json!({"type":"object","properties":{"id":{"type":"integer"},"kind":{"enum":["mesh_renderer","skinned_mesh_renderer"]},"settings":{"type":"object"}},"required":["id","kind","settings"],"additionalProperties":false}),
+        json!({"type":"null"}),
+        |services, input| {
+            let EffectInput { kind, id, settings, .. } = parse(input)?;
+            let id = id.ok_or_else(|| Error("id is required".into()))?;
+            let settings = settings.ok_or_else(|| Error("settings are required".into()))?;
+            session_mut(services)?.set_mesh_renderer(id, kind == "skinned_mesh_renderer", settings)?;
+            Ok(Value::Null)
+        },
+    )?;
+    context.command(
+        "add_mesh_component",
+        "Add a Mesh Filter (no mesh yet), a Mesh Renderer (back on a mesh whose renderer was removed) or a Skinned Mesh Renderer (only on a rigged model's mesh) to the given objects (default: the selection). One undo step.",
+        json!({"type":"object","properties":{"kind":{"enum":["mesh_filter","mesh_renderer","skinned_mesh_renderer"]},"ids":{"type":"array","items":{"type":"integer"},"maxItems":64}},"required":["kind"],"additionalProperties":false}),
+        json!({"type":"null"}),
+        |services, input| {
+            let EffectInput { kind, ids, .. } = parse(input)?;
+            let session = session_mut(services)?;
+            let ids = ids.unwrap_or_else(|| session.selection().to_vec());
+            session.add_mesh_component(&ids, &kind)?;
+            Ok(Value::Null)
+        },
+    )?;
+    context.command(
+        "remove_mesh_component",
+        "Remove a Mesh Filter (the object loses its mesh), Mesh Renderer or Skinned Mesh Renderer (the mesh is no longer drawn). Undoable.",
+        json!({"type":"object","properties":{"id":{"type":"integer"},"kind":{"enum":["mesh_filter","mesh_renderer","skinned_mesh_renderer"]}},"required":["id","kind"],"additionalProperties":false}),
+        json!({"type":"null"}),
+        |services, input| {
+            let EffectInput { kind, id, .. } = parse(input)?;
+            let id = id.ok_or_else(|| Error("id is required".into()))?;
+            session_mut(services)?.remove_mesh_component(id, &kind)?;
+            Ok(Value::Null)
+        },
+    )?;
+    for kind in axiom_project::NavComponentKind::ALL {
+        context.read_command(
+            kind.name(),
+            "Navigation section context: {id, kind, settings (or null without the component), selection, objects [{id, name}], baked {walkable (floor cells), cell (metres)} or null, playing}; agents add on_navmesh, links start_connected and end_connected (null without floors or ends).",
+            json!({"type":"object","properties":{"id":{"type":"integer"}},"required":["id"],"additionalProperties":false}),
+            json!({"type":"object"}),
+            move |services, input| {
+                let Id { id } = parse(input)?;
+                nav_component(session(services)?, id, kind)
+            },
+        )?;
+    }
+    fn nav_kind(name: &str) -> Result<axiom_project::NavComponentKind> {
+        axiom_project::NavComponentKind::parse(name).ok_or_else(|| {
+            Error(format!(
+                "unknown navigation component {name}: use nav_mesh_agent, nav_mesh_obstacle or off_mesh_link"
+            ))
+        })
+    }
+    context.command(
+        "set_nav_component",
+        "Replace a navigation component's settings (undoable). nav_mesh_agent {speed, angular_speed (°/s), acceleration, stopping_distance, auto_braking, radius, height, base_offset, obstacle_avoidance, avoidance_priority 0..99, auto_traverse_off_mesh_link, max_slope (°), step_height, target (object id to follow) or null}; nav_mesh_obstacle {shape box|capsule, center, size, radius, height, carve, move_threshold, time_to_stationary, carve_only_stationary}; off_mesh_link {start, end (object ids or null), cost_override (negative: its length), bidirectional, activated, auto_update_positions}. Floors are baked when the game starts from static colliders and mesh boxes, for the largest agent.",
+        json!({"type":"object","properties":{"id":{"type":"integer"},"kind":{"type":"string"},"settings":{"type":"object"}},"required":["id","kind","settings"],"additionalProperties":false}),
+        json!({"type":"null"}),
+        |services, input| {
+            let EffectInput { kind, id, settings, .. } = parse(input)?;
+            let id = id.ok_or_else(|| Error("id is required".into()))?;
+            let settings = settings.ok_or_else(|| Error("settings are required".into()))?;
+            session_mut(services)?.set_nav_component(id, nav_kind(&kind)?, settings)?;
+            Ok(Value::Null)
+        },
+    )?;
+    context.command(
+        "add_nav_component",
+        "Add a navigation component (see set_nav_component) with default settings to the given objects (default: the selection); an agent's base offset lifts its mesh onto the floor. One undo step.",
+        json!({"type":"object","properties":{"kind":{"type":"string"},"ids":{"type":"array","items":{"type":"integer"},"maxItems":64}},"required":["kind"],"additionalProperties":false}),
+        json!({"type":"null"}),
+        |services, input| {
+            let EffectInput { kind, ids, .. } = parse(input)?;
+            let session = session_mut(services)?;
+            let ids = ids.unwrap_or_else(|| session.selection().to_vec());
+            session.add_nav_component(&ids, nav_kind(&kind)?)?;
+            Ok(Value::Null)
+        },
+    )?;
+    context.command(
+        "remove_nav_component",
+        "Remove a navigation component from an object (undoable).",
+        json!({"type":"object","properties":{"id":{"type":"integer"},"kind":{"type":"string"}},"required":["id","kind"],"additionalProperties":false}),
+        json!({"type":"null"}),
+        |services, input| {
+            let EffectInput { kind, id, .. } = parse(input)?;
+            let id = id.ok_or_else(|| Error("id is required".into()))?;
+            session_mut(services)?.remove_nav_component(id, nav_kind(&kind)?)?;
             Ok(Value::Null)
         },
     )?;

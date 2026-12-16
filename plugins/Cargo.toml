@@ -50,6 +50,12 @@ members = [
     "layout_element",
     "content_size_fitter",
     "aspect_ratio_fitter",
+    "mesh_filter",
+    "mesh_renderer",
+    "skinned_mesh_renderer",
+    "nav_mesh_agent",
+    "nav_mesh_obstacle",
+    "off_mesh_link",
 ]
 resolver = "2"
 

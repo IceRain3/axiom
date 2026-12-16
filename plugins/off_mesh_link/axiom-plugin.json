@@ -1,0 +1,18 @@
+{
+  "abi": 1,
+  "id": "off_mesh_link",
+  "name": "Off Mesh Link (WASM)",
+  "version": "0.1.0",
+  "description": "Unity's Off Mesh Link: joins two places of the navigation floors by two scene objects (start, end), one or both ways, with a cost, on or off and following moving ends. Adds it from Add Component › Навигация.",
+  "module": "plugin.wasm",
+  "role": {
+    "name": "off_mesh_link_section",
+    "revision": 1
+  },
+  "capabilities": [
+    "call:project_session.off_mesh_link",
+    "call:project_session.set_nav_component",
+    "call:project_session.add_nav_component",
+    "call:project_session.remove_nav_component"
+  ]
+}

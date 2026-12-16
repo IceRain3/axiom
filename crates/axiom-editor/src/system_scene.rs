@@ -336,6 +336,8 @@ struct Viewport {
     show_all_colliders: bool,
     /// Collider wireframes; the flag marks triggers (drawn in amber).
     collider_lines: Vec<(u32, Wireframe, bool)>,
+    /// Outline of the baked navigation floors, for a project revision.
+    nav_edges: Option<(u64, Vec<[Vec3; 2]>)>,
     grid_instances: Vec<Instance3d>,
     batches: BTreeMap<u32, Vec<Instance3d>>,
     objects: Vec<(u32, Mat4, Bounds)>,
@@ -471,6 +473,7 @@ impl Viewport {
             grid: true,
             show_all_colliders: false,
             collider_lines: Vec::new(),
+            nav_edges: None,
             grid_instances: grid_instances(),
             batches: BTreeMap::new(),
             objects: Vec::new(),
@@ -627,7 +630,8 @@ impl Viewport {
                 continue;
             };
             match axiom_game::skinning::SkinnedMesh::bind(session.root(), &nodes, node.id, &asset) {
-                Ok(Some(mesh)) => {
+                Ok(Some(mut mesh)) => {
+                    mesh.set_max_influences(project.meshes.skin(node.id).quality.bones());
                     let handle = self.renderer.upload_asset(&asset)?;
                     self.handles.push(handle);
                     if let Some(settings) = project.visual.materials.get(path) {
@@ -764,6 +768,20 @@ impl Viewport {
                 }
             };
             self.objects.push((node.id, *matrix, bounds));
+            // Mesh Renderer / Skinned Mesh Renderer: drawn and shadows.
+            let draw = if node.asset.is_some() {
+                project
+                    .meshes
+                    .draw(node.id, self.skins.contains_key(&node.id))
+            } else {
+                Some(axiom_game::meshes::RendererDraw::DEFAULT)
+            };
+            let Some(draw) = draw else {
+                continue;
+            };
+            let mut color = color;
+            color[3] =
+                axiom_render::scene3d::shadow_alpha(draw.cast, draw.receive, draw.shadows_only);
             self.batches.entry(handle).or_default().push(Instance3d {
                 model: matrix.to_cols_array_2d(),
                 color,
@@ -989,7 +1007,20 @@ impl Viewport {
                     None => (0, [1.0; 4]),
                 }
             };
-            let color = std::array::from_fn(|i| object.tint[i] * tint[i]);
+            let mut color: [f32; 4] = std::array::from_fn(|i| object.tint[i] * tint[i]);
+            let draw = if object.asset.is_some() && object.node != 0 {
+                session
+                    .project()
+                    .meshes
+                    .draw(object.node, self.skins.contains_key(&object.node))
+            } else {
+                Some(axiom_game::meshes::RendererDraw::DEFAULT)
+            };
+            let Some(draw) = draw else {
+                continue;
+            };
+            color[3] =
+                axiom_render::scene3d::shadow_alpha(draw.cast, draw.receive, draw.shadows_only);
             self.batches.entry(handle).or_default().push(Instance3d {
                 model: object.matrix.to_cols_array_2d(),
                 color,
@@ -1075,6 +1106,109 @@ impl Viewport {
 }
 
 impl Viewport {
+    /// The baked floors' outline (blue), Off Mesh Links (green arcs) and,
+    /// in Edit mode, agents' footprints, like Unity's navigation gizmos.
+    fn draw_navigation(
+        &mut self,
+        painter: &egui::Painter,
+        view: &gizmo::View,
+        session: &ProjectSession,
+        playing: bool,
+    ) {
+        let project = session.project();
+        if project.navigation.is_empty() {
+            self.nav_edges = None;
+            return;
+        }
+        if self
+            .nav_edges
+            .as_ref()
+            .is_none_or(|(revision, _)| *revision != session.revision())
+        {
+            let edges = session
+                .nav_mesh()
+                .map(|mesh| mesh.edges(30_000))
+                .unwrap_or_default();
+            self.nav_edges = Some((session.revision(), edges));
+        }
+        let selection = session.selection();
+        let floor = egui::Stroke::new(1.2_f32, egui::Color32::from_rgb(80, 150, 255));
+        if let Some((_, edges)) = &self.nav_edges {
+            for [a, b] in edges {
+                let lift = Vec3::Y * 0.03;
+                if let (Some(a), Some(b)) = (view.screen(*a + lift), view.screen(*b + lift)) {
+                    painter.line_segment([a, b], floor);
+                }
+            }
+        }
+        let position = |id: Option<u32>| {
+            id.and_then(|id| self.worlds.get(&id))
+                .map(|matrix| matrix.w_axis.truncate())
+        };
+        for (id, link) in &project.navigation.links {
+            let (Some(start), Some(end)) = (position(link.start), position(link.end)) else {
+                continue;
+            };
+            let selected = selection.contains(id);
+            let color = if link.activated {
+                egui::Color32::from_rgb(110, 230, 140)
+            } else {
+                egui::Color32::from_gray(140)
+            };
+            let stroke = egui::Stroke::new(if selected { 2.2_f32 } else { 1.4 }, color);
+            let bump = start.distance(end) * 0.25 + 0.3;
+            let points: Vec<egui::Pos2> = (0..=16)
+                .filter_map(|step| {
+                    let t = step as f32 / 16.0;
+                    view.screen(start.lerp(end, t) + Vec3::Y * (4.0 * t * (1.0 - t) * bump))
+                })
+                .collect();
+            if points.len() == 17 {
+                painter.add(egui::Shape::line(points, stroke));
+            }
+            for end in [start, end] {
+                if let Some(at) = view.screen(end) {
+                    painter.circle_stroke(at, 4.0, stroke);
+                }
+            }
+        }
+        if playing {
+            return;
+        }
+        for (id, agent) in &project.navigation.agents {
+            let Some(center) = position(Some(*id)) else {
+                continue;
+            };
+            let feet = center - Vec3::Y * agent.base_offset;
+            let selected = selection.contains(id);
+            let stroke = egui::Stroke::new(
+                if selected { 1.8_f32 } else { 1.0 },
+                egui::Color32::from_rgb(120, 180, 255).gamma_multiply(if selected {
+                    1.0
+                } else {
+                    0.6
+                }),
+            );
+            for height in [0.0, agent.height] {
+                let ring: Vec<egui::Pos2> = (0..=24)
+                    .filter_map(|step| {
+                        let angle = step as f32 / 24.0 * std::f32::consts::TAU;
+                        view.screen(
+                            feet + Vec3::new(
+                                angle.cos() * agent.radius,
+                                height,
+                                angle.sin() * agent.radius,
+                            ),
+                        )
+                    })
+                    .collect();
+                if ring.len() == 25 {
+                    painter.add(egui::Shape::line(ring, stroke));
+                }
+            }
+        }
+    }
+
     /// Q/W/E/R tools, Global/Local, snapping and the view toggles.
     fn toolbar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
@@ -1731,6 +1865,7 @@ impl SceneView for Viewport {
                 }
             }
         }
+        self.draw_navigation(&painter, &view, session, playing);
         for &(id, camera) in &self.cameras {
             draw_camera_marker(&painter, rect, vp, camera, selection.contains(&id));
         }

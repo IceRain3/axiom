@@ -1,0 +1,18 @@
+{
+  "abi": 1,
+  "id": "nav_mesh_obstacle",
+  "name": "NavMesh Obstacle (WASM)",
+  "version": "0.1.0",
+  "description": "Unity's NavMesh Obstacle: a box or capsule in the object's space that agents steer around or that carves the floors (when still, after moving past a threshold). Adds it from Add Component › Навигация.",
+  "module": "plugin.wasm",
+  "role": {
+    "name": "nav_mesh_obstacle_section",
+    "revision": 1
+  },
+  "capabilities": [
+    "call:project_session.nav_mesh_obstacle",
+    "call:project_session.set_nav_component",
+    "call:project_session.add_nav_component",
+    "call:project_session.remove_nav_component"
+  ]
+}

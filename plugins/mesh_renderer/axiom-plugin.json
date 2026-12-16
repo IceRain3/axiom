@@ -1,0 +1,19 @@
+{
+  "abi": 1,
+  "id": "mesh_renderer",
+  "name": "Mesh Renderer (WASM)",
+  "version": "0.1.0",
+  "description": "Unity's Mesh Renderer: draws the object's mesh, on or off, with cast shadows (off, on, shadows only), receive shadows and the material. Adds it from Add Component › Меш.",
+  "module": "plugin.wasm",
+  "role": {
+    "name": "mesh_renderer_section",
+    "revision": 1
+  },
+  "capabilities": [
+    "call:project_session.mesh_renderer",
+    "call:project_session.set_mesh_component",
+    "call:project_session.add_mesh_component",
+    "call:project_session.remove_mesh_component",
+    "call:project_session.assign_material"
+  ]
+}

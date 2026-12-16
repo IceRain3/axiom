@@ -69,6 +69,16 @@ impl SkinnedMesh {
         self.deformer.vertices()
     }
 
+    /// Bones per vertex: 1, 2 or 4 (Skinned Mesh Renderer quality).
+    pub fn set_max_influences(&mut self, count: usize) {
+        self.deformer.set_max_influences(count);
+    }
+
+    /// The bind pose's box in the mesh node's space: (min, max).
+    pub fn bind_bounds(&self) -> (glam::Vec3, glam::Vec3) {
+        self.deformer.bind_bounds()
+    }
+
     /// Nodes whose world matrices the deformation reads.
     pub fn inputs(&self) -> impl Iterator<Item = u32> + '_ {
         std::iter::once(self.node).chain(self.joints.iter().copied())

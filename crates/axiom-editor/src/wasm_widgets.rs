@@ -164,6 +164,11 @@ fn kind_color(kind: &str) -> Color32 {
         "empty" => Color32::from_rgb(150, 200, 230),
         "canvas" => Color32::from_rgb(150, 160, 175),
         "rect_transform" => Color32::from_rgb(120, 190, 240),
+        "mesh_filter" | "mesh_renderer" => Color32::from_rgb(150, 190, 235),
+        "skinned_mesh" => Color32::from_rgb(230, 170, 120),
+        "nav_agent" => Color32::from_rgb(110, 170, 255),
+        "nav_obstacle" => Color32::from_rgb(240, 130, 110),
+        "nav_link" => Color32::from_rgb(140, 220, 150),
         "canvas_scaler" | "canvas_group" => Color32::from_rgb(170, 180, 200),
         "horizontal_layout" | "vertical_layout" | "grid_layout" => Color32::from_rgb(130, 200, 170),
         "layout_element" | "content_fitter" | "aspect_fitter" => Color32::from_rgb(200, 180, 120),
@@ -521,6 +526,147 @@ pub(crate) fn paint_icon(painter: &egui::Painter, rect: Rect, kind: &str, visual
                     color.gamma_multiply(0.5 + 0.5 * t),
                 );
             }
+        }
+        "mesh_filter" => {
+            // A wireframe cube.
+            let a = r.shrink(size * 0.12);
+            let shift = Vec2::new(size * 0.18, -size * 0.18);
+            let front = Rect::from_min_max(
+                a.min + Vec2::new(0.0, size * 0.18),
+                a.max - Vec2::new(size * 0.18, 0.0),
+            );
+            let back = front.translate(shift);
+            painter.rect_stroke(front, 0.0, line, egui::StrokeKind::Middle);
+            painter.rect_stroke(
+                back,
+                0.0,
+                Stroke::new(line.width * 0.7, color.gamma_multiply(0.6)),
+                egui::StrokeKind::Middle,
+            );
+            for (from, to) in [
+                (front.left_top(), back.left_top()),
+                (front.right_top(), back.right_top()),
+                (front.right_bottom(), back.right_bottom()),
+                (front.left_bottom(), back.left_bottom()),
+            ] {
+                painter.line_segment(
+                    [from, to],
+                    Stroke::new(line.width * 0.7, color.gamma_multiply(0.6)),
+                );
+            }
+        }
+        "mesh_renderer" => {
+            // A shaded cube: three lit faces.
+            let c = r.center();
+            let w = r.width() * 0.4;
+            let top = [
+                c + Vec2::new(0.0, -w),
+                c + Vec2::new(w * 0.87, -w * 0.5),
+                c,
+                c + Vec2::new(-w * 0.87, -w * 0.5),
+            ];
+            let left = [
+                c + Vec2::new(-w * 0.87, -w * 0.5),
+                c,
+                c + Vec2::new(0.0, w),
+                c + Vec2::new(-w * 0.87, w * 0.5),
+            ];
+            let right = [
+                c,
+                c + Vec2::new(w * 0.87, -w * 0.5),
+                c + Vec2::new(w * 0.87, w * 0.5),
+                c + Vec2::new(0.0, w),
+            ];
+            for (face, shade) in [(top, 1.0), (left, 0.7), (right, 0.45)] {
+                painter.add(egui::Shape::convex_polygon(
+                    face.to_vec(),
+                    color.gamma_multiply(shade),
+                    Stroke::NONE,
+                ));
+            }
+        }
+        "skinned_mesh" => {
+            // A figure: head, body and limbs on bones.
+            let c = r.center();
+            let u = r.width();
+            painter.circle_filled(c + Vec2::new(0.0, -u * 0.32), u * 0.11, color);
+            let hip = c + Vec2::new(0.0, u * 0.1);
+            let neck = c + Vec2::new(0.0, -u * 0.2);
+            painter.line_segment([neck, hip], line);
+            for end in [Vec2::new(-0.3, -0.02), Vec2::new(0.3, -0.08)] {
+                painter.line_segment([neck + Vec2::new(0.0, u * 0.06), c + end * u], line);
+            }
+            for end in [Vec2::new(-0.2, 0.44), Vec2::new(0.2, 0.44)] {
+                painter.line_segment([hip, c + end * u], line);
+            }
+            for joint in [neck, hip] {
+                painter.circle_filled(joint, u * 0.05, Color32::from_gray(230));
+            }
+        }
+        "nav_agent" => {
+            // A cylinder with a heading arrow.
+            let c = r.center();
+            let u = r.width();
+            let body =
+                Rect::from_center_size(c + Vec2::new(0.0, u * 0.06), Vec2::new(u * 0.44, u * 0.56));
+            painter.rect_filled(body, u * 0.2, color.gamma_multiply(0.55));
+            painter.rect_stroke(body, u * 0.2, line, egui::StrokeKind::Inside);
+            let tip = c + Vec2::new(u * 0.44, -u * 0.32);
+            painter.arrow(
+                c + Vec2::new(0.0, -u * 0.1),
+                tip - (c + Vec2::new(0.0, -u * 0.1)),
+                line,
+            );
+        }
+        "nav_obstacle" => {
+            // A block with a cut-out floor around it.
+            let u = r.width();
+            let floor = Rect::from_min_max(r.min + Vec2::new(0.0, u * 0.62), r.max);
+            painter.rect_filled(
+                floor,
+                1.0,
+                Color32::from_rgb(110, 170, 255).gamma_multiply(0.45),
+            );
+            let hole = Rect::from_center_size(
+                Pos2::new(r.center().x, floor.center().y),
+                Vec2::new(u * 0.6, floor.height()),
+            );
+            painter.rect_filled(hole, 0.0, Color32::from_gray(40));
+            let block = Rect::from_center_size(
+                Pos2::new(r.center().x, r.top() + u * 0.42),
+                Vec2::new(u * 0.4, u * 0.6),
+            );
+            painter.rect_filled(block, 1.5, color);
+        }
+        "nav_link" => {
+            // Two platforms joined by an arc.
+            let u = r.width();
+            let low = Pos2::new(r.left() + u * 0.2, r.bottom() - u * 0.15);
+            let high = Pos2::new(r.right() - u * 0.2, r.top() + u * 0.4);
+            painter.line_segment(
+                [
+                    low - Vec2::new(u * 0.18, 0.0),
+                    low + Vec2::new(u * 0.12, 0.0),
+                ],
+                Stroke::new(line.width * 1.6, Color32::from_rgb(110, 170, 255)),
+            );
+            painter.line_segment(
+                [
+                    high - Vec2::new(u * 0.12, 0.0),
+                    high + Vec2::new(u * 0.18, 0.0),
+                ],
+                Stroke::new(line.width * 1.6, Color32::from_rgb(110, 170, 255)),
+            );
+            let points: Vec<Pos2> = (0..=10)
+                .map(|step| {
+                    let t = step as f32 / 10.0;
+                    let base = low.lerp(high, t);
+                    base - Vec2::new(0.0, (t * (1.0 - t)) * u * 0.9)
+                })
+                .collect();
+            painter.add(egui::Shape::line(points, line));
+            painter.circle_filled(low, u * 0.06, color);
+            painter.circle_filled(high, u * 0.06, color);
         }
         "rect_transform" => {
             // A rectangle with four anchor triangles at its corners.

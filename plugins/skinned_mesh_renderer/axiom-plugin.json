@@ -1,0 +1,19 @@
+{
+  "abi": 1,
+  "id": "skinned_mesh_renderer",
+  "name": "Skinned Mesh Renderer (WASM)",
+  "version": "0.1.0",
+  "description": "Unity's Skinned Mesh Renderer: draws a rigged model's mesh deformed by its bones, with bones per vertex (quality), off-screen updates, shadows and the material. Adds it back to a rigged mesh from Add Component › Меш.",
+  "module": "plugin.wasm",
+  "role": {
+    "name": "skinned_mesh_renderer_section",
+    "revision": 1
+  },
+  "capabilities": [
+    "call:project_session.skinned_mesh_renderer",
+    "call:project_session.set_mesh_component",
+    "call:project_session.add_mesh_component",
+    "call:project_session.remove_mesh_component",
+    "call:project_session.assign_material"
+  ]
+}

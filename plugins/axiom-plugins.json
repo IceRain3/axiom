@@ -176,10 +176,41 @@
       "call:project_session.material",
       "call:project_session.new_material"
     ],
+    "mesh_filter": [
+      "call:project_session.mesh_filter",
+      "call:project_session.add_mesh_component",
+      "call:project_session.remove_mesh_component",
+      "call:project_session.set_mesh"
+    ],
+    "mesh_renderer": [
+      "call:project_session.mesh_renderer",
+      "call:project_session.set_mesh_component",
+      "call:project_session.add_mesh_component",
+      "call:project_session.remove_mesh_component",
+      "call:project_session.assign_material"
+    ],
+    "nav_mesh_agent": [
+      "call:project_session.nav_mesh_agent",
+      "call:project_session.set_nav_component",
+      "call:project_session.add_nav_component",
+      "call:project_session.remove_nav_component"
+    ],
+    "nav_mesh_obstacle": [
+      "call:project_session.nav_mesh_obstacle",
+      "call:project_session.set_nav_component",
+      "call:project_session.add_nav_component",
+      "call:project_session.remove_nav_component"
+    ],
     "object_catalog": [
       "call:project_session.add_object_target",
       "call:project_session.add_object",
       "call:project_session.close_add_object"
+    ],
+    "off_mesh_link": [
+      "call:project_session.off_mesh_link",
+      "call:project_session.set_nav_component",
+      "call:project_session.add_nav_component",
+      "call:project_session.remove_nav_component"
     ],
     "particles_basic": [
       "call:project_session.particles",
@@ -263,6 +294,13 @@
       "call:project_session.set_script",
       "call:project_session.open_external",
       "call:project_session.select_file"
+    ],
+    "skinned_mesh_renderer": [
+      "call:project_session.skinned_mesh_renderer",
+      "call:project_session.set_mesh_component",
+      "call:project_session.add_mesh_component",
+      "call:project_session.remove_mesh_component",
+      "call:project_session.assign_material"
     ],
     "standalone_input_module": [
       "call:project_session.standalone_input_module",

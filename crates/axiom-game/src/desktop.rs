@@ -228,6 +228,8 @@ pub struct DesktopSettings {
     pub particles: BTreeMap<u32, crate::particles::ParticleSettings>,
     /// Halos, lens flares, lines, trails, projectors and Visual Effects.
     pub effects: crate::effects::EffectComponents,
+    /// Mesh Renderer / Skinned Mesh Renderer settings.
+    pub meshes: crate::meshes::MeshComponents,
 }
 
 /// The player window. With a title the window shows only it (a shipped
@@ -271,6 +273,7 @@ impl Default for DesktopSettings {
             window: DesktopWindow::default(),
             particles: BTreeMap::new(),
             effects: Default::default(),
+            meshes: Default::default(),
         }
     }
 }
@@ -373,7 +376,7 @@ impl DesktopGame {
         let result = Self::prepare(root, &runtime, &settings);
         let mut particles = crate::particles::SceneParticles::default();
         let mut effects = crate::effects::SceneEffects::default();
-        let (batches, skins) = match result.and_then(|prepared| {
+        let (batches, mut skins) = match result.and_then(|prepared| {
             particles.sync(&settings.particles)?;
             effects.sync(&settings.effects)?;
             Ok(prepared)
@@ -384,6 +387,10 @@ impl DesktopGame {
                 return Err(error);
             }
         };
+        // Skinned Mesh Renderer quality: bones per vertex.
+        for (_, mesh) in &mut skins {
+            mesh.set_max_influences(settings.meshes.skin(mesh.node).quality.bones());
+        }
         Ok(Self {
             runtime,
             settings,
@@ -760,7 +767,30 @@ impl DesktopGame {
                 .flat_map(|(_, mesh)| mesh.inputs())
                 .collect();
             let worlds: BTreeMap<u32, glam::Mat4> = game.node_worlds(inputs).into_iter().collect();
+            // Off-screen skinned meshes wait unless their renderer asks
+            // for updates (with room for the animation to move them).
+            let view = self.last_camera.and_then(|camera| {
+                let size = renderer.size();
+                camera
+                    .view_projection(size[0].max(1) as f32 / size[1].max(1) as f32)
+                    .ok()
+            });
             for (key, mesh) in &mut self.skins {
+                let settings = self.settings.meshes.skin(mesh.node);
+                if let (false, Some(view), Some(world)) =
+                    (settings.update_when_offscreen, view, worlds.get(&mesh.node))
+                {
+                    let (min, max) = mesh.bind_bounds();
+                    let grow = (max - min).max_element() * 0.5;
+                    if !crate::meshes::maybe_visible(
+                        view,
+                        *world,
+                        min - glam::Vec3::splat(grow),
+                        max + glam::Vec3::splat(grow),
+                    ) {
+                        continue;
+                    }
+                }
                 if mesh.deform(|id| worlds.get(&id).copied()) {
                     if let Some(batch) = self.batches.get(key.as_str()) {
                         renderer.update_mesh_vertices(batch.handle, mesh.vertices())?;
@@ -778,6 +808,15 @@ impl DesktopGame {
                 .iter()
                 .find(|(_, mesh)| mesh.node == object.node)
                 .map(|(key, _)| key.clone());
+            // Mesh Renderer / Skinned Mesh Renderer: drawn, shadows.
+            let draw = if object.asset.is_some() && object.node != 0 {
+                self.settings.meshes.draw(object.node, skinned.is_some())
+            } else {
+                Some(crate::meshes::RendererDraw::DEFAULT)
+            };
+            let Some(draw) = draw else {
+                continue;
+            };
             let key = match skinned {
                 Some(key) => std::borrow::Cow::Owned(key),
                 None => self
@@ -793,6 +832,8 @@ impl DesktopGame {
             for (value, material) in tint.iter_mut().zip(batch.settings.tint) {
                 *value *= material;
             }
+            tint[3] =
+                axiom_render::scene3d::shadow_alpha(draw.cast, draw.receive, draw.shadows_only);
             batch.instances.push(Instance3d {
                 model: object.matrix.to_cols_array_2d(),
                 color: tint,

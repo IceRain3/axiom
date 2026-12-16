@@ -86,6 +86,10 @@ pub struct ProjectSession {
     animator_preview: Option<(u32, usize)>,
     /// ProjectSettings.json as read: (modified, size, settings or error).
     settings_cache: std::sync::Mutex<Option<CachedSettings>>,
+    /// Whether an asset manifest names a skin, by path.
+    skin_cache: std::sync::Mutex<std::collections::HashMap<String, bool>>,
+    /// The baked navigation floors for a project revision.
+    nav_cache: std::sync::Mutex<Option<(u64, std::sync::Arc<axiom_project::NavMesh>)>>,
 }
 
 type CachedSettings = (
@@ -271,6 +275,8 @@ impl ProjectSession {
             animator_reports: Default::default(),
             animator_preview: None,
             settings_cache: Default::default(),
+            skin_cache: Default::default(),
+            nav_cache: Default::default(),
             particle_restarts: 0,
             profiler: Default::default(),
             build: BuildState::default(),
@@ -591,6 +597,380 @@ impl ProjectSession {
     ) -> Result<()> {
         let candidate = self.project.stage_ui(id, kind, None)?;
         self.publish(candidate, false)
+    }
+
+    /// Whether the mesh at `path` is skinned (its manifest names a skin).
+    pub fn is_skinned(&self, path: &str) -> bool {
+        if axiom_assets::builtin::Primitive::from_path(Path::new(path)).is_some() {
+            return false;
+        }
+        if let Some(known) = self
+            .skin_cache
+            .lock()
+            .ok()
+            .and_then(|cache| cache.get(path).copied())
+        {
+            return known;
+        }
+        let skinned = axiom_assets::resolve_file(&self.root, Path::new(path))
+            .ok()
+            .and_then(|file| std::fs::read_to_string(file).ok())
+            .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+            .is_some_and(|manifest| manifest["skin"].is_string());
+        if let Ok(mut cache) = self.skin_cache.lock() {
+            if cache.len() > 4096 {
+                cache.clear();
+            }
+            cache.insert(path.to_owned(), skinned);
+        }
+        skinned
+    }
+
+    /// Which mesh components an object has: (Mesh Filter, Mesh Renderer,
+    /// Skinned Mesh Renderer).
+    pub fn mesh_components(&self, id: u32) -> (bool, bool, bool) {
+        let project = &self.project;
+        let Some(node) = project.scene.nodes.iter().find(|node| node.id == id) else {
+            return (false, false, false);
+        };
+        let meshes = &project.meshes;
+        let removed = meshes.without_renderer.contains(&id);
+        match node.asset.as_deref() {
+            Some(path) if self.is_skinned(path) => (false, false, !removed),
+            Some(_) => (true, !removed, false),
+            None => (
+                meshes.empty_filters.contains(&id),
+                meshes.renderers.contains_key(&id),
+                false,
+            ),
+        }
+    }
+
+    /// Give an object a mesh (Mesh Filter): a built-in primitive or a
+    /// model's mesh manifest, not a skinned one; `None` empties the filter.
+    pub fn set_mesh(&mut self, id: u32, mesh: Option<&str>) -> Result<()> {
+        let (filter, renderer, skinned) = self.mesh_components(id);
+        if skinned {
+            return Err(Error(
+                "the object's mesh is skinned: its Skinned Mesh Renderer holds it".into(),
+            ));
+        }
+        if !filter {
+            return Err(Error("the object has no Mesh Filter".into()));
+        }
+        let mut candidate = self.project.clone();
+        let node = candidate
+            .scene
+            .nodes
+            .iter_mut()
+            .find(|node| node.id == id)
+            .ok_or_else(|| Error(format!("no object {id}")))?;
+        match mesh {
+            Some(path) => {
+                if self.is_skinned(path) {
+                    return Err(Error(
+                        "a skinned mesh needs its model's bones: place the model instead".into(),
+                    ));
+                }
+                node.asset = Some(path.to_owned());
+                candidate.empty_nodes.remove(&id);
+                candidate.meshes.empty_filters.remove(&id);
+                if !candidate.visual.materials.contains_key(path) {
+                    let settings =
+                        match axiom_assets::builtin::Primitive::from_path(Path::new(path)) {
+                            Some(_) => {
+                                axiom_assets::surfaces::SurfaceMaterial::default().settings()
+                            }
+                            None => {
+                                let mut store = axiom_assets::AssetStore::default();
+                                let loaded = store.load(&self.root, Path::new(path))?;
+                                axiom_assets::MaterialSettings::from_manifest(
+                                    &store.get(loaded)?.material,
+                                )
+                            }
+                        };
+                    candidate.visual.materials.insert(path.to_owned(), settings);
+                }
+                // A renderer added to the empty object stays as it was.
+                if !renderer {
+                    candidate.meshes.without_renderer.insert(id);
+                }
+            }
+            None => {
+                node.asset = None;
+                candidate.empty_nodes.insert(id);
+                candidate.meshes.empty_filters.insert(id);
+                if renderer {
+                    candidate.meshes.renderers.entry(id).or_default();
+                }
+                candidate.meshes.without_renderer.remove(&id);
+            }
+        }
+        candidate.validate_assets(&self.root)?;
+        self.publish(candidate, true)
+    }
+
+    /// Replace a Mesh Renderer's or Skinned Mesh Renderer's settings.
+    pub fn set_mesh_renderer(
+        &mut self,
+        id: u32,
+        skinned: bool,
+        settings: serde_json::Value,
+    ) -> Result<()> {
+        let (_, renderer, skin) = self.mesh_components(id);
+        let mut candidate = self.project.clone();
+        if skinned {
+            if !skin {
+                return Err(Error("the object has no Skinned Mesh Renderer".into()));
+            }
+            let settings: axiom_project::SkinnedMeshRendererSettings =
+                serde_json::from_value(settings).map_err(|error| Error(error.to_string()))?;
+            candidate.meshes.skinned.insert(id, settings);
+        } else {
+            if !renderer {
+                return Err(Error("the object has no Mesh Renderer".into()));
+            }
+            let settings: axiom_project::MeshRendererSettings =
+                serde_json::from_value(settings).map_err(|error| Error(error.to_string()))?;
+            candidate.meshes.renderers.insert(id, settings);
+        }
+        if candidate.meshes == self.project.meshes {
+            return Ok(());
+        }
+        candidate.validate_assets(&self.root)?;
+        self.publish(candidate, true)
+    }
+
+    /// Add a Mesh Filter (`"mesh_filter"`), Mesh Renderer
+    /// (`"mesh_renderer"`) or Skinned Mesh Renderer
+    /// (`"skinned_mesh_renderer"`) to each object, as one undo step.
+    pub fn add_mesh_component(&mut self, ids: &[u32], kind: &str) -> Result<()> {
+        if ids.is_empty() || ids.len() > 64 {
+            return Err(Error("select objects for the component".into()));
+        }
+        let mut candidate = self.project.clone();
+        for &id in ids {
+            let (filter, renderer, skinned) = self.mesh_components(id);
+            let has_mesh = candidate
+                .scene
+                .nodes
+                .iter()
+                .any(|node| node.id == id && node.asset.is_some());
+            match kind {
+                "mesh_filter" => {
+                    if skinned {
+                        return Err(Error(
+                            "a skinned mesh is held by its Skinned Mesh Renderer".into(),
+                        ));
+                    }
+                    if filter {
+                        return Err(Error("the object already has a Mesh Filter".into()));
+                    }
+                    candidate.meshes.empty_filters.insert(id);
+                }
+                "mesh_renderer" => {
+                    if skinned {
+                        return Err(Error(
+                            "the object's mesh is skinned: add a Skinned Mesh Renderer".into(),
+                        ));
+                    }
+                    if renderer {
+                        return Err(Error("the object already has a Mesh Renderer".into()));
+                    }
+                    if has_mesh {
+                        candidate.meshes.without_renderer.remove(&id);
+                    } else {
+                        candidate.meshes.renderers.insert(id, Default::default());
+                    }
+                }
+                "skinned_mesh_renderer" => {
+                    let skinned_mesh = candidate
+                        .scene
+                        .nodes
+                        .iter()
+                        .find(|node| node.id == id)
+                        .and_then(|node| node.asset.as_deref())
+                        .is_some_and(|path| self.is_skinned(path));
+                    if !skinned_mesh {
+                        return Err(Error(
+                            "a Skinned Mesh Renderer needs a mesh with bones: drop a rigged model (FBX, glTF) into the scene".into(),
+                        ));
+                    }
+                    if skinned {
+                        return Err(Error(
+                            "the object already has a Skinned Mesh Renderer".into(),
+                        ));
+                    }
+                    candidate.meshes.without_renderer.remove(&id);
+                }
+                other => return Err(Error(format!("unknown mesh component {other}"))),
+            }
+        }
+        candidate.validate_assets(&self.root)?;
+        self.publish(candidate, true)
+    }
+
+    pub fn remove_mesh_component(&mut self, id: u32, kind: &str) -> Result<()> {
+        let (filter, renderer, skinned) = self.mesh_components(id);
+        let mut candidate = self.project.clone();
+        let has_mesh = candidate
+            .scene
+            .nodes
+            .iter()
+            .any(|node| node.id == id && node.asset.is_some());
+        match kind {
+            "mesh_filter" if filter => {
+                if has_mesh {
+                    if let Some(node) = candidate.scene.nodes.iter_mut().find(|node| node.id == id)
+                    {
+                        node.asset = None;
+                    }
+                    candidate.empty_nodes.insert(id);
+                    if renderer {
+                        candidate.meshes.renderers.entry(id).or_default();
+                    }
+                    candidate.meshes.without_renderer.remove(&id);
+                }
+                candidate.meshes.empty_filters.remove(&id);
+            }
+            "mesh_renderer" if renderer => {
+                candidate.meshes.renderers.remove(&id);
+                if has_mesh {
+                    candidate.meshes.without_renderer.insert(id);
+                }
+            }
+            "skinned_mesh_renderer" if skinned => {
+                candidate.meshes.skinned.remove(&id);
+                candidate.meshes.without_renderer.insert(id);
+            }
+            "mesh_filter" | "mesh_renderer" | "skinned_mesh_renderer" => {
+                return Err(Error("the object has no such component".into()))
+            }
+            other => return Err(Error(format!("unknown mesh component {other}"))),
+        }
+        candidate.validate_assets(&self.root)?;
+        self.publish(candidate, true)
+    }
+
+    /// Replace a navigation component's settings.
+    pub fn set_nav_component(
+        &mut self,
+        id: u32,
+        kind: axiom_project::NavComponentKind,
+        settings: serde_json::Value,
+    ) -> Result<()> {
+        if !self.project.navigation.has(id, kind) {
+            return Err(Error(format!("the object has no {}", kind.title())));
+        }
+        let candidate = self
+            .project
+            .stage_navigation(id, kind, Some(Some(settings)))?;
+        if candidate.navigation == self.project.navigation {
+            return Ok(());
+        }
+        self.publish(candidate, true)
+    }
+
+    /// Add a navigation component with its defaults to each object, as one
+    /// undo step. An agent's base offset puts its mesh's bottom on the
+    /// floor.
+    pub fn add_nav_component(
+        &mut self,
+        ids: &[u32],
+        kind: axiom_project::NavComponentKind,
+    ) -> Result<()> {
+        use axiom_project::NavComponentKind;
+        if ids.is_empty() || ids.len() > 64 {
+            return Err(Error(format!("select objects for the {}", kind.title())));
+        }
+        let mut candidate = self.project.clone();
+        for &id in ids {
+            if candidate.navigation.has(id, kind) {
+                return Err(Error(format!("the object already has a {}", kind.title())));
+            }
+            let mut settings = None;
+            if kind == NavComponentKind::NavMeshAgent {
+                let node = candidate.scene.nodes.iter().find(|node| node.id == id);
+                if let Some(path) = node.and_then(|node| node.asset.clone()) {
+                    let mut store = axiom_assets::AssetStore::default();
+                    if let Ok(loaded) = store.load(&self.root, Path::new(&path)) {
+                        let lowest = store
+                            .get(loaded)
+                            .map(|asset| {
+                                asset
+                                    .mesh
+                                    .vertices
+                                    .iter()
+                                    .map(|vertex| vertex.position[1])
+                                    .fold(f32::INFINITY, f32::min)
+                            })
+                            .unwrap_or(0.0);
+                        let scale = node.map_or(1.0, |node| node.transform.scale[1].abs());
+                        if lowest.is_finite() && lowest < 0.0 {
+                            settings = Some(serde_json::json!({
+                                "base_offset": (-lowest * scale).min(100.0)
+                            }));
+                        }
+                    }
+                }
+            }
+            candidate = candidate.stage_navigation(id, kind, Some(settings))?;
+        }
+        self.publish(candidate, true)
+    }
+
+    pub fn remove_nav_component(
+        &mut self,
+        id: u32,
+        kind: axiom_project::NavComponentKind,
+    ) -> Result<()> {
+        let candidate = self.project.stage_navigation(id, kind, None)?;
+        self.publish(candidate, true)
+    }
+
+    /// The floors agents walk on, baked for the current revision (None
+    /// without navigation components).
+    pub fn nav_mesh(&self) -> Option<std::sync::Arc<axiom_project::NavMesh>> {
+        if self.project.navigation.is_empty() {
+            return None;
+        }
+        let mut cache = self.nav_cache.lock().ok()?;
+        if let Some((revision, mesh)) = cache.as_ref() {
+            if *revision == self.revision {
+                return Some(mesh.clone());
+            }
+        }
+        let bounds = self.project.clone();
+        let mut store = axiom_assets::AssetStore::default();
+        let mut boxes = std::collections::BTreeMap::new();
+        for node in &bounds.scene.nodes {
+            let Some(path) = &node.asset else { continue };
+            if boxes.contains_key(path) {
+                continue;
+            }
+            let Ok(loaded) = store.load(&self.root, Path::new(path)) else {
+                continue;
+            };
+            let Ok(asset) = store.get(loaded) else {
+                continue;
+            };
+            let mut min = glam::Vec3::splat(f32::INFINITY);
+            let mut max = glam::Vec3::splat(f32::NEG_INFINITY);
+            for vertex in &asset.mesh.vertices {
+                min = min.min(glam::Vec3::from_array(vertex.position));
+                max = max.max(glam::Vec3::from_array(vertex.position));
+            }
+            if min.is_finite() && max.is_finite() {
+                boxes.insert(path.clone(), (min, max));
+            }
+        }
+        let mesh = std::sync::Arc::new(
+            self.project
+                .nav_mesh(|path| boxes.get(path).copied())
+                .ok()?,
+        );
+        *cache = Some((self.revision, mesh.clone()));
+        Some(mesh)
     }
 
     /// Replace a Player Input's or the Player Input Manager's settings.
@@ -1834,6 +2214,8 @@ impl ProjectSession {
             animator_reports: Default::default(),
             animator_preview: None,
             settings_cache: Default::default(),
+            skin_cache: Default::default(),
+            nav_cache: Default::default(),
             particle_restarts: self.particle_restarts,
             profiler: std::mem::take(&mut self.profiler),
             // A running build finishes and reports for the new scene.
@@ -3102,6 +3484,66 @@ mod tests {
         let context = crate::project_commands::audio_effects(&session, a).unwrap();
         assert_eq!(context["effects"]["echo"]["delay_ms"], 250.0);
         assert!(context["listener_elsewhere"].is_string());
+    }
+
+    #[test]
+    fn mesh_filters_and_renderers_follow_unity() {
+        use crate::object_catalog::ObjectType;
+        let root = Temp::new();
+        let mut session = ProjectSession::new(&root.0).unwrap();
+        let request = |session: &ProjectSession| AddRequest {
+            parent: None,
+            generation: session.document_generation(),
+        };
+        let cube = session
+            .add_object(request(&session), ObjectType::parse("cube").unwrap())
+            .unwrap();
+        let empty = session
+            .add_object(request(&session), ObjectType::Empty)
+            .unwrap();
+        assert_eq!(session.mesh_components(cube), (true, true, false));
+        assert_eq!(session.mesh_components(empty), (false, false, false));
+        // Removing the Mesh Filter empties the object; the renderer stays.
+        session.remove_mesh_component(cube, "mesh_filter").unwrap();
+        assert!(session.project().empty_nodes.contains(&cube));
+        assert_eq!(session.mesh_components(cube), (false, true, false));
+        // A filter without a mesh, then a mesh: drawn again.
+        session.add_mesh_component(&[cube], "mesh_filter").unwrap();
+        assert_eq!(session.mesh_components(cube), (true, true, false));
+        session
+            .set_mesh(cube, Some("__axiom_builtin__/sphere.json"))
+            .unwrap();
+        assert!(!session.project().empty_nodes.contains(&cube));
+        assert!(session.project().meshes.empty_filters.is_empty());
+        // An empty object given a filter and a mesh has no renderer.
+        session.add_mesh_component(&[empty], "mesh_filter").unwrap();
+        session
+            .set_mesh(empty, Some("__axiom_builtin__/cube.json"))
+            .unwrap();
+        assert_eq!(session.mesh_components(empty), (true, false, false));
+        assert!(session.project().meshes.draw(empty, false).is_none());
+        session
+            .add_mesh_component(&[empty], "mesh_renderer")
+            .unwrap();
+        assert!(session.project().meshes.draw(empty, false).is_some());
+        assert!(session
+            .add_mesh_component(&[empty], "mesh_renderer")
+            .is_err());
+        assert!(session
+            .add_mesh_component(&[empty], "skinned_mesh_renderer")
+            .is_err());
+        assert!(session.set_mesh(empty, Some("../outside.json")).is_err());
+        session
+            .set_mesh_renderer(empty, false, serde_json::json!({"enabled": false}))
+            .unwrap();
+        assert!(session.project().meshes.draw(empty, false).is_none());
+        assert!(session
+            .set_mesh_renderer(empty, true, serde_json::json!({}))
+            .is_err());
+        session.set_mesh(empty, None).unwrap();
+        assert!(session.project().meshes.empty_filters.contains(&empty));
+        session.undo().unwrap();
+        assert!(session.project().meshes.empty_filters.is_empty());
     }
 
     #[test]

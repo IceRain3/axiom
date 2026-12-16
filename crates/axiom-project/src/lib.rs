@@ -13,6 +13,7 @@ mod events;
 mod lighting;
 mod lights;
 mod materials;
+mod navigation;
 mod parenting;
 mod particles;
 mod prefab;
@@ -33,6 +34,13 @@ pub use axiom_game::effects::{
 pub use axiom_game::events::{
     EventComponentKind, EventComponents, EventKind, EventSystemSettings, EventTriggerSettings,
     InputModuleSettings, TriggerAction, TriggerEntry,
+};
+pub use axiom_game::meshes::{
+    MeshComponents, MeshRendererSettings, ShadowCasting, SkinQuality, SkinnedMeshRendererSettings,
+};
+pub use axiom_game::navigation::{
+    BakeSettings, NavComponentKind, NavComponents, NavMesh, NavMeshAgentSettings,
+    NavMeshObstacleSettings, NavSolid, ObstacleShape, OffMeshLinkSettings,
 };
 pub use axiom_game::players::{
     Behavior as PlayerBehavior, JoinBehavior, PlayerComponentKind, PlayerComponents,
@@ -170,6 +178,13 @@ pub struct Project {
     /// Canvases, Rect Transforms and layout components by object.
     #[serde(default, skip_serializing_if = "UiComponents::is_empty")]
     pub ui: UiComponents,
+    /// Mesh Renderer / Skinned Mesh Renderer settings and removed
+    /// renderers by object (meshes are the nodes' assets).
+    #[serde(default, skip_serializing_if = "MeshComponents::is_empty")]
+    pub meshes: MeshComponents,
+    /// NavMesh Agents, NavMesh Obstacles and Off Mesh Links by object.
+    #[serde(default, skip_serializing_if = "NavComponents::is_empty")]
+    pub navigation: NavComponents,
     #[serde(default, skip_serializing_if = "Animators::is_empty")]
     pub animators: Animators,
     /// Prefab instance roots and their `.aprefab` files.
@@ -266,6 +281,8 @@ impl Project {
             events: EventComponents::default(),
             players: PlayerComponents::default(),
             ui: UiComponents::default(),
+            meshes: MeshComponents::default(),
+            navigation: NavComponents::default(),
             animators: Animators::default(),
             prefabs: BTreeMap::new(),
             scripts: BTreeMap::new(),
@@ -348,6 +365,20 @@ impl Project {
         self.players
             .validate(|id| self.scene.nodes.iter().any(|node| node.id == id))?;
         self.ui
+            .validate(|id| self.scene.nodes.iter().any(|node| node.id == id))?;
+        self.meshes
+            .validate(|id| self.scene.nodes.iter().any(|node| node.id == id))?;
+        if self.meshes.empty_filters.iter().any(|id| {
+            self.scene
+                .nodes
+                .iter()
+                .any(|node| node.id == *id && node.asset.is_some())
+        }) {
+            return Err(Error(
+                "a Mesh Filter without a mesh is on an object with one".into(),
+            ));
+        }
+        self.navigation
             .validate(|id| self.scene.nodes.iter().any(|node| node.id == id))?;
         self.animators.validate(self)?;
         self.validate_prefab_links()?;
@@ -479,6 +510,11 @@ impl Project {
                     setup.set_players(self.players.clone())?;
                 }
                 setup.set_ui(self.ui.clone())?;
+                if !self.navigation.is_empty() {
+                    let bounds = self.mesh_bounds(root)?;
+                    let solids = self.nav_solids(|path| bounds.get(path).copied())?;
+                    setup.set_navigation(self.navigation.clone(), &solids)?;
+                }
                 if !self.events.is_empty() {
                     setup.set_events(
                         self.events.clone(),
@@ -553,6 +589,7 @@ impl Project {
             window: Default::default(),
             particles: self.particles.components.clone(),
             effects: self.effects.clone(),
+            meshes: self.meshes.clone(),
         }
     }
 
@@ -728,6 +765,8 @@ mod tests {
             events: EventComponents::default(),
             players: PlayerComponents::default(),
             ui: UiComponents::default(),
+            meshes: MeshComponents::default(),
+            navigation: NavComponents::default(),
             animators: Animators::default(),
             prefabs: BTreeMap::new(),
             scripts: BTreeMap::new(),

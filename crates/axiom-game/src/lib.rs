@@ -9,7 +9,9 @@ pub mod behaviors;
 pub mod desktop;
 pub mod effects;
 pub mod events;
+pub mod meshes;
 pub mod native;
+pub mod navigation;
 pub mod particles;
 pub mod players;
 pub mod probe;
@@ -240,6 +242,7 @@ pub struct GameSetup<'a> {
     event_bounds: &'a mut BTreeMap<String, (Vec3, Vec3)>,
     players: &'a mut players::PlayerRuntime,
     ui: &'a mut Option<ui::UiComponents>,
+    navigation: &'a mut Option<navigation::NavRuntime>,
 }
 
 impl GameSetup<'_> {
@@ -278,6 +281,21 @@ impl GameSetup<'_> {
         components.validate(known, |id| cameras.contains_key(&id))?;
         *self.events = Some(events::EventRuntime::new(components, cameras));
         *self.event_bounds = bounds;
+        Ok(())
+    }
+
+    /// Install the scene's NavMesh Agents, Obstacles and Off Mesh Links,
+    /// baking the floors of `solids` (the static scene).
+    pub fn set_navigation(
+        &mut self,
+        components: navigation::NavComponents,
+        solids: &[navigation::NavSolid],
+    ) -> Result<()> {
+        if components.is_empty() {
+            return Ok(());
+        }
+        components.validate(|id| self.entities.contains_key(&id))?;
+        *self.navigation = Some(navigation::NavRuntime::new(&components, solids));
         Ok(())
     }
 
@@ -503,6 +521,8 @@ pub struct Game {
     ui_layout: ui::UiLayout,
     /// The game view's size in pixels (from the host's pointer).
     screen: [f32; 2],
+    /// NavMesh Agents, Obstacles and Off Mesh Links over the baked floors.
+    navigation: Option<navigation::NavRuntime>,
 }
 
 impl Game {
@@ -632,6 +652,7 @@ impl Game {
         let mut event_bounds = BTreeMap::new();
         let mut player_runtime = players::PlayerRuntime::new(Default::default());
         let mut ui_components = None;
+        let mut navigation = None;
         configure(&mut GameSetup {
             world: &mut world,
             entities: &entities,
@@ -648,6 +669,7 @@ impl Game {
             event_bounds: &mut event_bounds,
             players: &mut player_runtime,
             ui: &mut ui_components,
+            navigation: &mut navigation,
         })?;
         if behaviors.is_some() && native_logic.is_some() {
             return Err(Error(
@@ -704,6 +726,7 @@ impl Game {
             ui: ui_components,
             ui_layout: ui::UiLayout::default(),
             screen: [1280.0, 720.0],
+            navigation,
         };
         game.refresh_animated();
         Ok(game)
@@ -767,6 +790,13 @@ impl Game {
     pub fn node_position(&self, node: u32) -> Option<[f32; 3]> {
         let entity = self.entity_for_node(node)?;
         self.world.get(entity).ok()?;
+        if let Some(matrix) = self
+            .navigation
+            .as_ref()
+            .and_then(|navigation| navigation.agent_matrix(node))
+        {
+            return Some(matrix.w_axis.truncate().to_array());
+        }
         let bodies = self
             .world
             .components()
@@ -940,6 +970,9 @@ impl Game {
             events.reset();
         }
         self.players.reset();
+        if let Some(navigation) = &mut self.navigation {
+            navigation.reset();
+        }
         self.reset_epoch = next_epoch;
         self.event_baseline = 0;
         if let Some(script) = &mut self.script {
@@ -1044,6 +1077,14 @@ impl Game {
             calls.extend(self.step_players(input)?);
         }
         let status = self.event_status().unwrap_or_default();
+        // Scripts on agents read where their agents are.
+        if let (Some(navigation), Some(behaviors)) = (&self.navigation, &mut self.behaviors) {
+            for object in &self.objects {
+                if let Some(matrix) = navigation.agent_matrix(object.node) {
+                    behaviors.sync_pose(object.node, matrix);
+                }
+            }
+        }
         if let Some(behaviors) = &mut self.behaviors {
             behaviors.step(
                 &mut self.world,
@@ -1056,6 +1097,7 @@ impl Game {
                     status,
                     players: Some(&self.players),
                     ui: self.ui.as_ref().map(|_| &self.ui_layout),
+                    navigation: self.navigation.as_ref(),
                 },
             )?;
             for device in behaviors.take_joins() {
@@ -1072,6 +1114,7 @@ impl Game {
                 self.refresh_animated();
             }
         }
+        self.step_navigation()?;
         self.carry_static_children()?;
         self.world.step(1)?;
         if let Some(script) = &mut self.script {
@@ -1096,6 +1139,61 @@ impl Game {
             contacts.sample(&self.world)?;
         }
         Ok(())
+    }
+
+    /// Apply scripts' destinations, then move the agents; bodies of agents
+    /// follow them.
+    fn step_navigation(&mut self) -> Result<()> {
+        let Some(mut navigation) = self.navigation.take() else {
+            return Ok(());
+        };
+        let worlds = self.world_matrices();
+        let index: BTreeMap<u32, usize> = self
+            .objects
+            .iter()
+            .enumerate()
+            .map(|(index, object)| (object.node, index))
+            .collect();
+        let world_of = |node: u32| index.get(&node).map(|&slot| worlds[slot]);
+        if let Some(behaviors) = &mut self.behaviors {
+            for (node, request) in behaviors.take_destinations() {
+                let point = match request {
+                    behaviors::Destination::Point(point) => Some(point),
+                    behaviors::Destination::Object(target) => match world_of(target) {
+                        Some(matrix) => Some(matrix.w_axis.truncate()),
+                        None => continue,
+                    },
+                    behaviors::Destination::Stop => None,
+                };
+                navigation.set_destination(node, point);
+            }
+        }
+        let alive = |node: u32| {
+            index
+                .get(&node)
+                .is_some_and(|&slot| self.world.get(self.objects[slot].entity).is_ok())
+        };
+        navigation.step(FIXED_DT as f32, &world_of, &alive);
+        let column = self
+            .world
+            .components_mut()
+            .column_mut::<Body3d>(BODY_COMPONENT)?;
+        for object in &self.objects {
+            if let (Some(matrix), Some(body)) = (
+                navigation.agent_matrix(object.node),
+                column.get_mut(object.entity),
+            ) {
+                body.position = matrix.w_axis.truncate().to_array();
+                body.velocity = [0.0; 3];
+            }
+        }
+        self.navigation = Some(navigation);
+        Ok(())
+    }
+
+    /// The baked floors and agents (None without navigation components).
+    pub fn navigation(&self) -> Option<&navigation::NavRuntime> {
+        self.navigation.as_ref()
     }
 
     /// Lay out the canvases for the current screen size.
@@ -1434,6 +1532,14 @@ impl Game {
     /// animation or physics body; `None` when it only follows its parent.
     fn driven_matrix(&self, index: usize, body: Option<&Body3d>) -> Option<Mat4> {
         let object = &self.objects[index];
+        // A NavMesh Agent places its object.
+        if let Some(matrix) = self
+            .navigation
+            .as_ref()
+            .and_then(|navigation| navigation.agent_matrix(object.node))
+        {
+            return Some(matrix);
+        }
         let base = self
             .behaviors
             .as_ref()
@@ -2141,6 +2247,78 @@ mod tests {
         // The keyboard's press that joined player 1 also reached its script.
         assert!(state(2).contains_key("jumps"));
         assert_eq!(game.players().len(), 2);
+    }
+
+    #[test]
+    fn scripts_send_nav_mesh_agents_and_read_their_state() {
+        use navigation::{NavComponents, NavMeshAgentSettings, NavSolid};
+        let node = |id: u32, x: f32| Node {
+            id,
+            name: format!("N{id}"),
+            parent: None,
+            transform: Transform {
+                translation: [x, 1.0, 0.0],
+                ..Transform::default()
+            },
+            asset: None,
+        };
+        let scene = Scene::new(Document {
+            version: 1,
+            nodes: vec![node(1, -4.0), node(2, 4.0)],
+        })
+        .unwrap();
+        let rules = Rules::physics_only(Vec::new());
+        // The agent walks to object 2, then records its state.
+        let script = ScriptSource {
+            node: 1,
+            path: "Scripts/walker.rhai".into(),
+            source: "fn update(ctx) { if ctx.state.sent == () { ctx.destination = 2; \
+                     ctx.state.sent = true; } ctx.state.left = ctx.remaining_distance; \
+                     ctx.state.x = ctx.x; ctx.state.moving = ctx.has_path; ctx }"
+                .into(),
+        };
+        let mut components = NavComponents::default();
+        components.agents.insert(
+            1,
+            NavMeshAgentSettings {
+                base_offset: 1.0,
+                ..Default::default()
+            },
+        );
+        let ground = NavSolid::Box {
+            center: Vec3::new(0.0, -0.5, 0.0),
+            axes: [Vec3::X * 8.0, Vec3::Y * 0.5, Vec3::Z * 8.0],
+        };
+        let mut game = Game::with_setup(&scene, &rules, |setup| {
+            setup.set_behaviors(std::slice::from_ref(&script))?;
+            setup.set_navigation(components.clone(), &[ground])
+        })
+        .unwrap();
+        assert!(game.navigation().unwrap().mesh().walkable_count() > 100);
+        for _ in 0..240 {
+            game.step(Input::default()).unwrap();
+        }
+        let at = game.node_position(1).unwrap();
+        assert!(
+            (at[0] - 4.0).abs() < 0.2 && (at[1] - 1.0).abs() < 1e-3,
+            "{at:?}"
+        );
+        let state = game.behaviors.as_ref().unwrap().instances[0].state.clone();
+        let float = |key: &str| state.get(key).and_then(|v| v.as_float().ok()).unwrap();
+        assert!(float("left") < 0.2 && (float("x") - at[0]).abs() < 0.1);
+        assert_eq!(
+            state.get("moving").and_then(|v| v.as_bool().ok()),
+            Some(false)
+        );
+        // Rendering follows the agent; a reset puts it back.
+        let drawn = game
+            .render_objects()
+            .find(|object| object.node == 1)
+            .map(|object| object.matrix.w_axis.x);
+        assert_eq!(drawn, None, "an empty object is not drawn");
+        game.reset().unwrap();
+        game.step(Input::default()).unwrap();
+        assert!(game.node_position(1).unwrap()[0] < -3.5);
     }
 
     #[test]

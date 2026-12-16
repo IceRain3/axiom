@@ -66,6 +66,12 @@ pub struct ClipObject {
     /// Layout components, keyed by 0.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ui: Option<crate::UiComponents>,
+    /// Renderer settings, keyed by 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub meshes: Option<crate::MeshComponents>,
+    /// Navigation components, keyed by 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub navigation: Option<crate::NavComponents>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub animator: Option<crate::AnimatorSettings>,
     /// Prefab file of an instance root.
@@ -204,6 +210,15 @@ impl Project {
                 players: Some(self.players.rekey(|key| (key == id).then_some(0)))
                     .filter(|players| !players.is_empty()),
                 ui: Some(self.ui.rekey(|key| (key == id).then_some(0))).filter(|ui| !ui.is_empty()),
+                meshes: Some(self.meshes.rekey(|key| (key == id).then_some(0)))
+                    .filter(|meshes| !meshes.is_empty()),
+                // References keep the original ids; pasting maps them.
+                navigation: Some({
+                    let mut navigation = crate::NavComponents::default();
+                    navigation.copy_object(&self.navigation, id, 0, &|_| None);
+                    navigation
+                })
+                .filter(|navigation| !navigation.is_empty()),
                 animator: self.animators.components.get(&id).cloned(),
                 prefab: self.prefabs.get(&id).cloned(),
                 script: self.scripts.get(&id).cloned(),
@@ -315,6 +330,14 @@ impl Project {
             if let Some(ui) = &object.ui {
                 candidate.ui.copy_object(ui, 0, id);
             }
+            if let Some(meshes) = &object.meshes {
+                candidate.meshes.copy_object(meshes, 0, id);
+            }
+            if let Some(navigation) = &object.navigation {
+                candidate
+                    .navigation
+                    .copy_object(navigation, 0, id, &|_| None);
+            }
             if let Some(players) = &object.players {
                 // At most four players and one manager: copies beyond
                 // that leave them out.
@@ -369,6 +392,26 @@ impl Project {
                 )?;
             }
         }
+        // Navigation references to copied objects point at the copies;
+        // references to objects that are not here are cleared.
+        let pasted: Vec<u32> = ids.values().copied().collect();
+        let remap = |reference: &mut Option<u32>| {
+            if let Some(copy) = reference.and_then(|old| ids.get(&old)) {
+                *reference = Some(*copy);
+            }
+        };
+        for id in &pasted {
+            if let Some(agent) = candidate.navigation.agents.get_mut(id) {
+                remap(&mut agent.target);
+            }
+            if let Some(link) = candidate.navigation.links.get_mut(id) {
+                remap(&mut link.start);
+                remap(&mut link.end);
+            }
+        }
+        let known: std::collections::BTreeSet<u32> =
+            candidate.scene.nodes.iter().map(|node| node.id).collect();
+        candidate.navigation.retain(|id| known.contains(&id));
         if let PasteTarget::Under(Some(parent)) = target {
             let mut scene = Scene::new(candidate.scene.clone())?;
             for &root in &roots {

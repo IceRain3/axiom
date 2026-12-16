@@ -1,0 +1,2073 @@
+//! Unity's navigation for scene objects: **NavMesh Agent**, **NavMesh
+//! Obstacle** and **Off Mesh Link**. When a game starts, the static scene
+//! (static colliders and the boxes of meshes) is baked into a walkable
+//! heightfield for the largest agent: a grid of cells, each with up to
+//! [`MAX_LAYERS`] floors where an agent stands upright, steps between
+//! neighbours no higher than its step height, on slopes up to its limit
+//! and at least its radius from edges and walls. Agents find paths with A*
+//! over the floors and the links, smooth them, steer with acceleration and
+//! braking, avoid each other and non-carving obstacles, and carry their
+//! objects. Carving obstacles block the floors they cover. All of it is
+//! plain arithmetic on the fixed step, without JSON.
+use axiom_core::{Error, Result};
+use glam::{Mat4, Quat, Vec2, Vec3};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::cmp::Ordering;
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
+
+/// Agents, obstacles and links per scene (each).
+pub const MAX_NAV_COMPONENTS: usize = 256;
+/// Floors per grid cell.
+pub const MAX_LAYERS: usize = 4;
+/// Cells per side of the baked grid.
+pub const MAX_GRID: usize = 400;
+/// Nodes A* may expand for one path.
+const MAX_EXPANSIONS: usize = 200_000;
+
+fn check(ok: bool, what: &str) -> Result<()> {
+    if ok {
+        Ok(())
+    } else {
+        Err(Error(format!("invalid {what}")))
+    }
+}
+
+fn finite(values: &[f32]) -> bool {
+    values
+        .iter()
+        .all(|value| value.is_finite() && value.abs() <= 1e6)
+}
+
+// ------------------------------------------------------------- settings
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct NavMeshAgentSettings {
+    /// Metres per second.
+    pub speed: f32,
+    /// Degrees per second.
+    pub angular_speed: f32,
+    /// Metres per second squared (speeding up and braking).
+    pub acceleration: f32,
+    /// Stop this far from the destination.
+    pub stopping_distance: f32,
+    /// Slow down before the destination.
+    pub auto_braking: bool,
+    pub radius: f32,
+    pub height: f32,
+    /// Height of the object's origin above the floor.
+    pub base_offset: f32,
+    pub obstacle_avoidance: bool,
+    /// 0 (most important) … 99: agents give way to more important ones.
+    pub avoidance_priority: u32,
+    /// Cross Off Mesh Links on the way (else paths avoid them).
+    pub auto_traverse_off_mesh_link: bool,
+    /// Steepest walkable slope, degrees (baking).
+    pub max_slope: f32,
+    /// Highest step climbed, metres (baking).
+    pub step_height: f32,
+    /// Follow this object (no script needed).
+    pub target: Option<u32>,
+}
+
+impl Default for NavMeshAgentSettings {
+    fn default() -> Self {
+        Self {
+            speed: 3.5,
+            angular_speed: 120.0,
+            acceleration: 8.0,
+            stopping_distance: 0.0,
+            auto_braking: true,
+            radius: 0.5,
+            height: 2.0,
+            base_offset: 0.0,
+            obstacle_avoidance: true,
+            avoidance_priority: 50,
+            auto_traverse_off_mesh_link: true,
+            max_slope: 45.0,
+            step_height: 0.4,
+            target: None,
+        }
+    }
+}
+
+impl NavMeshAgentSettings {
+    pub fn validate(&self) -> Result<()> {
+        check(
+            (0.0..=100.0).contains(&self.speed)
+                && (0.0..=10_000.0).contains(&self.angular_speed)
+                && (0.0..=1000.0).contains(&self.acceleration)
+                && (0.0..=1000.0).contains(&self.stopping_distance)
+                && (0.05..=10.0).contains(&self.radius)
+                && (0.1..=20.0).contains(&self.height)
+                && finite(&[self.base_offset])
+                && self.base_offset.abs() <= 100.0
+                && self.avoidance_priority <= 99
+                && (0.0..=60.0).contains(&self.max_slope)
+                && (0.0..=5.0).contains(&self.step_height),
+            "NavMesh Agent",
+        )
+    }
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ObstacleShape {
+    #[default]
+    Box,
+    Capsule,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct NavMeshObstacleSettings {
+    pub shape: ObstacleShape,
+    /// In the object's space.
+    pub center: [f32; 3],
+    /// Box size in the object's space.
+    pub size: [f32; 3],
+    /// Capsule radius and height.
+    pub radius: f32,
+    pub height: f32,
+    /// Cut a hole in the floors (agents plan around it).
+    pub carve: bool,
+    /// Carve again after moving this far.
+    pub move_threshold: f32,
+    /// Seconds still before it carves (with `carve_only_stationary`).
+    pub time_to_stationary: f32,
+    pub carve_only_stationary: bool,
+}
+
+impl Default for NavMeshObstacleSettings {
+    fn default() -> Self {
+        Self {
+            shape: ObstacleShape::Box,
+            center: [0.0; 3],
+            size: [1.0; 3],
+            radius: 0.5,
+            height: 2.0,
+            carve: false,
+            move_threshold: 0.1,
+            time_to_stationary: 0.5,
+            carve_only_stationary: true,
+        }
+    }
+}
+
+impl NavMeshObstacleSettings {
+    pub fn validate(&self) -> Result<()> {
+        check(
+            finite(&self.center)
+                && self.size.iter().all(|v| (0.0..=1000.0).contains(v))
+                && (0.0..=1000.0).contains(&self.radius)
+                && (0.0..=1000.0).contains(&self.height)
+                && (0.0..=100.0).contains(&self.move_threshold)
+                && (0.0..=100.0).contains(&self.time_to_stationary),
+            "NavMesh Obstacle",
+        )
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct OffMeshLinkSettings {
+    /// Objects at the two ends.
+    pub start: Option<u32>,
+    pub end: Option<u32>,
+    /// Path cost of crossing (negative: its length).
+    pub cost_override: f32,
+    pub bidirectional: bool,
+    pub activated: bool,
+    /// Follow the ends when they move.
+    pub auto_update_positions: bool,
+}
+
+impl Default for OffMeshLinkSettings {
+    fn default() -> Self {
+        Self {
+            start: None,
+            end: None,
+            cost_override: -1.0,
+            bidirectional: true,
+            activated: true,
+            auto_update_positions: false,
+        }
+    }
+}
+
+impl OffMeshLinkSettings {
+    pub fn validate(&self) -> Result<()> {
+        check(
+            self.cost_override.is_finite() && self.cost_override <= 100_000.0,
+            "Off Mesh Link",
+        )
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum NavComponentKind {
+    NavMeshAgent,
+    NavMeshObstacle,
+    OffMeshLink,
+}
+
+impl NavComponentKind {
+    pub const ALL: [Self; 3] = [Self::NavMeshAgent, Self::NavMeshObstacle, Self::OffMeshLink];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::NavMeshAgent => "nav_mesh_agent",
+            Self::NavMeshObstacle => "nav_mesh_obstacle",
+            Self::OffMeshLink => "off_mesh_link",
+        }
+    }
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::NavMeshAgent => "NavMesh Agent",
+            Self::NavMeshObstacle => "NavMesh Obstacle",
+            Self::OffMeshLink => "Off Mesh Link",
+        }
+    }
+
+    pub fn parse(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.name() == name)
+    }
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct NavComponents {
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub agents: BTreeMap<u32, NavMeshAgentSettings>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub obstacles: BTreeMap<u32, NavMeshObstacleSettings>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub links: BTreeMap<u32, OffMeshLinkSettings>,
+}
+
+impl NavComponents {
+    pub fn is_empty(&self) -> bool {
+        self.agents.is_empty() && self.obstacles.is_empty() && self.links.is_empty()
+    }
+
+    pub fn objects(&self) -> BTreeSet<u32> {
+        self.agents
+            .keys()
+            .chain(self.obstacles.keys())
+            .chain(self.links.keys())
+            .copied()
+            .collect()
+    }
+
+    pub fn has(&self, id: u32, kind: NavComponentKind) -> bool {
+        match kind {
+            NavComponentKind::NavMeshAgent => self.agents.contains_key(&id),
+            NavComponentKind::NavMeshObstacle => self.obstacles.contains_key(&id),
+            NavComponentKind::OffMeshLink => self.links.contains_key(&id),
+        }
+    }
+
+    pub fn kinds(&self, id: u32) -> Vec<NavComponentKind> {
+        NavComponentKind::ALL
+            .into_iter()
+            .filter(|kind| self.has(id, *kind))
+            .collect()
+    }
+
+    /// The settings of a component as JSON (null without it).
+    pub fn get(&self, id: u32, kind: NavComponentKind) -> Value {
+        let value = match kind {
+            NavComponentKind::NavMeshAgent => self.agents.get(&id).map(serde_json::to_value),
+            NavComponentKind::NavMeshObstacle => self.obstacles.get(&id).map(serde_json::to_value),
+            NavComponentKind::OffMeshLink => self.links.get(&id).map(serde_json::to_value),
+        };
+        value.and_then(|value| value.ok()).unwrap_or(Value::Null)
+    }
+
+    /// Add (`Some(None)`: defaults), replace (`Some(Some(settings))`) or
+    /// remove (`None`) a component.
+    pub fn set(
+        &mut self,
+        id: u32,
+        kind: NavComponentKind,
+        settings: Option<Option<Value>>,
+    ) -> Result<()> {
+        fn parse<T: serde::de::DeserializeOwned + Default>(value: Option<Value>) -> Result<T> {
+            match value {
+                None => Ok(T::default()),
+                Some(value) => {
+                    serde_json::from_value(value).map_err(|error| Error(error.to_string()))
+                }
+            }
+        }
+        macro_rules! apply {
+            ($map:ident) => {
+                match settings {
+                    None => {
+                        self.$map
+                            .remove(&id)
+                            .ok_or_else(|| Error(format!("the object has no {}", kind.title())))?;
+                    }
+                    Some(value) => {
+                        self.$map.insert(id, parse(value)?);
+                    }
+                }
+            };
+        }
+        match kind {
+            NavComponentKind::NavMeshAgent => apply!(agents),
+            NavComponentKind::NavMeshObstacle => apply!(obstacles),
+            NavComponentKind::OffMeshLink => apply!(links),
+        }
+        Ok(())
+    }
+
+    pub fn validate(&self, known: impl Fn(u32) -> bool) -> Result<()> {
+        if self.agents.len() > MAX_NAV_COMPONENTS
+            || self.obstacles.len() > MAX_NAV_COMPONENTS
+            || self.links.len() > MAX_NAV_COMPONENTS
+        {
+            return Err(Error("too many navigation components".into()));
+        }
+        if self.objects().into_iter().any(|id| !known(id)) {
+            return Err(Error("navigation component on an unknown object".into()));
+        }
+        if self.agents.keys().any(|id| self.obstacles.contains_key(id)) {
+            return Err(Error(
+                "an object is a NavMesh Agent or a NavMesh Obstacle, not both".into(),
+            ));
+        }
+        for agent in self.agents.values() {
+            agent.validate()?;
+            if agent.target.is_some_and(|target| !known(target)) {
+                return Err(Error("a NavMesh Agent follows an unknown object".into()));
+            }
+        }
+        for obstacle in self.obstacles.values() {
+            obstacle.validate()?;
+        }
+        for link in self.links.values() {
+            link.validate()?;
+            if [link.start, link.end]
+                .into_iter()
+                .flatten()
+                .any(|end| !known(end))
+            {
+                return Err(Error("an Off Mesh Link ends at an unknown object".into()));
+            }
+        }
+        Ok(())
+    }
+
+    pub fn retain(&mut self, keep: impl Fn(u32) -> bool) {
+        self.agents.retain(|id, _| keep(*id));
+        self.obstacles.retain(|id, _| keep(*id));
+        self.links.retain(|id, _| keep(*id));
+        for agent in self.agents.values_mut() {
+            agent.target = agent.target.filter(|target| keep(*target));
+        }
+        for link in self.links.values_mut() {
+            link.start = link.start.filter(|end| keep(*end));
+            link.end = link.end.filter(|end| keep(*end));
+        }
+    }
+
+    /// Copy the components of `source` in `from` to `target`; references
+    /// to other objects go through `map` (kept when it gives no number).
+    pub fn copy_object(
+        &mut self,
+        from: &Self,
+        source: u32,
+        target: u32,
+        map: &dyn Fn(u32) -> Option<u32>,
+    ) {
+        let remap = |id: Option<u32>| id.map(|id| map(id).unwrap_or(id));
+        if let Some(agent) = from.agents.get(&source) {
+            let mut agent = *agent;
+            agent.target = remap(agent.target);
+            self.agents.insert(target, agent);
+        }
+        if let Some(obstacle) = from.obstacles.get(&source) {
+            self.obstacles.insert(target, *obstacle);
+        }
+        if let Some(link) = from.links.get(&source) {
+            let mut link = *link;
+            link.start = remap(link.start);
+            link.end = remap(link.end);
+            self.links.insert(target, link);
+        }
+    }
+
+    /// Renumber objects; components `map` gives no number are dropped,
+    /// references it gives no number are kept as they are.
+    pub fn rekey(&self, map: impl Fn(u32) -> Option<u32>) -> Self {
+        let mut out = Self::default();
+        for old in self.objects() {
+            if let Some(new) = map(old) {
+                out.copy_object(self, old, new, &map);
+            }
+        }
+        out
+    }
+}
+
+// ------------------------------------------------------------- geometry
+
+/// Static scene geometry the floors are baked from.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum NavSolid {
+    /// An oriented box: centre and the three half-axes (each a vector as
+    /// long as the half-size along it).
+    Box {
+        center: Vec3,
+        axes: [Vec3; 3],
+    },
+    Sphere {
+        center: Vec3,
+        radius: f32,
+    },
+}
+
+impl NavSolid {
+    /// The box `min`..`max` of an object's space placed by `world`.
+    pub fn transformed_box(world: Mat4, min: Vec3, max: Vec3) -> Self {
+        let center = world.transform_point3((min + max) * 0.5);
+        let half = (max - min) * 0.5;
+        Self::Box {
+            center,
+            axes: [
+                world.x_axis.truncate() * half.x,
+                world.y_axis.truncate() * half.y,
+                world.z_axis.truncate() * half.z,
+            ],
+        }
+    }
+
+    fn valid(&self) -> bool {
+        match self {
+            Self::Box { center, axes } => {
+                center.is_finite()
+                    && center.abs().max_element() < 1e5
+                    && axes
+                        .iter()
+                        .all(|axis| axis.is_finite() && axis.length() < 1e4)
+            }
+            Self::Sphere { center, radius } => {
+                center.is_finite()
+                    && center.abs().max_element() < 1e5
+                    && radius.is_finite()
+                    && (0.0..1e4).contains(radius)
+            }
+        }
+    }
+
+    /// The x/z extent: (min, max).
+    fn footprint(&self) -> (Vec2, Vec2) {
+        match self {
+            Self::Box { center, axes } => {
+                let extent = Vec2::new(
+                    axes.iter().map(|axis| axis.x.abs()).sum(),
+                    axes.iter().map(|axis| axis.z.abs()).sum(),
+                );
+                let middle = Vec2::new(center.x, center.z);
+                (middle - extent, middle + extent)
+            }
+            Self::Sphere { center, radius } => {
+                let middle = Vec2::new(center.x, center.z);
+                (middle - Vec2::splat(*radius), middle + Vec2::splat(*radius))
+            }
+        }
+    }
+
+    /// Where the vertical line through `(x, z)` is inside: (bottom, top,
+    /// the top surface normal's y).
+    fn column(&self, x: f32, z: f32) -> Option<(f32, f32, f32)> {
+        match self {
+            Self::Box { center, axes } => {
+                let offset = Vec3::new(x - center.x, -center.y, z - center.z);
+                let (mut low, mut high) = (f32::NEG_INFINITY, f32::INFINITY);
+                let mut top_normal = 1.0;
+                for axis in axes {
+                    let length = axis.length_squared();
+                    if length < 1e-12 {
+                        return None;
+                    }
+                    let a = offset.dot(*axis) / length;
+                    let b = axis.y / length;
+                    if b.abs() < 1e-9 {
+                        if a.abs() > 1.0 {
+                            return None;
+                        }
+                        continue;
+                    }
+                    let (t0, t1) = ((-1.0 - a) / b, (1.0 - a) / b);
+                    let (t0, t1) = if t0 < t1 { (t0, t1) } else { (t1, t0) };
+                    low = low.max(t0);
+                    if t1 < high {
+                        high = t1;
+                        top_normal = axis.y.abs() / length.sqrt();
+                    }
+                }
+                (low <= high && low.is_finite() && high.is_finite())
+                    .then_some((low, high, top_normal))
+            }
+            Self::Sphere { center, radius } => {
+                let d = Vec2::new(x - center.x, z - center.z).length_squared();
+                let r = radius * radius;
+                (d < r).then(|| {
+                    let h = (r - d).sqrt();
+                    (center.y - h, center.y + h, h / radius.max(1e-6))
+                })
+            }
+        }
+    }
+}
+
+/// What the floors are baked for.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BakeSettings {
+    pub radius: f32,
+    pub height: f32,
+    pub max_slope: f32,
+    pub step_height: f32,
+}
+
+impl Default for BakeSettings {
+    /// Unity's Humanoid agent type.
+    fn default() -> Self {
+        Self {
+            radius: 0.5,
+            height: 2.0,
+            max_slope: 45.0,
+            step_height: 0.4,
+        }
+    }
+}
+
+impl BakeSettings {
+    /// The largest of the agents' sizes (the defaults without agents).
+    pub fn for_agents<'a>(agents: impl IntoIterator<Item = &'a NavMeshAgentSettings>) -> Self {
+        let mut out: Option<Self> = None;
+        for agent in agents {
+            let next = Self {
+                radius: agent.radius,
+                height: agent.height,
+                max_slope: agent.max_slope,
+                step_height: agent.step_height,
+            };
+            out = Some(match out {
+                None => next,
+                Some(current) => Self {
+                    radius: current.radius.max(next.radius),
+                    height: current.height.max(next.height),
+                    max_slope: current.max_slope.max(next.max_slope),
+                    step_height: current.step_height.max(next.step_height),
+                },
+            });
+        }
+        out.unwrap_or_default()
+    }
+}
+
+/// The baked floors: a grid of cells over the scene, each with its floor
+/// nodes (heights), walkable after shrinking by the agent radius.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct NavMesh {
+    origin: Vec2,
+    cell: f32,
+    size: [usize; 2],
+    /// Node range of each cell: `starts[c]..starts[c + 1]`.
+    starts: Vec<u32>,
+    heights: Vec<f32>,
+    cells: Vec<u32>,
+    walkable: Vec<bool>,
+    step: f32,
+}
+
+const DIRECTIONS: [(i32, i32); 8] = [
+    (1, 0),
+    (-1, 0),
+    (0, 1),
+    (0, -1),
+    (1, 1),
+    (1, -1),
+    (-1, 1),
+    (-1, -1),
+];
+
+impl NavMesh {
+    /// Bake the floors of `solids` for `settings`.
+    pub fn bake(solids: &[NavSolid], settings: BakeSettings) -> Self {
+        let solids: Vec<&NavSolid> = solids.iter().filter(|solid| solid.valid()).collect();
+        if solids.is_empty() {
+            return Self::default();
+        }
+        let (mut min, mut max) = (Vec2::splat(f32::INFINITY), Vec2::splat(f32::NEG_INFINITY));
+        for solid in &solids {
+            let (low, high) = solid.footprint();
+            min = min.min(low);
+            max = max.max(high);
+        }
+        let extent = (max - min).max(Vec2::splat(1e-3));
+        let cell = (settings.radius / 2.0)
+            .max(0.05)
+            .max(extent.max_element() / MAX_GRID as f32);
+        let size = [
+            ((extent.x / cell).ceil() as usize).clamp(1, MAX_GRID),
+            ((extent.y / cell).ceil() as usize).clamp(1, MAX_GRID),
+        ];
+        let count = size[0] * size[1];
+        // Solid spans of every cell column: (bottom, top, top normal y).
+        let mut spans: Vec<Vec<(f32, f32, f32)>> = vec![Vec::new(); count];
+        for solid in &solids {
+            let (low, high) = solid.footprint();
+            let range = |a: f32, b: f32, n: usize| {
+                let first = (((a - 0.0) / cell).floor().max(0.0) as usize).min(n - 1);
+                let last = (((b - 0.0) / cell).ceil().max(0.0) as usize).min(n - 1);
+                (first, last)
+            };
+            let (x0, x1) = range(low.x - min.x, high.x - min.x, size[0]);
+            let (z0, z1) = range(low.y - min.y, high.y - min.y, size[1]);
+            for j in z0..=z1 {
+                for i in x0..=x1 {
+                    let x = min.x + (i as f32 + 0.5) * cell;
+                    let z = min.y + (j as f32 + 0.5) * cell;
+                    if let Some(span) = solid.column(x, z) {
+                        spans[j * size[0] + i].push(span);
+                    }
+                }
+            }
+        }
+        let slope = settings.max_slope.clamp(0.0, 89.0).to_radians().cos() - 1e-4;
+        let mut starts = Vec::with_capacity(count + 1);
+        let mut heights = Vec::new();
+        let mut cells = Vec::new();
+        for (index, column) in spans.iter_mut().enumerate() {
+            starts.push(heights.len() as u32);
+            column.sort_by(|a, b| a.0.total_cmp(&b.0));
+            // Merge overlapping spans; a merged span's top is its highest.
+            let mut merged: Vec<(f32, f32, f32)> = Vec::new();
+            for &(bottom, top, normal) in column.iter() {
+                match merged.last_mut() {
+                    Some(last) if bottom <= last.1 + 0.01 => {
+                        if top > last.1 {
+                            last.1 = top;
+                            last.2 = normal;
+                        }
+                    }
+                    _ => merged.push((bottom, top, normal)),
+                }
+            }
+            let mut floors = Vec::new();
+            for (k, &(_, top, normal)) in merged.iter().enumerate() {
+                let ceiling = merged.get(k + 1).map_or(f32::INFINITY, |next| next.0);
+                if ceiling - top >= settings.height && normal >= slope {
+                    floors.push(top);
+                }
+            }
+            // The highest floors when there are too many.
+            let skip = floors.len().saturating_sub(MAX_LAYERS);
+            for top in &floors[skip..] {
+                heights.push(*top);
+                cells.push(index as u32);
+            }
+        }
+        starts.push(heights.len() as u32);
+        let mut mesh = Self {
+            origin: min,
+            cell,
+            size,
+            starts,
+            walkable: vec![true; heights.len()],
+            heights,
+            cells,
+            step: settings.step_height,
+        };
+        mesh.erode(settings.radius);
+        mesh
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.heights.is_empty()
+    }
+
+    pub fn cell_size(&self) -> f32 {
+        self.cell
+    }
+
+    /// Walkable floor nodes.
+    pub fn walkable_count(&self) -> usize {
+        self.walkable.iter().filter(|walkable| **walkable).count()
+    }
+
+    pub fn position(&self, node: usize) -> Vec3 {
+        let cell = self.cells[node] as usize;
+        let (i, j) = (cell % self.size[0], cell / self.size[0]);
+        Vec3::new(
+            self.origin.x + (i as f32 + 0.5) * self.cell,
+            self.heights[node],
+            self.origin.y + (j as f32 + 0.5) * self.cell,
+        )
+    }
+
+    fn cell_of(&self, x: f32, z: f32) -> Option<(usize, usize)> {
+        let i = ((x - self.origin.x) / self.cell).floor();
+        let j = ((z - self.origin.y) / self.cell).floor();
+        (i >= 0.0 && j >= 0.0 && (i as usize) < self.size[0] && (j as usize) < self.size[1])
+            .then_some((i as usize, j as usize))
+    }
+
+    fn nodes_of(&self, i: usize, j: usize) -> std::ops::Range<usize> {
+        let cell = j * self.size[0] + i;
+        self.starts[cell] as usize..self.starts[cell + 1] as usize
+    }
+
+    /// The node of the neighbouring cell `(dx, dz)` reachable from `node`
+    /// (within the step height; diagonals need both sides open).
+    fn neighbour(
+        &self,
+        node: usize,
+        dx: i32,
+        dz: i32,
+        open: &dyn Fn(usize) -> bool,
+    ) -> Option<usize> {
+        let cell = self.cells[node] as usize;
+        let (i, j) = ((cell % self.size[0]) as i32, (cell / self.size[0]) as i32);
+        let step = |dx: i32, dz: i32| -> Option<usize> {
+            let (ni, nj) = (i + dx, j + dz);
+            if ni < 0 || nj < 0 || ni as usize >= self.size[0] || nj as usize >= self.size[1] {
+                return None;
+            }
+            let height = self.heights[node];
+            self.nodes_of(ni as usize, nj as usize)
+                .filter(|&other| open(other) && (self.heights[other] - height).abs() <= self.step)
+                .min_by(|a, b| {
+                    (self.heights[*a] - height)
+                        .abs()
+                        .total_cmp(&(self.heights[*b] - height).abs())
+                })
+        };
+        if dx != 0 && dz != 0 && (step(dx, 0).is_none() || step(0, dz).is_none()) {
+            return None;
+        }
+        step(dx, dz)
+    }
+
+    /// Remove nodes closer than `radius` to an edge or a wall.
+    fn erode(&mut self, radius: f32) {
+        let count = self.heights.len();
+        let all = |_: usize| true;
+        let mut distance = vec![f32::INFINITY; count];
+        let mut queue = std::collections::VecDeque::new();
+        for (node, slot) in distance.iter_mut().enumerate() {
+            if DIRECTIONS[..4]
+                .iter()
+                .any(|&(dx, dz)| self.neighbour(node, dx, dz, &all).is_none())
+            {
+                *slot = 0.0;
+                queue.push_back(node);
+            }
+        }
+        // Breadth-first distance in cells from the border (good enough for
+        // a radius of a few cells).
+        let limit = radius / self.cell;
+        while let Some(node) = queue.pop_front() {
+            if distance[node] > limit {
+                continue;
+            }
+            for &(dx, dz) in &DIRECTIONS {
+                if let Some(next) = self.neighbour(node, dx, dz, &all) {
+                    let cost = if dx != 0 && dz != 0 { 1.414 } else { 1.0 };
+                    let candidate = distance[node] + cost;
+                    if candidate < distance[next] {
+                        distance[next] = candidate;
+                        queue.push_back(next);
+                    }
+                }
+            }
+        }
+        for (walkable, distance) in self.walkable.iter_mut().zip(&distance) {
+            // A node's centre is half a cell in from its border side.
+            *walkable = (distance + 0.5) * self.cell >= radius - 1e-4;
+        }
+    }
+
+    /// The walkable node nearest to `point` within `range` metres (not
+    /// `blocked`).
+    pub fn nearest(&self, point: Vec3, range: f32, blocked: &[bool]) -> Option<usize> {
+        if self.is_empty() || !point.is_finite() {
+            return None;
+        }
+        let reach = (range / self.cell).ceil() as i32 + 1;
+        let i = ((point.x - self.origin.x) / self.cell).floor() as i32;
+        let j = ((point.z - self.origin.y) / self.cell).floor() as i32;
+        let mut best: Option<(f32, usize)> = None;
+        for nj in (j - reach).max(0)..=(j + reach).min(self.size[1] as i32 - 1) {
+            for ni in (i - reach).max(0)..=(i + reach).min(self.size[0] as i32 - 1) {
+                for node in self.nodes_of(ni as usize, nj as usize) {
+                    if !self.walkable[node] || blocked.get(node).copied().unwrap_or(false) {
+                        continue;
+                    }
+                    let delta = self.position(node) - point;
+                    // Floors below count nearer than floors above.
+                    let vertical = if delta.y > 0.0 {
+                        delta.y * 2.0
+                    } else {
+                        -delta.y
+                    };
+                    let distance = (delta.x * delta.x + delta.z * delta.z).sqrt() + vertical;
+                    if distance <= range && best.is_none_or(|(d, _)| distance < d) {
+                        best = Some((distance, node));
+                    }
+                }
+            }
+        }
+        best.map(|(_, node)| node)
+    }
+
+    /// The floor under `point` connected to the floor at `height`.
+    fn floor_at(&self, point: Vec2, height: f32, blocked: &[bool]) -> Option<usize> {
+        let (i, j) = self.cell_of(point.x, point.y)?;
+        self.nodes_of(i, j)
+            .filter(|&node| {
+                self.walkable[node]
+                    && !blocked.get(node).copied().unwrap_or(false)
+                    && (self.heights[node] - height).abs() <= self.step + 1e-3
+            })
+            .min_by(|a, b| {
+                (self.heights[*a] - height)
+                    .abs()
+                    .total_cmp(&(self.heights[*b] - height).abs())
+            })
+    }
+
+    /// Whether a straight walk from `a` to `b` stays on connected floors.
+    fn line_clear(&self, a: Vec3, b: Vec3, blocked: &[bool]) -> bool {
+        let delta = Vec2::new(b.x - a.x, b.z - a.z);
+        let samples = ((delta.length() / (self.cell * 0.5)).ceil() as usize).max(1);
+        let mut height = a.y;
+        for k in 1..=samples {
+            let t = k as f32 / samples as f32;
+            let point = Vec2::new(a.x, a.z) + delta * t;
+            match self.floor_at(point, height, blocked) {
+                Some(node) => height = self.heights[node],
+                None => return false,
+            }
+        }
+        (height - b.y).abs() <= self.step + 1e-3
+    }
+
+    /// Lines along the outer edges of the walkable floors (editor drawing),
+    /// at most `limit`.
+    pub fn edges(&self, limit: usize) -> Vec<[Vec3; 2]> {
+        let mut out = Vec::new();
+        let open = |node: usize| self.walkable[node];
+        for node in 0..self.heights.len() {
+            if !self.walkable[node] {
+                continue;
+            }
+            let center = self.position(node);
+            let half = self.cell * 0.5;
+            for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                if self.neighbour(node, dx, dz, &open).is_some() {
+                    continue;
+                }
+                let (dx, dz) = (dx as f32, dz as f32);
+                let side = Vec3::new(center.x + dx * half, center.y, center.z + dz * half);
+                let along = Vec3::new(-dz * half, 0.0, dx * half);
+                out.push([side - along, side + along]);
+                if out.len() >= limit {
+                    return out;
+                }
+            }
+        }
+        out
+    }
+}
+
+// ------------------------------------------------------------- paths
+
+/// A point of a path; `link` is the Off Mesh Link crossed to reach it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PathPoint {
+    pub position: Vec3,
+    pub link: Option<usize>,
+}
+
+/// An Off Mesh Link as path finding sees it.
+#[derive(Debug, Clone, Copy)]
+struct LinkEdge {
+    from: usize,
+    to: usize,
+    start: Vec3,
+    end: Vec3,
+    cost: f32,
+    bidirectional: bool,
+}
+
+#[derive(PartialEq)]
+struct Open(f32, usize);
+
+impl Eq for Open {}
+
+impl PartialOrd for Open {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Open {
+    fn cmp(&self, other: &Self) -> Ordering {
+        other.0.total_cmp(&self.0).then(other.1.cmp(&self.1))
+    }
+}
+
+impl NavMesh {
+    /// A* from `start` to `goal` over walkable, unblocked floors and the
+    /// links; without a full path, the path to the node nearest the goal.
+    fn find_path(
+        &self,
+        start: usize,
+        goal: usize,
+        links: &[LinkEdge],
+        blocked: &[bool],
+    ) -> Option<Vec<(usize, Option<usize>)>> {
+        let open_node =
+            |node: usize| self.walkable[node] && !blocked.get(node).copied().unwrap_or(false);
+        if !open_node(start) {
+            return None;
+        }
+        let target = self.position(goal);
+        let heuristic = |node: usize| self.position(node).distance(target);
+        let mut cost = BTreeMap::from([(start, 0.0_f32)]);
+        let mut came: BTreeMap<usize, (usize, Option<usize>)> = BTreeMap::new();
+        let mut heap = BinaryHeap::from([Open(heuristic(start), start)]);
+        let mut best = (heuristic(start), start);
+        let mut expanded = 0;
+        while let Some(Open(_, node)) = heap.pop() {
+            if node == goal {
+                best = (0.0, goal);
+                break;
+            }
+            expanded += 1;
+            if expanded > MAX_EXPANSIONS {
+                break;
+            }
+            let here = cost[&node];
+            let mut push = |next: usize, step: f32, link: Option<usize>| {
+                let candidate = here + step;
+                if cost.get(&next).is_none_or(|known| candidate < *known) {
+                    cost.insert(next, candidate);
+                    came.insert(next, (node, link));
+                    let h = heuristic(next);
+                    if h < best.0 {
+                        best = (h, next);
+                    }
+                    heap.push(Open(candidate + h, next));
+                }
+            };
+            let position = self.position(node);
+            for &(dx, dz) in &DIRECTIONS {
+                if let Some(next) = self.neighbour(node, dx, dz, &open_node) {
+                    push(next, position.distance(self.position(next)), None);
+                }
+            }
+            for (index, link) in links.iter().enumerate() {
+                if link.from == node && open_node(link.to) {
+                    push(link.to, link.cost, Some(index));
+                } else if link.bidirectional && link.to == node && open_node(link.from) {
+                    push(link.from, link.cost, Some(index));
+                }
+            }
+        }
+        let mut path = vec![(best.1, None::<usize>)];
+        let mut current = best.1;
+        while let Some(&(previous, _)) = came.get(&current) {
+            path.push((previous, None));
+            current = previous;
+            if path.len() > self.heights.len() + 1 {
+                return None;
+            }
+        }
+        path.reverse();
+        // Each entry's link is the one crossed to reach it.
+        let mut out: Vec<(usize, Option<usize>)> = Vec::with_capacity(path.len());
+        for (index, (node, _)) in path.iter().enumerate() {
+            let link = if index == 0 {
+                None
+            } else {
+                // The link recorded on the predecessor step.
+                came.get(node).and_then(|(_, link)| *link)
+            };
+            out.push((*node, link));
+        }
+        Some(out)
+    }
+
+    /// Path points from `from` to `to` (positions on the floors), smoothed;
+    /// `None` when there is no floor near either end.
+    fn path(
+        &self,
+        from: Vec3,
+        to: Vec3,
+        links: &[LinkEdge],
+        blocked: &[bool],
+    ) -> Option<Vec<PathPoint>> {
+        let start = self.nearest(from, 1.0 + self.cell, blocked)?;
+        let goal = self.nearest(to, 3.0, blocked)?;
+        let nodes = self.find_path(start, goal, links, blocked)?;
+        let mut points: Vec<PathPoint> = Vec::with_capacity(nodes.len() + 1);
+        points.push(PathPoint {
+            position: Vec3::new(from.x, self.heights[start], from.z),
+            link: None,
+        });
+        for (index, &(node, link)) in nodes.iter().enumerate().skip(1) {
+            match link {
+                Some(link_index) => {
+                    let edge = &links[link_index];
+                    let previous = nodes[index - 1].0;
+                    let (enter, exit) = if edge.from == previous {
+                        (edge.start, edge.end)
+                    } else {
+                        (edge.end, edge.start)
+                    };
+                    let _ = node;
+                    points.push(PathPoint {
+                        position: enter,
+                        link: None,
+                    });
+                    points.push(PathPoint {
+                        position: exit,
+                        link: Some(link_index),
+                    });
+                }
+                None => points.push(PathPoint {
+                    position: self.position(node),
+                    link: None,
+                }),
+            }
+        }
+        // End at the destination itself when it is on this floor.
+        let reached = nodes.last().is_some_and(|(node, _)| *node == goal);
+        if reached {
+            if let Some(last) = points.last_mut() {
+                if last.link.is_none()
+                    && self
+                        .floor_at(Vec2::new(to.x, to.z), last.position.y, blocked)
+                        .is_some()
+                {
+                    last.position = Vec3::new(to.x, last.position.y, to.z);
+                }
+            }
+        }
+        Some(self.smooth(points, blocked))
+    }
+
+    /// Drop corners a straight walk can skip (not across links).
+    fn smooth(&self, points: Vec<PathPoint>, blocked: &[bool]) -> Vec<PathPoint> {
+        if points.len() <= 2 {
+            return points;
+        }
+        let mut out = vec![points[0]];
+        let mut anchor = 0;
+        while anchor < points.len() - 1 {
+            let mut next = anchor + 1;
+            if points[next].link.is_none() {
+                let mut candidate = next + 1;
+                while candidate < points.len()
+                    && points[candidate].link.is_none()
+                    && self.line_clear(points[anchor].position, points[candidate].position, blocked)
+                {
+                    next = candidate;
+                    candidate += 1;
+                }
+            }
+            out.push(points[next]);
+            anchor = next;
+        }
+        out
+    }
+}
+
+// ------------------------------------------------------------- runtime
+
+/// What scripts read about an agent.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AgentStatus {
+    pub destination: Option<Vec3>,
+    pub remaining_distance: f32,
+    pub has_path: bool,
+    pub on_link: bool,
+    pub on_navmesh: bool,
+    pub velocity: Vec3,
+}
+
+#[derive(Debug, Clone)]
+struct Agent {
+    node: u32,
+    settings: NavMeshAgentSettings,
+    started: bool,
+    on_navmesh: bool,
+    /// Feet on the floor.
+    position: Vec3,
+    yaw: f32,
+    scale: Vec3,
+    velocity: Vec3,
+    destination: Option<Vec3>,
+    path: Vec<PathPoint>,
+    corner: usize,
+    /// Crossing a link: (from, to, progress 0..1).
+    crossing: Option<(Vec3, Vec3, f32)>,
+    repath: bool,
+    since_repath: f32,
+    /// Where the followed object was when last aimed at.
+    target_at: Option<Vec3>,
+}
+
+impl Agent {
+    fn remaining(&self) -> f32 {
+        if self.path.is_empty() || self.corner >= self.path.len() {
+            return 0.0;
+        }
+        let mut total = self.position.distance(self.path[self.corner].position);
+        for pair in self.path[self.corner..].windows(2) {
+            total += pair[0].position.distance(pair[1].position);
+        }
+        total
+    }
+}
+
+#[derive(Debug, Clone)]
+struct Obstacle {
+    node: u32,
+    settings: NavMeshObstacleSettings,
+    /// World footprint: centre, half-axes (x and z), vertical extent.
+    center: Vec3,
+    axes: [Vec3; 2],
+    bottom: f32,
+    top: f32,
+    capsule: Option<f32>,
+    carved_at: Option<Vec3>,
+    still: f32,
+    started: bool,
+}
+
+#[derive(Debug, Clone)]
+struct Link {
+    settings: OffMeshLinkSettings,
+    edge: Option<LinkEdge>,
+    started: bool,
+}
+
+/// Agents, obstacles and links of a running game over its baked floors.
+pub struct NavRuntime {
+    mesh: NavMesh,
+    radius: f32,
+    agents: Vec<Agent>,
+    obstacles: Vec<Obstacle>,
+    links: Vec<Link>,
+    blocked: Vec<bool>,
+}
+
+fn yaw_of(matrix: Mat4) -> f32 {
+    let forward = matrix.z_axis.truncate();
+    if forward.x.abs() + forward.z.abs() < 1e-6 {
+        0.0
+    } else {
+        forward.x.atan2(forward.z)
+    }
+}
+
+fn wrap(angle: f32) -> f32 {
+    (angle + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI
+}
+
+impl NavRuntime {
+    pub fn new(components: &NavComponents, solids: &[NavSolid]) -> Self {
+        let settings = BakeSettings::for_agents(components.agents.values());
+        let mesh = NavMesh::bake(solids, settings);
+        Self {
+            blocked: vec![false; mesh.heights.len()],
+            mesh,
+            radius: settings.radius,
+            agents: components
+                .agents
+                .iter()
+                .map(|(&node, settings)| Agent {
+                    node,
+                    settings: *settings,
+                    started: false,
+                    on_navmesh: false,
+                    position: Vec3::ZERO,
+                    yaw: 0.0,
+                    scale: Vec3::ONE,
+                    velocity: Vec3::ZERO,
+                    destination: None,
+                    path: Vec::new(),
+                    corner: 0,
+                    crossing: None,
+                    repath: false,
+                    since_repath: 0.0,
+                    target_at: None,
+                })
+                .collect(),
+            obstacles: components
+                .obstacles
+                .iter()
+                .map(|(&node, settings)| Obstacle {
+                    node,
+                    settings: *settings,
+                    center: Vec3::ZERO,
+                    axes: [Vec3::ZERO; 2],
+                    bottom: 0.0,
+                    top: 0.0,
+                    capsule: None,
+                    carved_at: None,
+                    still: 0.0,
+                    started: false,
+                })
+                .collect(),
+            links: components
+                .links
+                .values()
+                .map(|settings| Link {
+                    settings: *settings,
+                    edge: None,
+                    started: false,
+                })
+                .collect(),
+        }
+    }
+
+    pub fn mesh(&self) -> &NavMesh {
+        &self.mesh
+    }
+
+    /// Back to the start (game reset): agents start again at their objects.
+    pub fn reset(&mut self) {
+        for agent in &mut self.agents {
+            agent.started = false;
+            agent.on_navmesh = false;
+            agent.velocity = Vec3::ZERO;
+            agent.destination = None;
+            agent.path.clear();
+            agent.corner = 0;
+            agent.crossing = None;
+            agent.repath = false;
+            agent.since_repath = 0.0;
+            agent.target_at = None;
+        }
+        for obstacle in &mut self.obstacles {
+            obstacle.started = false;
+            obstacle.carved_at = None;
+            obstacle.still = 0.0;
+        }
+        for link in &mut self.links {
+            link.started = false;
+            link.edge = None;
+        }
+        self.blocked.iter_mut().for_each(|blocked| *blocked = false);
+    }
+
+    pub fn is_agent(&self, node: u32) -> bool {
+        self.agents.iter().any(|agent| agent.node == node)
+    }
+
+    /// Objects whose world matrices [`NavRuntime::step`] reads.
+    pub fn inputs(&self) -> Vec<u32> {
+        let mut out: Vec<u32> = self.agents.iter().map(|agent| agent.node).collect();
+        out.extend(self.agents.iter().filter_map(|agent| agent.settings.target));
+        out.extend(self.obstacles.iter().map(|obstacle| obstacle.node));
+        for link in &self.links {
+            out.extend(
+                [link.settings.start, link.settings.end]
+                    .into_iter()
+                    .flatten(),
+            );
+        }
+        out
+    }
+
+    /// Go to `destination`, or stop (`None`).
+    pub fn set_destination(&mut self, node: u32, destination: Option<Vec3>) {
+        if let Some(agent) = self.agents.iter_mut().find(|agent| agent.node == node) {
+            if destination.is_some_and(|point| !point.is_finite()) {
+                return;
+            }
+            agent.destination = destination;
+            agent.repath = true;
+            if destination.is_none() {
+                agent.path.clear();
+                agent.corner = 0;
+            }
+        }
+    }
+
+    pub fn status(&self, node: u32) -> Option<AgentStatus> {
+        let agent = self.agents.iter().find(|agent| agent.node == node)?;
+        Some(AgentStatus {
+            destination: agent.destination,
+            remaining_distance: agent.remaining(),
+            has_path: !agent.path.is_empty() && agent.corner < agent.path.len(),
+            on_link: agent.crossing.is_some(),
+            on_navmesh: agent.on_navmesh,
+            velocity: agent.velocity,
+        })
+    }
+
+    /// The agent's object placement (after the agent started).
+    pub fn agent_matrix(&self, node: u32) -> Option<Mat4> {
+        let agent = self
+            .agents
+            .iter()
+            .find(|agent| agent.node == node && agent.started && agent.on_navmesh)?;
+        Some(Mat4::from_scale_rotation_translation(
+            agent.scale,
+            Quat::from_rotation_y(agent.yaw),
+            agent.position + Vec3::Y * agent.settings.base_offset,
+        ))
+    }
+
+    /// Link ends for path finding (active links only).
+    fn link_edges(&self, with_links: bool) -> Vec<LinkEdge> {
+        if !with_links {
+            return Vec::new();
+        }
+        self.links
+            .iter()
+            .filter(|link| link.settings.activated)
+            .filter_map(|link| link.edge)
+            .collect()
+    }
+
+    /// One fixed step: start new agents, follow targets and links, carve,
+    /// plan and move. `world` gives objects' world matrices, `alive`
+    /// whether they still exist.
+    pub fn step(
+        &mut self,
+        dt: f32,
+        world: &dyn Fn(u32) -> Option<Mat4>,
+        alive: &dyn Fn(u32) -> bool,
+    ) {
+        if !(dt > 0.0 && dt.is_finite()) {
+            return;
+        }
+        self.update_links(world);
+        if self.update_obstacles(dt, world) {
+            for agent in &mut self.agents {
+                agent.repath = agent.destination.is_some();
+            }
+        }
+        // Start agents at their objects.
+        for agent in &mut self.agents {
+            if agent.started {
+                continue;
+            }
+            let Some(matrix) = world(agent.node) else {
+                continue;
+            };
+            let (scale, _, translation) = matrix.to_scale_rotation_translation();
+            agent.started = true;
+            agent.scale = scale;
+            agent.yaw = yaw_of(matrix);
+            let feet = translation - Vec3::Y * agent.settings.base_offset;
+            match self.mesh.nearest(feet, 2.0, &self.blocked) {
+                Some(node) => {
+                    let floor = self.mesh.position(node);
+                    agent.on_navmesh = true;
+                    agent.position = if Vec2::new(feet.x - floor.x, feet.z - floor.z).length()
+                        <= self.mesh.cell
+                    {
+                        Vec3::new(feet.x, floor.y, feet.z)
+                    } else {
+                        floor
+                    };
+                }
+                None => agent.on_navmesh = false,
+            }
+        }
+        // Targets: follow objects.
+        for index in 0..self.agents.len() {
+            let agent = &self.agents[index];
+            let Some(target) = agent.settings.target else {
+                continue;
+            };
+            if !alive(target) {
+                continue;
+            }
+            if let Some(point) = world(target).map(|matrix| matrix.w_axis.truncate()) {
+                let moved = agent
+                    .target_at
+                    .is_none_or(|last| last.distance(point) > 0.5);
+                // Retry now and then while far from a target it could not reach.
+                let stuck = agent.since_repath > 0.5
+                    && agent.path.is_empty()
+                    && agent.position.distance(point) > agent.settings.stopping_distance + 0.5;
+                if moved || stuck {
+                    self.agents[index].target_at = Some(point);
+                    self.agents[index].destination = Some(point);
+                    self.agents[index].repath = true;
+                }
+            }
+        }
+        // Plan.
+        for index in 0..self.agents.len() {
+            let agent = &self.agents[index];
+            if !agent.on_navmesh || !agent.repath || agent.crossing.is_some() || !alive(agent.node)
+            {
+                continue;
+            }
+            let links = self.link_edges(agent.settings.auto_traverse_off_mesh_link);
+            let path = agent
+                .destination
+                .and_then(|to| self.mesh.path(agent.position, to, &links, &self.blocked));
+            let agent = &mut self.agents[index];
+            agent.repath = false;
+            agent.since_repath = 0.0;
+            agent.corner = 1.min(path.as_ref().map_or(0, Vec::len));
+            agent.path = path.unwrap_or_default();
+        }
+        // Move.
+        let snapshot: Vec<(Vec3, Vec3, f32, u32, bool)> = self
+            .agents
+            .iter()
+            .map(|agent| {
+                (
+                    agent.position,
+                    agent.velocity,
+                    agent.settings.radius,
+                    agent.settings.avoidance_priority,
+                    agent.on_navmesh && alive(agent.node),
+                )
+            })
+            .collect();
+        for index in 0..self.agents.len() {
+            if !snapshot[index].4 {
+                continue;
+            }
+            self.move_agent(index, dt, &snapshot);
+        }
+    }
+
+    fn update_links(&mut self, world: &dyn Fn(u32) -> Option<Mat4>) {
+        for link in &mut self.links {
+            if link.started && !link.settings.auto_update_positions {
+                continue;
+            }
+            let position = |id: Option<u32>| id.and_then(world).map(|m| m.w_axis.truncate());
+            let (Some(start), Some(end)) =
+                (position(link.settings.start), position(link.settings.end))
+            else {
+                link.started = true;
+                continue;
+            };
+            link.started = true;
+            let from = self.mesh.nearest(start, 1.5, &[]);
+            let to = self.mesh.nearest(end, 1.5, &[]);
+            link.edge = match (from, to) {
+                (Some(from), Some(to)) if from != to => Some(LinkEdge {
+                    from,
+                    to,
+                    start: Vec3::new(start.x, self.mesh.heights[from], start.z),
+                    end: Vec3::new(end.x, self.mesh.heights[to], end.z),
+                    cost: if link.settings.cost_override >= 0.0 {
+                        link.settings.cost_override
+                    } else {
+                        start.distance(end)
+                    },
+                    bidirectional: link.settings.bidirectional,
+                }),
+                _ => None,
+            };
+        }
+    }
+
+    /// Place obstacles; returns whether the carved floors changed.
+    fn update_obstacles(&mut self, dt: f32, world: &dyn Fn(u32) -> Option<Mat4>) -> bool {
+        let mut changed = false;
+        for obstacle in &mut self.obstacles {
+            let Some(matrix) = world(obstacle.node) else {
+                if obstacle.carved_at.take().is_some() {
+                    changed = true;
+                }
+                continue;
+            };
+            let settings = obstacle.settings;
+            let (scale, _, _) = matrix.to_scale_rotation_translation();
+            let center = matrix.transform_point3(Vec3::from_array(settings.center));
+            let moved = !obstacle.started || center.distance(obstacle.center) > 1e-4;
+            if moved && obstacle.started {
+                obstacle.still = 0.0;
+            } else {
+                obstacle.still += dt;
+            }
+            obstacle.started = true;
+            obstacle.center = center;
+            match settings.shape {
+                ObstacleShape::Box => {
+                    let half = Vec3::from_array(settings.size) * 0.5;
+                    let axes = [
+                        matrix.x_axis.truncate() * half.x,
+                        matrix.y_axis.truncate() * half.y,
+                        matrix.z_axis.truncate() * half.z,
+                    ];
+                    let vertical: f32 = axes.iter().map(|axis| axis.y.abs()).sum();
+                    obstacle.axes = [axes[0], axes[2]];
+                    obstacle.bottom = center.y - vertical;
+                    obstacle.top = center.y + vertical;
+                    obstacle.capsule = None;
+                }
+                ObstacleShape::Capsule => {
+                    let radius = settings.radius * scale.x.abs().max(scale.z.abs());
+                    let half = settings.height * scale.y.abs() * 0.5;
+                    obstacle.capsule = Some(radius);
+                    obstacle.bottom = center.y - half;
+                    obstacle.top = center.y + half;
+                }
+            }
+            let carving = settings.carve
+                && (!settings.carve_only_stationary
+                    || obstacle.still >= settings.time_to_stationary);
+            let wanted = if carving {
+                match obstacle.carved_at {
+                    Some(at) if at.distance(center) <= settings.move_threshold => Some(at),
+                    _ => Some(center),
+                }
+            } else {
+                None
+            };
+            if wanted != obstacle.carved_at {
+                obstacle.carved_at = wanted;
+                changed = true;
+            }
+        }
+        if changed {
+            self.carve();
+        }
+        changed
+    }
+
+    fn carve(&mut self) {
+        self.blocked.iter_mut().for_each(|blocked| *blocked = false);
+        let radius = self.radius;
+        for obstacle in &self.obstacles {
+            if obstacle.carved_at.is_none() {
+                continue;
+            }
+            for node in 0..self.mesh.heights.len() {
+                let point = self.mesh.position(node);
+                if point.y < obstacle.bottom - self.mesh.step || point.y > obstacle.top + 0.1 {
+                    continue;
+                }
+                if obstacle_distance(obstacle, point) < radius {
+                    self.blocked[node] = true;
+                }
+            }
+        }
+    }
+
+    fn move_agent(&mut self, index: usize, dt: f32, others: &[(Vec3, Vec3, f32, u32, bool)]) {
+        let obstacles: Vec<(Vec3, f32)> = self
+            .obstacles
+            .iter()
+            .filter(|obstacle| obstacle.started && obstacle.carved_at.is_none())
+            .map(|obstacle| {
+                let reach = match obstacle.capsule {
+                    Some(radius) => radius,
+                    None => {
+                        Vec2::new(
+                            obstacle.axes[0].x.abs() + obstacle.axes[1].x.abs(),
+                            obstacle.axes[0].z.abs() + obstacle.axes[1].z.abs(),
+                        )
+                        .length()
+                            * 0.75
+                    }
+                };
+                (obstacle.center, reach)
+            })
+            .collect();
+        let mesh = &self.mesh;
+        let blocked = &self.blocked;
+        let agent = &mut self.agents[index];
+        agent.since_repath += dt;
+        let settings = agent.settings;
+        // Crossing a link: straight from end to end at the agent's speed.
+        if let Some((from, to, progress)) = agent.crossing {
+            let length = from.distance(to).max(1e-3);
+            let progress = (progress + settings.speed.max(0.1) * dt / length).min(1.0);
+            agent.position = from.lerp(to, progress);
+            agent.velocity = (to - from) / length * settings.speed;
+            if progress >= 1.0 {
+                agent.crossing = None;
+                agent.corner += 1;
+            } else {
+                agent.crossing = Some((from, to, progress));
+            }
+            return;
+        }
+        let mut desired = Vec3::ZERO;
+        if agent.corner < agent.path.len() {
+            let corner = agent.path[agent.corner];
+            let to_corner = Vec3::new(
+                corner.position.x - agent.position.x,
+                0.0,
+                corner.position.z - agent.position.z,
+            );
+            let distance = to_corner.length();
+            let last = agent.corner + 1 == agent.path.len();
+            let next_is_link = agent
+                .path
+                .get(agent.corner + 1)
+                .is_some_and(|point| point.link.is_some());
+            let remaining = agent.remaining();
+            let arrive = (settings.speed * dt).max(0.05);
+            if last && remaining <= settings.stopping_distance.max(0.05) {
+                // Arrived.
+                agent.path.clear();
+                agent.corner = 0;
+            } else if !last && distance <= arrive {
+                agent.corner += 1;
+                if next_is_link {
+                    let target = agent.path[agent.corner].position;
+                    agent.crossing = Some((agent.position, target, 0.0));
+                    agent.velocity = Vec3::ZERO;
+                    return;
+                }
+            } else if distance > 1e-5 {
+                let mut speed = settings.speed;
+                if last && settings.auto_braking {
+                    let room = (remaining - settings.stopping_distance).max(0.0);
+                    speed = speed.min((2.0 * settings.acceleration.max(0.1) * room).sqrt());
+                }
+                desired = to_corner / distance * speed;
+            }
+        }
+        // Avoid other agents and non-carving obstacles.
+        if settings.obstacle_avoidance {
+            let position = Vec2::new(agent.position.x, agent.position.z);
+            let mut steer = Vec2::ZERO;
+            let mut avoid = |other: Vec2, other_velocity: Vec2, reach: f32, weight: f32| {
+                let offset = other - position;
+                let distance = offset.length();
+                if distance < 1e-4 {
+                    steer += Vec2::X * reach / dt * 0.1 * weight;
+                    return;
+                }
+                if distance < reach {
+                    steer -= offset / distance * (reach - distance) / dt * 0.5 * weight;
+                    return;
+                }
+                let relative = Vec2::new(desired.x, desired.z) - other_velocity;
+                let speed_squared = relative.length_squared();
+                if speed_squared < 1e-6 {
+                    return;
+                }
+                let time = offset.dot(relative) / speed_squared;
+                if !(0.0..1.5).contains(&time) {
+                    return;
+                }
+                let closest = offset - relative * time;
+                let miss = closest.length();
+                if miss < reach {
+                    let side = if miss > 1e-4 {
+                        -closest / miss
+                    } else {
+                        Vec2::new(-offset.y, offset.x) / distance
+                    };
+                    steer += side * (reach - miss) / time.max(0.1) * weight;
+                }
+            };
+            for (other, &(at, velocity, radius, priority, active)) in others.iter().enumerate() {
+                if other == index || !active || (at.y - agent.position.y).abs() > settings.height {
+                    continue;
+                }
+                let weight = match priority.cmp(&settings.avoidance_priority) {
+                    Ordering::Less => 1.0,
+                    Ordering::Equal => 0.5,
+                    Ordering::Greater => 0.15,
+                };
+                avoid(
+                    Vec2::new(at.x, at.z),
+                    Vec2::new(velocity.x, velocity.z),
+                    radius + settings.radius + 0.05,
+                    weight,
+                );
+            }
+            for &(center, reach) in &obstacles {
+                if center.y > agent.position.y + settings.height + 1.0 {
+                    continue;
+                }
+                avoid(
+                    Vec2::new(center.x, center.z),
+                    Vec2::ZERO,
+                    reach + settings.radius,
+                    1.0,
+                );
+            }
+            if steer != Vec2::ZERO && desired != Vec3::ZERO {
+                let mut adjusted = Vec2::new(desired.x, desired.z) + steer;
+                if adjusted.length() > settings.speed {
+                    adjusted = adjusted.normalize() * settings.speed;
+                }
+                desired = Vec3::new(adjusted.x, 0.0, adjusted.y);
+            } else if steer != Vec2::ZERO {
+                // Standing agents step aside a little.
+                let nudge = steer.clamp_length_max(settings.speed * 0.5);
+                desired = Vec3::new(nudge.x, 0.0, nudge.y);
+            }
+        }
+        let change = desired - agent.velocity;
+        let limit = settings.acceleration.max(0.1) * dt;
+        agent.velocity += change.clamp_length_max(limit);
+        agent.velocity.y = 0.0;
+        let step = agent.velocity * dt;
+        if step.length_squared() > 1e-12 {
+            let from = Vec2::new(agent.position.x, agent.position.z);
+            let height = agent.position.y;
+            let tries = [
+                Vec2::new(step.x, step.z),
+                Vec2::new(step.x, 0.0),
+                Vec2::new(0.0, step.z),
+            ];
+            let mut moved = false;
+            for (attempt, delta) in tries.into_iter().enumerate() {
+                if delta.length_squared() < 1e-12 {
+                    continue;
+                }
+                let next = from + delta;
+                if let Some(node) = mesh.floor_at(next, height, blocked) {
+                    agent.position = Vec3::new(next.x, mesh.heights[node], next.y);
+                    if attempt > 0 {
+                        // Sliding along an edge keeps only that part.
+                        agent.velocity = Vec3::new(delta.x, 0.0, delta.y) / dt;
+                    }
+                    moved = true;
+                    break;
+                }
+            }
+            if !moved {
+                agent.velocity = Vec3::ZERO;
+                agent.repath = agent.destination.is_some() && agent.since_repath > 0.25;
+            }
+        }
+        // Turn towards the motion.
+        let flat = Vec2::new(agent.velocity.x, agent.velocity.z);
+        if flat.length() > 0.1 {
+            let wanted = flat.x.atan2(flat.y);
+            let difference = wrap(wanted - agent.yaw);
+            let turn = settings.angular_speed.to_radians() * dt;
+            agent.yaw = wrap(agent.yaw + difference.clamp(-turn, turn));
+        }
+    }
+}
+
+/// Horizontal distance from `point` to an obstacle's footprint.
+fn obstacle_distance(obstacle: &Obstacle, point: Vec3) -> f32 {
+    let offset = Vec2::new(point.x - obstacle.center.x, point.z - obstacle.center.z);
+    if let Some(radius) = obstacle.capsule {
+        return (offset.length() - radius).max(0.0);
+    }
+    // Distance to a parallelogram spanned by the two half-axes.
+    let a = Vec2::new(obstacle.axes[0].x, obstacle.axes[0].z);
+    let b = Vec2::new(obstacle.axes[1].x, obstacle.axes[1].z);
+    let determinant = a.x * b.y - a.y * b.x;
+    if determinant.abs() < 1e-8 {
+        return offset.length();
+    }
+    // Local coordinates in units of the half-axes.
+    let u = (offset.x * b.y - offset.y * b.x) / determinant;
+    let v = (a.x * offset.y - a.y * offset.x) / determinant;
+    let inside = a * u.clamp(-1.0, 1.0) + b * v.clamp(-1.0, 1.0);
+    (offset - inside).length()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn floor(center: Vec3, half: Vec3) -> NavSolid {
+        NavSolid::Box {
+            center,
+            axes: [Vec3::X * half.x, Vec3::Y * half.y, Vec3::Z * half.z],
+        }
+    }
+
+    fn world_of(placements: BTreeMap<u32, Vec3>) -> impl Fn(u32) -> Option<Mat4> {
+        move |id| placements.get(&id).map(|p| Mat4::from_translation(*p))
+    }
+
+    #[test]
+    fn floors_are_baked_with_walls_steps_and_slopes() {
+        let ground = floor(Vec3::new(0.0, -0.5, 0.0), Vec3::new(5.0, 0.5, 5.0));
+        let wall = floor(Vec3::new(0.0, 1.0, 0.0), Vec3::new(0.25, 1.0, 5.0));
+        let step = floor(Vec3::new(3.0, 0.15, 0.0), Vec3::new(1.0, 0.15, 1.0));
+        let mesh = NavMesh::bake(&[ground, wall, step], BakeSettings::default());
+        assert!(!mesh.is_empty());
+        assert_eq!(mesh.cell_size(), 0.25);
+        // On the ground away from edges: walkable at height 0.
+        let left = mesh.nearest(Vec3::new(-2.5, 0.0, 0.0), 0.3, &[]).unwrap();
+        assert!(mesh.position(left).y.abs() < 1e-4);
+        // The wall top is too narrow for a 0.5 m radius; next to it, the
+        // floor is eroded.
+        assert!(mesh.nearest(Vec3::new(0.0, 2.0, 0.0), 0.1, &[]).is_none());
+        assert!(mesh.nearest(Vec3::new(-0.5, 0.0, 0.0), 0.1, &[]).is_none());
+        // A 0.3 m step is climbed.
+        let top = mesh.nearest(Vec3::new(3.0, 0.3, 0.0), 0.2, &[]).unwrap();
+        assert!((mesh.position(top).y - 0.3).abs() < 1e-4);
+        // A 45°+ ramp is not walkable.
+        let ramp = NavSolid::Box {
+            center: Vec3::ZERO,
+            axes: [
+                Vec3::new(2.0, 2.0, 0.0).normalize() * 3.0,
+                Vec3::new(-1.0, 1.0, 0.0).normalize() * 0.2,
+                Vec3::Z * 3.0,
+            ],
+        };
+        let steep = NavMesh::bake(
+            &[ramp],
+            BakeSettings {
+                max_slope: 40.0,
+                ..Default::default()
+            },
+        );
+        assert_eq!(steep.walkable_count(), 0);
+        let gentle = NavMesh::bake(
+            &[ramp],
+            BakeSettings {
+                max_slope: 50.0,
+                ..Default::default()
+            },
+        );
+        assert!(gentle.walkable_count() > 0);
+        assert!(!mesh.edges(100).is_empty());
+        assert!(NavMesh::bake(&[], BakeSettings::default()).is_empty());
+    }
+
+    #[test]
+    fn paths_go_around_walls_and_through_links() {
+        // Two rooms split by a wall with a gap at z > 3.
+        let ground = floor(Vec3::new(0.0, -0.5, 0.0), Vec3::new(6.0, 0.5, 6.0));
+        let wall = floor(Vec3::new(0.0, 1.0, -1.0), Vec3::new(0.25, 1.0, 5.0));
+        let mesh = NavMesh::bake(&[ground, wall], BakeSettings::default());
+        let path = mesh
+            .path(
+                Vec3::new(-3.0, 0.0, -3.0),
+                Vec3::new(3.0, 0.0, -3.0),
+                &[],
+                &[],
+            )
+            .unwrap();
+        let last = path.last().unwrap().position;
+        assert!(last.distance(Vec3::new(3.0, 0.0, -3.0)) < 0.01, "{path:?}");
+        assert!(
+            path.iter().any(|point| point.position.z > 3.5),
+            "around the wall: {path:?}"
+        );
+        assert!(path.len() < 8, "smoothed: {path:?}");
+        // A platform reachable only by a link.
+        let platform = floor(Vec3::new(10.0, 2.5, 0.0), Vec3::new(2.0, 0.5, 2.0));
+        let mesh = NavMesh::bake(&[ground, platform], BakeSettings::default());
+        let to = Vec3::new(10.0, 3.0, 0.0);
+        let no_link = mesh.path(Vec3::new(-3.0, 0.0, 0.0), to, &[], &[]).unwrap();
+        assert!(no_link.last().unwrap().position.y < 1.0, "partial path");
+        let from = mesh.nearest(Vec3::new(5.0, 0.0, 0.0), 1.0, &[]).unwrap();
+        let onto = mesh.nearest(Vec3::new(9.0, 3.0, 0.0), 1.0, &[]).unwrap();
+        let links = [LinkEdge {
+            from,
+            to: onto,
+            start: mesh.position(from),
+            end: mesh.position(onto),
+            cost: 1.0,
+            bidirectional: false,
+        }];
+        let linked = mesh
+            .path(Vec3::new(-3.0, 0.0, 0.0), to, &links, &[])
+            .unwrap();
+        assert!(
+            (linked.last().unwrap().position.y - 3.0).abs() < 1e-3,
+            "{linked:?}"
+        );
+        assert!(linked.iter().any(|point| point.link == Some(0)));
+        let back = mesh
+            .path(to, Vec3::new(-3.0, 0.0, 0.0), &links, &[])
+            .unwrap();
+        assert!(back.last().unwrap().position.y > 2.0, "one-way link");
+    }
+
+    fn components() -> NavComponents {
+        let mut components = NavComponents::default();
+        components.agents.insert(
+            1,
+            NavMeshAgentSettings {
+                target: Some(9),
+                ..Default::default()
+            },
+        );
+        components
+    }
+
+    #[test]
+    fn agents_follow_targets_brake_and_stop() {
+        let ground = floor(Vec3::new(0.0, -0.5, 0.0), Vec3::new(10.0, 0.5, 10.0));
+        let mut runtime = NavRuntime::new(&components(), &[ground]);
+        let world = world_of(BTreeMap::from([
+            (1, Vec3::new(-5.0, 0.0, 0.0)),
+            (9, Vec3::new(5.0, 0.0, 0.0)),
+        ]));
+        for _ in 0..600 {
+            runtime.step(1.0 / 60.0, &world, &|_| true);
+        }
+        let matrix = runtime.agent_matrix(1).unwrap();
+        let at = matrix.w_axis.truncate();
+        assert!(at.distance(Vec3::new(5.0, 0.0, 0.0)) < 0.1, "{at}");
+        let status = runtime.status(1).unwrap();
+        assert!(
+            !status.has_path && status.velocity.length() < 0.2,
+            "{status:?}"
+        );
+        // Faces +X after walking there.
+        assert!((yaw_of(matrix) - std::f32::consts::FRAC_PI_2).abs() < 0.1);
+        // A destination set by a script replaces the target until it moves.
+        runtime.set_destination(1, Some(Vec3::new(5.0, 0.0, 5.0)));
+        runtime.step(1.0 / 60.0, &world, &|_| true);
+        assert!(runtime.status(1).unwrap().has_path);
+    }
+
+    #[test]
+    fn agents_cross_links_and_avoid_each_other() {
+        let ground = floor(Vec3::new(0.0, -0.5, 0.0), Vec3::new(6.0, 0.5, 6.0));
+        let platform = floor(Vec3::new(10.0, 2.5, 0.0), Vec3::new(2.0, 0.5, 2.0));
+        let mut components = NavComponents::default();
+        components.agents.insert(1, NavMeshAgentSettings::default());
+        components.links.insert(
+            5,
+            OffMeshLinkSettings {
+                start: Some(6),
+                end: Some(7),
+                ..Default::default()
+            },
+        );
+        let mut runtime = NavRuntime::new(&components, &[ground, platform]);
+        let world = world_of(BTreeMap::from([
+            (1, Vec3::new(-3.0, 0.0, 0.0)),
+            (6, Vec3::new(5.0, 0.0, 0.0)),
+            (7, Vec3::new(9.0, 3.0, 0.0)),
+        ]));
+        runtime.step(1.0 / 60.0, &world, &|_| true);
+        runtime.set_destination(1, Some(Vec3::new(10.0, 3.0, 0.0)));
+        let mut crossed = false;
+        for _ in 0..900 {
+            runtime.step(1.0 / 60.0, &world, &|_| true);
+            crossed |= runtime.status(1).unwrap().on_link;
+        }
+        assert!(crossed);
+        let at = runtime.agent_matrix(1).unwrap().w_axis.truncate();
+        assert!(at.distance(Vec3::new(10.0, 3.0, 0.0)) < 0.2, "{at}");
+
+        // Two agents walking at each other pass without overlapping.
+        let mut components = NavComponents::default();
+        components.agents.insert(1, NavMeshAgentSettings::default());
+        components.agents.insert(2, NavMeshAgentSettings::default());
+        let mut runtime = NavRuntime::new(&components, &[ground]);
+        let world = world_of(BTreeMap::from([
+            (1, Vec3::new(-4.0, 0.0, 0.0)),
+            (2, Vec3::new(4.0, 0.0, 0.05)),
+        ]));
+        runtime.step(1.0 / 60.0, &world, &|_| true);
+        runtime.set_destination(1, Some(Vec3::new(4.0, 0.0, 0.0)));
+        runtime.set_destination(2, Some(Vec3::new(-4.0, 0.0, 0.0)));
+        let mut closest = f32::INFINITY;
+        for _ in 0..600 {
+            runtime.step(1.0 / 60.0, &world, &|_| true);
+            let a = runtime.agent_matrix(1).unwrap().w_axis.truncate();
+            let b = runtime.agent_matrix(2).unwrap().w_axis.truncate();
+            closest = closest.min(a.distance(b));
+        }
+        assert!(closest > 0.7, "{closest}");
+        let a = runtime.agent_matrix(1).unwrap().w_axis.truncate();
+        assert!(a.x > 3.0, "{a}");
+    }
+
+    #[test]
+    fn carving_obstacles_block_floors_and_paths() {
+        let ground = floor(Vec3::new(0.0, -0.5, 0.0), Vec3::new(6.0, 0.5, 6.0));
+        let mut components = NavComponents::default();
+        components.agents.insert(1, NavMeshAgentSettings::default());
+        components.obstacles.insert(
+            3,
+            NavMeshObstacleSettings {
+                size: [1.0, 2.0, 8.0],
+                carve: true,
+                carve_only_stationary: false,
+                ..Default::default()
+            },
+        );
+        let mut runtime = NavRuntime::new(&components, &[ground]);
+        let world = world_of(BTreeMap::from([
+            (1, Vec3::new(-3.0, 0.0, 0.0)),
+            (3, Vec3::new(0.0, 1.0, -1.0)),
+        ]));
+        runtime.step(1.0 / 60.0, &world, &|_| true);
+        assert!(runtime.blocked.iter().any(|blocked| *blocked));
+        assert!(runtime
+            .mesh
+            .nearest(Vec3::new(0.0, 0.0, -1.0), 0.2, &runtime.blocked)
+            .is_none());
+        runtime.set_destination(1, Some(Vec3::new(3.0, 0.0, -1.0)));
+        runtime.step(1.0 / 60.0, &world, &|_| true);
+        let path = &runtime.agents[0].path;
+        assert!(path.iter().any(|point| point.position.z > 3.0), "{path:?}");
+    }
+
+    #[test]
+    fn components_are_validated_and_renumbered() {
+        let mut components = components();
+        components.links.insert(
+            4,
+            OffMeshLinkSettings {
+                start: Some(1),
+                end: Some(9),
+                ..Default::default()
+            },
+        );
+        assert!(components.validate(|id| [1, 4, 9].contains(&id)).is_ok());
+        assert!(components.validate(|id| id != 9).is_err(), "unknown target");
+        let mut both = components.clone();
+        both.obstacles.insert(1, Default::default());
+        assert!(both.validate(|_| true).is_err());
+        let mut bad = components.clone();
+        bad.agents.get_mut(&1).unwrap().radius = 0.0;
+        assert!(bad.validate(|_| true).is_err());
+        let copied = components.rekey(|id| match id {
+            1 => Some(11),
+            4 => Some(14),
+            _ => None,
+        });
+        assert_eq!(copied.agents[&11].target, Some(9), "outside reference kept");
+        assert_eq!(copied.links[&14].start, Some(11));
+        assert_eq!(copied.links[&14].end, Some(9));
+        components.retain(|id| id != 9);
+        assert_eq!(components.agents[&1].target, None);
+        assert!(components
+            .set(
+                1,
+                NavComponentKind::NavMeshAgent,
+                Some(Some(serde_json::json!({"speed": 2.0})))
+            )
+            .is_ok());
+        assert_eq!(components.agents[&1].speed, 2.0);
+        assert_eq!(
+            components.get(1, NavComponentKind::NavMeshAgent)["speed"],
+            2.0
+        );
+        assert!(components
+            .set(1, NavComponentKind::OffMeshLink, None)
+            .is_err());
+        assert_eq!(
+            NavComponentKind::parse("off_mesh_link"),
+            Some(NavComponentKind::OffMeshLink)
+        );
+    }
+}

@@ -127,6 +127,24 @@ pub struct Instance3d {
 
 /// Alpha of an [`Instance3d`] colour that marks an unlit, shadowless instance.
 pub const UNLIT: f32 = 2.0;
+/// Alphas of lit instances with Mesh Renderer shadow options: cast none,
+/// receive none, neither, or only cast (not drawn in the main pass).
+pub const NO_SHADOW_CAST: f32 = 3.0;
+pub const NO_SHADOW_RECEIVE: f32 = 4.0;
+pub const NO_SHADOWS: f32 = 5.0;
+pub const SHADOWS_ONLY: f32 = 6.0;
+
+/// The alpha a lit instance is drawn with: whether it casts and receives
+/// shadows, or is only a shadow caster.
+pub fn shadow_alpha(cast: bool, receive: bool, shadows_only: bool) -> f32 {
+    match (shadows_only, cast, receive) {
+        (true, _, _) => SHADOWS_ONLY,
+        (false, true, true) => 1.0,
+        (false, false, true) => NO_SHADOW_CAST,
+        (false, true, false) => NO_SHADOW_RECEIVE,
+        (false, false, false) => NO_SHADOWS,
+    }
+}
 
 #[derive(Default)]
 pub struct Frame3d {

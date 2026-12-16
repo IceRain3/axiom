@@ -60,6 +60,10 @@ fn vs_main(
           + c.xyz * normal.z / dot(c.xyz, c.xyz);
     var out: VertexOut;
     out.clip = camera.view_projection * world;
+    // Alpha 6 (SHADOWS_ONLY in scene3d.rs): only in the shadow map.
+    if round(color.a) == 6.0 {
+        out.clip = vec4<f32>(0.0, 0.0, -2.0, 1.0);
+    }
     out.world = world.xyz;
     out.normal = normalize(n);
     out.color = color;
@@ -209,10 +213,15 @@ fn shade(in: VertexOut, hdr: bool) -> vec4<f32> {
     let albedo = textureSample(base_color, base_sampler, in.uv).rgb * in.color.rgb;
     let fog = 1.0 - exp(-length(camera.eye.xyz - in.world) * 0.014);
     // Alpha 2 (UNLIT in scene3d.rs): effects such as particles.
-    if in.color.a > 1.5 {
+    let flag = round(in.color.a);
+    if flag == 2.0 {
         return vec4<f32>(mix(albedo, vec3<f32>(0.012, 0.018, 0.032), fog), 1.0);
     }
-    let visibility = shadow_visibility(in.world, max(dot(geometric_normal, light), 0.0));
+    // Alphas 4 and 5: a Mesh Renderer that receives no shadows.
+    var visibility = 1.0;
+    if flag != 4.0 && flag != 5.0 {
+        visibility = shadow_visibility(in.world, max(dot(geometric_normal, light), 0.0));
+    }
     let pbr = material.parameters.x > 0.5;
     let metallic = clamp(material.parameters.y * textureSample(metallic_texture, base_sampler, in.uv).r, 0.0, 1.0);
     let roughness = clamp(material.parameters.z * textureSample(roughness_texture, base_sampler, in.uv).r, 0.045, 1.0);

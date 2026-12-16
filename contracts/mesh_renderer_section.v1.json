@@ -1,0 +1,92 @@
+{
+  "role": "mesh_renderer_section",
+  "revision": 1,
+  "description": "Inspector section for the Mesh Renderer component of the selected object (Add Component › Меш). ui_panel receives {panel: \"section\", context: <project_session.mesh_renderer result or null>}: {id, kind, settings (null without the component), selection, mesh, material, materials, has_mesh, playing}. ui_event changes settings with project_session.set_mesh_component and removes the component with remove_mesh_component; the provider adds the component with a menu entry in \"Компонент/Меш\" (project_session.add_mesh_component). Objects without the component render nothing.",
+  "commands": [
+    {
+      "name": "ui_panel",
+      "access": "read"
+    },
+    {
+      "name": "ui_event",
+      "access": "write"
+    }
+  ],
+  "tests": [
+    {
+      "name": "renders a sample context",
+      "steps": [
+        {
+          "command": "ui_panel",
+          "input": {
+            "panel": "section",
+            "context": {
+              "generation": 1,
+              "revision": 2,
+              "id": 2,
+              "kind": "mesh_renderer",
+              "settings": {
+                "enabled": true,
+                "cast_shadows": "on",
+                "receive_shadows": true
+              },
+              "selection": [
+                2
+              ],
+              "playing": false,
+              "meshes": [
+                {
+                  "path": "__axiom_builtin__/cube.json",
+                  "label": "Cube"
+                }
+              ],
+              "mesh": "__axiom_builtin__/cube.json",
+              "material": null,
+              "materials": [],
+              "has_mesh": true,
+              "bones": null,
+              "root_bone": null,
+              "objects": [
+                {
+                  "id": 2,
+                  "name": "Object"
+                }
+              ],
+              "baked": null,
+              "on_navmesh": null,
+              "start_connected": null,
+              "end_connected": null
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "renders without context",
+      "steps": [
+        {
+          "command": "ui_panel",
+          "input": {
+            "panel": "section",
+            "context": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "rejects unknown panels",
+      "steps": [
+        {
+          "command": "ui_panel",
+          "input": {
+            "panel": "missing",
+            "context": null
+          },
+          "expect": {
+            "ok": false
+          }
+        }
+      ]
+    }
+  ]
+}

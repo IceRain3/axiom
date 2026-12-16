@@ -336,6 +336,12 @@ impl Project {
             .players
             .rekey(|id| Some(if id == from { to } else { id }));
         self.ui = self.ui.rekey(|id| Some(if id == from { to } else { id }));
+        self.meshes = self
+            .meshes
+            .rekey(|id| Some(if id == from { to } else { id }));
+        self.navigation = self
+            .navigation
+            .rekey(|id| Some(if id == from { to } else { id }));
         rekey(&mut self.animators.components, from, to);
         rekey(&mut self.scripts, from, to);
         rekey(&mut self.surfaces.assignments, from, to);

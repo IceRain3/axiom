@@ -1,0 +1,18 @@
+{
+  "abi": 1,
+  "id": "nav_mesh_agent",
+  "name": "NavMesh Agent (WASM)",
+  "version": "0.1.0",
+  "description": "Unity's NavMesh Agent: walks its object over floors baked from the static scene to a script's destination or a followed object, with speed, turning, acceleration, braking, size, base offset, avoidance priority and Off Mesh Links. Adds it from Add Component › Навигация.",
+  "module": "plugin.wasm",
+  "role": {
+    "name": "nav_mesh_agent_section",
+    "revision": 1
+  },
+  "capabilities": [
+    "call:project_session.nav_mesh_agent",
+    "call:project_session.set_nav_component",
+    "call:project_session.add_nav_component",
+    "call:project_session.remove_nav_component"
+  ]
+}

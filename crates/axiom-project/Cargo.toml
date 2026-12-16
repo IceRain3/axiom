@@ -23,12 +23,12 @@ axiom-input.workspace = true
 axiom-animation.workspace = true
 axiom-render.workspace = true
 glam = "0.29"
+axiom-physics.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 
 
 [dev-dependencies]
-axiom-physics.workspace = true
 axiom-runtime.workspace = true
 
 
