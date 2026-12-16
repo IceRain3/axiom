@@ -18,6 +18,7 @@ pub mod script;
 mod session;
 #[cfg(feature = "render")]
 pub mod skinning;
+pub mod ui;
 use behaviors::{Behaviors, ScriptSource};
 use script::{Event, Program, Script};
 
@@ -238,6 +239,7 @@ pub struct GameSetup<'a> {
     events: &'a mut Option<events::EventRuntime>,
     event_bounds: &'a mut BTreeMap<String, (Vec3, Vec3)>,
     players: &'a mut players::PlayerRuntime,
+    ui: &'a mut Option<ui::UiComponents>,
 }
 
 impl GameSetup<'_> {
@@ -276,6 +278,16 @@ impl GameSetup<'_> {
         components.validate(known, |id| cameras.contains_key(&id))?;
         *self.events = Some(events::EventRuntime::new(components, cameras));
         *self.event_bounds = bounds;
+        Ok(())
+    }
+
+    /// Install the scene's canvases and layout components.
+    pub fn set_ui(&mut self, components: ui::UiComponents) -> Result<()> {
+        if components.is_empty() {
+            return Ok(());
+        }
+        components.validate(|id| self.entities.contains_key(&id))?;
+        *self.ui = Some(components);
         Ok(())
     }
 
@@ -486,6 +498,11 @@ pub struct Game {
     event_particles: std::sync::Mutex<Vec<behaviors::ParticleRequest>>,
     /// Input devices, Player Inputs and the Player Input Manager.
     players: players::PlayerRuntime,
+    /// Canvases and layout components, and their layout for the screen.
+    ui: Option<ui::UiComponents>,
+    ui_layout: ui::UiLayout,
+    /// The game view's size in pixels (from the host's pointer).
+    screen: [f32; 2],
 }
 
 impl Game {
@@ -614,6 +631,7 @@ impl Game {
         let mut events = None;
         let mut event_bounds = BTreeMap::new();
         let mut player_runtime = players::PlayerRuntime::new(Default::default());
+        let mut ui_components = None;
         configure(&mut GameSetup {
             world: &mut world,
             entities: &entities,
@@ -629,6 +647,7 @@ impl Game {
             events: &mut events,
             event_bounds: &mut event_bounds,
             players: &mut player_runtime,
+            ui: &mut ui_components,
         })?;
         if behaviors.is_some() && native_logic.is_some() {
             return Err(Error(
@@ -682,6 +701,9 @@ impl Game {
             event_sounds: Default::default(),
             event_particles: Default::default(),
             players: player_runtime,
+            ui: ui_components,
+            ui_layout: ui::UiLayout::default(),
+            screen: [1280.0, 720.0],
         };
         game.refresh_animated();
         Ok(game)
@@ -823,6 +845,9 @@ impl Game {
 
     /// The pointer over the game view this frame (Event System input).
     pub fn set_pointer(&mut self, pointer: events::PointerInput) {
+        if pointer.size.iter().all(|v| v.is_finite() && *v >= 1.0) {
+            self.screen = pointer.size;
+        }
         if let Some(events) = &mut self.events {
             events.set_pointer(pointer);
         }
@@ -1013,6 +1038,7 @@ impl Game {
             body.velocity[0] = direction.x;
             body.velocity[2] = direction.y;
         }
+        self.step_ui();
         let mut calls = self.step_events(input)?;
         if let Some(input) = input {
             calls.extend(self.step_players(input)?);
@@ -1029,6 +1055,7 @@ impl Game {
                     calls: &calls,
                     status,
                     players: Some(&self.players),
+                    ui: self.ui.as_ref().map(|_| &self.ui_layout),
                 },
             )?;
             for device in behaviors.take_joins() {
@@ -1069,6 +1096,28 @@ impl Game {
             contacts.sample(&self.world)?;
         }
         Ok(())
+    }
+
+    /// Lay out the canvases for the current screen size.
+    fn step_ui(&mut self) {
+        let Some(components) = &self.ui else {
+            return;
+        };
+        let nodes: Vec<ui::UiNode> = self
+            .objects
+            .iter()
+            .map(|object| ui::UiNode {
+                node: object.node,
+                parent: object.parent.map(|parent| self.objects[parent].node),
+                alive: self.world.get(object.entity).is_ok(),
+            })
+            .collect();
+        self.ui_layout = ui::layout(components, &nodes, self.screen);
+    }
+
+    /// The UI layout of the last step (empty without canvases).
+    pub fn ui_layout(&self) -> &ui::UiLayout {
+        &self.ui_layout
     }
 
     /// One step of the players: sample devices, join and leave, and the
@@ -1222,6 +1271,85 @@ impl Game {
                     .get(&node)
                     .is_some_and(|trigger| trigger.handles(kind))
         };
+        // Canvases with a Graphic Raycaster: the topmost UI object under the
+        // pointer that (or whose parent) handles pointer events.
+        if let Some(components) = &self.ui {
+            let canvases: BTreeSet<u32> = runtime
+                .components()
+                .graphic_raycasters
+                .keys()
+                .copied()
+                .filter(|id| components.canvases.contains_key(id))
+                .collect();
+            let pointer = *runtime.pointer();
+            let parents: BTreeMap<u32, Option<u32>> = self
+                .objects
+                .iter()
+                .map(|object| {
+                    (
+                        object.node,
+                        object.parent.map(|parent| self.objects[parent].node),
+                    )
+                })
+                .collect();
+            let pointer_kinds = [
+                events::EventKind::PointerEnter,
+                events::EventKind::PointerDown,
+                events::EventKind::PointerClick,
+                events::EventKind::BeginDrag,
+                events::EventKind::Drop,
+                events::EventKind::Scroll,
+            ];
+            let candidate = |node: u32| {
+                let mut current = Some(node);
+                let mut steps = 0;
+                while let Some(id) = current {
+                    if pointer_kinds.iter().any(|&kind| handles(id, kind)) {
+                        return true;
+                    }
+                    steps += 1;
+                    if steps > 64 {
+                        break;
+                    }
+                    current = parents.get(&id).copied().flatten();
+                }
+                false
+            };
+            let mut hit = None;
+            if pointer.inside && !canvases.is_empty() {
+                hit = self
+                    .ui_layout
+                    .hit_screen(
+                        pointer.position,
+                        |canvas| canvases.contains(&canvas),
+                        candidate,
+                    )
+                    .map(|node| (node, 0.0));
+                if hit.is_none() {
+                    if let Some((origin, direction)) = runtime.pointer_ray() {
+                        for &canvas in &canvases {
+                            let Some(world) = self
+                                .objects
+                                .iter()
+                                .position(|object| object.node == canvas)
+                                .map(|index| worlds[index])
+                            else {
+                                continue;
+                            };
+                            if let Some(found) = self
+                                .ui_layout
+                                .hit_world(canvas, world, origin, direction, candidate)
+                            {
+                                if hit.is_none_or(|(_, distance)| found.1 < distance) {
+                                    hit = Some(found);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            runtime.set_ui_hit(hit, canvases);
+        }
         // Presses count once per sampled input, however many steps run.
         let fresh = input.is_some_and(|input| self.event_input_tick != Some(input.tick()));
         self.event_input_tick = input.map(|input| input.tick());
@@ -2013,6 +2141,85 @@ mod tests {
         // The keyboard's press that joined player 1 also reached its script.
         assert!(state(2).contains_key("jumps"));
         assert_eq!(game.players().len(), 2);
+    }
+
+    #[test]
+    fn canvas_buttons_are_laid_out_and_clicked_through_the_graphic_raycaster() {
+        use events::{EventComponentKind, PointerInput};
+        use ui::UiComponentKind;
+        let node = |id: u32, parent: Option<u32>| Node {
+            id,
+            name: format!("N{id}"),
+            parent,
+            transform: Transform::default(),
+            asset: None,
+        };
+        let scene = Scene::new(Document {
+            version: 1,
+            nodes: vec![node(1, None), node(2, Some(1)), node(3, None)],
+        })
+        .unwrap();
+        let rules = Rules::physics_only(Vec::new());
+        let script = ScriptSource {
+            node: 2,
+            path: "Scripts/button.rhai".into(),
+            source: "fn on_pointer_click(ctx, event) { ctx.state.clicked = true; ctx } \
+                     fn update(ctx) { ctx.state.x = ctx.rect[0]; ctx.state.w = ctx.rect[2]; \
+                     ctx.state.screen = ctx.screen[0]; ctx }"
+                .into(),
+        };
+        let mut ui = ui::UiComponents::default();
+        ui.set(1, UiComponentKind::Canvas, Some(None)).unwrap();
+        // A 200×80 button in the screen's centre.
+        ui.set(
+            2,
+            UiComponentKind::RectTransform,
+            Some(Some(serde_json::json!({"size_delta": [200, 80]}))),
+        )
+        .unwrap();
+        let mut events = events::EventComponents::default();
+        events
+            .set(3, EventComponentKind::EventSystem, Some(None))
+            .unwrap();
+        events
+            .set(3, EventComponentKind::InputModule, Some(None))
+            .unwrap();
+        events
+            .set(1, EventComponentKind::GraphicRaycaster, Some(None))
+            .unwrap();
+        let mut game = Game::with_setup(&scene, &rules, |setup| {
+            setup.set_behaviors(std::slice::from_ref(&script))?;
+            setup.set_ui(ui.clone())?;
+            setup.set_events(events.clone(), BTreeMap::new(), BTreeMap::new())
+        })
+        .unwrap();
+        let pointer = |x: f32, down: bool| PointerInput {
+            position: [x, 300.0],
+            size: [800.0, 600.0],
+            inside: true,
+            buttons: [down, false, false],
+            ..PointerInput::default()
+        };
+        for (x, down) in [(400.0, false), (400.0, true), (400.0, false)] {
+            game.set_pointer(pointer(x, down));
+            game.step(Input::default()).unwrap();
+        }
+        game.step(Input::default()).unwrap();
+        let state = game.behaviors.as_ref().unwrap().instances[0].state.clone();
+        let float = |key: &str| state.get(key).and_then(|v| v.as_float().ok());
+        assert_eq!(
+            state.get("clicked").and_then(|v| v.as_bool().ok()),
+            Some(true)
+        );
+        assert_eq!(float("x"), Some(300.0));
+        assert_eq!(float("w"), Some(200.0));
+        assert_eq!(float("screen"), Some(800.0));
+        assert_eq!(game.event_status().unwrap().hovered, Some(2));
+        // Outside the button nothing is hovered.
+        game.set_pointer(pointer(50.0, false));
+        game.step(Input::default()).unwrap();
+        assert_eq!(game.event_status().unwrap().hovered, None);
+        assert_eq!(game.ui_layout().rects.len(), 2);
     }
 
     #[test]

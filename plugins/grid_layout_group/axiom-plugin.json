@@ -1,0 +1,18 @@
+{
+  "abi": 1,
+  "id": "grid_layout_group",
+  "name": "Grid Layout Group (WASM)",
+  "version": "0.1.0",
+  "description": "Unity's Grid Layout Group: lays the children out in equal cells with padding, spacing, start corner and axis, alignment and a flexible or fixed column/row count. Adds it from Add Component › Макет.",
+  "module": "plugin.wasm",
+  "role": {
+    "name": "grid_layout_group_section",
+    "revision": 1
+  },
+  "capabilities": [
+    "call:project_session.grid_layout_group",
+    "call:project_session.set_ui_component",
+    "call:project_session.add_ui_component",
+    "call:project_session.remove_ui_component"
+  ]
+}

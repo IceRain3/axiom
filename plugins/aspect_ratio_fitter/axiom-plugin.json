@@ -1,0 +1,18 @@
+{
+  "abi": 1,
+  "id": "aspect_ratio_fitter",
+  "name": "Aspect Ratio Fitter (WASM)",
+  "version": "0.1.0",
+  "description": "Unity's Aspect Ratio Fitter: keeps the width to height ratio by width, by height, fitting in or enveloping the parent. Adds it from Add Component › Макет.",
+  "module": "plugin.wasm",
+  "role": {
+    "name": "aspect_ratio_fitter_section",
+    "revision": 1
+  },
+  "capabilities": [
+    "call:project_session.aspect_ratio_fitter",
+    "call:project_session.set_ui_component",
+    "call:project_session.add_ui_component",
+    "call:project_session.remove_ui_component"
+  ]
+}

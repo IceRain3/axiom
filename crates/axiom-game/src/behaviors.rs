@@ -202,6 +202,8 @@ pub struct ScriptEvents<'a> {
     pub calls: &'a [ScriptCall],
     pub status: EventStatus,
     pub players: Option<&'a crate::players::PlayerRuntime>,
+    /// The canvases' layout (`ctx.rect`, `ctx.screen`).
+    pub ui: Option<&'a crate::ui::UiLayout>,
 }
 
 /// An action state as script maps: values, presses and releases. Without
@@ -499,6 +501,7 @@ impl Behaviors {
             calls,
             status,
             players,
+            ui,
         } = events;
         // Action values and this tick's press/release edges, shared by
         // every script.
@@ -670,6 +673,21 @@ impl Behaviors {
                 )),
             );
             ctx.insert("join_player".into(), Dynamic::from(-1 as INT));
+            if let Some(ui) = ui {
+                let array = |values: &[f32]| {
+                    Dynamic::from(values.iter().map(|v| Dynamic::from(*v)).collect::<Array>())
+                };
+                ctx.insert("screen".into(), array(&ui.screen));
+                if let Some(rect) = ui.rects.get(&instance.node) {
+                    // Screen pixels for screen-space canvases, canvas units
+                    // (lower left, size) for world-space ones.
+                    let bounds = rect.screen_bounds().unwrap_or_else(|| {
+                        let [x, y] = rect.corners[0];
+                        [x, y, rect.size[0], rect.size[1]]
+                    });
+                    ctx.insert("rect".into(), array(&bounds));
+                }
+            }
             ctx.insert("entered".into(), Dynamic::from(entered.clone()));
             ctx.insert("exited".into(), Dynamic::from(exited.clone()));
             let id = |node: Option<u32>| Dynamic::from(node.map_or(-1, |node| node as INT));

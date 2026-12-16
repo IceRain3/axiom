@@ -356,6 +356,96 @@ pub fn event_component(
     }))
 }
 
+/// Context of a layout section: the settings or null, the selected objects
+/// with the component, the canvas the object is under (with its render
+/// mode), the layout group driving it, and its rectangle laid out for a
+/// reference screen (the canvas's scaler resolution, else 1920×1080).
+pub fn ui_component(
+    session: &ProjectSession,
+    id: u32,
+    kind: axiom_project::UiComponentKind,
+) -> Result<Value> {
+    let project = session.project();
+    if !project.scene.nodes.iter().any(|node| node.id == id) {
+        return Err(Error(format!("no object {id}")));
+    }
+    let parent_of = |id: u32| {
+        project
+            .scene
+            .nodes
+            .iter()
+            .find(|node| node.id == id)
+            .and_then(|node| node.parent)
+    };
+    let selection: Vec<u32> = session
+        .selection()
+        .iter()
+        .copied()
+        .filter(|&other| project.ui.has(other, kind))
+        .collect();
+    // The canvas the object is (under).
+    let mut canvas = None;
+    let mut current = Some(id);
+    let mut steps = 0;
+    while let Some(node) = current {
+        if project.ui.canvases.contains_key(&node) {
+            canvas = Some(node);
+        }
+        steps += 1;
+        if steps > 256 {
+            break;
+        }
+        current = parent_of(node);
+    }
+    let screen = canvas
+        .and_then(|canvas| project.ui.canvas_scalers.get(&canvas))
+        .filter(|scaler| scaler.mode == axiom_project::UiScaleMode::ScaleWithScreenSize)
+        .map_or([1920.0, 1080.0], |scaler| scaler.reference_resolution);
+    let layout = project.ui_layout(screen);
+    let rect = layout.rects.get(&id).map(|rect| {
+        json!({
+            "size": rect.size,
+            "screen": rect.screen_bounds(),
+        })
+    });
+    let driver = parent_of(id).and_then(|parent| {
+        let ui = &project.ui;
+        let ignored = ui
+            .layout_elements
+            .get(&id)
+            .is_some_and(|element| element.ignore_layout);
+        if ignored {
+            return None;
+        }
+        if ui.horizontal_groups.contains_key(&parent) {
+            Some("Horizontal Layout Group")
+        } else if ui.vertical_groups.contains_key(&parent) {
+            Some("Vertical Layout Group")
+        } else if ui.grid_groups.contains_key(&parent) {
+            Some("Grid Layout Group")
+        } else {
+            None
+        }
+    });
+    Ok(json!({
+        "generation": session.document_generation(),
+        "revision": session.revision(),
+        "id": id,
+        "kind": kind.name(),
+        "settings": project.ui.get(id, kind),
+        "selection": selection,
+        "canvas": canvas.map(|canvas| json!({
+            "id": canvas,
+            "render_mode": project.ui.canvases[&canvas].render_mode,
+            "is_self": canvas == id,
+        })),
+        "screen": screen,
+        "rect": rect,
+        "driven_by": driver,
+        "playing": session.is_playing(),
+    }))
+}
+
 /// Context of a Player Input or Player Input Manager section: settings or
 /// null, the selected objects with it, the project's input actions and
 /// the scene's Player Input objects (in player order) and manager.
@@ -1368,7 +1458,7 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
     )?;
     context.command(
         "add_object",
-        "Create an object and select it: type empty, camera, directional_light, point_light, spot_light, audio_source, particle_system, event_system (an EventSystem with its Standalone Input Module; one per scene), cube, sphere, cylinder, capsule, plane, quad or circle; optional parent id. Returns {id}.",
+        "Create an object and select it: type empty, camera, directional_light, point_light, spot_light, audio_source, particle_system, event_system (an EventSystem with its Standalone Input Module; one per scene), canvas (a screen Canvas with Rect Transform, Canvas Scaler and Graphic Raycaster, plus an EventSystem object when the scene has none), cube, sphere, cylinder, capsule, plane, quad or circle; optional parent id. Returns {id}.",
         json!({"type":"object","properties":{"type":{"type":"string"},"parent":{"type":["integer","null"]}},"required":["type"],"additionalProperties":false}),
         json!({"type":"object","properties":{"id":{"type":"integer"}}}),
         |services, input| {
@@ -1909,6 +1999,63 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
             },
         )?;
     }
+    for kind in axiom_project::UiComponentKind::ALL {
+        context.read_command(
+            kind.name(),
+            "Layout section context: {id, kind, settings (or null without the component), selection, canvas {id, render_mode, is_self} or null (the canvas the object is under), screen (reference size used), rect {size (canvas units), screen [x, y, w, h] pixels} laid out for that screen, driven_by (the parent's layout group) or null, playing}.",
+            json!({"type":"object","properties":{"id":{"type":"integer"}},"required":["id"],"additionalProperties":false}),
+            json!({"type":"object"}),
+            move |services, input| {
+                let Id { id } = parse(input)?;
+                ui_component(session(services)?, id, kind)
+            },
+        )?;
+    }
+    fn ui_kind(name: &str) -> Result<axiom_project::UiComponentKind> {
+        axiom_project::UiComponentKind::parse(name).ok_or_else(|| {
+            Error(format!(
+                "unknown layout component {name}: use rect_transform, canvas, canvas_scaler, canvas_group, horizontal_layout_group, vertical_layout_group, grid_layout_group, layout_element, content_size_fitter or aspect_ratio_fitter"
+            ))
+        })
+    }
+    context.command(
+        "set_ui_component",
+        "Replace a layout component's settings (undoable). Objects under a Canvas are UI objects laid out by their Rect Transform (default: 100×100 at the parent's centre). kind: rect_transform {anchor_min, anchor_max ([x, y] 0..1), pivot, anchored_position, size_delta, rotation (degrees), scale}; canvas {render_mode screen_space_overlay|screen_space_camera|world_space, sort_order, pixel_perfect}; canvas_scaler {mode constant_pixel_size|scale_with_screen_size|constant_physical_size, scale_factor, reference_resolution, screen_match match_width_or_height|expand|shrink, match_width_or_height, physical_unit, fallback_dpi}; canvas_group {alpha, interactable, blocks_raycasts, ignore_parent_groups}; horizontal_layout_group / vertical_layout_group {padding [left, right, top, bottom], spacing, child_alignment upper_left…lower_right, reverse_arrangement, control_child_size [w, h], use_child_scale [w, h], child_force_expand [w, h]}; grid_layout_group {padding, cell_size, spacing [x, y], start_corner upper_left|upper_right|lower_left|lower_right, start_axis horizontal|vertical, child_alignment, constraint flexible|fixed_column_count|fixed_row_count, constraint_count}; layout_element {ignore_layout, min_width, min_height, preferred_width, preferred_height, flexible_width, flexible_height (null: unset)}; content_size_fitter {horizontal, vertical: unconstrained|min_size|preferred_size}; aspect_ratio_fitter {mode none|width_controls_height|height_controls_width|fit_in_parent|envelope_parent, ratio}.",
+        json!({"type":"object","properties":{"id":{"type":"integer"},"kind":{"type":"string"},"settings":{"type":"object"}},"required":["id","kind","settings"],"additionalProperties":false}),
+        json!({"type":"null"}),
+        |services, input| {
+            let EffectInput { kind, id, settings, .. } = parse(input)?;
+            let id = id.ok_or_else(|| Error("id is required".into()))?;
+            let settings = settings.ok_or_else(|| Error("settings are required".into()))?;
+            session_mut(services)?.set_ui_component(id, ui_kind(&kind)?, settings)?;
+            Ok(Value::Null)
+        },
+    )?;
+    context.command(
+        "add_ui_component",
+        "Add a layout component (see set_ui_component) with default settings to the given objects (default: the selection). A Canvas Scaler adds the Canvas too; an object has one layout group. One undo step.",
+        json!({"type":"object","properties":{"kind":{"type":"string"},"ids":{"type":"array","items":{"type":"integer"},"maxItems":64}},"required":["kind"],"additionalProperties":false}),
+        json!({"type":"null"}),
+        |services, input| {
+            let EffectInput { kind, ids, .. } = parse(input)?;
+            let session = session_mut(services)?;
+            let ids = ids.unwrap_or_else(|| session.selection().to_vec());
+            session.add_ui_component(&ids, ui_kind(&kind)?)?;
+            Ok(Value::Null)
+        },
+    )?;
+    context.command(
+        "remove_ui_component",
+        "Remove a layout component from an object (undoable). The Canvas stays while its Canvas Scaler is there.",
+        json!({"type":"object","properties":{"id":{"type":"integer"},"kind":{"type":"string"}},"required":["id","kind"],"additionalProperties":false}),
+        json!({"type":"null"}),
+        |services, input| {
+            let EffectInput { kind, id, .. } = parse(input)?;
+            let id = id.ok_or_else(|| Error("id is required".into()))?;
+            session_mut(services)?.remove_ui_component(id, ui_kind(&kind)?)?;
+            Ok(Value::Null)
+        },
+    )?;
     for kind in axiom_project::PlayerComponentKind::ALL {
         context.read_command(
             kind.name(),

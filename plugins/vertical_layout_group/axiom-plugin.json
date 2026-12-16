@@ -1,0 +1,18 @@
+{
+  "abi": 1,
+  "id": "vertical_layout_group",
+  "name": "Vertical Layout Group (WASM)",
+  "version": "0.1.0",
+  "description": "Unity's Vertical Layout Group: lays the children out столбиком сверху вниз with padding, spacing, alignment, reverse order, child size control, child scale and force expand. Adds it from Add Component › Макет.",
+  "module": "plugin.wasm",
+  "role": {
+    "name": "vertical_layout_group_section",
+    "revision": 1
+  },
+  "capabilities": [
+    "call:project_session.vertical_layout_group",
+    "call:project_session.set_ui_component",
+    "call:project_session.add_ui_component",
+    "call:project_session.remove_ui_component"
+  ]
+}

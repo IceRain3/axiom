@@ -1,0 +1,18 @@
+{
+  "abi": 1,
+  "id": "canvas_group",
+  "name": "Canvas Group (WASM)",
+  "version": "0.1.0",
+  "description": "Unity's Canvas Group: alpha, interactable and raycast blocking for a whole UI branch, optionally ignoring parent groups. Adds it from Add Component › Макет.",
+  "module": "plugin.wasm",
+  "role": {
+    "name": "canvas_group_section",
+    "revision": 1
+  },
+  "capabilities": [
+    "call:project_session.canvas_group",
+    "call:project_session.set_ui_component",
+    "call:project_session.add_ui_component",
+    "call:project_session.remove_ui_component"
+  ]
+}

@@ -105,11 +105,12 @@ fn edit(settings: &mut Value, key: &str, value: &Value) -> PluginResult<()> {
         let index: usize = index
             .parse()
             .map_err(|_| PluginError::invalid("bad point"))?;
-        let mut xyz = json!({});
-        form::apply(&mut xyz, &[vector("p", "", 0.05, -1e6, 1e6)], "p", value)?;
         let point = list
             .get_mut(index)
             .ok_or_else(|| PluginError::invalid("bad point"))?;
+        // The current point, so a one-axis edit keeps the other two.
+        let mut xyz = json!({ "p": *point });
+        form::apply(&mut xyz, &[vector("p", "", 0.05, -1e6, 1e6)], "p", value)?;
         for (axis, value) in point.iter_mut().enumerate() {
             *value = xyz["p"][axis].as_f64().unwrap_or(0.0);
         }
@@ -310,6 +311,12 @@ mod tests {
             "two points stay"
         );
         assert!(edit(&mut settings, "point:9", &json!([0, 0, 0])).is_err());
+        edit(&mut settings, "point:0", &json!({"axis": 1, "value": 5.0})).unwrap();
+        assert_eq!(
+            points(&settings)[0],
+            [1.0, 5.0, 3.0],
+            "one axis from the widget"
+        );
         edit(&mut settings, "blend", &json!("Аддитивный")).unwrap();
         assert_eq!(settings["blend"], "additive");
         let ui = text(&section(&context()));

@@ -86,6 +86,7 @@ impl Project {
         candidate.effects.retain(|id| !removed.contains(&id));
         candidate.events.retain(|id| !removed.contains(&id));
         candidate.players.retain(|id| !removed.contains(&id));
+        candidate.ui.retain(|id| !removed.contains(&id));
         candidate
             .animators
             .components

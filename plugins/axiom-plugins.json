@@ -14,6 +14,12 @@
       "call:project_session.remove_animator",
       "call:project_session.preview_animator"
     ],
+    "aspect_ratio_fitter": [
+      "call:project_session.aspect_ratio_fitter",
+      "call:project_session.set_ui_component",
+      "call:project_session.add_ui_component",
+      "call:project_session.remove_ui_component"
+    ],
     "asset_inspector": [
       "call:project_session.asset",
       "call:project_session.edit_material",
@@ -44,6 +50,24 @@
       "call:project_session.object",
       "call:project_session.edit_camera"
     ],
+    "canvas_basic": [
+      "call:project_session.canvas",
+      "call:project_session.set_ui_component",
+      "call:project_session.add_ui_component",
+      "call:project_session.remove_ui_component"
+    ],
+    "canvas_group": [
+      "call:project_session.canvas_group",
+      "call:project_session.set_ui_component",
+      "call:project_session.add_ui_component",
+      "call:project_session.remove_ui_component"
+    ],
+    "canvas_scaler": [
+      "call:project_session.canvas_scaler",
+      "call:project_session.set_ui_component",
+      "call:project_session.add_ui_component",
+      "call:project_session.remove_ui_component"
+    ],
     "collider_basic": [
       "call:project_session.object",
       "call:project_session.add_collider",
@@ -57,6 +81,12 @@
       "call:project_session.console_settings",
       "call:project_session.open_external",
       "call:project_session.select_file"
+    ],
+    "content_size_fitter": [
+      "call:project_session.content_size_fitter",
+      "call:project_session.set_ui_component",
+      "call:project_session.add_ui_component",
+      "call:project_session.remove_ui_component"
     ],
     "edit_tools": [
       "call:project_session.selection",
@@ -85,6 +115,12 @@
       "call:project_session.add_event_component",
       "call:project_session.remove_event_component"
     ],
+    "grid_layout_group": [
+      "call:project_session.grid_layout_group",
+      "call:project_session.set_ui_component",
+      "call:project_session.add_ui_component",
+      "call:project_session.remove_ui_component"
+    ],
     "halo_basic": [
       "call:project_session.halo",
       "call:project_session.set_effect",
@@ -94,8 +130,20 @@
     "hierarchy_tree": [
       "call:project_session.*"
     ],
+    "horizontal_layout_group": [
+      "call:project_session.horizontal_layout_group",
+      "call:project_session.set_ui_component",
+      "call:project_session.add_ui_component",
+      "call:project_session.remove_ui_component"
+    ],
     "inspector_basic": [
       "call:project_session.*"
+    ],
+    "layout_element": [
+      "call:project_session.layout_element",
+      "call:project_session.set_ui_component",
+      "call:project_session.add_ui_component",
+      "call:project_session.remove_ui_component"
     ],
     "lens_flare_basic": [
       "call:project_session.lens_flare",
@@ -196,6 +244,12 @@
       "call:project_session.add_effect",
       "call:project_session.remove_effect"
     ],
+    "rect_transform": [
+      "call:project_session.rect_transform",
+      "call:project_session.set_ui_component",
+      "call:project_session.add_ui_component",
+      "call:project_session.remove_ui_component"
+    ],
     "rigidbody_basic": [
       "call:project_session.object",
       "call:project_session.set_collider",
@@ -224,6 +278,12 @@
       "call:project_session.set_effect",
       "call:project_session.add_effect",
       "call:project_session.remove_effect"
+    ],
+    "vertical_layout_group": [
+      "call:project_session.vertical_layout_group",
+      "call:project_session.set_ui_component",
+      "call:project_session.add_ui_component",
+      "call:project_session.remove_ui_component"
     ],
     "visual_effect": [
       "call:project_session.visual_effect",

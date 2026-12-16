@@ -1805,6 +1805,14 @@ impl SceneView for Viewport {
             egui::Sense::click(),
         );
         views.show(ui, ViewKind::Game, rect);
+        ui_outlines(
+            ui,
+            rect,
+            session,
+            self.preview
+                .as_ref()
+                .map(|preview| preview.runtime.game().ui_layout()),
+        );
         if self.preview.is_some() {
             self.game_frame(ui, &response);
             return;
@@ -2595,6 +2603,70 @@ fn draw_selection(
                     painter.line_segment([a, b], stroke);
                 }
             }
+        }
+    }
+}
+
+/// Outlines of the screen-space UI rectangles over the game view (the
+/// UI itself is not drawn yet); the selected ones highlighted.
+fn ui_outlines(
+    ui: &egui::Ui,
+    rect: egui::Rect,
+    session: &ProjectSession,
+    playing: Option<&axiom_game::ui::UiLayout>,
+) {
+    let project = session.project();
+    if project.ui.canvases.is_empty() {
+        return;
+    }
+    let ppp = ui.ctx().pixels_per_point();
+    let edited;
+    let layout = match playing {
+        Some(layout) => layout,
+        None => {
+            edited = project.ui_layout([rect.width() * ppp, rect.height() * ppp]);
+            &edited
+        }
+    };
+    let painter = ui.painter_at(rect);
+    let selection = session.selection();
+    let to_view = |corner: [f32; 2]| rect.min + egui::vec2(corner[0], corner[1]) / ppp;
+    let mut selected = Vec::new();
+    for item in layout.rects.values() {
+        let Some(corners) = item.screen else {
+            continue;
+        };
+        let points: Vec<egui::Pos2> = corners.iter().map(|corner| to_view(*corner)).collect();
+        if selection.contains(&item.node) {
+            selected.push((item.node, points));
+            continue;
+        }
+        painter.add(egui::Shape::closed_line(
+            points,
+            egui::Stroke::new(1.0_f32, egui::Color32::from_white_alpha(70)),
+        ));
+    }
+    for (node, points) in selected {
+        let color = egui::Color32::from_rgb(255, 170, 60);
+        let top_left = points[3];
+        painter.add(egui::Shape::closed_line(
+            points,
+            egui::Stroke::new(2.0_f32, color),
+        ));
+        if let Some(name) = project
+            .scene
+            .nodes
+            .iter()
+            .find(|object| object.id == node)
+            .map(|object| object.name.as_str())
+        {
+            painter.text(
+                top_left + egui::vec2(3.0, 2.0),
+                egui::Align2::LEFT_TOP,
+                name,
+                egui::FontId::proportional(11.0),
+                color,
+            );
         }
     }
 }

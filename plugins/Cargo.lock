@@ -19,6 +19,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "aspect_ratio_fitter"
+version = "0.1.0"
+dependencies = [
+ "axiom-plugin-sdk",
+]
+
+[[package]]
 name = "asset_inspector"
 version = "0.1.0"
 dependencies = [
@@ -67,6 +74,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "canvas_basic"
+version = "0.1.0"
+dependencies = [
+ "axiom-plugin-sdk",
+]
+
+[[package]]
+name = "canvas_group"
+version = "0.1.0"
+dependencies = [
+ "axiom-plugin-sdk",
+]
+
+[[package]]
+name = "canvas_scaler"
+version = "0.1.0"
+dependencies = [
+ "axiom-plugin-sdk",
+]
+
+[[package]]
 name = "collider_basic"
 version = "0.1.0"
 dependencies = [
@@ -80,6 +108,13 @@ version = "0.1.0"
 dependencies = [
  "axiom-plugin-sdk",
  "serde",
+]
+
+[[package]]
+name = "content_size_fitter"
+version = "0.1.0"
+dependencies = [
+ "axiom-plugin-sdk",
 ]
 
 [[package]]
@@ -112,6 +147,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "grid_layout_group"
+version = "0.1.0"
+dependencies = [
+ "axiom-plugin-sdk",
+]
+
+[[package]]
 name = "halo_basic"
 version = "0.1.0"
 dependencies = [
@@ -127,6 +169,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "horizontal_layout_group"
+version = "0.1.0"
+dependencies = [
+ "axiom-plugin-sdk",
+]
+
+[[package]]
 name = "inspector_basic"
 version = "0.1.0"
 dependencies = [
@@ -139,6 +188,13 @@ name = "itoa"
 version = "1.0.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
+
+[[package]]
+name = "layout_element"
+version = "0.1.0"
+dependencies = [
+ "axiom-plugin-sdk",
+]
 
 [[package]]
 name = "lens_flare_basic"
@@ -279,6 +335,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "rect_transform"
+version = "0.1.0"
+dependencies = [
+ "axiom-plugin-sdk",
+]
+
+[[package]]
 name = "rigidbody_basic"
 version = "0.1.0"
 dependencies = [
@@ -375,6 +438,13 @@ name = "unicode-ident"
 version = "1.0.27"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
+
+[[package]]
+name = "vertical_layout_group"
+version = "0.1.0"
+dependencies = [
+ "axiom-plugin-sdk",
+]
 
 [[package]]
 name = "visual_effect"

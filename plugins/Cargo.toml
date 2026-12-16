@@ -40,6 +40,16 @@ members = [
     "event_trigger",
     "player_input_component",
     "player_input_manager",
+    "rect_transform",
+    "canvas_basic",
+    "canvas_scaler",
+    "canvas_group",
+    "horizontal_layout_group",
+    "vertical_layout_group",
+    "grid_layout_group",
+    "layout_element",
+    "content_size_fitter",
+    "aspect_ratio_fitter",
 ]
 resolver = "2"
 

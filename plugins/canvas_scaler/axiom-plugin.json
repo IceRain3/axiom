@@ -1,0 +1,18 @@
+{
+  "abi": 1,
+  "id": "canvas_scaler",
+  "name": "Canvas Scaler (WASM)",
+  "version": "0.1.0",
+  "description": "Unity's Canvas Scaler: constant pixel size, scaling with the screen against a reference resolution (match width or height, expand, shrink) or constant physical size. Adds it (and the Canvas it needs) from Add Component › Макет.",
+  "module": "plugin.wasm",
+  "role": {
+    "name": "canvas_scaler_section",
+    "revision": 1
+  },
+  "capabilities": [
+    "call:project_session.canvas_scaler",
+    "call:project_session.set_ui_component",
+    "call:project_session.add_ui_component",
+    "call:project_session.remove_ui_component"
+  ]
+}

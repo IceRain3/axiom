@@ -1,0 +1,18 @@
+{
+  "abi": 1,
+  "id": "canvas_basic",
+  "name": "Canvas (WASM)",
+  "version": "0.1.0",
+  "description": "Unity's Canvas: the root of a UI over the screen or as a plane in the world, with sort order and pixel snapping. Adds it from Add Component › Макет.",
+  "module": "plugin.wasm",
+  "role": {
+    "name": "canvas_section",
+    "revision": 1
+  },
+  "capabilities": [
+    "call:project_session.canvas",
+    "call:project_session.set_ui_component",
+    "call:project_session.add_ui_component",
+    "call:project_session.remove_ui_component"
+  ]
+}

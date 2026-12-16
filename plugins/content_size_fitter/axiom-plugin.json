@@ -1,0 +1,18 @@
+{
+  "abi": 1,
+  "id": "content_size_fitter",
+  "name": "Content Size Fitter (WASM)",
+  "version": "0.1.0",
+  "description": "Unity's Content Size Fitter: sizes the object to the min or preferred size of its layout group horizontally and vertically. Adds it from Add Component › Макет.",
+  "module": "plugin.wasm",
+  "role": {
+    "name": "content_size_fitter_section",
+    "revision": 1
+  },
+  "capabilities": [
+    "call:project_session.content_size_fitter",
+    "call:project_session.set_ui_component",
+    "call:project_session.add_ui_component",
+    "call:project_session.remove_ui_component"
+  ]
+}

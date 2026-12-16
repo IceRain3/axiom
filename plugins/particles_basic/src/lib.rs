@@ -277,7 +277,23 @@ fn apply(settings: &mut Value, field: &str, value: &Value) -> PluginResult<()> {
             settings[field] = json!(as_number()?)
         }
         "size" => {
-            let size = numbers(2)?;
+            // The vector widget sends one axis: {"axis": i, "value": x}.
+            let size = if let Some(axis) = value.get("axis").and_then(Value::as_u64) {
+                let number = value["value"]
+                    .as_f64()
+                    .filter(|value| value.is_finite())
+                    .ok_or_else(|| PluginError::invalid("size expects a number"))?;
+                let mut size = [
+                    settings["size"][0].as_f64().unwrap_or(0.2),
+                    settings["size"][1].as_f64().unwrap_or(0.05),
+                ];
+                *size
+                    .get_mut(axis as usize)
+                    .ok_or_else(|| PluginError::invalid("size: bad axis"))? = number;
+                size.to_vec()
+            } else {
+                numbers(2)?
+            };
             settings["size"] = json!([size[0].clamp(0.0, 10.0), size[1].clamp(0.0, 10.0)]);
         }
         "color_start" | "color_end" => {
@@ -396,6 +412,16 @@ mod tests {
 
     fn text(ui: &Ui) -> String {
         serde_json::to_string(ui).unwrap()
+    }
+
+    #[test]
+    fn one_axis_of_the_size_is_edited() {
+        let mut edited = settings();
+        apply(&mut edited, "size", &json!({"axis": 1, "value": 0.3})).unwrap();
+        assert_eq!(edited["size"], json!([0.2, 0.3]));
+        apply(&mut edited, "size", &json!({"axis": 0, "value": 50.0})).unwrap();
+        assert_eq!(edited["size"][0], 10.0, "clamped");
+        assert!(apply(&mut edited, "size", &json!({"axis": 2, "value": 1.0})).is_err());
     }
 
     #[test]

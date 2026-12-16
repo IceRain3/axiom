@@ -11,7 +11,7 @@ const PANEL: &str = "catalog";
 const GRID: &str = "items";
 
 /// (type for `add_object`, title, icon, hint, category).
-const ITEMS: [(&str, &str, &str, &str, &str); 15] = [
+const ITEMS: [(&str, &str, &str, &str, &str); 16] = [
     (
         "empty",
         "Empty Object",
@@ -62,6 +62,13 @@ const ITEMS: [(&str, &str, &str, &str, &str); 15] = [
         "effects",
     ),
     ("camera", "Camera", "camera", "Вид игрока в игре", "camera"),
+    (
+        "canvas",
+        "Canvas",
+        "canvas",
+        "Холст интерфейса: кнопки, панели",
+        "canvas",
+    ),
     (
         "event_system",
         "Event System",
@@ -304,7 +311,7 @@ mod tests {
     #[test]
     fn categories_and_search_filter_the_tiles() {
         let mut catalog = Catalog::default();
-        assert_eq!(catalog.shown().len(), 15);
+        assert_eq!(catalog.shown().len(), 16);
         catalog
             .invoke("ui_event", event("category/light", Value::Null))
             .unwrap();
@@ -328,7 +335,7 @@ mod tests {
             .invoke("ui_event", event("category/canvas", Value::Null))
             .unwrap();
         let kinds: Vec<_> = catalog.shown().iter().map(|item| item.0).collect();
-        assert_eq!(kinds, ["event_system"]);
+        assert_eq!(kinds, ["canvas", "event_system"]);
         assert!(catalog
             .invoke("ui_event", event("category/nope", Value::Null))
             .is_err());

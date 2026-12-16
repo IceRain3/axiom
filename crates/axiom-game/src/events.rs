@@ -798,6 +798,10 @@ pub struct EventRuntime {
     nav_next: f32,
     nav_repeats: u32,
     time: f32,
+    /// The UI object under the pointer (from the canvases' layout) and the
+    /// canvases whose Graphic Raycaster hits UI instead of mesh boxes.
+    ui_hit: Option<(u32, f32)>,
+    ui_canvases: BTreeSet<u32>,
 }
 
 impl EventRuntime {
@@ -822,7 +826,21 @@ impl EventRuntime {
             nav_next: 0.0,
             nav_repeats: 0,
             time: 0.0,
+            ui_hit: None,
+            ui_canvases: BTreeSet::new(),
         }
+    }
+
+    /// The pointer of the last frame.
+    pub fn pointer(&self) -> &PointerInput {
+        &self.pointer
+    }
+
+    /// The UI hit for the next step: the topmost UI object under the
+    /// pointer with its distance, and the canvases with Graphic Raycasters.
+    pub fn set_ui_hit(&mut self, hit: Option<(u32, f32)>, canvases: BTreeSet<u32>) {
+        self.ui_hit = hit;
+        self.ui_canvases = canvases;
     }
 
     pub fn components(&self) -> &EventComponents {
@@ -1276,6 +1294,10 @@ impl EventRuntime {
                 })
             };
             for (&root, settings) in &self.components.graphic_raycasters {
+                // A Canvas's raycaster hits its UI rectangles (set_ui_hit).
+                if self.ui_canvases.contains(&root) {
+                    continue;
+                }
                 let mut nearest: Option<Hit> = None;
                 for object in children(root).filter(|object| object.alive) {
                     let Some((min, max)) = object.bounds else {
@@ -1309,7 +1331,57 @@ impl EventRuntime {
                 consider(hit);
             }
         }
+        if let Some((node, distance)) = self.ui_hit {
+            if objects
+                .iter()
+                .any(|object| object.node == node && object.alive)
+            {
+                let point = self.pointer.camera.map_or(Vec3::ZERO, |camera| {
+                    let eye = Vec3::from_array(camera.eye);
+                    let forward = (Vec3::from_array(camera.target) - eye).normalize_or_zero();
+                    let right = forward.cross(Vec3::Y).normalize_or_zero();
+                    eye + ray_direction(
+                        forward,
+                        right.cross(forward),
+                        camera.fov_degrees,
+                        aspect,
+                        ndc,
+                    ) * distance
+                });
+                consider(Hit {
+                    node,
+                    distance,
+                    point,
+                });
+            }
+        }
         best
+    }
+
+    /// The pointer's ray through the camera showing the game.
+    pub fn pointer_ray(&self) -> Option<(Vec3, Vec3)> {
+        let camera = self.pointer.camera?;
+        let [width, height] = self.pointer.size;
+        if width < 1.0 || height < 1.0 {
+            return None;
+        }
+        let ndc = Vec2::new(
+            self.pointer.position[0] / width * 2.0 - 1.0,
+            1.0 - self.pointer.position[1] / height * 2.0,
+        );
+        let eye = Vec3::from_array(camera.eye);
+        let forward = (Vec3::from_array(camera.target) - eye).normalize_or_zero();
+        let right = forward.cross(Vec3::Y).normalize_or_zero();
+        Some((
+            eye,
+            ray_direction(
+                forward,
+                right.cross(forward),
+                camera.fov_degrees,
+                width / height,
+                ndc,
+            ),
+        ))
     }
 }
 

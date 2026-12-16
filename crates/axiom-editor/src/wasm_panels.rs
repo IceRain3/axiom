@@ -77,6 +77,16 @@ const GRAPHIC_RAYCASTER_TOOL: &str = "graphic_raycaster_section";
 const EVENT_TRIGGER_TOOL: &str = "event_trigger_section";
 const PLAYER_INPUT_TOOL: &str = "player_input_section";
 const PLAYER_MANAGER_TOOL: &str = "player_input_manager_section";
+const RECT_TRANSFORM_TOOL: &str = "rect_transform_section";
+const CANVAS_TOOL: &str = "canvas_section";
+const CANVAS_SCALER_TOOL: &str = "canvas_scaler_section";
+const CANVAS_GROUP_TOOL: &str = "canvas_group_section";
+const HORIZONTAL_GROUP_TOOL: &str = "horizontal_layout_group_section";
+const VERTICAL_GROUP_TOOL: &str = "vertical_layout_group_section";
+const GRID_GROUP_TOOL: &str = "grid_layout_group_section";
+const LAYOUT_ELEMENT_TOOL: &str = "layout_element_section";
+const CONTENT_FITTER_TOOL: &str = "content_size_fitter_section";
+const ASPECT_FITTER_TOOL: &str = "aspect_ratio_fitter_section";
 const HALO_TOOL: &str = "halo_section";
 const LENS_FLARE_TOOL: &str = "lens_flare_section";
 const LINE_TOOL: &str = "line_renderer_section";
@@ -95,7 +105,7 @@ const ASSET_TOOL: &str = "asset_section";
 const CONSOLE_TOOL: &str = "console_view";
 const CATALOG_TOOL: &str = "object_catalog_view";
 
-pub(crate) const TOOL_ROLES: [ToolRole; 30] = [
+pub(crate) const TOOL_ROLES: [ToolRole; 40] = [
     ToolRole {
         role: HIERARCHY_TOOL,
         title: "Иерархия",
@@ -255,6 +265,76 @@ pub(crate) const TOOL_ROLES: [ToolRole; 30] = [
         title: "Инспектор · Player Input Manager",
         panel: "section",
         context: "project_session.player_input_manager",
+        kind: ToolKind::Section,
+    },
+    ToolRole {
+        role: RECT_TRANSFORM_TOOL,
+        title: "Инспектор · Rect Transform",
+        panel: "section",
+        context: "project_session.rect_transform",
+        kind: ToolKind::Section,
+    },
+    ToolRole {
+        role: CANVAS_TOOL,
+        title: "Инспектор · Canvas",
+        panel: "section",
+        context: "project_session.canvas",
+        kind: ToolKind::Section,
+    },
+    ToolRole {
+        role: CANVAS_SCALER_TOOL,
+        title: "Инспектор · Canvas Scaler",
+        panel: "section",
+        context: "project_session.canvas_scaler",
+        kind: ToolKind::Section,
+    },
+    ToolRole {
+        role: CANVAS_GROUP_TOOL,
+        title: "Инспектор · Canvas Group",
+        panel: "section",
+        context: "project_session.canvas_group",
+        kind: ToolKind::Section,
+    },
+    ToolRole {
+        role: HORIZONTAL_GROUP_TOOL,
+        title: "Инспектор · Horizontal Layout Group",
+        panel: "section",
+        context: "project_session.horizontal_layout_group",
+        kind: ToolKind::Section,
+    },
+    ToolRole {
+        role: VERTICAL_GROUP_TOOL,
+        title: "Инспектор · Vertical Layout Group",
+        panel: "section",
+        context: "project_session.vertical_layout_group",
+        kind: ToolKind::Section,
+    },
+    ToolRole {
+        role: GRID_GROUP_TOOL,
+        title: "Инспектор · Grid Layout Group",
+        panel: "section",
+        context: "project_session.grid_layout_group",
+        kind: ToolKind::Section,
+    },
+    ToolRole {
+        role: LAYOUT_ELEMENT_TOOL,
+        title: "Инспектор · Layout Element",
+        panel: "section",
+        context: "project_session.layout_element",
+        kind: ToolKind::Section,
+    },
+    ToolRole {
+        role: CONTENT_FITTER_TOOL,
+        title: "Инспектор · Content Size Fitter",
+        panel: "section",
+        context: "project_session.content_size_fitter",
+        kind: ToolKind::Section,
+    },
+    ToolRole {
+        role: ASPECT_FITTER_TOOL,
+        title: "Инспектор · Aspect Ratio Fitter",
+        panel: "section",
+        context: "project_session.aspect_ratio_fitter",
         kind: ToolKind::Section,
     },
     ToolRole {
@@ -777,7 +857,17 @@ fn draw_sections(ui: &mut egui::Ui) {
     }
 }
 
-const SECTIONS: [&str; 25] = [
+const SECTIONS: [&str; 35] = [
+    RECT_TRANSFORM_TOOL,
+    CANVAS_TOOL,
+    CANVAS_SCALER_TOOL,
+    CANVAS_GROUP_TOOL,
+    HORIZONTAL_GROUP_TOOL,
+    VERTICAL_GROUP_TOOL,
+    GRID_GROUP_TOOL,
+    LAYOUT_ELEMENT_TOOL,
+    CONTENT_FITTER_TOOL,
+    ASPECT_FITTER_TOOL,
     PREFAB_TOOL,
     CAMERA_TOOL,
     LIGHT_TOOL,
@@ -815,6 +905,52 @@ fn section_shared(project: &axiom_project::Project, role: &str, ids: &[u32]) -> 
         // Each object's own components are shown (the primary one's).
         AUDIO_EFFECTS_TOOL => all(&|id| project.audio_effects.components.contains_key(&id)),
         PARTICLES_TOOL => all(&|id| project.particles.components.contains_key(&id)),
+        RECT_TRANSFORM_TOOL => all(&|id| {
+            project
+                .ui
+                .has(id, axiom_project::UiComponentKind::RectTransform)
+        }),
+        CANVAS_TOOL => all(&|id| project.ui.has(id, axiom_project::UiComponentKind::Canvas)),
+        CANVAS_SCALER_TOOL => all(&|id| {
+            project
+                .ui
+                .has(id, axiom_project::UiComponentKind::CanvasScaler)
+        }),
+        CANVAS_GROUP_TOOL => all(&|id| {
+            project
+                .ui
+                .has(id, axiom_project::UiComponentKind::CanvasGroup)
+        }),
+        HORIZONTAL_GROUP_TOOL => all(&|id| {
+            project
+                .ui
+                .has(id, axiom_project::UiComponentKind::HorizontalLayoutGroup)
+        }),
+        VERTICAL_GROUP_TOOL => all(&|id| {
+            project
+                .ui
+                .has(id, axiom_project::UiComponentKind::VerticalLayoutGroup)
+        }),
+        GRID_GROUP_TOOL => all(&|id| {
+            project
+                .ui
+                .has(id, axiom_project::UiComponentKind::GridLayoutGroup)
+        }),
+        LAYOUT_ELEMENT_TOOL => all(&|id| {
+            project
+                .ui
+                .has(id, axiom_project::UiComponentKind::LayoutElement)
+        }),
+        CONTENT_FITTER_TOOL => all(&|id| {
+            project
+                .ui
+                .has(id, axiom_project::UiComponentKind::ContentSizeFitter)
+        }),
+        ASPECT_FITTER_TOOL => all(&|id| {
+            project
+                .ui
+                .has(id, axiom_project::UiComponentKind::AspectRatioFitter)
+        }),
         PLAYER_INPUT_TOOL => all(&|id| {
             project
                 .players
@@ -1687,7 +1823,8 @@ fn render(ui: &mut egui::Ui, tree: &Ui, key: &PanelKey, events: &mut Vec<Event>,
             speed,
             action,
             mixed,
-        } => crate::wasm_widgets::vector(ui, values, mixed, *speed, action, key, events),
+            labels,
+        } => crate::wasm_widgets::vector(ui, values, mixed, labels, *speed, action, key, events),
         Ui::Slot { name } => slot(ui, name, depth),
         Ui::Icon { kind } => crate::wasm_widgets::icon(ui, kind),
     }
@@ -3950,6 +4087,202 @@ mod tests {
         );
         assert!(panels.apply(engine));
         assert!(!players(engine).has(first, PlayerComponentKind::PlayerInput));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn wasm_tools_add_edit_and_remove_layout_components() {
+        use crate::object_catalog::{AddRequest, ObjectType};
+        use axiom_project::UiComponentKind as Kind;
+        let Some(source) = std::env::var_os("AXIOM_TEST_PLUGINS") else {
+            eprintln!("skipped: AXIOM_TEST_PLUGINS not set");
+            return;
+        };
+        let source = std::path::PathBuf::from(source);
+        let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let root = std::env::temp_dir().join(format!("axiom-layout-e2e-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("contracts")).unwrap();
+        for entry in std::fs::read_dir(repo.join("contracts")).unwrap() {
+            let path = entry.unwrap().path();
+            std::fs::copy(
+                &path,
+                root.join("contracts").join(path.file_name().unwrap()),
+            )
+            .unwrap();
+        }
+        let ids = [
+            "rect_transform",
+            "canvas_basic",
+            "canvas_scaler",
+            "canvas_group",
+            "horizontal_layout_group",
+            "vertical_layout_group",
+            "grid_layout_group",
+            "layout_element",
+            "content_size_fitter",
+            "aspect_ratio_fitter",
+        ];
+        for id in ids {
+            let plugin = root.join("plugins").join(id);
+            std::fs::create_dir_all(&plugin).unwrap();
+            for file in ["axiom-plugin.json", "plugin.wasm"] {
+                std::fs::copy(source.join(id).join(file), plugin.join(file)).unwrap();
+            }
+            axiom_wasm::approve(&root.join("plugins"), id).unwrap();
+        }
+        let mut app = crate::shell::build_with_wasm_plugins(
+            &root,
+            Vec::new(),
+            Vec::new(),
+            None,
+            Some(&root.join("plugins")),
+        )
+        .unwrap();
+        let engine = app.engine_mut();
+        let session = engine.services_mut().get_mut::<ProjectSession>().unwrap();
+        let request = |session: &ProjectSession, parent| AddRequest {
+            parent,
+            generation: session.document_generation(),
+        };
+        let canvas = session
+            .add_object(request(session, None), ObjectType::Canvas)
+            .unwrap();
+        let button = session
+            .add_object(request(session, Some(canvas)), ObjectType::Empty)
+            .unwrap();
+        session.select(Some(canvas)).unwrap();
+        let mut panels = WasmPanels::default();
+        panels.refresh(engine);
+        let entries: Vec<_> = component_entries()
+            .into_iter()
+            .filter(|(_, _, group)| group == "Макет")
+            .collect();
+        assert_eq!(entries.len(), 10);
+        let entry = |title: &str| {
+            entries
+                .iter()
+                .find(|(_, entry, _)| entry.label == title)
+                .unwrap_or_else(|| panic!("{title}"))
+                .clone()
+        };
+        let (namespace, group, _) = entry("Horizontal Layout Group");
+        run_component_entry(&namespace, &group);
+        assert!(panels.apply(engine));
+        assert_eq!(panels.status, None);
+        // A second layout group on the same object is refused.
+        let (namespace, grid, _) = entry("Grid Layout Group");
+        run_component_entry(&namespace, &grid);
+        panels.apply(engine);
+        assert!(panels.status.is_some(), "one layout group per object");
+        panels.status = None;
+        let select = |engine: &mut axiom_core::Engine, id| {
+            engine
+                .services_mut()
+                .get_mut::<ProjectSession>()
+                .unwrap()
+                .select(Some(id))
+                .unwrap();
+        };
+        select(engine, button);
+        let (namespace, element, _) = entry("Layout Element");
+        run_component_entry(&namespace, &element);
+        assert!(panels.apply(engine));
+        assert_eq!(panels.status, None);
+        let ui = |engine: &axiom_core::Engine| {
+            engine
+                .services()
+                .get::<ProjectSession>()
+                .unwrap()
+                .project()
+                .ui
+                .clone()
+        };
+        assert!(ui(engine).has(canvas, Kind::HorizontalLayoutGroup));
+        assert!(ui(engine).has(button, Kind::LayoutElement));
+        // The button's sections, driven by the canvas's group.
+        panels.refresh(engine);
+        for role in [RECT_TRANSFORM_TOOL, LAYOUT_ELEMENT_TOOL] {
+            let state = tools();
+            let state = state.borrow();
+            let active = &state.active[role];
+            assert_eq!(active.subject, Some(button), "{role}");
+            let tree = active.tree.as_ref().expect(role);
+            let text = serde_json::to_string(tree).unwrap();
+            if role == RECT_TRANSFORM_TOOL {
+                assert!(text.contains("Horizontal Layout Group"), "{text}");
+            }
+        }
+        tool_event(
+            LAYOUT_ELEMENT_TOOL,
+            "section",
+            format!("preferred_width.on/{button}"),
+            json!(true),
+        );
+        tool_event(
+            RECT_TRANSFORM_TOOL,
+            "section",
+            format!("preset/{button}"),
+            json!("Растянуть"),
+        );
+        assert!(panels.apply(engine));
+        assert_eq!(panels.status, None);
+        let current = ui(engine);
+        assert_eq!(current.layout_elements[&button].preferred_width, Some(0.0));
+        assert_eq!(current.rect_transforms[&button].anchor_max, [1.0, 1.0]);
+        // The canvas's sections.
+        select(engine, canvas);
+        panels.refresh(engine);
+        for role in [
+            CANVAS_TOOL,
+            CANVAS_SCALER_TOOL,
+            RECT_TRANSFORM_TOOL,
+            HORIZONTAL_GROUP_TOOL,
+        ] {
+            let state = tools();
+            let state = state.borrow();
+            let active = &state.active[role];
+            assert_eq!(active.subject, Some(canvas), "{role}");
+            assert!(active.tree.is_ok(), "{role}: {:?}", active.tree);
+        }
+        tool_event(
+            HORIZONTAL_GROUP_TOOL,
+            "section",
+            format!("padding/{canvas}"),
+            json!({"axis": 0, "value": 16.0}),
+        );
+        tool_event(
+            CANVAS_SCALER_TOOL,
+            "section",
+            format!("mode/{canvas}"),
+            json!("По размеру экрана"),
+        );
+        tool_event(
+            CANVAS_TOOL,
+            "section",
+            format!("render_mode/{canvas}"),
+            json!("В мире"),
+        );
+        assert!(panels.apply(engine));
+        assert_eq!(panels.status, None);
+        let current = ui(engine);
+        assert_eq!(current.horizontal_groups[&canvas].padding[0], 16.0);
+        assert_eq!(
+            current.canvases[&canvas].render_mode,
+            axiom_project::RenderMode::WorldSpace
+        );
+        assert_eq!(
+            current.canvas_scalers[&canvas].mode,
+            axiom_project::UiScaleMode::ScaleWithScreenSize
+        );
+        tool_event(
+            HORIZONTAL_GROUP_TOOL,
+            "section",
+            format!("remove/{canvas}"),
+            Value::Null,
+        );
+        assert!(panels.apply(engine));
+        assert!(!ui(engine).has(canvas, Kind::HorizontalLayoutGroup));
         let _ = std::fs::remove_dir_all(&root);
     }
 

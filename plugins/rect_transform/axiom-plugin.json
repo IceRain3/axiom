@@ -1,0 +1,18 @@
+{
+  "abi": 1,
+  "id": "rect_transform",
+  "name": "Rect Transform (WASM)",
+  "version": "0.1.0",
+  "description": "Unity's Rect Transform: anchors, pivot, position, size, rotation and scale of a UI object inside its parent's rectangle, with anchor presets. Adds it from Add Component › Макет.",
+  "module": "plugin.wasm",
+  "role": {
+    "name": "rect_transform_section",
+    "revision": 1
+  },
+  "capabilities": [
+    "call:project_session.rect_transform",
+    "call:project_session.set_ui_component",
+    "call:project_session.add_ui_component",
+    "call:project_session.remove_ui_component"
+  ]
+}

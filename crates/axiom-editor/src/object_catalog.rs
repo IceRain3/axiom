@@ -24,6 +24,9 @@ pub enum ObjectType {
     Particles,
     /// An empty object with the Event System and its input module.
     EventSystem,
+    /// A screen Canvas with its Canvas Scaler and Graphic Raycaster (and an
+    /// Event System when the scene has none), like Unity's UI › Canvas.
+    Canvas,
     Mesh(Primitive),
 }
 
@@ -36,6 +39,7 @@ impl ObjectType {
             Self::Audio => "Audio Source",
             Self::Particles => "Particle System",
             Self::EventSystem => "EventSystem",
+            Self::Canvas => "Canvas",
             Self::Mesh(primitive) => primitive.name(),
         }
     }
@@ -51,6 +55,7 @@ impl ObjectType {
             "audio_source" => Self::Audio,
             "particle_system" => Self::Particles,
             "event_system" => Self::EventSystem,
+            "canvas" => Self::Canvas,
             _ => Self::Mesh(
                 Primitive::ALL
                     .into_iter()

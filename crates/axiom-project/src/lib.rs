@@ -38,6 +38,10 @@ pub use axiom_game::players::{
     Behavior as PlayerBehavior, JoinBehavior, PlayerComponentKind, PlayerComponents,
     PlayerInputManagerSettings, PlayerInputSettings, Scheme as PlayerScheme,
 };
+pub use axiom_game::ui::{
+    CanvasScalerSettings, CanvasSettings, RectTransformSettings, RenderMode,
+    ScaleMode as UiScaleMode, UiComponentKind, UiComponents, UiLayout, UiNode,
+};
 pub use axiom_input::keys::{KEY_NAMES, PAD_NAMES};
 pub use cameras::{CameraRig, CameraSettings};
 pub use clipboard::{ClipCollider, ClipObject, ObjectClip, PasteTarget, CLIP_VERSION};
@@ -163,6 +167,9 @@ pub struct Project {
     /// Player Inputs and the Player Input Manager by object.
     #[serde(default, skip_serializing_if = "PlayerComponents::is_empty")]
     pub players: PlayerComponents,
+    /// Canvases, Rect Transforms and layout components by object.
+    #[serde(default, skip_serializing_if = "UiComponents::is_empty")]
+    pub ui: UiComponents,
     #[serde(default, skip_serializing_if = "Animators::is_empty")]
     pub animators: Animators,
     /// Prefab instance roots and their `.aprefab` files.
@@ -258,6 +265,7 @@ impl Project {
             effects: EffectComponents::default(),
             events: EventComponents::default(),
             players: PlayerComponents::default(),
+            ui: UiComponents::default(),
             animators: Animators::default(),
             prefabs: BTreeMap::new(),
             scripts: BTreeMap::new(),
@@ -338,6 +346,8 @@ impl Project {
             |id| self.cameras.components.contains_key(&id),
         )?;
         self.players
+            .validate(|id| self.scene.nodes.iter().any(|node| node.id == id))?;
+        self.ui
             .validate(|id| self.scene.nodes.iter().any(|node| node.id == id))?;
         self.animators.validate(self)?;
         self.validate_prefab_links()?;
@@ -468,6 +478,7 @@ impl Project {
                 if !self.players.is_empty() {
                     setup.set_players(self.players.clone())?;
                 }
+                setup.set_ui(self.ui.clone())?;
                 if !self.events.is_empty() {
                     setup.set_events(
                         self.events.clone(),
@@ -716,6 +727,7 @@ mod tests {
             effects: EffectComponents::default(),
             events: EventComponents::default(),
             players: PlayerComponents::default(),
+            ui: UiComponents::default(),
             animators: Animators::default(),
             prefabs: BTreeMap::new(),
             scripts: BTreeMap::new(),

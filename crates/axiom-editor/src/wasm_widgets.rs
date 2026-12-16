@@ -163,6 +163,10 @@ fn kind_color(kind: &str) -> Color32 {
         "quality" => Color32::from_rgb(140, 210, 170),
         "empty" => Color32::from_rgb(150, 200, 230),
         "canvas" => Color32::from_rgb(150, 160, 175),
+        "rect_transform" => Color32::from_rgb(120, 190, 240),
+        "canvas_scaler" | "canvas_group" => Color32::from_rgb(170, 180, 200),
+        "horizontal_layout" | "vertical_layout" | "grid_layout" => Color32::from_rgb(130, 200, 170),
+        "layout_element" | "content_fitter" | "aspect_fitter" => Color32::from_rgb(200, 180, 120),
         _ => Color32::from_rgb(160, 166, 176),
     }
 }
@@ -517,6 +521,156 @@ pub(crate) fn paint_icon(painter: &egui::Painter, rect: Rect, kind: &str, visual
                     color.gamma_multiply(0.5 + 0.5 * t),
                 );
             }
+        }
+        "rect_transform" => {
+            // A rectangle with four anchor triangles at its corners.
+            let a = r.shrink(size * 0.16);
+            painter.rect_stroke(a, 1.0, line, egui::StrokeKind::Inside);
+            let tick = size * 0.14;
+            for (corner, dx, dy) in [
+                (a.left_top(), -1.0, -1.0),
+                (a.right_top(), 1.0, -1.0),
+                (a.left_bottom(), -1.0, 1.0),
+                (a.right_bottom(), 1.0, 1.0),
+            ] {
+                painter.add(egui::Shape::convex_polygon(
+                    vec![
+                        corner,
+                        corner + Vec2::new(dx * tick, 0.0),
+                        corner + Vec2::new(0.0, dy * tick),
+                    ],
+                    color,
+                    Stroke::NONE,
+                ));
+            }
+            painter.circle_stroke(a.center(), size * 0.07, line);
+        }
+        "canvas_scaler" => {
+            // A small and a large frame, one inside the other.
+            let big = r.shrink(size * 0.06);
+            painter.rect_stroke(big, 1.0, line, egui::StrokeKind::Inside);
+            let small = Rect::from_min_size(big.min, big.size() * 0.5);
+            painter.rect_filled(small, 1.0, color.gamma_multiply(0.6));
+            painter.arrow(
+                small.right_bottom(),
+                (big.right_bottom() - small.right_bottom()) * 0.8,
+                line,
+            );
+        }
+        "canvas_group" => {
+            // Overlapping panes fading out.
+            for (index, alpha) in [0.9_f32, 0.55, 0.3].iter().enumerate() {
+                let offset = Vec2::splat(size * 0.14 * index as f32);
+                let pane = Rect::from_min_size(r.min + offset, r.size() * 0.6);
+                painter.rect_filled(pane, 1.5, color.gamma_multiply(*alpha));
+            }
+        }
+        "horizontal_layout" | "vertical_layout" => {
+            // Three cells in a row or a column inside a frame.
+            let frame = r.shrink(size * 0.04);
+            painter.rect_stroke(
+                frame,
+                1.0,
+                Stroke::new(1.0_f32, color),
+                egui::StrokeKind::Inside,
+            );
+            let inner = frame.shrink(size * 0.1);
+            let horizontal = kind == "horizontal_layout";
+            let gap = size * 0.06;
+            let length = if horizontal {
+                inner.width()
+            } else {
+                inner.height()
+            };
+            let cell = (length - gap * 2.0) / 3.0;
+            for index in 0..3 {
+                let start = index as f32 * (cell + gap);
+                let rect = if horizontal {
+                    Rect::from_min_size(
+                        inner.min + Vec2::new(start, 0.0),
+                        Vec2::new(cell, inner.height()),
+                    )
+                } else {
+                    Rect::from_min_size(
+                        inner.min + Vec2::new(0.0, start),
+                        Vec2::new(inner.width(), cell),
+                    )
+                };
+                painter.rect_filled(rect, 1.0, color.gamma_multiply(0.8));
+            }
+        }
+        "grid_layout" => {
+            let frame = r.shrink(size * 0.04);
+            painter.rect_stroke(
+                frame,
+                1.0,
+                Stroke::new(1.0_f32, color),
+                egui::StrokeKind::Inside,
+            );
+            let inner = frame.shrink(size * 0.1);
+            let gap = size * 0.06;
+            let cell = (inner.width() - gap) / 2.0;
+            for row in 0..2 {
+                for column in 0..2 {
+                    let min = inner.min
+                        + Vec2::new(column as f32 * (cell + gap), row as f32 * (cell + gap));
+                    painter.rect_filled(
+                        Rect::from_min_size(min, Vec2::splat(cell)),
+                        1.0,
+                        color.gamma_multiply(0.8),
+                    );
+                }
+            }
+        }
+        "layout_element" => {
+            // One cell with min/preferred size markers.
+            let cell =
+                Rect::from_center_size(r.center(), Vec2::new(r.width() * 0.6, r.height() * 0.44));
+            painter.rect_filled(cell, 1.5, color.gamma_multiply(0.7));
+            let y = r.bottom() - size * 0.1;
+            painter.line_segment([Pos2::new(r.left(), y), Pos2::new(r.right(), y)], line);
+            for x in [cell.left(), cell.right()] {
+                painter.line_segment(
+                    [Pos2::new(x, y - size * 0.08), Pos2::new(x, y + size * 0.04)],
+                    line,
+                );
+            }
+        }
+        "content_fitter" => {
+            // A frame hugging its content, with inward arrows.
+            let content = Rect::from_center_size(r.center(), r.size() * 0.36);
+            painter.rect_filled(content, 1.0, color.gamma_multiply(0.75));
+            let frame = content.expand(size * 0.08);
+            painter.rect_stroke(
+                frame,
+                1.0,
+                Stroke::new(1.0_f32, color),
+                egui::StrokeKind::Outside,
+            );
+            for (from, to) in [
+                (r.left_center(), frame.left_center()),
+                (r.right_center(), frame.right_center()),
+                (r.center_top(), frame.center_top()),
+                (r.center_bottom(), frame.center_bottom()),
+            ] {
+                painter.line_segment([from, to], line);
+            }
+        }
+        "aspect_fitter" => {
+            // A 16:9 box inside a square, with its diagonal.
+            let frame = r.shrink(size * 0.04);
+            painter.rect_stroke(
+                frame,
+                1.0,
+                Stroke::new(1.0_f32, color.gamma_multiply(0.6)),
+                egui::StrokeKind::Inside,
+            );
+            let wide = Rect::from_center_size(
+                frame.center(),
+                Vec2::new(frame.width(), frame.width() * 9.0 / 16.0),
+            );
+            painter.rect_filled(wide, 1.0, color.gamma_multiply(0.55));
+            painter.line_segment([wide.left_bottom(), wide.right_top()], line);
         }
         "event_system" => {
             // A pointer arrow sending rings.
@@ -1977,10 +2131,12 @@ pub(crate) fn mixed_drag(drag: egui::DragValue<'_>, mixed: bool) -> egui::DragVa
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn vector(
     ui: &mut egui::Ui,
     values: &[f64],
     mixed: &[bool],
+    labels: &[String],
     speed: f64,
     action: &str,
     key: &PanelKey,
@@ -2021,7 +2177,14 @@ pub(crate) fn vector(
                     ui.painter().text(
                         rect.center(),
                         egui::Align2::CENTER_CENTER,
-                        NAMES[axis],
+                        labels.get(axis).map_or(NAMES[axis], |label| {
+                            // One or two characters fit the box.
+                            let end = label
+                                .char_indices()
+                                .nth(2)
+                                .map_or(label.len(), |(index, _)| index);
+                            &label[..end]
+                        }),
                         egui::FontId::proportional(10.0),
                         Color32::BLACK,
                     );

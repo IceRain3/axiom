@@ -63,6 +63,9 @@ pub struct ClipObject {
     /// Player Input components, keyed by 0.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub players: Option<crate::PlayerComponents>,
+    /// Layout components, keyed by 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ui: Option<crate::UiComponents>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub animator: Option<crate::AnimatorSettings>,
     /// Prefab file of an instance root.
@@ -200,6 +203,7 @@ impl Project {
                     .filter(|events| !events.is_empty()),
                 players: Some(self.players.rekey(|key| (key == id).then_some(0)))
                     .filter(|players| !players.is_empty()),
+                ui: Some(self.ui.rekey(|key| (key == id).then_some(0))).filter(|ui| !ui.is_empty()),
                 animator: self.animators.components.get(&id).cloned(),
                 prefab: self.prefabs.get(&id).cloned(),
                 script: self.scripts.get(&id).cloned(),
@@ -307,6 +311,9 @@ impl Project {
             }
             if let Some(effects) = &object.effects {
                 candidate.effects.copy_object(effects, 0, id);
+            }
+            if let Some(ui) = &object.ui {
+                candidate.ui.copy_object(ui, 0, id);
             }
             if let Some(players) = &object.players {
                 // At most four players and one manager: copies beyond

@@ -1,0 +1,18 @@
+{
+  "abi": 1,
+  "id": "layout_element",
+  "name": "Layout Element (WASM)",
+  "version": "0.1.0",
+  "description": "Unity's Layout Element: min, preferred and flexible width and height a layout group gives the object (each optional), or ignore layout. Adds it from Add Component › Макет.",
+  "module": "plugin.wasm",
+  "role": {
+    "name": "layout_element_section",
+    "revision": 1
+  },
+  "capabilities": [
+    "call:project_session.layout_element",
+    "call:project_session.set_ui_component",
+    "call:project_session.add_ui_component",
+    "call:project_session.remove_ui_component"
+  ]
+}

@@ -251,7 +251,24 @@ fn apply(settings: &mut Value, action: &str, value: &Value) -> PluginResult<()> 
             .ok_or_else(|| PluginError::invalid(format!("{action} expects a boolean")))
     };
     let (pointer, new) = match action {
-        "sun_direction" => ("/directional/direction", json!(floats(value, 3)?)),
+        "sun_direction" => {
+            // The vector widget sends one axis: {"axis": i, "value": x}.
+            let direction = if let Some(axis) = value.get("axis").and_then(Value::as_u64) {
+                let mut direction = floats(&settings["directional"]["direction"], 3)
+                    .unwrap_or_else(|_| vec![0.0, -1.0, 0.0]);
+                let number = value["value"]
+                    .as_f64()
+                    .filter(|value| value.is_finite())
+                    .ok_or_else(|| PluginError::invalid("expected a number"))?;
+                *direction
+                    .get_mut(axis as usize)
+                    .ok_or_else(|| PluginError::invalid("bad axis"))? = number;
+                direction
+            } else {
+                floats(value, 3)?
+            };
+            ("/directional/direction", json!(direction))
+        }
         "sun_color" => ("/directional/color", json!(floats(value, 3)?)),
         "sun_intensity" => ("/directional/intensity", json!(as_number()?)),
         "shadows" => ("/shadows", json!(as_flag()?)),
@@ -404,6 +421,12 @@ mod tests {
         plugin
             .invoke("ui_event", event("add/spot", json!(null)))
             .unwrap();
+        plugin
+            .invoke(
+                "ui_event",
+                event("sun_direction", json!({"axis": 1, "value": -2.0})),
+            )
+            .unwrap();
         assert!(plugin
             .invoke("ui_event", event("add/area", json!(null)))
             .is_err());
@@ -420,6 +443,11 @@ mod tests {
                 "project_session.add_object".into(),
                 json!({"type": "spot_light"})
             )
+        );
+        assert_eq!(
+            sent[4].1["directional"]["direction"],
+            json!([0.6, -2.0, 0.4]),
+            "one axis from the vector widget"
         );
         mock::clear();
     }

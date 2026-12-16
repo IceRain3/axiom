@@ -237,3 +237,84 @@ pub(crate) fn tests_project() -> Project {
     .unwrap();
     Project::from_scene(&root, &scene, None, None).unwrap()
 }
+
+impl Project {
+    /// A copy with a layout component (Canvas, Rect Transform, …) on `id`
+    /// set from JSON settings (`Some(None)`: the defaults) or removed.
+    pub fn stage_ui(
+        &self,
+        id: u32,
+        kind: crate::UiComponentKind,
+        settings: Option<Option<Value>>,
+    ) -> Result<Project> {
+        if !self.scene.nodes.iter().any(|node| node.id == id) {
+            return Err(Error("unknown UI object".into()));
+        }
+        let mut candidate = self.clone();
+        candidate.ui.set(id, kind, settings)?;
+        candidate
+            .ui
+            .validate(|id| candidate.scene.nodes.iter().any(|node| node.id == id))?;
+        Ok(candidate)
+    }
+
+    /// The scene's objects for UI layout, in hierarchy order.
+    pub fn ui_nodes(&self) -> Vec<crate::UiNode> {
+        self.scene
+            .nodes
+            .iter()
+            .map(|node| crate::UiNode {
+                node: node.id,
+                parent: node.parent,
+                alive: true,
+            })
+            .collect()
+    }
+
+    /// The canvases laid out for a screen of `screen` pixels.
+    pub fn ui_layout(&self, screen: [f32; 2]) -> crate::UiLayout {
+        axiom_game::ui::layout(&self.ui, &self.ui_nodes(), screen)
+    }
+}
+
+#[cfg(test)]
+mod ui_tests {
+    use crate::UiComponentKind;
+    use serde_json::json;
+
+    #[test]
+    fn layout_components_are_staged_laid_out_and_copied() {
+        let project = super::tests_project();
+        let staged = project
+            .stage_ui(1, UiComponentKind::Canvas, Some(None))
+            .and_then(|p| p.stage_ui(1, UiComponentKind::CanvasScaler, Some(None)))
+            .and_then(|p| {
+                p.stage_ui(
+                    2,
+                    UiComponentKind::RectTransform,
+                    Some(Some(
+                        json!({"anchor_min": [0, 0], "anchor_max": [1, 1], "size_delta": [0, 0]}),
+                    )),
+                )
+            })
+            .unwrap();
+        assert!(
+            staged
+                .stage_ui(3, UiComponentKind::CanvasScaler, Some(None))
+                .is_err(),
+            "a scaler needs a canvas"
+        );
+        let layout = staged.ui_layout([640.0, 480.0]);
+        assert_eq!(
+            layout.rects[&2].screen_bounds(),
+            Some([0.0, 0.0, 640.0, 480.0])
+        );
+        let clip = staged.export_objects(&[2]).unwrap();
+        let (pasted, ids) = staged
+            .stage_paste(&clip, crate::PasteTarget::Under(Some(1)))
+            .unwrap();
+        assert!(pasted.ui.has(ids[0], UiComponentKind::RectTransform));
+        let (deleted, _) = staged.stage_delete(1).unwrap();
+        assert!(deleted.ui.is_empty());
+    }
+}

@@ -541,6 +541,58 @@ impl ProjectSession {
         self.publish(candidate, false)
     }
 
+    /// Replace a layout component's settings (Canvas, Rect Transform, …).
+    pub fn set_ui_component(
+        &mut self,
+        id: u32,
+        kind: axiom_project::UiComponentKind,
+        settings: serde_json::Value,
+    ) -> Result<()> {
+        if !self.project.ui.has(id, kind) {
+            return Err(Error(format!("the object has no {}", kind.title())));
+        }
+        let candidate = self.project.stage_ui(id, kind, Some(Some(settings)))?;
+        if candidate.ui == self.project.ui {
+            return Ok(());
+        }
+        self.publish(candidate, false)
+    }
+
+    /// Add a layout component with its defaults to each object, as one undo
+    /// step. Like Unity, a Canvas Scaler brings the Canvas it needs.
+    pub fn add_ui_component(
+        &mut self,
+        ids: &[u32],
+        kind: axiom_project::UiComponentKind,
+    ) -> Result<()> {
+        use axiom_project::UiComponentKind;
+        if ids.is_empty() || ids.len() > 64 {
+            return Err(Error(format!("select objects for the {}", kind.title())));
+        }
+        let mut candidate = self.project.clone();
+        for &id in ids {
+            if candidate.ui.has(id, kind) {
+                return Err(Error(format!("the object already has a {}", kind.title())));
+            }
+            if kind == UiComponentKind::CanvasScaler
+                && !candidate.ui.has(id, UiComponentKind::Canvas)
+            {
+                candidate = candidate.stage_ui(id, UiComponentKind::Canvas, Some(None))?;
+            }
+            candidate = candidate.stage_ui(id, kind, Some(None))?;
+        }
+        self.publish(candidate, false)
+    }
+
+    pub fn remove_ui_component(
+        &mut self,
+        id: u32,
+        kind: axiom_project::UiComponentKind,
+    ) -> Result<()> {
+        let candidate = self.project.stage_ui(id, kind, None)?;
+        self.publish(candidate, false)
+    }
+
     /// Replace a Player Input's or the Player Input Manager's settings.
     pub fn set_player_component(
         &mut self,
@@ -1356,6 +1408,19 @@ impl ProjectSession {
                     .insert(id, axiom_project::InputModuleSettings::default());
                 None
             }
+            ObjectType::Canvas => {
+                use axiom_project::UiComponentKind;
+                candidate.empty_nodes.insert(id);
+                let _ = UiComponentKind::Canvas;
+                candidate.ui.rect_transforms.insert(id, Default::default());
+                candidate.ui.canvases.insert(id, Default::default());
+                candidate.ui.canvas_scalers.insert(id, Default::default());
+                candidate
+                    .events
+                    .graphic_raycasters
+                    .insert(id, Default::default());
+                None
+            }
             ObjectType::Audio => {
                 transform.translation = [0.0, 1.0, 0.0];
                 candidate.empty_nodes.insert(id);
@@ -1385,6 +1450,36 @@ impl ProjectSession {
             transform,
             asset,
         });
+        match kind {
+            // Like Unity: a Canvas brings an Event System when there is none.
+            ObjectType::Canvas if candidate.events.event_system().is_none() => {
+                let system = id
+                    .checked_add(1)
+                    .ok_or_else(|| Error("node IDs exhausted".into()))?;
+                candidate.high_id = system;
+                candidate.empty_nodes.insert(system);
+                candidate
+                    .events
+                    .event_systems
+                    .insert(system, axiom_project::EventSystemSettings::default());
+                candidate
+                    .events
+                    .input_modules
+                    .insert(system, axiom_project::InputModuleSettings::default());
+                candidate.scene.nodes.push(Node {
+                    id: system,
+                    name: "EventSystem".into(),
+                    parent: None,
+                    transform: Transform::default(),
+                    asset: None,
+                });
+            }
+            // An empty object under a Canvas is a UI object.
+            ObjectType::Empty if under_canvas(&candidate, request.parent) => {
+                candidate.ui.rect_transforms.insert(id, Default::default());
+            }
+            _ => {}
+        }
         candidate.validate_assets(&self.root)?;
         self.publish(candidate, true)?;
         self.selection = vec![id];
@@ -2162,6 +2257,26 @@ fn launch(mut app: Application) -> Result<()> {
     let shutdown = app.shutdown();
     result?;
     shutdown
+}
+
+/// Whether `parent` is a Canvas or lies under one.
+fn under_canvas(project: &Project, parent: Option<u32>) -> bool {
+    let mut current = parent;
+    for _ in 0..256 {
+        let Some(id) = current else {
+            return false;
+        };
+        if project.ui.canvases.contains_key(&id) {
+            return true;
+        }
+        current = project
+            .scene
+            .nodes
+            .iter()
+            .find(|node| node.id == id)
+            .and_then(|node| node.parent);
+    }
+    false
 }
 
 #[cfg(test)]
@@ -2987,6 +3102,99 @@ mod tests {
         let context = crate::project_commands::audio_effects(&session, a).unwrap();
         assert_eq!(context["effects"]["echo"]["delay_ms"], 250.0);
         assert!(context["listener_elsewhere"].is_string());
+    }
+
+    #[test]
+    fn canvases_and_layout_components_are_created_edited_and_removed() {
+        use crate::object_catalog::ObjectType;
+        use axiom_project::UiComponentKind as Kind;
+        let root = Temp::new();
+        let mut session = ProjectSession::new(&root.0).unwrap();
+        let request = |session: &ProjectSession, parent| AddRequest {
+            parent,
+            generation: session.document_generation(),
+        };
+        let canvas = session
+            .add_object(request(&session, None), ObjectType::Canvas)
+            .unwrap();
+        let project = session.project();
+        assert_eq!(
+            project.ui.kinds(canvas),
+            vec![Kind::Canvas, Kind::CanvasScaler, Kind::RectTransform]
+        );
+        assert!(project.events.graphic_raycasters.contains_key(&canvas));
+        let system = project
+            .events
+            .event_system()
+            .expect("an Event System came along");
+        assert_ne!(system, canvas);
+        // A second canvas does not add another Event System.
+        let second = session
+            .add_object(request(&session, None), ObjectType::Canvas)
+            .unwrap();
+        assert_eq!(session.project().events.event_systems.len(), 1);
+        // Empty objects under a canvas get a Rect Transform; others don't.
+        let panel = session
+            .add_object(request(&session, Some(canvas)), ObjectType::Empty)
+            .unwrap();
+        let outside = session
+            .add_object(request(&session, None), ObjectType::Empty)
+            .unwrap();
+        assert!(session.project().ui.has(panel, Kind::RectTransform));
+        assert!(!session.project().ui.has(outside, Kind::RectTransform));
+        // Add, edit and remove; a scaler brings its canvas.
+        session
+            .add_ui_component(&[canvas], Kind::HorizontalLayoutGroup)
+            .unwrap();
+        assert!(
+            session
+                .add_ui_component(&[canvas], Kind::VerticalLayoutGroup)
+                .is_err(),
+            "one layout group per object"
+        );
+        session
+            .add_ui_component(&[outside], Kind::CanvasScaler)
+            .unwrap();
+        assert!(session.project().ui.has(outside, Kind::Canvas));
+        session.undo().unwrap();
+        assert!(
+            !session.project().ui.has(outside, Kind::Canvas),
+            "one undo step"
+        );
+        session
+            .set_ui_component(
+                panel,
+                Kind::RectTransform,
+                serde_json::json!({"anchor_min": [0, 0], "anchor_max": [1, 1], "size_delta": [-20, -20]}),
+            )
+            .unwrap();
+        assert_eq!(
+            session.project().ui.rect_transforms[&panel].anchor_max,
+            [1.0, 1.0]
+        );
+        assert!(
+            session
+                .set_ui_component(
+                    panel,
+                    Kind::RectTransform,
+                    serde_json::json!({"anchor_min": [0.8, 0], "anchor_max": [0.2, 1]})
+                )
+                .is_err(),
+            "anchors stay ordered"
+        );
+        assert!(
+            session
+                .set_ui_component(panel, Kind::Canvas, serde_json::json!({}))
+                .is_err(),
+            "no canvas on the panel"
+        );
+        session
+            .remove_ui_component(second, Kind::CanvasScaler)
+            .unwrap();
+        assert!(!session.project().ui.has(second, Kind::CanvasScaler));
+        assert!(session
+            .remove_ui_component(second, Kind::CanvasScaler)
+            .is_err());
     }
 
     #[test]

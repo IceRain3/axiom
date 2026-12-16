@@ -174,6 +174,9 @@ pub enum Ui {
         /// Per axis: the selected objects differ ("—" until edited).
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         mixed: Vec<bool>,
+        /// Axis letters in place of X/Y/Z/W (one or two characters each).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        labels: Vec<String>,
     },
     /// Where the host inserts its own content: `inspector.components` is
     /// the component sections of the selected object (the Inspector).
@@ -644,7 +647,17 @@ impl Ui {
             speed,
             action: action.into(),
             mixed: Vec::new(),
+            labels: Vec::new(),
         }
+    }
+
+    /// Axis letters of a vector in place of X/Y/Z/W; no effect on other
+    /// widgets.
+    pub fn axis_labels<S: Into<String>>(mut self, names: impl IntoIterator<Item = S>) -> Self {
+        if let Self::Vector { labels, .. } = &mut self {
+            *labels = names.into_iter().map(Into::into).collect();
+        }
+        self
     }
 
     /// Mark a number, or the axes of a vector, as differing between the
