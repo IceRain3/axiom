@@ -1,0 +1,114 @@
+{
+  "role": "sprite_shape_renderer_section",
+  "revision": 1,
+  "description": "Inspector section for the Sprite Shape Renderer component of the selected object (Add Component › Разное). ui_panel receives {panel: \"section\", context: <project_session.sprite_shape_renderer result or null>}: {id, kind, settings (null without the component), selection, images, playing}. ui_event changes settings with project_session.set_effect and removes the component with remove_effect; the provider adds the component with a menu entry in \"Компонент/Разное\" (project_session.add_effect). Objects without the component render nothing.",
+  "commands": [
+    {
+      "name": "ui_panel",
+      "access": "read"
+    },
+    {
+      "name": "ui_event",
+      "access": "write"
+    }
+  ],
+  "tests": [
+    {
+      "name": "renders a sample context",
+      "steps": [
+        {
+          "command": "ui_panel",
+          "input": {
+            "panel": "section",
+            "context": {
+              "generation": 1,
+              "revision": 2,
+              "id": 2,
+              "kind": "sprite_shape_renderer",
+              "settings": {
+                "points": [
+                  [
+                    -1.0,
+                    -1.0
+                  ],
+                  [
+                    1.0,
+                    -1.0
+                  ],
+                  [
+                    1.0,
+                    1.0
+                  ],
+                  [
+                    -1.0,
+                    1.0
+                  ]
+                ],
+                "closed": true,
+                "smooth": false,
+                "fill": true,
+                "fill_color": [
+                  0.45,
+                  0.7,
+                  0.35,
+                  1.0
+                ],
+                "fill_texture": "",
+                "tiling": 1.0,
+                "edge_color": [
+                  0.25,
+                  0.18,
+                  0.1,
+                  1.0
+                ],
+                "edge_width": 0.15,
+                "mask_interaction": "none"
+              },
+              "selection": [
+                2
+              ],
+              "playing": false,
+              "objects": [
+                {
+                  "id": 2,
+                  "name": "Object"
+                }
+              ],
+              "images": [],
+              "clips": [],
+              "available": [],
+              "has_animator": false
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "renders without context",
+      "steps": [
+        {
+          "command": "ui_panel",
+          "input": {
+            "panel": "section",
+            "context": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "rejects unknown panels",
+      "steps": [
+        {
+          "command": "ui_panel",
+          "input": {
+            "panel": "missing",
+            "context": null
+          },
+          "expect": {
+            "ok": false
+          }
+        }
+      ]
+    }
+  ]
+}

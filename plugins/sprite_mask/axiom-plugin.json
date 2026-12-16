@@ -1,0 +1,18 @@
+{
+  "abi": 1,
+  "id": "sprite_mask",
+  "name": "Sprite Mask (WASM)",
+  "version": "0.1.0",
+  "description": "Unity's Sprite Mask: a rectangle or ellipse in the object's XY plane inside (or outside) which Sprite Shape Renderers show. Adds it from Add Component › Разное.",
+  "module": "plugin.wasm",
+  "role": {
+    "name": "sprite_mask_section",
+    "revision": 1
+  },
+  "capabilities": [
+    "call:project_session.sprite_mask",
+    "call:project_session.set_effect",
+    "call:project_session.add_effect",
+    "call:project_session.remove_effect"
+  ]
+}

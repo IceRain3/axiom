@@ -1,0 +1,95 @@
+{
+  "role": "terrain_section",
+  "revision": 1,
+  "description": "Inspector section for the Terrain component of the selected object (Add Component › Разное). ui_panel receives {panel: \"section\", context: <project_session.terrain result or null>}: {id, kind, settings (null without the component), selection, images, playing}. ui_event changes settings with project_session.set_effect and removes the component with remove_effect; the provider adds the component with a menu entry in \"Компонент/Разное\" (project_session.add_effect). Objects without the component render nothing.",
+  "commands": [
+    {
+      "name": "ui_panel",
+      "access": "read"
+    },
+    {
+      "name": "ui_event",
+      "access": "write"
+    }
+  ],
+  "tests": [
+    {
+      "name": "renders a sample context",
+      "steps": [
+        {
+          "command": "ui_panel",
+          "input": {
+            "panel": "section",
+            "context": {
+              "generation": 1,
+              "revision": 2,
+              "id": 2,
+              "kind": "terrain",
+              "settings": {
+                "size": [
+                  50.0,
+                  6.0,
+                  50.0
+                ],
+                "resolution": 65,
+                "source": "noise",
+                "seed": 1,
+                "frequency": 3.0,
+                "octaves": 4,
+                "heightmap": "",
+                "color": [
+                  0.42,
+                  0.55,
+                  0.3
+                ],
+                "texture": "",
+                "tiling": 10.0
+              },
+              "selection": [
+                2
+              ],
+              "playing": false,
+              "objects": [
+                {
+                  "id": 2,
+                  "name": "Object"
+                }
+              ],
+              "images": [],
+              "clips": [],
+              "available": [],
+              "has_animator": false
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "renders without context",
+      "steps": [
+        {
+          "command": "ui_panel",
+          "input": {
+            "panel": "section",
+            "context": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "rejects unknown panels",
+      "steps": [
+        {
+          "command": "ui_panel",
+          "input": {
+            "panel": "missing",
+            "context": null
+          },
+          "expect": {
+            "ok": false
+          }
+        }
+      ]
+    }
+  ]
+}

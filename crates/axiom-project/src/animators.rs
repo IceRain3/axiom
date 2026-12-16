@@ -13,11 +13,26 @@ use std::path::Path;
 #[serde(deny_unknown_fields)]
 pub struct Animators {
     pub components: BTreeMap<u32, AnimatorSettings>,
+    /// Legacy Animation components (Unity's Animation): the same clip
+    /// player with a wrap mode, kept apart from Animators.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub legacy: BTreeMap<u32, AnimatorSettings>,
 }
 
 impl Animators {
     pub fn is_empty(&self) -> bool {
-        self.components.is_empty()
+        self.components.is_empty() && self.legacy.is_empty()
+    }
+
+    /// Animators and Animations together, as the game plays them.
+    pub fn players(&self) -> BTreeMap<u32, AnimatorSettings> {
+        let mut out = self.components.clone();
+        out.extend(
+            self.legacy
+                .iter()
+                .map(|(id, settings)| (*id, settings.clone())),
+        );
+        out
     }
 
     pub(crate) fn validate(&self, project: &Project) -> Result<()> {
@@ -26,11 +41,25 @@ impl Animators {
                 "a scene can have at most {MAX_ANIMATORS} Animators"
             )));
         }
-        for (id, settings) in &self.components {
+        if self.legacy.len() > MAX_ANIMATORS {
+            return Err(Error(format!(
+                "a scene can have at most {MAX_ANIMATORS} Animations"
+            )));
+        }
+        for (id, settings) in self.components.iter().chain(&self.legacy) {
             if !project.scene.nodes.iter().any(|node| node.id == *id) {
                 return Err(Error("Animator on an unknown object".into()));
             }
             settings.validate()?;
+        }
+        if self
+            .legacy
+            .keys()
+            .any(|id| self.components.contains_key(id))
+        {
+            return Err(Error(
+                "an object has an Animator or an Animation, not both".into(),
+            ));
         }
         Ok(())
     }
@@ -39,6 +68,7 @@ impl Animators {
     pub fn clip_paths(&self) -> impl Iterator<Item = &str> {
         self.components
             .values()
+            .chain(self.legacy.values())
             .flat_map(|settings| settings.clips.iter().map(String::as_str))
     }
 }
@@ -51,6 +81,29 @@ pub fn load_clip(root: &Path, path: &str) -> Result<ModelClip> {
 }
 
 impl Project {
+    /// A copy with a legacy Animation added, replaced (Some) or removed.
+    pub fn stage_animation(&self, id: u32, settings: Option<AnimatorSettings>) -> Result<Project> {
+        if !self.scene.nodes.iter().any(|node| node.id == id) {
+            return Err(Error("unknown Animation object".into()));
+        }
+        let mut candidate = self.clone();
+        match settings {
+            Some(settings) => {
+                settings.validate()?;
+                candidate.animators.legacy.insert(id, settings);
+            }
+            None => {
+                candidate
+                    .animators
+                    .legacy
+                    .remove(&id)
+                    .ok_or_else(|| Error("the object has no Animation".into()))?;
+            }
+        }
+        candidate.animators.validate(&candidate)?;
+        Ok(candidate)
+    }
+
     /// A copy with an Animator added, replaced (Some) or removed (None).
     pub fn stage_animator(&self, id: u32, settings: Option<AnimatorSettings>) -> Result<Project> {
         if !self.scene.nodes.iter().any(|node| node.id == id) {

@@ -220,7 +220,13 @@ pub fn effect(session: &ProjectSession, id: u32, kind: axiom_project::EffectKind
         .copied()
         .filter(|&other| project.effects.has(other, kind))
         .collect();
-    let images: Vec<Value> = if kind == axiom_project::EffectKind::Projector {
+    let images: Vec<Value> = if matches!(
+        kind,
+        axiom_project::EffectKind::Projector
+            | axiom_project::EffectKind::Billboard
+            | axiom_project::EffectKind::SpriteShape
+            | axiom_project::EffectKind::Terrain
+    ) {
         files(session)["entries"]
             .as_array()
             .map(|entries| {
@@ -784,6 +790,71 @@ pub fn animator(session: &ProjectSession, id: u32) -> Result<Value> {
         "preview": preview,
         "playing": session.is_playing(),
         "selection": selection_of(session, id),
+    }))
+}
+
+/// Legacy Animation section context: settings or null, the project's
+/// clip files and each clip's name and length.
+pub fn animation(session: &ProjectSession, id: u32) -> Result<Value> {
+    let project = session.project();
+    if !project.scene.nodes.iter().any(|node| node.id == id) {
+        return Err(Error(format!("no object {id}")));
+    }
+    let settings = project.animators.legacy.get(&id);
+    let clips: Vec<Value> = settings
+        .map(|settings| settings.clips.as_slice())
+        .unwrap_or_default()
+        .iter()
+        .map(|path| match session.clip_info(path) {
+            Ok(info) => json!({"path": path, "name": info.name, "duration": info.duration}),
+            Err(error) => json!({"path": path, "error": error}),
+        })
+        .collect();
+    Ok(json!({
+        "generation": session.document_generation(),
+        "revision": session.revision(),
+        "id": id,
+        "kind": "animation",
+        "settings": settings,
+        "clips": clips,
+        "available": animation_files(session),
+        "has_animator": project.animators.components.contains_key(&id),
+        "playing": session.is_playing(),
+        "selection": selection_of(session, id),
+    }))
+}
+
+/// Constraint section context: settings or null, selection and the
+/// scene's objects (sources, up object).
+pub fn constraint(
+    session: &ProjectSession,
+    id: u32,
+    kind: axiom_project::ConstraintKind,
+) -> Result<Value> {
+    let project = session.project();
+    if !project.scene.nodes.iter().any(|node| node.id == id) {
+        return Err(Error(format!("no object {id}")));
+    }
+    let selection: Vec<u32> = selection_of(session, id)
+        .into_iter()
+        .filter(|other| project.constraints.has(*other, kind))
+        .collect();
+    let objects: Vec<Value> = project
+        .scene
+        .nodes
+        .iter()
+        .take(2000)
+        .map(|node| json!({"id": node.id, "name": node.name}))
+        .collect();
+    Ok(json!({
+        "generation": session.document_generation(),
+        "revision": session.revision(),
+        "id": id,
+        "kind": kind.name(),
+        "settings": project.constraints.get(id, kind),
+        "selection": selection,
+        "objects": objects,
+        "playing": session.is_playing(),
     }))
 }
 
@@ -2150,7 +2221,7 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
     )?;
     context.command(
         "add_effect",
-        "Add an effect component with default settings to the given objects (default: the selection): kind is halo, lens_flare, line_renderer, trail_renderer, projector or visual_effect. One undo step.",
+        "Add an effect component with default settings to the given objects (default: the selection): kind is halo, lens_flare, line_renderer, trail_renderer, projector, visual_effect, billboard_renderer, sprite_shape_renderer, sprite_mask, particle_system_force_field, wind_zone, grid, volume or terrain (terrain generates its mesh, only on an object without another mesh). One undo step.",
         json!({"type":"object","properties":{"kind":{"type":"string"},"ids":{"type":"array","items":{"type":"integer"},"maxItems":64}},"required":["kind"],"additionalProperties":false}),
         json!({"type":"null"}),
         |services, input| {
@@ -2239,6 +2310,128 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
             let EffectInput { kind, id, .. } = parse(input)?;
             let id = id.ok_or_else(|| Error("id is required".into()))?;
             session_mut(services)?.remove_ui_component(id, ui_kind(&kind)?)?;
+            Ok(Value::Null)
+        },
+    )?;
+    context.read_command(
+        "animation",
+        "Animation (legacy) section context: {id, kind, settings (AnimatorSettings or null), clips [{path, name, duration} or {path, error}], available (clip files), has_animator, playing, selection}.",
+        json!({"type":"object","properties":{"id":{"type":"integer"}},"required":["id"],"additionalProperties":false}),
+        json!({"type":"object"}),
+        |services, input| {
+            let Id { id } = parse(input)?;
+            animation(session(services)?, id)
+        },
+    )?;
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct AnimationInput {
+        id: u32,
+        settings: Option<axiom_project::AnimatorSettings>,
+    }
+    context.command(
+        "set_animation",
+        "Add or replace (settings {clips: [.aanim paths], clip (default index), play_on_start, looping, speed, wrap default|once|loop|ping_pong|clamp_forever}) or remove (null) an object's legacy Animation. An object has an Animator or an Animation, not both. Undoable.",
+        json!({"type":"object","properties":{"id":{"type":"integer"},"settings":{"type":["object","null"]}},"required":["id","settings"],"additionalProperties":false}),
+        json!({"type":"null"}),
+        |services, input| {
+            let AnimationInput { id, settings } = parse(input)?;
+            session_mut(services)?.set_animation(id, settings)?;
+            Ok(Value::Null)
+        },
+    )?;
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct AddAnimation {
+        #[serde(default)]
+        ids: Option<Vec<u32>>,
+    }
+    context.command(
+        "add_animation",
+        "Add a legacy Animation (no clips yet) to the given objects (default: the selection). One undo step.",
+        json!({"type":"object","properties":{"ids":{"type":"array","items":{"type":"integer"},"maxItems":64}},"additionalProperties":false}),
+        json!({"type":"null"}),
+        |services, input| {
+            let AddAnimation { ids } = parse(input)?;
+            let session = session_mut(services)?;
+            let ids = ids.unwrap_or_else(|| session.selection().to_vec());
+            session.add_animation(&ids)?;
+            Ok(Value::Null)
+        },
+    )?;
+    for kind in axiom_project::ConstraintKind::ALL {
+        context.read_command(
+            kind.name(),
+            "Constraint section context: {id, kind, settings (or null without the component), selection, objects [{id, name}], playing}.",
+            json!({"type":"object","properties":{"id":{"type":"integer"}},"required":["id"],"additionalProperties":false}),
+            json!({"type":"object"}),
+            move |services, input| {
+                let Id { id } = parse(input)?;
+                constraint(session(services)?, id, kind)
+            },
+        )?;
+    }
+    fn constraint_kind(name: &str) -> Result<axiom_project::ConstraintKind> {
+        axiom_project::ConstraintKind::parse(name).ok_or_else(|| {
+            Error(format!(
+                "unknown constraint {name}: use aim_constraint, look_at_constraint, parent_constraint, position_constraint, rotation_constraint or scale_constraint"
+            ))
+        })
+    }
+    context.command(
+        "set_constraint",
+        "Replace a constraint's settings (undoable): {active, weight 0..1, sources [{object, weight, translation_offset, rotation_offset (Parent only)}], offset (position, rotation in degrees, or scale), axes [x, y, z] constrained (Parent: translation), rotation_axes (Parent), aim_vector, up_vector, world_up scene|object_up|object_rotation_up|vector|none, world_up_vector, world_up_object (Aim), roll, use_up_object, world_up_object (Look At)}. Constraints apply in Play and in the Scene view.",
+        json!({"type":"object","properties":{"id":{"type":"integer"},"kind":{"type":"string"},"settings":{"type":"object"}},"required":["id","kind","settings"],"additionalProperties":false}),
+        json!({"type":"null"}),
+        |services, input| {
+            let EffectInput { kind, id, settings, .. } = parse(input)?;
+            let id = id.ok_or_else(|| Error("id is required".into()))?;
+            let settings = settings.ok_or_else(|| Error("settings are required".into()))?;
+            session_mut(services)?.set_constraint(id, constraint_kind(&kind)?, settings)?;
+            Ok(Value::Null)
+        },
+    )?;
+    context.command(
+        "add_constraint",
+        "Add a constraint with default settings (no sources yet) to the given objects (default: the selection). One undo step.",
+        json!({"type":"object","properties":{"kind":{"type":"string"},"ids":{"type":"array","items":{"type":"integer"},"maxItems":64}},"required":["kind"],"additionalProperties":false}),
+        json!({"type":"null"}),
+        |services, input| {
+            let EffectInput { kind, ids, .. } = parse(input)?;
+            let session = session_mut(services)?;
+            let ids = ids.unwrap_or_else(|| session.selection().to_vec());
+            session.add_constraint(&ids, constraint_kind(&kind)?)?;
+            Ok(Value::Null)
+        },
+    )?;
+    context.command(
+        "remove_constraint",
+        "Remove a constraint from an object (undoable).",
+        json!({"type":"object","properties":{"id":{"type":"integer"},"kind":{"type":"string"}},"required":["id","kind"],"additionalProperties":false}),
+        json!({"type":"null"}),
+        |services, input| {
+            let EffectInput { kind, id, .. } = parse(input)?;
+            let id = id.ok_or_else(|| Error("id is required".into()))?;
+            session_mut(services)?.remove_constraint(id, constraint_kind(&kind)?)?;
+            Ok(Value::Null)
+        },
+    )?;
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct ActivateInput {
+        id: u32,
+        kind: String,
+        #[serde(default)]
+        zero: bool,
+    }
+    context.command(
+        "activate_constraint",
+        "Unity's Activate: set the constraint's offsets so its object keeps its current pose, and switch it on; with zero: true (Unity's Zero) clear the offsets so the object snaps to its sources. Undoable.",
+        json!({"type":"object","properties":{"id":{"type":"integer"},"kind":{"type":"string"},"zero":{"type":"boolean"}},"required":["id","kind"],"additionalProperties":false}),
+        json!({"type":"null"}),
+        |services, input| {
+            let ActivateInput { id, kind, zero } = parse(input)?;
+            session_mut(services)?.activate_constraint(id, constraint_kind(&kind)?, zero)?;
             Ok(Value::Null)
         },
     )?;

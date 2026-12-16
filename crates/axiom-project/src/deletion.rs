@@ -89,6 +89,11 @@ impl Project {
         candidate.ui.retain(|id| !removed.contains(&id));
         candidate.meshes.retain(|id| !removed.contains(&id));
         candidate.navigation.retain(|id| !removed.contains(&id));
+        candidate.constraints.retain(|id| !removed.contains(&id));
+        candidate
+            .animators
+            .legacy
+            .retain(|id, _| !removed.contains(id));
         candidate
             .animators
             .components

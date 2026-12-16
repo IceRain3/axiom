@@ -27,9 +27,14 @@ pub use audio_effects::{
     AudioEffectSettings, AudioEffects, ChorusFilter, DistortionFilter, EchoFilter, PassFilter,
     ReverbFilter, ReverbZone, AUDIO_EFFECT_KINDS, MAX_AUDIO_EFFECT_OBJECTS,
 };
+pub use axiom_game::constraints::{
+    ConstraintComponents, ConstraintKind, ConstraintSettings, ConstraintSource, WorldUp,
+};
 pub use axiom_game::effects::{
-    Blend as EffectBlend, EffectComponents, EffectKind, HaloSettings, LensFlareSettings,
-    LineSettings, ProjectorSettings, TrailSettings, VisualEffectSettings,
+    BillboardSettings, Blend as EffectBlend, EffectComponents, EffectKind, ForceFieldSettings,
+    GridSettings, HaloSettings, LensFlareSettings, LineSettings, ProjectorSettings,
+    SpriteMaskSettings, SpriteShapeSettings, TerrainSettings, TerrainSource, TrailSettings,
+    VisualEffectSettings, VolumeSettings, WindZoneSettings,
 };
 pub use axiom_game::events::{
     EventComponentKind, EventComponents, EventKind, EventSystemSettings, EventTriggerSettings,
@@ -185,6 +190,9 @@ pub struct Project {
     /// NavMesh Agents, NavMesh Obstacles and Off Mesh Links by object.
     #[serde(default, skip_serializing_if = "NavComponents::is_empty")]
     pub navigation: NavComponents,
+    /// Aim, Look At, Parent, Position, Rotation and Scale Constraints.
+    #[serde(default, skip_serializing_if = "ConstraintComponents::is_empty")]
+    pub constraints: ConstraintComponents,
     #[serde(default, skip_serializing_if = "Animators::is_empty")]
     pub animators: Animators,
     /// Prefab instance roots and their `.aprefab` files.
@@ -283,6 +291,7 @@ impl Project {
             ui: UiComponents::default(),
             meshes: MeshComponents::default(),
             navigation: NavComponents::default(),
+            constraints: ConstraintComponents::default(),
             animators: Animators::default(),
             prefabs: BTreeMap::new(),
             scripts: BTreeMap::new(),
@@ -379,6 +388,8 @@ impl Project {
             ));
         }
         self.navigation
+            .validate(|id| self.scene.nodes.iter().any(|node| node.id == id))?;
+        self.constraints
             .validate(|id| self.scene.nodes.iter().any(|node| node.id == id))?;
         self.animators.validate(self)?;
         self.validate_prefab_links()?;
@@ -503,16 +514,20 @@ impl Project {
                     setup.set_animation(clip.clone())?;
                 }
                 if !self.animators.is_empty() {
-                    setup.set_animators(&self.animators.components, &clips)?;
+                    setup.set_animators(&self.animators.players(), &clips)?;
                 }
                 setup.set_behaviors(&sources)?;
                 if !self.players.is_empty() {
                     setup.set_players(self.players.clone())?;
                 }
                 setup.set_ui(self.ui.clone())?;
+                setup.set_constraints(self.constraints.clone())?;
                 if !self.navigation.is_empty() {
                     let bounds = self.mesh_bounds(root)?;
-                    let solids = self.nav_solids(|path| bounds.get(path).copied())?;
+                    let solids = self.nav_solids_with(
+                        |path| bounds.get(path).copied(),
+                        |id| self.terrain_heights(root, id),
+                    )?;
                     setup.set_navigation(self.navigation.clone(), &solids)?;
                 }
                 if !self.events.is_empty() {
@@ -767,6 +782,7 @@ mod tests {
             ui: UiComponents::default(),
             meshes: MeshComponents::default(),
             navigation: NavComponents::default(),
+            constraints: ConstraintComponents::default(),
             animators: Animators::default(),
             prefabs: BTreeMap::new(),
             scripts: BTreeMap::new(),

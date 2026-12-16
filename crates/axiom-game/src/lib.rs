@@ -5,6 +5,7 @@ pub mod animators;
 #[cfg(feature = "audio")]
 pub mod audio;
 pub mod behaviors;
+pub mod constraints;
 #[cfg(feature = "desktop")]
 pub mod desktop;
 pub mod effects;
@@ -243,9 +244,21 @@ pub struct GameSetup<'a> {
     players: &'a mut players::PlayerRuntime,
     ui: &'a mut Option<ui::UiComponents>,
     navigation: &'a mut Option<navigation::NavRuntime>,
+    constraints: &'a mut Option<constraints::ConstraintComponents>,
 }
 
 impl GameSetup<'_> {
+    /// Install the scene's Aim, Look At, Parent, Position, Rotation and
+    /// Scale Constraints.
+    pub fn set_constraints(&mut self, components: constraints::ConstraintComponents) -> Result<()> {
+        if components.is_empty() {
+            return Ok(());
+        }
+        components.validate(|id| self.entities.contains_key(&id))?;
+        *self.constraints = Some(components);
+        Ok(())
+    }
+
     pub fn entity_for_node(&self, node: u32) -> Option<u32> {
         self.entities.get(&node).copied()
     }
@@ -523,6 +536,8 @@ pub struct Game {
     screen: [f32; 2],
     /// NavMesh Agents, Obstacles and Off Mesh Links over the baked floors.
     navigation: Option<navigation::NavRuntime>,
+    /// Constraints applied to world matrices.
+    constraints: Option<constraints::ConstraintComponents>,
 }
 
 impl Game {
@@ -653,6 +668,7 @@ impl Game {
         let mut player_runtime = players::PlayerRuntime::new(Default::default());
         let mut ui_components = None;
         let mut navigation = None;
+        let mut constraint_components = None;
         configure(&mut GameSetup {
             world: &mut world,
             entities: &entities,
@@ -670,6 +686,7 @@ impl Game {
             players: &mut player_runtime,
             ui: &mut ui_components,
             navigation: &mut navigation,
+            constraints: &mut constraint_components,
         })?;
         if behaviors.is_some() && native_logic.is_some() {
             return Err(Error(
@@ -727,6 +744,7 @@ impl Game {
             ui_layout: ui::UiLayout::default(),
             screen: [1280.0, 720.0],
             navigation,
+            constraints: constraint_components,
         };
         game.refresh_animated();
         Ok(game)
@@ -790,6 +808,10 @@ impl Game {
     pub fn node_position(&self, node: u32) -> Option<[f32; 3]> {
         let entity = self.entity_for_node(node)?;
         self.world.get(entity).ok()?;
+        if self.constraints.is_some() {
+            let index = self.objects.iter().position(|object| object.node == node)?;
+            return Some(self.world_matrices()[index].w_axis.truncate().to_array());
+        }
         if let Some(matrix) = self
             .navigation
             .as_ref()
@@ -1606,11 +1628,23 @@ impl Game {
                 worlds[index] = Some(matrix);
             }
         }
-        worlds
+        let mut worlds: Vec<Mat4> = worlds
             .into_iter()
             .zip(&self.objects)
             .map(|(world, object)| world.unwrap_or(object.matrix))
-            .collect()
+            .collect();
+        if let Some(components) = &self.constraints {
+            let ids: Vec<u32> = self.objects.iter().map(|object| object.node).collect();
+            let parents: Vec<Option<usize>> =
+                self.objects.iter().map(|object| object.parent).collect();
+            let locals = |at: usize| self.animated[at].unwrap_or(self.objects[at].local);
+            let follows = |at: usize| {
+                self.driven_matrix(at, bodies.get(self.objects[at].entity))
+                    .is_none()
+            };
+            constraints::apply(components, &ids, &parents, &locals, &follows, &mut worlds);
+        }
+        worlds
     }
 
     /// Static bodies under a moving parent are carried with it (like a
@@ -2247,6 +2281,51 @@ mod tests {
         // The keyboard's press that joined player 1 also reached its script.
         assert!(state(2).contains_key("jumps"));
         assert_eq!(game.players().len(), 2);
+    }
+
+    #[test]
+    fn constraints_move_objects_and_their_children() {
+        let node = |id: u32, parent: Option<u32>, x: f32| Node {
+            id,
+            name: format!("N{id}"),
+            parent,
+            transform: Transform {
+                translation: [x, 0.0, 0.0],
+                ..Transform::default()
+            },
+            asset: None,
+        };
+        let scene = Scene::new(Document {
+            version: 1,
+            nodes: vec![
+                node(1, None, 0.0),
+                node(2, Some(1), 1.0),
+                node(3, None, 5.0),
+            ],
+        })
+        .unwrap();
+        let rules = Rules::physics_only(Vec::new());
+        let mut constraints = constraints::ConstraintComponents::default();
+        constraints
+            .set(
+                1,
+                constraints::ConstraintKind::Position,
+                Some(Some(
+                    serde_json::json!({"sources": [{"object": 3}], "offset": [0, 2, 0]}),
+                )),
+            )
+            .unwrap();
+        let mut game = Game::with_setup(&scene, &rules, |setup| {
+            setup.set_constraints(constraints.clone())
+        })
+        .unwrap();
+        game.step(Input::default()).unwrap();
+        assert_eq!(game.node_position(1), Some([5.0, 2.0, 0.0]));
+        assert_eq!(
+            game.node_position(2),
+            Some([6.0, 2.0, 0.0]),
+            "the child follows"
+        );
     }
 
     #[test]

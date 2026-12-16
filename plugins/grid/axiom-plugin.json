@@ -1,0 +1,18 @@
+{
+  "abi": 1,
+  "id": "grid",
+  "name": "Grid (WASM)",
+  "version": "0.1.0",
+  "description": "Unity's Grid: cell size, gap, layout (rectangle, hexagon, isometric) and axis order, drawn around the selected object in the Scene view. Adds it from Add Component › Разное.",
+  "module": "plugin.wasm",
+  "role": {
+    "name": "grid_section",
+    "revision": 1
+  },
+  "capabilities": [
+    "call:project_session.grid",
+    "call:project_session.set_effect",
+    "call:project_session.add_effect",
+    "call:project_session.remove_effect"
+  ]
+}

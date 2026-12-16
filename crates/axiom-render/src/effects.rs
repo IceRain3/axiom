@@ -184,6 +184,37 @@ impl VisualEffectDraw {
     }
 }
 
+/// Textured triangles of one image (Billboard and Sprite Shape
+/// Renderers). Each vertex's `shape` is a [`sprite`] mask interaction,
+/// plus [`sprite::REPEAT`] when its uv tiles.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SpriteBatch {
+    /// An effect texture (None: plain colour).
+    pub texture: Option<u32>,
+    pub blend: EffectBlend,
+    pub vertices: Vec<EffectVertex>,
+}
+
+/// Mask interactions of sprite vertices (their `shape`).
+pub mod sprite {
+    pub const NO_MASK: f32 = 0.0;
+    pub const VISIBLE_INSIDE: f32 = 1.0;
+    pub const VISIBLE_OUTSIDE: f32 = 2.0;
+    /// Added when the uv repeats (fill textures).
+    pub const REPEAT: f32 = 4.0;
+}
+
+/// A Sprite Mask: world → mask space, where the mask is the square
+/// -0.5..0.5 (or the ellipse inside it) in x and y.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SpriteMaskDraw {
+    pub world_to_mask: [[f32; 4]; 4],
+    pub ellipse: bool,
+}
+
+/// Sprite Masks applied in one view.
+pub const MAX_SPRITE_MASKS: usize = 8;
+
 /// What a host asks a renderer to draw after the opaque scene, for the
 /// next rendered view. Billboards and ribbons face that view's camera, so
 /// a host refills it for every view it renders.
@@ -197,6 +228,9 @@ pub struct EffectFrame {
     pub projectors: Vec<ProjectorDraw>,
     /// Ids of Visual Effects (stepped with `step_visual_effects`) to draw.
     pub visual_effects: Vec<u32>,
+    /// Textured sprites, drawn after the alpha triangles.
+    pub sprites: Vec<SpriteBatch>,
+    pub masks: Vec<SpriteMaskDraw>,
 }
 
 impl EffectFrame {
@@ -206,6 +240,8 @@ impl EffectFrame {
         self.flares.clear();
         self.projectors.clear();
         self.visual_effects.clear();
+        self.sprites.clear();
+        self.masks.clear();
     }
 
     pub fn is_empty(&self) -> bool {
@@ -214,6 +250,7 @@ impl EffectFrame {
             && self.flares.is_empty()
             && self.projectors.is_empty()
             && self.visual_effects.is_empty()
+            && self.sprites.is_empty()
     }
 
     /// The triangle list of `blend`.
@@ -231,6 +268,34 @@ impl EffectFrame {
             || !self.additive.len().is_multiple_of(3)
         {
             return Err(Error("effect triangle limit exceeded".into()));
+        }
+        let sprite_vertices: usize = self.sprites.iter().map(|batch| batch.vertices.len()).sum();
+        if sprite_vertices > MAX_EFFECT_VERTICES
+            || self
+                .sprites
+                .iter()
+                .any(|batch| !batch.vertices.len().is_multiple_of(3))
+            || self.masks.len() > MAX_SPRITE_MASKS
+            || !self.masks.iter().all(|mask| {
+                mask.world_to_mask
+                    .concat()
+                    .iter()
+                    .all(|value| value.is_finite())
+            })
+            || !self
+                .sprites
+                .iter()
+                .flat_map(|batch| &batch.vertices)
+                .all(|vertex| {
+                    vertex
+                        .position
+                        .iter()
+                        .chain(&vertex.color)
+                        .chain(&vertex.uv)
+                        .all(|v| v.is_finite())
+                })
+        {
+            return Err(Error("invalid sprites or sprite masks".into()));
         }
         if self.flares.len() > MAX_FLARES || self.projectors.len() > MAX_PROJECTORS {
             return Err(Error("too many lens flares or projectors".into()));

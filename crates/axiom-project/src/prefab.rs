@@ -342,7 +342,11 @@ impl Project {
         self.navigation = self
             .navigation
             .rekey(|id| Some(if id == from { to } else { id }));
+        self.constraints = self
+            .constraints
+            .rekey(|id| Some(if id == from { to } else { id }));
         rekey(&mut self.animators.components, from, to);
+        rekey(&mut self.animators.legacy, from, to);
         rekey(&mut self.scripts, from, to);
         rekey(&mut self.surfaces.assignments, from, to);
         rekey(&mut self.prefabs, from, to);

@@ -1,6 +1,10 @@
 struct Settings {
     // exposure multiplier, scene-linear bloom threshold, strength, manual sRGB encoding
     params: vec4<f32>,
+    // colour filter (rgb), saturation
+    color: vec4<f32>,
+    // contrast, vignette
+    grade: vec4<f32>,
 }
 @group(0) @binding(0) var source: texture_2d<f32>;
 @group(0) @binding(1) var glow: texture_2d<f32>;
@@ -70,7 +74,14 @@ fn fs_composite(in: ScreenVertex) -> @location(0) vec4<f32> {
         rgb += textureSampleLevel(glow, linear_sampler, in.uv, 0.0).rgb * settings.params.z;
     }
     rgb *= settings.params.x;
+    rgb *= settings.color.rgb;
     var mapped = rgb / (vec3<f32>(1.0) + rgb);
+    // Colour adjustments after tone mapping (display range).
+    let luma = dot(mapped, vec3<f32>(0.2126, 0.7152, 0.0722));
+    mapped = mix(vec3<f32>(luma), mapped, settings.color.w);
+    mapped = clamp((mapped - vec3<f32>(0.5)) * settings.grade.x + vec3<f32>(0.5), vec3<f32>(0.0), vec3<f32>(1.0));
+    let centre = in.uv - vec2<f32>(0.5);
+    mapped *= 1.0 - settings.grade.y * smoothstep(0.2, 0.75, length(centre) * 1.2);
     if settings.params.w > 0.5 {
         mapped = select(
             1.055 * pow(mapped, vec3<f32>(1.0 / 2.4)) - 0.055,

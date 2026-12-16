@@ -338,6 +338,10 @@ struct Viewport {
     collider_lines: Vec<(u32, Wireframe, bool)>,
     /// Outline of the baked navigation floors, for a project revision.
     nav_edges: Option<(u64, Vec<[Vec3; 2]>)>,
+    /// The project's post-processing before Volumes.
+    base_post: axiom_render::postprocess::PostSettings,
+    /// Seconds of Edit-mode particle simulation (wind gusts).
+    edit_time: f32,
     grid_instances: Vec<Instance3d>,
     batches: BTreeMap<u32, Vec<Instance3d>>,
     objects: Vec<(u32, Mat4, Bounds)>,
@@ -474,6 +478,8 @@ impl Viewport {
             show_all_colliders: false,
             collider_lines: Vec::new(),
             nav_edges: None,
+            base_post: Default::default(),
+            edit_time: 0.0,
             grid_instances: grid_instances(),
             batches: BTreeMap::new(),
             objects: Vec::new(),
@@ -668,8 +674,14 @@ impl Viewport {
             .as_ref()
             .map(|edit| animated_worlds(&scene, &edit.animators))
             .unwrap_or_default();
+        // Constraints move their objects (and children) in Edit mode too.
+        let constrained = constrained_worlds(project, &scene, &animated);
         for (node, authored) in scene.iter() {
-            let world = animated.get(&node.id).copied().unwrap_or(*authored);
+            let world = constrained
+                .get(&node.id)
+                .or_else(|| animated.get(&node.id))
+                .copied()
+                .unwrap_or(*authored);
             let matrix = &world;
             self.worlds.insert(node.id, *matrix);
             if let (Some(path), Some(_)) =
@@ -964,6 +976,12 @@ impl Viewport {
         }
         if !self.particles.is_empty() {
             let emitters = game.node_worlds(self.particles.ids());
+            let fields = game.node_worlds(self.effects.components().objects());
+            let time = (game.world().tick() as f64 * axiom_game::FIXED_DT) as f32;
+            self.particles.set_forces(self.effects.external_forces(
+                |id| fields.iter().find(|(node, _)| *node == id).map(|e| e.1),
+                time,
+            ));
             self.particles.update(
                 dt as f32,
                 |id| emitters.iter().find(|(node, _)| *node == id).map(|e| e.1),
@@ -1067,6 +1085,7 @@ impl Viewport {
             &[]
         })?;
         self.renderer.set_post_settings(visual.post)?;
+        self.base_post = visual.post;
         self.renderer.set_environment(visual.environment)?;
         self.renderer.set_normal_mapping(visual.normal_mapping);
         self.renderer.set_shadows(ShadowSettings {
@@ -1204,6 +1223,159 @@ impl Viewport {
                     .collect();
                 if ring.len() == 25 {
                     painter.add(egui::Shape::line(ring, stroke));
+                }
+            }
+        }
+    }
+
+    /// Gizmos of the selected miscellaneous components: constraint links,
+    /// Grid cells, Sprite Mask outlines, Force Field and Volume shapes and
+    /// Wind Zone directions.
+    fn draw_misc_gizmos(
+        &self,
+        painter: &egui::Painter,
+        view: &gizmo::View,
+        session: &ProjectSession,
+    ) {
+        let project = session.project();
+        let line = |a: Vec3, b: Vec3, stroke: egui::Stroke| {
+            if let (Some(a), Some(b)) = (view.screen(a), view.screen(b)) {
+                painter.line_segment([a, b], stroke);
+            }
+        };
+        let ring = |world: Mat4, radius: f32, axis: usize, stroke: egui::Stroke| {
+            let points: Vec<Vec3> = (0..=32)
+                .map(|step| {
+                    let angle = step as f32 / 32.0 * std::f32::consts::TAU;
+                    let (c, s) = (angle.cos() * radius, angle.sin() * radius);
+                    let local = match axis {
+                        0 => Vec3::new(0.0, c, s),
+                        1 => Vec3::new(c, 0.0, s),
+                        _ => Vec3::new(c, s, 0.0),
+                    };
+                    world.transform_point3(local)
+                })
+                .collect();
+            for pair in points.windows(2) {
+                line(pair[0], pair[1], stroke);
+            }
+        };
+        let cube = |world: Mat4, half: Vec3, stroke: egui::Stroke| {
+            let corner = |i: usize| {
+                world.transform_point3(Vec3::new(
+                    if i & 1 == 0 { -half.x } else { half.x },
+                    if i & 2 == 0 { -half.y } else { half.y },
+                    if i & 4 == 0 { -half.z } else { half.z },
+                ))
+            };
+            for (a, b) in [
+                (0, 1),
+                (2, 3),
+                (4, 5),
+                (6, 7),
+                (0, 2),
+                (1, 3),
+                (4, 6),
+                (5, 7),
+                (0, 4),
+                (1, 5),
+                (2, 6),
+                (3, 7),
+            ] {
+                line(corner(a), corner(b), stroke);
+            }
+        };
+        let accent = egui::Stroke::new(1.4_f32, egui::Color32::from_rgb(255, 180, 80));
+        let soft = egui::Stroke::new(
+            1.0_f32,
+            egui::Color32::from_rgb(140, 200, 255).gamma_multiply(0.8),
+        );
+        for &id in session.selection() {
+            let Some(&world) = self.worlds.get(&id) else {
+                continue;
+            };
+            let origin = world.w_axis.truncate();
+            for kind in project.constraints.kinds(id) {
+                if let Some(settings) = project.constraints.map(kind).get(&id) {
+                    for source in &settings.sources {
+                        if let Some(target) =
+                            source.object.and_then(|other| self.worlds.get(&other))
+                        {
+                            line(origin, target.w_axis.truncate(), accent);
+                        }
+                    }
+                }
+            }
+            let effects = &project.effects;
+            if let Some(grid) = effects.grids.get(&id) {
+                // Outlines of the cells around the origin (layer 0).
+                let size = Vec3::from_array(grid.cell_size) * 0.5;
+                for y in -4..4 {
+                    for x in -4..4 {
+                        let center = grid.cell_center([x, y, 0]);
+                        let corners = [
+                            Vec3::new(-size.x, -size.y, 0.0),
+                            Vec3::new(size.x, -size.y, 0.0),
+                            Vec3::new(size.x, size.y, 0.0),
+                            Vec3::new(-size.x, size.y, 0.0),
+                        ];
+                        for k in 0..4 {
+                            let a = world.transform_point3(center + corners[k]);
+                            let b = world.transform_point3(center + corners[(k + 1) % 4]);
+                            line(a, b, soft);
+                        }
+                    }
+                }
+            }
+            if let Some(mask) = effects.sprite_masks.get(&id) {
+                let placed = world * Mat4::from_scale(Vec3::new(mask.size[0], mask.size[1], 1.0));
+                match mask.shape {
+                    axiom_game::effects::MaskShape::Rectangle => {
+                        cube(placed, Vec3::new(0.5, 0.5, 0.0), accent)
+                    }
+                    axiom_game::effects::MaskShape::Ellipse => ring(placed, 0.5, 2, accent),
+                }
+            }
+            if let Some(field) = effects.force_fields.get(&id) {
+                match field.shape {
+                    axiom_game::effects::FieldShape::Box => {
+                        cube(world, Vec3::splat(field.end_range), soft)
+                    }
+                    _ => {
+                        for axis in 0..3 {
+                            ring(world, field.end_range, axis, soft);
+                        }
+                    }
+                }
+            }
+            if let Some(volume) = effects.volumes.get(&id) {
+                if !volume.global {
+                    match volume.shape {
+                        axiom_game::effects::VolumeShape::Box => {
+                            cube(world, Vec3::from_array(volume.size) * 0.5, soft)
+                        }
+                        axiom_game::effects::VolumeShape::Sphere => {
+                            for axis in 0..3 {
+                                ring(world, volume.radius, axis, soft);
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(wind) = effects.wind_zones.get(&id) {
+                match wind.mode {
+                    axiom_game::effects::WindMode::Directional => {
+                        let forward = world.z_axis.truncate().normalize_or_zero() * 2.0;
+                        line(origin, origin + forward, accent);
+                        let side = world.x_axis.truncate().normalize_or_zero() * 0.3;
+                        line(origin + forward, origin + forward * 0.8 + side, accent);
+                        line(origin + forward, origin + forward * 0.8 - side, accent);
+                    }
+                    axiom_game::effects::WindMode::Spherical => {
+                        for axis in 0..3 {
+                            ring(world, wind.radius, axis, soft);
+                        }
+                    }
                 }
             }
         }
@@ -1866,6 +2038,7 @@ impl SceneView for Viewport {
             }
         }
         self.draw_navigation(&painter, &view, session, playing);
+        self.draw_misc_gizmos(&painter, &view, session);
         for &(id, camera) in &self.cameras {
             draw_camera_marker(&painter, rect, vp, camera, selection.contains(&id));
         }
@@ -2061,6 +2234,17 @@ impl SceneView for Viewport {
             |id| worlds.get(&id).copied(),
             |path| textures.get(path),
         );
+        // Volumes around this view's camera change the post-processing.
+        let volumes = &self.effects.components().volumes;
+        if !volumes.is_empty() {
+            let post = axiom_game::effects::volume_post(
+                self.base_post,
+                volumes,
+                |id| worlds.get(&id).copied(),
+                Vec3::from_array(camera.eye),
+            );
+            self.renderer.set_post_settings(post)?;
+        }
         self.renderer.render_to(target, size, &batches, &camera)?;
         // The profiler shows the Game view while playing, else the Scene.
         if (kind == ViewKind::Game) == self.preview.is_some() {
@@ -2310,6 +2494,11 @@ impl Viewport {
         let running: Vec<u32> = ids.iter().copied().filter(|&id| active(id)).collect();
         self.particles.restart_where(|id| !running.contains(&id));
         let worlds = &self.worlds;
+        self.edit_time += dt;
+        self.particles.set_forces(
+            self.effects
+                .external_forces(|id| worlds.get(&id).copied(), self.edit_time),
+        );
         self.particles.update(
             dt,
             |id| worlds.get(&id).copied(),
@@ -2358,7 +2547,62 @@ fn effect_icon(kind: axiom_project::EffectKind) -> &'static str {
         EffectKind::Trail => "trail",
         EffectKind::Projector => "projector",
         EffectKind::VisualEffect => "vfx",
+        EffectKind::Billboard => "billboard",
+        EffectKind::SpriteShape => "sprite_shape",
+        EffectKind::SpriteMask => "sprite_mask",
+        EffectKind::ForceField => "force_field",
+        EffectKind::WindZone => "wind_zone",
+        EffectKind::Grid => "grid",
+        EffectKind::Volume => "volume",
+        EffectKind::Terrain => "terrain",
     }
+}
+
+/// World matrices after the project's constraints (empty without any).
+fn constrained_worlds(
+    project: &axiom_project::Project,
+    scene: &axiom_scene::Scene,
+    animated: &BTreeMap<u32, Mat4>,
+) -> BTreeMap<u32, Mat4> {
+    if project.constraints.is_empty() {
+        return BTreeMap::new();
+    }
+    let nodes: Vec<(u32, Option<u32>, Mat4)> = scene
+        .iter()
+        .map(|(node, world)| {
+            (
+                node.id,
+                node.parent,
+                animated.get(&node.id).copied().unwrap_or(*world),
+            )
+        })
+        .collect();
+    let index: BTreeMap<u32, usize> = nodes
+        .iter()
+        .enumerate()
+        .map(|(at, (id, _, _))| (*id, at))
+        .collect();
+    let ids: Vec<u32> = nodes.iter().map(|node| node.0).collect();
+    let parents: Vec<Option<usize>> = nodes
+        .iter()
+        .map(|node| node.1.and_then(|parent| index.get(&parent).copied()))
+        .collect();
+    let mut worlds: Vec<Mat4> = nodes.iter().map(|node| node.2).collect();
+    let locals: Vec<Mat4> = (0..nodes.len())
+        .map(|at| match parents[at] {
+            Some(parent) => worlds[parent].inverse() * worlds[at],
+            None => worlds[at],
+        })
+        .collect();
+    axiom_game::constraints::apply(
+        &project.constraints,
+        &ids,
+        &parents,
+        &|at| locals[at],
+        &|_| true,
+        &mut worlds,
+    );
+    ids.into_iter().zip(worlds).collect()
 }
 
 /// Whether `id` or one of its parents is selected.

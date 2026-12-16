@@ -33,7 +33,7 @@ use winit::window::Window;
 
 /// The effect shaders as compiled (validation tests).
 #[cfg(test)]
-pub(crate) fn effect_shader_sources() -> [String; 3] {
+pub(crate) fn effect_shader_sources() -> [String; 4] {
     effects::shader_sources()
 }
 

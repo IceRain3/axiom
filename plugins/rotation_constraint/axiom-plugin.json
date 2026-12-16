@@ -1,0 +1,19 @@
+{
+  "abi": 1,
+  "id": "rotation_constraint",
+  "name": "Rotation Constraint (WASM)",
+  "version": "0.1.0",
+  "description": "Unity's Rotation Constraint: turns the object like the weighted blend of its sources plus an offset, on chosen axes, with Activate and Zero. Adds it from Add Component › Разное.",
+  "module": "plugin.wasm",
+  "role": {
+    "name": "rotation_constraint_section",
+    "revision": 1
+  },
+  "capabilities": [
+    "call:project_session.rotation_constraint",
+    "call:project_session.set_constraint",
+    "call:project_session.add_constraint",
+    "call:project_session.remove_constraint",
+    "call:project_session.activate_constraint"
+  ]
+}

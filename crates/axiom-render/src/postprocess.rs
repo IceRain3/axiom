@@ -10,6 +10,37 @@ pub struct PostSettings {
     pub exposure_ev: f32,
     pub threshold: f32,
     pub strength: f32,
+    /// Colour adjustments (Volume overrides): 0 grey … 1 … 2 vivid.
+    #[serde(default = "one", skip_serializing_if = "is_one")]
+    pub saturation: f32,
+    #[serde(default = "one", skip_serializing_if = "is_one")]
+    pub contrast: f32,
+    /// Multiplies the image.
+    #[serde(default = "white", skip_serializing_if = "is_white")]
+    pub color_filter: [f32; 3],
+    /// Darkened corners, 0..1.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub vignette: f32,
+}
+
+fn one() -> f32 {
+    1.0
+}
+
+fn is_one(value: &f32) -> bool {
+    *value == 1.0
+}
+
+fn white() -> [f32; 3] {
+    [1.0; 3]
+}
+
+fn is_white(value: &[f32; 3]) -> bool {
+    *value == [1.0; 3]
+}
+
+fn is_zero(value: &f32) -> bool {
+    *value == 0.0
 }
 
 impl Default for PostSettings {
@@ -20,6 +51,10 @@ impl Default for PostSettings {
             exposure_ev: 0.0,
             threshold: 1.0,
             strength: 0.55,
+            saturation: 1.0,
+            contrast: 1.0,
+            color_filter: [1.0; 3],
+            vignette: 0.0,
         }
     }
 }
@@ -29,6 +64,10 @@ impl PostSettings {
         if !(-4.0..=4.0).contains(&self.exposure_ev)
             || !(0.1..=16.0).contains(&self.threshold)
             || !(0.0..=2.0).contains(&self.strength)
+            || !(0.0..=2.0).contains(&self.saturation)
+            || !(0.0..=2.0).contains(&self.contrast)
+            || !self.color_filter.iter().all(|v| (0.0..=1.0).contains(v))
+            || !(0.0..=1.0).contains(&self.vignette)
         {
             return Err(Error("invalid post-processing settings".into()));
         }

@@ -1,0 +1,19 @@
+{
+  "abi": 1,
+  "id": "parent_constraint",
+  "name": "Parent Constraint (WASM)",
+  "version": "0.1.0",
+  "description": "Unity's Parent Constraint: moves and turns the object as a child of its weighted sources (offsets per source, kept by Activate), on chosen translation and rotation axes. Adds it from Add Component › Разное.",
+  "module": "plugin.wasm",
+  "role": {
+    "name": "parent_constraint_section",
+    "revision": 1
+  },
+  "capabilities": [
+    "call:project_session.parent_constraint",
+    "call:project_session.set_constraint",
+    "call:project_session.add_constraint",
+    "call:project_session.remove_constraint",
+    "call:project_session.activate_constraint"
+  ]
+}

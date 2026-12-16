@@ -110,7 +110,7 @@ impl PostProcess {
         });
         let uniform = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Axiom post settings"),
-            size: 16,
+            size: 48,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -212,6 +212,14 @@ impl PostProcess {
                 0.0
             },
             if self.surface_srgb { 0.0 } else { 1.0 },
+            settings.color_filter[0],
+            settings.color_filter[1],
+            settings.color_filter[2],
+            settings.saturation,
+            settings.contrast,
+            settings.vignette,
+            0.0,
+            0.0,
         ];
         queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&params));
     }

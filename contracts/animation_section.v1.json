@@ -1,0 +1,83 @@
+{
+  "role": "animation_section",
+  "revision": 1,
+  "description": "Inspector section for the Animation component of the selected object (Add Component › Разное). ui_panel receives {panel: \"section\", context: <project_session.animation result or null>}: {id, kind, settings (null without the component), selection, clips, available, has_animator, playing}. ui_event changes settings with project_session.set_animation and removes the component with remove_animation; the provider adds the component with a menu entry in \"Компонент/Разное\" (project_session.add_animation). Objects without the component render nothing.",
+  "commands": [
+    {
+      "name": "ui_panel",
+      "access": "read"
+    },
+    {
+      "name": "ui_event",
+      "access": "write"
+    }
+  ],
+  "tests": [
+    {
+      "name": "renders a sample context",
+      "steps": [
+        {
+          "command": "ui_panel",
+          "input": {
+            "panel": "section",
+            "context": {
+              "generation": 1,
+              "revision": 2,
+              "id": 2,
+              "kind": "animation",
+              "settings": {
+                "clips": [],
+                "clip": 0,
+                "play_on_start": true,
+                "looping": true,
+                "speed": 1.0,
+                "wrap": "default"
+              },
+              "selection": [
+                2
+              ],
+              "playing": false,
+              "objects": [
+                {
+                  "id": 2,
+                  "name": "Object"
+                }
+              ],
+              "images": [],
+              "clips": [],
+              "available": [],
+              "has_animator": false
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "renders without context",
+      "steps": [
+        {
+          "command": "ui_panel",
+          "input": {
+            "panel": "section",
+            "context": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "rejects unknown panels",
+      "steps": [
+        {
+          "command": "ui_panel",
+          "input": {
+            "panel": "missing",
+            "context": null
+          },
+          "expect": {
+            "ok": false
+          }
+        }
+      ]
+    }
+  ]
+}

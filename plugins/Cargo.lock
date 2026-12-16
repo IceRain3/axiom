@@ -11,6 +11,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "aim_constraint"
+version = "0.1.0"
+dependencies = [
+ "axiom-plugin-sdk",
+]
+
+[[package]]
+name = "animation_legacy"
+version = "0.1.0"
+dependencies = [
+ "axiom-plugin-sdk",
+]
+
+[[package]]
 name = "animator_basic"
 version = "0.1.0"
 dependencies = [
@@ -55,6 +69,13 @@ version = "0.84.0"
 dependencies = [
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "billboard_renderer"
+version = "0.1.0"
+dependencies = [
+ "axiom-plugin-sdk",
 ]
 
 [[package]]
@@ -147,6 +168,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "grid"
+version = "0.1.0"
+dependencies = [
+ "axiom-plugin-sdk",
+]
+
+[[package]]
 name = "grid_layout_group"
 version = "0.1.0"
 dependencies = [
@@ -227,6 +255,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "look_at_constraint"
+version = "0.1.0"
+dependencies = [
+ "axiom-plugin-sdk",
+]
+
+[[package]]
 name = "material_basic"
 version = "0.1.0"
 dependencies = [
@@ -284,6 +319,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "parent_constraint"
+version = "0.1.0"
+dependencies = [
+ "axiom-plugin-sdk",
+]
+
+[[package]]
+name = "particle_system_force_field"
+version = "0.1.0"
+dependencies = [
+ "axiom-plugin-sdk",
+]
+
+[[package]]
 name = "particles_basic"
 version = "0.1.0"
 dependencies = [
@@ -315,6 +364,13 @@ dependencies = [
 
 [[package]]
 name = "player_input_manager"
+version = "0.1.0"
+dependencies = [
+ "axiom-plugin-sdk",
+]
+
+[[package]]
+name = "position_constraint"
 version = "0.1.0"
 dependencies = [
  "axiom-plugin-sdk",
@@ -385,6 +441,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "rotation_constraint"
+version = "0.1.0"
+dependencies = [
+ "axiom-plugin-sdk",
+]
+
+[[package]]
+name = "scale_constraint"
+version = "0.1.0"
+dependencies = [
+ "axiom-plugin-sdk",
+]
+
+[[package]]
 name = "script_basic"
 version = "0.1.0"
 dependencies = [
@@ -443,6 +513,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "sprite_mask"
+version = "0.1.0"
+dependencies = [
+ "axiom-plugin-sdk",
+]
+
+[[package]]
+name = "sprite_shape_renderer"
+version = "0.1.0"
+dependencies = [
+ "axiom-plugin-sdk",
+]
+
+[[package]]
 name = "standalone_input_module"
 version = "0.1.0"
 dependencies = [
@@ -469,6 +553,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "terrain"
+version = "0.1.0"
+dependencies = [
+ "axiom-plugin-sdk",
+]
+
+[[package]]
 name = "trail_renderer"
 version = "0.1.0"
 dependencies = [
@@ -490,6 +581,20 @@ dependencies = [
 
 [[package]]
 name = "visual_effect"
+version = "0.1.0"
+dependencies = [
+ "axiom-plugin-sdk",
+]
+
+[[package]]
+name = "volume"
+version = "0.1.0"
+dependencies = [
+ "axiom-plugin-sdk",
+]
+
+[[package]]
+name = "wind_zone"
 version = "0.1.0"
 dependencies = [
  "axiom-plugin-sdk",

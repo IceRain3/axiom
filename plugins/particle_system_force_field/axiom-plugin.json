@@ -1,0 +1,18 @@
+{
+  "abi": 1,
+  "id": "particle_system_force_field",
+  "name": "Particle System Force Field (WASM)",
+  "version": "0.1.0",
+  "description": "Unity's Particle System Force Field: a sphere, hemisphere, cylinder or box that pushes particles along a direction, pulls them to a focus, spins them and slows them. Adds it from Add Component › Разное.",
+  "module": "plugin.wasm",
+  "role": {
+    "name": "particle_system_force_field_section",
+    "revision": 1
+  },
+  "capabilities": [
+    "call:project_session.particle_system_force_field",
+    "call:project_session.set_effect",
+    "call:project_session.add_effect",
+    "call:project_session.remove_effect"
+  ]
+}

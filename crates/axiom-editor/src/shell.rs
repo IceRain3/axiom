@@ -462,11 +462,18 @@ impl ProjectSession {
         if !self.project.effects.has(id, kind) {
             return Err(Error(format!("the object has no {}", kind.title())));
         }
-        let candidate = self.project.stage_effect(id, kind, Some(Some(settings)))?;
+        let mut candidate = self.project.stage_effect(id, kind, Some(Some(settings)))?;
         if candidate.effects == self.project.effects {
             return Ok(());
         }
-        self.publish(candidate, false)
+        // A Terrain's mesh is generated from its settings.
+        let content = kind == axiom_project::EffectKind::Terrain;
+        if content {
+            crate::authoring::terrain::generate(&self.root, &mut candidate, id)?;
+            candidate.validate_assets(&self.root)?;
+            self.files_changed();
+        }
+        self.publish(candidate, content)
     }
 
     /// Add an effect component with its defaults to each object, as one
@@ -481,14 +488,48 @@ impl ProjectSession {
                 return Err(Error(format!("the object already has a {}", kind.title())));
             }
             candidate = candidate.stage_effect(id, kind, Some(None))?;
+            if kind == axiom_project::EffectKind::Terrain {
+                if candidate.scene.nodes.iter().any(|node| {
+                    node.id == id
+                        && node.asset.is_some()
+                        && !node
+                            .asset
+                            .as_deref()
+                            .is_some_and(|a| a.starts_with("Terrains/"))
+                }) {
+                    return Err(Error(
+                        "a Terrain makes its own mesh: add it to an empty object".into(),
+                    ));
+                }
+                crate::authoring::terrain::generate(&self.root, &mut candidate, id)?;
+            }
         }
-        self.publish(candidate, false)
+        let content = kind == axiom_project::EffectKind::Terrain;
+        if content {
+            candidate.validate_assets(&self.root)?;
+            self.files_changed();
+        }
+        self.publish(candidate, content)
     }
 
     /// Remove an object's effect component.
     pub fn remove_effect(&mut self, id: u32, kind: axiom_project::EffectKind) -> Result<()> {
-        let candidate = self.project.stage_effect(id, kind, None)?;
-        self.publish(candidate, false)
+        let mut candidate = self.project.stage_effect(id, kind, None)?;
+        // Without its Terrain the object no longer has the terrain mesh.
+        let content = kind == axiom_project::EffectKind::Terrain;
+        if content {
+            if let Some(node) = candidate.scene.nodes.iter_mut().find(|node| {
+                node.id == id
+                    && node
+                        .asset
+                        .as_deref()
+                        .is_some_and(|a| a.starts_with("Terrains/"))
+            }) {
+                node.asset = None;
+                candidate.empty_nodes.insert(id);
+            }
+        }
+        self.publish(candidate, content)
     }
 
     /// Replace the settings of an object's event component (Event System,
@@ -966,7 +1007,7 @@ impl ProjectSession {
         }
         let mesh = std::sync::Arc::new(
             self.project
-                .nav_mesh(|path| boxes.get(path).copied())
+                .nav_mesh_in(&self.root, |path| boxes.get(path).copied())
                 .ok()?,
         );
         *cache = Some((self.revision, mesh.clone()));
@@ -1045,6 +1086,136 @@ impl ProjectSession {
             self.animator_preview = None;
         }
         let candidate = self.project.stage_animator(id, settings)?;
+        self.publish(candidate, false)
+    }
+
+    /// Add (`Some`), replace or remove (`None`) a legacy Animation.
+    pub fn set_animation(
+        &mut self,
+        id: u32,
+        settings: Option<axiom_project::AnimatorSettings>,
+    ) -> Result<()> {
+        if self.project.animators.legacy.get(&id) == settings.as_ref() {
+            return Ok(());
+        }
+        let candidate = self.project.stage_animation(id, settings)?;
+        self.publish(candidate, false)
+    }
+
+    /// Add a legacy Animation with its defaults to each object (one undo
+    /// step).
+    pub fn add_animation(&mut self, ids: &[u32]) -> Result<()> {
+        if ids.is_empty() || ids.len() > 64 {
+            return Err(Error("select objects for the Animation".into()));
+        }
+        let mut candidate = self.project.clone();
+        for &id in ids {
+            if candidate.animators.legacy.contains_key(&id) {
+                return Err(Error("the object already has an Animation".into()));
+            }
+            candidate = candidate.stage_animation(id, Some(Default::default()))?;
+        }
+        self.publish(candidate, false)
+    }
+
+    /// Authored world matrices of every object, by id.
+    pub fn world_matrices(&self) -> std::collections::BTreeMap<u32, glam::Mat4> {
+        axiom_scene::Scene::new(self.project.scene.clone())
+            .map(|scene| {
+                scene
+                    .iter()
+                    .map(|(node, matrix)| (node.id, *matrix))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Replace a constraint's settings.
+    pub fn set_constraint(
+        &mut self,
+        id: u32,
+        kind: axiom_project::ConstraintKind,
+        settings: serde_json::Value,
+    ) -> Result<()> {
+        if !self.project.constraints.has(id, kind) {
+            return Err(Error(format!("the object has no {}", kind.title())));
+        }
+        let mut candidate = self.project.clone();
+        candidate.constraints.set(id, kind, Some(Some(settings)))?;
+        candidate
+            .constraints
+            .validate(|id| candidate.scene.nodes.iter().any(|node| node.id == id))?;
+        if candidate.constraints == self.project.constraints {
+            return Ok(());
+        }
+        self.publish(candidate, false)
+    }
+
+    /// Add a constraint with its defaults to each object (one undo step).
+    pub fn add_constraint(
+        &mut self,
+        ids: &[u32],
+        kind: axiom_project::ConstraintKind,
+    ) -> Result<()> {
+        if ids.is_empty() || ids.len() > 64 {
+            return Err(Error(format!("select objects for the {}", kind.title())));
+        }
+        let mut candidate = self.project.clone();
+        for &id in ids {
+            if !candidate.scene.nodes.iter().any(|node| node.id == id) {
+                return Err(Error(format!("no object {id}")));
+            }
+            if candidate.constraints.has(id, kind) {
+                return Err(Error(format!("the object already has a {}", kind.title())));
+            }
+            candidate.constraints.set(id, kind, Some(None))?;
+        }
+        self.publish(candidate, false)
+    }
+
+    pub fn remove_constraint(
+        &mut self,
+        id: u32,
+        kind: axiom_project::ConstraintKind,
+    ) -> Result<()> {
+        let mut candidate = self.project.clone();
+        candidate.constraints.set(id, kind, None)?;
+        self.publish(candidate, false)
+    }
+
+    /// Unity's Activate: set the offsets so the object stays where it is
+    /// now (`zero`: Unity's Zero — offsets cleared, the object snaps).
+    pub fn activate_constraint(
+        &mut self,
+        id: u32,
+        kind: axiom_project::ConstraintKind,
+        zero: bool,
+    ) -> Result<()> {
+        let worlds = self.world_matrices();
+        let mut candidate = self.project.clone();
+        let settings = candidate
+            .constraints
+            .settings_mut(id, kind)
+            .ok_or_else(|| Error(format!("the object has no {}", kind.title())))?;
+        if zero {
+            settings.offset = if kind == axiom_project::ConstraintKind::Scale {
+                [1.0; 3]
+            } else {
+                [0.0; 3]
+            };
+            for source in &mut settings.sources {
+                source.translation_offset = [0.0; 3];
+                source.rotation_offset = [0.0; 3];
+            }
+        } else {
+            let current = *worlds
+                .get(&id)
+                .ok_or_else(|| Error(format!("no object {id}")))?;
+            axiom_game::constraints::activate(kind, settings, current, &|other| {
+                worlds.get(&other).copied()
+            });
+        }
+        settings.active = true;
         self.publish(candidate, false)
     }
 

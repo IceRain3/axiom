@@ -857,6 +857,13 @@ impl DesktopGame {
         };
         if !self.particles.is_empty() {
             let emitters = game.node_worlds(self.particles.ids());
+            // Force Fields and Wind Zones push the particles.
+            let fields = game.node_worlds(self.effects.components().objects());
+            let time = (game.world().tick() as f64 * crate::FIXED_DT) as f32;
+            self.particles.set_forces(self.effects.external_forces(
+                |id| fields.iter().find(|(node, _)| *node == id).map(|e| e.1),
+                time,
+            ));
             self.particles.update(
                 dt,
                 |id| emitters.iter().find(|(node, _)| *node == id).map(|e| e.1),
@@ -892,6 +899,18 @@ impl DesktopGame {
             .collect();
         if let Some(particle_batches) = &self.particle_batches {
             batches.extend(particle_batches.batches());
+        }
+        // Volumes near the camera change the post-processing.
+        let volumes = &self.settings.effects.volumes;
+        if !volumes.is_empty() {
+            let worlds = game.node_worlds(volumes.keys().copied());
+            let post = crate::effects::volume_post(
+                self.settings.post,
+                volumes,
+                |id| worlds.iter().find(|(node, _)| *node == id).map(|e| e.1),
+                glam::Vec3::from_array(camera.eye),
+            );
+            renderer.set_post_settings(post)?;
         }
         renderer.render_batches(&batches, &camera)?;
         #[cfg(feature = "device-audio")]

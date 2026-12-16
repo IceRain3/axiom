@@ -8,6 +8,18 @@
       "call:agent.set_settings",
       "call:agent.refresh_models"
     ],
+    "aim_constraint": [
+      "call:project_session.aim_constraint",
+      "call:project_session.set_constraint",
+      "call:project_session.add_constraint",
+      "call:project_session.remove_constraint",
+      "call:project_session.activate_constraint"
+    ],
+    "animation_legacy": [
+      "call:project_session.animation",
+      "call:project_session.set_animation",
+      "call:project_session.add_animation"
+    ],
     "animator_basic": [
       "call:project_session.animator",
       "call:project_session.set_animator",
@@ -38,6 +50,12 @@
       "call:project_session.set_audio_effects",
       "call:project_session.add_audio_component",
       "call:project_session.remove_audio_component"
+    ],
+    "billboard_renderer": [
+      "call:project_session.billboard_renderer",
+      "call:project_session.set_effect",
+      "call:project_session.add_effect",
+      "call:project_session.remove_effect"
     ],
     "build_settings": [
       "observe:project_session.build_status",
@@ -115,6 +133,12 @@
       "call:project_session.add_event_component",
       "call:project_session.remove_event_component"
     ],
+    "grid": [
+      "call:project_session.grid",
+      "call:project_session.set_effect",
+      "call:project_session.add_effect",
+      "call:project_session.remove_effect"
+    ],
     "grid_layout_group": [
       "call:project_session.grid_layout_group",
       "call:project_session.set_ui_component",
@@ -168,6 +192,13 @@
       "call:project_session.add_effect",
       "call:project_session.remove_effect"
     ],
+    "look_at_constraint": [
+      "call:project_session.look_at_constraint",
+      "call:project_session.set_constraint",
+      "call:project_session.add_constraint",
+      "call:project_session.remove_constraint",
+      "call:project_session.activate_constraint"
+    ],
     "material_basic": [
       "call:project_session.assign_material",
       "call:project_session.create_material",
@@ -212,6 +243,19 @@
       "call:project_session.add_nav_component",
       "call:project_session.remove_nav_component"
     ],
+    "parent_constraint": [
+      "call:project_session.parent_constraint",
+      "call:project_session.set_constraint",
+      "call:project_session.add_constraint",
+      "call:project_session.remove_constraint",
+      "call:project_session.activate_constraint"
+    ],
+    "particle_system_force_field": [
+      "call:project_session.particle_system_force_field",
+      "call:project_session.set_effect",
+      "call:project_session.add_effect",
+      "call:project_session.remove_effect"
+    ],
     "particles_basic": [
       "call:project_session.particles",
       "call:project_session.set_particles",
@@ -240,6 +284,13 @@
       "call:project_session.set_player_component",
       "call:project_session.add_player_component",
       "call:project_session.remove_player_component"
+    ],
+    "position_constraint": [
+      "call:project_session.position_constraint",
+      "call:project_session.set_constraint",
+      "call:project_session.add_constraint",
+      "call:project_session.remove_constraint",
+      "call:project_session.activate_constraint"
     ],
     "prefab_basic": [
       "call:project_session.prefab",
@@ -286,6 +337,20 @@
       "call:project_session.set_collider",
       "call:project_session.remove_rigidbody"
     ],
+    "rotation_constraint": [
+      "call:project_session.rotation_constraint",
+      "call:project_session.set_constraint",
+      "call:project_session.add_constraint",
+      "call:project_session.remove_constraint",
+      "call:project_session.activate_constraint"
+    ],
+    "scale_constraint": [
+      "call:project_session.scale_constraint",
+      "call:project_session.set_constraint",
+      "call:project_session.add_constraint",
+      "call:project_session.remove_constraint",
+      "call:project_session.activate_constraint"
+    ],
     "script_basic": [
       "call:project_session.script",
       "call:project_session.create_script",
@@ -302,6 +367,18 @@
       "call:project_session.remove_mesh_component",
       "call:project_session.assign_material"
     ],
+    "sprite_mask": [
+      "call:project_session.sprite_mask",
+      "call:project_session.set_effect",
+      "call:project_session.add_effect",
+      "call:project_session.remove_effect"
+    ],
+    "sprite_shape_renderer": [
+      "call:project_session.sprite_shape_renderer",
+      "call:project_session.set_effect",
+      "call:project_session.add_effect",
+      "call:project_session.remove_effect"
+    ],
     "standalone_input_module": [
       "call:project_session.standalone_input_module",
       "call:project_session.set_event_component",
@@ -310,6 +387,12 @@
     ],
     "state_graph": [
       "data"
+    ],
+    "terrain": [
+      "call:project_session.terrain",
+      "call:project_session.set_effect",
+      "call:project_session.add_effect",
+      "call:project_session.remove_effect"
     ],
     "trail_renderer": [
       "call:project_session.trail_renderer",
@@ -329,6 +412,18 @@
       "call:project_session.add_effect",
       "call:project_session.remove_effect",
       "call:project_session.restart_particles"
+    ],
+    "volume": [
+      "call:project_session.volume",
+      "call:project_session.set_effect",
+      "call:project_session.add_effect",
+      "call:project_session.remove_effect"
+    ],
+    "wind_zone": [
+      "call:project_session.wind_zone",
+      "call:project_session.set_effect",
+      "call:project_session.add_effect",
+      "call:project_session.remove_effect"
     ]
   }
 }

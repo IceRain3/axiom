@@ -1,0 +1,19 @@
+{
+  "abi": 1,
+  "id": "look_at_constraint",
+  "name": "Look At Constraint (WASM)",
+  "version": "0.1.0",
+  "description": "Unity's Look At Constraint: turns the object's front to its weighted sources, upright or towards an up object, with roll, a rotation offset, Activate and Zero. Adds it from Add Component › Разное.",
+  "module": "plugin.wasm",
+  "role": {
+    "name": "look_at_constraint_section",
+    "revision": 1
+  },
+  "capabilities": [
+    "call:project_session.look_at_constraint",
+    "call:project_session.set_constraint",
+    "call:project_session.add_constraint",
+    "call:project_session.remove_constraint",
+    "call:project_session.activate_constraint"
+  ]
+}

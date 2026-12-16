@@ -165,6 +165,18 @@ fn kind_color(kind: &str) -> Color32 {
         "canvas" => Color32::from_rgb(150, 160, 175),
         "rect_transform" => Color32::from_rgb(120, 190, 240),
         "mesh_filter" | "mesh_renderer" => Color32::from_rgb(150, 190, 235),
+        "aim"
+        | "look_at"
+        | "parent_constraint"
+        | "position_constraint"
+        | "rotation_constraint"
+        | "scale_constraint" => Color32::from_rgb(240, 170, 90),
+        "legacy_animation" => Color32::from_rgb(120, 210, 160),
+        "billboard" | "sprite_shape" | "sprite_mask" => Color32::from_rgb(170, 210, 120),
+        "force_field" | "wind_zone" => Color32::from_rgb(140, 200, 240),
+        "grid" => Color32::from_rgb(170, 180, 200),
+        "volume" => Color32::from_rgb(200, 150, 240),
+        "terrain" => Color32::from_rgb(120, 180, 100),
         "skinned_mesh" => Color32::from_rgb(230, 170, 120),
         "nav_agent" => Color32::from_rgb(110, 170, 255),
         "nav_obstacle" => Color32::from_rgb(240, 130, 110),
@@ -526,6 +538,201 @@ pub(crate) fn paint_icon(painter: &egui::Painter, rect: Rect, kind: &str, visual
                     color.gamma_multiply(0.5 + 0.5 * t),
                 );
             }
+        }
+        "aim" | "look_at" => {
+            // An eye-like target: rings and an arrow into them.
+            let c = Pos2::new(r.right() - r.width() * 0.3, r.center().y);
+            painter.circle_stroke(c, r.width() * 0.22, line);
+            painter.circle_filled(c, r.width() * 0.07, color);
+            let from = Pos2::new(r.left() + r.width() * 0.05, r.center().y);
+            painter.arrow(from, (c - from) * 0.7, line);
+            if kind == "look_at" {
+                painter.circle_stroke(c, r.width() * 0.12, line);
+            }
+        }
+        "parent_constraint"
+        | "position_constraint"
+        | "rotation_constraint"
+        | "scale_constraint" => {
+            // A chain link to a dot (the source), with the kind's mark.
+            let a = Pos2::new(r.left() + r.width() * 0.25, r.bottom() - r.height() * 0.25);
+            let b = Pos2::new(r.right() - r.width() * 0.25, r.top() + r.height() * 0.25);
+            painter.line_segment([a, b], Stroke::new(line.width, color.gamma_multiply(0.7)));
+            painter.circle_filled(b, r.width() * 0.12, color);
+            match kind {
+                "position_constraint" => {
+                    painter.rect_stroke(
+                        Rect::from_center_size(a, Vec2::splat(r.width() * 0.3)),
+                        1.0,
+                        line,
+                        egui::StrokeKind::Middle,
+                    );
+                }
+                "rotation_constraint" => {
+                    painter.circle_stroke(a, r.width() * 0.17, line);
+                }
+                "scale_constraint" => {
+                    painter.rect_filled(
+                        Rect::from_center_size(a, Vec2::splat(r.width() * 0.22)),
+                        1.0,
+                        color,
+                    );
+                    painter.rect_stroke(
+                        Rect::from_center_size(a, Vec2::splat(r.width() * 0.36)),
+                        1.0,
+                        line,
+                        egui::StrokeKind::Middle,
+                    );
+                }
+                _ => {
+                    painter.circle_filled(a, r.width() * 0.12, color.gamma_multiply(0.8));
+                    painter.circle_stroke(a, r.width() * 0.2, line);
+                }
+            }
+        }
+        "legacy_animation" => {
+            // A film strip with a play mark.
+            let strip = r.shrink(size * 0.12);
+            painter.rect_stroke(strip, 2.0, line, egui::StrokeKind::Inside);
+            for k in 0..4 {
+                let x = strip.left() + strip.width() * (0.15 + 0.233 * k as f32);
+                for y in [strip.top() + size * 0.08, strip.bottom() - size * 0.08] {
+                    painter.circle_filled(Pos2::new(x, y), size * 0.03, color);
+                }
+            }
+            let c = strip.center();
+            let w = size * 0.14;
+            painter.add(egui::Shape::convex_polygon(
+                vec![
+                    c + Vec2::new(-w * 0.7, -w),
+                    c + Vec2::new(w, 0.0),
+                    c + Vec2::new(-w * 0.7, w),
+                ],
+                color,
+                Stroke::NONE,
+            ));
+        }
+        "billboard" => {
+            // A tree card on a stick.
+            let card = Rect::from_center_size(
+                r.center() - Vec2::new(0.0, size * 0.08),
+                Vec2::new(r.width() * 0.6, r.height() * 0.6),
+            );
+            painter.rect_stroke(card, 1.5, line, egui::StrokeKind::Inside);
+            painter.circle_filled(
+                card.center() - Vec2::new(0.0, size * 0.05),
+                card.width() * 0.3,
+                color.gamma_multiply(0.7),
+            );
+            painter.line_segment(
+                [card.center_bottom(), Pos2::new(card.center().x, r.bottom())],
+                line,
+            );
+        }
+        "sprite_shape" => {
+            // A filled blob with a thick edge.
+            let c = r.center();
+            let points: Vec<Pos2> = (0..10)
+                .map(|k| {
+                    let angle = k as f32 / 10.0 * std::f32::consts::TAU;
+                    let radius = r.width() * (0.34 + 0.08 * (angle * 3.0).sin());
+                    c + Vec2::new(angle.cos(), angle.sin()) * radius
+                })
+                .collect();
+            painter.add(egui::Shape::convex_polygon(
+                points.clone(),
+                color.gamma_multiply(0.5),
+                Stroke::NONE,
+            ));
+            painter.add(egui::Shape::closed_line(
+                points,
+                Stroke::new(line.width * 1.4, color),
+            ));
+        }
+        "sprite_mask" => {
+            // A dashed frame showing only its inside.
+            let frame = r.shrink(size * 0.14);
+            painter.rect_filled(frame.shrink(size * 0.08), 1.0, color.gamma_multiply(0.45));
+            for k in 0..8 {
+                let t0 = k as f32 / 8.0;
+                let t1 = t0 + 0.06;
+                for (a, b) in [
+                    (frame.left_top(), frame.right_top()),
+                    (frame.right_top(), frame.right_bottom()),
+                    (frame.right_bottom(), frame.left_bottom()),
+                    (frame.left_bottom(), frame.left_top()),
+                ] {
+                    painter.line_segment([a.lerp(b, t0), a.lerp(b, t1)], line);
+                }
+            }
+        }
+        "force_field" => {
+            // Arrows pointing into a sphere.
+            let c = r.center();
+            painter.circle_stroke(
+                c,
+                r.width() * 0.3,
+                Stroke::new(1.0_f32, color.gamma_multiply(0.6)),
+            );
+            for k in 0..4 {
+                let angle = k as f32 / 4.0 * std::f32::consts::TAU + 0.6;
+                let out = c + Vec2::new(angle.cos(), angle.sin()) * r.width() * 0.46;
+                painter.arrow(out, (c - out) * 0.55, line);
+            }
+        }
+        "wind_zone" => {
+            // Three streaks with curled ends.
+            for (k, length) in [0.7_f32, 0.9, 0.6].iter().enumerate() {
+                let y = r.top() + r.height() * (0.25 + 0.25 * k as f32);
+                let start = Pos2::new(r.left() + r.width() * 0.08, y);
+                let end = Pos2::new(start.x + r.width() * length * 0.8, y);
+                painter.line_segment([start, end], line);
+                painter.circle_stroke(end + Vec2::new(0.0, -size * 0.06), size * 0.06, line);
+            }
+        }
+        "grid" => {
+            let frame = r.shrink(size * 0.08);
+            for k in 0..=3 {
+                let t = k as f32 / 3.0;
+                let x = frame.left() + frame.width() * t;
+                let y = frame.top() + frame.height() * t;
+                painter.line_segment(
+                    [Pos2::new(x, frame.top()), Pos2::new(x, frame.bottom())],
+                    Stroke::new(1.0_f32, color),
+                );
+                painter.line_segment(
+                    [Pos2::new(frame.left(), y), Pos2::new(frame.right(), y)],
+                    Stroke::new(1.0_f32, color),
+                );
+            }
+        }
+        "volume" => {
+            // A box glowing in colour.
+            let frame = r.shrink(size * 0.12);
+            painter.rect_filled(frame, 2.0, color.gamma_multiply(0.35));
+            painter.rect_stroke(frame, 2.0, line, egui::StrokeKind::Inside);
+            painter.circle_filled(frame.center(), size * 0.12, color);
+        }
+        "terrain" => {
+            // Hills over a ground line.
+            let base = r.bottom() - r.height() * 0.15;
+            let points: Vec<Pos2> = (0..=12)
+                .map(|k| {
+                    let t = k as f32 / 12.0;
+                    let hill = (t * 7.0).sin() * 0.18 + (t * 3.0).sin() * 0.22 + 0.35;
+                    Pos2::new(r.left() + r.width() * t, base - r.height() * hill)
+                })
+                .collect();
+            let mut fill = points.clone();
+            fill.push(Pos2::new(r.right(), base));
+            fill.push(Pos2::new(r.left(), base));
+            painter.add(egui::Shape::Path(egui::epaint::PathShape {
+                points: fill,
+                closed: true,
+                fill: color.gamma_multiply(0.45),
+                stroke: egui::epaint::PathStroke::NONE,
+            }));
+            painter.add(egui::Shape::line(points, line));
         }
         "mesh_filter" => {
             // A wireframe cube.

@@ -1,0 +1,18 @@
+{
+  "abi": 1,
+  "id": "wind_zone",
+  "name": "Wind Zone (WASM)",
+  "version": "0.1.0",
+  "description": "Unity's Wind Zone: directional or spherical wind on particles with strength, turbulence and pulses. Adds it from Add Component › Разное.",
+  "module": "plugin.wasm",
+  "role": {
+    "name": "wind_zone_section",
+    "revision": 1
+  },
+  "capabilities": [
+    "call:project_session.wind_zone",
+    "call:project_session.set_effect",
+    "call:project_session.add_effect",
+    "call:project_session.remove_effect"
+  ]
+}

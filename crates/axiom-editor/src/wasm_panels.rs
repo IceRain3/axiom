@@ -93,6 +93,21 @@ const SKINNED_RENDERER_TOOL: &str = "skinned_mesh_renderer_section";
 const NAV_AGENT_TOOL: &str = "nav_mesh_agent_section";
 const NAV_OBSTACLE_TOOL: &str = "nav_mesh_obstacle_section";
 const OFF_MESH_LINK_TOOL: &str = "off_mesh_link_section";
+const AIM_TOOL: &str = "aim_constraint_section";
+const LOOK_AT_TOOL: &str = "look_at_constraint_section";
+const PARENT_CONSTRAINT_TOOL: &str = "parent_constraint_section";
+const POSITION_CONSTRAINT_TOOL: &str = "position_constraint_section";
+const ROTATION_CONSTRAINT_TOOL: &str = "rotation_constraint_section";
+const SCALE_CONSTRAINT_TOOL: &str = "scale_constraint_section";
+const ANIMATION_TOOL: &str = "animation_section";
+const BILLBOARD_TOOL: &str = "billboard_renderer_section";
+const SPRITE_SHAPE_TOOL: &str = "sprite_shape_renderer_section";
+const SPRITE_MASK_TOOL: &str = "sprite_mask_section";
+const FORCE_FIELD_TOOL: &str = "particle_system_force_field_section";
+const WIND_ZONE_TOOL: &str = "wind_zone_section";
+const GRID_TOOL: &str = "grid_section";
+const VOLUME_TOOL: &str = "volume_section";
+const TERRAIN_TOOL: &str = "terrain_section";
 const HALO_TOOL: &str = "halo_section";
 const LENS_FLARE_TOOL: &str = "lens_flare_section";
 const LINE_TOOL: &str = "line_renderer_section";
@@ -111,7 +126,7 @@ const ASSET_TOOL: &str = "asset_section";
 const CONSOLE_TOOL: &str = "console_view";
 const CATALOG_TOOL: &str = "object_catalog_view";
 
-pub(crate) const TOOL_ROLES: [ToolRole; 46] = [
+pub(crate) const TOOL_ROLES: [ToolRole; 61] = [
     ToolRole {
         role: HIERARCHY_TOOL,
         title: "Иерархия",
@@ -383,6 +398,111 @@ pub(crate) const TOOL_ROLES: [ToolRole; 46] = [
         title: "Инспектор · Off Mesh Link",
         panel: "section",
         context: "project_session.off_mesh_link",
+        kind: ToolKind::Section,
+    },
+    ToolRole {
+        role: AIM_TOOL,
+        title: "Инспектор · Aim Constraint",
+        panel: "section",
+        context: "project_session.aim_constraint",
+        kind: ToolKind::Section,
+    },
+    ToolRole {
+        role: LOOK_AT_TOOL,
+        title: "Инспектор · Look At Constraint",
+        panel: "section",
+        context: "project_session.look_at_constraint",
+        kind: ToolKind::Section,
+    },
+    ToolRole {
+        role: PARENT_CONSTRAINT_TOOL,
+        title: "Инспектор · Parent Constraint",
+        panel: "section",
+        context: "project_session.parent_constraint",
+        kind: ToolKind::Section,
+    },
+    ToolRole {
+        role: POSITION_CONSTRAINT_TOOL,
+        title: "Инспектор · Position Constraint",
+        panel: "section",
+        context: "project_session.position_constraint",
+        kind: ToolKind::Section,
+    },
+    ToolRole {
+        role: ROTATION_CONSTRAINT_TOOL,
+        title: "Инспектор · Rotation Constraint",
+        panel: "section",
+        context: "project_session.rotation_constraint",
+        kind: ToolKind::Section,
+    },
+    ToolRole {
+        role: SCALE_CONSTRAINT_TOOL,
+        title: "Инспектор · Scale Constraint",
+        panel: "section",
+        context: "project_session.scale_constraint",
+        kind: ToolKind::Section,
+    },
+    ToolRole {
+        role: ANIMATION_TOOL,
+        title: "Инспектор · Animation",
+        panel: "section",
+        context: "project_session.animation",
+        kind: ToolKind::Section,
+    },
+    ToolRole {
+        role: BILLBOARD_TOOL,
+        title: "Инспектор · Billboard Renderer",
+        panel: "section",
+        context: "project_session.billboard_renderer",
+        kind: ToolKind::Section,
+    },
+    ToolRole {
+        role: SPRITE_SHAPE_TOOL,
+        title: "Инспектор · Sprite Shape Renderer",
+        panel: "section",
+        context: "project_session.sprite_shape_renderer",
+        kind: ToolKind::Section,
+    },
+    ToolRole {
+        role: SPRITE_MASK_TOOL,
+        title: "Инспектор · Sprite Mask",
+        panel: "section",
+        context: "project_session.sprite_mask",
+        kind: ToolKind::Section,
+    },
+    ToolRole {
+        role: FORCE_FIELD_TOOL,
+        title: "Инспектор · Particle System Force Field",
+        panel: "section",
+        context: "project_session.particle_system_force_field",
+        kind: ToolKind::Section,
+    },
+    ToolRole {
+        role: WIND_ZONE_TOOL,
+        title: "Инспектор · Wind Zone",
+        panel: "section",
+        context: "project_session.wind_zone",
+        kind: ToolKind::Section,
+    },
+    ToolRole {
+        role: GRID_TOOL,
+        title: "Инспектор · Grid",
+        panel: "section",
+        context: "project_session.grid",
+        kind: ToolKind::Section,
+    },
+    ToolRole {
+        role: VOLUME_TOOL,
+        title: "Инспектор · Volume",
+        panel: "section",
+        context: "project_session.volume",
+        kind: ToolKind::Section,
+    },
+    ToolRole {
+        role: TERRAIN_TOOL,
+        title: "Инспектор · Terrain",
+        panel: "section",
+        context: "project_session.terrain",
         kind: ToolKind::Section,
     },
     ToolRole {
@@ -765,6 +885,11 @@ fn draw_tool(ui: &mut egui::Ui, role: &'static str, subject: Option<u32>) -> boo
         if provider.subject != subject {
             return false;
         }
+        // An object without this component: draw nothing, not even the
+        // spacing an empty widget would add between its neighbours.
+        if matches!(&provider.tree, Ok(Ui::Column { children }) if children.is_empty()) {
+            return true;
+        }
         provider
             .tree
             .clone()
@@ -905,7 +1030,7 @@ fn draw_sections(ui: &mut egui::Ui) {
     }
 }
 
-const SECTIONS: [&str; 41] = [
+const SECTIONS: [&str; 56] = [
     MESH_FILTER_TOOL,
     MESH_RENDERER_TOOL,
     SKINNED_RENDERER_TOOL,
@@ -942,6 +1067,21 @@ const SECTIONS: [&str; 41] = [
     PLAYER_INPUT_TOOL,
     PLAYER_MANAGER_TOOL,
     ANIMATOR_TOOL,
+    AIM_TOOL,
+    LOOK_AT_TOOL,
+    PARENT_CONSTRAINT_TOOL,
+    POSITION_CONSTRAINT_TOOL,
+    ROTATION_CONSTRAINT_TOOL,
+    SCALE_CONSTRAINT_TOOL,
+    ANIMATION_TOOL,
+    BILLBOARD_TOOL,
+    SPRITE_SHAPE_TOOL,
+    SPRITE_MASK_TOOL,
+    FORCE_FIELD_TOOL,
+    WIND_ZONE_TOOL,
+    GRID_TOOL,
+    VOLUME_TOOL,
+    TERRAIN_TOOL,
     COLLIDER_TOOL,
     RIGIDBODY_TOOL,
     SCRIPT_TOOL,
@@ -1059,6 +1199,61 @@ fn section_shared(session: &ProjectSession, role: &str, ids: &[u32]) -> bool {
                 .events
                 .has(id, axiom_project::EventComponentKind::Trigger)
         }),
+        AIM_TOOL => all(&|id| {
+            project
+                .constraints
+                .has(id, axiom_project::ConstraintKind::Aim)
+        }),
+        LOOK_AT_TOOL => all(&|id| {
+            project
+                .constraints
+                .has(id, axiom_project::ConstraintKind::LookAt)
+        }),
+        PARENT_CONSTRAINT_TOOL => all(&|id| {
+            project
+                .constraints
+                .has(id, axiom_project::ConstraintKind::Parent)
+        }),
+        POSITION_CONSTRAINT_TOOL => all(&|id| {
+            project
+                .constraints
+                .has(id, axiom_project::ConstraintKind::Position)
+        }),
+        ROTATION_CONSTRAINT_TOOL => all(&|id| {
+            project
+                .constraints
+                .has(id, axiom_project::ConstraintKind::Rotation)
+        }),
+        SCALE_CONSTRAINT_TOOL => all(&|id| {
+            project
+                .constraints
+                .has(id, axiom_project::ConstraintKind::Scale)
+        }),
+        ANIMATION_TOOL => all(&|id| project.animators.legacy.contains_key(&id)),
+        BILLBOARD_TOOL => all(&|id| {
+            project
+                .effects
+                .has(id, axiom_project::EffectKind::Billboard)
+        }),
+        SPRITE_SHAPE_TOOL => all(&|id| {
+            project
+                .effects
+                .has(id, axiom_project::EffectKind::SpriteShape)
+        }),
+        SPRITE_MASK_TOOL => all(&|id| {
+            project
+                .effects
+                .has(id, axiom_project::EffectKind::SpriteMask)
+        }),
+        FORCE_FIELD_TOOL => all(&|id| {
+            project
+                .effects
+                .has(id, axiom_project::EffectKind::ForceField)
+        }),
+        WIND_ZONE_TOOL => all(&|id| project.effects.has(id, axiom_project::EffectKind::WindZone)),
+        GRID_TOOL => all(&|id| project.effects.has(id, axiom_project::EffectKind::Grid)),
+        VOLUME_TOOL => all(&|id| project.effects.has(id, axiom_project::EffectKind::Volume)),
+        TERRAIN_TOOL => all(&|id| project.effects.has(id, axiom_project::EffectKind::Terrain)),
         HALO_TOOL => all(&|id| project.effects.has(id, axiom_project::EffectKind::Halo)),
         LENS_FLARE_TOOL => all(&|id| {
             project
@@ -4541,6 +4736,243 @@ mod tests {
         );
         assert!(panels.apply(engine));
         assert!(!state(engine).navigation.has(cube, Nav::NavMeshAgent));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn wasm_tools_add_edit_and_remove_miscellaneous_components() {
+        use axiom_project::{ConstraintKind, EffectKind};
+        let Some(source) = std::env::var_os("AXIOM_TEST_PLUGINS") else {
+            eprintln!("skipped: AXIOM_TEST_PLUGINS not set");
+            return;
+        };
+        let source = std::path::PathBuf::from(source);
+        let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let root = std::env::temp_dir().join(format!("axiom-misc-e2e-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("contracts")).unwrap();
+        for entry in std::fs::read_dir(repo.join("contracts")).unwrap() {
+            let path = entry.unwrap().path();
+            std::fs::copy(
+                &path,
+                root.join("contracts").join(path.file_name().unwrap()),
+            )
+            .unwrap();
+        }
+        let ids = [
+            "position_constraint",
+            "rotation_constraint",
+            "scale_constraint",
+            "parent_constraint",
+            "aim_constraint",
+            "look_at_constraint",
+            "animation_legacy",
+            "billboard_renderer",
+            "sprite_shape_renderer",
+            "sprite_mask",
+            "particle_system_force_field",
+            "wind_zone",
+            "grid",
+            "volume",
+            "terrain",
+        ];
+        for id in ids {
+            let plugin = root.join("plugins").join(id);
+            std::fs::create_dir_all(&plugin).unwrap();
+            for file in ["axiom-plugin.json", "plugin.wasm"] {
+                std::fs::copy(source.join(id).join(file), plugin.join(file)).unwrap();
+            }
+            axiom_wasm::approve(&root.join("plugins"), id).unwrap();
+        }
+        let mut app = crate::shell::build_with_wasm_plugins(
+            &root,
+            Vec::new(),
+            Vec::new(),
+            None,
+            Some(&root.join("plugins")),
+        )
+        .unwrap();
+        let engine = app.engine_mut();
+        let session = engine.services_mut().get_mut::<ProjectSession>().unwrap();
+        let add = |session: &mut ProjectSession, kind: &str| {
+            let request = crate::object_catalog::AddRequest {
+                parent: None,
+                generation: session.document_generation(),
+            };
+            let kind = crate::object_catalog::ObjectType::parse(kind).unwrap();
+            session.add_object(request, kind).unwrap()
+        };
+        let turret = add(session, "cube");
+        let target = add(session, "sphere");
+        let ground = add(session, "empty");
+        session
+            .edit_transforms(vec![(
+                target,
+                axiom_scene::Transform {
+                    translation: [4.0, 0.0, 0.0],
+                    ..Default::default()
+                },
+            )])
+            .unwrap();
+        session.select(Some(turret)).unwrap();
+        let mut panels = WasmPanels::default();
+        panels.refresh(engine);
+        let entries: Vec<_> = component_entries()
+            .into_iter()
+            .filter(|(_, _, group)| group == "Разное")
+            .collect();
+        assert_eq!(entries.len(), 15);
+        let run = |title: &str| {
+            let (namespace, entry, _) = entries
+                .iter()
+                .find(|(_, entry, _)| entry.label == title)
+                .unwrap_or_else(|| panic!("{title}"))
+                .clone();
+            run_component_entry(&namespace, &entry);
+        };
+        for title in [
+            "Position Constraint",
+            "Look At Constraint",
+            "Animation",
+            "Billboard Renderer",
+            "Sprite Shape Renderer",
+            "Sprite Mask",
+            "Particle System Force Field",
+            "Wind Zone",
+            "Grid",
+            "Volume",
+        ] {
+            run(title);
+        }
+        assert!(panels.apply(engine));
+        assert_eq!(panels.status, None);
+        let project = |engine: &axiom_core::Engine| {
+            engine
+                .services()
+                .get::<ProjectSession>()
+                .unwrap()
+                .project()
+                .clone()
+        };
+        let current = project(engine);
+        assert!(current.constraints.has(turret, ConstraintKind::Position));
+        assert!(current.animators.legacy.contains_key(&turret));
+        for kind in [
+            EffectKind::Billboard,
+            EffectKind::SpriteShape,
+            EffectKind::Volume,
+            EffectKind::Grid,
+        ] {
+            assert!(current.effects.has(turret, kind), "{kind:?}");
+        }
+        // A source for the Position Constraint, then Activate keeps the pose.
+        panels.refresh(engine);
+        let label = format!("Sphere {target} ({target})");
+        tool_event(
+            POSITION_CONSTRAINT_TOOL,
+            "section",
+            format!("source_add/{turret}"),
+            Value::Null,
+        );
+        tool_event(
+            POSITION_CONSTRAINT_TOOL,
+            "section",
+            format!("source.0/{turret}"),
+            json!(label),
+        );
+        tool_event(
+            POSITION_CONSTRAINT_TOOL,
+            "section",
+            format!("activate/{turret}"),
+            Value::Null,
+        );
+        tool_event(
+            ANIMATION_TOOL,
+            "section",
+            format!("wrap/{turret}"),
+            json!("Туда-обратно"),
+        );
+        tool_event(
+            VOLUME_TOOL,
+            "section",
+            format!("contrast.on/{turret}"),
+            json!(true),
+        );
+        assert!(panels.apply(engine));
+        assert_eq!(panels.status, None);
+        let current = project(engine);
+        let position = &current.constraints.position[&turret];
+        assert_eq!(position.sources[0].object, Some(target));
+        assert!(
+            (position.offset[0] + 4.0).abs() < 1e-4,
+            "{:?}",
+            position.offset
+        );
+        assert_eq!(
+            current.animators.legacy[&turret].wrap,
+            axiom_animation::model::Wrap::PingPong
+        );
+        assert_eq!(current.effects.volumes[&turret].contrast, Some(0.0));
+        // A Terrain on an empty object makes its mesh; editing remakes it.
+        engine
+            .services_mut()
+            .get_mut::<ProjectSession>()
+            .unwrap()
+            .select(Some(ground))
+            .unwrap();
+        run("Terrain");
+        assert!(panels.apply(engine));
+        assert_eq!(panels.status, None);
+        let first = project(engine)
+            .scene
+            .nodes
+            .iter()
+            .find(|node| node.id == ground)
+            .and_then(|node| node.asset.clone())
+            .expect("a terrain mesh");
+        assert!(
+            first.starts_with("Terrains/") && root.join(&first).exists(),
+            "{first}"
+        );
+        panels.refresh(engine);
+        tool_event(
+            TERRAIN_TOOL,
+            "section",
+            format!("resolution/{ground}"),
+            json!(17),
+        );
+        assert!(panels.apply(engine));
+        assert_eq!(panels.status, None);
+        let second = project(engine)
+            .scene
+            .nodes
+            .iter()
+            .find(|node| node.id == ground)
+            .and_then(|node| node.asset.clone())
+            .unwrap();
+        assert_ne!(first, second);
+        assert!(!root.join(&first).exists(), "the old mesh is removed");
+        tool_event(
+            TERRAIN_TOOL,
+            "section",
+            format!("remove/{ground}"),
+            Value::Null,
+        );
+        assert!(panels.apply(engine));
+        assert!(project(engine).empty_nodes.contains(&ground));
+        // A Terrain on a mesh object is refused.
+        engine
+            .services_mut()
+            .get_mut::<ProjectSession>()
+            .unwrap()
+            .select(Some(target))
+            .unwrap();
+        run("Terrain");
+        panels.apply(engine);
+        assert!(panels
+            .status
+            .as_deref()
+            .is_some_and(|text| text.contains("empty object")));
         let _ = std::fs::remove_dir_all(&root);
     }
 

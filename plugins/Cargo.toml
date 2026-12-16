@@ -56,6 +56,21 @@ members = [
     "nav_mesh_agent",
     "nav_mesh_obstacle",
     "off_mesh_link",
+    "position_constraint",
+    "rotation_constraint",
+    "scale_constraint",
+    "parent_constraint",
+    "aim_constraint",
+    "look_at_constraint",
+    "animation_legacy",
+    "billboard_renderer",
+    "sprite_shape_renderer",
+    "sprite_mask",
+    "particle_system_force_field",
+    "wind_zone",
+    "grid",
+    "volume",
+    "terrain",
 ]
 resolver = "2"
 

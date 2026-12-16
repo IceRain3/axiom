@@ -37,6 +37,13 @@ pub struct AnimatorSettings {
     pub looping: bool,
     #[serde(default = "one")]
     pub speed: f32,
+    /// How clips end (a legacy Animation component's wrap mode).
+    #[serde(default, skip_serializing_if = "is_default_wrap")]
+    pub wrap: axiom_animation::model::Wrap,
+}
+
+fn is_default_wrap(wrap: &axiom_animation::model::Wrap) -> bool {
+    *wrap == axiom_animation::model::Wrap::Default
 }
 
 impl Default for AnimatorSettings {
@@ -47,6 +54,7 @@ impl Default for AnimatorSettings {
             play_on_start: true,
             looping: true,
             speed: 1.0,
+            wrap: Default::default(),
         }
     }
 }
@@ -133,6 +141,7 @@ impl Animator {
             speed: self.settings.speed,
             looping: self.settings.looping,
             playing: self.current.is_some(),
+            wrap: self.settings.wrap,
         };
         self.evaluate();
     }
@@ -262,6 +271,7 @@ impl SceneAnimators {
                     speed: 1.0,
                     looping: true,
                     playing: false,
+                    wrap: Default::default(),
                 },
                 pose,
             };

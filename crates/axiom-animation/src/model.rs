@@ -835,6 +835,24 @@ pub struct Clock {
     pub speed: f32,
     pub looping: bool,
     pub playing: bool,
+    /// How a clip ends besides `looping` (Unity's wrap modes).
+    pub wrap: Wrap,
+}
+
+/// What happens at a clip's end (Unity's Animation wrap modes).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Wrap {
+    /// `looping` decides: repeat, or stop at the end.
+    #[default]
+    Default,
+    /// Stop and go back to the first frame.
+    Once,
+    Loop,
+    /// Forwards, backwards, forwards…
+    PingPong,
+    /// Hold the last frame (still playing).
+    ClampForever,
 }
 
 impl Clock {
@@ -845,7 +863,44 @@ impl Clock {
         self.time += seconds * self.speed;
         if duration <= 0.0 {
             self.time = 0.0;
-        } else if self.looping {
+            return;
+        }
+        match self.wrap {
+            Wrap::Default => {}
+            Wrap::Loop => {
+                self.time = self.time.rem_euclid(duration);
+                return;
+            }
+            Wrap::Once => {
+                if self.time >= duration || self.time < 0.0 {
+                    self.time = 0.0;
+                    self.playing = false;
+                }
+                return;
+            }
+            Wrap::PingPong => {
+                // Bounce between the ends: reverse at each.
+                self.time = self.time.clamp(-duration * 1e3, duration * 1e3);
+                for _ in 0..2048 {
+                    if self.time > duration {
+                        self.time = duration * 2.0 - self.time;
+                        self.speed = -self.speed.abs();
+                    } else if self.time < 0.0 {
+                        self.time = -self.time;
+                        self.speed = self.speed.abs();
+                    } else {
+                        break;
+                    }
+                }
+                self.time = self.time.clamp(0.0, duration);
+                return;
+            }
+            Wrap::ClampForever => {
+                self.time = self.time.clamp(0.0, duration);
+                return;
+            }
+        }
+        if self.looping {
             self.time = self.time.rem_euclid(duration);
         } else if self.time >= duration || self.time <= 0.0 {
             self.time = self.time.clamp(0.0, duration);
@@ -1286,6 +1341,7 @@ mod tests {
             speed: 1.0,
             looping: true,
             playing: true,
+            wrap: Wrap::Default,
         };
         clock.advance(2.5, 1.0);
         assert!((clock.time - 0.5).abs() < 1e-5);
@@ -1296,6 +1352,31 @@ mod tests {
         clock.playing = true;
         clock.advance(5.0, 1.0);
         assert!(!clock.playing && clock.time == 0.0);
+        // Wrap modes.
+        let mut clock = Clock {
+            time: 0.0,
+            speed: 1.0,
+            looping: false,
+            playing: true,
+            wrap: Wrap::PingPong,
+        };
+        clock.advance(1.25, 1.0);
+        assert!(
+            (clock.time - 0.75).abs() < 1e-5 && clock.speed < 0.0,
+            "bounced"
+        );
+        clock.advance(1.0, 1.0);
+        assert!(
+            (clock.time - 0.25).abs() < 1e-5 && clock.speed > 0.0,
+            "and back"
+        );
+        clock.wrap = Wrap::Once;
+        clock.advance(2.0, 1.0);
+        assert!(!clock.playing && clock.time == 0.0, "back to the start");
+        clock.wrap = Wrap::ClampForever;
+        clock.playing = true;
+        clock.advance(3.0, 1.0);
+        assert!(clock.playing && clock.time == 1.0, "holds the end");
     }
 
     #[cfg(feature = "skin")]

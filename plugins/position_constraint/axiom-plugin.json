@@ -1,0 +1,19 @@
+{
+  "abi": 1,
+  "id": "position_constraint",
+  "name": "Position Constraint (WASM)",
+  "version": "0.1.0",
+  "description": "Unity's Position Constraint: moves the object to the weighted average of its sources plus an offset, on chosen axes, with Activate and Zero. Adds it from Add Component › Разное.",
+  "module": "plugin.wasm",
+  "role": {
+    "name": "position_constraint_section",
+    "revision": 1
+  },
+  "capabilities": [
+    "call:project_session.position_constraint",
+    "call:project_session.set_constraint",
+    "call:project_session.add_constraint",
+    "call:project_session.remove_constraint",
+    "call:project_session.activate_constraint"
+  ]
+}

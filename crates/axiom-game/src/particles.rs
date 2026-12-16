@@ -194,6 +194,11 @@ impl ParticleSystem {
 
     /// Advance by `dt` seconds (clamped to a quarter second).
     pub fn update(&mut self, dt: f32, emitter: Mat4) {
+        self.update_with(dt, emitter, &ExternalForces::default());
+    }
+
+    /// Like [`ParticleSystem::update`], with Force Fields and Wind Zones.
+    pub fn update_with(&mut self, dt: f32, emitter: Mat4, forces: &ExternalForces) {
         let dt = dt.clamp(0.0, 0.25);
         let settings = self.settings;
         // Local-space particles move with the emitter.
@@ -208,9 +213,13 @@ impl ParticleSystem {
         }
         self.emitter = Some(emitter);
         let gravity = Vec3::Y * (axiom_physics::GRAVITY * settings.gravity);
+        let pushed = !forces.is_empty();
         self.particles.retain_mut(|particle| {
             particle.age += dt;
             particle.velocity += gravity * dt;
+            if pushed {
+                particle.velocity += forces.at(particle.position, particle.velocity) * dt;
+            }
             particle.position += particle.velocity * dt;
             particle.age < settings.lifetime
         });
@@ -275,17 +284,62 @@ impl ParticleSystem {
     }
 }
 
+/// Force Fields and Wind Zones acting on particles this frame.
+#[derive(Debug, Clone, Default)]
+pub struct ExternalForces {
+    /// (world, world → field, settings).
+    pub fields: Vec<(Mat4, Mat4, crate::effects::ForceFieldSettings)>,
+    pub winds: Vec<(Mat4, crate::effects::WindZoneSettings)>,
+    /// Seconds, for gusts and pulses.
+    pub time: f32,
+}
+
+impl ExternalForces {
+    pub fn is_empty(&self) -> bool {
+        self.fields.is_empty() && self.winds.is_empty()
+    }
+
+    /// Acceleration on a particle at `position` moving at `velocity`.
+    pub fn at(&self, position: Vec3, velocity: Vec3) -> Vec3 {
+        let mut total = Vec3::ZERO;
+        for (world, inverse, settings) in &self.fields {
+            let local = inverse.transform_point3(position);
+            let local_velocity = inverse.transform_vector3(velocity);
+            if let Some(force) = settings.force(local, local_velocity) {
+                total += world.transform_vector3(force);
+            }
+        }
+        for (world, settings) in &self.winds {
+            if let Some(force) = settings.force(*world, position, self.time) {
+                total += force;
+            }
+        }
+        if total.is_finite() {
+            total.clamp_length_max(10_000.0)
+        } else {
+            Vec3::ZERO
+        }
+    }
+}
+
 /// The Particle Systems of one scene, keyed by object id. Hosts (the
 /// editor's views and the player) keep one, `sync` it with the authored
 /// components, advance it with emitter matrices and draw its instances.
 #[derive(Default, Clone)]
 pub struct SceneParticles {
     systems: BTreeMap<u32, ParticleSystem>,
+    /// Forces applied in the next updates.
+    forces: ExternalForces,
     /// Game reset epoch the systems belong to.
     epoch: Option<u64>,
 }
 
 impl SceneParticles {
+    /// Force Fields and Wind Zones for the next updates.
+    pub fn set_forces(&mut self, forces: ExternalForces) {
+        self.forces = forces;
+    }
+
     /// Add new systems, restart changed ones and drop removed ones.
     pub fn sync(&mut self, components: &BTreeMap<u32, ParticleSettings>) -> Result<()> {
         if components.len() > MAX_SYSTEMS {
@@ -369,15 +423,16 @@ impl SceneParticles {
         mut emitter: impl FnMut(u32) -> Option<Mat4>,
         filter: impl Fn(u32) -> bool,
     ) {
+        let forces = &self.forces;
         for (&id, system) in &mut self.systems {
             if !filter(id) {
                 continue;
             }
             match (emitter(id), system.emitter) {
-                (Some(matrix), _) => system.update(dt, matrix),
+                (Some(matrix), _) => system.update_with(dt, matrix, forces),
                 (None, Some(last)) => {
                     system.emitting = false;
-                    system.update(dt, last);
+                    system.update_with(dt, last, forces);
                 }
                 (None, None) => {}
             }

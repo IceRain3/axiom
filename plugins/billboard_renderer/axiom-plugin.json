@@ -1,0 +1,18 @@
+{
+  "abi": 1,
+  "id": "billboard_renderer",
+  "name": "Billboard Renderer (WASM)",
+  "version": "0.1.0",
+  "description": "Unity's Billboard Renderer: an image that always turns to the camera (upright or fully), with colour, size, bottom pivot and blending. Adds it from Add Component › Разное.",
+  "module": "plugin.wasm",
+  "role": {
+    "name": "billboard_renderer_section",
+    "revision": 1
+  },
+  "capabilities": [
+    "call:project_session.billboard_renderer",
+    "call:project_session.set_effect",
+    "call:project_session.add_effect",
+    "call:project_session.remove_effect"
+  ]
+}

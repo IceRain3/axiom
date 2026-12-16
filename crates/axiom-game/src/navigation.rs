@@ -416,7 +416,7 @@ impl NavComponents {
 // ------------------------------------------------------------- geometry
 
 /// Static scene geometry the floors are baked from.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum NavSolid {
     /// An oriented box: centre and the three half-axes (each a vector as
     /// long as the half-size along it).
@@ -427,6 +427,14 @@ pub enum NavSolid {
     Sphere {
         center: Vec3,
         radius: f32,
+    },
+    /// A terrain: `n`×`n` local heights over `size` (x, z) from the local
+    /// origin, placed by `world` (translation, scale, turn about Y).
+    Heightfield {
+        world: Mat4,
+        size: [f32; 2],
+        n: usize,
+        heights: std::sync::Arc<Vec<f32>>,
     },
 }
 
@@ -460,6 +468,19 @@ impl NavSolid {
                     && radius.is_finite()
                     && (0.0..1e4).contains(radius)
             }
+            Self::Heightfield {
+                world,
+                size,
+                n,
+                heights,
+            } => {
+                world.is_finite()
+                    && world.inverse().is_finite()
+                    && *n >= 2
+                    && heights.len() == n * n
+                    && heights.iter().all(|h| h.is_finite())
+                    && size.iter().all(|s| (0.01..1e4).contains(s))
+            }
         }
     }
 
@@ -477,6 +498,21 @@ impl NavSolid {
             Self::Sphere { center, radius } => {
                 let middle = Vec2::new(center.x, center.z);
                 (middle - Vec2::splat(*radius), middle + Vec2::splat(*radius))
+            }
+            Self::Heightfield { world, size, .. } => {
+                let mut low = Vec2::splat(f32::INFINITY);
+                let mut high = Vec2::splat(f32::NEG_INFINITY);
+                for (x, z) in [
+                    (0.0, 0.0),
+                    (size[0], 0.0),
+                    (0.0, size[1]),
+                    (size[0], size[1]),
+                ] {
+                    let point = world.transform_point3(Vec3::new(x, 0.0, z));
+                    low = low.min(Vec2::new(point.x, point.z));
+                    high = high.max(Vec2::new(point.x, point.z));
+                }
+                (low, high)
             }
         }
     }
@@ -520,6 +556,42 @@ impl NavSolid {
                     let h = (r - d).sqrt();
                     (center.y - h, center.y + h, h / radius.max(1e-6))
                 })
+            }
+            Self::Heightfield {
+                world,
+                size,
+                n,
+                heights,
+            } => {
+                let inverse = world.inverse();
+                let local = inverse.transform_point3(Vec3::new(x, 0.0, z));
+                let (u, v) = (local.x / size[0], local.z / size[1]);
+                if !(0.0..=1.0).contains(&u) || !(0.0..=1.0).contains(&v) {
+                    return None;
+                }
+                let n = *n;
+                let last = (n - 1) as f32;
+                let at = |i: usize, j: usize| heights[j.min(n - 1) * n + i.min(n - 1)];
+                let (fx, fz) = (u * last, v * last);
+                let (i, j) = (fx.floor() as usize, fz.floor() as usize);
+                let (tx, tz) = (fx - i as f32, fz - j as f32);
+                let top = at(i, j) * (1.0 - tx) + at(i + 1, j) * tx;
+                let bottom = at(i, j + 1) * (1.0 - tx) + at(i + 1, j + 1) * tx;
+                let height = top * (1.0 - tz) + bottom * tz;
+                let dx = (at(i + 1, j) - at(i, j)) / (size[0] / last);
+                let dz = (at(i, j + 1) - at(i, j)) / (size[1] / last);
+                let normal = inverse
+                    .transpose()
+                    .transform_vector3(Vec3::new(-dx, 1.0, -dz))
+                    .normalize_or_zero();
+                let surface = world
+                    .transform_point3(Vec3::new(local.x, height, local.z))
+                    .y;
+                let lowest = heights.iter().copied().fold(f32::INFINITY, f32::min);
+                let floor = world
+                    .transform_point3(Vec3::new(local.x, lowest - 1.0, local.z))
+                    .y;
+                Some((floor.min(surface - 0.1), surface, normal.y))
             }
         }
     }
@@ -1826,7 +1898,7 @@ mod tests {
             ],
         };
         let steep = NavMesh::bake(
-            &[ramp],
+            std::slice::from_ref(&ramp),
             BakeSettings {
                 max_slope: 40.0,
                 ..Default::default()
@@ -1846,11 +1918,32 @@ mod tests {
     }
 
     #[test]
+    fn terrains_are_walked_on_their_slopes() {
+        // A 10×10 m terrain rising 2 m along x, placed at (-5, 0, -5).
+        let n = 11;
+        let heights: Vec<f32> = (0..n * n).map(|k| (k % n) as f32 * 0.2).collect();
+        let terrain = NavSolid::Heightfield {
+            world: Mat4::from_translation(Vec3::new(-5.0, 0.0, -5.0)),
+            size: [10.0, 10.0],
+            n,
+            heights: std::sync::Arc::new(heights),
+        };
+        let mesh = NavMesh::bake(&[terrain], BakeSettings::default());
+        let node = mesh.nearest(Vec3::new(0.0, 1.0, 0.0), 0.5, &[]).unwrap();
+        assert!(
+            (mesh.position(node).y - 1.0).abs() < 0.1,
+            "{}",
+            mesh.position(node)
+        );
+        assert!(mesh.walkable_count() > 500);
+    }
+
+    #[test]
     fn paths_go_around_walls_and_through_links() {
         // Two rooms split by a wall with a gap at z > 3.
         let ground = floor(Vec3::new(0.0, -0.5, 0.0), Vec3::new(6.0, 0.5, 6.0));
         let wall = floor(Vec3::new(0.0, 1.0, -1.0), Vec3::new(0.25, 1.0, 5.0));
-        let mesh = NavMesh::bake(&[ground, wall], BakeSettings::default());
+        let mesh = NavMesh::bake(&[ground.clone(), wall], BakeSettings::default());
         let path = mesh
             .path(
                 Vec3::new(-3.0, 0.0, -3.0),
@@ -1949,7 +2042,7 @@ mod tests {
                 ..Default::default()
             },
         );
-        let mut runtime = NavRuntime::new(&components, &[ground, platform]);
+        let mut runtime = NavRuntime::new(&components, &[ground.clone(), platform]);
         let world = world_of(BTreeMap::from([
             (1, Vec3::new(-3.0, 0.0, 0.0)),
             (6, Vec3::new(5.0, 0.0, 0.0)),

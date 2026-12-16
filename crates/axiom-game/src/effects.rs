@@ -432,6 +432,786 @@ impl VisualEffectSettings {
     }
 }
 
+/// Limits of the miscellaneous components.
+pub const MAX_BILLBOARDS: usize = 256;
+pub const MAX_SPRITE_SHAPES: usize = 128;
+/// Sprite Masks one view applies (the shader's limit).
+pub const MAX_SPRITE_MASKS: usize = 8;
+pub const MAX_FORCE_FIELDS: usize = 16;
+pub const MAX_WIND_ZONES: usize = 16;
+pub const MAX_GRIDS: usize = 64;
+pub const MAX_VOLUMES: usize = 32;
+pub const MAX_TERRAINS: usize = 8;
+/// Points of one Sprite Shape.
+pub const MAX_SHAPE_POINTS: usize = 128;
+
+fn image_path_ok(path: &str) -> bool {
+    path.is_empty()
+        || (path.len() <= 512
+            && !path.starts_with(['/', '\\'])
+            && !path.contains(':')
+            && !path.split(['/', '\\']).any(|part| part == ".."))
+}
+
+/// How a billboard turns to the camera.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BillboardMode {
+    /// Turns about the vertical only (trees, signs).
+    #[default]
+    Upright,
+    /// Faces the camera fully.
+    Facing,
+}
+
+/// A camera-facing image (Unity's Billboard Renderer).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct BillboardSettings {
+    /// Image under the asset root (empty: a plain quad).
+    pub texture: String,
+    pub color: [f32; 4],
+    /// Width and height, metres.
+    pub size: [f32; 2],
+    pub mode: BillboardMode,
+    /// The object's origin at the image's bottom edge (else its centre).
+    pub bottom_pivot: bool,
+    pub blend: Blend,
+}
+
+impl Default for BillboardSettings {
+    fn default() -> Self {
+        Self {
+            texture: String::new(),
+            color: [1.0; 4],
+            size: [1.0, 1.0],
+            mode: BillboardMode::Upright,
+            bottom_pivot: true,
+            blend: Blend::Alpha,
+        }
+    }
+}
+
+impl BillboardSettings {
+    pub fn validate(&self) -> Result<()> {
+        check(
+            image_path_ok(&self.texture)
+                && color_ok(&self.color)
+                && self.size.iter().all(|v| (0.0..=1000.0).contains(v)),
+            "Billboard Renderer",
+        )
+    }
+}
+
+/// How a sprite renderer shows through Sprite Masks.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MaskInteraction {
+    #[default]
+    None,
+    VisibleInsideMask,
+    VisibleOutsideMask,
+}
+
+/// A 2D shape along a spline in the object's XY plane, filled and edged
+/// (Unity's Sprite Shape Renderer with its profile's fill and edge).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SpriteShapeSettings {
+    pub points: Vec<[f32; 2]>,
+    pub closed: bool,
+    /// Round the corners (Catmull-Rom through the points).
+    pub smooth: bool,
+    pub fill: bool,
+    pub fill_color: [f32; 4],
+    /// Fill image (empty: plain colour), repeated every `tiling` metres.
+    pub fill_texture: String,
+    pub tiling: f32,
+    pub edge_color: [f32; 4],
+    /// Edge width, metres (0: no edge).
+    pub edge_width: f32,
+    pub mask_interaction: MaskInteraction,
+}
+
+impl Default for SpriteShapeSettings {
+    fn default() -> Self {
+        Self {
+            points: vec![[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]],
+            closed: true,
+            smooth: false,
+            fill: true,
+            fill_color: [0.45, 0.7, 0.35, 1.0],
+            fill_texture: String::new(),
+            tiling: 1.0,
+            edge_color: [0.25, 0.18, 0.1, 1.0],
+            edge_width: 0.15,
+            mask_interaction: MaskInteraction::None,
+        }
+    }
+}
+
+impl SpriteShapeSettings {
+    pub fn validate(&self) -> Result<()> {
+        check(
+            (2..=MAX_SHAPE_POINTS).contains(&self.points.len())
+                && self
+                    .points
+                    .iter()
+                    .all(|point| finite(point) && point.iter().all(|v| v.abs() <= 1e4))
+                && color_ok(&self.fill_color)
+                && color_ok(&self.edge_color)
+                && image_path_ok(&self.fill_texture)
+                && (0.01..=1000.0).contains(&self.tiling)
+                && (0.0..=100.0).contains(&self.edge_width),
+            "Sprite Shape Renderer",
+        )
+    }
+
+    /// The outline in the object's space (smoothed when asked).
+    pub fn outline(&self) -> Vec<glam::Vec2> {
+        let points: Vec<glam::Vec2> = self.points.iter().map(|p| glam::Vec2::from(*p)).collect();
+        if !self.smooth || points.len() < 3 {
+            return points;
+        }
+        let count = points.len();
+        let at = |index: isize| -> glam::Vec2 {
+            if self.closed {
+                points[index.rem_euclid(count as isize) as usize]
+            } else {
+                points[index.clamp(0, count as isize - 1) as usize]
+            }
+        };
+        let segments = if self.closed { count } else { count - 1 };
+        let mut out = Vec::with_capacity(segments * 8 + 1);
+        for segment in 0..segments as isize {
+            let (p0, p1, p2, p3) = (
+                at(segment - 1),
+                at(segment),
+                at(segment + 1),
+                at(segment + 2),
+            );
+            for step in 0..8 {
+                let t = step as f32 / 8.0;
+                let (t2, t3) = (t * t, t * t * t);
+                out.push(
+                    0.5 * ((2.0 * p1)
+                        + (-p0 + p2) * t
+                        + (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * t2
+                        + (-p0 + 3.0 * p1 - 3.0 * p2 + p3) * t3),
+                );
+            }
+        }
+        if !self.closed {
+            out.push(points[count - 1]);
+        }
+        out
+    }
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MaskShape {
+    #[default]
+    Rectangle,
+    Ellipse,
+}
+
+/// Where sprite renderers show (Unity's Sprite Mask): a rectangle or an
+/// ellipse in the object's XY plane.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SpriteMaskSettings {
+    pub shape: MaskShape,
+    pub size: [f32; 2],
+}
+
+impl Default for SpriteMaskSettings {
+    fn default() -> Self {
+        Self {
+            shape: MaskShape::Rectangle,
+            size: [2.0, 2.0],
+        }
+    }
+}
+
+impl SpriteMaskSettings {
+    pub fn validate(&self) -> Result<()> {
+        check(
+            self.size.iter().all(|v| (0.001..=10_000.0).contains(v)),
+            "Sprite Mask",
+        )
+    }
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FieldShape {
+    #[default]
+    Sphere,
+    Hemisphere,
+    Cylinder,
+    Box,
+}
+
+/// Forces on the particles inside a volume (Unity's Particle System Force
+/// Field): along a direction, towards the centre, around the axis, drag.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ForceFieldSettings {
+    pub shape: FieldShape,
+    /// Inner and outer radius (box: half-size), metres; cylinder length.
+    pub start_range: f32,
+    pub end_range: f32,
+    pub length: f32,
+    /// Acceleration along the object's axes, m/s².
+    pub direction: [f32; 3],
+    /// Pull towards the centre (negative pushes), m/s².
+    pub gravity: f32,
+    /// 0: pull from the centre … 1: pull to the outer edge.
+    pub gravity_focus: f32,
+    /// Spin around the object's Y axis, rad/s, and the pull keeping
+    /// particles on the circle.
+    pub rotation_speed: f32,
+    pub rotation_attraction: f32,
+    /// Slows particles, per second.
+    pub drag: f32,
+}
+
+impl Default for ForceFieldSettings {
+    fn default() -> Self {
+        Self {
+            shape: FieldShape::Sphere,
+            start_range: 0.0,
+            end_range: 5.0,
+            length: 5.0,
+            direction: [0.0; 3],
+            gravity: 2.0,
+            gravity_focus: 0.0,
+            rotation_speed: 0.0,
+            rotation_attraction: 0.5,
+            drag: 0.0,
+        }
+    }
+}
+
+impl ForceFieldSettings {
+    pub fn validate(&self) -> Result<()> {
+        check(
+            (0.0..=10_000.0).contains(&self.start_range)
+                && (0.0..=10_000.0).contains(&self.end_range)
+                && self.start_range <= self.end_range
+                && (0.0..=10_000.0).contains(&self.length)
+                && finite(&self.direction)
+                && self.direction.iter().all(|v| v.abs() <= 1000.0)
+                && (-1000.0..=1000.0).contains(&self.gravity)
+                && (0.0..=1.0).contains(&self.gravity_focus)
+                && (-100.0..=100.0).contains(&self.rotation_speed)
+                && (0.0..=1.0).contains(&self.rotation_attraction)
+                && (0.0..=100.0).contains(&self.drag),
+            "Particle System Force Field",
+        )
+    }
+
+    /// Whether `local` (in the field's space) is inside, and how far
+    /// between the start and end range (0..1).
+    pub fn inside(&self, local: Vec3) -> Option<f32> {
+        let (distance, inside) = match self.shape {
+            FieldShape::Sphere => (local.length(), true),
+            FieldShape::Hemisphere => (local.length(), local.y >= 0.0),
+            FieldShape::Cylinder => (
+                glam::Vec2::new(local.x, local.z).length(),
+                local.y.abs() <= self.length * 0.5,
+            ),
+            FieldShape::Box => (local.abs().max_element(), true),
+        };
+        (inside && distance <= self.end_range && distance >= self.start_range).then(|| {
+            let span = (self.end_range - self.start_range).max(1e-4);
+            (distance - self.start_range) / span
+        })
+    }
+
+    /// Acceleration on a particle at `local` (field space) moving at
+    /// `velocity` (field space): None outside.
+    pub fn force(&self, local: Vec3, velocity: Vec3) -> Option<Vec3> {
+        let along = self.inside(local)?;
+        let mut force = Vec3::from_array(self.direction);
+        let toward = -local.normalize_or_zero();
+        // Focus 0 pulls towards the centre; 1 towards the outer edge.
+        let focus_radius = self.gravity_focus * self.end_range;
+        let sign = if local.length() > focus_radius {
+            1.0
+        } else {
+            -1.0
+        };
+        force += toward * self.gravity * sign;
+        if self.rotation_speed != 0.0 {
+            let radial = glam::Vec2::new(local.x, local.z);
+            let tangent = Vec3::new(-radial.y, 0.0, radial.x);
+            let target = tangent * self.rotation_speed;
+            let current = Vec3::new(velocity.x, 0.0, velocity.z);
+            force += (target - current) * self.rotation_attraction * 4.0;
+        }
+        force -= velocity * self.drag;
+        let _ = along;
+        Some(force)
+    }
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WindMode {
+    /// Blows along the object's +Z everywhere.
+    #[default]
+    Directional,
+    /// Blows outwards from the object within its radius.
+    Spherical,
+}
+
+/// Wind on particles (Unity's Wind Zone; trees are not supported).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct WindZoneSettings {
+    pub mode: WindMode,
+    pub radius: f32,
+    /// Strength, m/s² on particles.
+    pub main: f32,
+    /// Random gusting.
+    pub turbulence: f32,
+    pub pulse_magnitude: f32,
+    /// Pulses per second.
+    pub pulse_frequency: f32,
+}
+
+impl Default for WindZoneSettings {
+    fn default() -> Self {
+        Self {
+            mode: WindMode::Directional,
+            radius: 20.0,
+            main: 1.0,
+            turbulence: 1.0,
+            pulse_magnitude: 0.5,
+            pulse_frequency: 0.01,
+        }
+    }
+}
+
+impl WindZoneSettings {
+    pub fn validate(&self) -> Result<()> {
+        check(
+            (0.0..=100_000.0).contains(&self.radius)
+                && (-1000.0..=1000.0).contains(&self.main)
+                && (0.0..=1000.0).contains(&self.turbulence)
+                && (0.0..=1000.0).contains(&self.pulse_magnitude)
+                && (0.0..=100.0).contains(&self.pulse_frequency),
+            "Wind Zone",
+        )
+    }
+
+    /// Wind acceleration at `position` (world) and `time` for the zone at
+    /// `world` (None outside a spherical zone).
+    pub fn force(&self, world: Mat4, position: Vec3, time: f32) -> Option<Vec3> {
+        let center = world.w_axis.truncate();
+        let direction = match self.mode {
+            WindMode::Directional => world.z_axis.truncate().normalize_or_zero(),
+            WindMode::Spherical => {
+                let offset = position - center;
+                let distance = offset.length();
+                if distance > self.radius {
+                    return None;
+                }
+                offset.normalize_or_zero() * (1.0 - distance / self.radius.max(1e-4))
+            }
+        };
+        let pulse = 1.0
+            + self.pulse_magnitude * (time * self.pulse_frequency * std::f32::consts::TAU).sin();
+        // Cheap smooth noise from the position and time.
+        let p = position * 0.35 + Vec3::splat(time * 1.3);
+        let gust = Vec3::new(
+            (p.y * 1.7 + p.z).sin(),
+            (p.z * 1.3 + p.x).sin() * 0.3,
+            (p.x * 1.9 + p.y).sin(),
+        ) * self.turbulence;
+        Some(direction * self.main * pulse + gust)
+    }
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CellLayout {
+    #[default]
+    Rectangle,
+    Hexagon,
+    Isometric,
+}
+
+/// Axis order of cells (Unity's Cell Swizzle).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CellSwizzle {
+    #[default]
+    Xyz,
+    Xzy,
+    Yxz,
+    Yzx,
+    Zxy,
+    Zyx,
+}
+
+/// A layout of cells for placing things (Unity's Grid).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct GridSettings {
+    pub cell_size: [f32; 3],
+    pub cell_gap: [f32; 3],
+    pub layout: CellLayout,
+    pub swizzle: CellSwizzle,
+}
+
+impl Default for GridSettings {
+    fn default() -> Self {
+        Self {
+            cell_size: [1.0, 1.0, 0.0],
+            cell_gap: [0.0; 3],
+            layout: CellLayout::Rectangle,
+            swizzle: CellSwizzle::Xyz,
+        }
+    }
+}
+
+impl GridSettings {
+    pub fn validate(&self) -> Result<()> {
+        check(
+            self.cell_size.iter().all(|v| (0.0..=10_000.0).contains(v))
+                && self.cell_size[0] > 0.0
+                && self.cell_size[1] > 0.0
+                && self
+                    .cell_gap
+                    .iter()
+                    .all(|v| (-10_000.0..=10_000.0).contains(v)),
+            "Grid",
+        )
+    }
+
+    fn swizzle(&self, v: Vec3) -> Vec3 {
+        match self.swizzle {
+            CellSwizzle::Xyz => v,
+            CellSwizzle::Xzy => Vec3::new(v.x, v.z, v.y),
+            CellSwizzle::Yxz => Vec3::new(v.y, v.x, v.z),
+            CellSwizzle::Yzx => Vec3::new(v.y, v.z, v.x),
+            CellSwizzle::Zxy => Vec3::new(v.z, v.x, v.y),
+            CellSwizzle::Zyx => Vec3::new(v.z, v.y, v.x),
+        }
+    }
+
+    /// The local centre of cell `cell` (Unity's GetCellCenterLocal).
+    pub fn cell_center(&self, cell: [i32; 3]) -> Vec3 {
+        let size = Vec3::from_array(self.cell_size);
+        let step = size + Vec3::from_array(self.cell_gap);
+        let [x, y, z] = cell.map(|v| v as f32);
+        let local = match self.layout {
+            CellLayout::Rectangle => Vec3::new(x * step.x, y * step.y, z * step.z) + size * 0.5,
+            CellLayout::Hexagon => {
+                // Pointy-top rows, odd rows shifted by half a cell.
+                let shift = if cell[1].rem_euclid(2) == 1 { 0.5 } else { 0.0 };
+                Vec3::new((x + shift) * step.x, y * step.y * 0.75, z * step.z)
+            }
+            CellLayout::Isometric => {
+                Vec3::new((x - y) * step.x * 0.5, (x + y) * step.y * 0.5, z * step.z)
+            }
+        };
+        self.swizzle(local)
+    }
+
+    /// The cell holding local point `local` (Unity's LocalToCell).
+    pub fn cell_of(&self, local: Vec3) -> [i32; 3] {
+        // Search near a first guess: exact for rectangles, nearest centre
+        // for the other layouts.
+        let size = Vec3::from_array(self.cell_size).max(Vec3::splat(1e-4));
+        let step = size + Vec3::from_array(self.cell_gap);
+        let unswizzled = match self.swizzle {
+            CellSwizzle::Xyz => local,
+            CellSwizzle::Xzy => Vec3::new(local.x, local.z, local.y),
+            CellSwizzle::Yxz => Vec3::new(local.y, local.x, local.z),
+            CellSwizzle::Yzx => Vec3::new(local.z, local.x, local.y),
+            CellSwizzle::Zxy => Vec3::new(local.y, local.z, local.x),
+            CellSwizzle::Zyx => Vec3::new(local.z, local.y, local.x),
+        };
+        let guess = (unswizzled / step.max(Vec3::splat(1e-4))).floor();
+        let mut best = (
+            [guess.x as i32, guess.y as i32, guess.z as i32],
+            f32::INFINITY,
+        );
+        for dy in -2..=2 {
+            for dx in -2..=2 {
+                let cell = [guess.x as i32 + dx, guess.y as i32 + dy, guess.z as i32];
+                let distance = self.cell_center(cell).distance(local);
+                if distance < best.1 {
+                    best = (cell, distance);
+                }
+            }
+        }
+        best.0
+    }
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VolumeShape {
+    #[default]
+    Box,
+    Sphere,
+}
+
+/// Post-processing overrides near or everywhere (Unity's Volume with a
+/// profile of overrides). Unset overrides keep the scene's values.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct VolumeSettings {
+    /// Everywhere, or inside its shape (plus the blend distance).
+    pub global: bool,
+    pub shape: VolumeShape,
+    /// Box size and sphere radius in the object's space.
+    pub size: [f32; 3],
+    pub radius: f32,
+    pub blend_distance: f32,
+    pub weight: f32,
+    /// Higher priorities apply over lower ones.
+    pub priority: f32,
+    pub exposure_ev: Option<f32>,
+    pub bloom_threshold: Option<f32>,
+    pub bloom_strength: Option<f32>,
+    /// 0 grey … 1 unchanged … 2 vivid.
+    pub saturation: Option<f32>,
+    pub contrast: Option<f32>,
+    /// Multiplies the image.
+    pub color_filter: Option<[f32; 3]>,
+    /// Darkens the corners, 0..1.
+    pub vignette: Option<f32>,
+}
+
+impl Default for VolumeSettings {
+    fn default() -> Self {
+        Self {
+            global: true,
+            shape: VolumeShape::Box,
+            size: [10.0; 3],
+            radius: 5.0,
+            blend_distance: 0.0,
+            weight: 1.0,
+            priority: 0.0,
+            exposure_ev: None,
+            bloom_threshold: None,
+            bloom_strength: None,
+            saturation: Some(1.2),
+            contrast: None,
+            color_filter: None,
+            vignette: Some(0.25),
+        }
+    }
+}
+
+impl VolumeSettings {
+    pub fn validate(&self) -> Result<()> {
+        let within = |value: Option<f32>, min: f32, max: f32| {
+            value.is_none_or(|value| (min..=max).contains(&value))
+        };
+        check(
+            self.size.iter().all(|v| (0.0..=100_000.0).contains(v))
+                && (0.0..=100_000.0).contains(&self.radius)
+                && (0.0..=100_000.0).contains(&self.blend_distance)
+                && (0.0..=1.0).contains(&self.weight)
+                && (-10_000.0..=10_000.0).contains(&self.priority)
+                && within(self.exposure_ev, -4.0, 4.0)
+                && within(self.bloom_threshold, 0.1, 16.0)
+                && within(self.bloom_strength, 0.0, 2.0)
+                && within(self.saturation, 0.0, 2.0)
+                && within(self.contrast, 0.0, 2.0)
+                && self.color_filter.is_none_or(|color| color_ok(&color))
+                && within(self.vignette, 0.0, 1.0),
+            "Volume",
+        )
+    }
+
+    /// How much the volume at `world` applies to a camera at `eye`
+    /// (0 outside … its weight inside).
+    pub fn influence(&self, world: Mat4, eye: Vec3) -> f32 {
+        if self.global {
+            return self.weight;
+        }
+        let inverse = world.inverse();
+        if !inverse.is_finite() {
+            return 0.0;
+        }
+        let (scale, _, _) = world.to_scale_rotation_translation();
+        let local = inverse.transform_point3(eye);
+        // Distance outside the shape, in metres (approximately, by the
+        // object's largest scale).
+        let unit = scale.abs().max_element().max(1e-4);
+        let outside = match self.shape {
+            VolumeShape::Box => {
+                let half = Vec3::from_array(self.size) * 0.5;
+                (local.abs() - half).max(Vec3::ZERO).length() * unit
+            }
+            VolumeShape::Sphere => (local.length() - self.radius).max(0.0) * unit,
+        };
+        if outside <= 0.0 {
+            self.weight
+        } else if self.blend_distance > 0.0 && outside < self.blend_distance {
+            self.weight * (1.0 - outside / self.blend_distance)
+        } else {
+            0.0
+        }
+    }
+}
+
+/// Where a terrain's heights come from.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TerrainSource {
+    /// Hills from layered noise.
+    #[default]
+    Noise,
+    /// A grey image: black low, white high.
+    Heightmap,
+    Flat,
+}
+
+/// A heightfield ground (Unity's Terrain). The editor generates its mesh
+/// (the object's mesh) from these settings.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TerrainSettings {
+    /// Width (x), height (y) and length (z), metres.
+    pub size: [f32; 3],
+    /// Heights per side (9..129).
+    pub resolution: u32,
+    pub source: TerrainSource,
+    pub seed: u32,
+    /// Hills per side.
+    pub frequency: f32,
+    pub octaves: u32,
+    pub heightmap: String,
+    pub color: [f32; 3],
+    /// Ground image (empty: plain colour), repeated `tiling` times.
+    pub texture: String,
+    pub tiling: f32,
+}
+
+impl Default for TerrainSettings {
+    fn default() -> Self {
+        Self {
+            size: [50.0, 6.0, 50.0],
+            resolution: 65,
+            source: TerrainSource::Noise,
+            seed: 1,
+            frequency: 3.0,
+            octaves: 4,
+            heightmap: String::new(),
+            color: [0.42, 0.55, 0.3],
+            texture: String::new(),
+            tiling: 10.0,
+        }
+    }
+}
+
+impl TerrainSettings {
+    pub fn validate(&self) -> Result<()> {
+        check(
+            self.size.iter().all(|v| (0.0..=10_000.0).contains(v))
+                && self.size[0] >= 1.0
+                && self.size[2] >= 1.0
+                && (9..=129).contains(&self.resolution)
+                && (0.01..=100.0).contains(&self.frequency)
+                && (1..=8).contains(&self.octaves)
+                && image_path_ok(&self.heightmap)
+                && image_path_ok(&self.texture)
+                && color_ok(&self.color)
+                && (0.01..=1000.0).contains(&self.tiling),
+            "Terrain",
+        )
+    }
+
+    /// Heights (0..1 of the height) in rows of `resolution` along x, from
+    /// -z to +z. `image` is the heightmap's grey values (width, height,
+    /// 0..1 values) for the heightmap source.
+    pub fn heights(&self, image: Option<(u32, u32, &[f32])>) -> Vec<f32> {
+        let n = self.resolution as usize;
+        let mut out = vec![0.0; n * n];
+        match self.source {
+            TerrainSource::Flat => {}
+            TerrainSource::Heightmap => {
+                if let Some((width, height, values)) = image {
+                    let (width, height) = (width as usize, height as usize);
+                    if width * height == values.len() && width > 0 && height > 0 {
+                        for j in 0..n {
+                            for i in 0..n {
+                                let u = i as f32 / (n - 1) as f32 * (width - 1) as f32;
+                                // Image rows go from the far edge (+z).
+                                let v = (1.0 - j as f32 / (n - 1) as f32) * (height - 1) as f32;
+                                let (x0, y0) = (u.floor() as usize, v.floor() as usize);
+                                let (x1, y1) = ((x0 + 1).min(width - 1), (y0 + 1).min(height - 1));
+                                let (fx, fy) = (u - x0 as f32, v - y0 as f32);
+                                let at = |x: usize, y: usize| values[y * width + x];
+                                let top = at(x0, y0) * (1.0 - fx) + at(x1, y0) * fx;
+                                let bottom = at(x0, y1) * (1.0 - fx) + at(x1, y1) * fx;
+                                out[j * n + i] = top * (1.0 - fy) + bottom * fy;
+                            }
+                        }
+                    }
+                }
+            }
+            TerrainSource::Noise => {
+                for j in 0..n {
+                    for i in 0..n {
+                        let (x, z) = (i as f32 / (n - 1) as f32, j as f32 / (n - 1) as f32);
+                        let mut value = 0.0;
+                        let mut amplitude = 0.5;
+                        let mut frequency = self.frequency;
+                        for octave in 0..self.octaves {
+                            value += amplitude
+                                * value_noise(
+                                    x * frequency,
+                                    z * frequency,
+                                    self.seed.wrapping_add(octave * 7919),
+                                );
+                            amplitude *= 0.5;
+                            frequency *= 2.0;
+                        }
+                        out[j * n + i] = value.clamp(0.0, 1.0);
+                    }
+                }
+            }
+        }
+        out
+    }
+}
+
+fn hash(x: i32, z: i32, seed: u32) -> f32 {
+    let mut h = (x as u32).wrapping_mul(0x9E37_79B1)
+        ^ (z as u32).wrapping_mul(0x85EB_CA77)
+        ^ seed.wrapping_mul(0xC2B2_AE3D);
+    h ^= h >> 15;
+    h = h.wrapping_mul(0x2C1B_3C6D);
+    h ^= h >> 12;
+    (h & 0xFFFF) as f32 / 65535.0
+}
+
+/// Smooth value noise in 0..1.
+fn value_noise(x: f32, z: f32, seed: u32) -> f32 {
+    let (x0, z0) = (x.floor(), z.floor());
+    let (fx, fz) = (x - x0, z - z0);
+    let smooth = |t: f32| t * t * (3.0 - 2.0 * t);
+    let (sx, sz) = (smooth(fx), smooth(fz));
+    let (ix, iz) = (x0 as i32, z0 as i32);
+    let a = hash(ix, iz, seed);
+    let b = hash(ix + 1, iz, seed);
+    let c = hash(ix, iz + 1, seed);
+    let d = hash(ix + 1, iz + 1, seed);
+    let top = a + (b - a) * sx;
+    let bottom = c + (d - c) * sx;
+    top + (bottom - top) * sz
+}
+
 /// The kinds of effect component, with their command names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum EffectKind {
@@ -441,16 +1221,32 @@ pub enum EffectKind {
     Trail,
     Projector,
     VisualEffect,
+    Billboard,
+    SpriteShape,
+    SpriteMask,
+    ForceField,
+    WindZone,
+    Grid,
+    Volume,
+    Terrain,
 }
 
 impl EffectKind {
-    pub const ALL: [EffectKind; 6] = [
+    pub const ALL: [EffectKind; 14] = [
         EffectKind::Halo,
         EffectKind::LensFlare,
         EffectKind::Line,
         EffectKind::Trail,
         EffectKind::Projector,
         EffectKind::VisualEffect,
+        EffectKind::Billboard,
+        EffectKind::SpriteShape,
+        EffectKind::SpriteMask,
+        EffectKind::ForceField,
+        EffectKind::WindZone,
+        EffectKind::Grid,
+        EffectKind::Volume,
+        EffectKind::Terrain,
     ];
 
     pub fn name(self) -> &'static str {
@@ -461,6 +1257,14 @@ impl EffectKind {
             EffectKind::Trail => "trail_renderer",
             EffectKind::Projector => "projector",
             EffectKind::VisualEffect => "visual_effect",
+            EffectKind::Billboard => "billboard_renderer",
+            EffectKind::SpriteShape => "sprite_shape_renderer",
+            EffectKind::SpriteMask => "sprite_mask",
+            EffectKind::ForceField => "particle_system_force_field",
+            EffectKind::WindZone => "wind_zone",
+            EffectKind::Grid => "grid",
+            EffectKind::Volume => "volume",
+            EffectKind::Terrain => "terrain",
         }
     }
 
@@ -473,6 +1277,14 @@ impl EffectKind {
             EffectKind::Trail => "Trail Renderer",
             EffectKind::Projector => "Projector",
             EffectKind::VisualEffect => "Visual Effect",
+            EffectKind::Billboard => "Billboard Renderer",
+            EffectKind::SpriteShape => "Sprite Shape Renderer",
+            EffectKind::SpriteMask => "Sprite Mask",
+            EffectKind::ForceField => "Particle System Force Field",
+            EffectKind::WindZone => "Wind Zone",
+            EffectKind::Grid => "Grid",
+            EffectKind::Volume => "Volume",
+            EffectKind::Terrain => "Terrain",
         }
     }
 
@@ -488,6 +1300,14 @@ impl EffectKind {
             EffectKind::Trail => MAX_TRAILS,
             EffectKind::Projector => MAX_PROJECTORS,
             EffectKind::VisualEffect => MAX_VISUAL_EFFECTS,
+            EffectKind::Billboard => MAX_BILLBOARDS,
+            EffectKind::SpriteShape => MAX_SPRITE_SHAPES,
+            EffectKind::SpriteMask => MAX_SPRITE_MASKS,
+            EffectKind::ForceField => MAX_FORCE_FIELDS,
+            EffectKind::WindZone => MAX_WIND_ZONES,
+            EffectKind::Grid => MAX_GRIDS,
+            EffectKind::Volume => MAX_VOLUMES,
+            EffectKind::Terrain => MAX_TERRAINS,
         }
     }
 }
@@ -508,6 +1328,22 @@ pub struct EffectComponents {
     pub projectors: BTreeMap<u32, ProjectorSettings>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub visual_effects: BTreeMap<u32, VisualEffectSettings>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub billboards: BTreeMap<u32, BillboardSettings>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub sprite_shapes: BTreeMap<u32, SpriteShapeSettings>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub sprite_masks: BTreeMap<u32, SpriteMaskSettings>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub force_fields: BTreeMap<u32, ForceFieldSettings>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub wind_zones: BTreeMap<u32, WindZoneSettings>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub grids: BTreeMap<u32, GridSettings>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub volumes: BTreeMap<u32, VolumeSettings>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub terrains: BTreeMap<u32, TerrainSettings>,
 }
 
 macro_rules! each_kind {
@@ -536,6 +1372,38 @@ macro_rules! each_kind {
             let $map = &$self.visual_effects;
             $body
         }
+        {
+            let $map = &$self.billboards;
+            $body
+        }
+        {
+            let $map = &$self.sprite_shapes;
+            $body
+        }
+        {
+            let $map = &$self.sprite_masks;
+            $body
+        }
+        {
+            let $map = &$self.force_fields;
+            $body
+        }
+        {
+            let $map = &$self.wind_zones;
+            $body
+        }
+        {
+            let $map = &$self.grids;
+            $body
+        }
+        {
+            let $map = &$self.volumes;
+            $body
+        }
+        {
+            let $map = &$self.terrains;
+            $body
+        }
     }};
 }
 
@@ -561,6 +1429,14 @@ impl EffectComponents {
             EffectKind::Trail => self.trails.len(),
             EffectKind::Projector => self.projectors.len(),
             EffectKind::VisualEffect => self.visual_effects.len(),
+            EffectKind::Billboard => self.billboards.len(),
+            EffectKind::SpriteShape => self.sprite_shapes.len(),
+            EffectKind::SpriteMask => self.sprite_masks.len(),
+            EffectKind::ForceField => self.force_fields.len(),
+            EffectKind::WindZone => self.wind_zones.len(),
+            EffectKind::Grid => self.grids.len(),
+            EffectKind::Volume => self.volumes.len(),
+            EffectKind::Terrain => self.terrains.len(),
         }
     }
 
@@ -572,6 +1448,14 @@ impl EffectComponents {
             EffectKind::Trail => self.trails.contains_key(&id),
             EffectKind::Projector => self.projectors.contains_key(&id),
             EffectKind::VisualEffect => self.visual_effects.contains_key(&id),
+            EffectKind::Billboard => self.billboards.contains_key(&id),
+            EffectKind::SpriteShape => self.sprite_shapes.contains_key(&id),
+            EffectKind::SpriteMask => self.sprite_masks.contains_key(&id),
+            EffectKind::ForceField => self.force_fields.contains_key(&id),
+            EffectKind::WindZone => self.wind_zones.contains_key(&id),
+            EffectKind::Grid => self.grids.contains_key(&id),
+            EffectKind::Volume => self.volumes.contains_key(&id),
+            EffectKind::Terrain => self.terrains.contains_key(&id),
         }
     }
 
@@ -595,6 +1479,14 @@ impl EffectComponents {
             EffectKind::Trail => json(self.trails.get(&id)),
             EffectKind::Projector => json(self.projectors.get(&id)),
             EffectKind::VisualEffect => json(self.visual_effects.get(&id)),
+            EffectKind::Billboard => json(self.billboards.get(&id)),
+            EffectKind::SpriteShape => json(self.sprite_shapes.get(&id)),
+            EffectKind::SpriteMask => json(self.sprite_masks.get(&id)),
+            EffectKind::ForceField => json(self.force_fields.get(&id)),
+            EffectKind::WindZone => json(self.wind_zones.get(&id)),
+            EffectKind::Grid => json(self.grids.get(&id)),
+            EffectKind::Volume => json(self.volumes.get(&id)),
+            EffectKind::Terrain => json(self.terrains.get(&id)),
         }
     }
 
@@ -622,6 +1514,14 @@ impl EffectComponents {
                 EffectKind::Trail => self.trails.remove(&id).is_some(),
                 EffectKind::Projector => self.projectors.remove(&id).is_some(),
                 EffectKind::VisualEffect => self.visual_effects.remove(&id).is_some(),
+                EffectKind::Billboard => self.billboards.remove(&id).is_some(),
+                EffectKind::SpriteShape => self.sprite_shapes.remove(&id).is_some(),
+                EffectKind::SpriteMask => self.sprite_masks.remove(&id).is_some(),
+                EffectKind::ForceField => self.force_fields.remove(&id).is_some(),
+                EffectKind::WindZone => self.wind_zones.remove(&id).is_some(),
+                EffectKind::Grid => self.grids.remove(&id).is_some(),
+                EffectKind::Volume => self.volumes.remove(&id).is_some(),
+                EffectKind::Terrain => self.terrains.remove(&id).is_some(),
             };
             return check(
                 removed,
@@ -659,6 +1559,46 @@ impl EffectComponents {
                 settings.validate()?;
                 self.visual_effects.insert(id, settings);
             }
+            EffectKind::Billboard => {
+                let settings: BillboardSettings = parse(value)?;
+                settings.validate()?;
+                self.billboards.insert(id, settings);
+            }
+            EffectKind::SpriteShape => {
+                let settings: SpriteShapeSettings = parse(value)?;
+                settings.validate()?;
+                self.sprite_shapes.insert(id, settings);
+            }
+            EffectKind::SpriteMask => {
+                let settings: SpriteMaskSettings = parse(value)?;
+                settings.validate()?;
+                self.sprite_masks.insert(id, settings);
+            }
+            EffectKind::ForceField => {
+                let settings: ForceFieldSettings = parse(value)?;
+                settings.validate()?;
+                self.force_fields.insert(id, settings);
+            }
+            EffectKind::WindZone => {
+                let settings: WindZoneSettings = parse(value)?;
+                settings.validate()?;
+                self.wind_zones.insert(id, settings);
+            }
+            EffectKind::Grid => {
+                let settings: GridSettings = parse(value)?;
+                settings.validate()?;
+                self.grids.insert(id, settings);
+            }
+            EffectKind::Volume => {
+                let settings: VolumeSettings = parse(value)?;
+                settings.validate()?;
+                self.volumes.insert(id, settings);
+            }
+            EffectKind::Terrain => {
+                let settings: TerrainSettings = parse(value)?;
+                settings.validate()?;
+                self.terrains.insert(id, settings);
+            }
         }
         Ok(())
     }
@@ -671,6 +1611,14 @@ impl EffectComponents {
         self.trails.remove(&id);
         self.projectors.remove(&id);
         self.visual_effects.remove(&id);
+        self.billboards.remove(&id);
+        self.sprite_shapes.remove(&id);
+        self.sprite_masks.remove(&id);
+        self.force_fields.remove(&id);
+        self.wind_zones.remove(&id);
+        self.grids.remove(&id);
+        self.volumes.remove(&id);
+        self.terrains.remove(&id);
     }
 
     /// Keep only the objects `keep` accepts.
@@ -681,6 +1629,14 @@ impl EffectComponents {
         self.trails.retain(|id, _| keep(*id));
         self.projectors.retain(|id, _| keep(*id));
         self.visual_effects.retain(|id, _| keep(*id));
+        self.billboards.retain(|id, _| keep(*id));
+        self.sprite_shapes.retain(|id, _| keep(*id));
+        self.sprite_masks.retain(|id, _| keep(*id));
+        self.force_fields.retain(|id, _| keep(*id));
+        self.wind_zones.retain(|id, _| keep(*id));
+        self.grids.retain(|id, _| keep(*id));
+        self.volumes.retain(|id, _| keep(*id));
+        self.terrains.retain(|id, _| keep(*id));
     }
 
     /// The components of `from` copied onto `to` (replacing `to`'s).
@@ -698,6 +1654,14 @@ impl EffectComponents {
         copy!(trails);
         copy!(projectors);
         copy!(visual_effects);
+        copy!(billboards);
+        copy!(sprite_shapes);
+        copy!(sprite_masks);
+        copy!(force_fields);
+        copy!(wind_zones);
+        copy!(grids);
+        copy!(volumes);
+        copy!(terrains);
     }
 
     /// Re-key every component through `map` (prefab instancing); entries
@@ -718,6 +1682,14 @@ impl EffectComponents {
             trails: rekey!(trails),
             projectors: rekey!(projectors),
             visual_effects: rekey!(visual_effects),
+            billboards: rekey!(billboards),
+            sprite_shapes: rekey!(sprite_shapes),
+            sprite_masks: rekey!(sprite_masks),
+            force_fields: rekey!(force_fields),
+            wind_zones: rekey!(wind_zones),
+            grids: rekey!(grids),
+            volumes: rekey!(volumes),
+            terrains: rekey!(terrains),
         }
     }
 
@@ -746,7 +1718,30 @@ impl EffectComponents {
             .try_for_each(ProjectorSettings::validate)?;
         self.visual_effects
             .values()
-            .try_for_each(VisualEffectSettings::validate)
+            .try_for_each(VisualEffectSettings::validate)?;
+        self.billboards
+            .values()
+            .try_for_each(BillboardSettings::validate)?;
+        self.sprite_shapes
+            .values()
+            .try_for_each(SpriteShapeSettings::validate)?;
+        self.sprite_masks
+            .values()
+            .try_for_each(SpriteMaskSettings::validate)?;
+        self.force_fields
+            .values()
+            .try_for_each(ForceFieldSettings::validate)?;
+        self.wind_zones
+            .values()
+            .try_for_each(WindZoneSettings::validate)?;
+        self.grids.values().try_for_each(GridSettings::validate)?;
+        self.volumes
+            .values()
+            .try_for_each(VolumeSettings::validate)?;
+        self.terrains
+            .values()
+            .try_for_each(TerrainSettings::validate)?;
+        Ok(())
     }
 }
 
@@ -790,6 +1785,9 @@ pub struct SceneEffects {
     running: Vec<u32>,
     time: f32,
     epoch: Option<u64>,
+    /// Sprite Shapes as triangles in their objects' XY plane: fill
+    /// triangles and edge triangles.
+    shapes: BTreeMap<u32, (Vec<glam::Vec2>, Vec<glam::Vec2>)>,
 }
 
 impl SceneEffects {
@@ -810,8 +1808,40 @@ impl SceneEffects {
                 .entry(*id)
                 .or_insert_with(|| VfxState::new(settings));
         }
+        self.shapes = components
+            .sprite_shapes
+            .iter()
+            .map(|(id, shape)| (*id, shape_triangles(shape)))
+            .collect();
         self.components = components.clone();
         Ok(())
+    }
+
+    /// The Force Fields and Wind Zones acting on particles, placed by
+    /// `world`, at `time` seconds.
+    pub fn external_forces(
+        &self,
+        mut world: impl FnMut(u32) -> Option<Mat4>,
+        time: f32,
+    ) -> crate::particles::ExternalForces {
+        let mut forces = crate::particles::ExternalForces {
+            time,
+            ..Default::default()
+        };
+        for (&id, field) in &self.components.force_fields {
+            if let Some(matrix) = world(id) {
+                let inverse = matrix.inverse();
+                if inverse.is_finite() {
+                    forces.fields.push((matrix, inverse, *field));
+                }
+            }
+        }
+        for (&id, wind) in &self.components.wind_zones {
+            if let Some(matrix) = world(id) {
+                forces.winds.push((matrix, *wind));
+            }
+        }
+        forces
     }
 
     pub fn components(&self) -> &EffectComponents {
@@ -1199,7 +2229,288 @@ impl SceneEffects {
             });
         }
         frame.visual_effects.extend(self.running.iter().copied());
+        self.fill_sprites(frame, axes, &mut world, &texture);
     }
+
+    /// Billboards, Sprite Shapes and Sprite Masks.
+    #[cfg(feature = "render")]
+    fn fill_sprites(
+        &self,
+        frame: &mut axiom_render::effects::EffectFrame,
+        axes: [Vec3; 2],
+        world: &mut impl FnMut(u32) -> Option<Mat4>,
+        texture: &impl Fn(&str) -> Option<u32>,
+    ) {
+        use axiom_render::effects::{
+            sprite, EffectBlend, EffectVertex, SpriteBatch, SpriteMaskDraw,
+        };
+        let blend = |blend: Blend| match blend {
+            Blend::Alpha => EffectBlend::Alpha,
+            Blend::Additive => EffectBlend::Additive,
+        };
+        let image = |path: &str| (!path.is_empty()).then(|| texture(path)).flatten();
+        for (&id, mask) in &self.components.sprite_masks {
+            if frame.masks.len() >= axiom_render::effects::MAX_SPRITE_MASKS {
+                break;
+            }
+            let Some(matrix) = world(id) else { continue };
+            let placed = matrix * Mat4::from_scale(Vec3::new(mask.size[0], mask.size[1], 1.0));
+            let inverse = placed.inverse();
+            if inverse.is_finite() {
+                frame.masks.push(SpriteMaskDraw {
+                    world_to_mask: inverse.to_cols_array_2d(),
+                    ellipse: mask.shape == MaskShape::Ellipse,
+                });
+            }
+        }
+        let mut budget = axiom_render::effects::MAX_EFFECT_VERTICES;
+        for (&id, billboard) in &self.components.billboards {
+            let Some(matrix) = world(id) else { continue };
+            if budget < 6 {
+                break;
+            }
+            let (scale, _, origin) = matrix.to_scale_rotation_translation();
+            let (right, up) = match billboard.mode {
+                BillboardMode::Facing => (axes[0], axes[1]),
+                BillboardMode::Upright => (
+                    Vec3::new(axes[0].x, 0.0, axes[0].z)
+                        .try_normalize()
+                        .unwrap_or(Vec3::X),
+                    Vec3::Y,
+                ),
+            };
+            let (width, height) = (
+                billboard.size[0] * scale.x.abs(),
+                billboard.size[1] * scale.y.abs(),
+            );
+            let center = if billboard.bottom_pivot {
+                origin + up * height * 0.5
+            } else {
+                origin
+            };
+            let corner = |dx: f32, dy: f32, uv: [f32; 2]| EffectVertex {
+                position: (center + right * width * 0.5 * dx + up * height * 0.5 * dy).to_array(),
+                shape: sprite::NO_MASK,
+                color: billboard.color,
+                uv,
+            };
+            let [a, b, c, d] = [
+                corner(-1.0, -1.0, [0.0, 1.0]),
+                corner(1.0, -1.0, [1.0, 1.0]),
+                corner(1.0, 1.0, [1.0, 0.0]),
+                corner(-1.0, 1.0, [0.0, 0.0]),
+            ];
+            budget -= 6;
+            frame.sprites.push(SpriteBatch {
+                texture: image(&billboard.texture),
+                blend: blend(billboard.blend),
+                vertices: vec![a, b, c, a, c, d],
+            });
+        }
+        for (&id, shape) in &self.components.sprite_shapes {
+            let (Some(matrix), Some((fill, edge))) = (world(id), self.shapes.get(&id)) else {
+                continue;
+            };
+            let interaction = match shape.mask_interaction {
+                MaskInteraction::None => sprite::NO_MASK,
+                MaskInteraction::VisibleInsideMask => sprite::VISIBLE_INSIDE,
+                MaskInteraction::VisibleOutsideMask => sprite::VISIBLE_OUTSIDE,
+            };
+            let place = |point: glam::Vec2| matrix.transform_point3(point.extend(0.0)).to_array();
+            if shape.fill && !fill.is_empty() && budget >= fill.len() {
+                budget -= fill.len();
+                frame.sprites.push(SpriteBatch {
+                    texture: image(&shape.fill_texture),
+                    blend: EffectBlend::Alpha,
+                    vertices: fill
+                        .iter()
+                        .map(|point| EffectVertex {
+                            position: place(*point),
+                            shape: interaction + sprite::REPEAT,
+                            color: shape.fill_color,
+                            uv: [point.x / shape.tiling, -point.y / shape.tiling],
+                        })
+                        .collect(),
+                });
+            }
+            if shape.edge_width > 0.0 && !edge.is_empty() && budget >= edge.len() {
+                budget -= edge.len();
+                frame.sprites.push(SpriteBatch {
+                    texture: None,
+                    blend: EffectBlend::Alpha,
+                    vertices: edge
+                        .iter()
+                        .map(|point| EffectVertex {
+                            position: place(*point),
+                            shape: interaction,
+                            color: shape.edge_color,
+                            uv: [0.5, 0.5],
+                        })
+                        .collect(),
+                });
+            }
+        }
+    }
+}
+
+/// The fill and edge triangles of a Sprite Shape (three points each).
+fn shape_triangles(shape: &SpriteShapeSettings) -> (Vec<glam::Vec2>, Vec<glam::Vec2>) {
+    use glam::Vec2;
+    let mut outline = shape.outline();
+    // Drop repeated points.
+    outline.dedup_by(|a, b| a.distance(*b) < 1e-5);
+    if shape.closed && outline.len() > 1 && outline[0].distance(outline[outline.len() - 1]) < 1e-5 {
+        outline.pop();
+    }
+    let mut fill = Vec::new();
+    if shape.closed && outline.len() >= 3 {
+        for [a, b, c] in ear_clip(&outline) {
+            fill.extend([outline[a], outline[b], outline[c]]);
+        }
+    }
+    let mut edge = Vec::new();
+    let count = outline.len();
+    if count >= 2 && shape.edge_width > 0.0 {
+        let half = shape.edge_width * 0.5;
+        let normal = |a: Vec2, b: Vec2| (b - a).perp().normalize_or_zero();
+        // Mitred offsets at each point.
+        let offsets: Vec<Vec2> = (0..count)
+            .map(|index| {
+                let previous = if index > 0 {
+                    Some(index - 1)
+                } else if shape.closed {
+                    Some(count - 1)
+                } else {
+                    None
+                };
+                let next = if index + 1 < count {
+                    Some(index + 1)
+                } else if shape.closed {
+                    Some(0)
+                } else {
+                    None
+                };
+                let n1 = previous.map(|p| normal(outline[p], outline[index]));
+                let n2 = next.map(|n| normal(outline[index], outline[n]));
+                let n = match (n1, n2) {
+                    (Some(a), Some(b)) => (a + b).normalize_or(a),
+                    (Some(a), None) | (None, Some(a)) => a,
+                    (None, None) => Vec2::ZERO,
+                };
+                let along = n1.or(n2).unwrap_or(n);
+                let cos = n.dot(along).max(0.3);
+                n * half / cos
+            })
+            .collect();
+        let segments = if shape.closed { count } else { count - 1 };
+        for index in 0..segments {
+            let next = (index + 1) % count;
+            let (a, b) = (outline[index], outline[next]);
+            let (oa, ob) = (offsets[index], offsets[next]);
+            let quad = [a + oa, b + ob, b - ob, a - oa];
+            edge.extend([quad[0], quad[1], quad[2], quad[0], quad[2], quad[3]]);
+        }
+    }
+    (fill, edge)
+}
+
+/// Triangles of a simple polygon (ear clipping), as point indices.
+fn ear_clip(points: &[glam::Vec2]) -> Vec<[usize; 3]> {
+    let area: f32 = points
+        .iter()
+        .zip(points.iter().cycle().skip(1))
+        .map(|(a, b)| a.x * b.y - b.x * a.y)
+        .sum();
+    let mut order: Vec<usize> = (0..points.len()).collect();
+    if area < 0.0 {
+        order.reverse();
+    }
+    let cross = |a: glam::Vec2, b: glam::Vec2, c: glam::Vec2| (b - a).perp_dot(c - a);
+    let inside = |p: glam::Vec2, a: glam::Vec2, b: glam::Vec2, c: glam::Vec2| {
+        cross(a, b, p) >= 0.0 && cross(b, c, p) >= 0.0 && cross(c, a, p) >= 0.0
+    };
+    let mut out = Vec::with_capacity(points.len());
+    let mut guard = 0;
+    while order.len() > 3 && guard < points.len() * points.len() + 8 {
+        guard += 1;
+        let n = order.len();
+        let mut clipped = false;
+        for i in 0..n {
+            let (ia, ib, ic) = (order[(i + n - 1) % n], order[i], order[(i + 1) % n]);
+            let (a, b, c) = (points[ia], points[ib], points[ic]);
+            if cross(a, b, c) <= 1e-9 {
+                continue;
+            }
+            let blocked = order.iter().any(|&other| {
+                other != ia && other != ib && other != ic && inside(points[other], a, b, c)
+            });
+            if !blocked {
+                out.push([ia, ib, ic]);
+                order.remove(i);
+                clipped = true;
+                break;
+            }
+        }
+        if !clipped {
+            // Not simple (self-crossing): fan out what is left.
+            for i in 1..order.len() - 1 {
+                out.push([order[0], order[i], order[i + 1]]);
+            }
+            return out;
+        }
+    }
+    if order.len() == 3 {
+        out.push([order[0], order[1], order[2]]);
+    }
+    out
+}
+
+#[cfg(feature = "render")]
+/// The post-processing a camera at `eye` sees: the scene's `base` with
+/// the Volumes (placed by `world`) blended over it by priority.
+pub fn volume_post(
+    base: axiom_render::postprocess::PostSettings,
+    volumes: &BTreeMap<u32, VolumeSettings>,
+    mut world: impl FnMut(u32) -> Option<Mat4>,
+    eye: Vec3,
+) -> axiom_render::postprocess::PostSettings {
+    let mut ordered: Vec<(&u32, &VolumeSettings)> = volumes.iter().collect();
+    ordered.sort_by(|a, b| a.1.priority.total_cmp(&b.1.priority));
+    let mut out = base;
+    let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t;
+    for (&id, volume) in ordered {
+        let Some(matrix) = world(id) else { continue };
+        let t = volume.influence(matrix, eye);
+        if t <= 0.0 {
+            continue;
+        }
+        out.enabled = true;
+        if let Some(value) = volume.exposure_ev {
+            out.exposure_ev = lerp(out.exposure_ev, value, t);
+        }
+        if let Some(value) = volume.bloom_threshold {
+            out.threshold = lerp(out.threshold, value, t);
+        }
+        if let Some(value) = volume.bloom_strength {
+            out.strength = lerp(out.strength, value, t);
+            out.bloom = out.bloom || value > 0.0;
+        }
+        if let Some(value) = volume.saturation {
+            out.saturation = lerp(out.saturation, value, t);
+        }
+        if let Some(value) = volume.contrast {
+            out.contrast = lerp(out.contrast, value, t);
+        }
+        if let Some(value) = volume.color_filter {
+            for (channel, target) in out.color_filter.iter_mut().zip(value) {
+                *channel = lerp(*channel, target, t);
+            }
+        }
+        if let Some(value) = volume.vignette {
+            out.vignette = lerp(out.vignette, value, t);
+        }
+    }
+    out
 }
 
 /// Projector images loaded into a renderer, by project path. Images are
@@ -1226,6 +2537,14 @@ impl EffectTextures {
             .values()
             .filter(|projector| projector.shape == ProjectorShape::Texture)
             .map(|projector| projector.texture.as_str())
+            .chain(components.billboards.values().map(|b| b.texture.as_str()))
+            .chain(
+                components
+                    .sprite_shapes
+                    .values()
+                    .map(|s| s.fill_texture.as_str()),
+            )
+            .filter(|path| !path.is_empty())
             .collect();
         let stale: Vec<String> = self
             .loaded
@@ -1255,7 +2574,7 @@ impl EffectTextures {
                     self.loaded.insert(path.to_string(), handle);
                 }
                 Err(error) => {
-                    let message = format!("projector image {path}: {error}");
+                    let message = format!("image {path}: {error}");
                     self.failed.insert(path.to_string(), message.clone());
                     errors.push(message);
                 }
@@ -1284,7 +2603,7 @@ mod tests {
             assert_eq!(EffectKind::parse(kind.name()), Some(kind));
             assert!(components.get(3, kind).is_some());
         }
-        assert_eq!(components.kinds(3).len(), 6);
+        assert_eq!(components.kinds(3).len(), 14);
         components
             .set(3, EffectKind::Halo, Some(Some(json!({"size": 2.5}))))
             .unwrap();
@@ -1414,5 +2733,108 @@ mod tests {
             "the textured one waits for its image"
         );
         assert_eq!(frame.visual_effects, [1]);
+    }
+
+    #[test]
+    fn sprite_shapes_are_filled_and_edged() {
+        let square = SpriteShapeSettings::default();
+        let (fill, edge) = shape_triangles(&square);
+        assert_eq!(fill.len(), 6, "two triangles");
+        assert_eq!(edge.len(), 24, "four edge quads");
+        // A concave L shape still fills with its area.
+        let l_shape = SpriteShapeSettings {
+            points: vec![
+                [0.0, 0.0],
+                [2.0, 0.0],
+                [2.0, 1.0],
+                [1.0, 1.0],
+                [1.0, 2.0],
+                [0.0, 2.0],
+            ],
+            ..Default::default()
+        };
+        let (fill, _) = shape_triangles(&l_shape);
+        let area: f32 = fill
+            .chunks(3)
+            .map(|t| ((t[1] - t[0]).perp_dot(t[2] - t[0]) * 0.5).abs())
+            .sum();
+        assert!((area - 3.0).abs() < 1e-4, "{area}");
+        let smooth = SpriteShapeSettings {
+            smooth: true,
+            ..Default::default()
+        };
+        assert_eq!(smooth.outline().len(), 32);
+        let open = SpriteShapeSettings {
+            closed: false,
+            ..Default::default()
+        };
+        assert!(
+            shape_triangles(&open).0.is_empty(),
+            "open shapes are not filled"
+        );
+    }
+
+    #[test]
+    fn force_fields_wind_volumes_terrains_and_grids() {
+        let field = ForceFieldSettings::default();
+        let pull = field.force(Vec3::new(2.0, 0.0, 0.0), Vec3::ZERO).unwrap();
+        assert!(pull.x < 0.0, "towards the centre: {pull}");
+        assert!(field.force(Vec3::new(9.0, 0.0, 0.0), Vec3::ZERO).is_none());
+        let wind = WindZoneSettings {
+            turbulence: 0.0,
+            pulse_magnitude: 0.0,
+            ..Default::default()
+        };
+        let blow = wind.force(Mat4::IDENTITY, Vec3::ZERO, 0.0).unwrap();
+        assert!((blow - Vec3::Z).length() < 1e-5);
+        let local = VolumeSettings {
+            global: false,
+            blend_distance: 2.0,
+            ..Default::default()
+        };
+        assert_eq!(local.influence(Mat4::IDENTITY, Vec3::ZERO), 1.0);
+        assert!((local.influence(Mat4::IDENTITY, Vec3::new(6.0, 0.0, 0.0)) - 0.5).abs() < 1e-4);
+        assert_eq!(
+            local.influence(Mat4::IDENTITY, Vec3::new(9.0, 0.0, 0.0)),
+            0.0
+        );
+        #[cfg(feature = "render")]
+        {
+            let base = axiom_render::postprocess::PostSettings::default();
+            let volumes = BTreeMap::from([(1, VolumeSettings::default())]);
+            let post = volume_post(base, &volumes, |_| Some(Mat4::IDENTITY), Vec3::ZERO);
+            assert!(post.enabled && (post.saturation - 1.2).abs() < 1e-5);
+        }
+        let terrain = TerrainSettings {
+            resolution: 9,
+            ..Default::default()
+        };
+        let heights = terrain.heights(None);
+        assert_eq!(heights.len(), 81);
+        assert!(
+            heights.iter().any(|h| *h > 0.05) && heights.iter().all(|h| (0.0..=1.0).contains(h))
+        );
+        assert_eq!(
+            heights,
+            terrain.heights(None),
+            "the same seed, the same hills"
+        );
+        let image = [0.0, 1.0, 0.0, 1.0];
+        let mapped = TerrainSettings {
+            resolution: 9,
+            source: TerrainSource::Heightmap,
+            ..Default::default()
+        }
+        .heights(Some((2, 2, &image)));
+        assert_eq!((mapped[0], mapped[8]), (0.0, 1.0));
+        let grid = GridSettings::default();
+        assert_eq!(grid.cell_center([2, 3, 0]), Vec3::new(2.5, 3.5, 0.0));
+        assert_eq!(grid.cell_of(Vec3::new(2.2, 3.9, 0.0)), [2, 3, 0]);
+        let hexes = GridSettings {
+            layout: CellLayout::Hexagon,
+            ..Default::default()
+        };
+        let center = hexes.cell_center([1, 1, 0]);
+        assert_eq!(hexes.cell_of(center), [1, 1, 0]);
     }
 }

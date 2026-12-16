@@ -36,6 +36,16 @@ impl Project {
         &self,
         bounds: impl Fn(&str) -> Option<(Vec3, Vec3)>,
     ) -> Result<Vec<NavSolid>> {
+        self.nav_solids_with(bounds, |_| None)
+    }
+
+    /// Like [`Project::nav_solids`]; Terrains are walked on their heights
+    /// (`terrain` gives a Terrain's heights, 0..1, by object).
+    pub fn nav_solids_with(
+        &self,
+        bounds: impl Fn(&str) -> Option<(Vec3, Vec3)>,
+        terrain: impl Fn(u32) -> Option<Vec<f32>>,
+    ) -> Result<Vec<NavSolid>> {
         let scene = Scene::new(self.scene.clone())?;
         let parents: BTreeMap<u32, Option<u32>> = self
             .scene
@@ -85,6 +95,22 @@ impl Project {
                 }
                 continue;
             }
+            if let Some(settings) = self.effects.terrains.get(&node.id) {
+                if let Some(heights) = terrain(node.id) {
+                    let n = settings.resolution as usize;
+                    if heights.len() == n * n {
+                        solids.push(NavSolid::Heightfield {
+                            world: *matrix,
+                            size: [settings.size[0], settings.size[2]],
+                            n,
+                            heights: std::sync::Arc::new(
+                                heights.iter().map(|h| h * settings.size[1]).collect(),
+                            ),
+                        });
+                        continue;
+                    }
+                }
+            }
             if let Some((min, max)) = node.asset.as_deref().and_then(&bounds) {
                 if !self.meshes.without_renderer.contains(&node.id) {
                     solids.push(NavSolid::transformed_box(*matrix, min, max));
@@ -100,6 +126,48 @@ impl Project {
             &self.nav_solids(bounds)?,
             BakeSettings::for_agents(self.navigation.agents.values()),
         ))
+    }
+
+    /// The floors, with Terrains read from `root`.
+    pub fn nav_mesh_in(
+        &self,
+        root: &Path,
+        bounds: impl Fn(&str) -> Option<(Vec3, Vec3)>,
+    ) -> Result<NavMesh> {
+        Ok(NavMesh::bake(
+            &self.nav_solids_with(bounds, |id| self.terrain_heights(root, id))?,
+            BakeSettings::for_agents(self.navigation.agents.values()),
+        ))
+    }
+
+    /// A Terrain's heights (0..1), its heightmap read from `root`.
+    pub fn terrain_heights(&self, root: &Path, id: u32) -> Option<Vec<f32>> {
+        let settings = self.effects.terrains.get(&id)?;
+        let image = match settings.source {
+            crate::TerrainSource::Heightmap if !settings.heightmap.is_empty() => {
+                let file = axiom_assets::surfaces::resource_path(root, &settings.heightmap).ok()?;
+                let texture = axiom_assets::decode_texture(&std::fs::read(file).ok()?).ok()?;
+                let values: Vec<f32> = texture
+                    .rgba
+                    .chunks_exact(4)
+                    .map(|p| {
+                        (0.299 * f32::from(p[0])
+                            + 0.587 * f32::from(p[1])
+                            + 0.114 * f32::from(p[2]))
+                            / 255.0
+                    })
+                    .collect();
+                Some((texture.width, texture.height, values))
+            }
+            _ => None,
+        };
+        Some(
+            settings.heights(
+                image
+                    .as_ref()
+                    .map(|(width, height, values)| (*width, *height, values.as_slice())),
+            ),
+        )
     }
 
     /// Local boxes of the meshes the scene uses, by asset path.

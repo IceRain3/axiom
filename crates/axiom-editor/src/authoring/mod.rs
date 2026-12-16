@@ -7,6 +7,7 @@ pub mod models;
 pub mod prefabs;
 pub mod projects;
 pub mod scripts;
+pub mod terrain;
 
 use crate::shell::ProjectSession;
 use axiom_core::Result;

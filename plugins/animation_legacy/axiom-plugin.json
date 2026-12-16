@@ -1,0 +1,17 @@
+{
+  "abi": 1,
+  "id": "animation_legacy",
+  "name": "Animation (WASM)",
+  "version": "0.1.0",
+  "description": "Unity's legacy Animation: plays an object's model clips without an Animator — clips, default clip, play automatically, wrap mode (once, loop, ping-pong, clamp forever) and speed. Adds it from Add Component › Разное.",
+  "module": "plugin.wasm",
+  "role": {
+    "name": "animation_section",
+    "revision": 1
+  },
+  "capabilities": [
+    "call:project_session.animation",
+    "call:project_session.set_animation",
+    "call:project_session.add_animation"
+  ]
+}

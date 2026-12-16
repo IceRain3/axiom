@@ -1,0 +1,114 @@
+{
+  "role": "look_at_constraint_section",
+  "revision": 1,
+  "description": "Inspector section for the Look At Constraint component of the selected object (Add Component › Разное). ui_panel receives {panel: \"section\", context: <project_session.look_at_constraint result or null>}: {id, kind, settings (null without the component), selection, objects [{id, name}], playing}. ui_event changes settings with project_session.set_constraint and removes the component with remove_constraint; the provider adds the component with a menu entry in \"Компонент/Разное\" (project_session.add_constraint). Objects without the component render nothing.",
+  "commands": [
+    {
+      "name": "ui_panel",
+      "access": "read"
+    },
+    {
+      "name": "ui_event",
+      "access": "write"
+    }
+  ],
+  "tests": [
+    {
+      "name": "renders a sample context",
+      "steps": [
+        {
+          "command": "ui_panel",
+          "input": {
+            "panel": "section",
+            "context": {
+              "generation": 1,
+              "revision": 2,
+              "id": 2,
+              "kind": "look_at_constraint",
+              "settings": {
+                "active": true,
+                "weight": 1.0,
+                "sources": [],
+                "offset": [
+                  0.0,
+                  0.0,
+                  0.0
+                ],
+                "axes": [
+                  true,
+                  true,
+                  true
+                ],
+                "rotation_axes": [
+                  true,
+                  true,
+                  true
+                ],
+                "aim_vector": [
+                  0.0,
+                  0.0,
+                  1.0
+                ],
+                "up_vector": [
+                  0.0,
+                  1.0,
+                  0.0
+                ],
+                "world_up": "scene",
+                "world_up_vector": [
+                  0.0,
+                  1.0,
+                  0.0
+                ],
+                "world_up_object": null,
+                "roll": 0.0,
+                "use_up_object": false
+              },
+              "selection": [
+                2
+              ],
+              "playing": false,
+              "objects": [
+                {
+                  "id": 2,
+                  "name": "Object"
+                }
+              ],
+              "images": [],
+              "clips": [],
+              "available": [],
+              "has_animator": false
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "renders without context",
+      "steps": [
+        {
+          "command": "ui_panel",
+          "input": {
+            "panel": "section",
+            "context": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "rejects unknown panels",
+      "steps": [
+        {
+          "command": "ui_panel",
+          "input": {
+            "panel": "missing",
+            "context": null
+          },
+          "expect": {
+            "ok": false
+          }
+        }
+      ]
+    }
+  ]
+}

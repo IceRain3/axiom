@@ -1,0 +1,18 @@
+{
+  "abi": 1,
+  "id": "sprite_shape_renderer",
+  "name": "Sprite Shape Renderer (WASM)",
+  "version": "0.1.0",
+  "description": "Unity's Sprite Shape Renderer: a 2D shape through points in the object's XY plane, smoothed or not, filled with a colour or a tiled image and edged, shown inside or outside Sprite Masks. Adds it from Add Component › Разное.",
+  "module": "plugin.wasm",
+  "role": {
+    "name": "sprite_shape_renderer_section",
+    "revision": 1
+  },
+  "capabilities": [
+    "call:project_session.sprite_shape_renderer",
+    "call:project_session.set_effect",
+    "call:project_session.add_effect",
+    "call:project_session.remove_effect"
+  ]
+}

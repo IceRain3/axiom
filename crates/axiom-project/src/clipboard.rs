@@ -74,6 +74,12 @@ pub struct ClipObject {
     pub navigation: Option<crate::NavComponents>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub animator: Option<crate::AnimatorSettings>,
+    /// A legacy Animation component.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub animation: Option<crate::AnimatorSettings>,
+    /// Constraints, keyed by 0 (references keep their ids).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub constraints: Option<crate::ConstraintComponents>,
     /// Prefab file of an instance root.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prefab: Option<String>,
@@ -220,6 +226,13 @@ impl Project {
                 })
                 .filter(|navigation| !navigation.is_empty()),
                 animator: self.animators.components.get(&id).cloned(),
+                animation: self.animators.legacy.get(&id).cloned(),
+                constraints: Some({
+                    let mut constraints = crate::ConstraintComponents::default();
+                    constraints.copy_object(&self.constraints, id, 0, &|_| None);
+                    constraints
+                })
+                .filter(|constraints| !constraints.is_empty()),
                 prefab: self.prefabs.get(&id).cloned(),
                 script: self.scripts.get(&id).cloned(),
                 collider: self.collider(id).map(|body| ClipCollider {
@@ -358,6 +371,14 @@ impl Project {
                 animator.validate()?;
                 candidate.animators.components.insert(id, animator.clone());
             }
+            if let Some(animation) = &object.animation {
+                candidate.animators.legacy.insert(id, animation.clone());
+            }
+            if let Some(constraints) = &object.constraints {
+                candidate
+                    .constraints
+                    .copy_object(constraints, 0, id, &|_| None);
+            }
             if let Some(path) = &object.script {
                 candidate.scripts.insert(id, path.clone());
             }
@@ -409,9 +430,20 @@ impl Project {
                 remap(&mut link.end);
             }
         }
+        for id in &pasted {
+            for kind in crate::ConstraintKind::ALL {
+                if let Some(settings) = candidate.constraints.settings_mut(*id, kind) {
+                    for source in &mut settings.sources {
+                        remap(&mut source.object);
+                    }
+                    remap(&mut settings.world_up_object);
+                }
+            }
+        }
         let known: std::collections::BTreeSet<u32> =
             candidate.scene.nodes.iter().map(|node| node.id).collect();
         candidate.navigation.retain(|id| known.contains(&id));
+        candidate.constraints.retain(|id| known.contains(&id));
         if let PasteTarget::Under(Some(parent)) = target {
             let mut scene = Scene::new(candidate.scene.clone())?;
             for &root in &roots {

@@ -1,0 +1,19 @@
+{
+  "abi": 1,
+  "id": "aim_constraint",
+  "name": "Aim Constraint (WASM)",
+  "version": "0.1.0",
+  "description": "Unity's Aim Constraint: points an axis of the object at its weighted sources, with the up axis following the scene, an object, its rotation, a vector or nothing, plus a rotation offset, Activate and Zero. Adds it from Add Component › Разное.",
+  "module": "plugin.wasm",
+  "role": {
+    "name": "aim_constraint_section",
+    "revision": 1
+  },
+  "capabilities": [
+    "call:project_session.aim_constraint",
+    "call:project_session.set_constraint",
+    "call:project_session.add_constraint",
+    "call:project_session.remove_constraint",
+    "call:project_session.activate_constraint"
+  ]
+}

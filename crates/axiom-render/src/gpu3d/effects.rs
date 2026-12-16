@@ -19,14 +19,30 @@ const EFFECTS: &str = include_str!("../effects.wgsl");
 const VFX_TYPES: &str = include_str!("../vfx_types.wgsl");
 const VFX_DRAW: &str = include_str!("../vfx.wgsl");
 const VFX_SIM: &str = include_str!("../vfx_sim.wgsl");
+const SPRITES: &str = include_str!("../effect_sprites.wgsl");
 
 /// Shader sources, as compiled (for validation tests).
-pub(crate) fn shader_sources() -> [String; 3] {
+pub(crate) fn shader_sources() -> [String; 4] {
     [
         format!("{COMMON}{EFFECTS}"),
         format!("{COMMON}{VFX_TYPES}{VFX_DRAW}"),
         format!("{VFX_TYPES}{VFX_SIM}"),
+        format!("{COMMON}{SPRITES}"),
     ]
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct MaskEntry {
+    world_to_mask: [[f32; 4]; 4],
+    params: [f32; 4],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct MaskUniform {
+    count: [u32; 4],
+    masks: [MaskEntry; crate::effects::MAX_SPRITE_MASKS],
 }
 
 /// Uniform alignment of one projector slot (dynamic offsets).
@@ -89,6 +105,8 @@ struct Pipelines {
     vfx_alpha: wgpu::RenderPipeline,
     vfx_additive: wgpu::RenderPipeline,
     flare: wgpu::RenderPipeline,
+    sprite_alpha: wgpu::RenderPipeline,
+    sprite_additive: wgpu::RenderPipeline,
     /// Multiply, additive, alpha.
     projector: [wgpu::RenderPipeline; 3],
 }
@@ -115,6 +133,9 @@ pub(super) struct EffectRenderer {
     texture_layout: wgpu::BindGroupLayout,
     vfx_draw_layout: wgpu::BindGroupLayout,
     vfx_step_layout: wgpu::BindGroupLayout,
+    mask_layout: wgpu::BindGroupLayout,
+    masks: wgpu::Buffer,
+    mask_group: wgpu::BindGroup,
     camera: wgpu::Buffer,
     camera_group: wgpu::BindGroup,
     projectors: wgpu::Buffer,
@@ -123,7 +144,8 @@ pub(super) struct EffectRenderer {
     white: wgpu::BindGroup,
     textures: BTreeMap<u32, EffectTexture>,
     next_texture: u32,
-    vertices: [Option<(wgpu::Buffer, usize)>; 2],
+    /// Alpha, additive and sprite vertices.
+    vertices: [Option<(wgpu::Buffer, usize)>; 3],
     flares: wgpu::Buffer,
     flare_upload: Vec<FlareVertex>,
     pipelines: Vec<Pipelines>,
@@ -220,6 +242,24 @@ impl EffectRenderer {
                 layout_entry(1, Stage::COMPUTE, storage_type(false)),
             ],
         );
+        let mask_layout = layout(
+            "Axiom sprite masks",
+            &[layout_entry(0, Stage::FRAGMENT, uniform_type(false))],
+        );
+        let masks = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Axiom sprite masks"),
+            size: std::mem::size_of::<MaskUniform>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let mask_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Axiom sprite masks"),
+            layout: &mask_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: masks.as_entire_binding(),
+            }],
+        });
         let camera = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Axiom effect camera"),
             size: std::mem::size_of::<EffectCamera>() as u64,
@@ -273,6 +313,9 @@ impl EffectRenderer {
             projector_layout,
             vfx_draw_layout,
             vfx_step_layout,
+            mask_layout,
+            masks,
+            mask_group,
             camera,
             camera_group,
             projectors,
@@ -282,7 +325,7 @@ impl EffectRenderer {
             sampler,
             textures: BTreeMap::new(),
             next_texture: 1,
-            vertices: [None, None],
+            vertices: [None, None, None],
             flares,
             flare_upload: Vec::new(),
             pipelines: Vec::new(),
@@ -354,8 +397,9 @@ impl EffectRenderer {
         if let Some(index) = self.pipelines.iter().position(|set| set.format == format) {
             return &self.pipelines[index];
         }
-        let [effects_source, vfx_source, _] = shader_sources();
+        let [effects_source, vfx_source, _, sprites_source] = shader_sources();
         let effects = Self::shader(device, "Axiom effects", effects_source);
+        let sprites = Self::shader(device, "Axiom sprites", sprites_source);
         let vfx = Self::shader(device, "Axiom visual effects", vfx_source);
         let layout = |groups: &[&wgpu::BindGroupLayout]| {
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -367,6 +411,7 @@ impl EffectRenderer {
         let camera_only = layout(&[&self.camera_layout]);
         let with_depth = layout(&[&self.depth_layout]);
         let vfx_layout = layout(&[&self.camera_layout, &self.vfx_draw_layout]);
+        let sprite_layout = layout(&[&self.camera_layout, &self.texture_layout, &self.mask_layout]);
         let projector_layout = layout(&[
             &self.depth_layout,
             &self.projector_layout,
@@ -502,7 +547,7 @@ impl EffectRenderer {
                 &[],
                 "fs_effect",
                 additive_blend,
-                depth_test,
+                depth_test.clone(),
             ),
             flare: pipeline(
                 "Axiom lens flares",
@@ -513,6 +558,26 @@ impl EffectRenderer {
                 "fs_effect",
                 additive_blend,
                 None,
+            ),
+            sprite_alpha: pipeline(
+                "Axiom sprites (alpha)",
+                &sprite_layout,
+                &sprites,
+                "vs_sprite",
+                &effect_buffer,
+                "fs_sprite",
+                alpha_blend,
+                depth_test.clone(),
+            ),
+            sprite_additive: pipeline(
+                "Axiom sprites (additive)",
+                &sprite_layout,
+                &sprites,
+                "vs_sprite",
+                &effect_buffer,
+                "fs_sprite",
+                additive_blend,
+                depth_test.clone(),
             ),
             projector: [multiply_blend, projector_additive, alpha_blend].map(|blend| {
                 pipeline(
@@ -556,7 +621,7 @@ impl EffectRenderer {
         self.time = (self.time + dt) % 3600.0;
         self.steps = self.steps.wrapping_add(1);
         let pipeline = self.step_pipeline.get_or_insert_with(|| {
-            let [_, _, source] = shader_sources();
+            let [_, _, source, _] = shader_sources();
             let module = Self::shader(device, "Axiom visual effect step", source);
             let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: None,
@@ -654,6 +719,7 @@ impl EffectRenderer {
     pub(super) fn active(&self, frame: &EffectFrame) -> bool {
         !frame.alpha.is_empty()
             || !frame.additive.is_empty()
+            || !frame.sprites.is_empty()
             || !frame.flares.is_empty()
             || !frame.projectors.is_empty()
             || frame
@@ -705,8 +771,26 @@ impl EffectRenderer {
                 },
             ],
         });
+        // Sprites: one buffer, a range per batch; masks in a uniform.
+        let sprite_vertices: Vec<EffectVertex> = frame
+            .sprites
+            .iter()
+            .flat_map(|batch| batch.vertices.iter().copied())
+            .collect();
+        if !frame.sprites.is_empty() {
+            let mut uniform = MaskUniform::zeroed();
+            uniform.count[0] = frame.masks.len().min(crate::effects::MAX_SPRITE_MASKS) as u32;
+            for (slot, mask) in uniform.masks.iter_mut().zip(&frame.masks) {
+                slot.world_to_mask = mask.world_to_mask;
+                slot.params = [f32::from(u8::from(mask.ellipse)), 0.0, 0.0, 0.0];
+            }
+            queue.write_buffer(&self.masks, 0, bytemuck::bytes_of(&uniform));
+        }
         // Vertex uploads (grown to the next power of two).
-        for (slot, list) in [&frame.alpha, &frame.additive].into_iter().enumerate() {
+        for (slot, list) in [&frame.alpha, &frame.additive, &sprite_vertices]
+            .into_iter()
+            .enumerate()
+        {
             if list.is_empty() {
                 continue;
             }
@@ -800,6 +884,7 @@ impl EffectRenderer {
         }
         let transparent = !frame.alpha.is_empty()
             || !frame.additive.is_empty()
+            || !sprite_vertices.is_empty()
             || frame
                 .visual_effects
                 .iter()
@@ -821,11 +906,35 @@ impl EffectRenderer {
             });
             viewport_of(&mut pass);
             pass.set_bind_group(0, &self.camera_group, &[]);
-            // Alpha-blended first, light added on top.
+            // Alpha-blended first, then sprites, light added on top.
             for (slot, list, pipeline) in [
                 (0, &frame.alpha, &pipelines.alpha),
                 (1, &frame.additive, &pipelines.additive),
             ] {
+                if slot == 1 && !sprite_vertices.is_empty() {
+                    let (buffer, _) = self.vertices[2].as_ref().expect("sprite vertices");
+                    pass.set_vertex_buffer(0, buffer.slice(..));
+                    pass.set_bind_group(2, &self.mask_group, &[]);
+                    let mut start = 0u32;
+                    for batch in &frame.sprites {
+                        let count = batch.vertices.len() as u32;
+                        if count == 0 {
+                            continue;
+                        }
+                        pass.set_pipeline(match batch.blend {
+                            EffectBlend::Alpha => &pipelines.sprite_alpha,
+                            EffectBlend::Additive => &pipelines.sprite_additive,
+                        });
+                        let texture = batch
+                            .texture
+                            .and_then(|handle| self.textures.get(&handle))
+                            .map_or(&self.white, |texture| &texture.group);
+                        pass.set_bind_group(1, texture, &[]);
+                        pass.draw(start..start + count, 0..1);
+                        start += count;
+                        draws += 1;
+                    }
+                }
                 if list.is_empty() {
                     continue;
                 }
