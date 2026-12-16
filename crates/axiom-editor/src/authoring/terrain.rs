@@ -36,7 +36,9 @@ fn heightmap(root: &Path, path: &str) -> Result<(u32, u32, Vec<f32>)> {
     let texture = axiom_assets::decode_texture(&bytes)?;
     let values = texture
         .rgba
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .map(|p| {
             (0.299 * f32::from(p[0]) + 0.587 * f32::from(p[1]) + 0.114 * f32::from(p[2])) / 255.0
         })

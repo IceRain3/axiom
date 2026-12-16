@@ -149,7 +149,9 @@ impl Project {
                 let texture = axiom_assets::decode_texture(&std::fs::read(file).ok()?).ok()?;
                 let values: Vec<f32> = texture
                     .rgba
-                    .chunks_exact(4)
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
                     .map(|p| {
                         (0.299 * f32::from(p[0])
                             + 0.587 * f32::from(p[1])
