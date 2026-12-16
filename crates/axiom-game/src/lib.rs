@@ -1224,9 +1224,7 @@ impl Game {
         if let Some(physics) = &mut self.physics {
             physics.reset();
         }
-        for slot in &mut self.posed {
-            *slot = None;
-        }
+        self.posed.fill(None);
         self.reset_epoch = next_epoch;
         self.event_baseline = 0;
         if let Some(script) = &mut self.script {
