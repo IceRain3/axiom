@@ -1,0 +1,18 @@
+{
+  "abi": 1,
+  "id": "player_input_manager",
+  "name": "Player Input Manager (WASM)",
+  "version": "0.1.0",
+  "description": "Unity's Player Input Manager: joins the scene's Player Input objects when a free device (the keyboard or a gamepad) presses any button or the join action, up to a maximum, with join/leave notifications for scripts. Adds it from Add Component › Ввод.",
+  "module": "plugin.wasm",
+  "role": {
+    "name": "player_input_manager_section",
+    "revision": 1
+  },
+  "capabilities": [
+    "call:project_session.player_input_manager",
+    "call:project_session.set_player_component",
+    "call:project_session.add_player_component",
+    "call:project_session.remove_player_component"
+  ]
+}

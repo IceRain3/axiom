@@ -38,6 +38,8 @@ members = [
     "physics_raycaster",
     "graphic_raycaster",
     "event_trigger",
+    "player_input_component",
+    "player_input_manager",
 ]
 resolver = "2"
 

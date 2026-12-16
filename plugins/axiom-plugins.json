@@ -150,6 +150,18 @@
       "call:project_session.project_settings",
       "call:project_session.set_project_settings"
     ],
+    "player_input_component": [
+      "call:project_session.player_input",
+      "call:project_session.set_player_component",
+      "call:project_session.add_player_component",
+      "call:project_session.remove_player_component"
+    ],
+    "player_input_manager": [
+      "call:project_session.player_input_manager",
+      "call:project_session.set_player_component",
+      "call:project_session.add_player_component",
+      "call:project_session.remove_player_component"
+    ],
     "prefab_basic": [
       "call:project_session.prefab",
       "call:project_session.selection",

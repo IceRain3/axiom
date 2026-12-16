@@ -31,6 +31,14 @@ fn main() -> Result<()> {
                 }
             };
             let game = DesktopGame::new(&root, runtime, desktop)?;
+            #[cfg(feature = "desktop-gamepad")]
+            let game = {
+                let (game, error) = game.with_gamepads(&input.slots);
+                if let Some(error) = error {
+                    eprintln!("AXIOM: playing without gamepads: {error}");
+                }
+                game
+            };
             #[cfg(feature = "desktop-audio")]
             let game = {
                 let (game, error) = project.with_scene_audio(&root, game);

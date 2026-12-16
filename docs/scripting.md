@@ -42,6 +42,10 @@ Required update(ctx), optional start(ctx), both return ctx. All executable code 
 | fn on_pointer_click(ctx, event) and the other `on_<event>(ctx, event)` | Optional; called before update when the Event System sends that event to this object (see below), return ctx |
 | ctx.hovered / ctx.selected | Object under the pointer / the selected object (-1 for none); needs an Event System |
 | ctx.select | Set an object id to select it, -1 to select nothing |
+| ctx.player / ctx.joined / ctx.device | On a Player Input object: player number (-1 elsewhere), whether it joined, its device (`keyboard`, `gamepad1`…); its ctx.input reads only that device |
+| fn on_<action>(ctx, value) | With a Player Input (Send Messages): an action was pressed, released or changed, e.g. `fn on_jump(ctx, value)` |
+| fn on_player_joined(ctx, player) / on_player_left | On the Player Input Manager's object; `player.index`, `player.id`, `player.device` |
+| ctx.join_player | On any script: set a device number (0 keyboard, 1–4 gamepads) to join the next player with it |
 
 Input actions are defined in **Файл → Настройки Player Input** (`ProjectSettings.json` in the asset root). The defaults are `move_x` (A/D, ←/→), `move_z` (W/S, ↑/↓), `jump` (Space) and `fire` (left mouse button). A missing action reads as an absent map entry, so use `ctx.pressed.jump ?? false` in scripts meant for any project.
 

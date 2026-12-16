@@ -1,0 +1,18 @@
+{
+  "abi": 1,
+  "id": "player_input_component",
+  "name": "Player Input (WASM)",
+  "version": "0.1.0",
+  "description": "Unity's Player Input: the object becomes one player (up to four) paired with the keyboard and mouse or a gamepad; its scripts read only that device and get on_<action>(ctx, value) messages. Adds it from Add Component › Ввод.",
+  "module": "plugin.wasm",
+  "role": {
+    "name": "player_input_section",
+    "revision": 1
+  },
+  "capabilities": [
+    "call:project_session.player_input",
+    "call:project_session.set_player_component",
+    "call:project_session.add_player_component",
+    "call:project_session.remove_player_component"
+  ]
+}

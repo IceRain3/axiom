@@ -216,6 +216,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "player_input_component"
+version = "0.1.0"
+dependencies = [
+ "axiom-plugin-sdk",
+]
+
+[[package]]
+name = "player_input_manager"
+version = "0.1.0"
+dependencies = [
+ "axiom-plugin-sdk",
+]
+
+[[package]]
 name = "prefab_basic"
 version = "0.1.0"
 dependencies = [

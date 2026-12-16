@@ -155,3 +155,85 @@ mod tests {
         assert!(deleted.events.event_systems.is_empty());
     }
 }
+
+impl Project {
+    /// A copy with a Player Input or Player Input Manager on `id` set from
+    /// JSON settings (`Some(None)`: the defaults) or removed (`None`).
+    pub fn stage_player(
+        &self,
+        id: u32,
+        kind: crate::PlayerComponentKind,
+        settings: Option<Option<Value>>,
+    ) -> Result<Project> {
+        if !self.scene.nodes.iter().any(|node| node.id == id) {
+            return Err(Error("unknown input object".into()));
+        }
+        let mut candidate = self.clone();
+        candidate.players.set(id, kind, settings)?;
+        candidate
+            .players
+            .validate(|id| candidate.scene.nodes.iter().any(|node| node.id == id))?;
+        Ok(candidate)
+    }
+}
+
+#[cfg(test)]
+mod player_tests {
+    use crate::PlayerComponentKind;
+    use serde_json::json;
+
+    #[test]
+    fn players_are_staged_copied_and_limited() {
+        let project = super::tests_project();
+        let staged = project
+            .stage_player(1, PlayerComponentKind::PlayerInput, Some(None))
+            .and_then(|p| {
+                p.stage_player(
+                    3,
+                    PlayerComponentKind::Manager,
+                    Some(Some(
+                        json!({"join_behavior": "join_action", "join_action": "jump"}),
+                    )),
+                )
+            })
+            .unwrap();
+        assert!(
+            staged
+                .stage_player(2, PlayerComponentKind::Manager, Some(None))
+                .is_err(),
+            "one manager"
+        );
+        let clip = staged.export_objects(&[3]).unwrap();
+        let (pasted, ids) = staged
+            .stage_paste(&clip, crate::PasteTarget::Under(None))
+            .unwrap();
+        assert!(
+            pasted.players.kinds(ids[0]).is_empty(),
+            "the copy leaves the manager out"
+        );
+        let (deleted, _) = staged.stage_delete(1).unwrap();
+        assert!(deleted.players.players.is_empty());
+        let text = serde_json::to_string(&staged).unwrap();
+        let loaded: crate::Project = serde_json::from_str(&text).unwrap();
+        assert_eq!(loaded.players, staged.players);
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn tests_project() -> Project {
+    use axiom_scene::{Document, Node, Scene, Transform};
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata");
+    let node = |id, parent| Node {
+        id,
+        name: format!("Node {id}"),
+        parent,
+        transform: Transform::default(),
+        asset: None,
+    };
+    let scene = Scene::new(Document {
+        version: 1,
+        nodes: vec![node(1, None), node(2, Some(1)), node(3, None)],
+    })
+    .unwrap();
+    Project::from_scene(&root, &scene, None, None).unwrap()
+}

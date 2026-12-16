@@ -18,7 +18,7 @@ use axiom_render::{
     shadows::ShadowSettings,
 };
 #[cfg(feature = "gamepad")]
-pub use gamepad::GamepadControls;
+pub use gamepad::{GamepadControls, GamepadDevices};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
@@ -145,6 +145,8 @@ impl DesktopControls {
                 "MouseLeft" => controls.mouse.push((MouseButton::Left, slot)),
                 "MouseRight" => controls.mouse.push((MouseButton::Right, slot)),
                 "MouseMiddle" => controls.mouse.push((MouseButton::Middle, slot)),
+                // Gamepads are devices of their own (see GamepadDevices).
+                name if axiom_input::keys::is_pad_name(name) => {}
                 _ => controls.keyboard.push((
                     key_code(name).ok_or_else(|| Error(format!("unknown key {name}")))?,
                     slot,
@@ -352,6 +354,9 @@ pub struct DesktopGame {
     error: Option<Error>,
     #[cfg(feature = "gamepad")]
     gamepad: Option<gamepad::GamepadInput>,
+    /// Project gamepads, one input device each.
+    #[cfg(feature = "gamepad")]
+    gamepads: Option<gamepad::GamepadDevices>,
     #[cfg(feature = "gamepad")]
     focused: bool,
     #[cfg(feature = "device-audio")]
@@ -400,6 +405,8 @@ impl DesktopGame {
             error: None,
             #[cfg(feature = "gamepad")]
             gamepad: None,
+            #[cfg(feature = "gamepad")]
+            gamepads: None,
             #[cfg(feature = "gamepad")]
             focused: false,
             #[cfg(feature = "device-audio")]
@@ -628,6 +635,20 @@ impl DesktopGame {
 
     /// Open an optional physical controller adapter. The supplied action map
     /// must bind its slots (gamepad_movement_map for the default mapping).
+    /// Read the project's gamepad controls (`PadSouth`, …) from up to four
+    /// gamepads, each its own device. Without a gamepad system the game
+    /// runs on (the reason is returned).
+    #[cfg(feature = "gamepad")]
+    pub fn with_gamepads(mut self, slots: &[String]) -> (Self, Option<Error>) {
+        match gamepad::GamepadDevices::new(slots) {
+            Ok(pads) => {
+                self.gamepads = pads;
+                (self, None)
+            }
+            Err(error) => (self, Some(error)),
+        }
+    }
+
     #[cfg(feature = "gamepad")]
     pub fn with_gamepad(mut self, controls: GamepadControls) -> Result<Self> {
         match gamepad::GamepadInput::new(controls, &self.settings.controls) {
@@ -695,6 +716,10 @@ impl DesktopGame {
         #[cfg(feature = "gamepad")]
         if let Some(gamepad) = &mut self.gamepad {
             gamepad.poll(&mut self.runtime, self.focused)?;
+        }
+        #[cfg(feature = "gamepad")]
+        if let Some(gamepads) = &mut self.gamepads {
+            gamepads.poll(&mut self.runtime, self.focused)?;
         }
         if let Some(window) = &self.window {
             let size = window.inner_size();

@@ -154,6 +154,7 @@ fn kind_color(kind: &str) -> Color32 {
         "raycaster" => Color32::from_rgb(240, 160, 90),
         "graphic_raycaster" => Color32::from_rgb(230, 130, 200),
         "trigger" => Color32::from_rgb(250, 210, 90),
+        "gamepad" | "players" => Color32::from_rgb(150, 200, 120),
         "animator" | "animation" => Color32::from_rgb(120, 210, 160),
         "keyboard" | "axis" => Color32::from_rgb(150, 200, 120),
         "window" => Color32::from_rgb(130, 170, 230),
@@ -574,6 +575,33 @@ pub(crate) fn paint_icon(painter: &egui::Painter, rect: Rect, kind: &str, visual
             }
             painter.rect_stroke(target, 2.0, line, egui::StrokeKind::Inside);
             painter.circle_filled(hit, r.width() * 0.06, color);
+        }
+        "gamepad" | "players" => {
+            // A gamepad; the manager's has a plus for joining players.
+            let body = Rect::from_center_size(
+                Pos2::new(r.center().x, r.center().y + r.height() * 0.06),
+                Vec2::new(r.width() * 0.9, r.height() * 0.5),
+            );
+            painter.rect_stroke(body, r.height() * 0.22, line, egui::StrokeKind::Inside);
+            let pad = Pos2::new(body.left() + body.width() * 0.27, body.center().y);
+            let arm = r.width() * 0.1;
+            painter.line_segment([pad - Vec2::new(arm, 0.0), pad + Vec2::new(arm, 0.0)], line);
+            painter.line_segment([pad - Vec2::new(0.0, arm), pad + Vec2::new(0.0, arm)], line);
+            for (dx, dy) in [(0.68, -0.08), (0.8, 0.1)] {
+                painter.circle_filled(
+                    Pos2::new(
+                        body.left() + body.width() * dx,
+                        body.center().y + body.height() * dy,
+                    ),
+                    r.width() * 0.055,
+                    color,
+                );
+            }
+            if kind == "players" {
+                let c = Pos2::new(r.right() - r.width() * 0.08, r.top() + r.height() * 0.1);
+                painter.line_segment([c - Vec2::new(arm, 0.0), c + Vec2::new(arm, 0.0)], line);
+                painter.line_segment([c - Vec2::new(0.0, arm), c + Vec2::new(0.0, arm)], line);
+            }
         }
         "trigger" => {
             // A lightning bolt.

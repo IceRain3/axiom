@@ -230,14 +230,36 @@ impl GameRuntime {
             .expect("registered input")
     }
 
+    /// A keyboard or mouse control (device 0).
     pub fn set_control(&mut self, control: u16, value: f32) -> Result<()> {
-        self.require_active()?;
-        self.input_mut().set_control(control, value)
+        self.set_device_controls(0, &[ControlValue { control, value }])
     }
 
+    /// Keyboard and mouse controls (device 0).
     pub fn set_controls(&mut self, values: &[ControlValue]) -> Result<()> {
+        self.set_device_controls(0, values)
+    }
+
+    /// Controls of one device: 0 the keyboard and mouse, 1–4 gamepads.
+    /// Player Inputs read their own device; the shared state (scripts
+    /// without one) gets the strongest value of every device.
+    pub fn set_device_controls(&mut self, device: usize, values: &[ControlValue]) -> Result<()> {
         self.require_active()?;
-        self.input_mut().set_controls(values)
+        let (game, input) = self
+            .app
+            .engine_mut()
+            .services_mut()
+            .get_pair_mut::<Game, InputState>()
+            .ok_or_else(|| Error("missing game or input service".into()))?;
+        let merged = game.set_device_controls(device, values, input.map())?;
+        input.set_controls(&merged)
+    }
+
+    /// A gamepad (device 1–4) was connected or disconnected.
+    pub fn set_device_connected(&mut self, device: usize, connected: bool) {
+        if let Some(game) = self.app.engine_mut().services_mut().get_mut::<Game>() {
+            game.set_device_connected(device, connected);
+        }
     }
 
     pub fn clear_controls(&mut self) {

@@ -11,6 +11,7 @@ pub mod effects;
 pub mod events;
 pub mod native;
 pub mod particles;
+pub mod players;
 pub mod probe;
 pub mod runtime;
 pub mod script;
@@ -236,6 +237,7 @@ pub struct GameSetup<'a> {
     behaviors: &'a mut Option<Behaviors>,
     events: &'a mut Option<events::EventRuntime>,
     event_bounds: &'a mut BTreeMap<String, (Vec3, Vec3)>,
+    players: &'a mut players::PlayerRuntime,
 }
 
 impl GameSetup<'_> {
@@ -274,6 +276,13 @@ impl GameSetup<'_> {
         components.validate(known, |id| cameras.contains_key(&id))?;
         *self.events = Some(events::EventRuntime::new(components, cameras));
         *self.event_bounds = bounds;
+        Ok(())
+    }
+
+    /// Install the scene's Player Inputs and Player Input Manager.
+    pub fn set_players(&mut self, components: players::PlayerComponents) -> Result<()> {
+        components.validate(|id| self.entities.contains_key(&id))?;
+        *self.players = players::PlayerRuntime::new(components);
         Ok(())
     }
 
@@ -475,6 +484,8 @@ pub struct Game {
     /// Sound and particle requests of Event Trigger entries.
     event_sounds: std::sync::Mutex<Vec<behaviors::SoundRequest>>,
     event_particles: std::sync::Mutex<Vec<behaviors::ParticleRequest>>,
+    /// Input devices, Player Inputs and the Player Input Manager.
+    players: players::PlayerRuntime,
 }
 
 impl Game {
@@ -602,6 +613,7 @@ impl Game {
         let mut behaviors = None;
         let mut events = None;
         let mut event_bounds = BTreeMap::new();
+        let mut player_runtime = players::PlayerRuntime::new(Default::default());
         configure(&mut GameSetup {
             world: &mut world,
             entities: &entities,
@@ -616,6 +628,7 @@ impl Game {
             behaviors: &mut behaviors,
             events: &mut events,
             event_bounds: &mut event_bounds,
+            players: &mut player_runtime,
         })?;
         if behaviors.is_some() && native_logic.is_some() {
             return Err(Error(
@@ -668,6 +681,7 @@ impl Game {
             event_input_tick: None,
             event_sounds: Default::default(),
             event_particles: Default::default(),
+            players: player_runtime,
         };
         game.refresh_animated();
         Ok(game)
@@ -900,6 +914,7 @@ impl Game {
         if let Some(events) = &mut self.events {
             events.reset();
         }
+        self.players.reset();
         self.reset_epoch = next_epoch;
         self.event_baseline = 0;
         if let Some(script) = &mut self.script {
@@ -998,7 +1013,10 @@ impl Game {
             body.velocity[0] = direction.x;
             body.velocity[2] = direction.y;
         }
-        let calls = self.step_events(input)?;
+        let mut calls = self.step_events(input)?;
+        if let Some(input) = input {
+            calls.extend(self.step_players(input)?);
+        }
         let status = self.event_status().unwrap_or_default();
         if let Some(behaviors) = &mut self.behaviors {
             behaviors.step(
@@ -1010,8 +1028,12 @@ impl Game {
                 behaviors::ScriptEvents {
                     calls: &calls,
                     status,
+                    players: Some(&self.players),
                 },
             )?;
+            for device in behaviors.take_joins() {
+                self.players.request_join(device);
+            }
             if let (Some(request), Some(events)) = (behaviors.take_select(), &mut self.events) {
                 events.request_select(request);
             }
@@ -1047,6 +1069,94 @@ impl Game {
             contacts.sample(&self.world)?;
         }
         Ok(())
+    }
+
+    /// One step of the players: sample devices, join and leave, and the
+    /// script calls for action messages and join/leave notifications.
+    fn step_players(
+        &mut self,
+        input: &axiom_input::InputState,
+    ) -> Result<Vec<behaviors::ScriptCall>> {
+        if self.players.components().is_empty() {
+            return Ok(Vec::new());
+        }
+        let index: BTreeMap<u32, usize> = self
+            .objects
+            .iter()
+            .enumerate()
+            .map(|(index, object)| (object.node, index))
+            .collect();
+        let objects = &self.objects;
+        let children = |node: u32| {
+            let Some(&root) = index.get(&node) else {
+                return Vec::new();
+            };
+            objects
+                .iter()
+                .filter(|object| {
+                    let mut current = object.parent;
+                    let mut steps = 0;
+                    while let Some(parent) = current {
+                        if parent == root {
+                            return true;
+                        }
+                        steps += 1;
+                        if steps > 64 {
+                            break;
+                        }
+                        current = objects[parent].parent;
+                    }
+                    false
+                })
+                .map(|object| object.node)
+                .collect()
+        };
+        let messages = self.players.step(input.map(), input, children)?;
+        Ok(messages
+            .into_iter()
+            .map(|message| match message {
+                players::PlayerMessage::Action {
+                    node,
+                    function,
+                    value,
+                } => behaviors::ScriptCall {
+                    node,
+                    function,
+                    argument: behaviors::CallArgument::Value(value),
+                },
+                players::PlayerMessage::Joined { manager, player } => behaviors::ScriptCall {
+                    node: manager,
+                    function: "on_player_joined".into(),
+                    argument: behaviors::CallArgument::Player(player),
+                },
+                players::PlayerMessage::Left { manager, player } => behaviors::ScriptCall {
+                    node: manager,
+                    function: "on_player_left".into(),
+                    argument: behaviors::CallArgument::Player(player),
+                },
+            })
+            .collect())
+    }
+
+    /// Controls of one input device (0 keyboard and mouse, 1–4 gamepads);
+    /// returns the merged values for the shared input state.
+    pub fn set_device_controls(
+        &mut self,
+        device: usize,
+        updates: &[axiom_input::ControlValue],
+        map: &axiom_input::ActionMap,
+    ) -> Result<Vec<axiom_input::ControlValue>> {
+        self.players.set_device_controls(device, updates, map)
+    }
+
+    /// A gamepad (device 1–4) was connected or disconnected.
+    pub fn set_device_connected(&mut self, device: usize, connected: bool) {
+        self.players.set_connected(device, connected);
+    }
+
+    /// The players: object, number and device.
+    pub fn players(&self) -> &[players::PlayerView] {
+        self.players.players()
     }
 
     /// One step of the Event System: raycast, dispatch Event Trigger
@@ -1129,7 +1239,7 @@ impl Game {
                 calls.push(behaviors::ScriptCall {
                     node: dispatch.node,
                     function: kind.hook().into(),
-                    event: dispatch.data,
+                    argument: behaviors::CallArgument::Event(dispatch.data),
                 });
             }
             let Some(trigger) = triggers.get(&dispatch.node) else {
@@ -1141,7 +1251,7 @@ impl Game {
                     TriggerAction::Call => calls.push(behaviors::ScriptCall {
                         node: target,
                         function: entry.argument.clone(),
-                        event: dispatch.data,
+                        argument: behaviors::CallArgument::Event(dispatch.data),
                     }),
                     TriggerAction::PlaySound | TriggerAction::StopSound => {
                         if let Ok(mut sounds) = self.event_sounds.lock() {
@@ -1795,6 +1905,114 @@ mod tests {
             setup.set_events(lost.clone(), cameras.clone(), BTreeMap::new())
         })
         .is_err());
+    }
+
+    #[test]
+    fn players_read_their_own_devices_and_the_manager_hears_joins() {
+        use axiom_input::{Action, ActionMap, Binding, ControlValue};
+        use players::PlayerComponentKind;
+        let node = |id: u32| Node {
+            id,
+            name: format!("N{id}"),
+            parent: None,
+            transform: Transform::default(),
+            asset: None,
+        };
+        let scene = Scene::new(Document {
+            version: 1,
+            nodes: vec![node(1), node(2), node(3)],
+        })
+        .unwrap();
+        let rules = Rules::physics_only(Vec::new());
+        let map = ActionMap {
+            version: 1,
+            actions: vec![
+                Action {
+                    name: "jump".into(),
+                    bindings: vec![Binding {
+                        control: 0,
+                        scale: 1.0,
+                    }],
+                },
+                Action {
+                    name: "move_x".into(),
+                    bindings: vec![Binding {
+                        control: 1,
+                        scale: 1.0,
+                    }],
+                },
+            ],
+        };
+        let player = "fn on_jump(ctx, value) { ctx.state.jumps = if \"jumps\" in ctx.state { ctx.state.jumps + 1 } else { 1 }; ctx } \
+                      fn update(ctx) { ctx.state.device = ctx.device; ctx.state.x = ctx.input.move_x; ctx.state.player = ctx.player; ctx }";
+        let manager = "fn on_player_joined(ctx, player) { ctx.state.joined = player.device; \
+                         ctx.state.joins = if \"joins\" in ctx.state { ctx.state.joins + 1 } else { 1 }; ctx } \
+                       fn update(ctx) { ctx }";
+        let source = |node: u32, source: &str| ScriptSource {
+            node,
+            path: format!("Scripts/{node}.rhai"),
+            source: source.into(),
+        };
+        let mut components = players::PlayerComponents::default();
+        for id in [1, 2] {
+            components
+                .set(id, PlayerComponentKind::PlayerInput, Some(None))
+                .unwrap();
+        }
+        components
+            .set(
+                3,
+                PlayerComponentKind::Manager,
+                Some(Some(serde_json::json!({"join_behavior": "join_action"}))),
+            )
+            .unwrap();
+        let sources = [source(1, player), source(2, player), source(3, manager)];
+        let mut runtime = crate::runtime::GameRuntime::with_setup(&scene, &rules, map, |setup| {
+            setup.set_behaviors(&sources)?;
+            setup.set_players(components.clone())
+        })
+        .unwrap();
+        let tick = crate::FIXED_DT;
+        runtime.advance(tick).unwrap();
+        // Gamepad 1 presses jump: it joins as player 0 on object 1.
+        let control = |control: u16, value: f32| [ControlValue { control, value }];
+        runtime.set_device_controls(1, &control(0, 1.0)).unwrap();
+        runtime.advance(tick).unwrap();
+        runtime.set_device_controls(1, &control(0, 0.0)).unwrap();
+        runtime.advance(tick).unwrap();
+        // The keyboard joins as player 1; then each moves its own object.
+        runtime.set_device_controls(0, &control(0, 1.0)).unwrap();
+        runtime.advance(tick).unwrap();
+        runtime.set_device_controls(1, &control(1, 0.5)).unwrap();
+        runtime.set_device_controls(0, &control(1, -1.0)).unwrap();
+        runtime.advance(tick).unwrap();
+        let game = runtime.game();
+        let state = |node: u32| {
+            game.behaviors
+                .as_ref()
+                .unwrap()
+                .instances
+                .iter()
+                .find(|instance| instance.node == node)
+                .unwrap()
+                .state
+                .clone()
+        };
+        let text = |node: u32, key: &str| state(node).get(key).map(|value| value.to_string());
+        assert_eq!(
+            text(3, "joined").as_deref(),
+            Some("keyboard"),
+            "the last to join"
+        );
+        assert_eq!(text(3, "joins").as_deref(), Some("2"));
+        assert_eq!(text(1, "device").as_deref(), Some("gamepad1"));
+        assert_eq!(text(2, "device").as_deref(), Some("keyboard"));
+        assert_eq!(text(1, "x").as_deref(), Some("0.5"));
+        assert_eq!(text(2, "x").as_deref(), Some("-1.0"));
+        assert_eq!(text(2, "player").as_deref(), Some("1"));
+        // The keyboard's press that joined player 1 also reached its script.
+        assert!(state(2).contains_key("jumps"));
+        assert_eq!(game.players().len(), 2);
     }
 
     #[test]

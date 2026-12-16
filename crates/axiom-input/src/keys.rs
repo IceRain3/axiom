@@ -64,6 +64,42 @@ pub fn is_key_name(name: &str) -> bool {
     KEY_NAMES.contains(&name)
 }
 
+/// Gamepad buttons and stick axes. Each gamepad is its own device, so a
+/// Player Input paired with one gamepad reads only it. Sticks give -1…1
+/// (X right, Y up): bind them as positive keys of an axis, or as negative
+/// keys to flip them (`move_z` takes `PadLeftY` as negative: up is forward).
+pub const PAD_NAMES: [&str; 20] = [
+    "PadSouth",
+    "PadEast",
+    "PadWest",
+    "PadNorth",
+    "PadLB",
+    "PadRB",
+    "PadLT",
+    "PadRT",
+    "PadSelect",
+    "PadStart",
+    "PadLStick",
+    "PadRStick",
+    "PadUp",
+    "PadDown",
+    "PadLeft",
+    "PadRight",
+    "PadLeftX",
+    "PadLeftY",
+    "PadRightX",
+    "PadRightY",
+];
+
+pub fn is_pad_name(name: &str) -> bool {
+    PAD_NAMES.contains(&name)
+}
+
+/// A keyboard key, mouse button or gamepad control.
+pub fn is_control_name(name: &str) -> bool {
+    is_key_name(name) || is_pad_name(name)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -73,5 +109,7 @@ mod tests {
         let unique: std::collections::BTreeSet<_> = KEY_NAMES.iter().collect();
         assert_eq!(unique.len(), KEY_NAMES.len());
         assert!(is_key_name("Space") && !is_key_name("Escape"));
+        assert!(is_control_name("PadSouth") && !is_key_name("PadSouth"));
+        assert!(!KEY_NAMES.iter().any(|key| is_pad_name(key)));
     }
 }

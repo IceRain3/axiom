@@ -162,14 +162,67 @@ struct Hooks {
 pub struct ScriptCall {
     pub node: u32,
     pub function: String,
-    pub event: crate::events::EventData,
+    pub argument: CallArgument,
 }
 
-/// This step's event calls and event-system status.
-#[derive(Debug, Clone, Copy, Default)]
+/// The second parameter of a called script function.
+#[derive(Debug, Clone, PartialEq)]
+pub enum CallArgument {
+    /// An Event System event (a map).
+    Event(crate::events::EventData),
+    /// An action's value (`on_jump(ctx, value)`).
+    Value(f32),
+    /// A joined or left player (a map: index, id, device).
+    Player(crate::players::PlayerView),
+}
+
+fn argument(argument: &CallArgument) -> Dynamic {
+    match argument {
+        CallArgument::Event(event) => Dynamic::from(event_map(event)),
+        CallArgument::Value(value) => Dynamic::from(*value),
+        CallArgument::Player(player) => {
+            let mut map = Map::new();
+            map.insert(
+                "index".into(),
+                Dynamic::from(player.index.map_or(-1, |index| index as INT)),
+            );
+            map.insert("id".into(), Dynamic::from(player.node as INT));
+            map.insert(
+                "device".into(),
+                Dynamic::from(ImmutableString::from(player.device_name())),
+            );
+            Dynamic::from(map)
+        }
+    }
+}
+
+/// This step's script calls, event-system status and players.
+#[derive(Clone, Copy, Default)]
 pub struct ScriptEvents<'a> {
     pub calls: &'a [ScriptCall],
     pub status: EventStatus,
+    pub players: Option<&'a crate::players::PlayerRuntime>,
+}
+
+/// An action state as script maps: values, presses and releases. Without
+/// a state (a player waiting to join) every action of `names` reads zero.
+fn action_maps(
+    state: Option<&axiom_input::InputState>,
+    names: &axiom_input::InputState,
+) -> (Map, Map, Map) {
+    let (mut values, mut pressed, mut released) = (Map::new(), Map::new(), Map::new());
+    for (name, value) in names.iter() {
+        let value = state
+            .and_then(|state| state.action(name).ok())
+            .unwrap_or_else(|| {
+                let _ = value;
+                axiom_input::ActionValue::default()
+            });
+        values.insert(name.into(), Dynamic::from(value.value));
+        pressed.insert(name.into(), Dynamic::from(value.pressed));
+        released.insert(name.into(), Dynamic::from(value.released));
+    }
+    (values, pressed, released)
 }
 
 /// What scripts see of the event system: `ctx.hovered`, `ctx.selected`.
@@ -245,7 +298,7 @@ pub fn validate_source(source: &str) -> Result<()> {
 }
 
 pub(crate) struct Instance {
-    node: u32,
+    pub(crate) node: u32,
     path: String,
     ast: AST,
     hooks: Hooks,
@@ -275,6 +328,8 @@ pub(crate) struct Behaviors {
     input_active: Vec<bool>,
     /// `ctx.select` of the last step: select an object or nothing.
     select_request: Option<Option<u32>>,
+    /// `ctx.join_player` devices of the last step.
+    join_requests: Vec<usize>,
 }
 
 /// Most touching pairs tracked for scripts.
@@ -329,7 +384,13 @@ impl Behaviors {
             input_tick: None,
             input_active: Vec::new(),
             select_request: None,
+            join_requests: Vec::new(),
         })
+    }
+
+    /// Devices scripts asked to join with `ctx.join_player`.
+    pub(crate) fn take_joins(&mut self) -> Vec<usize> {
+        std::mem::take(&mut self.join_requests)
     }
 
     /// Whether the script on `node` has `function(ctx, event)`.
@@ -434,7 +495,11 @@ impl Behaviors {
         actions: Option<&axiom_input::InputState>,
         events: ScriptEvents<'_>,
     ) -> Result<()> {
-        let ScriptEvents { calls, status } = events;
+        let ScriptEvents {
+            calls,
+            status,
+            players,
+        } = events;
         // Action values and this tick's press/release edges, shared by
         // every script.
         // A frame samples input once but may run zero or several fixed
@@ -570,9 +635,41 @@ impl Behaviors {
             ctx.insert("state".into(), Dynamic::from(instance.state.clone()));
             ctx.insert("globals".into(), Dynamic::from(self.shared.clone()));
             ctx.insert("touching".into(), Dynamic::from(touching));
-            ctx.insert("input".into(), Dynamic::from(values.clone()));
-            ctx.insert("pressed".into(), Dynamic::from(pressed.clone()));
-            ctx.insert("released".into(), Dynamic::from(released.clone()));
+            // A Player Input object reads its own device.
+            let player = players.and_then(|players| players.player(instance.node));
+            if let (Some(players), Some(actions)) = (players.filter(|_| player.is_some()), actions)
+            {
+                let state = players.input_for(instance.node, actions).flatten();
+                let (own_values, own_pressed, own_released) = action_maps(state, actions);
+                ctx.insert("input".into(), Dynamic::from(own_values));
+                ctx.insert("pressed".into(), Dynamic::from(own_pressed));
+                ctx.insert("released".into(), Dynamic::from(own_released));
+            } else {
+                ctx.insert("input".into(), Dynamic::from(values.clone()));
+                ctx.insert("pressed".into(), Dynamic::from(pressed.clone()));
+                ctx.insert("released".into(), Dynamic::from(released.clone()));
+            }
+            ctx.insert(
+                "player".into(),
+                Dynamic::from(
+                    player
+                        .and_then(|player| player.index)
+                        .map_or(-1, |index| index as INT),
+                ),
+            );
+            ctx.insert(
+                "joined".into(),
+                Dynamic::from(player.is_some_and(|player| player.joined())),
+            );
+            ctx.insert(
+                "device".into(),
+                Dynamic::from(ImmutableString::from(
+                    player
+                        .map(|player| player.device_name())
+                        .unwrap_or_default(),
+                )),
+            );
+            ctx.insert("join_player".into(), Dynamic::from(-1 as INT));
             ctx.insert("entered".into(), Dynamic::from(entered.clone()));
             ctx.insert("exited".into(), Dynamic::from(exited.clone()));
             let id = |node: Option<u32>| Dynamic::from(node.map_or(-1, |node| node as INT));
@@ -598,7 +695,7 @@ impl Behaviors {
                         &self.engine,
                         instance,
                         &event.function,
-                        (ctx, event_map(&event.event)),
+                        (ctx, argument(&event.argument)),
                     )?;
                 }
             }
@@ -641,6 +738,22 @@ impl Behaviors {
                     })? as u32,
             };
             let stop_animation = flag("stop_animation")?;
+            match ctx
+                .get("join_player")
+                .map(|value| value.clone().try_cast::<INT>())
+            {
+                None | Some(Some(-1)) => {}
+                Some(Some(device)) if (0..crate::players::MAX_DEVICES as INT).contains(&device) => {
+                    if self.join_requests.len() < crate::players::MAX_DEVICES {
+                        self.join_requests.push(device as usize);
+                    }
+                }
+                Some(_) => {
+                    return Err(Error(
+                        "script join_player must be a device 0..4 or -1".into(),
+                    ))
+                }
+            }
             match ctx.get("select") {
                 None => {}
                 Some(value) => match value.clone().try_cast::<INT>() {

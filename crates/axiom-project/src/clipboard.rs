@@ -60,6 +60,9 @@ pub struct ClipObject {
     /// Event components, keyed by 0.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub events: Option<crate::EventComponents>,
+    /// Player Input components, keyed by 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub players: Option<crate::PlayerComponents>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub animator: Option<crate::AnimatorSettings>,
     /// Prefab file of an instance root.
@@ -195,6 +198,8 @@ impl Project {
                     .filter(|effects| !effects.is_empty()),
                 events: Some(self.events.rekey(|key| (key == id).then_some(0)))
                     .filter(|events| !events.is_empty()),
+                players: Some(self.players.rekey(|key| (key == id).then_some(0)))
+                    .filter(|players| !players.is_empty()),
                 animator: self.animators.components.get(&id).cloned(),
                 prefab: self.prefabs.get(&id).cloned(),
                 script: self.scripts.get(&id).cloned(),
@@ -302,6 +307,11 @@ impl Project {
             }
             if let Some(effects) = &object.effects {
                 candidate.effects.copy_object(effects, 0, id);
+            }
+            if let Some(players) = &object.players {
+                // At most four players and one manager: copies beyond
+                // that leave them out.
+                candidate.players.copy_object(players, 0, id);
             }
             if let Some(events) = &object.events {
                 // A scene keeps one Event System: a copy leaves it out.

@@ -168,10 +168,22 @@ fn build(project: &Project, root: &Path, options: axiom_project::BuildSettings) 
         stage(project, root, &directory)?;
         let target = workspace.join("target");
         let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
-        let features = if options.sound {
-            "desktop-audio"
-        } else {
-            "desktop"
+        // Gamepads come in when an action is bound to one (on Linux they
+        // need the libudev development package).
+        let pads = axiom_project::ProjectSettings::load(root).is_ok_and(|settings| {
+            settings.input.iter().any(|action| {
+                action
+                    .negative
+                    .iter()
+                    .chain(&action.positive)
+                    .any(|key| axiom_project::PAD_NAMES.contains(&key.as_str()))
+            })
+        });
+        let features = match (options.sound, pads) {
+            (true, true) => "desktop-audio,desktop-gamepad",
+            (true, false) => "desktop-audio",
+            (false, true) => "desktop-gamepad",
+            (false, false) => "desktop",
         };
         let mut command = Command::new(cargo);
         command.current_dir(&workspace).args([

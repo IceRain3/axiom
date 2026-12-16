@@ -2,7 +2,7 @@
 //! in the asset root: the product name, the player window and the input
 //! actions shared by every scene.
 use axiom_core::{Error, Result};
-use axiom_input::{keys::is_key_name, Action, ActionMap, Binding, MAX_ACTIONS, MAX_BINDINGS};
+use axiom_input::{keys::is_control_name, Action, ActionMap, Binding, MAX_ACTIONS, MAX_BINDINGS};
 use serde::{Deserialize, Serialize};
 use std::io::Read;
 use std::path::Path;
@@ -108,14 +108,15 @@ impl Default for ProjectSettings {
     }
 }
 
-/// `move_x`/`move_z` (WASD and arrows, also `ctx.input_x`/`input_z`),
-/// `jump` (Space) and `fire` (left mouse button).
+/// `move_x`/`move_z` (WASD, arrows and the left stick, also
+/// `ctx.input_x`/`input_z`), `jump` (Space, the gamepad's south button)
+/// and `fire` (left mouse button, the right bumper).
 pub fn default_actions() -> Vec<InputAction> {
     vec![
-        InputAction::new("move_x", &["A", "Left"], &["D", "Right"]),
-        InputAction::new("move_z", &["W", "Up"], &["S", "Down"]),
-        InputAction::new("jump", &[], &["Space"]),
-        InputAction::new("fire", &[], &["MouseLeft"]),
+        InputAction::new("move_x", &["A", "Left"], &["D", "Right", "PadLeftX"]),
+        InputAction::new("move_z", &["W", "Up", "PadLeftY"], &["S", "Down"]),
+        InputAction::new("jump", &[], &["Space", "PadSouth"]),
+        InputAction::new("fire", &[], &["MouseLeft", "PadRB"]),
     ]
 }
 
@@ -178,7 +179,7 @@ impl ProjectSettings {
             let mut bindings = Vec::new();
             for (keys, scale) in [(&action.negative, -1.0), (&action.positive, 1.0)] {
                 for key in keys {
-                    if !is_key_name(key) {
+                    if !is_control_name(key) {
                         return Err(Error(format!("unknown key {key}")));
                     }
                     let control = match slots.iter().position(|slot| slot == key) {
@@ -281,7 +282,11 @@ mod tests {
         let settings = ProjectSettings::default();
         let compiled = settings.compile_input().unwrap();
         assert_eq!(compiled.map.actions.len(), 4);
-        assert_eq!(compiled.slots.len(), 10);
+        assert_eq!(
+            compiled.slots.len(),
+            14,
+            "ten keys and four gamepad controls"
+        );
         assert_eq!(compiled.slot("A"), Some(0));
         let mut state = axiom_input::InputState::new(compiled.map.clone()).unwrap();
         state

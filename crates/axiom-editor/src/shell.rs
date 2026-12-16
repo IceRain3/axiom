@@ -541,6 +541,52 @@ impl ProjectSession {
         self.publish(candidate, false)
     }
 
+    /// Replace a Player Input's or the Player Input Manager's settings.
+    pub fn set_player_component(
+        &mut self,
+        id: u32,
+        kind: axiom_project::PlayerComponentKind,
+        settings: serde_json::Value,
+    ) -> Result<()> {
+        if !self.project.players.has(id, kind) {
+            return Err(Error(format!("the object has no {}", kind.title())));
+        }
+        let candidate = self.project.stage_player(id, kind, Some(Some(settings)))?;
+        if candidate.players == self.project.players {
+            return Ok(());
+        }
+        self.publish(candidate, false)
+    }
+
+    /// Add a Player Input or the Player Input Manager to each object, as
+    /// one undo step.
+    pub fn add_player_component(
+        &mut self,
+        ids: &[u32],
+        kind: axiom_project::PlayerComponentKind,
+    ) -> Result<()> {
+        if ids.is_empty() || ids.len() > 4 {
+            return Err(Error(format!("select objects for the {}", kind.title())));
+        }
+        let mut candidate = self.project.clone();
+        for &id in ids {
+            if candidate.players.has(id, kind) {
+                return Err(Error(format!("the object already has a {}", kind.title())));
+            }
+            candidate = candidate.stage_player(id, kind, Some(None))?;
+        }
+        self.publish(candidate, false)
+    }
+
+    pub fn remove_player_component(
+        &mut self,
+        id: u32,
+        kind: axiom_project::PlayerComponentKind,
+    ) -> Result<()> {
+        let candidate = self.project.stage_player(id, kind, None)?;
+        self.publish(candidate, false)
+    }
+
     /// Add (Some), replace or remove (None) an object's Particle System.
     pub fn set_particles(
         &mut self,

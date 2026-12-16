@@ -332,6 +332,9 @@ impl Project {
         self.events = self
             .events
             .rekey(|id| Some(if id == from { to } else { id }));
+        self.players = self
+            .players
+            .rekey(|id| Some(if id == from { to } else { id }));
         rekey(&mut self.animators.components, from, to);
         rekey(&mut self.scripts, from, to);
         rekey(&mut self.surfaces.assignments, from, to);

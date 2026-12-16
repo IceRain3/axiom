@@ -34,7 +34,11 @@ pub use axiom_game::events::{
     EventComponentKind, EventComponents, EventKind, EventSystemSettings, EventTriggerSettings,
     InputModuleSettings, TriggerAction, TriggerEntry,
 };
-pub use axiom_input::keys::KEY_NAMES;
+pub use axiom_game::players::{
+    Behavior as PlayerBehavior, JoinBehavior, PlayerComponentKind, PlayerComponents,
+    PlayerInputManagerSettings, PlayerInputSettings, Scheme as PlayerScheme,
+};
+pub use axiom_input::keys::{KEY_NAMES, PAD_NAMES};
 pub use cameras::{CameraRig, CameraSettings};
 pub use clipboard::{ClipCollider, ClipObject, ObjectClip, PasteTarget, CLIP_VERSION};
 pub use deletion::DeletionImpact;
@@ -156,6 +160,9 @@ pub struct Project {
     /// and Event Triggers by object.
     #[serde(default, skip_serializing_if = "EventComponents::is_empty")]
     pub events: EventComponents,
+    /// Player Inputs and the Player Input Manager by object.
+    #[serde(default, skip_serializing_if = "PlayerComponents::is_empty")]
+    pub players: PlayerComponents,
     #[serde(default, skip_serializing_if = "Animators::is_empty")]
     pub animators: Animators,
     /// Prefab instance roots and their `.aprefab` files.
@@ -250,6 +257,7 @@ impl Project {
             particles: Particles::default(),
             effects: EffectComponents::default(),
             events: EventComponents::default(),
+            players: PlayerComponents::default(),
             animators: Animators::default(),
             prefabs: BTreeMap::new(),
             scripts: BTreeMap::new(),
@@ -329,6 +337,8 @@ impl Project {
             |id| self.scene.nodes.iter().any(|node| node.id == id),
             |id| self.cameras.components.contains_key(&id),
         )?;
+        self.players
+            .validate(|id| self.scene.nodes.iter().any(|node| node.id == id))?;
         self.animators.validate(self)?;
         self.validate_prefab_links()?;
         if self
@@ -455,6 +465,9 @@ impl Project {
                     setup.set_animators(&self.animators.components, &clips)?;
                 }
                 setup.set_behaviors(&sources)?;
+                if !self.players.is_empty() {
+                    setup.set_players(self.players.clone())?;
+                }
                 if !self.events.is_empty() {
                     setup.set_events(
                         self.events.clone(),
@@ -702,6 +715,7 @@ mod tests {
             particles: Particles::default(),
             effects: EffectComponents::default(),
             events: EventComponents::default(),
+            players: PlayerComponents::default(),
             animators: Animators::default(),
             prefabs: BTreeMap::new(),
             scripts: BTreeMap::new(),

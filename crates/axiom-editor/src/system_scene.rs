@@ -301,6 +301,8 @@ struct Preview {
     camera_node: Option<(u32, f32)>,
     /// Key name of each input control slot.
     slots: Vec<String>,
+    /// Gamepads, one input device each (when an action binds one).
+    gamepads: Option<axiom_game::desktop::GamepadDevices>,
 }
 
 impl Drop for Preview {
@@ -795,6 +797,13 @@ impl Viewport {
             last: Instant::now(),
             camera,
             camera_node,
+            gamepads: match axiom_game::desktop::GamepadDevices::new(&input.slots) {
+                Ok(pads) => pads,
+                Err(error) => {
+                    self.notice = format!("Геймпады недоступны: {error}");
+                    None
+                }
+            },
             slots: input.slots,
         });
         Ok(())
@@ -875,6 +884,9 @@ impl Viewport {
         // pointer is away.
         let pointer = std::mem::take(&mut self.game_pointer);
         preview.runtime.set_pointer(pointer);
+        if let Some(gamepads) = &mut preview.gamepads {
+            gamepads.poll(&mut preview.runtime, true)?;
+        }
         // Held keys are reported by the focused Game tab every frame.
         let mut controls = std::mem::take(&mut self.controls);
         controls.resize(preview.slots.len(), false);

@@ -356,6 +356,72 @@ pub fn event_component(
     }))
 }
 
+/// Context of a Player Input or Player Input Manager section: settings or
+/// null, the selected objects with it, the project's input actions and
+/// the scene's Player Input objects (in player order) and manager.
+pub fn player_component(
+    session: &ProjectSession,
+    id: u32,
+    kind: axiom_project::PlayerComponentKind,
+) -> Result<Value> {
+    let project = session.project();
+    if !project.scene.nodes.iter().any(|node| node.id == id) {
+        return Err(Error(format!("no object {id}")));
+    }
+    let name = |id: u32| {
+        project
+            .scene
+            .nodes
+            .iter()
+            .find(|node| node.id == id)
+            .map_or(String::new(), |node| node.name.clone())
+    };
+    let selection: Vec<u32> = session
+        .selection()
+        .iter()
+        .copied()
+        .filter(|&other| project.players.has(other, kind))
+        .collect();
+    let settings = session.project_settings().unwrap_or_default();
+    let actions: Vec<String> = settings
+        .input
+        .iter()
+        .map(|action| action.name.clone())
+        .collect();
+    let pads = settings.input.iter().any(|action| {
+        action
+            .negative
+            .iter()
+            .chain(&action.positive)
+            .any(|key| axiom_project::PAD_NAMES.contains(&key.as_str()))
+    });
+    let players: Vec<Value> = project
+        .players
+        .players
+        .keys()
+        .map(|&player| json!({"id": player, "name": name(player)}))
+        .collect();
+    let manager = project
+        .players
+        .managers
+        .keys()
+        .next()
+        .map(|&manager| json!({"id": manager, "name": name(manager)}));
+    Ok(json!({
+        "generation": session.document_generation(),
+        "revision": session.revision(),
+        "id": id,
+        "kind": kind.name(),
+        "settings": project.players.get(id, kind),
+        "selection": selection,
+        "actions": actions,
+        "gamepad_bindings": pads,
+        "players": players,
+        "manager": manager,
+        "playing": session.is_playing(),
+    }))
+}
+
 pub fn audio(session: &ProjectSession, id: u32) -> Result<Value> {
     let project = session.project();
     if !project.scene.nodes.iter().any(|node| node.id == id) {
@@ -1212,7 +1278,10 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
             };
             Ok(json!({
                 "settings": settings,
-                "keys": axiom_project::KEY_NAMES.as_slice(),
+                "keys": axiom_project::KEY_NAMES
+                    .iter()
+                    .chain(axiom_project::PAD_NAMES.iter())
+                    .collect::<Vec<_>>(),
                 "playing": session.is_playing(),
                 "error": error,
             }))
@@ -1840,6 +1909,63 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
             },
         )?;
     }
+    for kind in axiom_project::PlayerComponentKind::ALL {
+        context.read_command(
+            kind.name(),
+            "Player Input / Player Input Manager section context: {id, kind, settings (or null without the component), selection, actions (input action names), gamepad_bindings (an action binds a gamepad control), players [{id, name}] (Player Input objects in player order), manager {id, name} or null, playing}.",
+            json!({"type":"object","properties":{"id":{"type":"integer"}},"required":["id"],"additionalProperties":false}),
+            json!({"type":"object"}),
+            move |services, input| {
+                let Id { id } = parse(input)?;
+                player_component(session(services)?, id, kind)
+            },
+        )?;
+    }
+    fn player_kind(name: &str) -> Result<axiom_project::PlayerComponentKind> {
+        axiom_project::PlayerComponentKind::parse(name).ok_or_else(|| {
+            Error(format!(
+                "unknown input component {name}: use player_input or player_input_manager"
+            ))
+        })
+    }
+    context.command(
+        "set_player_component",
+        "Replace a Player Input or Player Input Manager's settings (undoable). player_input {scheme any|keyboard_mouse|gamepad, behavior send_messages|broadcast_messages|none}; player_input_manager {join_behavior button_pressed|join_action|manually, join_action (input action name), max_players 1..4, joining_enabled, leave_on_disconnect}. Devices: 0 keyboard and mouse, 1–4 gamepads (bind PadSouth, PadLeftX… in Player Input settings). Scripts of a player read its device in ctx.input / ctx.pressed / ctx.released and get ctx.player, ctx.joined, ctx.device; send messages call fn on_<action>(ctx, value); the manager's script gets fn on_player_joined(ctx, player) / on_player_left and may set ctx.join_player = device.",
+        json!({"type":"object","properties":{"id":{"type":"integer"},"kind":{"type":"string"},"settings":{"type":"object"}},"required":["id","kind","settings"],"additionalProperties":false}),
+        json!({"type":"null"}),
+        |services, input| {
+            let EffectInput { kind, id, settings, .. } = parse(input)?;
+            let id = id.ok_or_else(|| Error("id is required".into()))?;
+            let settings = settings.ok_or_else(|| Error("settings are required".into()))?;
+            session_mut(services)?.set_player_component(id, player_kind(&kind)?, settings)?;
+            Ok(Value::Null)
+        },
+    )?;
+    context.command(
+        "add_player_component",
+        "Add a Player Input (up to four per scene) or the Player Input Manager (one) with default settings to the given objects (default: the selection). One undo step.",
+        json!({"type":"object","properties":{"kind":{"type":"string"},"ids":{"type":"array","items":{"type":"integer"},"maxItems":4}},"required":["kind"],"additionalProperties":false}),
+        json!({"type":"null"}),
+        |services, input| {
+            let EffectInput { kind, ids, .. } = parse(input)?;
+            let session = session_mut(services)?;
+            let ids = ids.unwrap_or_else(|| session.selection().to_vec());
+            session.add_player_component(&ids, player_kind(&kind)?)?;
+            Ok(Value::Null)
+        },
+    )?;
+    context.command(
+        "remove_player_component",
+        "Remove a Player Input or the Player Input Manager from an object (undoable).",
+        json!({"type":"object","properties":{"id":{"type":"integer"},"kind":{"type":"string"}},"required":["id","kind"],"additionalProperties":false}),
+        json!({"type":"null"}),
+        |services, input| {
+            let EffectInput { kind, id, .. } = parse(input)?;
+            let id = id.ok_or_else(|| Error("id is required".into()))?;
+            session_mut(services)?.remove_player_component(id, player_kind(&kind)?)?;
+            Ok(Value::Null)
+        },
+    )?;
     fn event_kind(name: &str) -> Result<axiom_project::EventComponentKind> {
         axiom_project::EventComponentKind::parse(name).ok_or_else(|| {
             Error(format!(

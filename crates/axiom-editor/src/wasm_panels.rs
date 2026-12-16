@@ -75,6 +75,8 @@ const INPUT_MODULE_TOOL: &str = "standalone_input_module_section";
 const PHYSICS_RAYCASTER_TOOL: &str = "physics_raycaster_section";
 const GRAPHIC_RAYCASTER_TOOL: &str = "graphic_raycaster_section";
 const EVENT_TRIGGER_TOOL: &str = "event_trigger_section";
+const PLAYER_INPUT_TOOL: &str = "player_input_section";
+const PLAYER_MANAGER_TOOL: &str = "player_input_manager_section";
 const HALO_TOOL: &str = "halo_section";
 const LENS_FLARE_TOOL: &str = "lens_flare_section";
 const LINE_TOOL: &str = "line_renderer_section";
@@ -93,7 +95,7 @@ const ASSET_TOOL: &str = "asset_section";
 const CONSOLE_TOOL: &str = "console_view";
 const CATALOG_TOOL: &str = "object_catalog_view";
 
-pub(crate) const TOOL_ROLES: [ToolRole; 28] = [
+pub(crate) const TOOL_ROLES: [ToolRole; 30] = [
     ToolRole {
         role: HIERARCHY_TOOL,
         title: "Иерархия",
@@ -239,6 +241,20 @@ pub(crate) const TOOL_ROLES: [ToolRole; 28] = [
         title: "Инспектор · Event Trigger",
         panel: "section",
         context: "project_session.event_trigger",
+        kind: ToolKind::Section,
+    },
+    ToolRole {
+        role: PLAYER_INPUT_TOOL,
+        title: "Инспектор · Player Input",
+        panel: "section",
+        context: "project_session.player_input",
+        kind: ToolKind::Section,
+    },
+    ToolRole {
+        role: PLAYER_MANAGER_TOOL,
+        title: "Инспектор · Player Input Manager",
+        panel: "section",
+        context: "project_session.player_input_manager",
         kind: ToolKind::Section,
     },
     ToolRole {
@@ -761,7 +777,7 @@ fn draw_sections(ui: &mut egui::Ui) {
     }
 }
 
-const SECTIONS: [&str; 23] = [
+const SECTIONS: [&str; 25] = [
     PREFAB_TOOL,
     CAMERA_TOOL,
     LIGHT_TOOL,
@@ -779,6 +795,8 @@ const SECTIONS: [&str; 23] = [
     PHYSICS_RAYCASTER_TOOL,
     GRAPHIC_RAYCASTER_TOOL,
     EVENT_TRIGGER_TOOL,
+    PLAYER_INPUT_TOOL,
+    PLAYER_MANAGER_TOOL,
     ANIMATOR_TOOL,
     COLLIDER_TOOL,
     RIGIDBODY_TOOL,
@@ -797,6 +815,16 @@ fn section_shared(project: &axiom_project::Project, role: &str, ids: &[u32]) -> 
         // Each object's own components are shown (the primary one's).
         AUDIO_EFFECTS_TOOL => all(&|id| project.audio_effects.components.contains_key(&id)),
         PARTICLES_TOOL => all(&|id| project.particles.components.contains_key(&id)),
+        PLAYER_INPUT_TOOL => all(&|id| {
+            project
+                .players
+                .has(id, axiom_project::PlayerComponentKind::PlayerInput)
+        }),
+        PLAYER_MANAGER_TOOL => all(&|id| {
+            project
+                .players
+                .has(id, axiom_project::PlayerComponentKind::Manager)
+        }),
         EVENT_SYSTEM_TOOL => all(&|id| {
             project
                 .events
@@ -3034,7 +3062,7 @@ mod tests {
         assert_eq!(panels.status, None);
         let session = engine.services().get::<ProjectSession>().unwrap();
         let settings = session.project_settings().unwrap();
-        assert_eq!(settings.input[2].positive, ["Space", "E"]);
+        assert_eq!(settings.input[2].positive, ["Space", "PadSouth", "E"]);
         assert!(root.join(axiom_project::SETTINGS_FILE).is_file());
         let input = settings.compile_input().unwrap();
         session
@@ -3781,6 +3809,147 @@ mod tests {
         );
         assert!(panels.apply(engine));
         assert!(!events(engine).has(button, EventComponentKind::Trigger));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The Input category with real modules: Player Input objects and the
+    /// Player Input Manager are added, limited and edited.
+    #[test]
+    fn wasm_tools_add_edit_and_remove_input_components() {
+        use axiom_project::PlayerComponentKind;
+        let Some(source) = std::env::var_os("AXIOM_TEST_PLUGINS") else {
+            eprintln!("skipped: AXIOM_TEST_PLUGINS not set");
+            return;
+        };
+        let source = std::path::PathBuf::from(source);
+        let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let root = std::env::temp_dir().join(format!("axiom-input-e2e-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("contracts")).unwrap();
+        for entry in std::fs::read_dir(repo.join("contracts")).unwrap() {
+            let path = entry.unwrap().path();
+            std::fs::copy(
+                &path,
+                root.join("contracts").join(path.file_name().unwrap()),
+            )
+            .unwrap();
+        }
+        for id in ["player_input_component", "player_input_manager"] {
+            let plugin = root.join("plugins").join(id);
+            std::fs::create_dir_all(&plugin).unwrap();
+            for file in ["axiom-plugin.json", "plugin.wasm"] {
+                std::fs::copy(source.join(id).join(file), plugin.join(file)).unwrap();
+            }
+            axiom_wasm::approve(&root.join("plugins"), id).unwrap();
+        }
+        let mut app = crate::shell::build_with_wasm_plugins(
+            &root,
+            Vec::new(),
+            Vec::new(),
+            None,
+            Some(&root.join("plugins")),
+        )
+        .unwrap();
+        let engine = app.engine_mut();
+        let session = engine.services_mut().get_mut::<ProjectSession>().unwrap();
+        let first = session.add_cube().unwrap();
+        let second = session.add_cube().unwrap();
+        session.select(Some(first)).unwrap();
+        let mut panels = WasmPanels::default();
+        panels.refresh(engine);
+        let entries: Vec<_> = component_entries()
+            .into_iter()
+            .filter(|(_, _, group)| group == "Ввод")
+            .collect();
+        let entry = |title: &str| {
+            entries
+                .iter()
+                .find(|(_, entry, _)| entry.label == title)
+                .unwrap_or_else(|| panic!("{title}"))
+                .clone()
+        };
+        assert_eq!(entries.len(), 2);
+        let (namespace, player, _) = entry("Player Input");
+        let (manager_namespace, manager, _) = entry("Player Input Manager");
+        run_component_entry(&namespace, &player);
+        run_component_entry(&manager_namespace, &manager);
+        assert!(panels.apply(engine));
+        assert_eq!(panels.status, None);
+        engine
+            .services_mut()
+            .get_mut::<ProjectSession>()
+            .unwrap()
+            .select(Some(second))
+            .unwrap();
+        run_component_entry(&namespace, &player);
+        assert!(panels.apply(engine));
+        // A second manager is refused.
+        run_component_entry(&manager_namespace, &manager);
+        panels.apply(engine);
+        assert!(panels.status.is_some(), "one manager per scene");
+        panels.status = None;
+        let players = |engine: &axiom_core::Engine| {
+            engine
+                .services()
+                .get::<ProjectSession>()
+                .unwrap()
+                .project()
+                .players
+                .clone()
+        };
+        assert_eq!(players(engine).players.len(), 2);
+        engine
+            .services_mut()
+            .get_mut::<ProjectSession>()
+            .unwrap()
+            .select(Some(first))
+            .unwrap();
+        panels.refresh(engine);
+        for role in [PLAYER_INPUT_TOOL, PLAYER_MANAGER_TOOL] {
+            let state = tools();
+            let state = state.borrow();
+            let active = &state.active[role];
+            assert_eq!(active.subject, Some(first), "{role}");
+            assert!(active.tree.is_ok(), "{role}: {:?}", active.tree);
+        }
+        tool_event(
+            PLAYER_INPUT_TOOL,
+            "section",
+            format!("scheme/{first}"),
+            json!("Геймпад"),
+        );
+        tool_event(
+            PLAYER_MANAGER_TOOL,
+            "section",
+            format!("join_behavior/{first}"),
+            json!("Действие входа"),
+        );
+        tool_event(
+            PLAYER_MANAGER_TOOL,
+            "section",
+            format!("max_players/{first}"),
+            json!(2),
+        );
+        assert!(panels.apply(engine));
+        assert_eq!(panels.status, None);
+        let current = players(engine);
+        assert_eq!(
+            current.players[&first].scheme,
+            axiom_project::PlayerScheme::Gamepad
+        );
+        let manager = &current.managers[&first];
+        assert_eq!(
+            (manager.join_behavior, manager.max_players),
+            (axiom_project::JoinBehavior::JoinAction, 2)
+        );
+        tool_event(
+            PLAYER_INPUT_TOOL,
+            "section",
+            format!("remove/{first}"),
+            Value::Null,
+        );
+        assert!(panels.apply(engine));
+        assert!(!players(engine).has(first, PlayerComponentKind::PlayerInput));
         let _ = std::fs::remove_dir_all(&root);
     }
 
