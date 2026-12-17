@@ -187,13 +187,7 @@ fn add_items(object: &Value) -> Vec<MenuItem> {
     let mut items = Vec::new();
     // Colliders, Rigidbody and the other physics components come from
     // their own plugins (group "Физика").
-    if object["script"].is_null() {
-        items.push(
-            MenuItem::new("Скрипт (новый)", &format!("add/{id}/script"), false)
-                .group("Скрипты")
-                .icon("script"),
-        );
-    }
+    items.extend(script_items(object));
     if object["audio"].is_null() {
         items.push(
             MenuItem::new("Audio Source", &format!("add/{id}/audio"), false)
@@ -245,6 +239,106 @@ fn add_items(object: &Value) -> Vec<MenuItem> {
         }
     }
     items
+}
+
+/// Add Component's scripts: **Новый скрипт…** (asks for a name, like
+/// Unity's New Script; also at the end of the category list) and the
+/// project's scripts on the Скрипты page, under their folders, with how
+/// many objects use each. An object has one script for now.
+fn script_items(object: &Value) -> Vec<MenuItem> {
+    let id = object["id"].as_u64().unwrap_or(0);
+    let blocked = object["script_add_blocked"]
+        .as_str()
+        .map(script_reason)
+        .or_else(|| (!object["script"].is_null()).then_some("У объекта уже есть скрипт"));
+    if let Some(reason) = blocked {
+        return vec![MenuItem::new(reason, "blocked_script", false)
+            .group("Скрипты")
+            .disabled(true)];
+    }
+    let suggested = base_name(object["name"].as_str().unwrap_or_default());
+    let mut items: Vec<MenuItem> = ["", "Скрипты"]
+        .into_iter()
+        .map(|group| {
+            MenuItem::new("Новый скрипт…", &format!("new_script/{id}"), false)
+                .group(group)
+                .icon("script")
+                .prompt(&suggested)
+        })
+        .collect();
+    for file in object["script_files"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .take(500)
+    {
+        let Some(path) = file["path"].as_str() else {
+            continue;
+        };
+        let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
+        let users = file["users"].as_u64().unwrap_or(0);
+        items.push(
+            MenuItem::new(
+                name.strip_suffix(".rhai").unwrap_or(name),
+                &format!("attach/{id}/{path}"),
+                false,
+            )
+            .group("Скрипты")
+            .section(if folder.is_empty() { "Assets" } else { folder })
+            .icon("script")
+            .note(if users > 0 {
+                format!("×{users}")
+            } else {
+                String::new()
+            }),
+        );
+    }
+    items
+}
+
+/// Why a script cannot be added, in the Inspector's language.
+fn script_reason(reason: &str) -> &str {
+    match reason {
+        "A script is already attached." => "У объекта уже есть скрипт",
+        "Convert legacy Game Rules first." => "Сначала преобразуйте старые Game Rules",
+        "Scripts cannot be attached to cameras yet." => "К камере скрипт пока не добавить",
+        other => other,
+    }
+}
+
+/// A script name typed into Новый скрипт…: letters, digits, _ and -.
+fn new_script_name(value: &Value, object: &Value) -> PluginResult<String> {
+    let name = value
+        .as_str()
+        .ok_or_else(|| PluginError::invalid("expected a script name"))?
+        .trim();
+    let name = name.strip_suffix(".rhai").unwrap_or(name);
+    if name.is_empty()
+        || name.chars().count() > 64
+        || !name
+            .chars()
+            .all(|c| c.is_alphanumeric() || c == '_' || c == '-')
+    {
+        return Err(PluginError::invalid(
+            "Имя скрипта: буквы, цифры, _ и - (до 64 символов)",
+        ));
+    }
+    let path = format!("Scripts/{name}.rhai");
+    let taken = object["script_files"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|file| {
+            file["path"]
+                .as_str()
+                .is_some_and(|known| known.eq_ignore_ascii_case(&path))
+        });
+    if taken {
+        return Err(PluginError::invalid(format!(
+            "{path} уже есть: выберите его в Скрипты"
+        )));
+    }
+    Ok(name.to_owned())
 }
 
 /// A file name for a new script or material from the object's name.
@@ -643,6 +737,20 @@ fn event(event: UiEvent, lock: bool) -> PluginResult<()> {
                 json!({"id": parse_id(id)?, "name": name.join("/")}),
             )?;
         }
+        ["new_script", id] => {
+            let id = parse_id(id)?;
+            let name = new_script_name(value, &object(id)?)?;
+            host::call(
+                "project_session.create_script",
+                json!({"id": id, "name": name}),
+            )?;
+        }
+        ["attach", id, path @ ..] if !path.is_empty() => {
+            host::call(
+                "project_session.attach_script",
+                json!({"id": parse_id(id)?, "path": path.join("/")}),
+            )?;
+        }
         ["add", id, kind] => {
             let id = parse_id(id)?;
             match *kind {
@@ -942,11 +1050,13 @@ mod tests {
             "transform": {"translation": [0.0, 0.0, 0.0], "rotation": [0.0, 0.0, 0.0], "scale": 1.0},
             "camera": null, "collider": null, "collider_add_blocked": null,
             "rigidbody_add_blocked": null, "script": null,
+            "script_files": [{"path": "Scripts/b.rhai", "users": 2}, {"path": "Scripts/AI/a.rhai", "users": 0}],
             "material": null, "materials": ["Steel"]});
         let items = serde_json::to_string(&add_items(&bare)).unwrap();
         assert!(!items.contains("add/5/box") && !items.contains("add/5/rigidbody"));
         for action in [
-            "add/5/script",
+            "new_script/5",
+            "attach/5/Scripts/AI/a.rhai",
             "add/5/audio",
             "add/5/material",
             "assign/5/Steel",
@@ -1065,5 +1175,68 @@ mod tests {
                 json!({"panel": PANEL, "action": "translation/2/7", "value": 1})
             )
             .is_err());
+    }
+
+    #[test]
+    fn new_scripts_are_named_and_existing_ones_listed_by_folder() {
+        let object = json!({"id": 5, "name": "Player One", "script": null,
+            "script_add_blocked": null,
+            "script_files": [{"path": "Scripts/Move.rhai", "users": 3}, {"path": "Scripts/AI/Patrol.rhai", "users": 0}]});
+        let items = script_items(&object);
+        let new: Vec<_> = items.iter().filter(|item| item.prompt.is_some()).collect();
+        assert_eq!(new.len(), 2, "at the end of the categories and on Скрипты");
+        assert_eq!(new[0].prompt.as_deref(), Some("Player_One"));
+        let patrol = items.iter().find(|item| item.label == "Patrol").unwrap();
+        assert_eq!(
+            (patrol.section.as_str(), patrol.group.as_str()),
+            ("Scripts/AI", "Скрипты")
+        );
+        assert_eq!(patrol.action, "attach/5/Scripts/AI/Patrol.rhai");
+        let moved = items.iter().find(|item| item.label == "Move").unwrap();
+        assert_eq!(moved.note, "×3");
+        // One script per object: the page says why.
+        let mut taken = object.clone();
+        taken["script_add_blocked"] = json!("A script is already attached.");
+        let items = script_items(&taken);
+        assert_eq!(items.len(), 1);
+        assert!(items[0].disabled && items[0].label == "У объекта уже есть скрипт");
+
+        let calls = Rc::new(RefCell::new(Vec::new()));
+        let log = calls.clone();
+        let context = object.clone();
+        mock::install(move |name, input| {
+            log.borrow_mut().push((name.to_owned(), input));
+            Ok(if name == "project_session.object" {
+                context.clone()
+            } else {
+                Value::Null
+            })
+        });
+        let mut plugin = Inspector::default();
+        let send = |plugin: &mut Inspector, action: &str, value: Value| {
+            plugin.invoke(
+                "ui_event",
+                json!({"panel": PANEL, "action": action, "value": value}),
+            )
+        };
+        send(&mut plugin, "new_script/5", json!(" Jump ")).unwrap();
+        send(&mut plugin, "attach/5/Scripts/AI/Patrol.rhai", Value::Null).unwrap();
+        assert!(
+            send(&mut plugin, "new_script/5", json!("move")).is_err(),
+            "exists"
+        );
+        assert!(send(&mut plugin, "new_script/5", json!("a/b")).is_err());
+        assert!(send(&mut plugin, "new_script/5", json!("")).is_err());
+        mock::clear();
+        let calls = calls.borrow();
+        let writes: Vec<_> = calls
+            .iter()
+            .filter(|(name, _)| name != "project_session.object")
+            .collect();
+        assert_eq!(writes.len(), 2);
+        assert_eq!(writes[0].0, "project_session.create_script");
+        assert_eq!(writes[0].1, json!({"id": 5, "name": "Jump"}));
+        assert_eq!(writes[1].0, "project_session.attach_script");
+        assert_eq!(writes[1].1["path"], "Scripts/AI/Patrol.rhai");
     }
 }

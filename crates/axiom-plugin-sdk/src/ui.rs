@@ -1008,6 +1008,21 @@ pub struct MenuItem {
     /// Icon shown next to the item in a component menu (empty: none).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub icon: String,
+    /// A heading the item is listed under on its component menu page
+    /// (items are grouped by section, then sorted by label).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub section: String,
+    /// A short note at the right of the item ("×2").
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub note: String,
+    /// Shown but not choosable (the note or label says why).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub disabled: bool,
+    /// Ask for a name first: a component menu opens a page with a text
+    /// field starting with this text, and the action gets the entered text
+    /// as its value (Unity's New Script).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<String>,
 }
 
 impl MenuItem {
@@ -1018,7 +1033,36 @@ impl MenuItem {
             item_only,
             group: String::new(),
             icon: String::new(),
+            section: String::new(),
+            note: String::new(),
+            disabled: false,
+            prompt: None,
         }
+    }
+
+    /// List the item under a heading on its component menu page.
+    pub fn section(mut self, section: &str) -> Self {
+        self.section = section.into();
+        self
+    }
+
+    /// A short note at the right of the item.
+    pub fn note(mut self, note: impl Into<String>) -> Self {
+        self.note = note.into();
+        self
+    }
+
+    /// Show the item without letting it be chosen.
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    /// Ask for a name (starting with `text`) before running the action
+    /// with it as the value.
+    pub fn prompt(mut self, text: &str) -> Self {
+        self.prompt = Some(text.into());
+        self
     }
 
     /// Put the item on a page of a component menu.

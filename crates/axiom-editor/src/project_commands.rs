@@ -83,6 +83,39 @@ fn selection_of(session: &ProjectSession, id: u32) -> Vec<u32> {
     }
 }
 
+/// The project's scripts for Add Component › Скрипты: path, folder and
+/// how many objects use each (at most 500).
+fn script_files(session: &ProjectSession) -> Vec<Value> {
+    let project = session.project();
+    let mut users: std::collections::BTreeMap<&str, usize> = Default::default();
+    for path in project.scripts.values() {
+        *users.entry(path.as_str()).or_default() += 1;
+    }
+    // Read the cached listing without copying it (this runs every frame
+    // the Inspector is drawn).
+    let mut listing = session.file_listing();
+    if listing
+        .as_ref()
+        .is_none_or(|listing| listing.scanned.elapsed() > LISTING_TTL)
+    {
+        *listing = Some(scan(session.root()));
+    }
+    listing
+        .as_ref()
+        .map(|listing| {
+            listing
+                .entries
+                .iter()
+                .filter(|entry| entry["dir"] != true)
+                .filter_map(|entry| entry["path"].as_str())
+                .filter(|path| path.ends_with(".rhai"))
+                .take(500)
+                .map(|path| json!({"path": path, "users": users.get(path).copied().unwrap_or(0)}))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// Everything the Inspector and its sections show for one object.
 pub fn object(session: &ProjectSession, id: u32) -> Result<Value> {
     let project = session.project();
@@ -117,6 +150,8 @@ pub fn object(session: &ProjectSession, id: u32) -> Result<Value> {
         "animator": project.animators.components.get(&id),
         "collider": project.collider(id),
         "script": project.scripts.get(&id),
+        "script_files": script_files(session),
+        "script_add_blocked": crate::authoring::scripts::add_reason(session, id),
         "material": material.map(|name| json!({
             "name": name,
             "definition": project.surfaces.materials.get(name),

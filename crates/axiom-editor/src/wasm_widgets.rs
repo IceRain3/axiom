@@ -2616,34 +2616,41 @@ pub(crate) fn component_menu(
     let state_id = popup.with("state");
     if button.clicked() {
         ui.memory_mut(|memory| memory.toggle_popup(popup));
-        ui.data_mut(|data| data.insert_temp(state_id, (String::new(), None::<String>)));
+        ui.data_mut(|data| data.insert_temp(state_id, ComponentMenuState::default()));
     }
     if !ui.memory(|memory| memory.is_popup_open(popup)) {
         return;
     }
     let entries = crate::wasm_panels::component_entries();
-    let mut choices: Vec<(Choice<'_>, &str, &str, &str)> = items
+    let mut rows: Vec<ComponentRow<'_>> = items
         .iter()
-        .take(128)
-        .map(|item| {
-            (
-                Choice::Item(item),
-                item.label.as_str(),
-                item.group.as_str(),
-                item.icon.as_str(),
-            )
+        .take(600)
+        .map(|item| ComponentRow {
+            choice: Choice::Item(item),
+            label: &item.label,
+            group: &item.group,
+            icon: &item.icon,
+            section: &item.section,
+            note: &item.note,
+            disabled: item.disabled,
         })
         .collect();
-    choices.extend(entries.iter().map(|(namespace, entry, group)| {
-        (
-            Choice::Entry(namespace.as_str(), entry),
-            entry.label.as_str(),
-            group.as_str(),
-            entry.icon.as_deref().unwrap_or_default(),
-        )
-    }));
-    choices.sort_by_key(|(_, label, _, _)| label.to_lowercase());
-    let mut chosen = None;
+    rows.extend(
+        entries
+            .iter()
+            .map(|(namespace, entry, group)| ComponentRow {
+                choice: Choice::Entry(namespace.as_str(), entry),
+                label: &entry.label,
+                group,
+                icon: entry.icon.as_deref().unwrap_or_default(),
+                section: "",
+                note: "",
+                disabled: false,
+            }),
+    );
+    // Pages list their sections in order, each sorted by name.
+    rows.sort_by_key(|row| (row.section.to_lowercase(), row.label.to_lowercase()));
+    let mut chosen: Option<(&Choice<'_>, Value)> = None;
     // Like Unity's popup: a fixed-height list (about 18 rows), opened on
     // the side of the button with more room so it is never squeezed.
     let screen = ui.ctx().screen_rect();
@@ -2663,27 +2670,77 @@ pub(crate) fn component_menu(
         egui::PopupCloseBehavior::CloseOnClickOutside,
         |ui| {
             ui.set_min_width(button.rect.width().max(240.0));
-            let (mut filter, mut page) = ui
-                .data(|data| data.get_temp::<(String, Option<String>)>(state_id))
+            let mut state = ui
+                .data(|data| data.get_temp::<ComponentMenuState>(state_id))
                 .unwrap_or_default();
+            // A name asked for by a prompt item (Unity's New Script page).
+            if let Some(index) = state.prompt {
+                let wanted = items.get(index);
+                let Some(row) = rows.iter().find(|row| match (row.choice.item(), wanted) {
+                    (Some(item), Some(wanted)) => std::ptr::eq(item, wanted),
+                    _ => false,
+                }) else {
+                    state.prompt = None;
+                    ui.data_mut(|data| data.insert_temp(state_id, state));
+                    return;
+                };
+                ui.horizontal(|ui| {
+                    if ui.small_button("‹").on_hover_text("Назад").clicked() {
+                        state.prompt = None;
+                    }
+                    ui.centered_and_justified(|ui| ui.strong(row.label.trim_end_matches('…')));
+                });
+                ui.add_space(4.0);
+                ui.label("Имя");
+                let edit = ui.add(
+                    egui::TextEdit::singleline(&mut state.name)
+                        .desired_width(f32::INFINITY)
+                        .char_limit(64),
+                );
+                if !state.focused {
+                    edit.request_focus();
+                    state.focused = true;
+                }
+                ui.add_space(6.0);
+                let name = state.name.trim().to_owned();
+                let submit = ui
+                    .add_enabled(
+                        !name.is_empty(),
+                        egui::Button::new("Создать и добавить")
+                            .min_size(Vec2::new(ui.available_width(), 24.0)),
+                    )
+                    .clicked()
+                    || (edit.lost_focus()
+                        && ui.input(|input| input.key_pressed(egui::Key::Enter))
+                        && !name.is_empty());
+                if submit {
+                    chosen = Some((&row.choice, Value::String(name)));
+                }
+                if state.prompt.is_some() {
+                    ui.data_mut(|data| data.insert_temp(state_id, state));
+                    return;
+                }
+            }
             // Header: the page title, with a way back to the categories.
             ui.horizontal(|ui| {
-                if page.is_some() && ui.small_button("‹").on_hover_text("Назад").clicked() {
-                    page = None;
+                if state.page.is_some() && ui.small_button("‹").on_hover_text("Назад").clicked()
+                {
+                    state.page = None;
                 }
-                let title = page.as_deref().unwrap_or("Компонент");
+                let title = state.page.as_deref().unwrap_or("Компонент");
                 ui.centered_and_justified(|ui| ui.strong(title));
             });
             let edit = ui.add(
-                egui::TextEdit::singleline(&mut filter)
+                egui::TextEdit::singleline(&mut state.filter)
                     .hint_text("🔍 Поиск")
                     .desired_width(f32::INFINITY),
             );
-            if !edit.has_focus() && filter.is_empty() && page.is_none() {
+            if !edit.has_focus() && state.filter.is_empty() && state.page.is_none() {
                 edit.request_focus();
             }
             ui.separator();
-            let needle = filter.trim().to_lowercase();
+            let needle = state.filter.trim().to_lowercase();
+            let mut open_prompt = None;
             egui::ScrollArea::vertical()
                 .min_scrolled_height(list_height)
                 .max_height(list_height)
@@ -2691,28 +2748,55 @@ pub(crate) fn component_menu(
                 .show(ui, |ui| {
                     if !needle.is_empty() {
                         let mut shown = 0;
-                        for (choice, label, group, icon) in &choices {
-                            if !label.to_lowercase().contains(&needle) {
+                        // An item listed on two pages is found once.
+                        let mut seen = std::collections::BTreeSet::new();
+                        for row in &rows {
+                            if !row.label.to_lowercase().contains(&needle) {
                                 continue;
                             }
+                            if let Some(item) = row.choice.item() {
+                                if !seen.insert(item.action.as_str()) {
+                                    continue;
+                                }
+                            }
                             shown += 1;
-                            let enter =
-                                shown == 1 && ui.input(|input| input.key_pressed(egui::Key::Enter));
-                            if menu_row(ui, Some(icon), label, group, false).clicked() || enter {
-                                chosen = Some(choice);
+                            let enter = shown == 1
+                                && !row.disabled
+                                && ui.input(|input| input.key_pressed(egui::Key::Enter));
+                            let note = if row.section.is_empty() {
+                                row.group
+                            } else {
+                                row.section
+                            };
+                            if component_row(ui, row, note).clicked() || enter {
+                                match prompt_of(items, row) {
+                                    Some(index) => open_prompt = Some(index),
+                                    None => chosen = Some((&row.choice, Value::Null)),
+                                }
                             }
                         }
                         if shown == 0 {
                             ui.weak("Ничего не найдено");
                         }
-                    } else if let Some(group) = &page {
+                    } else if let Some(group) = &state.page {
                         let mut shown = 0;
-                        for (choice, label, _, icon) in
-                            choices.iter().filter(|(_, _, g, _)| g == group)
-                        {
+                        let mut section = None;
+                        for row in rows.iter().filter(|row| row.group == group) {
+                            if !row.section.is_empty() && section != Some(row.section) {
+                                ui.add_space(if shown == 0 { 0.0 } else { 4.0 });
+                                ui.label(
+                                    egui::RichText::new(row.section)
+                                        .small()
+                                        .color(ui.visuals().weak_text_color()),
+                                );
+                            }
+                            section = Some(row.section);
                             shown += 1;
-                            if menu_row(ui, Some(icon), label, "", false).clicked() {
-                                chosen = Some(choice);
+                            if component_row(ui, row, row.note).clicked() {
+                                match prompt_of(items, row) {
+                                    Some(index) => open_prompt = Some(index),
+                                    None => chosen = Some((&row.choice, Value::Null)),
+                                }
                             }
                         }
                         if shown == 0 {
@@ -2722,32 +2806,95 @@ pub(crate) fn component_menu(
                     } else {
                         for group in groups {
                             if menu_row(ui, None, group, "", true).clicked() {
-                                page = Some(group.clone());
+                                state.page = Some(group.clone());
                             }
                         }
-                        // Items outside the listed categories come last.
-                        for (choice, label, _, icon) in choices
+                        // Items outside the listed categories come last
+                        // (Unity's New Script).
+                        for row in rows
                             .iter()
-                            .filter(|(_, _, group, _)| !groups.iter().any(|known| known == group))
+                            .filter(|row| !groups.iter().any(|known| known == row.group))
                         {
-                            if menu_row(ui, Some(icon), label, "", false).clicked() {
-                                chosen = Some(choice);
+                            if component_row(ui, row, row.note).clicked() {
+                                match prompt_of(items, row) {
+                                    Some(index) => open_prompt = Some(index),
+                                    None => chosen = Some((&row.choice, Value::Null)),
+                                }
                             }
                         }
                     }
                 });
-            ui.data_mut(|data| data.insert_temp(state_id, (filter, page)));
+            if let Some(index) = open_prompt {
+                state.name = items[index].prompt.clone().unwrap_or_default();
+                state.prompt = Some(index);
+                state.focused = false;
+            }
+            ui.data_mut(|data| data.insert_temp(state_id, state));
         },
     );
-    if let Some(choice) = chosen {
+    if let Some((choice, value)) = chosen {
         match choice {
-            Choice::Item(item) => push(events, key, item.action.clone(), Value::Null),
+            Choice::Item(item) => push(events, key, item.action.clone(), value),
             Choice::Entry(namespace, entry) => {
                 crate::wasm_panels::run_component_entry(namespace, entry)
             }
         }
         ui.memory_mut(|memory| memory.close_popup());
     }
+}
+
+/// The Add Component popup's page, search text and open name prompt.
+#[derive(Clone, Default)]
+struct ComponentMenuState {
+    filter: String,
+    page: Option<String>,
+    /// Index of the prompt item whose name is being entered.
+    prompt: Option<usize>,
+    name: String,
+    focused: bool,
+}
+
+/// One component of the Add Component popup.
+struct ComponentRow<'a> {
+    choice: Choice<'a>,
+    label: &'a str,
+    group: &'a str,
+    icon: &'a str,
+    section: &'a str,
+    note: &'a str,
+    disabled: bool,
+}
+
+impl Choice<'_> {
+    fn item(&self) -> Option<&MenuItem> {
+        match self {
+            Choice::Item(item) => Some(item),
+            Choice::Entry(..) => None,
+        }
+    }
+}
+
+/// The index of a prompt item (one that asks for a name first).
+fn prompt_of(items: &[MenuItem], row: &ComponentRow<'_>) -> Option<usize> {
+    match row.choice {
+        Choice::Item(item) if item.prompt.is_some() => {
+            items.iter().position(|known| std::ptr::eq(known, item))
+        }
+        _ => None,
+    }
+}
+
+/// A component row; a disabled one is dimmed and not clickable.
+fn component_row(ui: &mut egui::Ui, row: &ComponentRow<'_>, note: &str) -> egui::Response {
+    if row.disabled {
+        let response = ui
+            .add_enabled_ui(false, |ui| {
+                menu_row(ui, Some(row.icon), row.label, note, false)
+            })
+            .inner;
+        return response.on_disabled_hover_text(row.note);
+    }
+    menu_row(ui, Some(row.icon), row.label, note, false)
 }
 
 // ----------------------------------------------------------- inspector
