@@ -1,0 +1,18 @@
+{
+  "abi": 1,
+  "id": "ui_scrollbar",
+  "name": "Scrollbar (WASM)",
+  "version": "0.1.0",
+  "description": "Unity's Scrollbar: a handle of a given size dragged along a track (direction, steps) with On Value Changed calls. Adds it from Add Component › UI.",
+  "module": "plugin.wasm",
+  "role": {
+    "name": "scrollbar_section",
+    "revision": 1
+  },
+  "capabilities": [
+    "call:project_session.scrollbar",
+    "call:project_session.set_ui_component",
+    "call:project_session.add_ui_component",
+    "call:project_session.remove_ui_component"
+  ]
+}

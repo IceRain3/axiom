@@ -1,0 +1,18 @@
+{
+  "abi": 1,
+  "id": "ui_button",
+  "name": "Button (WASM)",
+  "version": "0.1.0",
+  "description": "Unity's Button: a Selectable that calls script functions (On Click) when clicked. Adds it from Add Component › UI.",
+  "module": "plugin.wasm",
+  "role": {
+    "name": "button_section",
+    "revision": 1
+  },
+  "capabilities": [
+    "call:project_session.button",
+    "call:project_session.set_ui_component",
+    "call:project_session.add_ui_component",
+    "call:project_session.remove_ui_component"
+  ]
+}

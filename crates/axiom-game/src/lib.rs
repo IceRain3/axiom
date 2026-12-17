@@ -26,9 +26,12 @@ mod session;
 #[cfg(feature = "render")]
 pub mod skinning;
 pub mod ui;
+#[cfg(feature = "render")]
+pub mod ui_canvas;
 pub mod ui_document;
 #[cfg(feature = "render")]
 pub mod ui_render;
+pub mod ui_widgets;
 #[cfg(feature = "render")]
 pub mod video_render;
 use behaviors::{Behaviors, ScriptSource};
@@ -705,6 +708,8 @@ pub struct Game {
     /// Canvases and layout components, and their layout for the screen.
     ui: Option<ui::UiComponents>,
     ui_layout: ui::UiLayout,
+    /// Values and states of UI controls (Toggle, Slider, Input Field…).
+    widgets: ui_widgets::WidgetRuntime,
     /// The game view's size in pixels (from the host's pointer).
     screen: [f32; 2],
     /// NavMesh Agents, Obstacles and Off Mesh Links over the baked floors.
@@ -987,6 +992,10 @@ impl Game {
             event_sounds: Default::default(),
             event_particles: Default::default(),
             players: player_runtime,
+            widgets: ui_components
+                .as_ref()
+                .map(ui_widgets::WidgetRuntime::new)
+                .unwrap_or_default(),
             ui: ui_components,
             ui_layout: ui::UiLayout::default(),
             screen: [1280.0, 720.0],
@@ -1252,6 +1261,9 @@ impl Game {
         if let Some(media) = &mut self.media {
             media.reset();
         }
+        if let Some(components) = &self.ui {
+            self.widgets.reset(components);
+        }
         self.posed.fill(None);
         self.reset_epoch = next_epoch;
         self.event_baseline = 0;
@@ -1381,8 +1393,21 @@ impl Game {
                     navigation: self.navigation.as_ref(),
                     physics: self.physics.as_ref(),
                     media: self.media.as_ref(),
+                    widgets: self.ui.as_ref().map(|ui| (ui, &self.widgets)),
                 },
             )?;
+            if let Some(components) = &self.ui {
+                for (node, text, value) in behaviors.take_widget_edits() {
+                    if let Some(text) = text {
+                        if components.texts.contains_key(&node) && self.widgets.texts.len() < 4096 {
+                            self.widgets.texts.insert(node, text);
+                        }
+                    }
+                    if let Some(value) = value {
+                        self.widgets.set_value(components, node, &value);
+                    }
+                }
+            }
             if let Some(media) = &mut self.media {
                 for (node, request) in behaviors.take_media() {
                     media.apply(node, request);
@@ -1649,7 +1674,34 @@ impl Game {
                 alive: self.world.get(object.entity).is_ok(),
             })
             .collect();
-        self.ui_layout = ui::layout(components, &nodes, self.screen);
+        // Scroll Rects spring back and coast on the last layout.
+        self.widgets
+            .tick(components, &self.ui_layout, FIXED_DT as f32);
+        self.ui_layout = self.widgets.layout(components, nodes, self.screen);
+    }
+
+    /// The UI controls' values and states.
+    pub fn widgets(&self) -> &ui_widgets::WidgetRuntime {
+        &self.widgets
+    }
+
+    /// The scene's UI components (settings), if it has any.
+    pub fn ui_components(&self) -> Option<&ui::UiComponents> {
+        self.ui.as_ref()
+    }
+
+    /// Text typed into the focused Input Field (characters, then
+    /// `backspaces` deletions, then Enter when `submit`).
+    pub fn type_text(&mut self, text: &str, backspaces: u32, submit: bool) {
+        if let Some(components) = &self.ui {
+            self.widgets.type_text(components, text, backspaces, submit);
+        }
+    }
+
+    /// Whether an Input Field is being typed into (hosts then send keys
+    /// there instead of to the game's input).
+    pub fn typing(&self) -> bool {
+        self.widgets.focused.is_some()
     }
 
     /// The UI layout of the last step (empty without canvases).
@@ -1802,8 +1854,11 @@ impl Game {
         };
         let behaviors = self.behaviors.as_ref();
         let triggers = runtime.components().triggers.clone();
+        let ui_components = self.ui.as_ref();
         let handles = |node: u32, kind: events::EventKind| {
             behaviors.is_some_and(|behaviors| behaviors.has_handler(node, kind.hook()))
+                || ui_components
+                    .is_some_and(|ui| ui_widgets::WidgetRuntime::handles(ui, node, kind))
                 || triggers
                     .get(&node)
                     .is_some_and(|trigger| trigger.handles(kind))
@@ -1894,8 +1949,55 @@ impl Game {
             let value = input?.action(name).ok()?;
             Some((value.value, value.pressed && fresh))
         };
+        // An open dropdown's list takes the next press.
+        let pointer = *runtime.pointer();
+        let mut swallowed = false;
+        if let Some(components) = &self.ui {
+            if pointer.pressed[0] && self.widgets.open_dropdown.is_some() {
+                swallowed =
+                    self.widgets
+                        .dropdown_click(components, &self.ui_layout, pointer.position);
+            }
+        }
         let dispatches = runtime.step(FIXED_DT as f32, &objects, raycast, handles, actions);
         let mut calls = Vec::new();
+        if let Some(components) = &self.ui {
+            for dispatch in &dispatches {
+                let press = matches!(
+                    dispatch.data.kind,
+                    events::EventKind::PointerDown | events::EventKind::PointerClick
+                );
+                if swallowed && press {
+                    continue;
+                }
+                self.widgets
+                    .event(components, &self.ui_layout, dispatch.node, &dispatch.data);
+            }
+            // A press away from a focused field ends its editing.
+            if pointer.pressed[0]
+                && self.widgets.focused.is_some()
+                && !dispatches.iter().any(|dispatch| {
+                    Some(dispatch.node) == self.widgets.focused
+                        && dispatch.data.kind == events::EventKind::PointerDown
+                })
+            {
+                self.widgets.end_edit(components);
+            }
+            for call in self.widgets.take_calls() {
+                calls.push(behaviors::ScriptCall {
+                    node: call.node,
+                    function: call.function,
+                    argument: match call.value {
+                        ui_widgets::WidgetValue::None => behaviors::CallArgument::Id(call.node),
+                        ui_widgets::WidgetValue::Flag(on) => behaviors::CallArgument::Flag(on),
+                        ui_widgets::WidgetValue::Number(value) => {
+                            behaviors::CallArgument::Value(value)
+                        }
+                        ui_widgets::WidgetValue::Text(text) => behaviors::CallArgument::Text(text),
+                    },
+                });
+            }
+        }
         let mut animated = false;
         for dispatch in &dispatches {
             let kind = dispatch.data.kind;
@@ -2919,6 +3021,166 @@ mod tests {
         game.step(Input::default()).unwrap();
         assert_eq!(game.event_status().unwrap().hovered, None);
         assert_eq!(game.ui_layout().rects.len(), 2);
+    }
+
+    #[test]
+    fn canvas_controls_call_scripts_and_take_typed_text() {
+        use events::{EventComponentKind, PointerInput};
+        use serde_json::json;
+        use ui::UiComponentKind as Kind;
+        let node = |id: u32, parent: Option<u32>| Node {
+            id,
+            name: format!("N{id}"),
+            parent,
+            transform: Transform::default(),
+            asset: None,
+        };
+        let scene = Scene::new(Document {
+            version: 1,
+            nodes: vec![
+                node(1, None),
+                node(2, Some(1)),
+                node(3, Some(1)),
+                node(4, Some(1)),
+                node(5, Some(2)),
+                node(6, None),
+            ],
+        })
+        .unwrap();
+        let rules = Rules::physics_only(Vec::new());
+        let script = |node: u32, source: &str| ScriptSource {
+            node,
+            path: format!("Scripts/n{node}.rhai"),
+            source: source.into(),
+        };
+        let scripts = [
+            script(
+                2,
+                "fn on_play(ctx, id) { ctx.state.played = id; ctx } fn update(ctx) { ctx }",
+            ),
+            script(3, "fn update(ctx) { ctx.state.v = ctx.value; ctx }"),
+            script(
+                4,
+                "fn on_done(ctx, text) { ctx.state.done = text; ctx } fn update(ctx) { ctx }",
+            ),
+            script(5, "fn update(ctx) { ctx.text = \"Hi\"; ctx }"),
+        ];
+        let mut ui = ui::UiComponents::default();
+        ui.set(1, Kind::Canvas, Some(None)).unwrap();
+        let rect = |position: [f32; 2], size: [f32; 2]| {
+            Some(Some(
+                json!({"anchored_position": position, "size_delta": size}),
+            ))
+        };
+        // A button in the centre, a slider above it, an input field below.
+        ui.set(2, Kind::RectTransform, rect([0.0, 0.0], [200.0, 80.0]))
+            .unwrap();
+        ui.set(3, Kind::RectTransform, rect([0.0, 200.0], [200.0, 20.0]))
+            .unwrap();
+        ui.set(4, Kind::RectTransform, rect([0.0, -200.0], [200.0, 40.0]))
+            .unwrap();
+        for id in [2, 3, 4] {
+            ui.set(id, Kind::Image, Some(None)).unwrap();
+        }
+        ui.set(5, Kind::Text, Some(None)).unwrap();
+        ui.set(
+            2,
+            Kind::Button,
+            Some(Some(
+                json!({"on_click": [{"function": "on_play"}, {"function": ""}]}),
+            )),
+        )
+        .unwrap();
+        ui.set(3, Kind::Slider, Some(None)).unwrap();
+        ui.set(
+            4,
+            Kind::InputField,
+            Some(Some(
+                json!({"content_type": "integer_number", "on_end_edit": [{"function": "on_done"}]}),
+            )),
+        )
+        .unwrap();
+        // Two graphics on one object are refused.
+        let mut twice = ui.clone();
+        twice.set(2, Kind::Text, Some(None)).unwrap();
+        assert!(twice.validate(|id| id <= 6).is_err());
+        assert!(ui.validate(|id| id <= 6).is_ok());
+        let mut events = events::EventComponents::default();
+        events
+            .set(6, EventComponentKind::EventSystem, Some(None))
+            .unwrap();
+        events
+            .set(6, EventComponentKind::InputModule, Some(None))
+            .unwrap();
+        events
+            .set(1, EventComponentKind::GraphicRaycaster, Some(None))
+            .unwrap();
+        let mut game = Game::with_setup(&scene, &rules, |setup| {
+            setup.set_behaviors(&scripts)?;
+            setup.set_ui(ui.clone())?;
+            setup.set_events(events.clone(), BTreeMap::new(), BTreeMap::new())
+        })
+        .unwrap();
+        let click = |game: &mut Game, at: [f32; 2]| {
+            for down in [false, true, false] {
+                game.set_pointer(PointerInput {
+                    position: at,
+                    size: [800.0, 600.0],
+                    inside: true,
+                    buttons: [down, false, false],
+                    ..PointerInput::default()
+                });
+                game.step(Input::default()).unwrap();
+            }
+        };
+        let state = |game: &Game, node: u32, key: &str| {
+            game.behaviors
+                .as_ref()
+                .unwrap()
+                .instances
+                .iter()
+                .find(|instance| instance.node == node)
+                .and_then(|instance| instance.state.get(key).cloned())
+        };
+        click(&mut game, [400.0, 300.0]);
+        game.step(Input::default()).unwrap();
+        assert_eq!(
+            state(&game, 2, "played").and_then(|v| v.as_int().ok()),
+            Some(2)
+        );
+        // The slider: a press three quarters along sets the value.
+        click(&mut game, [450.0, 100.0]);
+        game.step(Input::default()).unwrap();
+        let value = state(&game, 3, "v")
+            .and_then(|v| v.as_float().ok())
+            .unwrap();
+        assert!((value - 0.75).abs() < 0.02, "{value}");
+        // The script writes the label's text.
+        let components = game.ui_components().unwrap().clone();
+        assert_eq!(
+            game.widgets().text_of(&components, 5).as_deref(),
+            Some("Hi")
+        );
+        // Typing into the input field: letters are dropped (integer only).
+        assert!(!game.typing());
+        click(&mut game, [400.0, 500.0]);
+        assert!(game.typing());
+        game.type_text("4x2", 0, false);
+        game.type_text("7", 1, true);
+        game.step(Input::default()).unwrap();
+        game.step(Input::default()).unwrap();
+        assert!(!game.typing());
+        assert_eq!(
+            state(&game, 4, "done").and_then(|v| v.into_string().ok()),
+            Some("47".into())
+        );
+        // Reset restores the authored values.
+        game.reset().unwrap();
+        let components = game.ui_components().unwrap().clone();
+        assert_eq!(
+            game.widgets().value(&components, 3),
+            Some(ui_widgets::WidgetValue::Number(0.0))
+        );
     }
 
     #[test]

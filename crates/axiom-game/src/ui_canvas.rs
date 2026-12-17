@@ -1,0 +1,916 @@
+//! Drawing Canvas (uGUI) objects: Images, Raw Images and Texts with their
+//! Shadows and Outlines, clipped by Masks and Rect Mask 2Ds, tinted by
+//! their controls' states, and an open Dropdown's list on top.
+//! Screen-space canvases go on the renderer's screen layer (after
+//! post-processing); world-space canvases are unlit sprites in the scene.
+use crate::ui::{RenderMode, UiComponents, UiLayout, UiRect};
+use crate::ui_render::FontAtlas;
+use crate::ui_widgets::{
+    dropdown_list, FillMethod, HorizontalOverflow, ImageType, ShadowSettings, TextSettings,
+    VerticalOverflow, WidgetRuntime,
+};
+use axiom_core::Result;
+use axiom_render::effects::{EffectBlend, EffectVertex, ScreenBatch, ScreenVertex, SpriteBatch};
+use axiom_render::gpu3d::Renderer3d;
+use glam::{Mat4, Vec2, Vec3};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+/// A texture stand-in for the glyph atlas until its handle is known.
+const ATLAS: u32 = u32::MAX;
+/// Most triangles drawn for the UI per frame.
+const MAX_TRIANGLES: usize = 60_000;
+
+/// One triangle in canvas drawing space (screen pixels for screen-space
+/// canvases, world positions for world-space ones).
+#[derive(Debug, Clone, Copy)]
+struct Triangle {
+    points: [Vec3; 3],
+    uv: [[f32; 2]; 3],
+    color: [f32; 4],
+    texture: Option<u32>,
+    /// Screen clip [x, y, w, h] (screen-space canvases).
+    clip: Option<[f32; 4]>,
+}
+
+/// Where a rectangle's local units (x right, y down from its top-left
+/// corner, canvas units) land.
+#[derive(Debug, Clone, Copy)]
+struct Frame {
+    origin: Vec3,
+    right: Vec3,
+    down: Vec3,
+    size: [f32; 2],
+}
+
+impl Frame {
+    fn point(&self, x: f32, y: f32) -> Vec3 {
+        self.origin
+            + self.right * (x / self.size[0].max(1e-6))
+            + self.down * (y / self.size[1].max(1e-6))
+    }
+}
+
+#[derive(Default)]
+struct Painter {
+    triangles: Vec<Triangle>,
+    full: bool,
+}
+
+impl Painter {
+    #[allow(clippy::too_many_arguments)]
+    fn quad(
+        &mut self,
+        frame: &Frame,
+        rect: [f32; 4],
+        uv: [[f32; 2]; 2],
+        color: [f32; 4],
+        texture: Option<u32>,
+        clip: Option<[f32; 4]>,
+    ) {
+        if self.triangles.len() + 2 > MAX_TRIANGLES || color[3] <= 0.0 {
+            return;
+        }
+        let [x, y, w, h] = rect;
+        let [[u0, v0], [u1, v1]] = uv;
+        let a = frame.point(x, y);
+        let b = frame.point(x + w, y);
+        let c = frame.point(x + w, y + h);
+        let d = frame.point(x, y + h);
+        let triangle = |points: [Vec3; 3], uv: [[f32; 2]; 3]| Triangle {
+            points,
+            uv,
+            color,
+            texture,
+            clip,
+        };
+        self.triangles
+            .push(triangle([a, b, c], [[u0, v0], [u1, v0], [u1, v1]]));
+        self.triangles
+            .push(triangle([a, c, d], [[u0, v0], [u1, v1], [u0, v1]]));
+    }
+}
+
+fn intersect(a: Option<[f32; 4]>, b: [f32; 4]) -> [f32; 4] {
+    let Some(a) = a else { return b };
+    let left = a[0].max(b[0]);
+    let top = a[1].max(b[1]);
+    let right = (a[0] + a[2]).min(b[0] + b[2]);
+    let bottom = (a[1] + a[3]).min(b[1] + b[3]);
+    [left, top, (right - left).max(0.0), (bottom - top).max(0.0)]
+}
+
+fn multiply(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+    [a[0] * b[0], a[1] * b[1], a[2] * b[2], a[3] * b[3]]
+}
+
+/// Draws a scene's canvases for one view.
+#[derive(Default)]
+pub struct CanvasPainter {
+    atlas: Option<FontAtlas>,
+    atlas_handle: Option<u32>,
+    /// Images by path: (effect texture, pixel size), None when unreadable.
+    images: BTreeMap<String, Option<(u32, [u32; 2])>>,
+    root: PathBuf,
+}
+
+/// What the painter needs of a scene.
+pub struct CanvasScene<'a> {
+    pub components: &'a UiComponents,
+    pub layout: &'a UiLayout,
+    pub widgets: &'a WidgetRuntime,
+    /// Parent of each object.
+    pub parents: &'a BTreeMap<u32, u32>,
+    /// World matrix of a canvas object (world-space canvases).
+    pub world: &'a dyn Fn(u32) -> Option<Mat4>,
+}
+
+impl CanvasPainter {
+    /// Project folder the images are read from.
+    pub fn set_root(&mut self, root: &Path) {
+        if self.root != root {
+            self.root = root.to_path_buf();
+            self.images.clear();
+        }
+    }
+
+    fn image(&mut self, renderer: &mut Renderer3d, path: &str) -> Option<(u32, [u32; 2])> {
+        if path.is_empty() {
+            return None;
+        }
+        if let Some(known) = self.images.get(path) {
+            return *known;
+        }
+        if self.images.len() >= 256 {
+            return None;
+        }
+        let loaded = axiom_assets::resolve_file(&self.root, Path::new(path))
+            .ok()
+            .and_then(|file| std::fs::read(file).ok())
+            .and_then(|bytes| axiom_assets::decode_texture(&bytes).ok())
+            .and_then(|texture| {
+                let size = [texture.width, texture.height];
+                renderer
+                    .upload_effect_texture(&texture)
+                    .ok()
+                    .map(|handle| (handle, size))
+            });
+        self.images.insert(path.to_owned(), loaded);
+        loaded
+    }
+
+    /// Forget GPU textures (a new renderer).
+    pub fn unload(&mut self, renderer: &mut Renderer3d) {
+        if let Some(handle) = self.atlas_handle.take() {
+            let _ = renderer.unload_effect_texture(handle);
+        }
+        for (handle, _) in std::mem::take(&mut self.images).into_values().flatten() {
+            let _ = renderer.unload_effect_texture(handle);
+        }
+        if let Some(atlas) = &mut self.atlas {
+            atlas.mark_dirty();
+        }
+    }
+
+    /// Queue the canvases on the renderer (screen layer and sprites).
+    pub fn draw(&mut self, renderer: &mut Renderer3d, scene: &CanvasScene) -> Result<()> {
+        if scene.layout.canvases.is_empty() {
+            return Ok(());
+        }
+        let mut painter = Painter::default();
+        for attempt in 0..2 {
+            painter = Painter::default();
+            self.paint(renderer, scene, &mut painter);
+            if !painter.full || attempt == 1 {
+                break;
+            }
+            if let Some(atlas) = &mut self.atlas {
+                atlas.reset();
+            }
+        }
+        let atlas = self.atlas.get_or_insert_with(FontAtlas::new);
+        if atlas.take_dirty() {
+            match self.atlas_handle {
+                Some(handle) => renderer.replace_effect_texture(handle, atlas.texture())?,
+                None => self.atlas_handle = Some(renderer.upload_effect_texture(atlas.texture())?),
+            }
+        }
+        let atlas_handle = self.atlas_handle;
+        let resolve = |texture: Option<u32>| match texture {
+            Some(ATLAS) => atlas_handle,
+            other => other,
+        };
+        let frame = renderer.effects_mut();
+        for triangle in painter.triangles {
+            let texture = resolve(triangle.texture);
+            match triangle.clip {
+                // Screen-space: screen vertices, batched by texture and clip.
+                Some(clip) => {
+                    let clip = [
+                        clip[0].max(0.0) as u32,
+                        clip[1].max(0.0) as u32,
+                        clip[2].max(0.0).ceil() as u32,
+                        clip[3].max(0.0).ceil() as u32,
+                    ];
+                    let vertices = (0..3).map(|i| ScreenVertex {
+                        position: [triangle.points[i].x, triangle.points[i].y],
+                        uv: triangle.uv[i],
+                        color: triangle.color,
+                    });
+                    match frame.screen.last_mut() {
+                        Some(last) if last.texture == texture && last.clip == Some(clip) => {
+                            last.vertices.extend(vertices)
+                        }
+                        _ => frame.screen.push(ScreenBatch {
+                            texture,
+                            clip: Some(clip),
+                            vertices: vertices.collect(),
+                        }),
+                    }
+                }
+                None => {
+                    let vertices = (0..3).map(|i| EffectVertex {
+                        position: triangle.points[i].to_array(),
+                        shape: axiom_render::effects::sprite::NO_MASK,
+                        color: triangle.color,
+                        uv: triangle.uv[i],
+                    });
+                    match frame.sprites.last_mut() {
+                        Some(last) if last.texture == texture => last.vertices.extend(vertices),
+                        _ => frame.sprites.push(SpriteBatch {
+                            texture,
+                            blend: EffectBlend::Alpha,
+                            vertices: vertices.collect(),
+                        }),
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn paint(&mut self, renderer: &mut Renderer3d, scene: &CanvasScene, painter: &mut Painter) {
+        let layout = scene.layout;
+        let mut canvases: Vec<_> = layout.canvases.iter().collect();
+        canvases.sort_by_key(|canvas| (canvas.settings.sort_order, canvas.node));
+        for canvas in canvases {
+            let world = canvas.settings.render_mode == RenderMode::WorldSpace;
+            let root = layout.rects.get(&canvas.node);
+            let matrix = if world {
+                match (scene.world)(canvas.node) {
+                    Some(matrix) => matrix,
+                    None => continue,
+                }
+            } else {
+                Mat4::IDENTITY
+            };
+            let root_size = root.map_or([0.0; 2], |rect| rect.size);
+            // Canvas units to drawing space.
+            let place = |point: [f32; 2]| -> Vec3 {
+                if world {
+                    matrix.transform_point3(Vec3::new(
+                        point[0] - root_size[0] * 0.5,
+                        point[1] - root_size[1] * 0.5,
+                        0.0,
+                    ))
+                } else {
+                    Vec3::new(
+                        point[0] * canvas.scale,
+                        layout.screen[1] - point[1] * canvas.scale,
+                        0.0,
+                    )
+                }
+            };
+            let mut rects: Vec<&UiRect> = layout
+                .rects
+                .values()
+                .filter(|rect| rect.canvas == canvas.node)
+                .collect();
+            rects.sort_by_key(|rect| rect.depth);
+            for rect in rects {
+                // Lower left, lower right, upper right, upper left.
+                let [ll, _, ur, ul] = rect.corners.map(place);
+                let frame = Frame {
+                    origin: ul,
+                    right: ur - ul,
+                    down: ll - ul,
+                    size: rect.size,
+                };
+                let clip = if world {
+                    None
+                } else {
+                    Some(self.clip(scene, rect.node))
+                };
+                self.paint_rect(
+                    renderer,
+                    scene,
+                    painter,
+                    rect,
+                    &frame,
+                    clip,
+                    canvas.scale,
+                    world,
+                );
+            }
+        }
+        // An open dropdown's list over everything.
+        if let Some(node) = scene.widgets.open_dropdown {
+            self.paint_dropdown(scene, painter, node);
+        }
+    }
+
+    /// The screen rectangle a node is clipped to by masks above it.
+    fn clip(&self, scene: &CanvasScene, node: u32) -> [f32; 4] {
+        let mut clip = None;
+        let mut current = scene.parents.get(&node).copied();
+        let mut steps = 0;
+        while let Some(id) = current {
+            let masked = scene.components.masks.contains_key(&id)
+                || scene.components.rect_masks.contains_key(&id);
+            if masked {
+                if let Some(mut bounds) =
+                    scene.layout.rects.get(&id).and_then(UiRect::screen_bounds)
+                {
+                    if let Some(mask) = scene.components.rect_masks.get(&id) {
+                        let scale = scene
+                            .layout
+                            .canvases
+                            .iter()
+                            .find(|canvas| {
+                                Some(canvas.node) == scene.layout.rects.get(&id).map(|r| r.canvas)
+                            })
+                            .map_or(1.0, |canvas| canvas.scale);
+                        let [left, bottom, right, top] = mask.padding.map(|v| v * scale);
+                        bounds = [
+                            bounds[0] + left,
+                            bounds[1] + top,
+                            (bounds[2] - left - right).max(0.0),
+                            (bounds[3] - top - bottom).max(0.0),
+                        ];
+                    }
+                    clip = Some(intersect(clip, bounds));
+                }
+            }
+            steps += 1;
+            if steps > 64 {
+                break;
+            }
+            current = scene.parents.get(&id).copied();
+        }
+        clip.unwrap_or([0.0, 0.0, scene.layout.screen[0], scene.layout.screen[1]])
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn paint_rect(
+        &mut self,
+        renderer: &mut Renderer3d,
+        scene: &CanvasScene,
+        painter: &mut Painter,
+        rect: &UiRect,
+        frame: &Frame,
+        clip: Option<[f32; 4]>,
+        scale: f32,
+        world: bool,
+    ) {
+        let components = scene.components;
+        let node = rect.node;
+        if components
+            .masks
+            .get(&node)
+            .is_some_and(|mask| !mask.show_mask_graphic)
+        {
+            return;
+        }
+        let tint = scene.widgets.tint(components, scene.layout, node);
+        let fade = |color: [f32; 4]| {
+            let tinted = multiply(color, tint);
+            [tinted[0], tinted[1], tinted[2], tinted[3] * rect.alpha]
+        };
+        // Shadows and outlines draw copies first: (offset, colour factor).
+        let mut copies: Vec<([f32; 2], ShadowSettings)> = Vec::new();
+        if let Some(shadow) = components.shadows.get(&node) {
+            copies.push((shadow.effect_distance, *shadow));
+        }
+        if let Some(outline) = components.outlines.get(&node) {
+            let [dx, dy] = outline.effect_distance;
+            for offset in [[dx, dy], [dx, -dy], [-dx, dy], [-dx, -dy]] {
+                copies.push((offset, *outline));
+            }
+        }
+        let shifted = |frame: &Frame, offset: [f32; 2]| {
+            // Canvas units: x right, y up.
+            let unit_right = frame.right / frame.size[0].max(1e-6);
+            let unit_down = frame.down / frame.size[1].max(1e-6);
+            Frame {
+                origin: frame.origin + unit_right * offset[0] - unit_down * offset[1],
+                ..*frame
+            }
+        };
+        let shadow_color = |effect: &ShadowSettings, color: [f32; 4]| {
+            let mut out = effect.effect_color;
+            if effect.use_graphic_alpha {
+                out[3] *= color[3];
+            }
+            out[3] *= rect.alpha;
+            out
+        };
+        if let Some(image) = components.images.get(&node) {
+            let texture = self.image(renderer, &image.sprite);
+            if image.sprite.is_empty() || texture.is_some() {
+                let color = fade(image.color);
+                for (offset, effect) in &copies {
+                    let copy = shifted(frame, *offset);
+                    paint_image(
+                        painter,
+                        &copy,
+                        image,
+                        texture,
+                        shadow_color(effect, color),
+                        clip,
+                    );
+                }
+                paint_image(painter, frame, image, texture, color, clip);
+            }
+        }
+        if let Some(raw) = components.raw_images.get(&node) {
+            let texture = self.image(renderer, &raw.texture).map(|(handle, _)| handle);
+            if raw.texture.is_empty() || texture.is_some() {
+                let [x, y, w, h] = raw.uv_rect;
+                // Texture v runs down; the UV rectangle's y up.
+                let uv = [[x, 1.0 - (y + h)], [x + w, 1.0 - y]];
+                let color = fade(raw.color);
+                for (offset, effect) in &copies {
+                    let copy = shifted(frame, *offset);
+                    painter.quad(
+                        &copy,
+                        [0.0, 0.0, copy.size[0], copy.size[1]],
+                        uv,
+                        shadow_color(effect, color),
+                        texture,
+                        clip,
+                    );
+                }
+                painter.quad(
+                    frame,
+                    [0.0, 0.0, frame.size[0], frame.size[1]],
+                    uv,
+                    color,
+                    texture,
+                    clip,
+                );
+            }
+        }
+        if let Some(text) = components.texts.get(&node) {
+            let content = scene
+                .widgets
+                .text_of(components, node)
+                .unwrap_or_else(|| text.text.clone());
+            if !content.is_empty() {
+                let color = fade(text.color);
+                let atlas = self.atlas.get_or_insert_with(FontAtlas::new);
+                let raster_scale = if world { 4.0 } else { scale };
+                for (offset, effect) in &copies {
+                    let copy = shifted(frame, *offset);
+                    paint_text(
+                        painter,
+                        atlas,
+                        &copy,
+                        text,
+                        &content,
+                        shadow_color(effect, color),
+                        clip,
+                        raster_scale,
+                    );
+                }
+                paint_text(
+                    painter,
+                    atlas,
+                    frame,
+                    text,
+                    &content,
+                    color,
+                    clip,
+                    raster_scale,
+                );
+            }
+        }
+    }
+
+    fn paint_dropdown(&mut self, scene: &CanvasScene, painter: &mut Painter, node: u32) {
+        let Some(list) = dropdown_list(scene.components, scene.layout, node) else {
+            return;
+        };
+        let Some(dropdown) = scene.components.dropdowns.get(&node) else {
+            return;
+        };
+        let value = scene
+            .widgets
+            .dropdowns
+            .get(&node)
+            .copied()
+            .unwrap_or(dropdown.value) as usize;
+        let screen = |rect: [f32; 4]| Frame {
+            origin: Vec3::new(rect[0], rect[1], 0.0),
+            right: Vec3::new(rect[2], 0.0, 0.0),
+            down: Vec3::new(0.0, rect[3], 0.0),
+            size: [rect[2], rect[3]],
+        };
+        let everywhere = Some([0.0, 0.0, scene.layout.screen[0], scene.layout.screen[1]]);
+        let border = screen(list.frame);
+        painter.quad(
+            &border,
+            [0.0, 0.0, list.frame[2], list.frame[3]],
+            [[0.0; 2]; 2],
+            [0.55, 0.55, 0.55, 1.0],
+            None,
+            everywhere,
+        );
+        let inner = [
+            list.frame[0] + 1.0,
+            list.frame[1] + 1.0,
+            list.frame[2] - 2.0,
+            list.frame[3] - 2.0,
+        ];
+        let inner_frame = screen(inner);
+        painter.quad(
+            &inner_frame,
+            [0.0, 0.0, inner[2], inner[3]],
+            [[0.0; 2]; 2],
+            [1.0; 4],
+            None,
+            everywhere,
+        );
+        let atlas = self.atlas.get_or_insert_with(FontAtlas::new);
+        for (index, item) in list.items.iter().enumerate() {
+            let size = (item[3] * 0.55).max(8.0);
+            let frame = screen(*item);
+            if index == value {
+                painter.quad(
+                    &frame,
+                    [1.0, 1.0, item[2] - 2.0, item[3] - 2.0],
+                    [[0.0; 2]; 2],
+                    [0.8, 0.88, 1.0, 1.0],
+                    None,
+                    everywhere,
+                );
+            }
+            let label = dropdown.options.get(index).cloned().unwrap_or_default();
+            let line = atlas.measure(&label, size)[1];
+            let top = (item[3] - line) / 2.0;
+            match atlas.glyph_boxes(&label, [10.0 * list.scale, top], size, size, true) {
+                Some(boxes) => {
+                    for (rect, uv) in boxes {
+                        painter.quad(
+                            &frame,
+                            rect,
+                            uv,
+                            [0.2, 0.2, 0.2, 1.0],
+                            Some(ATLAS),
+                            Some(*item),
+                        );
+                    }
+                }
+                None => painter.full = true,
+            }
+        }
+    }
+}
+
+/// An Image by its type in a frame.
+fn paint_image(
+    painter: &mut Painter,
+    frame: &Frame,
+    image: &crate::ui_widgets::ImageSettings,
+    texture: Option<(u32, [u32; 2])>,
+    color: [f32; 4],
+    clip: Option<[f32; 4]>,
+) {
+    let [w, h] = frame.size;
+    let handle = texture.map(|(handle, _)| handle);
+    let pixels = texture.map_or([1, 1], |(_, size)| size);
+    let full = [[0.0, 0.0], [1.0, 1.0]];
+    match image.image_type {
+        ImageType::Simple => {
+            let mut rect = [0.0, 0.0, w, h];
+            if image.preserve_aspect && texture.is_some() {
+                let aspect = pixels[0] as f32 / pixels[1].max(1) as f32;
+                let (fw, fh) = if w / h.max(1e-6) > aspect {
+                    (h * aspect, h)
+                } else {
+                    (w, w / aspect.max(1e-6))
+                };
+                rect = [(w - fw) / 2.0, (h - fh) / 2.0, fw, fh];
+            }
+            painter.quad(frame, rect, full, color, handle, clip);
+        }
+        ImageType::Sliced => {
+            // Nine pieces: the border keeps its canvas size.
+            let ppu = image.pixels_per_unit.max(0.01);
+            let [left, right, top, bottom] = image.border;
+            let px = [pixels[0] as f32, pixels[1] as f32];
+            // Image pixels to canvas units (100 pixels per unit: one each).
+            let unit = 100.0 / ppu;
+            let (mut l, mut r, mut t, mut b) =
+                (left * unit, right * unit, top * unit, bottom * unit);
+            if l + r > w {
+                let k = w / (l + r);
+                l *= k;
+                r *= k;
+            }
+            if t + b > h {
+                let k = h / (t + b);
+                t *= k;
+                b *= k;
+            }
+            let xs = [0.0, l, w - r, w];
+            let ys = [0.0, t, h - b, h];
+            let us = [0.0, left / px[0], 1.0 - right / px[0], 1.0];
+            let vs = [0.0, top / px[1], 1.0 - bottom / px[1], 1.0];
+            for row in 0..3 {
+                for column in 0..3 {
+                    let rect = [
+                        xs[column],
+                        ys[row],
+                        xs[column + 1] - xs[column],
+                        ys[row + 1] - ys[row],
+                    ];
+                    if rect[2] > 0.0 && rect[3] > 0.0 {
+                        painter.quad(
+                            frame,
+                            rect,
+                            [[us[column], vs[row]], [us[column + 1], vs[row + 1]]],
+                            color,
+                            handle,
+                            clip,
+                        );
+                    }
+                }
+            }
+        }
+        ImageType::Tiled => {
+            let ppu = image.pixels_per_unit.max(0.01);
+            let tile = [
+                (pixels[0] as f32 * 100.0 / ppu).max(1.0),
+                (pixels[1] as f32 * 100.0 / ppu).max(1.0),
+            ];
+            let columns = (w / tile[0]).ceil().min(64.0) as usize;
+            let rows = (h / tile[1]).ceil().min(64.0) as usize;
+            for row in 0..rows {
+                for column in 0..columns {
+                    let x = column as f32 * tile[0];
+                    let y = row as f32 * tile[1];
+                    let cw = (w - x).min(tile[0]);
+                    let ch = (h - y).min(tile[1]);
+                    painter.quad(
+                        frame,
+                        [x, y, cw, ch],
+                        [[0.0, 0.0], [cw / tile[0], ch / tile[1]]],
+                        color,
+                        handle,
+                        clip,
+                    );
+                }
+            }
+        }
+        ImageType::Filled => {
+            let amount = image.fill_amount.clamp(0.0, 1.0);
+            match image.fill_method {
+                FillMethod::Horizontal => {
+                    let fw = w * amount;
+                    let x = if image.fill_reverse { w - fw } else { 0.0 };
+                    painter.quad(
+                        frame,
+                        [x, 0.0, fw, h],
+                        [[x / w.max(1e-6), 0.0], [(x + fw) / w.max(1e-6), 1.0]],
+                        color,
+                        handle,
+                        clip,
+                    );
+                }
+                FillMethod::Vertical => {
+                    let fh = h * amount;
+                    // From the bottom up (reverse: from the top down).
+                    let y = if image.fill_reverse { 0.0 } else { h - fh };
+                    painter.quad(
+                        frame,
+                        [0.0, y, w, fh],
+                        [[0.0, y / h.max(1e-6)], [1.0, (y + fh) / h.max(1e-6)]],
+                        color,
+                        handle,
+                        clip,
+                    );
+                }
+                FillMethod::Radial360 => {
+                    // A fan from the centre, clockwise from the top.
+                    let steps = (amount * 64.0).ceil().max(1.0) as usize;
+                    let centre = Vec2::new(w / 2.0, h / 2.0);
+                    let at = |angle: f32| {
+                        let direction = Vec2::new(angle.sin(), -angle.cos());
+                        // To the rectangle's edge.
+                        let reach = (centre.x / direction.x.abs().max(1e-6))
+                            .min(centre.y / direction.y.abs().max(1e-6));
+                        centre + direction * reach
+                    };
+                    let sign = if image.fill_reverse { -1.0 } else { 1.0 };
+                    let total = amount * std::f32::consts::TAU;
+                    for step in 0..steps {
+                        if painter.triangles.len() + 1 > MAX_TRIANGLES {
+                            break;
+                        }
+                        let a0 = sign * total * step as f32 / steps as f32;
+                        let a1 = sign * total * (step + 1) as f32 / steps as f32;
+                        let (p0, p1) = (at(a0), at(a1));
+                        let uv = |p: Vec2| [p.x / w.max(1e-6), p.y / h.max(1e-6)];
+                        painter.triangles.push(Triangle {
+                            points: [
+                                frame.point(centre.x, centre.y),
+                                frame.point(p0.x, p0.y),
+                                frame.point(p1.x, p1.y),
+                            ],
+                            uv: [uv(centre), uv(p0), uv(p1)],
+                            color,
+                            texture: handle,
+                            clip,
+                        });
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Lines of text within a width (wrapping on spaces when allowed).
+fn wrap(atlas: &FontAtlas, text: &str, size: f32, width: Option<f32>) -> Vec<String> {
+    let mut lines = Vec::new();
+    for paragraph in text.split('\n') {
+        let Some(width) = width else {
+            lines.push(paragraph.to_owned());
+            continue;
+        };
+        let mut line = String::new();
+        for word in paragraph.split(' ') {
+            let candidate = if line.is_empty() {
+                word.to_owned()
+            } else {
+                format!("{line} {word}")
+            };
+            if !line.is_empty() && atlas.measure(&candidate, size)[0] > width {
+                lines.push(std::mem::replace(&mut line, word.to_owned()));
+            } else {
+                line = candidate;
+            }
+        }
+        lines.push(line);
+    }
+    lines
+}
+
+/// The font size and lines a Text uses in its rectangle.
+pub(crate) fn fit_text(
+    atlas: &FontAtlas,
+    text: &TextSettings,
+    content: &str,
+    size: [f32; 2],
+) -> (f32, Vec<String>) {
+    let width = (text.horizontal_overflow == HorizontalOverflow::Wrap).then_some(size[0]);
+    let lay = |font: f32| {
+        let lines = wrap(atlas, content, font, width);
+        let height = atlas.measure("Ag", font)[1] * text.line_spacing * lines.len() as f32;
+        let widest = lines
+            .iter()
+            .map(|line| atlas.measure(line, font)[0])
+            .fold(0.0, f32::max);
+        (lines, height, widest)
+    };
+    if text.best_fit {
+        let mut font = text.max_size.floor();
+        while font > text.min_size {
+            let (lines, height, widest) = lay(font);
+            if height <= size[1] && widest <= size[0] {
+                return (font, lines);
+            }
+            font -= 1.0;
+        }
+        let font = text.min_size;
+        return (font, lay(font).0);
+    }
+    (text.font_size, lay(text.font_size).0)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_text(
+    painter: &mut Painter,
+    atlas: &mut FontAtlas,
+    frame: &Frame,
+    text: &TextSettings,
+    content: &str,
+    color: [f32; 4],
+    clip: Option<[f32; 4]>,
+    raster_scale: f32,
+) {
+    let [w, h] = frame.size;
+    let (font, mut lines) = fit_text(atlas, text, content, frame.size);
+    let line_height = atlas.measure("Ag", font)[1] * text.line_spacing;
+    if text.vertical_overflow == VerticalOverflow::Truncate {
+        let fits = ((h + 0.01) / line_height.max(1e-4)).floor().max(0.0) as usize;
+        lines.truncate(fits);
+    }
+    let total = line_height * lines.len() as f32;
+    let (horizontal, vertical) = text.alignment.split();
+    let top = match vertical {
+        1 => (h - total) / 2.0,
+        2 => h - total,
+        _ => 0.0,
+    };
+    let raster = (font * raster_scale).clamp(6.0, 128.0);
+    for (index, line) in lines.iter().enumerate() {
+        let width = atlas.measure(line, font)[0];
+        let x = match horizontal {
+            1 => (w - width) / 2.0,
+            2 => w - width,
+            _ => 0.0,
+        };
+        let y = top + line_height * index as f32;
+        match atlas.glyph_boxes(line, [x, y], font, raster, false) {
+            Some(boxes) => {
+                for (rect, uv) in boxes {
+                    painter.quad(frame, rect, uv, color, Some(ATLAS), clip);
+                }
+            }
+            None => painter.full = true,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui_widgets::TextAnchor;
+
+    #[test]
+    fn texts_fit_wrap_and_truncate() {
+        let atlas = FontAtlas::new();
+        let mut text = TextSettings {
+            font_size: 20.0,
+            ..Default::default()
+        };
+        let (_, lines) = fit_text(&atlas, &text, "one two three four five", [80.0, 200.0]);
+        assert!(lines.len() >= 3, "{lines:?}");
+        text.horizontal_overflow = HorizontalOverflow::Overflow;
+        assert_eq!(
+            fit_text(&atlas, &text, "one two three", [10.0, 200.0])
+                .1
+                .len(),
+            1
+        );
+        text.best_fit = true;
+        text.max_size = 60.0;
+        text.min_size = 8.0;
+        let (font, _) = fit_text(&atlas, &text, "Hello", [60.0, 100.0]);
+        assert!((8.0..60.0).contains(&font), "{font}");
+        assert_eq!(TextAnchor::LowerRight.split(), (2, 2));
+        assert_eq!(TextAnchor::MiddleCenter.split(), (1, 1));
+    }
+
+    #[test]
+    fn images_slice_fill_and_clip() {
+        let frame = Frame {
+            origin: Vec3::new(10.0, 10.0, 0.0),
+            right: Vec3::new(100.0, 0.0, 0.0),
+            down: Vec3::new(0.0, 50.0, 0.0),
+            size: [100.0, 50.0],
+        };
+        let mut painter = Painter::default();
+        let mut image = crate::ui_widgets::ImageSettings {
+            image_type: ImageType::Sliced,
+            border: [10.0, 10.0, 10.0, 10.0],
+            ..Default::default()
+        };
+        paint_image(
+            &mut painter,
+            &frame,
+            &image,
+            Some((1, [40, 40])),
+            [1.0; 4],
+            None,
+        );
+        assert_eq!(painter.triangles.len(), 18, "nine pieces");
+        // The top-left piece is 10 × 10 pixels.
+        let corner = painter.triangles[0].points;
+        assert_eq!(corner[1] - corner[0], Vec3::new(10.0, 0.0, 0.0));
+        painter.triangles.clear();
+        image.image_type = ImageType::Filled;
+        image.fill_amount = 0.25;
+        paint_image(&mut painter, &frame, &image, None, [1.0; 4], None);
+        let right = painter.triangles[0].points[1];
+        assert_eq!(right.x, 35.0, "a quarter of the width");
+        painter.triangles.clear();
+        image.fill_method = FillMethod::Radial360;
+        paint_image(&mut painter, &frame, &image, None, [1.0; 4], None);
+        assert_eq!(painter.triangles.len(), 16);
+        assert_eq!(
+            intersect(Some([0.0, 0.0, 50.0, 50.0]), [25.0, 25.0, 50.0, 50.0]),
+            [25.0, 25.0, 25.0, 25.0]
+        );
+    }
+}

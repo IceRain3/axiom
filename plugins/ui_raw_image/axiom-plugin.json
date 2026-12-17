@@ -1,0 +1,18 @@
+{
+  "abi": 1,
+  "id": "ui_raw_image",
+  "name": "Raw Image (WASM)",
+  "version": "0.1.0",
+  "description": "Unity's Raw Image: a texture drawn whole in the object's rectangle with a UV rectangle, colour and raycast target. Adds it from Add Component › UI.",
+  "module": "plugin.wasm",
+  "role": {
+    "name": "raw_image_section",
+    "revision": 1
+  },
+  "capabilities": [
+    "call:project_session.raw_image",
+    "call:project_session.set_ui_component",
+    "call:project_session.add_ui_component",
+    "call:project_session.remove_ui_component"
+  ]
+}

@@ -176,6 +176,10 @@ pub enum CallArgument {
     Player(crate::players::PlayerView),
     /// A name: a timeline signal or a clicked UI element.
     Text(String),
+    /// A UI Toggle's new value.
+    Flag(bool),
+    /// An object id (a clicked Button).
+    Id(u32),
 }
 
 fn argument(argument: &CallArgument) -> Dynamic {
@@ -183,6 +187,8 @@ fn argument(argument: &CallArgument) -> Dynamic {
         CallArgument::Event(event) => Dynamic::from(event_map(event)),
         CallArgument::Value(value) => Dynamic::from(*value),
         CallArgument::Text(text) => Dynamic::from(ImmutableString::from(text.as_str())),
+        CallArgument::Flag(on) => Dynamic::from(*on),
+        CallArgument::Id(id) => Dynamic::from(*id as INT),
         CallArgument::Player(player) => {
             let mut map = Map::new();
             map.insert(
@@ -215,6 +221,11 @@ pub struct ScriptEvents<'a> {
     /// Video Players, Playable Directors and UI Documents
     /// (`ctx.video_time`, `ctx.timeline_time`, `ctx.ui_text`…).
     pub media: Option<&'a crate::media::MediaRuntime>,
+    /// UI controls and Text objects (`ctx.text`, `ctx.value`).
+    pub widgets: Option<(
+        &'a crate::ui::UiComponents,
+        &'a crate::ui_widgets::WidgetRuntime,
+    )>,
 }
 
 /// Where a script sends its NavMesh Agent (`ctx.destination`).
@@ -384,6 +395,8 @@ pub(crate) struct Behaviors {
     physics: Vec<(u32, crate::physics_runtime::PhysicsRequest)>,
     /// Video and timeline requests of this step.
     media: Vec<(u32, crate::media::MediaRequest)>,
+    /// UI Text and control changes of this step.
+    widget_edits: Vec<(u32, Option<String>, Option<crate::ui_widgets::WidgetValue>)>,
     /// UI Document changes of this step.
     documents: Vec<(u32, crate::media::DocumentEdit)>,
 }
@@ -445,6 +458,7 @@ impl Behaviors {
             physics: Vec::new(),
             media: Vec::new(),
             documents: Vec::new(),
+            widget_edits: Vec::new(),
         })
     }
 
@@ -464,6 +478,13 @@ impl Behaviors {
     /// forces, wheel inputs).
     pub(crate) fn take_media(&mut self) -> Vec<(u32, crate::media::MediaRequest)> {
         std::mem::take(&mut self.media)
+    }
+
+    #[allow(clippy::type_complexity)]
+    pub(crate) fn take_widget_edits(
+        &mut self,
+    ) -> Vec<(u32, Option<String>, Option<crate::ui_widgets::WidgetValue>)> {
+        std::mem::take(&mut self.widget_edits)
     }
 
     pub(crate) fn take_documents(&mut self) -> Vec<(u32, crate::media::DocumentEdit)> {
@@ -598,6 +619,7 @@ impl Behaviors {
             navigation,
             physics,
             media,
+            widgets,
         } = events;
         self.destinations.clear();
         // Action values and this tick's press/release edges, shared by
@@ -872,6 +894,27 @@ impl Behaviors {
                     }
                 }
             }
+            // UI: a Text's text and a control's value, writable.
+            let text_in = widgets
+                .filter(|(ui, _)| ui.texts.contains_key(&instance.node))
+                .and_then(|(ui, runtime)| runtime.text_of(ui, instance.node));
+            if let Some(text) = &text_in {
+                ctx.insert(
+                    "text".into(),
+                    Dynamic::from(ImmutableString::from(text.as_str())),
+                );
+            }
+            let value_in = widgets.and_then(|(ui, runtime)| runtime.value(ui, instance.node));
+            if let Some(value) = &value_in {
+                use crate::ui_widgets::WidgetValue;
+                let dynamic = match value {
+                    WidgetValue::Flag(on) => Dynamic::from(*on),
+                    WidgetValue::Number(number) => Dynamic::from(*number as FLOAT),
+                    WidgetValue::Text(text) => Dynamic::from(ImmutableString::from(text.as_str())),
+                    WidgetValue::None => Dynamic::UNIT,
+                };
+                ctx.insert("value".into(), dynamic);
+            }
             if document_in {
                 ctx.insert("ui_text".into(), Dynamic::from(Map::new()));
                 ctx.insert("ui_show".into(), Dynamic::from(Map::new()));
@@ -945,6 +988,44 @@ impl Behaviors {
                     })? as u32,
             };
             let stop_animation = flag("stop_animation")?;
+            {
+                use crate::ui_widgets::WidgetValue;
+                let text_out = match (&text_in, ctx.get("text")) {
+                    (Some(before), Some(value)) => {
+                        let text = value
+                            .clone()
+                            .into_string()
+                            .map_err(|_| Error("script text must be a string".into()))?;
+                        (text != *before).then(|| text.chars().take(16_384).collect::<String>())
+                    }
+                    _ => None,
+                };
+                let value_out = match (&value_in, ctx.get("value")) {
+                    (Some(before), Some(value)) => {
+                        let after = match before {
+                            WidgetValue::Flag(_) => {
+                                value.clone().try_cast::<bool>().map(WidgetValue::Flag)
+                            }
+                            WidgetValue::Number(_) => value
+                                .as_float()
+                                .ok()
+                                .or_else(|| value.as_int().ok().map(|v| v as FLOAT))
+                                .filter(|v| v.is_finite())
+                                .map(WidgetValue::Number),
+                            WidgetValue::Text(_) => {
+                                value.clone().into_string().ok().map(WidgetValue::Text)
+                            }
+                            WidgetValue::None => None,
+                        }
+                        .ok_or_else(|| Error("script value has the wrong type".into()))?;
+                        (after != *before).then_some(after)
+                    }
+                    _ => None,
+                };
+                if (text_out.is_some() || value_out.is_some()) && self.widget_edits.len() < 4096 {
+                    self.widget_edits.push((instance.node, text_out, value_out));
+                }
+            }
             {
                 use crate::media::MediaRequest;
                 let mut requests = Vec::new();

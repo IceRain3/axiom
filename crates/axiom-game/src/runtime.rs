@@ -280,6 +280,13 @@ impl GameRuntime {
         }
     }
 
+    /// Text typed into the focused Input Field (see [`Game::type_text`]).
+    pub fn type_text(&mut self, text: &str, backspaces: u32, submit: bool) {
+        if let Some(game) = self.app.engine_mut().services_mut().get_mut::<Game>() {
+            game.type_text(text, backspaces, submit);
+        }
+    }
+
     /// A video or timeline request (see [`Game::media_request`]).
     pub fn media_request(&mut self, node: u32, request: crate::media::MediaRequest) {
         if let Some(game) = self.app.engine_mut().services_mut().get_mut::<Game>() {

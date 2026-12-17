@@ -1,0 +1,18 @@
+{
+  "abi": 1,
+  "id": "ui_outline",
+  "name": "Outline (WASM)",
+  "version": "0.1.0",
+  "description": "Unity's Outline: copies of the graphic in four directions around it, with colour, distance and graphic alpha. Adds it from Add Component › UI.",
+  "module": "plugin.wasm",
+  "role": {
+    "name": "outline_section",
+    "revision": 1
+  },
+  "capabilities": [
+    "call:project_session.outline",
+    "call:project_session.set_ui_component",
+    "call:project_session.add_ui_component",
+    "call:project_session.remove_ui_component"
+  ]
+}

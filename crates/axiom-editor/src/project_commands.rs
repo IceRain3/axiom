@@ -596,7 +596,59 @@ pub fn ui_component(
             None
         }
     });
-    Ok(json!({
+    // The UI tab's graphics and controls also pick images, objects and
+    // script functions.
+    use axiom_project::UiComponentKind as Ui;
+    let widget = !matches!(
+        kind,
+        Ui::RectTransform
+            | Ui::Canvas
+            | Ui::CanvasScaler
+            | Ui::CanvasGroup
+            | Ui::HorizontalLayoutGroup
+            | Ui::VerticalLayoutGroup
+            | Ui::GridLayoutGroup
+            | Ui::LayoutElement
+            | Ui::ContentSizeFitter
+            | Ui::AspectRatioFitter
+    );
+    let mut extra = serde_json::Map::new();
+    if widget {
+        let objects: Vec<Value> = project
+            .scene
+            .nodes
+            .iter()
+            .take(512)
+            .map(|node| json!({"id": node.id, "name": node.name}))
+            .collect();
+        let images: Vec<Value> = files(session)["entries"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|entry| entry["path"].as_str())
+            .filter(|path| {
+                let lower = path.to_ascii_lowercase();
+                [".png", ".jpg", ".jpeg"]
+                    .iter()
+                    .any(|extension| lower.ends_with(extension))
+            })
+            .take(500)
+            .map(|path| json!(path))
+            .collect();
+        let mut functions = serde_json::Map::new();
+        for (node, path) in &project.scripts {
+            let source = axiom_assets::surfaces::resource_path(session.root(), path)
+                .ok()
+                .filter(|file| file.metadata().is_ok_and(|meta| meta.len() <= 256 * 1024))
+                .and_then(|file| std::fs::read_to_string(file).ok())
+                .unwrap_or_default();
+            functions.insert(node.to_string(), json!(event_handlers(&source)));
+        }
+        extra.insert("objects".into(), Value::Array(objects));
+        extra.insert("images".into(), Value::Array(images));
+        extra.insert("functions".into(), Value::Object(functions));
+    }
+    let mut context = json!({
         "generation": session.document_generation(),
         "revision": session.revision(),
         "id": id,
@@ -612,7 +664,11 @@ pub fn ui_component(
         "rect": rect,
         "driven_by": driver,
         "playing": session.is_playing(),
-    }))
+    });
+    if let Value::Object(map) = &mut context {
+        map.extend(extra);
+    }
+    Ok(context)
 }
 
 /// Meshes a Mesh Filter can hold: the built-in primitives, then the
@@ -2593,7 +2649,7 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
     for kind in axiom_project::UiComponentKind::ALL {
         context.read_command(
             kind.name(),
-            "Layout section context: {id, kind, settings (or null without the component), selection, canvas {id, render_mode, is_self} or null (the canvas the object is under), screen (reference size used), rect {size (canvas units), screen [x, y, w, h] pixels} laid out for that screen, driven_by (the parent's layout group) or null, playing}.",
+            "Layout and UI section context: {id, kind, settings (or null without the component), selection, canvas {id, render_mode, is_self} or null (the canvas the object is under), screen (reference size used), rect {size (canvas units), screen [x, y, w, h] pixels} laid out for that screen, driven_by (the parent's layout group) or null, playing}; the UI tab's graphics and controls (image … input_field) also get objects [{id, name}], images (project .png/.jpg) and functions {object id: [two-parameter script functions]}.",
             json!({"type":"object","properties":{"id":{"type":"integer"}},"required":["id"],"additionalProperties":false}),
             json!({"type":"object"}),
             move |services, input| {
@@ -2605,13 +2661,13 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
     fn ui_kind(name: &str) -> Result<axiom_project::UiComponentKind> {
         axiom_project::UiComponentKind::parse(name).ok_or_else(|| {
             Error(format!(
-                "unknown layout component {name}: use rect_transform, canvas, canvas_scaler, canvas_group, horizontal_layout_group, vertical_layout_group, grid_layout_group, layout_element, content_size_fitter or aspect_ratio_fitter"
+                "unknown UI component {name}: use rect_transform, canvas, canvas_scaler, canvas_group, horizontal_layout_group, vertical_layout_group, grid_layout_group, layout_element, content_size_fitter, aspect_ratio_fitter, image, raw_image, text, mask, rect_mask_2d, outline, shadow, position_as_uv1, selectable, button, toggle, toggle_group, slider, scrollbar, scroll_rect, dropdown or input_field"
             ))
         })
     }
     context.command(
         "set_ui_component",
-        "Replace a layout component's settings (undoable). Objects under a Canvas are UI objects laid out by their Rect Transform (default: 100×100 at the parent's centre). kind: rect_transform {anchor_min, anchor_max ([x, y] 0..1), pivot, anchored_position, size_delta, rotation (degrees), scale}; canvas {render_mode screen_space_overlay|screen_space_camera|world_space, sort_order, pixel_perfect}; canvas_scaler {mode constant_pixel_size|scale_with_screen_size|constant_physical_size, scale_factor, reference_resolution, screen_match match_width_or_height|expand|shrink, match_width_or_height, physical_unit, fallback_dpi}; canvas_group {alpha, interactable, blocks_raycasts, ignore_parent_groups}; horizontal_layout_group / vertical_layout_group {padding [left, right, top, bottom], spacing, child_alignment upper_left…lower_right, reverse_arrangement, control_child_size [w, h], use_child_scale [w, h], child_force_expand [w, h]}; grid_layout_group {padding, cell_size, spacing [x, y], start_corner upper_left|upper_right|lower_left|lower_right, start_axis horizontal|vertical, child_alignment, constraint flexible|fixed_column_count|fixed_row_count, constraint_count}; layout_element {ignore_layout, min_width, min_height, preferred_width, preferred_height, flexible_width, flexible_height (null: unset)}; content_size_fitter {horizontal, vertical: unconstrained|min_size|preferred_size}; aspect_ratio_fitter {mode none|width_controls_height|height_controls_width|fit_in_parent|envelope_parent, ratio}.",
+        "Replace a layout component's settings (undoable). Objects under a Canvas are UI objects laid out by their Rect Transform (default: 100×100 at the parent's centre). kind: rect_transform {anchor_min, anchor_max ([x, y] 0..1), pivot, anchored_position, size_delta, rotation (degrees), scale}; canvas {render_mode screen_space_overlay|screen_space_camera|world_space, sort_order, pixel_perfect}; canvas_scaler {mode constant_pixel_size|scale_with_screen_size|constant_physical_size, scale_factor, reference_resolution, screen_match match_width_or_height|expand|shrink, match_width_or_height, physical_unit, fallback_dpi}; canvas_group {alpha, interactable, blocks_raycasts, ignore_parent_groups}; horizontal_layout_group / vertical_layout_group {padding [left, right, top, bottom], spacing, child_alignment upper_left…lower_right, reverse_arrangement, control_child_size [w, h], use_child_scale [w, h], child_force_expand [w, h]}; grid_layout_group {padding, cell_size, spacing [x, y], start_corner upper_left|upper_right|lower_left|lower_right, start_axis horizontal|vertical, child_alignment, constraint flexible|fixed_column_count|fixed_row_count, constraint_count}; layout_element {ignore_layout, min_width, min_height, preferred_width, preferred_height, flexible_width, flexible_height (null: unset)}; content_size_fitter {horizontal, vertical: unconstrained|min_size|preferred_size}; aspect_ratio_fitter {mode none|width_controls_height|height_controls_width|fit_in_parent|envelope_parent, ratio}. The UI tab (drawn on the canvas; one graphic — image, raw_image or text — and one control per object): image {sprite (image path), color [r,g,b,a], raycast_target, image_type simple|sliced|tiled|filled, border [left, right, top, bottom] pixels, pixels_per_unit, fill_method horizontal|vertical|radial360, fill_reverse, fill_amount 0..1, preserve_aspect}; raw_image {texture, color, raycast_target, uv_rect [x, y, w, h]}; text {text, font_size, color, alignment upper_left…lower_right, line_spacing, horizontal_overflow wrap|overflow, vertical_overflow truncate|overflow, best_fit, min_size, max_size, raycast_target}; mask {show_mask_graphic}; rect_mask_2d {padding [left, bottom, right, top], softness [x, y]}; outline / shadow {effect_color, effect_distance [x, y], use_graphic_alpha}; position_as_uv1 {}; selectable {interactable, transition none|color_tint, target_graphic (object id or null: this one), colors {normal, highlighted, pressed, selected, disabled, multiplier}}; the controls below hold those under selectable: button {selectable, on_click [{target (object id or null: this one), function}]}; toggle {selectable, is_on, graphic (check mark object), group (Toggle Group object), on_value_changed}; toggle_group {allow_switch_off}; slider {selectable, fill_rect, handle_rect, direction left_to_right|right_to_left|bottom_to_top|top_to_bottom, min_value, max_value, whole_numbers, value, on_value_changed}; scrollbar {selectable, handle_rect, direction, value, size, number_of_steps, on_value_changed}; scroll_rect {content, horizontal, vertical, movement_type unrestricted|elastic|clamped, elasticity, inertia, deceleration_rate, scroll_sensitivity, viewport, horizontal_scrollbar, vertical_scrollbar, on_value_changed}; dropdown {selectable, caption_text (Text object), options [text], value, on_value_changed}; input_field {selectable, text_component (Text object), placeholder (Text object), text, character_limit, content_type standard|integer_number|decimal_number|alphanumeric|password|pin, multi_line, on_value_changed, on_end_edit}. Handlers get (ctx, value): the Button's id, the Toggle's bool, the number, or the text.",
         json!({"type":"object","properties":{"id":{"type":"integer"},"kind":{"type":"string"},"settings":{"type":"object"}},"required":["id","kind","settings"],"additionalProperties":false}),
         json!({"type":"null"}),
         |services, input| {
@@ -2624,7 +2680,7 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
     )?;
     context.command(
         "add_ui_component",
-        "Add a layout component (see set_ui_component) with default settings to the given objects (default: the selection). A Canvas Scaler adds the Canvas too; an object has one layout group. One undo step.",
+        "Add a layout or UI component (see set_ui_component) with default settings to the given objects (default: the selection). A Canvas Scaler adds the Canvas too; an object has one layout group, one graphic and one control; a control's target graphic is the object's own. One undo step.",
         json!({"type":"object","properties":{"kind":{"type":"string"},"ids":{"type":"array","items":{"type":"integer"},"maxItems":64}},"required":["kind"],"additionalProperties":false}),
         json!({"type":"null"}),
         |services, input| {

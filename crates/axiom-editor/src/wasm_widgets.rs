@@ -202,6 +202,12 @@ fn kind_color(kind: &str) -> Color32 {
         "canvas_scaler" | "canvas_group" => Color32::from_rgb(170, 180, 200),
         "horizontal_layout" | "vertical_layout" | "grid_layout" => Color32::from_rgb(130, 200, 170),
         "layout_element" | "content_fitter" | "aspect_fitter" => Color32::from_rgb(200, 180, 120),
+        "ui_image" | "raw_image" | "ui_text" => Color32::from_rgb(120, 190, 240),
+        "ui_mask" | "rect_mask" | "ui_outline" | "ui_shadow" | "position_uv1" => {
+            Color32::from_rgb(190, 160, 230)
+        }
+        "selectable" | "ui_button" | "ui_toggle" | "toggle_group" | "ui_slider" | "scrollbar"
+        | "scroll_rect" | "dropdown" | "input_field" => Color32::from_rgb(130, 210, 160),
         _ => Color32::from_rgb(160, 166, 176),
     }
 }
@@ -1257,6 +1263,212 @@ pub(crate) fn paint_icon(painter: &egui::Painter, rect: Rect, kind: &str, visual
             ] {
                 painter.line_segment([from, to], line);
             }
+        }
+        "ui_image" | "raw_image" => {
+            // A picture: a frame with a mountain and a sun.
+            let frame = r.shrink(size * 0.06);
+            painter.rect_stroke(frame, 1.5, line, egui::StrokeKind::Inside);
+            let base = frame.bottom() - size * 0.12;
+            painter.add(egui::Shape::convex_polygon(
+                vec![
+                    Pos2::new(frame.left() + size * 0.1, base),
+                    Pos2::new(
+                        frame.left() + frame.width() * 0.42,
+                        frame.top() + frame.height() * 0.38,
+                    ),
+                    Pos2::new(frame.right() - size * 0.1, base),
+                ],
+                color.gamma_multiply(if kind == "raw_image" { 0.45 } else { 0.8 }),
+                Stroke::NONE,
+            ));
+            painter.circle_filled(
+                Pos2::new(
+                    frame.right() - frame.width() * 0.25,
+                    frame.top() + frame.height() * 0.28,
+                ),
+                size * 0.08,
+                color,
+            );
+        }
+        "ui_text" => {
+            // A capital T over lines.
+            let top = r.top() + size * 0.12;
+            painter.line_segment(
+                [
+                    Pos2::new(r.left() + size * 0.18, top),
+                    Pos2::new(r.right() - size * 0.18, top),
+                ],
+                line,
+            );
+            painter.line_segment(
+                [
+                    Pos2::new(r.center().x, top),
+                    Pos2::new(r.center().x, r.bottom() - size * 0.12),
+                ],
+                line,
+            );
+        }
+        "ui_mask" | "rect_mask" => {
+            // A frame cutting a circle.
+            let frame = r.shrink(size * 0.18);
+            painter.circle_filled(r.center(), size * 0.4, color.gamma_multiply(0.3));
+            painter.rect_filled(frame, 1.0, color.gamma_multiply(0.75));
+            if kind == "rect_mask" {
+                painter.rect_stroke(r.shrink(size * 0.04), 1.0, line, egui::StrokeKind::Inside);
+            }
+        }
+        "ui_outline" | "ui_shadow" => {
+            // A square with a copy behind it.
+            let front = Rect::from_min_size(r.min + Vec2::splat(size * 0.08), r.size() * 0.62);
+            let back = front.translate(Vec2::splat(size * 0.16));
+            if kind == "ui_shadow" {
+                painter.rect_filled(back, 1.0, Color32::from_black_alpha(160));
+            } else {
+                painter.rect_stroke(
+                    front.expand(size * 0.06),
+                    1.0,
+                    line,
+                    egui::StrokeKind::Middle,
+                );
+            }
+            painter.rect_filled(front, 1.0, color);
+        }
+        "position_uv1" => {
+            // UV axes with a point.
+            let origin = Pos2::new(r.left() + size * 0.14, r.bottom() - size * 0.14);
+            painter.line_segment([origin, Pos2::new(r.right() - size * 0.08, origin.y)], line);
+            painter.line_segment([origin, Pos2::new(origin.x, r.top() + size * 0.08)], line);
+            painter.circle_filled(
+                r.center() + Vec2::new(size * 0.08, -size * 0.08),
+                size * 0.1,
+                color,
+            );
+        }
+        "selectable" | "ui_button" => {
+            // A rounded button under a pointer.
+            let button =
+                Rect::from_center_size(r.center(), Vec2::new(r.width() * 0.9, r.height() * 0.5));
+            if kind == "ui_button" {
+                painter.rect_filled(button, size * 0.1, color.gamma_multiply(0.75));
+            } else {
+                painter.rect_stroke(button, size * 0.1, line, egui::StrokeKind::Inside);
+            }
+            let tip = button.center() + Vec2::new(size * 0.05, 0.0);
+            painter.add(egui::Shape::convex_polygon(
+                vec![
+                    tip,
+                    tip + Vec2::new(0.0, size * 0.38),
+                    tip + Vec2::new(size * 0.24, size * 0.28),
+                ],
+                Color32::from_gray(230),
+                Stroke::NONE,
+            ));
+        }
+        "ui_toggle" | "toggle_group" => {
+            // Check boxes, one ticked.
+            let rows = if kind == "toggle_group" { 2 } else { 1 };
+            for row in 0..rows {
+                let height = r.height() / rows as f32;
+                let cell = Rect::from_center_size(
+                    Pos2::new(r.center().x, r.top() + height * (row as f32 + 0.5)),
+                    Vec2::splat(height.min(r.width()) * 0.7),
+                );
+                painter.rect_stroke(cell, 1.5, line, egui::StrokeKind::Inside);
+                if row == 0 {
+                    painter.line_segment(
+                        [
+                            cell.left_center() + Vec2::new(cell.width() * 0.2, 0.0),
+                            cell.center_bottom() - Vec2::new(0.0, cell.height() * 0.2),
+                        ],
+                        line,
+                    );
+                    painter.line_segment(
+                        [
+                            cell.center_bottom() - Vec2::new(0.0, cell.height() * 0.2),
+                            cell.right_top() + Vec2::new(-cell.width() * 0.15, cell.height() * 0.2),
+                        ],
+                        line,
+                    );
+                }
+            }
+        }
+        "ui_slider" | "scrollbar" => {
+            // A track with a handle.
+            let track = Rect::from_center_size(r.center(), Vec2::new(r.width() * 0.9, size * 0.14));
+            painter.rect_filled(track, 2.0, color.gamma_multiply(0.4));
+            if kind == "ui_slider" {
+                painter.rect_filled(
+                    Rect::from_min_max(track.min, Pos2::new(track.center().x, track.bottom())),
+                    2.0,
+                    color,
+                );
+                painter.circle_filled(track.center(), size * 0.16, Color32::from_gray(230));
+            } else {
+                let handle = Rect::from_center_size(
+                    track.center() + Vec2::new(size * 0.12, 0.0),
+                    Vec2::new(size * 0.34, size * 0.26),
+                );
+                painter.rect_filled(handle, 2.0, color);
+            }
+        }
+        "scroll_rect" => {
+            // A frame with content and a scrollbar.
+            let frame = r.shrink(size * 0.06);
+            painter.rect_stroke(frame, 1.0, line, egui::StrokeKind::Inside);
+            for row in 0..3 {
+                let y = frame.top() + frame.height() * (0.25 + 0.25 * row as f32);
+                painter.line_segment(
+                    [
+                        Pos2::new(frame.left() + size * 0.1, y),
+                        Pos2::new(frame.right() - size * 0.24, y),
+                    ],
+                    Stroke::new(line.width, color.gamma_multiply(0.6)),
+                );
+            }
+            painter.rect_filled(
+                Rect::from_min_size(
+                    Pos2::new(frame.right() - size * 0.14, frame.top() + size * 0.08),
+                    Vec2::new(size * 0.08, frame.height() * 0.4),
+                ),
+                1.0,
+                color,
+            );
+        }
+        "dropdown" => {
+            // A field with a down arrow and a list.
+            let field = Rect::from_min_size(
+                r.min + Vec2::new(0.0, size * 0.06),
+                Vec2::new(r.width(), r.height() * 0.32),
+            );
+            painter.rect_stroke(field, 1.5, line, egui::StrokeKind::Inside);
+            let c = Pos2::new(field.right() - size * 0.16, field.center().y);
+            painter.add(egui::Shape::convex_polygon(
+                vec![
+                    c + Vec2::new(-size * 0.08, -size * 0.04),
+                    c + Vec2::new(size * 0.08, -size * 0.04),
+                    c + Vec2::new(0.0, size * 0.06),
+                ],
+                color,
+                Stroke::NONE,
+            ));
+            let list = Rect::from_min_max(
+                Pos2::new(r.left() + size * 0.06, field.bottom() + size * 0.06),
+                r.max,
+            );
+            painter.rect_filled(list, 1.0, color.gamma_multiply(0.35));
+        }
+        "input_field" => {
+            // A field with a caret.
+            let field = Rect::from_center_size(r.center(), Vec2::new(r.width(), r.height() * 0.5));
+            painter.rect_stroke(field, 1.5, line, egui::StrokeKind::Inside);
+            let x = field.left() + field.width() * 0.35;
+            painter.line_segment(
+                [
+                    Pos2::new(x, field.top() + size * 0.08),
+                    Pos2::new(x, field.bottom() - size * 0.08),
+                ],
+                line,
+            );
         }
         "aspect_fitter" => {
             // A 16:9 box inside a square, with its diagonal.

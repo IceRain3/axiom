@@ -381,6 +381,10 @@ struct Viewport {
     game_pointer: axiom_game::events::PointerInput,
     /// The pointer over the Game tab in its pixels (UI Document hover).
     ui_pointer: Option<[f32; 2]>,
+    /// Canvas (uGUI) drawing in the Game view.
+    canvas: axiom_game::ui_canvas::CanvasPainter,
+    /// The project's Canvas objects while stopped, and object parents.
+    canvas_scene: Option<CanvasSnapshot>,
     /// Video Player clips and frames; objects whose material shows a
     /// video draw their own mesh copy: (handle, tint, bounds).
     videos: axiom_game::video_render::VideoFrames,
@@ -521,6 +525,8 @@ impl Viewport {
             effect_markers: Vec::new(),
             game_pointer: Default::default(),
             ui_pointer: None,
+            canvas: Default::default(),
+            canvas_scene: None,
             videos: Default::default(),
             video_meshes: BTreeMap::new(),
             ui_documents: Default::default(),
@@ -1733,6 +1739,27 @@ impl Viewport {
 
     /// Game tab input (focus, WASD, R) and overlays; the game itself
     /// advances in [`SceneView::tick`].
+    /// Keep the Canvas objects the Game view draws in step with the
+    /// project.
+    fn canvas_snapshot(&mut self, session: &ProjectSession) {
+        let project = session.project();
+        self.canvas.set_root(session.root());
+        if project.ui.canvases.is_empty() {
+            self.canvas_scene = None;
+            return;
+        }
+        let revision = session.revision();
+        if self.canvas_scene.as_ref().map(|s| s.revision) == Some(revision) {
+            return;
+        }
+        self.canvas_scene = Some(CanvasSnapshot {
+            revision,
+            components: project.ui.clone(),
+            nodes: project.ui_nodes(),
+            parents: project.parents(),
+        });
+    }
+
     fn game_frame(&mut self, ui: &egui::Ui, response: &egui::Response) {
         if std::mem::take(&mut self.focus_game) || response.clicked() {
             response.request_focus();
@@ -1774,7 +1801,43 @@ impl Viewport {
             });
         }
         let active = response.has_focus() && ui.input(|input| input.focused);
-        if let (true, Some(preview)) = (active, &self.preview) {
+        // Typing into a UI Input Field.
+        if let (true, Some(preview)) = (active, &mut self.preview) {
+            if preview.runtime.game().typing() {
+                // In order: a backspace between letters erases the one
+                // typed before it.
+                let typed: Vec<(String, u32, bool)> = ui.input(|input| {
+                    input
+                        .events
+                        .iter()
+                        .filter_map(|event| match event {
+                            egui::Event::Text(typed) => Some((typed.clone(), 0, false)),
+                            egui::Event::Key {
+                                key: egui::Key::Backspace,
+                                pressed: true,
+                                ..
+                            } => Some((String::new(), 1, false)),
+                            egui::Event::Key {
+                                key: egui::Key::Enter,
+                                pressed: true,
+                                ..
+                            } => Some((String::new(), 0, true)),
+                            _ => None,
+                        })
+                        .take(256)
+                        .collect()
+                });
+                for (text, backspaces, submit) in typed {
+                    preview.runtime.type_text(&text, backspaces, submit);
+                }
+            }
+        }
+        // Keys typed into an Input Field do not reach the game's controls.
+        let typing = self
+            .preview
+            .as_ref()
+            .is_some_and(|preview| preview.runtime.game().typing());
+        if let (true, false, Some(preview)) = (active, typing, &self.preview) {
             let slots = &preview.slots;
             self.controls.resize(slots.len(), false);
             let over = response.hovered();
@@ -2444,6 +2507,7 @@ impl SceneView for Viewport {
         if !self.ui_documents.is_empty() {
             ui.ctx().request_repaint();
         }
+        self.canvas_snapshot(session);
         ui_outlines(
             ui,
             rect,
@@ -2633,6 +2697,42 @@ impl SceneView for Viewport {
                     aspect,
                     |id| videos.plane(id),
                 );
+            }
+            if let Some(snapshot) = &self.canvas_scene {
+                let game = self.preview.as_ref().map(|preview| preview.runtime.game());
+                let worlds = &self.worlds;
+                let screen = [size[0] as f32, size[1] as f32];
+                let still;
+                let (components, layout, widgets) = match game
+                    .and_then(|game| game.ui_components().map(|c| (game, c)))
+                {
+                    Some((game, components)) => (components, game.ui_layout(), game.widgets()),
+                    None => {
+                        // Stopped: the authored values, with fills and
+                        // handles placed like Unity's edit mode.
+                        let widgets =
+                            axiom_game::ui_widgets::WidgetRuntime::new(&snapshot.components);
+                        still = (
+                            widgets.layout(&snapshot.components, snapshot.nodes.clone(), screen),
+                            widgets,
+                        );
+                        (&snapshot.components, &still.0, &still.1)
+                    }
+                };
+                let world = |id: u32| match game {
+                    Some(game) => game.node_world(id),
+                    None => worlds.get(&id).copied(),
+                };
+                self.canvas.draw(
+                    &mut self.renderer,
+                    &axiom_game::ui_canvas::CanvasScene {
+                        components,
+                        layout,
+                        widgets,
+                        parents: &snapshot.parents,
+                        world: &world,
+                    },
+                )?;
             }
             if !self.ui_documents.is_empty() {
                 let game = self.preview.as_ref().map(|preview| preview.runtime.game());
@@ -3614,6 +3714,14 @@ fn ui_outlines(
             );
         }
     }
+}
+
+/// The project's Canvas objects at one revision.
+struct CanvasSnapshot {
+    revision: u64,
+    components: axiom_game::ui::UiComponents,
+    nodes: Vec<axiom_game::ui::UiNode>,
+    parents: BTreeMap<u32, u32>,
 }
 
 #[cfg(test)]

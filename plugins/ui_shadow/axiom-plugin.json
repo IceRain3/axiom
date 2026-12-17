@@ -1,0 +1,18 @@
+{
+  "abi": 1,
+  "id": "ui_shadow",
+  "name": "Shadow (WASM)",
+  "version": "0.1.0",
+  "description": "Unity's Shadow: a copy of the graphic behind it, with colour, distance and graphic alpha. Adds it from Add Component › UI.",
+  "module": "plugin.wasm",
+  "role": {
+    "name": "shadow_section",
+    "revision": 1
+  },
+  "capabilities": [
+    "call:project_session.shadow",
+    "call:project_session.set_ui_component",
+    "call:project_session.add_ui_component",
+    "call:project_session.remove_ui_component"
+  ]
+}

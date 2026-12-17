@@ -1,0 +1,18 @@
+{
+  "abi": 1,
+  "id": "ui_position_as_uv1",
+  "name": "Position As UV1 (WASM)",
+  "version": "0.1.0",
+  "description": "Unity's Position As UV1: stored for compatibility (vertex positions in UV1 for custom UI shaders; built-in UI shading ignores it). Adds it from Add Component › UI.",
+  "module": "plugin.wasm",
+  "role": {
+    "name": "position_as_uv1_section",
+    "revision": 1
+  },
+  "capabilities": [
+    "call:project_session.position_as_uv1",
+    "call:project_session.set_ui_component",
+    "call:project_session.add_ui_component",
+    "call:project_session.remove_ui_component"
+  ]
+}

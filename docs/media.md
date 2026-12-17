@@ -104,5 +104,5 @@ order draw on top. Scripts on the document's object get
 [scripting.md](scripting.md)).
 
 Limits: no text input, scrolling, transitions, rounded corners,
-`flex-wrap`, `flex-shrink` or USS variables; Canvas (uGUI) components are
-still laid out but not drawn ([ui-layout.md](ui-layout.md)).
+`flex-wrap`, `flex-shrink` or USS variables. Canvas (uGUI) graphics and
+controls are a separate system ([ui-controls.md](ui-controls.md)).

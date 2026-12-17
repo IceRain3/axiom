@@ -104,6 +104,23 @@ members = [
     "streaming_controller",
     "decal_projector",
     "canvas_renderer",
+    "ui_image",
+    "ui_raw_image",
+    "ui_text",
+    "ui_mask",
+    "ui_rect_mask_2d",
+    "ui_outline",
+    "ui_shadow",
+    "ui_position_as_uv1",
+    "ui_selectable",
+    "ui_button",
+    "ui_toggle",
+    "ui_toggle_group",
+    "ui_slider",
+    "ui_scrollbar",
+    "ui_scroll_rect",
+    "ui_dropdown",
+    "ui_input_field",
 ]
 resolver = "2"
 

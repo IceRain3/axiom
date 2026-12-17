@@ -87,6 +87,23 @@ const GRID_GROUP_TOOL: &str = "grid_layout_group_section";
 const LAYOUT_ELEMENT_TOOL: &str = "layout_element_section";
 const CONTENT_FITTER_TOOL: &str = "content_size_fitter_section";
 const ASPECT_FITTER_TOOL: &str = "aspect_ratio_fitter_section";
+const UI_IMAGE_TOOL: &str = "image_section";
+const UI_RAW_IMAGE_TOOL: &str = "raw_image_section";
+const UI_TEXT_TOOL: &str = "text_section";
+const UI_MASK_TOOL: &str = "mask_section";
+const UI_RECT_MASK_TOOL: &str = "rect_mask_2d_section";
+const UI_OUTLINE_TOOL: &str = "outline_section";
+const UI_SHADOW_TOOL: &str = "shadow_section";
+const UI_POSITION_UV1_TOOL: &str = "position_as_uv1_section";
+const UI_SELECTABLE_TOOL: &str = "selectable_section";
+const UI_BUTTON_TOOL: &str = "button_section";
+const UI_TOGGLE_TOOL: &str = "toggle_section";
+const UI_TOGGLE_GROUP_TOOL: &str = "toggle_group_section";
+const UI_SLIDER_TOOL: &str = "slider_section";
+const UI_SCROLLBAR_TOOL: &str = "scrollbar_section";
+const UI_SCROLL_RECT_TOOL: &str = "scroll_rect_section";
+const UI_DROPDOWN_TOOL: &str = "dropdown_section";
+const UI_INPUT_FIELD_TOOL: &str = "input_field_section";
 const MESH_FILTER_TOOL: &str = "mesh_filter_section";
 const MESH_RENDERER_TOOL: &str = "mesh_renderer_section";
 const SKINNED_RENDERER_TOOL: &str = "skinned_mesh_renderer_section";
@@ -159,7 +176,7 @@ const ASSET_TOOL: &str = "asset_section";
 const CONSOLE_TOOL: &str = "console_view";
 const CATALOG_TOOL: &str = "object_catalog_view";
 
-pub(crate) const TOOL_ROLES: [ToolRole; 94] = [
+pub(crate) const TOOL_ROLES: [ToolRole; 111] = [
     ToolRole {
         role: HIERARCHY_TOOL,
         title: "Иерархия",
@@ -389,6 +406,125 @@ pub(crate) const TOOL_ROLES: [ToolRole; 94] = [
         title: "Инспектор · Aspect Ratio Fitter",
         panel: "section",
         context: "project_session.aspect_ratio_fitter",
+        kind: ToolKind::Section,
+    },
+    ToolRole {
+        role: UI_IMAGE_TOOL,
+        title: "Инспектор · Image",
+        panel: "section",
+        context: "project_session.image",
+        kind: ToolKind::Section,
+    },
+    ToolRole {
+        role: UI_RAW_IMAGE_TOOL,
+        title: "Инспектор · Raw Image",
+        panel: "section",
+        context: "project_session.raw_image",
+        kind: ToolKind::Section,
+    },
+    ToolRole {
+        role: UI_TEXT_TOOL,
+        title: "Инспектор · Text",
+        panel: "section",
+        context: "project_session.text",
+        kind: ToolKind::Section,
+    },
+    ToolRole {
+        role: UI_MASK_TOOL,
+        title: "Инспектор · Mask",
+        panel: "section",
+        context: "project_session.mask",
+        kind: ToolKind::Section,
+    },
+    ToolRole {
+        role: UI_RECT_MASK_TOOL,
+        title: "Инспектор · Rect Mask 2D",
+        panel: "section",
+        context: "project_session.rect_mask_2d",
+        kind: ToolKind::Section,
+    },
+    ToolRole {
+        role: UI_OUTLINE_TOOL,
+        title: "Инспектор · Outline",
+        panel: "section",
+        context: "project_session.outline",
+        kind: ToolKind::Section,
+    },
+    ToolRole {
+        role: UI_SHADOW_TOOL,
+        title: "Инспектор · Shadow",
+        panel: "section",
+        context: "project_session.shadow",
+        kind: ToolKind::Section,
+    },
+    ToolRole {
+        role: UI_POSITION_UV1_TOOL,
+        title: "Инспектор · Position As UV1",
+        panel: "section",
+        context: "project_session.position_as_uv1",
+        kind: ToolKind::Section,
+    },
+    ToolRole {
+        role: UI_SELECTABLE_TOOL,
+        title: "Инспектор · Selectable",
+        panel: "section",
+        context: "project_session.selectable",
+        kind: ToolKind::Section,
+    },
+    ToolRole {
+        role: UI_BUTTON_TOOL,
+        title: "Инспектор · Button",
+        panel: "section",
+        context: "project_session.button",
+        kind: ToolKind::Section,
+    },
+    ToolRole {
+        role: UI_TOGGLE_TOOL,
+        title: "Инспектор · Toggle",
+        panel: "section",
+        context: "project_session.toggle",
+        kind: ToolKind::Section,
+    },
+    ToolRole {
+        role: UI_TOGGLE_GROUP_TOOL,
+        title: "Инспектор · Toggle Group",
+        panel: "section",
+        context: "project_session.toggle_group",
+        kind: ToolKind::Section,
+    },
+    ToolRole {
+        role: UI_SLIDER_TOOL,
+        title: "Инспектор · Slider",
+        panel: "section",
+        context: "project_session.slider",
+        kind: ToolKind::Section,
+    },
+    ToolRole {
+        role: UI_SCROLLBAR_TOOL,
+        title: "Инспектор · Scrollbar",
+        panel: "section",
+        context: "project_session.scrollbar",
+        kind: ToolKind::Section,
+    },
+    ToolRole {
+        role: UI_SCROLL_RECT_TOOL,
+        title: "Инспектор · Scroll Rect",
+        panel: "section",
+        context: "project_session.scroll_rect",
+        kind: ToolKind::Section,
+    },
+    ToolRole {
+        role: UI_DROPDOWN_TOOL,
+        title: "Инспектор · Dropdown",
+        panel: "section",
+        context: "project_session.dropdown",
+        kind: ToolKind::Section,
+    },
+    ToolRole {
+        role: UI_INPUT_FIELD_TOOL,
+        title: "Инспектор · Input Field",
+        panel: "section",
+        context: "project_session.input_field",
         kind: ToolKind::Section,
     },
     ToolRole {
@@ -1294,7 +1430,7 @@ fn draw_sections(ui: &mut egui::Ui) {
     }
 }
 
-const SECTIONS: [&str; 89] = [
+const SECTIONS: [&str; 106] = [
     MESH_FILTER_TOOL,
     MESH_RENDERER_TOOL,
     SKINNED_RENDERER_TOOL,
@@ -1308,6 +1444,23 @@ const SECTIONS: [&str; 89] = [
     LAYOUT_ELEMENT_TOOL,
     CONTENT_FITTER_TOOL,
     ASPECT_FITTER_TOOL,
+    UI_IMAGE_TOOL,
+    UI_RAW_IMAGE_TOOL,
+    UI_TEXT_TOOL,
+    UI_MASK_TOOL,
+    UI_RECT_MASK_TOOL,
+    UI_OUTLINE_TOOL,
+    UI_SHADOW_TOOL,
+    UI_POSITION_UV1_TOOL,
+    UI_SELECTABLE_TOOL,
+    UI_BUTTON_TOOL,
+    UI_TOGGLE_TOOL,
+    UI_TOGGLE_GROUP_TOOL,
+    UI_SLIDER_TOOL,
+    UI_SCROLLBAR_TOOL,
+    UI_SCROLL_RECT_TOOL,
+    UI_DROPDOWN_TOOL,
+    UI_INPUT_FIELD_TOOL,
     NAV_AGENT_TOOL,
     NAV_OBSTACLE_TOOL,
     OFF_MESH_LINK_TOOL,
@@ -1460,6 +1613,53 @@ fn section_shared(session: &ProjectSession, role: &str, ids: &[u32]) -> bool {
             project
                 .ui
                 .has(id, axiom_project::UiComponentKind::AspectRatioFitter)
+        }),
+        UI_IMAGE_TOOL => all(&|id| project.ui.has(id, axiom_project::UiComponentKind::Image)),
+        UI_RAW_IMAGE_TOOL => {
+            all(&|id| project.ui.has(id, axiom_project::UiComponentKind::RawImage))
+        }
+        UI_TEXT_TOOL => all(&|id| project.ui.has(id, axiom_project::UiComponentKind::Text)),
+        UI_MASK_TOOL => all(&|id| project.ui.has(id, axiom_project::UiComponentKind::Mask)),
+        UI_RECT_MASK_TOOL => all(&|id| {
+            project
+                .ui
+                .has(id, axiom_project::UiComponentKind::RectMask2d)
+        }),
+        UI_OUTLINE_TOOL => all(&|id| project.ui.has(id, axiom_project::UiComponentKind::Outline)),
+        UI_SHADOW_TOOL => all(&|id| project.ui.has(id, axiom_project::UiComponentKind::Shadow)),
+        UI_POSITION_UV1_TOOL => all(&|id| {
+            project
+                .ui
+                .has(id, axiom_project::UiComponentKind::PositionAsUv1)
+        }),
+        UI_SELECTABLE_TOOL => all(&|id| {
+            project
+                .ui
+                .has(id, axiom_project::UiComponentKind::Selectable)
+        }),
+        UI_BUTTON_TOOL => all(&|id| project.ui.has(id, axiom_project::UiComponentKind::Button)),
+        UI_TOGGLE_TOOL => all(&|id| project.ui.has(id, axiom_project::UiComponentKind::Toggle)),
+        UI_TOGGLE_GROUP_TOOL => all(&|id| {
+            project
+                .ui
+                .has(id, axiom_project::UiComponentKind::ToggleGroup)
+        }),
+        UI_SLIDER_TOOL => all(&|id| project.ui.has(id, axiom_project::UiComponentKind::Slider)),
+        UI_SCROLLBAR_TOOL => all(&|id| {
+            project
+                .ui
+                .has(id, axiom_project::UiComponentKind::Scrollbar)
+        }),
+        UI_SCROLL_RECT_TOOL => all(&|id| {
+            project
+                .ui
+                .has(id, axiom_project::UiComponentKind::ScrollRect)
+        }),
+        UI_DROPDOWN_TOOL => all(&|id| project.ui.has(id, axiom_project::UiComponentKind::Dropdown)),
+        UI_INPUT_FIELD_TOOL => all(&|id| {
+            project
+                .ui
+                .has(id, axiom_project::UiComponentKind::InputField)
         }),
         PLAYER_INPUT_TOOL => all(&|id| {
             project
@@ -4993,6 +5193,195 @@ mod tests {
         );
         assert!(panels.apply(engine));
         assert!(!ui(engine).has(canvas, Kind::HorizontalLayoutGroup));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn wasm_tools_add_edit_and_remove_ui_controls() {
+        use crate::object_catalog::{AddRequest, ObjectType};
+        use axiom_project::UiComponentKind as Kind;
+        let Some(source) = std::env::var_os("AXIOM_TEST_PLUGINS") else {
+            eprintln!("skipped: AXIOM_TEST_PLUGINS not set");
+            return;
+        };
+        let source = std::path::PathBuf::from(source);
+        let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let root = std::env::temp_dir().join(format!("axiom-ui-e2e-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("contracts")).unwrap();
+        for entry in std::fs::read_dir(repo.join("contracts")).unwrap() {
+            let path = entry.unwrap().path();
+            std::fs::copy(
+                &path,
+                root.join("contracts").join(path.file_name().unwrap()),
+            )
+            .unwrap();
+        }
+        let ids = [
+            "ui_image",
+            "ui_raw_image",
+            "ui_text",
+            "ui_mask",
+            "ui_rect_mask_2d",
+            "ui_outline",
+            "ui_shadow",
+            "ui_position_as_uv1",
+            "ui_selectable",
+            "ui_button",
+            "ui_toggle",
+            "ui_toggle_group",
+            "ui_slider",
+            "ui_scrollbar",
+            "ui_scroll_rect",
+            "ui_dropdown",
+            "ui_input_field",
+        ];
+        for id in ids {
+            let plugin = root.join("plugins").join(id);
+            std::fs::create_dir_all(&plugin).unwrap();
+            for file in ["axiom-plugin.json", "plugin.wasm"] {
+                std::fs::copy(source.join(id).join(file), plugin.join(file)).unwrap();
+            }
+            axiom_wasm::approve(&root.join("plugins"), id).unwrap();
+        }
+        let mut app = crate::shell::build_with_wasm_plugins(
+            &root,
+            Vec::new(),
+            Vec::new(),
+            None,
+            Some(&root.join("plugins")),
+        )
+        .unwrap();
+        let engine = app.engine_mut();
+        let session = engine.services_mut().get_mut::<ProjectSession>().unwrap();
+        let request = |session: &ProjectSession, parent| AddRequest {
+            parent,
+            generation: session.document_generation(),
+        };
+        let canvas = session
+            .add_object(request(session, None), ObjectType::Canvas)
+            .unwrap();
+        let button = session
+            .add_object(request(session, Some(canvas)), ObjectType::Empty)
+            .unwrap();
+        let label = session
+            .add_object(request(session, Some(button)), ObjectType::Empty)
+            .unwrap();
+        session.select(Some(button)).unwrap();
+        let mut panels = WasmPanels::default();
+        panels.refresh(engine);
+        let entries: Vec<_> = component_entries()
+            .into_iter()
+            .filter(|(_, _, group)| group == "UI")
+            .collect();
+        assert_eq!(entries.len(), 17);
+        let entry = |title: &str| {
+            entries
+                .iter()
+                .find(|(_, entry, _)| entry.label == title)
+                .unwrap_or_else(|| panic!("{title}"))
+                .clone()
+        };
+        let add = |panels: &mut WasmPanels, engine: &mut axiom_core::Engine, title: &str| {
+            let (namespace, item, _) = entry(title);
+            run_component_entry(&namespace, &item);
+            panels.apply(engine);
+            panels.status.take()
+        };
+        for title in ["Image", "Button", "Shadow"] {
+            assert_eq!(add(&mut panels, engine, title), None, "{title}");
+        }
+        // One graphic and one control per object.
+        assert!(add(&mut panels, engine, "Raw Image").is_some());
+        assert!(add(&mut panels, engine, "Slider").is_some());
+        let select = |engine: &mut axiom_core::Engine, id| {
+            engine
+                .services_mut()
+                .get_mut::<ProjectSession>()
+                .unwrap()
+                .select(Some(id))
+                .unwrap();
+        };
+        select(engine, label);
+        assert_eq!(add(&mut panels, engine, "Text"), None);
+        let ui = |engine: &axiom_core::Engine| {
+            engine
+                .services()
+                .get::<ProjectSession>()
+                .unwrap()
+                .project()
+                .ui
+                .clone()
+        };
+        assert!(ui(engine).has(button, Kind::Image));
+        assert!(ui(engine).has(button, Kind::Button));
+        assert!(ui(engine).has(label, Kind::Text));
+        select(engine, button);
+        panels.refresh(engine);
+        for role in [UI_IMAGE_TOOL, UI_BUTTON_TOOL, UI_SHADOW_TOOL] {
+            let state = tools();
+            let state = state.borrow();
+            let active = &state.active[role];
+            assert_eq!(active.subject, Some(button), "{role}");
+            let text = serde_json::to_string(active.tree.as_ref().expect(role)).unwrap();
+            if role == UI_BUTTON_TOOL {
+                assert!(text.contains("on_click:add"), "{text}");
+            }
+        }
+        tool_event(
+            UI_IMAGE_TOOL,
+            "section",
+            format!("color/{button}"),
+            json!([0.2, 0.4, 0.8, 1.0]),
+        );
+        tool_event(
+            UI_BUTTON_TOOL,
+            "section",
+            format!("on_click:add/{button}"),
+            json!(true),
+        );
+        tool_event(
+            UI_BUTTON_TOOL,
+            "section",
+            format!("color_pressed/{button}"),
+            json!([1.0, 0.0, 0.0, 1.0]),
+        );
+        assert!(panels.apply(engine));
+        assert_eq!(panels.status, None);
+        tool_event(
+            UI_BUTTON_TOOL,
+            "section",
+            format!("on_click:0:function/{button}"),
+            json!("on_play"),
+        );
+        assert!(panels.apply(engine));
+        assert_eq!(panels.status, None);
+        let current = ui(engine);
+        assert_eq!(current.images[&button].color, [0.2, 0.4, 0.8, 1.0]);
+        let settings = &current.buttons[&button];
+        assert_eq!(settings.on_click.len(), 1);
+        assert_eq!(settings.on_click[0].function, "on_play");
+        assert_eq!(settings.selectable.colors.pressed, [1.0, 0.0, 0.0, 1.0]);
+        select(engine, label);
+        panels.refresh(engine);
+        tool_event(
+            UI_TEXT_TOOL,
+            "section",
+            format!("text/{label}"),
+            json!("Играть"),
+        );
+        assert!(panels.apply(engine));
+        assert_eq!(ui(engine).texts[&label].text, "Играть");
+        select(engine, button);
+        panels.refresh(engine);
+        tool_event(
+            UI_BUTTON_TOOL,
+            "section",
+            format!("remove/{button}"),
+            Value::Null,
+        );
+        assert!(panels.apply(engine));
+        assert!(!ui(engine).has(button, Kind::Button));
         let _ = std::fs::remove_dir_all(&root);
     }
 

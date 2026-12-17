@@ -781,7 +781,126 @@ dependencies = [
 ]
 
 [[package]]
+name = "ui_button"
+version = "0.1.0"
+dependencies = [
+ "axiom-plugin-sdk",
+]
+
+[[package]]
 name = "ui_document"
+version = "0.1.0"
+dependencies = [
+ "axiom-plugin-sdk",
+]
+
+[[package]]
+name = "ui_dropdown"
+version = "0.1.0"
+dependencies = [
+ "axiom-plugin-sdk",
+]
+
+[[package]]
+name = "ui_image"
+version = "0.1.0"
+dependencies = [
+ "axiom-plugin-sdk",
+]
+
+[[package]]
+name = "ui_input_field"
+version = "0.1.0"
+dependencies = [
+ "axiom-plugin-sdk",
+]
+
+[[package]]
+name = "ui_mask"
+version = "0.1.0"
+dependencies = [
+ "axiom-plugin-sdk",
+]
+
+[[package]]
+name = "ui_outline"
+version = "0.1.0"
+dependencies = [
+ "axiom-plugin-sdk",
+]
+
+[[package]]
+name = "ui_position_as_uv1"
+version = "0.1.0"
+dependencies = [
+ "axiom-plugin-sdk",
+]
+
+[[package]]
+name = "ui_raw_image"
+version = "0.1.0"
+dependencies = [
+ "axiom-plugin-sdk",
+]
+
+[[package]]
+name = "ui_rect_mask_2d"
+version = "0.1.0"
+dependencies = [
+ "axiom-plugin-sdk",
+]
+
+[[package]]
+name = "ui_scroll_rect"
+version = "0.1.0"
+dependencies = [
+ "axiom-plugin-sdk",
+]
+
+[[package]]
+name = "ui_scrollbar"
+version = "0.1.0"
+dependencies = [
+ "axiom-plugin-sdk",
+]
+
+[[package]]
+name = "ui_selectable"
+version = "0.1.0"
+dependencies = [
+ "axiom-plugin-sdk",
+]
+
+[[package]]
+name = "ui_shadow"
+version = "0.1.0"
+dependencies = [
+ "axiom-plugin-sdk",
+]
+
+[[package]]
+name = "ui_slider"
+version = "0.1.0"
+dependencies = [
+ "axiom-plugin-sdk",
+]
+
+[[package]]
+name = "ui_text"
+version = "0.1.0"
+dependencies = [
+ "axiom-plugin-sdk",
+]
+
+[[package]]
+name = "ui_toggle"
+version = "0.1.0"
+dependencies = [
+ "axiom-plugin-sdk",
+]
+
+[[package]]
+name = "ui_toggle_group"
 version = "0.1.0"
 dependencies = [
  "axiom-plugin-sdk",

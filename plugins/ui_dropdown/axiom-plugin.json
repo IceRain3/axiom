@@ -1,0 +1,18 @@
+{
+  "abi": 1,
+  "id": "ui_dropdown",
+  "name": "Dropdown (WASM)",
+  "version": "0.1.0",
+  "description": "Unity's Dropdown: a list of options opened over the UI by a click, a caption Text showing the choice and On Value Changed calls. Adds it from Add Component › UI.",
+  "module": "plugin.wasm",
+  "role": {
+    "name": "dropdown_section",
+    "revision": 1
+  },
+  "capabilities": [
+    "call:project_session.dropdown",
+    "call:project_session.set_ui_component",
+    "call:project_session.add_ui_component",
+    "call:project_session.remove_ui_component"
+  ]
+}

@@ -1,0 +1,18 @@
+{
+  "abi": 1,
+  "id": "ui_mask",
+  "name": "Mask (WASM)",
+  "version": "0.1.0",
+  "description": "Unity's Mask: children are drawn and clicked only inside the object's rectangle, with or without the object's own graphic. Adds it from Add Component › UI.",
+  "module": "plugin.wasm",
+  "role": {
+    "name": "mask_section",
+    "revision": 1
+  },
+  "capabilities": [
+    "call:project_session.mask",
+    "call:project_session.set_ui_component",
+    "call:project_session.add_ui_component",
+    "call:project_session.remove_ui_component"
+  ]
+}

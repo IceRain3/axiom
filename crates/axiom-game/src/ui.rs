@@ -436,10 +436,27 @@ pub enum UiComponentKind {
     LayoutElement,
     RectTransform,
     VerticalLayoutGroup,
+    Image,
+    RawImage,
+    Text,
+    Mask,
+    RectMask2d,
+    Outline,
+    Shadow,
+    PositionAsUv1,
+    Selectable,
+    Button,
+    Toggle,
+    ToggleGroup,
+    Slider,
+    Scrollbar,
+    ScrollRect,
+    Dropdown,
+    InputField,
 }
 
 impl UiComponentKind {
-    pub const ALL: [UiComponentKind; 10] = [
+    pub const ALL: [UiComponentKind; 27] = [
         UiComponentKind::AspectRatioFitter,
         UiComponentKind::Canvas,
         UiComponentKind::CanvasGroup,
@@ -450,6 +467,23 @@ impl UiComponentKind {
         UiComponentKind::LayoutElement,
         UiComponentKind::RectTransform,
         UiComponentKind::VerticalLayoutGroup,
+        UiComponentKind::Image,
+        UiComponentKind::RawImage,
+        UiComponentKind::Text,
+        UiComponentKind::Mask,
+        UiComponentKind::RectMask2d,
+        UiComponentKind::Outline,
+        UiComponentKind::Shadow,
+        UiComponentKind::PositionAsUv1,
+        UiComponentKind::Selectable,
+        UiComponentKind::Button,
+        UiComponentKind::Toggle,
+        UiComponentKind::ToggleGroup,
+        UiComponentKind::Slider,
+        UiComponentKind::Scrollbar,
+        UiComponentKind::ScrollRect,
+        UiComponentKind::Dropdown,
+        UiComponentKind::InputField,
     ];
 
     pub fn name(self) -> &'static str {
@@ -464,6 +498,23 @@ impl UiComponentKind {
             UiComponentKind::LayoutElement => "layout_element",
             UiComponentKind::RectTransform => "rect_transform",
             UiComponentKind::VerticalLayoutGroup => "vertical_layout_group",
+            UiComponentKind::Image => "image",
+            UiComponentKind::RawImage => "raw_image",
+            UiComponentKind::Text => "text",
+            UiComponentKind::Mask => "mask",
+            UiComponentKind::RectMask2d => "rect_mask_2d",
+            UiComponentKind::Outline => "outline",
+            UiComponentKind::Shadow => "shadow",
+            UiComponentKind::PositionAsUv1 => "position_as_uv1",
+            UiComponentKind::Selectable => "selectable",
+            UiComponentKind::Button => "button",
+            UiComponentKind::Toggle => "toggle",
+            UiComponentKind::ToggleGroup => "toggle_group",
+            UiComponentKind::Slider => "slider",
+            UiComponentKind::Scrollbar => "scrollbar",
+            UiComponentKind::ScrollRect => "scroll_rect",
+            UiComponentKind::Dropdown => "dropdown",
+            UiComponentKind::InputField => "input_field",
         }
     }
 
@@ -479,6 +530,23 @@ impl UiComponentKind {
             UiComponentKind::LayoutElement => "Layout Element",
             UiComponentKind::RectTransform => "Rect Transform",
             UiComponentKind::VerticalLayoutGroup => "Vertical Layout Group",
+            UiComponentKind::Image => "Image",
+            UiComponentKind::RawImage => "Raw Image",
+            UiComponentKind::Text => "Text",
+            UiComponentKind::Mask => "Mask",
+            UiComponentKind::RectMask2d => "Rect Mask 2D",
+            UiComponentKind::Outline => "Outline",
+            UiComponentKind::Shadow => "Shadow",
+            UiComponentKind::PositionAsUv1 => "Position As UV1",
+            UiComponentKind::Selectable => "Selectable",
+            UiComponentKind::Button => "Button",
+            UiComponentKind::Toggle => "Toggle",
+            UiComponentKind::ToggleGroup => "Toggle Group",
+            UiComponentKind::Slider => "Slider",
+            UiComponentKind::Scrollbar => "Scrollbar",
+            UiComponentKind::ScrollRect => "Scroll Rect",
+            UiComponentKind::Dropdown => "Dropdown",
+            UiComponentKind::InputField => "Input Field",
         }
     }
 
@@ -511,6 +579,40 @@ pub struct UiComponents {
     pub content_fitters: BTreeMap<u32, ContentSizeFitterSettings>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub aspect_fitters: BTreeMap<u32, AspectRatioFitterSettings>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub images: BTreeMap<u32, crate::ui_widgets::ImageSettings>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub raw_images: BTreeMap<u32, crate::ui_widgets::RawImageSettings>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub texts: BTreeMap<u32, crate::ui_widgets::TextSettings>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub masks: BTreeMap<u32, crate::ui_widgets::MaskSettings>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub rect_masks: BTreeMap<u32, crate::ui_widgets::RectMask2dSettings>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub outlines: BTreeMap<u32, crate::ui_widgets::ShadowSettings>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub shadows: BTreeMap<u32, crate::ui_widgets::ShadowSettings>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub position_as_uv1: BTreeMap<u32, crate::ui_widgets::PositionAsUv1Settings>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub selectables: BTreeMap<u32, crate::ui_widgets::SelectableSettings>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub buttons: BTreeMap<u32, crate::ui_widgets::ButtonSettings>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub toggles: BTreeMap<u32, crate::ui_widgets::ToggleSettings>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub toggle_groups: BTreeMap<u32, crate::ui_widgets::ToggleGroupSettings>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub sliders: BTreeMap<u32, crate::ui_widgets::SliderSettings>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub scrollbars: BTreeMap<u32, crate::ui_widgets::ScrollbarSettings>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub scroll_rects: BTreeMap<u32, crate::ui_widgets::ScrollRectSettings>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub dropdowns: BTreeMap<u32, crate::ui_widgets::DropdownSettings>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub input_fields: BTreeMap<u32, crate::ui_widgets::InputFieldSettings>,
 }
 
 macro_rules! ui_maps {
@@ -555,6 +657,74 @@ macro_rules! ui_maps {
             let $map = &mut $self.aspect_fitters;
             $body
         }
+        {
+            let $map = &mut $self.images;
+            $body
+        }
+        {
+            let $map = &mut $self.raw_images;
+            $body
+        }
+        {
+            let $map = &mut $self.texts;
+            $body
+        }
+        {
+            let $map = &mut $self.masks;
+            $body
+        }
+        {
+            let $map = &mut $self.rect_masks;
+            $body
+        }
+        {
+            let $map = &mut $self.outlines;
+            $body
+        }
+        {
+            let $map = &mut $self.shadows;
+            $body
+        }
+        {
+            let $map = &mut $self.position_as_uv1;
+            $body
+        }
+        {
+            let $map = &mut $self.selectables;
+            $body
+        }
+        {
+            let $map = &mut $self.buttons;
+            $body
+        }
+        {
+            let $map = &mut $self.toggles;
+            $body
+        }
+        {
+            let $map = &mut $self.toggle_groups;
+            $body
+        }
+        {
+            let $map = &mut $self.sliders;
+            $body
+        }
+        {
+            let $map = &mut $self.scrollbars;
+            $body
+        }
+        {
+            let $map = &mut $self.scroll_rects;
+            $body
+        }
+        {
+            let $map = &mut $self.dropdowns;
+            $body
+        }
+        {
+            let $map = &mut $self.input_fields;
+            $body
+        }
     }};
 }
 
@@ -587,6 +757,23 @@ impl UiComponents {
             UiComponentKind::LayoutElement => self.layout_elements.keys().copied().collect(),
             UiComponentKind::ContentSizeFitter => self.content_fitters.keys().copied().collect(),
             UiComponentKind::AspectRatioFitter => self.aspect_fitters.keys().copied().collect(),
+            UiComponentKind::Image => self.images.keys().copied().collect(),
+            UiComponentKind::RawImage => self.raw_images.keys().copied().collect(),
+            UiComponentKind::Text => self.texts.keys().copied().collect(),
+            UiComponentKind::Mask => self.masks.keys().copied().collect(),
+            UiComponentKind::RectMask2d => self.rect_masks.keys().copied().collect(),
+            UiComponentKind::Outline => self.outlines.keys().copied().collect(),
+            UiComponentKind::Shadow => self.shadows.keys().copied().collect(),
+            UiComponentKind::PositionAsUv1 => self.position_as_uv1.keys().copied().collect(),
+            UiComponentKind::Selectable => self.selectables.keys().copied().collect(),
+            UiComponentKind::Button => self.buttons.keys().copied().collect(),
+            UiComponentKind::Toggle => self.toggles.keys().copied().collect(),
+            UiComponentKind::ToggleGroup => self.toggle_groups.keys().copied().collect(),
+            UiComponentKind::Slider => self.sliders.keys().copied().collect(),
+            UiComponentKind::Scrollbar => self.scrollbars.keys().copied().collect(),
+            UiComponentKind::ScrollRect => self.scroll_rects.keys().copied().collect(),
+            UiComponentKind::Dropdown => self.dropdowns.keys().copied().collect(),
+            UiComponentKind::InputField => self.input_fields.keys().copied().collect(),
         }
     }
 
@@ -602,6 +789,23 @@ impl UiComponents {
             UiComponentKind::LayoutElement => self.layout_elements.contains_key(&id),
             UiComponentKind::ContentSizeFitter => self.content_fitters.contains_key(&id),
             UiComponentKind::AspectRatioFitter => self.aspect_fitters.contains_key(&id),
+            UiComponentKind::Image => self.images.contains_key(&id),
+            UiComponentKind::RawImage => self.raw_images.contains_key(&id),
+            UiComponentKind::Text => self.texts.contains_key(&id),
+            UiComponentKind::Mask => self.masks.contains_key(&id),
+            UiComponentKind::RectMask2d => self.rect_masks.contains_key(&id),
+            UiComponentKind::Outline => self.outlines.contains_key(&id),
+            UiComponentKind::Shadow => self.shadows.contains_key(&id),
+            UiComponentKind::PositionAsUv1 => self.position_as_uv1.contains_key(&id),
+            UiComponentKind::Selectable => self.selectables.contains_key(&id),
+            UiComponentKind::Button => self.buttons.contains_key(&id),
+            UiComponentKind::Toggle => self.toggles.contains_key(&id),
+            UiComponentKind::ToggleGroup => self.toggle_groups.contains_key(&id),
+            UiComponentKind::Slider => self.sliders.contains_key(&id),
+            UiComponentKind::Scrollbar => self.scrollbars.contains_key(&id),
+            UiComponentKind::ScrollRect => self.scroll_rects.contains_key(&id),
+            UiComponentKind::Dropdown => self.dropdowns.contains_key(&id),
+            UiComponentKind::InputField => self.input_fields.contains_key(&id),
         }
     }
 
@@ -628,6 +832,23 @@ impl UiComponents {
             UiComponentKind::LayoutElement => json(self.layout_elements.get(&id)),
             UiComponentKind::ContentSizeFitter => json(self.content_fitters.get(&id)),
             UiComponentKind::AspectRatioFitter => json(self.aspect_fitters.get(&id)),
+            UiComponentKind::Image => json(self.images.get(&id)),
+            UiComponentKind::RawImage => json(self.raw_images.get(&id)),
+            UiComponentKind::Text => json(self.texts.get(&id)),
+            UiComponentKind::Mask => json(self.masks.get(&id)),
+            UiComponentKind::RectMask2d => json(self.rect_masks.get(&id)),
+            UiComponentKind::Outline => json(self.outlines.get(&id)),
+            UiComponentKind::Shadow => json(self.shadows.get(&id)),
+            UiComponentKind::PositionAsUv1 => json(self.position_as_uv1.get(&id)),
+            UiComponentKind::Selectable => json(self.selectables.get(&id)),
+            UiComponentKind::Button => json(self.buttons.get(&id)),
+            UiComponentKind::Toggle => json(self.toggles.get(&id)),
+            UiComponentKind::ToggleGroup => json(self.toggle_groups.get(&id)),
+            UiComponentKind::Slider => json(self.sliders.get(&id)),
+            UiComponentKind::Scrollbar => json(self.scrollbars.get(&id)),
+            UiComponentKind::ScrollRect => json(self.scroll_rects.get(&id)),
+            UiComponentKind::Dropdown => json(self.dropdowns.get(&id)),
+            UiComponentKind::InputField => json(self.input_fields.get(&id)),
         }
     }
 
@@ -672,6 +893,23 @@ impl UiComponents {
             UiComponentKind::LayoutElement => apply!(layout_elements),
             UiComponentKind::ContentSizeFitter => apply!(content_fitters),
             UiComponentKind::AspectRatioFitter => apply!(aspect_fitters),
+            UiComponentKind::Image => apply!(images),
+            UiComponentKind::RawImage => apply!(raw_images),
+            UiComponentKind::Text => apply!(texts),
+            UiComponentKind::Mask => apply!(masks),
+            UiComponentKind::RectMask2d => apply!(rect_masks),
+            UiComponentKind::Outline => apply!(outlines),
+            UiComponentKind::Shadow => apply!(shadows),
+            UiComponentKind::PositionAsUv1 => apply!(position_as_uv1),
+            UiComponentKind::Selectable => apply!(selectables),
+            UiComponentKind::Button => apply!(buttons),
+            UiComponentKind::Toggle => apply!(toggles),
+            UiComponentKind::ToggleGroup => apply!(toggle_groups),
+            UiComponentKind::Slider => apply!(sliders),
+            UiComponentKind::Scrollbar => apply!(scrollbars),
+            UiComponentKind::ScrollRect => apply!(scroll_rects),
+            UiComponentKind::Dropdown => apply!(dropdowns),
+            UiComponentKind::InputField => apply!(input_fields),
         }
         Ok(())
     }
@@ -698,6 +936,23 @@ impl UiComponents {
         copy!(layout_elements);
         copy!(content_fitters);
         copy!(aspect_fitters);
+        copy!(images);
+        copy!(raw_images);
+        copy!(texts);
+        copy!(masks);
+        copy!(rect_masks);
+        copy!(outlines);
+        copy!(shadows);
+        copy!(position_as_uv1);
+        copy!(selectables);
+        copy!(buttons);
+        copy!(toggles);
+        copy!(toggle_groups);
+        copy!(sliders);
+        copy!(scrollbars);
+        copy!(scroll_rects);
+        copy!(dropdowns);
+        copy!(input_fields);
     }
 
     pub fn rekey(&self, map: impl Fn(u32) -> Option<u32>) -> UiComponents {
@@ -709,7 +964,24 @@ impl UiComponents {
                     .collect()
             };
         }
-        UiComponents {
+        let mut out = UiComponents {
+            images: rekey!(images),
+            raw_images: rekey!(raw_images),
+            texts: rekey!(texts),
+            masks: rekey!(masks),
+            rect_masks: rekey!(rect_masks),
+            outlines: rekey!(outlines),
+            shadows: rekey!(shadows),
+            position_as_uv1: rekey!(position_as_uv1),
+            selectables: rekey!(selectables),
+            buttons: rekey!(buttons),
+            toggles: rekey!(toggles),
+            toggle_groups: rekey!(toggle_groups),
+            sliders: rekey!(sliders),
+            scrollbars: rekey!(scrollbars),
+            scroll_rects: rekey!(scroll_rects),
+            dropdowns: rekey!(dropdowns),
+            input_fields: rekey!(input_fields),
             rect_transforms: rekey!(rect_transforms),
             canvases: rekey!(canvases),
             canvas_scalers: rekey!(canvas_scalers),
@@ -720,7 +992,9 @@ impl UiComponents {
             layout_elements: rekey!(layout_elements),
             content_fitters: rekey!(content_fitters),
             aspect_fitters: rekey!(aspect_fitters),
-        }
+        };
+        crate::ui_widgets::remap_references(&mut out, &map);
+        out
     }
 
     /// Unity's rules: a Canvas Scaler beside a Canvas, one layout group per
@@ -740,6 +1014,28 @@ impl UiComponents {
             return Err(Error("a Canvas Scaler needs a Canvas on its object".into()));
         }
         for id in self.objects() {
+            let graphics = [
+                self.images.contains_key(&id),
+                self.raw_images.contains_key(&id),
+                self.texts.contains_key(&id),
+            ];
+            if graphics.iter().filter(|on| **on).count() > 1 {
+                return Err(Error(
+                    "an object has one graphic (Image, Raw Image or Text)".into(),
+                ));
+            }
+            let controls = [
+                self.selectables.contains_key(&id),
+                self.buttons.contains_key(&id),
+                self.toggles.contains_key(&id),
+                self.sliders.contains_key(&id),
+                self.scrollbars.contains_key(&id),
+                self.dropdowns.contains_key(&id),
+                self.input_fields.contains_key(&id),
+            ];
+            if controls.iter().filter(|on| **on).count() > 1 {
+                return Err(Error("an object has one control (Selectable kind)".into()));
+            }
             let groups = [
                 self.horizontal_groups.contains_key(&id),
                 self.vertical_groups.contains_key(&id),
@@ -755,6 +1051,47 @@ impl UiComponents {
         self.canvas_scalers
             .values()
             .try_for_each(CanvasScalerSettings::validate)?;
+        use crate::ui_widgets as w;
+        self.images
+            .values()
+            .try_for_each(w::ImageSettings::validate)?;
+        self.raw_images
+            .values()
+            .try_for_each(w::RawImageSettings::validate)?;
+        self.texts
+            .values()
+            .try_for_each(w::TextSettings::validate)?;
+        self.rect_masks
+            .values()
+            .try_for_each(w::RectMask2dSettings::validate)?;
+        self.outlines
+            .values()
+            .chain(self.shadows.values())
+            .try_for_each(w::ShadowSettings::validate)?;
+        self.selectables
+            .values()
+            .try_for_each(w::SelectableSettings::validate)?;
+        self.buttons
+            .values()
+            .try_for_each(w::ButtonSettings::validate)?;
+        self.toggles
+            .values()
+            .try_for_each(w::ToggleSettings::validate)?;
+        self.sliders
+            .values()
+            .try_for_each(w::SliderSettings::validate)?;
+        self.scrollbars
+            .values()
+            .try_for_each(w::ScrollbarSettings::validate)?;
+        self.scroll_rects
+            .values()
+            .try_for_each(w::ScrollRectSettings::validate)?;
+        self.dropdowns
+            .values()
+            .try_for_each(w::DropdownSettings::validate)?;
+        self.input_fields
+            .values()
+            .try_for_each(w::InputFieldSettings::validate)?;
         let size_ok = |value: Option<f32>| value.is_none_or(|v| (0.0..=100_000.0).contains(&v));
         let groups_ok = self
             .horizontal_groups

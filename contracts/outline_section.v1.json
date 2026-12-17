@@ -1,0 +1,108 @@
+{
+  "role": "outline_section",
+  "revision": 1,
+  "description": "Inspector section for the Outline component of the selected object (Add Component › UI). ui_panel receives {panel: \"section\", context: <project_session.outline result or null>}: {id, kind, settings (null without the component), selection, canvas {id, render_mode, is_self} or null, screen, rect {size, screen} or null, driven_by, objects [{id, name}], images, functions {object id: [functions]}, playing}. ui_event changes settings with project_session.set_ui_component and removes the component with remove_ui_component; the provider adds the component with a menu entry in \"Компонент/UI\" (project_session.add_ui_component). Objects without the component render nothing.",
+  "commands": [
+    {
+      "name": "ui_panel",
+      "access": "read"
+    },
+    {
+      "name": "ui_event",
+      "access": "write"
+    }
+  ],
+  "tests": [
+    {
+      "name": "renders a sample context",
+      "steps": [
+        {
+          "command": "ui_panel",
+          "input": {
+            "panel": "section",
+            "context": {
+              "generation": 1,
+              "revision": 2,
+              "id": 2,
+              "kind": "outline",
+              "settings": {
+                "effect_color": [
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.5
+                ],
+                "effect_distance": [
+                  1.0,
+                  -1.0
+                ],
+                "use_graphic_alpha": true
+              },
+              "selection": [
+                2
+              ],
+              "playing": false,
+              "canvas": {
+                "id": 1,
+                "render_mode": "screen_space_overlay",
+                "is_self": false
+              },
+              "screen": [
+                1920.0,
+                1080.0
+              ],
+              "rect": {
+                "size": [
+                  160.0,
+                  30.0
+                ],
+                "screen": [
+                  880.0,
+                  525.0,
+                  160.0,
+                  30.0
+                ]
+              },
+              "driven_by": null,
+              "objects": [
+                {
+                  "id": 2,
+                  "name": "Object"
+                }
+              ],
+              "images": [],
+              "functions": {}
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "renders without context",
+      "steps": [
+        {
+          "command": "ui_panel",
+          "input": {
+            "panel": "section",
+            "context": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "rejects unknown panels",
+      "steps": [
+        {
+          "command": "ui_panel",
+          "input": {
+            "panel": "missing",
+            "context": null
+          },
+          "expect": {
+            "ok": false
+          }
+        }
+      ]
+    }
+  ]
+}

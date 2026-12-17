@@ -1,0 +1,18 @@
+{
+  "abi": 1,
+  "id": "ui_text",
+  "name": "Text (WASM)",
+  "version": "0.1.0",
+  "description": "Unity's Text (legacy UI): a label with size, colour, 9-way alignment, line spacing, wrap or overflow, truncation and best fit. Adds it from Add Component › UI.",
+  "module": "plugin.wasm",
+  "role": {
+    "name": "text_section",
+    "revision": 1
+  },
+  "capabilities": [
+    "call:project_session.text",
+    "call:project_session.set_ui_component",
+    "call:project_session.add_ui_component",
+    "call:project_session.remove_ui_component"
+  ]
+}

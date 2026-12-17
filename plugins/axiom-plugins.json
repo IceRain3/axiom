@@ -588,12 +588,114 @@
       "call:project_session.add_effect",
       "call:project_session.remove_effect"
     ],
+    "ui_button": [
+      "call:project_session.button",
+      "call:project_session.set_ui_component",
+      "call:project_session.add_ui_component",
+      "call:project_session.remove_ui_component"
+    ],
     "ui_document": [
       "call:project_session.ui_document",
       "call:project_session.set_effect",
       "call:project_session.add_effect",
       "call:project_session.remove_effect",
       "call:project_session.create_ui_document"
+    ],
+    "ui_dropdown": [
+      "call:project_session.dropdown",
+      "call:project_session.set_ui_component",
+      "call:project_session.add_ui_component",
+      "call:project_session.remove_ui_component"
+    ],
+    "ui_image": [
+      "call:project_session.image",
+      "call:project_session.set_ui_component",
+      "call:project_session.add_ui_component",
+      "call:project_session.remove_ui_component"
+    ],
+    "ui_input_field": [
+      "call:project_session.input_field",
+      "call:project_session.set_ui_component",
+      "call:project_session.add_ui_component",
+      "call:project_session.remove_ui_component"
+    ],
+    "ui_mask": [
+      "call:project_session.mask",
+      "call:project_session.set_ui_component",
+      "call:project_session.add_ui_component",
+      "call:project_session.remove_ui_component"
+    ],
+    "ui_outline": [
+      "call:project_session.outline",
+      "call:project_session.set_ui_component",
+      "call:project_session.add_ui_component",
+      "call:project_session.remove_ui_component"
+    ],
+    "ui_position_as_uv1": [
+      "call:project_session.position_as_uv1",
+      "call:project_session.set_ui_component",
+      "call:project_session.add_ui_component",
+      "call:project_session.remove_ui_component"
+    ],
+    "ui_raw_image": [
+      "call:project_session.raw_image",
+      "call:project_session.set_ui_component",
+      "call:project_session.add_ui_component",
+      "call:project_session.remove_ui_component"
+    ],
+    "ui_rect_mask_2d": [
+      "call:project_session.rect_mask_2d",
+      "call:project_session.set_ui_component",
+      "call:project_session.add_ui_component",
+      "call:project_session.remove_ui_component"
+    ],
+    "ui_scroll_rect": [
+      "call:project_session.scroll_rect",
+      "call:project_session.set_ui_component",
+      "call:project_session.add_ui_component",
+      "call:project_session.remove_ui_component"
+    ],
+    "ui_scrollbar": [
+      "call:project_session.scrollbar",
+      "call:project_session.set_ui_component",
+      "call:project_session.add_ui_component",
+      "call:project_session.remove_ui_component"
+    ],
+    "ui_selectable": [
+      "call:project_session.selectable",
+      "call:project_session.set_ui_component",
+      "call:project_session.add_ui_component",
+      "call:project_session.remove_ui_component"
+    ],
+    "ui_shadow": [
+      "call:project_session.shadow",
+      "call:project_session.set_ui_component",
+      "call:project_session.add_ui_component",
+      "call:project_session.remove_ui_component"
+    ],
+    "ui_slider": [
+      "call:project_session.slider",
+      "call:project_session.set_ui_component",
+      "call:project_session.add_ui_component",
+      "call:project_session.remove_ui_component"
+    ],
+    "ui_text": [
+      "call:project_session.text",
+      "call:project_session.set_ui_component",
+      "call:project_session.add_ui_component",
+      "call:project_session.remove_ui_component"
+    ],
+    "ui_toggle": [
+      "call:project_session.toggle",
+      "call:project_session.set_ui_component",
+      "call:project_session.add_ui_component",
+      "call:project_session.remove_ui_component"
+    ],
+    "ui_toggle_group": [
+      "call:project_session.toggle_group",
+      "call:project_session.set_ui_component",
+      "call:project_session.add_ui_component",
+      "call:project_session.remove_ui_component"
     ],
     "vertical_layout_group": [
       "call:project_session.vertical_layout_group",

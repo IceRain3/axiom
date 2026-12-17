@@ -1,0 +1,18 @@
+{
+  "abi": 1,
+  "id": "ui_input_field",
+  "name": "Input Field (WASM)",
+  "version": "0.1.0",
+  "description": "Unity's Input Field: keyboard text with a Text and placeholder, character limit, content type (numbers, password, PIN), multi-line, On Value Changed and On End Edit calls. Adds it from Add Component › UI.",
+  "module": "plugin.wasm",
+  "role": {
+    "name": "input_field_section",
+    "revision": 1
+  },
+  "capabilities": [
+    "call:project_session.input_field",
+    "call:project_session.set_ui_component",
+    "call:project_session.add_ui_component",
+    "call:project_session.remove_ui_component"
+  ]
+}

@@ -1,0 +1,18 @@
+{
+  "abi": 1,
+  "id": "ui_image",
+  "name": "Image (WASM)",
+  "version": "0.1.0",
+  "description": "Unity's UI Image: a picture or colour in the object's rectangle — simple (preserve aspect), 9-sliced, tiled or filled (horizontal, vertical, radial) — with raycast target. Adds it from Add Component › UI.",
+  "module": "plugin.wasm",
+  "role": {
+    "name": "image_section",
+    "revision": 1
+  },
+  "capabilities": [
+    "call:project_session.image",
+    "call:project_session.set_ui_component",
+    "call:project_session.add_ui_component",
+    "call:project_session.remove_ui_component"
+  ]
+}

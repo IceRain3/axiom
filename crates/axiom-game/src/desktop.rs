@@ -365,6 +365,8 @@ pub struct DesktopGame {
     videos: crate::video_render::VideoFrames,
     /// UI Documents drawn over the game.
     ui: crate::ui_render::UiDocuments,
+    /// Canvas (uGUI) objects drawn over (or in) the game.
+    canvas: crate::ui_canvas::CanvasPainter,
     /// Project folder (projector images are loaded from it).
     root: std::path::PathBuf,
     /// The mouse over the window and the camera of the last frame, for
@@ -422,9 +424,12 @@ impl DesktopGame {
         {
             eprintln!("{error}");
         }
+        let mut canvas = crate::ui_canvas::CanvasPainter::default();
+        canvas.set_root(root);
         Ok(Self {
             videos,
             ui,
+            canvas,
             runtime,
             settings,
             presentation: Presentation::default(),
@@ -1080,6 +1085,19 @@ impl DesktopGame {
                 |id| videos.plane(id),
             );
         }
+        if let Some(components) = game.ui_components() {
+            let world = |id: u32| game.node_world(id);
+            self.canvas.draw(
+                renderer,
+                &crate::ui_canvas::CanvasScene {
+                    components,
+                    layout: game.ui_layout(),
+                    widgets: game.widgets(),
+                    parents: &self.settings.parents,
+                    world: &world,
+                },
+            )?;
+        }
         if !self.ui.is_empty() {
             let hidden: BTreeSet<u32> = self.settings.hidden_nodes.clone();
             let pointer = self.pointer.inside.then_some(self.pointer.position);
@@ -1226,6 +1244,7 @@ impl ApplicationHandler for DesktopGame {
             }
             self.videos.unload(&mut renderer);
             self.ui.unload(&mut renderer);
+            self.canvas.unload(&mut renderer);
             for batch in self.batches.values_mut() {
                 if let Some(asset) = &batch.asset {
                     batch.handle = renderer.upload_asset_maps(
@@ -1287,10 +1306,31 @@ impl ApplicationHandler for DesktopGame {
                 Ok(())
             }
             WindowEvent::KeyboardInput { event, .. } => {
+                // Typing into a UI Input Field.
+                let typing = self.runtime.game().typing();
+                if event.state == ElementState::Pressed && typing {
+                    let backspace = event.physical_key == PhysicalKey::Code(KeyCode::Backspace);
+                    let enter = matches!(
+                        event.physical_key,
+                        PhysicalKey::Code(KeyCode::Enter | KeyCode::NumpadEnter)
+                    );
+                    let text = event
+                        .text
+                        .as_deref()
+                        .filter(|_| !backspace && !enter)
+                        .unwrap_or_default()
+                        .to_owned();
+                    self.runtime.type_text(&text, u32::from(backspace), enter);
+                }
                 if let PhysicalKey::Code(key) = event.physical_key {
                     let pressed = event.state == ElementState::Pressed;
                     if key == KeyCode::Escape && pressed {
                         event_loop.exit();
+                        return;
+                    }
+                    // Keys typed into an Input Field do not reach the
+                    // game's controls (releases still do).
+                    if typing && pressed {
                         return;
                     }
                     self.key(key, pressed, event.repeat)

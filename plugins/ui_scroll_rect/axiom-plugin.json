@@ -1,0 +1,18 @@
+{
+  "abi": 1,
+  "id": "ui_scroll_rect",
+  "name": "Scroll Rect (WASM)",
+  "version": "0.1.0",
+  "description": "Unity's Scroll Rect: content dragged and wheel-scrolled inside a viewport (elastic, clamped or free, inertia) linked to scrollbars, with On Value Changed calls. Adds it from Add Component › UI.",
+  "module": "plugin.wasm",
+  "role": {
+    "name": "scroll_rect_section",
+    "revision": 1
+  },
+  "capabilities": [
+    "call:project_session.scroll_rect",
+    "call:project_session.set_ui_component",
+    "call:project_session.add_ui_component",
+    "call:project_session.remove_ui_component"
+  ]
+}

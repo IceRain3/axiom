@@ -1,0 +1,18 @@
+{
+  "abi": 1,
+  "id": "ui_slider",
+  "name": "Slider (WASM)",
+  "version": "0.1.0",
+  "description": "Unity's Slider: a value dragged between min and max (direction, whole numbers) moving a fill and a handle, with On Value Changed calls. Adds it from Add Component › UI.",
+  "module": "plugin.wasm",
+  "role": {
+    "name": "slider_section",
+    "revision": 1
+  },
+  "capabilities": [
+    "call:project_session.slider",
+    "call:project_session.set_ui_component",
+    "call:project_session.add_ui_component",
+    "call:project_session.remove_ui_component"
+  ]
+}

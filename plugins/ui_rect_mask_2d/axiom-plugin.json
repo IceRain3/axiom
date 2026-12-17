@@ -1,0 +1,18 @@
+{
+  "abi": 1,
+  "id": "ui_rect_mask_2d",
+  "name": "Rect Mask 2D (WASM)",
+  "version": "0.1.0",
+  "description": "Unity's Rect Mask 2D: clips the children to the object's rectangle minus padding (softness stored). Adds it from Add Component › UI.",
+  "module": "plugin.wasm",
+  "role": {
+    "name": "rect_mask_2d_section",
+    "revision": 1
+  },
+  "capabilities": [
+    "call:project_session.rect_mask_2d",
+    "call:project_session.set_ui_component",
+    "call:project_session.add_ui_component",
+    "call:project_session.remove_ui_component"
+  ]
+}

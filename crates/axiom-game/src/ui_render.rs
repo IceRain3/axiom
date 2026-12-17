@@ -43,6 +43,9 @@ impl Default for FontAtlas {
     }
 }
 
+/// A glyph's rectangle (x, y, w, h) and its atlas UV corners.
+pub(crate) type GlyphBox = ([f32; 4], [[f32; 2]; 2]);
+
 impl FontAtlas {
     pub fn new() -> Self {
         let font =
@@ -152,22 +155,25 @@ impl FontAtlas {
         self.dirty = true;
     }
 
-    /// Quads of one line of text with its top-left corner at `origin`.
-    fn text(
+    /// Glyph boxes of one line of text in its own units (top-left at
+    /// `origin`, y down) at `size`, rasterized at `raster` pixels: (box
+    /// [x, y, w, h], atlas uv [min, max]). None when the atlas is full.
+    pub(crate) fn glyph_boxes(
         &mut self,
         text: &str,
         origin: [f32; 2],
         size: f32,
-        color: [f32; 4],
-        out: &mut Vec<ScreenVertex>,
-    ) -> bool {
-        let px = size.round().clamp(1.0, MAX_GLYPH_PX) as u32;
+        raster: f32,
+        snap: bool,
+    ) -> Option<Vec<GlyphBox>> {
+        let px = raster.round().clamp(1.0, MAX_GLYPH_PX) as u32;
         let stretch = size / px as f32;
         let main = self.font.clone();
         let scaled = main.as_scaled(PxScale::from(size));
         let baseline = origin[1] + scaled.ascent();
         let mut pen = origin[0];
         let mut previous = None;
+        let mut out = Vec::new();
         for character in text.chars() {
             let face = self.font_for(character).clone();
             let font = face.as_scaled(PxScale::from(size));
@@ -178,27 +184,62 @@ impl FontAtlas {
             previous = Some(id);
             let advance = font.h_advance(id);
             if !character.is_whitespace() {
-                let Some(glyph) = self.glyph(character, px) else {
-                    return false;
-                };
+                let glyph = self.glyph(character, px)?;
                 if glyph.cell[2] > 0 {
                     let [x, y, w, h] = glyph.cell.map(|v| v as f32);
-                    let left = (pen + glyph.offset[0] * stretch).round();
-                    let top = (baseline + glyph.offset[1] * stretch).round();
-                    let (right, bottom) = (left + w * stretch, top + h * stretch);
+                    let mut left = pen + glyph.offset[0] * stretch;
+                    let mut top = baseline + glyph.offset[1] * stretch;
+                    if snap {
+                        left = left.round();
+                        top = top.round();
+                    }
                     let atlas = ATLAS as f32;
-                    let uv = |u: f32, v: f32| [u / atlas, v / atlas];
-                    quad(
-                        out,
-                        [left, top, right - left, bottom - top],
-                        [uv(x, y), uv(x + w, y + h)],
-                        color,
-                    );
+                    out.push((
+                        [left, top, w * stretch, h * stretch],
+                        [[x / atlas, y / atlas], [(x + w) / atlas, (y + h) / atlas]],
+                    ));
                 }
             }
             pen += advance;
         }
+        Some(out)
+    }
+
+    /// Quads of one line of text with its top-left corner at `origin`.
+    fn text(
+        &mut self,
+        text: &str,
+        origin: [f32; 2],
+        size: f32,
+        color: [f32; 4],
+        out: &mut Vec<ScreenVertex>,
+    ) -> bool {
+        let Some(boxes) = self.glyph_boxes(text, origin, size, size, true) else {
+            return false;
+        };
+        for (rect, uv) in boxes {
+            quad(out, rect, uv, color);
+        }
         true
+    }
+
+    /// The atlas image (uploaded by hosts when [`Self::take_dirty`]).
+    pub(crate) fn texture(&self) -> &Texture {
+        &self.texture
+    }
+
+    /// Whether the atlas changed since the last call.
+    pub(crate) fn take_dirty(&mut self) -> bool {
+        std::mem::take(&mut self.dirty)
+    }
+
+    /// Forget every glyph (the atlas is full).
+    pub(crate) fn reset(&mut self) {
+        self.clear();
+    }
+
+    pub(crate) fn mark_dirty(&mut self) {
+        self.dirty = true;
     }
 }
 

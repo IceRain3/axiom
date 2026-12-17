@@ -60,6 +60,9 @@ Required update(ctx), optional start(ctx), both return ctx. All executable code 
 | fn on_signal(ctx, name) | On a Playable Director's object: a Signal track marker was passed |
 | fn on_click(ctx, name) | On a UI Document's object: a Button or Toggle named `name` was clicked (a Toggle flips first) |
 | ctx.ui_text / ctx.ui_show / ctx.ui_value | On a UI Document's object: maps of element names — set a text (`ctx.ui_text = #{score: "10"}`), show or hide (`ctx.ui_show = #{menu: false}`), a Progress Bar's value or a Toggle (`ctx.ui_value = #{health: 50, sound: true}`); changes last until reset (see [media.md](media.md)) |
+| ctx.text | On an object with a UI Text: its text, writable (`ctx.text = "Счёт: " + score`); the change lasts until reset (see [ui-controls.md](ui-controls.md)) |
+| ctx.value | On a UI control: a Toggle's `true`/`false`, a Slider's or Scrollbar's number, a Dropdown's option index or an Input Field's text; writable |
+| fn name(ctx, value) | Named in a UI control's call list (Button **При нажатии**, **При смене**, Input Field **Конец ввода**): gets the Button's id, the Toggle's flag, the number, the option index or the text |
 | ctx.screen / ctx.rect | With a Canvas in the scene: the game screen `[width, height]` in pixels, and this object's laid-out rectangle `[x, y, w, h]` — screen pixels from the top left on a screen-space canvas, canvas units from its lower left on a world-space one; absent for objects outside canvases (see [ui-layout.md](ui-layout.md)) |
 
 Input actions are defined in **Файл → Настройки Player Input** (`ProjectSettings.json` in the asset root). The defaults are `move_x` (A/D, ←/→), `move_z` (W/S, ↑/↓), `jump` (Space) and `fire` (left mouse button). A missing action reads as an absent map entry, so use `ctx.pressed.jump ?? false` in scripts meant for any project.
