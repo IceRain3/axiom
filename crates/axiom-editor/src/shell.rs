@@ -72,6 +72,9 @@ pub struct ProjectSession {
     /// Project and revision when Play started; edits made while playing
     /// are reverted on Stop.
     play: Option<(Project, u64)>,
+    /// While playing: where the running game has the selected objects
+    /// (local transforms), shown by the Inspector like Unity's Play mode.
+    live_transforms: std::collections::BTreeMap<u32, axiom_scene::Transform>,
     /// Play-mode sound and clip previews.
     audio: crate::audio::EditorAudio,
     particle_restarts: u64,
@@ -321,6 +324,7 @@ impl ProjectSession {
             content_revision: 0,
             console: Console::default(),
             play: None,
+            live_transforms: Default::default(),
             audio: Default::default(),
             prefab_cache: Default::default(),
             clip_cache: Default::default(),
@@ -2711,6 +2715,7 @@ impl ProjectSession {
             content_revision: self.content_revision.wrapping_add(1),
             console: std::mem::take(&mut self.console),
             play: None,
+            live_transforms: Default::default(),
             prefab_cache: Default::default(),
             clip_cache: Default::default(),
             animator_reports: Default::default(),
@@ -2858,11 +2863,37 @@ impl ProjectSession {
             self.clear_console();
         }
         self.play = Some((self.project.clone(), self.revision));
+        self.live_transforms.clear();
+    }
+
+    /// Where the running game has objects now (local transforms): the
+    /// Inspector shows these while playing. Does not change the project.
+    pub fn set_live_transforms(
+        &mut self,
+        transforms: std::collections::BTreeMap<u32, axiom_scene::Transform>,
+    ) {
+        if self.play.is_some() {
+            self.live_transforms = transforms;
+        }
+    }
+
+    /// The transform the Inspector shows: the running game's while playing,
+    /// otherwise the scene's.
+    pub fn shown_transform(&self, id: u32) -> Option<axiom_scene::Transform> {
+        self.live_transforms.get(&id).copied().or_else(|| {
+            self.project
+                .scene
+                .nodes
+                .iter()
+                .find(|node| node.id == id)
+                .map(|node| node.transform)
+        })
     }
 
     /// Play stopped: edits made while playing are reverted (as one undoable
     /// step, so Ctrl+Z brings them back). Returns whether anything changed.
     pub fn end_play(&mut self) -> Result<bool> {
+        self.live_transforms.clear();
         let Some((project, revision)) = self.play.take() else {
             return Ok(false);
         };
@@ -3773,9 +3804,27 @@ mod tests {
         session.begin_play();
         assert!(session.is_playing());
         assert_eq!(session.console().count(), 0);
+        // The Inspector shows where the running game has the object.
+        let mut live = transform;
+        live.translation = [4.0, 0.0, 0.0];
+        session.set_live_transforms(std::collections::BTreeMap::from([(cube, live)]));
+        assert_eq!(session.shown_transform(cube), Some(live));
+        let inspected = crate::project_commands::object(&session, cube).unwrap();
+        assert_eq!(inspected["transform"]["translation"][0], 4.0);
         transform.translation = [9.0, 9.0, 9.0];
         session.edit_node(cube, name, transform).unwrap();
         assert!(session.end_play().unwrap(), "changes were reverted");
+        assert_eq!(
+            session.shown_transform(cube).map(|shown| shown.translation),
+            Some([1.0, 2.0, 3.0]),
+            "the scene's again after Stop"
+        );
+        // Not playing: live transforms are ignored.
+        session.set_live_transforms(std::collections::BTreeMap::from([(cube, live)]));
+        assert_eq!(
+            session.shown_transform(cube).map(|shown| shown.translation),
+            Some([1.0, 2.0, 3.0])
+        );
         assert!(!session.is_playing());
         assert_eq!(
             session.project().scene.nodes[0].transform.translation,

@@ -280,6 +280,16 @@ impl GameRuntime {
         }
     }
 
+    /// Move an authored object while playing (see [`Game::place_node`]).
+    pub fn place_node(&mut self, node: u32, local: glam::Mat4) -> Result<()> {
+        self.app
+            .engine_mut()
+            .services_mut()
+            .get_mut::<Game>()
+            .ok_or_else(|| axiom_core::Error("game is not running".into()))?
+            .place_node(node, local)
+    }
+
     /// Text typed into the focused Input Field (see [`Game::type_text`]).
     pub fn type_text(&mut self, text: &str, backspaces: u32, submit: bool) {
         if let Some(game) = self.app.engine_mut().services_mut().get_mut::<Game>() {

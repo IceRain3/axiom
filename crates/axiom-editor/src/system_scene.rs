@@ -303,6 +303,11 @@ struct Preview {
     slots: Vec<String>,
     /// Gamepads, one input device each (when an action binds one).
     gamepads: Option<axiom_game::desktop::GamepadDevices>,
+    /// Object transforms last given to the game and the session revision
+    /// they were read at: Inspector and gizmo edits made while playing move
+    /// the running objects (Unity's Play mode).
+    placed: BTreeMap<u32, axiom_scene::Transform>,
+    placed_revision: u64,
 }
 
 impl Drop for Preview {
@@ -420,6 +425,9 @@ struct Viewport {
     node_surfaces: BTreeMap<u32, (u32, [f32; 4], Bounds)>,
     /// World matrix of every node (gizmo pivots, framing).
     worlds: BTreeMap<u32, Mat4>,
+    /// While playing: where the running game has each authored object; the
+    /// gizmo and collider outlines follow these.
+    live_worlds: BTreeMap<u32, Mat4>,
     preview: Option<Preview>,
     revision: Option<u64>,
     /// (document generation, content revision) the GPU assets belong to.
@@ -548,6 +556,7 @@ impl Viewport {
             variants: BTreeMap::new(),
             node_surfaces: BTreeMap::new(),
             worlds: BTreeMap::new(),
+            live_worlds: BTreeMap::new(),
             preview: None,
             revision: None,
             content: None,
@@ -985,8 +994,16 @@ impl Viewport {
             .and_then(|id| Some((id, project.cameras.components.get(&id)?.fov_degrees)));
         self.particles.restart();
         self.effects.restart();
+        let placed = project
+            .scene
+            .nodes
+            .iter()
+            .map(|node| (node.id, node.transform))
+            .collect();
         self.preview = Some(Preview {
             runtime,
+            placed,
+            placed_revision: session.revision(),
             last: Instant::now(),
             camera,
             camera_node,
@@ -1004,6 +1021,7 @@ impl Viewport {
 
     fn stop_preview(&mut self, session: &ProjectSession) {
         self.preview = None;
+        self.live_worlds.clear();
         self.particles.restart();
         self.effects.restart();
         self.paused = false;
@@ -1073,6 +1091,25 @@ impl Viewport {
         if std::mem::take(&mut self.reset) {
             preview.runtime.reset()?;
         }
+        // Transforms edited while playing move the running objects.
+        if preview.placed_revision != session.revision() {
+            preview.placed_revision = session.revision();
+            for node in &session.project().scene.nodes {
+                let Some(placed) = preview.placed.get_mut(&node.id) else {
+                    // Objects added while playing are not in the game.
+                    continue;
+                };
+                if *placed == node.transform {
+                    continue;
+                }
+                *placed = node.transform;
+                if let Ok(local) = node.transform.matrix() {
+                    if let Err(error) = preview.runtime.place_node(node.id, local) {
+                        self.notice = format!("{}: {error}", node.name);
+                    }
+                }
+            }
+        }
         // The Game tab reports the pointer while it is drawn; otherwise the
         // pointer is away.
         let pointer = std::mem::take(&mut self.game_pointer);
@@ -1105,6 +1142,8 @@ impl Viewport {
         let Some(preview) = &mut self.preview else {
             return Ok(());
         };
+        session.set_live_transforms(live_transforms(session, preview.runtime.game()));
+        self.live_worlds = game_worlds(session, preview.runtime.game());
         for batch in self.batches.values_mut() {
             batch.clear();
         }
@@ -2038,7 +2077,12 @@ impl Viewport {
         session: &mut ProjectSession,
     ) -> Option<Gizmo> {
         let selected = session.selected();
-        let world = selected.and_then(|id| self.worlds.get(&id).copied());
+        let world = selected.and_then(|id| self.gizmo_worlds().get(&id).copied());
+        let worlds = if self.preview.is_some() {
+            &self.live_worlds
+        } else {
+            &self.worlds
+        };
         let gizmo = world.map(|world| Gizmo::new(view, world, self.space, self.tool));
         if let Some(drag) = &mut self.drag {
             let released = !ui.input(|input| input.pointer.primary_down());
@@ -2049,7 +2093,7 @@ impl Viewport {
                 let snapping = self.snap ^ ui.input(|input| input.modifiers.command);
                 if let Some(transform) = drag.update(view, pointer, snapping) {
                     // The others follow the primary's world-space change.
-                    let parent = parent_world(&self.worlds, session, drag.id);
+                    let parent = parent_world(worlds, session, drag.id);
                     let delta = transform
                         .matrix()
                         .ok()
@@ -2093,13 +2137,8 @@ impl Viewport {
         if response.drag_started_by(egui::PointerButton::Primary) && !alt {
             if let (Some(gizmo), Some(press), Some(id)) = (gizmo, press, selected) {
                 let handle = gizmo::hit(self.tool, view, &gizmo, press);
-                let start = session
-                    .project()
-                    .scene
-                    .nodes
-                    .iter()
-                    .find(|node| node.id == id)
-                    .map(|node| node.transform);
+                // While playing: where the game has it (see live_transforms).
+                let start = session.shown_transform(id);
                 if let (Some(handle), Some(start), Some(world)) = (handle, start, world) {
                     self.drag =
                         Drag::begin(id, self.tool, handle, view, gizmo, press, start, world);
@@ -2114,7 +2153,17 @@ impl Viewport {
     }
 
     fn parent_world(&self, session: &ProjectSession, id: u32) -> Mat4 {
-        parent_world(&self.worlds, session, id)
+        parent_world(self.gizmo_worlds(), session, id)
+    }
+
+    /// Object world matrices the gizmo works with: the running game's while
+    /// playing, else the scene's.
+    fn gizmo_worlds(&self) -> &BTreeMap<u32, Mat4> {
+        if self.preview.is_some() {
+            &self.live_worlds
+        } else {
+            &self.worlds
+        }
     }
 
     /// Selected objects other than the primary that a gizmo drag carries;
@@ -2140,7 +2189,13 @@ impl Viewport {
             .iter()
             .copied()
             .filter(|id| *id != primary && !under_selected(*id))
-            .filter_map(|id| Some((id, self.parent_world(session, id), *self.worlds.get(&id)?)))
+            .filter_map(|id| {
+                Some((
+                    id,
+                    self.parent_world(session, id),
+                    *self.gizmo_worlds().get(&id)?,
+                ))
+            })
             .collect()
     }
 
@@ -2315,13 +2370,11 @@ impl SceneView for Viewport {
         if self.camera_view && self.main_camera.is_some() {
             return;
         }
-        // While playing the Scene view stays a free editor camera over the
-        // live game; edits would be reverted on Stop, so no gizmo.
+        // While playing the Scene view is a free editor camera over the
+        // live game; the gizmo moves the running objects (Unity's Play mode,
+        // reverted on Stop). Tool shortcuts stay off so keys reach the game.
         let playing = self.preview.is_some();
-        if playing {
-            self.drag = None;
-            self.hovered = None;
-        } else {
+        if !playing {
             self.shortcuts(ui, &response, session);
         }
         self.navigate(ui, &response, rect);
@@ -2337,11 +2390,7 @@ impl SceneView for Viewport {
             forward: self.orbit.forward(),
             fov_y: camera.fov_degrees.to_radians(),
         };
-        let gizmo = if playing {
-            None
-        } else {
-            self.gizmo(ui, &response, &view, session)
-        };
+        let gizmo = self.gizmo(ui, &response, &view, session);
         let on_axes = response
             .interact_pointer_pos()
             .is_some_and(|point| point.distance(axes_origin(rect)) < 46.0);
@@ -2396,7 +2445,18 @@ impl SceneView for Viewport {
                     (true, false) => egui::Color32::from_rgb(170, 135, 60),
                 };
                 let stroke = egui::Stroke::new(if selected { 1.7_f32 } else { 1.0 }, color);
+                // While playing the outline moves with the running object.
+                let moved = self
+                    .live_worlds
+                    .get(id)
+                    .zip(self.worlds.get(id))
+                    .map(|(live, authored)| *live * authored.inverse())
+                    .filter(|delta| delta.is_finite());
                 for &[a, b] in lines {
+                    let (a, b) = match moved {
+                        Some(delta) => (delta.transform_point3(a), delta.transform_point3(b)),
+                        None => (a, b),
+                    };
                     if let (Some(a), Some(b)) = (view.screen(a), view.screen(b)) {
                         painter.line_segment([a, b], stroke);
                     }
@@ -3714,6 +3774,65 @@ fn ui_outlines(
             );
         }
     }
+}
+
+/// Where the running game has every authored object (world matrices).
+fn game_worlds(session: &ProjectSession, game: &axiom_game::Game) -> BTreeMap<u32, Mat4> {
+    let ids: Vec<u32> = session
+        .project()
+        .scene
+        .nodes
+        .iter()
+        .map(|node| node.id)
+        .collect();
+    game.node_worlds(ids).into_iter().collect()
+}
+
+/// Where the running game has the selected objects, as local transforms
+/// (the authored values where the game has not moved them, so unmoved
+/// objects show their exact numbers).
+fn live_transforms(
+    session: &ProjectSession,
+    game: &axiom_game::Game,
+) -> BTreeMap<u32, axiom_scene::Transform> {
+    let project = session.project();
+    let mut live = BTreeMap::new();
+    for &id in session.selection().iter().take(64) {
+        let Some(node) = project.scene.nodes.iter().find(|node| node.id == id) else {
+            continue;
+        };
+        let Some(world) = game.node_world(id) else {
+            continue;
+        };
+        let parent = match node.parent {
+            Some(parent) => match game.node_world(parent) {
+                Some(matrix) => matrix,
+                None => continue,
+            },
+            None => Mat4::IDENTITY,
+        };
+        let local = parent.inverse() * world;
+        if !local.is_finite() {
+            continue;
+        }
+        let authored = node.transform.matrix().unwrap_or(Mat4::NAN);
+        if local.abs_diff_eq(authored, 1e-4) {
+            live.insert(id, node.transform);
+            continue;
+        }
+        let (scale, rotation, translation) = local.to_scale_rotation_translation();
+        let (x, y, z) = rotation.to_euler(glam::EulerRot::XYZ);
+        live.insert(
+            id,
+            // `+ 0.0` turns −0 into 0 so the Inspector does not show "-0".
+            axiom_scene::Transform {
+                translation: translation.to_array().map(|v| v + 0.0),
+                rotation: [x, y, z].map(|v| v + 0.0),
+                scale: scale.to_array().map(|v| v + 0.0),
+            },
+        );
+    }
+    live
 }
 
 /// The project's Canvas objects at one revision.

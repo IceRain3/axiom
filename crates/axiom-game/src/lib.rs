@@ -2232,6 +2232,52 @@ impl Game {
         self.world_matrices().get(index).copied()
     }
 
+    /// Move an authored object while the game runs, like editing its
+    /// Transform in Unity's Play mode: `local` is its new transform relative
+    /// to its parent (the scene's local transform). A script's pose and a
+    /// physics body follow (the body keeps its velocity); children follow
+    /// their parent. Animation, NavMesh Agents and constraints that drive
+    /// the object still override it, as in Unity.
+    pub fn place_node(&mut self, node: u32, local: Mat4) -> Result<()> {
+        if !local.is_finite() || local.w_axis.truncate().abs().max_element() > 100_000.0 {
+            return Err(Error(
+                "object transform must be finite and within the world".into(),
+            ));
+        }
+        let index = self
+            .objects
+            .iter()
+            .position(|object| object.node == node)
+            .ok_or_else(|| Error(format!("object {node} is not in the game")))?;
+        let worlds = self.world_matrices();
+        let object = &mut self.objects[index];
+        let world = match object.parent {
+            Some(parent) => {
+                object.local = local;
+                worlds[parent] * local
+            }
+            None => local,
+        };
+        object.matrix = world;
+        let (entity, offset, rotation) = (object.entity, object.body_offset, object.body_rotation);
+        if let Some(behaviors) = &mut self.behaviors {
+            behaviors.sync_pose(node, world);
+        }
+        let column = self
+            .world
+            .components_mut()
+            .column_mut::<Body3d>(BODY_COMPONENT)?;
+        if let Some(body) = column.get_mut(entity) {
+            let (_, turn, position) = world.to_scale_rotation_translation();
+            if let Some(angular) = &mut body.angular {
+                angular.orientation = (turn * rotation.inverse()).normalize().to_array();
+            }
+            let q = body.orientation();
+            body.position = (position + q * offset).to_array();
+        }
+        Ok(())
+    }
+
     /// Resolve render transforms from live physics rather than rewriting the scene file.
     pub fn render_objects(&self) -> impl Iterator<Item = RenderObject<'_>> {
         let bodies = self
@@ -3021,6 +3067,91 @@ mod tests {
         game.step(Input::default()).unwrap();
         assert_eq!(game.event_status().unwrap().hovered, None);
         assert_eq!(game.ui_layout().rects.len(), 2);
+    }
+
+    #[test]
+    fn objects_placed_while_playing_move_bodies_scripts_and_children() {
+        let node = |id: u32, parent: Option<u32>, at: [f32; 3]| Node {
+            id,
+            name: format!("N{id}"),
+            parent,
+            transform: Transform {
+                translation: at,
+                ..Transform::default()
+            },
+            asset: None,
+        };
+        let scene = Scene::new(Document {
+            version: 1,
+            nodes: vec![
+                node(1, None, [0.0, 0.0, 0.0]),
+                node(2, Some(1), [0.0, 1.0, 0.0]),
+                node(3, None, [5.0, 0.0, 0.0]),
+                node(4, None, [-5.0, 0.0, 0.0]),
+            ],
+        })
+        .unwrap();
+        let body = |node: u32, dynamic: bool| BodySpec {
+            collider: Default::default(),
+            physics: BodyPhysics::default(),
+            node,
+            half_extents: [0.5; 3],
+            shape: ColliderShape::Box,
+            collision: CollisionFilter::default(),
+            dynamic,
+        };
+        let rules = Rules::physics_only(vec![body(1, false), body(3, true)]);
+        let script = ScriptSource {
+            node: 4,
+            path: "Scripts/spin.rhai".into(),
+            source: "fn update(ctx) { ctx.state.x = ctx.x; ctx }".into(),
+        };
+        let mut game = Game::with_setup(&scene, &rules, |setup| {
+            setup.set_behaviors(std::slice::from_ref(&script))
+        })
+        .unwrap();
+        game.step(Input::default()).unwrap();
+        let at = |game: &Game, node: u32| game.node_world(node).unwrap().w_axis.truncate();
+        // A static body with a child: both move.
+        game.place_node(1, Mat4::from_translation(Vec3::new(2.0, 0.0, 0.0)))
+            .unwrap();
+        assert_eq!(at(&game, 1), Vec3::new(2.0, 0.0, 0.0));
+        assert_eq!(at(&game, 2), Vec3::new(2.0, 1.0, 0.0), "the child follows");
+        // A child is placed relative to its parent.
+        game.place_node(2, Mat4::from_translation(Vec3::new(0.0, 3.0, 0.0)))
+            .unwrap();
+        assert_eq!(at(&game, 2), Vec3::new(2.0, 3.0, 0.0));
+        // A falling body is teleported and keeps simulating from there.
+        for _ in 0..10 {
+            game.step(Input::default()).unwrap();
+        }
+        assert!(at(&game, 3).y < 0.0, "falls");
+        game.place_node(3, Mat4::from_translation(Vec3::new(5.0, 10.0, 0.0)))
+            .unwrap();
+        assert!((at(&game, 3).y - 10.0).abs() < 1e-4);
+        game.step(Input::default()).unwrap();
+        assert!(at(&game, 3).y < 10.0 && at(&game, 3).y > 9.0);
+        // A scripted object: the script reads the new place.
+        game.place_node(4, Mat4::from_translation(Vec3::new(-7.0, 0.0, 0.0)))
+            .unwrap();
+        game.step(Input::default()).unwrap();
+        assert_eq!(at(&game, 4).x, -7.0);
+        let x = game
+            .behaviors
+            .as_ref()
+            .unwrap()
+            .instances
+            .iter()
+            .find(|instance| instance.node == 4)
+            .and_then(|instance| instance.state.get("x").cloned())
+            .and_then(|value| value.as_float().ok());
+        assert_eq!(x, Some(-7.0));
+        // Unknown objects and bad matrices are refused.
+        assert!(game.place_node(99, Mat4::IDENTITY).is_err());
+        assert!(game.place_node(1, Mat4::NAN).is_err());
+        assert!(game
+            .place_node(1, Mat4::from_translation(Vec3::splat(1.0e9)))
+            .is_err());
     }
 
     #[test]

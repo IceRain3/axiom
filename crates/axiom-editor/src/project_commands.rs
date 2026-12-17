@@ -100,7 +100,7 @@ pub fn object(session: &ProjectSession, id: u32) -> Result<Value> {
         "name": node.name,
         "parent": node.parent,
         "asset": node.asset,
-        "transform": node.transform,
+        "transform": session.shown_transform(id).unwrap_or(node.transform),
         "camera": project.cameras.components.get(&id).map(|settings| json!({
             "settings": settings,
             "main": project.cameras.main == Some(id),
@@ -1221,7 +1221,7 @@ pub fn inspect(session: &ProjectSession) -> Value {
                 let objects: Vec<Value> = selection
                     .iter()
                     .filter_map(|id| project.scene.nodes.iter().find(|node| node.id == *id))
-                    .map(|node| json!({"id": node.id, "name": node.name, "transform": node.transform}))
+                    .map(|node| json!({"id": node.id, "name": node.name, "transform": session.shown_transform(node.id).unwrap_or(node.transform)}))
                     .collect();
                 json!({"count": objects.len(), "objects": objects})
             });
