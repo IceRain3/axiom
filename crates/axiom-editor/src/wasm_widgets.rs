@@ -2532,8 +2532,15 @@ enum Choice<'a> {
     Entry(&'a str, &'a axiom_wasm::MenuEntry),
 }
 
-/// A full-width row with a label, an optional note and a "›" arrow.
-fn menu_row(ui: &mut egui::Ui, label: &str, note: &str, arrow: bool) -> egui::Response {
+/// A full-width row with an optional icon (the component's Inspector
+/// icon), a label, an optional note and a "›" arrow.
+fn menu_row(
+    ui: &mut egui::Ui,
+    icon: Option<&str>,
+    label: &str,
+    note: &str,
+    arrow: bool,
+) -> egui::Response {
     let (rect, response) =
         ui.allocate_exact_size(Vec2::new(ui.available_width(), 22.0), Sense::click());
     let visuals = ui.visuals();
@@ -2542,8 +2549,21 @@ fn menu_row(ui: &mut egui::Ui, label: &str, note: &str, arrow: bool) -> egui::Re
             .rect_filled(rect, 2.0, visuals.widgets.hovered.weak_bg_fill);
     }
     let painter = ui.painter().with_clip_rect(rect);
+    let mut x = rect.left() + 8.0;
+    if let Some(icon) = icon {
+        if !icon.is_empty() {
+            paint_icon(
+                &painter,
+                Rect::from_center_size(Pos2::new(x + 8.0, rect.center().y), Vec2::splat(16.0)),
+                icon,
+                visuals,
+            );
+        }
+        // Rows without an icon keep the column so the labels line up.
+        x += 22.0;
+    }
     painter.text(
-        Pos2::new(rect.left() + 8.0, rect.center().y),
+        Pos2::new(x, rect.center().y),
         egui::Align2::LEFT_CENTER,
         label,
         egui::FontId::proportional(13.0),
@@ -2602,19 +2622,27 @@ pub(crate) fn component_menu(
         return;
     }
     let entries = crate::wasm_panels::component_entries();
-    let mut choices: Vec<(Choice<'_>, &str, &str)> = items
+    let mut choices: Vec<(Choice<'_>, &str, &str, &str)> = items
         .iter()
         .take(128)
-        .map(|item| (Choice::Item(item), item.label.as_str(), item.group.as_str()))
+        .map(|item| {
+            (
+                Choice::Item(item),
+                item.label.as_str(),
+                item.group.as_str(),
+                item.icon.as_str(),
+            )
+        })
         .collect();
     choices.extend(entries.iter().map(|(namespace, entry, group)| {
         (
             Choice::Entry(namespace.as_str(), entry),
             entry.label.as_str(),
             group.as_str(),
+            entry.icon.as_deref().unwrap_or_default(),
         )
     }));
-    choices.sort_by_key(|(_, label, _)| label.to_lowercase());
+    choices.sort_by_key(|(_, label, _, _)| label.to_lowercase());
     let mut chosen = None;
     // Like Unity's popup: a fixed-height list (about 18 rows), opened on
     // the side of the button with more room so it is never squeezed.
@@ -2663,14 +2691,14 @@ pub(crate) fn component_menu(
                 .show(ui, |ui| {
                     if !needle.is_empty() {
                         let mut shown = 0;
-                        for (choice, label, group) in &choices {
+                        for (choice, label, group, icon) in &choices {
                             if !label.to_lowercase().contains(&needle) {
                                 continue;
                             }
                             shown += 1;
                             let enter =
                                 shown == 1 && ui.input(|input| input.key_pressed(egui::Key::Enter));
-                            if menu_row(ui, label, group, false).clicked() || enter {
+                            if menu_row(ui, Some(icon), label, group, false).clicked() || enter {
                                 chosen = Some(choice);
                             }
                         }
@@ -2679,9 +2707,11 @@ pub(crate) fn component_menu(
                         }
                     } else if let Some(group) = &page {
                         let mut shown = 0;
-                        for (choice, label, _) in choices.iter().filter(|(_, _, g)| g == group) {
+                        for (choice, label, _, icon) in
+                            choices.iter().filter(|(_, _, g, _)| g == group)
+                        {
                             shown += 1;
-                            if menu_row(ui, label, "", false).clicked() {
+                            if menu_row(ui, Some(icon), label, "", false).clicked() {
                                 chosen = Some(choice);
                             }
                         }
@@ -2691,16 +2721,16 @@ pub(crate) fn component_menu(
                         }
                     } else {
                         for group in groups {
-                            if menu_row(ui, group, "", true).clicked() {
+                            if menu_row(ui, None, group, "", true).clicked() {
                                 page = Some(group.clone());
                             }
                         }
                         // Items outside the listed categories come last.
-                        for (choice, label, _) in choices
+                        for (choice, label, _, icon) in choices
                             .iter()
-                            .filter(|(_, _, group)| !groups.iter().any(|known| known == group))
+                            .filter(|(_, _, group, _)| !groups.iter().any(|known| known == group))
                         {
-                            if menu_row(ui, label, "", false).clicked() {
+                            if menu_row(ui, Some(icon), label, "", false).clicked() {
                                 chosen = Some(choice);
                             }
                         }
@@ -3437,6 +3467,9 @@ pub(crate) fn tree(ui: &mut egui::Ui, tree: &Tree, key: &PanelKey, events: &mut 
     paint_drag_preview(ui.ctx());
 }
 
+/// Height of a tree row (Hierarchy, Project).
+const TREE_ROW_HEIGHT: f32 = 18.0;
+
 /// The rows of a tree (see [`tree`]).
 fn tree_rows(
     ui: &mut egui::Ui,
@@ -3450,10 +3483,13 @@ fn tree_rows(
         ui.weak(&tree.empty);
     }
     let visuals = ui.visuals().clone();
+    // Compact rows like Unity's Hierarchy: 18 px, no gap between them.
+    let spacing = ui.spacing().item_spacing.y;
+    ui.spacing_mut().item_spacing.y = 0.0;
     for row in tree.rows.iter().take(MAX_ITEMS) {
         let selected =
             tree.selected.as_deref() == Some(row.id.as_str()) || tree.selection.contains(&row.id);
-        let height = 20.0;
+        let height = TREE_ROW_HEIGHT;
         let (rect, response) = ui.allocate_exact_size(
             Vec2::new(ui.available_width().max(80.0), height),
             Sense::click_and_drag(),
@@ -3515,7 +3551,7 @@ fn tree_rows(
         if !row.icon.is_empty() {
             paint_icon(
                 ui.painter(),
-                Rect::from_center_size(Pos2::new(x + 8.0, rect.center().y), Vec2::splat(15.0)),
+                Rect::from_center_size(Pos2::new(x + 8.0, rect.center().y), Vec2::splat(14.0)),
                 &row.icon,
                 &visuals,
             );
@@ -3657,6 +3693,7 @@ fn tree_rows(
             rename.0 = Some((row.id.clone(), row.label.clone(), false));
         }
     }
+    ui.spacing_mut().item_spacing.y = spacing;
 }
 
 // -------------------------------------------------------------- assets

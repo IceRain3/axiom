@@ -189,20 +189,31 @@ fn add_items(object: &Value) -> Vec<MenuItem> {
     // their own plugins (group "Физика").
     if object["script"].is_null() {
         items.push(
-            MenuItem::new("Скрипт (новый)", &format!("add/{id}/script"), false).group("Скрипты"),
+            MenuItem::new("Скрипт (новый)", &format!("add/{id}/script"), false)
+                .group("Скрипты")
+                .icon("script"),
         );
     }
     if object["audio"].is_null() {
-        items.push(MenuItem::new("Audio Source", &format!("add/{id}/audio"), false).group("Аудио"));
+        items.push(
+            MenuItem::new("Audio Source", &format!("add/{id}/audio"), false)
+                .group("Аудио")
+                .icon("speaker"),
+        );
     }
     if object["particles"].is_null() {
         items.push(
             MenuItem::new("Particle System", &format!("add/{id}/particles"), false)
-                .group("Эффекты"),
+                .group("Эффекты")
+                .icon("particles"),
         );
     }
     if object["animator"].is_null() {
-        items.push(MenuItem::new("Animator", &format!("add/{id}/animator"), false).group("Разное"));
+        items.push(
+            MenuItem::new("Animator", &format!("add/{id}/animator"), false)
+                .group("Разное")
+                .icon("animator"),
+        );
     }
     let mesh = object["asset"].is_string() && object["camera"].is_null();
     if mesh && object["material"].is_null() {
@@ -212,7 +223,8 @@ fn add_items(object: &Value) -> Vec<MenuItem> {
                 &format!("add/{id}/material"),
                 false,
             )
-            .group("Меш"),
+            .group("Меш")
+            .icon("material"),
         );
         for name in object["materials"]
             .as_array()
@@ -227,7 +239,8 @@ fn add_items(object: &Value) -> Vec<MenuItem> {
                     &format!("assign/{id}/{name}"),
                     false,
                 )
-                .group("Меш"),
+                .group("Меш")
+                .icon("material"),
             );
         }
     }
@@ -368,9 +381,15 @@ fn objects_word(count: usize) -> &'static str {
 /// Components that can be added to every selected object at once.
 fn multi_add_items(object: &Value) -> Vec<MenuItem> {
     let mut items = vec![
-        MenuItem::new("Audio Source", "m_add/audio", false).group("Аудио"),
-        MenuItem::new("Particle System", "m_add/particles", false).group("Эффекты"),
-        MenuItem::new("Animator", "m_add/animator", false).group("Разное"),
+        MenuItem::new("Audio Source", "m_add/audio", false)
+            .group("Аудио")
+            .icon("speaker"),
+        MenuItem::new("Particle System", "m_add/particles", false)
+            .group("Эффекты")
+            .icon("particles"),
+        MenuItem::new("Animator", "m_add/animator", false)
+            .group("Разное")
+            .icon("animator"),
     ];
     for name in object["materials"]
         .as_array()
@@ -385,7 +404,8 @@ fn multi_add_items(object: &Value) -> Vec<MenuItem> {
                 &format!("m_assign/{name}"),
                 false,
             )
-            .group("Меш"),
+            .group("Меш")
+            .icon("material"),
         );
     }
     items

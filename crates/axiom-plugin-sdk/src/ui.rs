@@ -1005,6 +1005,9 @@ pub struct MenuItem {
     /// The page of a component menu this item is on.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub group: String,
+    /// Icon shown next to the item in a component menu (empty: none).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub icon: String,
 }
 
 impl MenuItem {
@@ -1014,12 +1017,19 @@ impl MenuItem {
             action: action.into(),
             item_only,
             group: String::new(),
+            icon: String::new(),
         }
     }
 
     /// Put the item on a page of a component menu.
     pub fn group(mut self, group: &str) -> Self {
         self.group = group.into();
+        self
+    }
+
+    /// Show an icon next to the item (Inspector component icon names).
+    pub fn icon(mut self, icon: &str) -> Self {
+        self.icon = icon.into();
         self
     }
 }

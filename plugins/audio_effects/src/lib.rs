@@ -208,8 +208,9 @@ impl AudioEffects {
 impl Plugin for AudioEffects {
     fn describe() -> Description {
         let mut description = Description::new().panel(PANEL, "Аудиокомпоненты (WASM)");
-        for (kind, title, _) in COMPONENTS {
-            description = description.menu(MenuEntry::new(MENU, title, &format!("add_{kind}")));
+        for (kind, title, icon) in COMPONENTS {
+            description =
+                description.menu(MenuEntry::new(MENU, title, &format!("add_{kind}")).icon(icon));
         }
         description
     }

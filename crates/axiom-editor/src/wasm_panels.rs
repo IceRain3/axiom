@@ -5275,6 +5275,15 @@ mod tests {
             .filter(|(_, _, group)| group == "UI")
             .collect();
         assert_eq!(entries.len(), 17);
+        // Each lists the icon its Inspector section shows.
+        assert!(entries
+            .iter()
+            .all(|(_, entry, _)| entry.icon.as_deref().is_some_and(|icon| !icon.is_empty())));
+        let image = entries
+            .iter()
+            .find(|(_, entry, _)| entry.label == "Image")
+            .unwrap();
+        assert_eq!(image.1.icon.as_deref(), Some("ui_image"));
         let entry = |title: &str| {
             entries
                 .iter()

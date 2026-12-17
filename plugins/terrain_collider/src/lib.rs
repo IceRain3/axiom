@@ -306,7 +306,7 @@ impl Plugin for ColliderSection {
     fn describe() -> Description {
         Description::new()
             .panel(PANEL, "Terrain Collider (WASM)")
-            .menu(MenuEntry::new(MENU, TITLE, "add"))
+            .menu(MenuEntry::new(MENU, TITLE, "add").icon("terrain_collider"))
     }
 
     fn invoke(&mut self, name: &str, input: Value) -> PluginResult {

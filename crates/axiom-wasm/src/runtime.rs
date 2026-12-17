@@ -103,6 +103,9 @@ pub struct MenuEntry {
     /// Position among the plugin items of the menu, lower first.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub order: i32,
+    /// Icon next to the item where the editor shows icons (Add Component).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
 }
 
 fn is_zero(value: &i32) -> bool {

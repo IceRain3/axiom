@@ -164,6 +164,10 @@ pub struct MenuEntry {
     /// Position among plugin items of the menu: lower first (default 0).
     #[serde(default, skip_serializing_if = "is_zero")]
     pub order: i32,
+    /// Icon shown next to the item where the editor shows icons (Add
+    /// Component lists the component's Inspector icon), e.g. "rigidbody".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
 }
 
 fn is_zero(value: &i32) -> bool {
@@ -182,6 +186,7 @@ impl MenuEntry {
             context: false,
             opens: None,
             order: 0,
+            icon: None,
         }
     }
 
@@ -203,6 +208,12 @@ impl MenuEntry {
     /// Keyboard shortcut such as "Ctrl+D" or "Ctrl+Shift+V".
     pub fn shortcut(mut self, shortcut: &str) -> Self {
         self.shortcut = Some(shortcut.into());
+        self
+    }
+
+    /// Icon of the item (the same names as Inspector component icons).
+    pub fn icon(mut self, icon: &str) -> Self {
+        self.icon = Some(icon.into());
         self
     }
 

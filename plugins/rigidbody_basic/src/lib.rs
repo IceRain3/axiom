@@ -265,7 +265,7 @@ impl Plugin for RigidbodySection {
     fn describe() -> Description {
         Description::new()
             .panel(PANEL, "Rigidbody (WASM)")
-            .menu(MenuEntry::new("Компонент/Физика", "Rigidbody", "add"))
+            .menu(MenuEntry::new("Компонент/Физика", "Rigidbody", "add").icon("rigidbody"))
     }
 
     fn invoke(&mut self, name: &str, input: Value) -> PluginResult {

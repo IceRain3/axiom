@@ -196,7 +196,7 @@ impl Plugin for LightSection {
     fn describe() -> Description {
         Description::new()
             .panel(PANEL, "Свет (WASM)")
-            .menu(MenuEntry::new("Компонент/Рендеринг", "Light", "add"))
+            .menu(MenuEntry::new("Компонент/Рендеринг", "Light", "add").icon("point_light"))
     }
 
     fn invoke(&mut self, name: &str, input: Value) -> PluginResult {

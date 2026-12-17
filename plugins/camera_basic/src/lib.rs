@@ -11,7 +11,7 @@ impl Plugin for CameraSection {
     fn describe() -> Description {
         Description::new()
             .panel(PANEL, "Камера (WASM)")
-            .menu(MenuEntry::new("Компонент/Рендеринг", "Camera", "add"))
+            .menu(MenuEntry::new("Компонент/Рендеринг", "Camera", "add").icon("camera"))
     }
 
     fn invoke(&mut self, name: &str, input: Value) -> PluginResult {

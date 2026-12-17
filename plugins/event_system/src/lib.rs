@@ -143,7 +143,7 @@ impl Plugin for Section {
     fn describe() -> Description {
         Description::new()
             .panel(PANEL, PANEL_TITLE)
-            .menu(MenuEntry::new(MENU, TITLE, "add"))
+            .menu(MenuEntry::new(MENU, TITLE, "add").icon(ICON))
     }
 
     fn invoke(&mut self, name: &str, input: Value) -> PluginResult {

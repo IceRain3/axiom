@@ -214,6 +214,10 @@ pub(crate) fn validate_description(description: &Description) -> Result<()> {
                 .shortcut
                 .as_ref()
                 .is_some_and(|shortcut| !text_ok(shortcut))
+            || entry
+                .icon
+                .as_ref()
+                .is_some_and(|icon| !crate::manifest::valid_identifier(icon) || icon.len() > 32)
         {
             return Err(Error(format!("invalid menu entry {:?}", entry.label)));
         }
@@ -272,5 +276,16 @@ mod tests {
         let mut far = panel(true);
         far["menus"][0]["order"] = json!(5000);
         assert!(validate_description(&description(far)).is_err());
+        // Icons are identifiers (the editor's icon names).
+        let mut icon = panel(true);
+        icon["menus"][0]["icon"] = json!("rigidbody");
+        validate_description(&description(icon.clone())).unwrap();
+        for bad in ["Rigid Body", "", "a/b"] {
+            icon["menus"][0]["icon"] = json!(bad);
+            assert!(
+                validate_description(&description(icon.clone())).is_err(),
+                "{bad}"
+            );
+        }
     }
 }
