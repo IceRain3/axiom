@@ -53,6 +53,13 @@ Required update(ctx), optional start(ctx), both return ctx. All executable code 
 | ctx.is_grounded / ctx.controller_velocity | On a Character Controller's object: standing on walkable ground; its last velocity `[x, y, z]` |
 | ctx.motor_torque / ctx.brake_torque / ctx.steer_angle | On a Wheel Collider's object (that wheel) or on the vehicle's object (its driven / steered wheels, all brakes); read back the current values |
 | ctx.rpm / ctx.wheel_grounded | On a Wheel Collider's object: wheel speed and whether it touches the ground (see [physics-components.md](physics-components.md)) |
+| ctx.play_video / ctx.pause_video / ctx.stop_video | On a Video Player's object: set true to play, pause or stop (rewind) it |
+| ctx.video_time / ctx.video_length / ctx.video_playing | On a Video Player's object: seconds into the clip, the clip's length, whether it plays |
+| ctx.play_timeline / ctx.pause_timeline / ctx.stop_timeline | On a Playable Director's object: set true to play, pause or stop (back to its start time) the timeline |
+| ctx.timeline_time / ctx.timeline_length / ctx.timeline_playing | On a Playable Director's object: the timeline's time, length and state |
+| fn on_signal(ctx, name) | On a Playable Director's object: a Signal track marker was passed |
+| fn on_click(ctx, name) | On a UI Document's object: a Button or Toggle named `name` was clicked (a Toggle flips first) |
+| ctx.ui_text / ctx.ui_show / ctx.ui_value | On a UI Document's object: maps of element names — set a text (`ctx.ui_text = #{score: "10"}`), show or hide (`ctx.ui_show = #{menu: false}`), a Progress Bar's value or a Toggle (`ctx.ui_value = #{health: 50, sound: true}`); changes last until reset (see [media.md](media.md)) |
 | ctx.screen / ctx.rect | With a Canvas in the scene: the game screen `[width, height]` in pixels, and this object's laid-out rectangle `[x, y, w, h]` — screen pixels from the top left on a screen-space canvas, canvas units from its lower left on a world-space one; absent for objects outside canvases (see [ui-layout.md](ui-layout.md)) |
 
 Input actions are defined in **Файл → Настройки Player Input** (`ProjectSettings.json` in the asset root). The defaults are `move_x` (A/D, ←/→), `move_z` (W/S, ↑/↓), `jump` (Space) and `fire` (left mouse button). A missing action reads as an absent map entry, so use `ctx.pressed.jump ?? false` in scripts meant for any project.

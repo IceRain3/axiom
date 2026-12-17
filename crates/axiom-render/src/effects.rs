@@ -18,7 +18,7 @@ pub const MAX_VISUAL_EFFECTS: usize = 16;
 /// Most particles of one Visual Effect.
 pub const MAX_VISUAL_EFFECT_CAPACITY: u32 = 131_072;
 /// Most effect textures (projector images) loaded in one renderer.
-pub const MAX_EFFECT_TEXTURES: usize = 32;
+pub const MAX_EFFECT_TEXTURES: usize = 128;
 
 /// Fragment shape of an [`EffectVertex`] (its `shape` field).
 pub mod shape {
@@ -46,6 +46,31 @@ pub struct EffectVertex {
     pub color: [f32; 4],
     pub uv: [f32; 2],
 }
+
+/// A corner of a screen-space triangle (UI drawn over the finished
+/// image, after post-processing).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[cfg_attr(feature = "gpu", derive(bytemuck::Pod, bytemuck::Zeroable))]
+pub struct ScreenVertex {
+    /// Pixels from the viewport's top-left corner.
+    pub position: [f32; 2],
+    pub uv: [f32; 2],
+    /// Display (sRGB) colour and opacity, multiplied with the texture.
+    pub color: [f32; 4],
+}
+
+/// Screen-space triangles sharing one effect texture (none: plain colour),
+/// clipped to `clip` (x, y, width, height in viewport pixels).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ScreenBatch {
+    pub texture: Option<u32>,
+    pub clip: Option<[u32; 4]>,
+    pub vertices: Vec<ScreenVertex>,
+}
+
+/// Most screen-space vertices in a frame.
+pub const MAX_SCREEN_VERTICES: usize = 262_144;
 
 /// How effect triangles are blended with what is behind them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -231,6 +256,8 @@ pub struct EffectFrame {
     /// Textured sprites, drawn after the alpha triangles.
     pub sprites: Vec<SpriteBatch>,
     pub masks: Vec<SpriteMaskDraw>,
+    /// Screen-space UI, drawn in order over the post-processed image.
+    pub screen: Vec<ScreenBatch>,
 }
 
 impl EffectFrame {
@@ -242,6 +269,7 @@ impl EffectFrame {
         self.visual_effects.clear();
         self.sprites.clear();
         self.masks.clear();
+        self.screen.clear();
     }
 
     pub fn is_empty(&self) -> bool {
@@ -262,6 +290,22 @@ impl EffectFrame {
     }
 
     pub fn validate(&self) -> Result<()> {
+        let screen: usize = self.screen.iter().map(|batch| batch.vertices.len()).sum();
+        if screen > MAX_SCREEN_VERTICES
+            || self.screen.iter().any(|batch| {
+                !batch.vertices.len().is_multiple_of(3)
+                    || !batch.vertices.iter().all(|vertex| {
+                        vertex
+                            .position
+                            .iter()
+                            .chain(&vertex.uv)
+                            .chain(&vertex.color)
+                            .all(|v| v.is_finite())
+                    })
+            })
+        {
+            return Err(Error("invalid screen-space UI".into()));
+        }
         if self.alpha.len() > MAX_EFFECT_VERTICES
             || self.additive.len() > MAX_EFFECT_VERTICES
             || !self.alpha.len().is_multiple_of(3)

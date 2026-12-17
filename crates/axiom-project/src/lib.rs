@@ -535,6 +535,7 @@ impl Project {
                 }
                 setup.set_ui(self.ui.clone())?;
                 setup.set_constraints(self.constraints.clone())?;
+                setup.set_media(&self.effects, &self.video_lengths(root))?;
                 setup.set_collider_meshes(self.collider_meshes(root)?)?;
                 if !self.physics.is_empty() {
                     setup.set_physics(
@@ -601,6 +602,30 @@ impl Project {
         }
     }
 
+    /// Durations (seconds) of the clips the Video Players name; clips that
+    /// do not open are left out (the player then never ends).
+    pub fn video_lengths(&self, root: &Path) -> BTreeMap<String, f32> {
+        self.effects
+            .video_players
+            .values()
+            .filter(|video| !video.clip.is_empty())
+            .filter_map(|video| {
+                let path = axiom_assets::resolve_file(root, Path::new(&video.clip)).ok()?;
+                let clip = axiom_assets::video::VideoClip::open(&path).ok()?;
+                Some((video.clip.clone(), clip.info().duration))
+            })
+            .collect()
+    }
+
+    /// The parent of every object that has one.
+    pub fn parents(&self) -> BTreeMap<u32, u32> {
+        self.scene
+            .nodes
+            .iter()
+            .filter_map(|node| Some((node.id, node.parent?)))
+            .collect()
+    }
+
     #[cfg(feature = "desktop")]
     pub fn desktop_settings(&self) -> axiom_game::desktop::DesktopSettings {
         use axiom_render::shadows::ShadowSettings;
@@ -630,6 +655,7 @@ impl Project {
             particles: self.particles.components.clone(),
             effects: self.effects.clone(),
             meshes: self.meshes.clone(),
+            parents: self.parents(),
         }
     }
 

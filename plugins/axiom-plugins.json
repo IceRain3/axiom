@@ -329,6 +329,12 @@
       "call:project_session.add_event_component",
       "call:project_session.remove_event_component"
     ],
+    "playable_director": [
+      "call:project_session.playable_director",
+      "call:project_session.set_effect",
+      "call:project_session.add_effect",
+      "call:project_session.remove_effect"
+    ],
     "player_input": [
       "observe:project_session.project_settings",
       "call:project_session.project_settings",
@@ -475,17 +481,43 @@
       "call:project_session.set_collider",
       "call:project_session.remove_collider"
     ],
+    "tilemap": [
+      "call:project_session.tilemap",
+      "call:project_session.set_effect",
+      "call:project_session.add_effect",
+      "call:project_session.remove_effect",
+      "call:project_session.tilemap_brush"
+    ],
+    "tilemap_renderer": [
+      "call:project_session.tilemap_renderer",
+      "call:project_session.set_effect",
+      "call:project_session.add_effect",
+      "call:project_session.remove_effect"
+    ],
     "trail_renderer": [
       "call:project_session.trail_renderer",
       "call:project_session.set_effect",
       "call:project_session.add_effect",
       "call:project_session.remove_effect"
     ],
+    "ui_document": [
+      "call:project_session.ui_document",
+      "call:project_session.set_effect",
+      "call:project_session.add_effect",
+      "call:project_session.remove_effect",
+      "call:project_session.create_ui_document"
+    ],
     "vertical_layout_group": [
       "call:project_session.vertical_layout_group",
       "call:project_session.set_ui_component",
       "call:project_session.add_ui_component",
       "call:project_session.remove_ui_component"
+    ],
+    "video_player": [
+      "call:project_session.video_player",
+      "call:project_session.set_effect",
+      "call:project_session.add_effect",
+      "call:project_session.remove_effect"
     ],
     "visual_effect": [
       "call:project_session.visual_effect",

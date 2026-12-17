@@ -1,0 +1,18 @@
+{
+  "abi": 1,
+  "id": "video_player",
+  "name": "Video Player (WASM)",
+  "version": "0.1.0",
+  "description": "Unity's Video Player: plays a Motion-JPEG .avi or an animated .gif on the object's material or on the camera's far or near plane, with play on awake, loop, speed, aspect and opacity; scripts play, pause and stop it. Adds it from Add Component › Видео.",
+  "module": "plugin.wasm",
+  "role": {
+    "name": "video_player_section",
+    "revision": 1
+  },
+  "capabilities": [
+    "call:project_session.video_player",
+    "call:project_session.set_effect",
+    "call:project_session.add_effect",
+    "call:project_session.remove_effect"
+  ]
+}

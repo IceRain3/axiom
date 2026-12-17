@@ -1,0 +1,18 @@
+{
+  "abi": 1,
+  "id": "playable_director",
+  "name": "Playable Director (WASM)",
+  "version": "0.1.0",
+  "description": "Unity's Playable Director with its Timeline: activation, animation, audio and signal tracks of clips bound to scene objects, play on awake, wrap mode (hold, loop, stop) and start time; scripts play, pause and stop it and receive on_signal. Adds it from Add Component › Playables.",
+  "module": "plugin.wasm",
+  "role": {
+    "name": "playable_director_section",
+    "revision": 1
+  },
+  "capabilities": [
+    "call:project_session.playable_director",
+    "call:project_session.set_effect",
+    "call:project_session.add_effect",
+    "call:project_session.remove_effect"
+  ]
+}

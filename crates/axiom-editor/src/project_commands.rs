@@ -220,13 +220,21 @@ pub fn effect(session: &ProjectSession, id: u32, kind: axiom_project::EffectKind
         .copied()
         .filter(|&other| project.effects.has(other, kind))
         .collect();
-    let images: Vec<Value> = if matches!(
-        kind,
-        axiom_project::EffectKind::Projector
-            | axiom_project::EffectKind::Billboard
-            | axiom_project::EffectKind::SpriteShape
-            | axiom_project::EffectKind::Terrain
-    ) {
+    use axiom_project::EffectKind;
+    // Files the section picks from: images, video clips or UXML documents.
+    let extensions: &[&str] = match kind {
+        EffectKind::Projector
+        | EffectKind::Billboard
+        | EffectKind::SpriteShape
+        | EffectKind::Terrain
+        | EffectKind::Tilemap => &[".png", ".jpg", ".jpeg"],
+        EffectKind::Video => &[".avi", ".gif"],
+        EffectKind::UiDocument => &[".uxml"],
+        _ => &[],
+    };
+    let images: Vec<Value> = if extensions.is_empty() {
+        Vec::new()
+    } else {
         files(session)["entries"]
             .as_array()
             .map(|entries| {
@@ -235,7 +243,7 @@ pub fn effect(session: &ProjectSession, id: u32, kind: axiom_project::EffectKind
                     .filter_map(|entry| entry["path"].as_str())
                     .filter(|path| {
                         let lower = path.to_ascii_lowercase();
-                        [".png", ".jpg", ".jpeg"]
+                        extensions
                             .iter()
                             .any(|extension| lower.ends_with(extension))
                     })
@@ -243,10 +251,105 @@ pub fn effect(session: &ProjectSession, id: u32, kind: axiom_project::EffectKind
                     .collect()
             })
             .unwrap_or_default()
-    } else {
-        Vec::new()
     };
-    Ok(json!({
+    let name = |id: u32| {
+        project
+            .scene
+            .nodes
+            .iter()
+            .find(|node| node.id == id)
+            .map_or_else(String::new, |node| node.name.clone())
+    };
+    let mut extra = serde_json::Map::new();
+    match kind {
+        EffectKind::Tilemap | EffectKind::TilemapRenderer => {
+            let parent = project
+                .scene
+                .nodes
+                .iter()
+                .find(|node| node.id == id)
+                .and_then(|node| node.parent)
+                .filter(|parent| project.effects.grids.contains_key(parent));
+            extra.insert(
+                "grid".into(),
+                parent.map_or(
+                    Value::Null,
+                    |parent| json!({"id": parent, "name": name(parent)}),
+                ),
+            );
+            extra.insert(
+                "brush".into(),
+                json!(session
+                    .tile_brush()
+                    .filter(|brush| brush.id == id)
+                    .map(|brush| if brush.erase { "erase" } else { "paint" })),
+            );
+            extra.insert(
+                "has_renderer".into(),
+                json!(project.effects.has(id, EffectKind::TilemapRenderer)),
+            );
+        }
+        EffectKind::Video => {
+            let info = project
+                .effects
+                .video_players
+                .get(&id)
+                .filter(|video| !video.clip.is_empty())
+                .and_then(|video| {
+                    let path = axiom_assets::resolve_file(
+                        session.root(),
+                        std::path::Path::new(&video.clip),
+                    )
+                    .ok()?;
+                    Some(match axiom_assets::video::VideoClip::open(&path) {
+                        Ok(clip) => {
+                            let info = clip.info();
+                            json!({"width": info.width, "height": info.height,
+                                "frames": info.frame_count, "duration": info.duration})
+                        }
+                        Err(error) => json!({"error": error.to_string()}),
+                    })
+                });
+            extra.insert("clip_info".into(), info.unwrap_or(Value::Null));
+            extra.insert(
+                "has_mesh".into(),
+                json!(
+                    !project.empty_nodes.contains(&id)
+                        && project
+                            .scene
+                            .nodes
+                            .iter()
+                            .any(|node| node.id == id && node.asset.is_some())
+                ),
+            );
+        }
+        EffectKind::Director => {
+            let objects: Vec<Value> = project
+                .scene
+                .nodes
+                .iter()
+                .take(500)
+                .map(|node| json!({"id": node.id, "name": node.name}))
+                .collect();
+            let mut clips = serde_json::Map::new();
+            for (object, settings) in project.animators.players() {
+                let names: Vec<Value> = settings
+                    .clips
+                    .iter()
+                    .filter_map(|path| Some(json!(session.clip_info(path).ok()?.name)))
+                    .collect();
+                clips.insert(object.to_string(), Value::Array(names));
+            }
+            extra.insert("objects".into(), Value::Array(objects));
+            extra.insert("clips".into(), Value::Object(clips));
+            extra.insert(
+                "sources".into(),
+                json!(project.audio.components.keys().collect::<Vec<_>>()),
+            );
+        }
+        _ => {}
+    }
+    let mut context = json!({
         "generation": session.document_generation(),
         "revision": session.revision(),
         "id": id,
@@ -255,7 +358,11 @@ pub fn effect(session: &ProjectSession, id: u32, kind: axiom_project::EffectKind
         "selection": selection,
         "images": images,
         "playing": session.is_playing(),
-    }))
+    });
+    if let Value::Object(map) = &mut context {
+        map.extend(extra);
+    }
+    Ok(context)
 }
 
 /// Functions taking `(ctx, event)` in a script's source (event handlers).
@@ -2247,7 +2354,7 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
     for kind in axiom_project::EffectKind::ALL {
         context.read_command(
             kind.name(),
-            "Effect section context: {id, kind, settings (the component's settings, or null when the object has none), selection (selected ids with this component), images (project PNG/JPEG paths, projectors only), playing}. See set_effect for the settings of each kind.",
+            "Effect section context: {id, kind, settings (the component's settings, or null when the object has none), selection (selected ids with this component), images (the project files the section picks: PNG/JPEG images for projectors, billboards, sprite shapes, terrains and tilemaps; .avi/.gif clips for video_player; .uxml documents for ui_document), playing}. tilemap and tilemap_renderer add grid ({id, name} of the parent Grid or null), brush (paint, erase or null: the Scene view's tile brush on this object) and has_renderer; video_player adds clip_info ({width, height, frames, duration} or {error}) and has_mesh; playable_director adds objects [{id, name}], clips {object id: [animation clip names]} and sources (objects with an Audio Source). See set_effect for the settings of each kind.",
             json!({"type":"object","properties":{"id":{"type":"integer"}},"required":["id"],"additionalProperties":false}),
             json!({"type":"object"}),
             move |services, input| {
@@ -2270,13 +2377,18 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
     fn effect_kind(name: &str) -> Result<axiom_project::EffectKind> {
         axiom_project::EffectKind::parse(name).ok_or_else(|| {
             Error(format!(
-                "unknown effect {name}: use halo, lens_flare, line_renderer, trail_renderer, projector or visual_effect"
+                "unknown effect {name}: use {}",
+                axiom_project::EffectKind::ALL
+                    .iter()
+                    .map(|kind| kind.name())
+                    .collect::<Vec<_>>()
+                    .join(", ")
             ))
         })
     }
     context.command(
         "set_effect",
-        "Replace an effect component's settings (undoable). kind: halo {color, size, brightness}; lens_flare {color, brightness, directional}; line_renderer {points [[x,y,z]…] 2..256, world_space, looped, width [start,end], color_start, color_end, brightness, blend alpha|additive, soft_edges}; trail_renderer {time, min_vertex_distance, width, color_start, color_end, brightness, blend, soft_edges, emitting}; projector {orthographic, fov, size, aspect, near, far, color, brightness, blend multiply|additive|alpha, shape disc|square|texture, texture (project image path), falloff}; visual_effect {capacity ≤131072, rate, burst, looping, play_on_start, shape point|sphere|cone|box, radius, angle, box_size, lifetime [min,max], speed [min,max], gravity [x,y,z], drag, turbulence, frequency, swirl, color_start, color_end, brightness, size [start,end], world_space, blend}. Omitted fields take their defaults; colours are 0..1.",
+        "Replace an effect component's settings (undoable). kind: halo {color, size, brightness}; lens_flare {color, brightness, directional}; line_renderer {points [[x,y,z]…] 2..256, world_space, looped, width [start,end], color_start, color_end, brightness, blend alpha|additive, soft_edges}; trail_renderer {time, min_vertex_distance, width, color_start, color_end, brightness, blend, soft_edges, emitting}; projector {orthographic, fov, size, aspect, near, far, color, brightness, blend multiply|additive|alpha, shape disc|square|texture, texture (project image path), falloff}; visual_effect {capacity ≤131072, rate, burst, looping, play_on_start, shape point|sphere|cone|box, radius, angle, box_size, lifetime [min,max], speed [min,max], gravity [x,y,z], drag, turbulence, frequency, swirl, color_start, color_end, brightness, size [start,end], world_space, blend}; tilemap {palette [{image, columns, rows, index, color}] ≤256, tiles [[x, y, palette index]] ≤65536, color, anchor [x, y] 0..1, brush (palette index painted)}; tilemap_renderer {mode chunk|individual, order_in_layer, mask_interaction none|visible_inside_mask|visible_outside_mask}; video_player {clip (.avi Motion JPEG or .gif), play_on_awake, looping, playback_speed 0..10, render_mode material_override|camera_far_plane|camera_near_plane|api_only, aspect stretch|fit_inside|fit_outside, alpha}; playable_director {play_on_awake, wrap hold|loop|none, initial_time, tracks [{kind activation|animation|audio|signal, name, target (object id or null), muted, clips [{start, duration, name}]}] ≤32 with ≤64 clips each}; ui_document {source (.uxml), sort_order, scale_mode constant_pixel_size|scale_with_screen_size, reference_resolution [w, h], scale}. Omitted fields take their defaults; colours are 0..1.",
         json!({"type":"object","properties":{"id":{"type":"integer"},"kind":{"type":"string"},"settings":{"type":"object"}},"required":["id","kind","settings"],"additionalProperties":false}),
         json!({"type":"null"}),
         |services, input| {
@@ -2289,7 +2401,7 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
     )?;
     context.command(
         "add_effect",
-        "Add an effect component with default settings to the given objects (default: the selection): kind is halo, lens_flare, line_renderer, trail_renderer, projector, visual_effect, billboard_renderer, sprite_shape_renderer, sprite_mask, particle_system_force_field, wind_zone, grid, volume or terrain (terrain generates its mesh, only on an object without another mesh). One undo step.",
+        "Add an effect component with default settings to the given objects (default: the selection): kind is halo, lens_flare, line_renderer, trail_renderer, projector, visual_effect, billboard_renderer, sprite_shape_renderer, sprite_mask, particle_system_force_field, wind_zone, grid, volume, terrain (terrain generates its mesh, only on an object without another mesh), tilemap (adds its Tilemap Renderer too), tilemap_renderer (adds the Tilemap it draws), video_player, playable_director or ui_document. One undo step.",
         json!({"type":"object","properties":{"kind":{"type":"string"},"ids":{"type":"array","items":{"type":"integer"},"maxItems":64}},"required":["kind"],"additionalProperties":false}),
         json!({"type":"null"}),
         |services, input| {
@@ -2310,6 +2422,55 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
             let id = id.ok_or_else(|| Error("id is required".into()))?;
             session_mut(services)?.remove_effect(id, effect_kind(&kind)?)?;
             Ok(Value::Null)
+        },
+    )?;
+    context.command(
+        "tilemap_brush",
+        "Turn the Scene view's tile brush on for the Tilemap on id (mode paint: clicks and drags paint its brush tile; erase: they clear cells) or off (mode off). Not undoable itself; each stroke undoes as one step.",
+        json!({"type":"object","properties":{"id":{"type":"integer"},"mode":{"enum":["paint","erase","off"]}},"required":["id","mode"],"additionalProperties":false}),
+        json!({"type":"null"}),
+        |services, input| {
+            #[derive(Deserialize)]
+            struct Brush {
+                id: u32,
+                mode: String,
+            }
+            let Brush { id, mode } = parse(input)?;
+            let brush = match mode.as_str() {
+                "paint" => Some(crate::shell::TileBrush { id, erase: false }),
+                "erase" => Some(crate::shell::TileBrush { id, erase: true }),
+                "off" => None,
+                other => return Err(Error(format!("unknown brush mode {other}"))),
+            };
+            session_mut(services)?.set_tile_brush(brush)?;
+            Ok(Value::Null)
+        },
+    )?;
+    context.command(
+        "paint_tiles",
+        "Paint the Tilemap's brush tile into cells [[x, y]…] (≤4096) of the Tilemap on id, or erase them (erase true). One undo step.",
+        json!({"type":"object","properties":{"id":{"type":"integer"},"cells":{"type":"array","maxItems":4096,"items":{"type":"array","items":{"type":"integer"},"minItems":2,"maxItems":2}},"erase":{"type":"boolean"}},"required":["id","cells"],"additionalProperties":false}),
+        json!({"type":"boolean"}),
+        |services, input| {
+            #[derive(Deserialize)]
+            struct Paint {
+                id: u32,
+                cells: Vec<[i32; 2]>,
+                #[serde(default)]
+                erase: bool,
+            }
+            let Paint { id, cells, erase } = parse(input)?;
+            Ok(json!(session_mut(services)?.paint_tiles(id, &cells, erase)?))
+        },
+    )?;
+    context.command(
+        "create_ui_document",
+        "Write a starter UI Toolkit document (UI/Document.uxml with its .uss: a panel with a title, a score label, a health bar, a Start button and a Sound toggle) and set it as the source of the UI Document on id (undoable). Returns the new .uxml path.",
+        json!({"type":"object","properties":{"id":{"type":"integer"}},"required":["id"],"additionalProperties":false}),
+        json!({"type":"string"}),
+        |services, input| {
+            let Id { id } = parse(input)?;
+            Ok(json!(session_mut(services)?.create_ui_document(id)?))
         },
     )?;
     for kind in axiom_project::EventComponentKind::ALL {

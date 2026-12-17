@@ -356,6 +356,34 @@ impl EffectRenderer {
         Ok(handle)
     }
 
+    /// Replace an effect texture's image (video frames).
+    pub(super) fn replace_texture(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        handle: u32,
+        texture: &Texture,
+    ) -> Result<()> {
+        texture.validate()?;
+        let slot = self
+            .textures
+            .get_mut(&handle)
+            .ok_or_else(|| Error("unknown effect texture".into()))?;
+        slot.group = texture_group(device, queue, &self.texture_layout, &self.sampler, texture);
+        Ok(())
+    }
+
+    /// The bind group of an effect texture (white when none or unknown).
+    pub(super) fn texture_bind(&self, handle: Option<u32>) -> &wgpu::BindGroup {
+        handle
+            .and_then(|handle| self.textures.get(&handle))
+            .map_or(&self.white, |texture| &texture.group)
+    }
+
+    pub(super) fn texture_layout(&self) -> &wgpu::BindGroupLayout {
+        &self.texture_layout
+    }
+
     pub(super) fn unload_texture(&mut self, handle: u32) -> Result<()> {
         self.textures
             .remove(&handle)

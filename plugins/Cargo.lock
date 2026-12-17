@@ -420,6 +420,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "playable_director"
+version = "0.1.0"
+dependencies = [
+ "axiom-plugin-sdk",
+]
+
+[[package]]
 name = "player_input"
 version = "0.1.0"
 dependencies = [
@@ -655,7 +662,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "tilemap"
+version = "0.1.0"
+dependencies = [
+ "axiom-plugin-sdk",
+]
+
+[[package]]
+name = "tilemap_renderer"
+version = "0.1.0"
+dependencies = [
+ "axiom-plugin-sdk",
+]
+
+[[package]]
 name = "trail_renderer"
+version = "0.1.0"
+dependencies = [
+ "axiom-plugin-sdk",
+]
+
+[[package]]
+name = "ui_document"
 version = "0.1.0"
 dependencies = [
  "axiom-plugin-sdk",
@@ -669,6 +697,13 @@ checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
 
 [[package]]
 name = "vertical_layout_group"
+version = "0.1.0"
+dependencies = [
+ "axiom-plugin-sdk",
+]
+
+[[package]]
+name = "video_player"
 version = "0.1.0"
 dependencies = [
  "axiom-plugin-sdk",

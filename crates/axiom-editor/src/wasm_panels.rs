@@ -108,6 +108,11 @@ const WIND_ZONE_TOOL: &str = "wind_zone_section";
 const GRID_TOOL: &str = "grid_section";
 const VOLUME_TOOL: &str = "volume_section";
 const TERRAIN_TOOL: &str = "terrain_section";
+const TILEMAP_TOOL: &str = "tilemap_section";
+const TILEMAP_RENDERER_TOOL: &str = "tilemap_renderer_section";
+const VIDEO_PLAYER_TOOL: &str = "video_player_section";
+const DIRECTOR_TOOL: &str = "playable_director_section";
+const UI_DOCUMENT_TOOL: &str = "ui_document_section";
 const HALO_TOOL: &str = "halo_section";
 const LENS_FLARE_TOOL: &str = "lens_flare_section";
 const LINE_TOOL: &str = "line_renderer_section";
@@ -140,7 +145,7 @@ const ASSET_TOOL: &str = "asset_section";
 const CONSOLE_TOOL: &str = "console_view";
 const CATALOG_TOOL: &str = "object_catalog_view";
 
-pub(crate) const TOOL_ROLES: [ToolRole; 75] = [
+pub(crate) const TOOL_ROLES: [ToolRole; 80] = [
     ToolRole {
         role: HIERARCHY_TOOL,
         title: "Иерархия",
@@ -468,6 +473,41 @@ pub(crate) const TOOL_ROLES: [ToolRole; 75] = [
         title: "Инспектор · Billboard Renderer",
         panel: "section",
         context: "project_session.billboard_renderer",
+        kind: ToolKind::Section,
+    },
+    ToolRole {
+        role: TILEMAP_TOOL,
+        title: "Инспектор · Tilemap",
+        panel: "section",
+        context: "project_session.tilemap",
+        kind: ToolKind::Section,
+    },
+    ToolRole {
+        role: TILEMAP_RENDERER_TOOL,
+        title: "Инспектор · Tilemap Renderer",
+        panel: "section",
+        context: "project_session.tilemap_renderer",
+        kind: ToolKind::Section,
+    },
+    ToolRole {
+        role: VIDEO_PLAYER_TOOL,
+        title: "Инспектор · Video Player",
+        panel: "section",
+        context: "project_session.video_player",
+        kind: ToolKind::Section,
+    },
+    ToolRole {
+        role: DIRECTOR_TOOL,
+        title: "Инспектор · Playable Director",
+        panel: "section",
+        context: "project_session.playable_director",
+        kind: ToolKind::Section,
+    },
+    ToolRole {
+        role: UI_DOCUMENT_TOOL,
+        title: "Инспектор · UI Document",
+        panel: "section",
+        context: "project_session.ui_document",
         kind: ToolKind::Section,
     },
     ToolRole {
@@ -1142,7 +1182,7 @@ fn draw_sections(ui: &mut egui::Ui) {
     }
 }
 
-const SECTIONS: [&str; 70] = [
+const SECTIONS: [&str; 75] = [
     MESH_FILTER_TOOL,
     MESH_RENDERER_TOOL,
     SKINNED_RENDERER_TOOL,
@@ -1194,6 +1234,11 @@ const SECTIONS: [&str; 70] = [
     GRID_TOOL,
     VOLUME_TOOL,
     TERRAIN_TOOL,
+    TILEMAP_TOOL,
+    TILEMAP_RENDERER_TOOL,
+    VIDEO_PLAYER_TOOL,
+    DIRECTOR_TOOL,
+    UI_DOCUMENT_TOOL,
     BOX_COLLIDER_TOOL,
     SPHERE_COLLIDER_TOOL,
     CAPSULE_COLLIDER_TOOL,
@@ -1360,6 +1405,19 @@ fn section_shared(session: &ProjectSession, role: &str, ids: &[u32]) -> bool {
             project
                 .effects
                 .has(id, axiom_project::EffectKind::Billboard)
+        }),
+        TILEMAP_TOOL => all(&|id| project.effects.has(id, axiom_project::EffectKind::Tilemap)),
+        TILEMAP_RENDERER_TOOL => all(&|id| {
+            project
+                .effects
+                .has(id, axiom_project::EffectKind::TilemapRenderer)
+        }),
+        VIDEO_PLAYER_TOOL => all(&|id| project.effects.has(id, axiom_project::EffectKind::Video)),
+        DIRECTOR_TOOL => all(&|id| project.effects.has(id, axiom_project::EffectKind::Director)),
+        UI_DOCUMENT_TOOL => all(&|id| {
+            project
+                .effects
+                .has(id, axiom_project::EffectKind::UiDocument)
         }),
         SPRITE_SHAPE_TOOL => all(&|id| {
             project
@@ -5527,6 +5585,308 @@ mod tests {
             .status
             .as_deref()
             .is_some_and(|text| text.contains("empty object")));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn wasm_tools_add_edit_and_remove_tilemap_video_timeline_and_ui_components() {
+        use axiom_project::EffectKind;
+        let Some(source) = std::env::var_os("AXIOM_TEST_PLUGINS") else {
+            eprintln!("skipped: AXIOM_TEST_PLUGINS not set");
+            return;
+        };
+        let source = std::path::PathBuf::from(source);
+        let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let root = std::env::temp_dir().join(format!("axiom-media-e2e-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("contracts")).unwrap();
+        for entry in std::fs::read_dir(repo.join("contracts")).unwrap() {
+            let path = entry.unwrap().path();
+            std::fs::copy(
+                &path,
+                root.join("contracts").join(path.file_name().unwrap()),
+            )
+            .unwrap();
+        }
+        let ids = [
+            "tilemap",
+            "tilemap_renderer",
+            "video_player",
+            "playable_director",
+            "ui_document",
+            "grid",
+        ];
+        for id in ids {
+            let plugin = root.join("plugins").join(id);
+            std::fs::create_dir_all(&plugin).unwrap();
+            for file in ["axiom-plugin.json", "plugin.wasm"] {
+                std::fs::copy(source.join(id).join(file), plugin.join(file)).unwrap();
+            }
+            axiom_wasm::approve(&root.join("plugins"), id).unwrap();
+        }
+        // A tile image and a two-frame clip in the project.
+        std::fs::create_dir_all(root.join("Textures")).unwrap();
+        image::RgbaImage::from_pixel(8, 8, image::Rgba([40, 200, 60, 255]))
+            .save(root.join("Textures/tile.png"))
+            .unwrap();
+        std::fs::create_dir_all(root.join("Video")).unwrap();
+        let frame = |shade: u8| axiom_assets::Texture {
+            width: 16,
+            height: 16,
+            rgba: (0..256).flat_map(|_| [shade, 0, 0, 255]).collect(),
+        };
+        axiom_assets::video::write_mjpeg_avi(
+            &root.join("Video/intro.avi"),
+            &[frame(10), frame(240)],
+            4,
+            90,
+        )
+        .unwrap();
+        let mut app = crate::shell::build_with_wasm_plugins(
+            &root,
+            Vec::new(),
+            Vec::new(),
+            None,
+            Some(&root.join("plugins")),
+        )
+        .unwrap();
+        let engine = app.engine_mut();
+        let session = engine.services_mut().get_mut::<ProjectSession>().unwrap();
+        let add = |session: &mut ProjectSession, kind: &str, parent: Option<u32>| {
+            let request = crate::object_catalog::AddRequest {
+                parent,
+                generation: session.document_generation(),
+            };
+            let kind = crate::object_catalog::ObjectType::parse(kind).unwrap();
+            session.add_object(request, kind).unwrap()
+        };
+        let grid = add(session, "empty", None);
+        let map = add(session, "empty", Some(grid));
+        let screen = add(session, "quad", None);
+        let director = add(session, "empty", None);
+        let hud = add(session, "empty", None);
+        let select = |engine: &mut axiom_core::Engine, id: u32| {
+            engine
+                .services_mut()
+                .get_mut::<ProjectSession>()
+                .unwrap()
+                .select(Some(id))
+                .unwrap();
+        };
+        let project = |engine: &axiom_core::Engine| {
+            engine
+                .services()
+                .get::<ProjectSession>()
+                .unwrap()
+                .project()
+                .clone()
+        };
+        let mut panels = WasmPanels::default();
+        panels.refresh(engine);
+        let entries = component_entries();
+        let groups: Vec<&str> = entries.iter().map(|(_, _, group)| group.as_str()).collect();
+        for group in ["Tilemap", "Видео", "Playables", "UI Toolkit"] {
+            assert!(groups.contains(&group), "{group}: {groups:?}");
+        }
+        let run = |title: &str| {
+            let (namespace, entry, _) = entries
+                .iter()
+                .find(|(_, entry, _)| entry.label == title)
+                .unwrap_or_else(|| panic!("{title}"))
+                .clone();
+            run_component_entry(&namespace, &entry);
+        };
+        select(engine, grid);
+        run("Grid");
+        assert!(panels.apply(engine));
+        // Tilemap brings its Tilemap Renderer.
+        select(engine, map);
+        run("Tilemap");
+        assert!(panels.apply(engine));
+        assert_eq!(panels.status, None);
+        let current = project(engine);
+        assert!(current.effects.has(map, EffectKind::Tilemap));
+        assert!(current.effects.has(map, EffectKind::TilemapRenderer));
+        panels.refresh(engine);
+        tool_event(
+            TILEMAP_TOOL,
+            "section",
+            format!("tile_add/{map}"),
+            Value::Null,
+        );
+        assert!(panels.apply(engine));
+        panels.refresh(engine);
+        tool_event(
+            TILEMAP_TOOL,
+            "section",
+            format!("tile_image.0/{map}"),
+            json!("Textures/tile.png"),
+        );
+        tool_event(
+            TILEMAP_TOOL,
+            "section",
+            format!("brush_mode/{map}"),
+            json!("Рисовать"),
+        );
+        assert!(panels.apply(engine));
+        assert_eq!(panels.status, None);
+        {
+            let session = engine.services_mut().get_mut::<ProjectSession>().unwrap();
+            assert_eq!(
+                session.tile_brush(),
+                Some(crate::shell::TileBrush {
+                    id: map,
+                    erase: false
+                })
+            );
+            let context =
+                crate::project_commands::effect(session, map, EffectKind::Tilemap).unwrap();
+            assert_eq!(context["grid"]["id"], grid);
+            assert_eq!(context["brush"], "paint");
+            // A stroke of three cells undoes as one step.
+            session.begin_edit_group();
+            for cell in [[0, 0], [1, 0], [1, 1]] {
+                assert!(session.paint_tiles(map, &[cell], false).unwrap());
+            }
+            session.end_edit_group();
+            assert!(!session.paint_tiles(map, &[[1, 1]], false).unwrap());
+            assert_eq!(session.project().effects.tilemaps[&map].tiles.len(), 3);
+            session.undo().unwrap();
+            assert!(session.project().effects.tilemaps[&map].tiles.is_empty());
+            session.redo().unwrap();
+            assert!(session.paint_tiles(map, &[[0, 0]], true).unwrap());
+            assert_eq!(session.project().effects.tilemaps[&map].tiles.len(), 2);
+        }
+        panels.refresh(engine);
+        tool_event(
+            TILEMAP_RENDERER_TOOL,
+            "section",
+            format!("order_in_layer/{map}"),
+            json!(3),
+        );
+        assert!(panels.apply(engine));
+        assert_eq!(
+            project(engine).effects.tilemap_renderers[&map].order_in_layer,
+            3
+        );
+        // Removing the Tilemap removes its renderer and the brush.
+        tool_event(
+            TILEMAP_TOOL,
+            "section",
+            format!("remove/{map}"),
+            Value::Null,
+        );
+        assert!(panels.apply(engine));
+        let current = project(engine);
+        assert!(!current.effects.has(map, EffectKind::TilemapRenderer));
+        assert!(engine
+            .services()
+            .get::<ProjectSession>()
+            .unwrap()
+            .tile_brush()
+            .is_none());
+        // Video Player on the quad's material.
+        select(engine, screen);
+        run("Video Player");
+        assert!(panels.apply(engine));
+        panels.refresh(engine);
+        tool_event(
+            VIDEO_PLAYER_TOOL,
+            "section",
+            format!("clip/{screen}"),
+            json!("Video/intro.avi"),
+        );
+        assert!(panels.apply(engine));
+        assert_eq!(panels.status, None);
+        let context = crate::project_commands::effect(
+            engine.services().get::<ProjectSession>().unwrap(),
+            screen,
+            EffectKind::Video,
+        )
+        .unwrap();
+        assert_eq!(context["clip_info"]["frames"], 2);
+        assert_eq!(context["has_mesh"], true);
+        assert!(context["images"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("Video/intro.avi")));
+        // A timeline that shows the quad from 0.5 s and signals at 0.25 s.
+        select(engine, director);
+        run("Playable Director");
+        assert!(panels.apply(engine));
+        panels.refresh(engine);
+        let label = format!(
+            "{} ({screen})",
+            project(engine)
+                .scene
+                .nodes
+                .iter()
+                .find(|node| node.id == screen)
+                .unwrap()
+                .name
+        );
+        for (action, value) in [
+            (format!("track_add.activation/{director}"), Value::Null),
+            (format!("track_target.0/{director}"), json!(label)),
+            (format!("clip_add.0/{director}"), Value::Null),
+            (format!("clip_start.0.0/{director}"), json!(0.5)),
+            (format!("track_add.signal/{director}"), Value::Null),
+            (format!("clip_add.1/{director}"), Value::Null),
+            (format!("clip_start.1.0/{director}"), json!(0.25)),
+        ] {
+            tool_event(DIRECTOR_TOOL, "section", action, value);
+            assert!(panels.apply(engine));
+            assert_eq!(panels.status, None);
+            panels.refresh(engine);
+        }
+        let timeline = project(engine).effects.directors[&director].clone();
+        assert_eq!(timeline.tracks.len(), 2);
+        assert_eq!(timeline.tracks[0].target, Some(screen));
+        assert_eq!(timeline.duration(), 1.5);
+        // UI Document with a starter document.
+        select(engine, hud);
+        run("UI Document");
+        assert!(panels.apply(engine));
+        panels.refresh(engine);
+        tool_event(
+            UI_DOCUMENT_TOOL,
+            "section",
+            format!("create/{hud}"),
+            Value::Null,
+        );
+        assert!(panels.apply(engine));
+        assert_eq!(panels.status, None);
+        let document = project(engine).effects.ui_documents[&hud].source.clone();
+        assert_eq!(document, "UI/Document.uxml");
+        let source = std::fs::read_to_string(root.join(&document)).unwrap();
+        let tree = axiom_game::ui_document::UiTree::parse(&source, |sheet| {
+            std::fs::read_to_string(root.join("UI").join(sheet)).ok()
+        })
+        .unwrap();
+        assert!(tree.find("start").is_some());
+        // The game plays all of it.
+        let mut game = project(engine).start_game(&root).unwrap();
+        game.advance(0.3).unwrap();
+        let playing = game.game();
+        assert!(playing.video_playback(screen).unwrap().playing);
+        assert!(playing.director_playback(director).unwrap().playing);
+        assert!(
+            !playing.render_objects().any(|object| object.node == screen),
+            "hidden before its activation clip"
+        );
+        for _ in 0..4 {
+            game.advance(0.1).unwrap();
+        }
+        let time = game.game().director_playback(director).unwrap().time;
+        assert!(
+            game.game()
+                .render_objects()
+                .any(|object| object.node == screen),
+            "shown during its clip (timeline at {time} s)"
+        );
+        game.click_ui_document(hud, "start", None);
+        game.advance(0.1).unwrap();
+        game.shutdown().unwrap();
         let _ = std::fs::remove_dir_all(&root);
     }
 

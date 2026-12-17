@@ -362,6 +362,29 @@ impl SceneAnimators {
         Ok(())
     }
 
+    /// Pose the Animator on `root` (or the one whose hierarchy holds it)
+    /// with clip `name` at `time` seconds, paused (Timeline Animation
+    /// tracks). False for an unknown object or clip.
+    pub fn drive(&mut self, node: u32, name: &str, time: f32) -> bool {
+        let Some(owner) = self.owner(node) else {
+            return false;
+        };
+        let animator = &mut self.animators[owner];
+        let Some(index) = animator.clips.iter().position(|clip| clip.name() == name) else {
+            return false;
+        };
+        let duration = animator.clips[index].duration();
+        animator.current = Some(index);
+        animator.clock.playing = false;
+        animator.clock.time = if time.is_finite() {
+            time.clamp(0.0, duration)
+        } else {
+            0.0
+        };
+        animator.evaluate();
+        true
+    }
+
     /// Jump the Animator on `root` to `time` seconds of its clip.
     pub fn seek(&mut self, root: u32, time: f32) {
         if let Some(animator) = self

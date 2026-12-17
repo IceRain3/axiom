@@ -85,6 +85,11 @@ members = [
     "character_controller",
     "wheel_collider",
     "cloth",
+    "tilemap",
+    "tilemap_renderer",
+    "video_player",
+    "playable_director",
+    "ui_document",
 ]
 resolver = "2"
 

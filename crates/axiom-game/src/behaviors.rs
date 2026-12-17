@@ -174,12 +174,15 @@ pub enum CallArgument {
     Value(f32),
     /// A joined or left player (a map: index, id, device).
     Player(crate::players::PlayerView),
+    /// A name: a timeline signal or a clicked UI element.
+    Text(String),
 }
 
 fn argument(argument: &CallArgument) -> Dynamic {
     match argument {
         CallArgument::Event(event) => Dynamic::from(event_map(event)),
         CallArgument::Value(value) => Dynamic::from(*value),
+        CallArgument::Text(text) => Dynamic::from(ImmutableString::from(text.as_str())),
         CallArgument::Player(player) => {
             let mut map = Map::new();
             map.insert(
@@ -209,6 +212,9 @@ pub struct ScriptEvents<'a> {
     /// Character Controllers and Wheel Colliders (`ctx.is_grounded`,
     /// `ctx.rpm`…).
     pub physics: Option<&'a crate::physics_runtime::PhysicsRuntime>,
+    /// Video Players, Playable Directors and UI Documents
+    /// (`ctx.video_time`, `ctx.timeline_time`, `ctx.ui_text`…).
+    pub media: Option<&'a crate::media::MediaRuntime>,
 }
 
 /// Where a script sends its NavMesh Agent (`ctx.destination`).
@@ -376,6 +382,10 @@ pub(crate) struct Behaviors {
     destinations: Vec<(u32, Destination)>,
     /// `ctx.move`, `ctx.add_force`, wheel inputs… of the last step.
     physics: Vec<(u32, crate::physics_runtime::PhysicsRequest)>,
+    /// Video and timeline requests of this step.
+    media: Vec<(u32, crate::media::MediaRequest)>,
+    /// UI Document changes of this step.
+    documents: Vec<(u32, crate::media::DocumentEdit)>,
 }
 
 /// Most touching pairs tracked for scripts.
@@ -433,6 +443,8 @@ impl Behaviors {
             join_requests: Vec::new(),
             destinations: Vec::new(),
             physics: Vec::new(),
+            media: Vec::new(),
+            documents: Vec::new(),
         })
     }
 
@@ -450,6 +462,14 @@ impl Behaviors {
 
     /// Physics requests of the last step (Character Controller moves,
     /// forces, wheel inputs).
+    pub(crate) fn take_media(&mut self) -> Vec<(u32, crate::media::MediaRequest)> {
+        std::mem::take(&mut self.media)
+    }
+
+    pub(crate) fn take_documents(&mut self) -> Vec<(u32, crate::media::DocumentEdit)> {
+        std::mem::take(&mut self.documents)
+    }
+
     pub(crate) fn take_physics(&mut self) -> Vec<(u32, crate::physics_runtime::PhysicsRequest)> {
         std::mem::take(&mut self.physics)
     }
@@ -577,6 +597,7 @@ impl Behaviors {
             ui,
             navigation,
             physics,
+            media,
         } = events;
         self.destinations.clear();
         // Action values and this tick's press/release edges, shared by
@@ -829,6 +850,33 @@ impl Behaviors {
                     Dynamic::from(status.steer_angle as FLOAT),
                 );
             }
+            let video_in = media.and_then(|media| media.video(instance.node));
+            let director_in = media.and_then(|media| media.director(instance.node));
+            let document_in = media.is_some_and(|media| media.document(instance.node).is_some());
+            for (clock, prefix) in [(video_in, "video"), (director_in, "timeline")] {
+                if let Some(clock) = clock {
+                    ctx.insert(
+                        format!("{prefix}_time").into(),
+                        Dynamic::from(clock.time as FLOAT),
+                    );
+                    ctx.insert(
+                        format!("{prefix}_length").into(),
+                        Dynamic::from(clock.length as FLOAT),
+                    );
+                    ctx.insert(
+                        format!("{prefix}_playing").into(),
+                        Dynamic::from(clock.playing),
+                    );
+                    for action in ["play", "pause", "stop"] {
+                        ctx.insert(format!("{action}_{prefix}").into(), Dynamic::from(false));
+                    }
+                }
+            }
+            if document_in {
+                ctx.insert("ui_text".into(), Dynamic::from(Map::new()));
+                ctx.insert("ui_show".into(), Dynamic::from(Map::new()));
+                ctx.insert("ui_value".into(), Dynamic::from(Map::new()));
+            }
             ctx.insert("entered".into(), Dynamic::from(entered.clone()));
             ctx.insert("exited".into(), Dynamic::from(exited.clone()));
             let id = |node: Option<u32>| Dynamic::from(node.map_or(-1, |node| node as INT));
@@ -897,6 +945,67 @@ impl Behaviors {
                     })? as u32,
             };
             let stop_animation = flag("stop_animation")?;
+            {
+                use crate::media::MediaRequest;
+                let mut requests = Vec::new();
+                if video_in.is_some() {
+                    for (key, request) in [
+                        ("stop_video", MediaRequest::StopVideo),
+                        ("pause_video", MediaRequest::PauseVideo),
+                        ("play_video", MediaRequest::PlayVideo),
+                    ] {
+                        if flag(key)? {
+                            requests.push(request);
+                        }
+                    }
+                }
+                if director_in.is_some() {
+                    for (key, request) in [
+                        ("stop_timeline", MediaRequest::StopTimeline),
+                        ("pause_timeline", MediaRequest::PauseTimeline),
+                        ("play_timeline", MediaRequest::PlayTimeline),
+                    ] {
+                        if flag(key)? {
+                            requests.push(request);
+                        }
+                    }
+                }
+                for request in requests {
+                    if self.media.len() < MAX_SOUND_REQUESTS {
+                        self.media.push((instance.node, request));
+                    }
+                }
+                if document_in {
+                    let texts = ui_map(&ctx, "ui_text", |value| {
+                        let text = value.clone().into_string().ok().or_else(|| {
+                            (value.is_int() || value.is_float() || value.is_bool())
+                                .then(|| value.to_string())
+                        })?;
+                        Some(text.chars().take(1024).collect::<String>())
+                    })?;
+                    let shown = ui_map(&ctx, "ui_show", |value| value.clone().try_cast::<bool>())?;
+                    let values = ui_map(&ctx, "ui_value", |value| {
+                        let value = value
+                            .as_float()
+                            .ok()
+                            .or_else(|| value.as_int().ok().map(|v| v as FLOAT))
+                            .or_else(|| {
+                                value.as_bool().ok().map(|on| if on { 1.0 } else { 0.0 })
+                            })?;
+                        value.is_finite().then_some(value.clamp(-1e9, 1e9))
+                    })?;
+                    if !texts.is_empty() || !shown.is_empty() || !values.is_empty() {
+                        self.documents.push((
+                            instance.node,
+                            crate::media::DocumentEdit {
+                                texts,
+                                shown,
+                                values,
+                            },
+                        ));
+                    }
+                }
+            }
             match ctx
                 .get("join_player")
                 .map(|value| value.clone().try_cast::<INT>())
@@ -1098,6 +1207,31 @@ fn call(engine: &Engine, instance: &Instance, name: &str, args: impl FuncArgs) -
                 instance.path, instance.node
             ))
         })
+}
+
+/// Entries of a `ctx.ui_text` / `ctx.ui_show` map (element name to value).
+fn ui_map<T>(
+    ctx: &Map,
+    key: &str,
+    read: impl Fn(&Dynamic) -> Option<T>,
+) -> Result<Vec<(String, T)>> {
+    let Some(value) = ctx.get(key) else {
+        return Ok(Vec::new());
+    };
+    let map = value
+        .clone()
+        .try_cast::<Map>()
+        .ok_or_else(|| Error(format!("script {key} must be a map of element names")))?;
+    if map.len() > crate::media::MAX_UI_OVERRIDES {
+        return Err(Error(format!("script {key} has too many elements")));
+    }
+    map.iter()
+        .map(|(name, value)| {
+            read(value)
+                .map(|value| (name.to_string(), value))
+                .ok_or_else(|| Error(format!("script {key}.{name} has the wrong type")))
+        })
+        .collect()
 }
 
 fn number(ctx: &Map, key: &str) -> Result<f32> {

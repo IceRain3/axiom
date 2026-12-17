@@ -5,6 +5,7 @@ pub mod builtin;
 pub mod catalog;
 mod import;
 pub mod surfaces;
+pub mod video;
 
 #[cfg(feature = "fbx-import")]
 pub mod fbx_import;
@@ -51,7 +52,7 @@ impl Vertex {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Mesh {
     pub vertices: Vec<Vertex>,
     pub indices: Vec<u32>,
@@ -91,7 +92,7 @@ impl Mesh {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Texture {
     pub width: u32,
     pub height: u32,

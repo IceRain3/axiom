@@ -90,6 +90,15 @@ pub struct ProjectSession {
     skin_cache: std::sync::Mutex<std::collections::HashMap<String, bool>>,
     /// The baked navigation floors for a project revision.
     nav_cache: std::sync::Mutex<Option<(u64, std::sync::Arc<axiom_project::NavMesh>)>>,
+    /// The Scene view's tile brush (Tilemap painting).
+    tile_brush: Option<TileBrush>,
+}
+
+/// The Scene view paints (or erases) tiles of this Tilemap with clicks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TileBrush {
+    pub id: u32,
+    pub erase: bool,
 }
 
 type CachedSettings = (
@@ -277,6 +286,7 @@ impl ProjectSession {
             settings_cache: Default::default(),
             skin_cache: Default::default(),
             nav_cache: Default::default(),
+            tile_brush: None,
             particle_restarts: 0,
             profiler: Default::default(),
             build: BuildState::default(),
@@ -482,12 +492,22 @@ impl ProjectSession {
         if ids.is_empty() || ids.len() > 64 {
             return Err(Error(format!("select objects for the {}", kind.title())));
         }
+        use axiom_project::EffectKind;
         let mut candidate = self.project.clone();
         for &id in ids {
             if candidate.effects.has(id, kind) {
                 return Err(Error(format!("the object already has a {}", kind.title())));
             }
             candidate = candidate.stage_effect(id, kind, Some(None))?;
+            // A Tilemap and its Tilemap Renderer come together.
+            let partner = match kind {
+                EffectKind::Tilemap => Some(EffectKind::TilemapRenderer),
+                EffectKind::TilemapRenderer => Some(EffectKind::Tilemap),
+                _ => None,
+            };
+            if let Some(partner) = partner.filter(|partner| !candidate.effects.has(id, *partner)) {
+                candidate = candidate.stage_effect(id, partner, Some(None))?;
+            }
             if kind == axiom_project::EffectKind::Terrain {
                 if candidate.scene.nodes.iter().any(|node| {
                     node.id == id
@@ -512,9 +532,121 @@ impl ProjectSession {
         self.publish(candidate, content)
     }
 
+    /// The Scene view's tile brush.
+    pub fn tile_brush(&self) -> Option<TileBrush> {
+        self.tile_brush
+            .filter(|brush| self.project.effects.tilemaps.contains_key(&brush.id))
+    }
+
+    /// Turn the Scene view's tile brush on for a Tilemap (painting its
+    /// brush tile, or erasing) or off.
+    pub fn set_tile_brush(&mut self, brush: Option<TileBrush>) -> Result<()> {
+        if let Some(brush) = brush {
+            if !self.project.effects.tilemaps.contains_key(&brush.id) {
+                return Err(Error("the object has no Tilemap".into()));
+            }
+        }
+        self.tile_brush = brush;
+        Ok(())
+    }
+
+    /// Paint (the Tilemap's brush tile) or erase cells of a Tilemap; a
+    /// stroke in an edit group undoes as one step. Returns whether a cell
+    /// changed.
+    pub fn paint_tiles(&mut self, id: u32, cells: &[[i32; 2]], erase: bool) -> Result<bool> {
+        let mut tilemap = self
+            .project
+            .effects
+            .tilemaps
+            .get(&id)
+            .cloned()
+            .ok_or_else(|| Error("the object has no Tilemap".into()))?;
+        if cells.len() > 4096 {
+            return Err(Error("at most 4096 cells per stroke".into()));
+        }
+        if !erase && tilemap.brush as usize >= tilemap.palette.len() {
+            return Err(Error("add a tile to the palette first".into()));
+        }
+        let tile = (!erase).then_some(tilemap.brush);
+        let mut changed = false;
+        for &[x, y] in cells {
+            if x.abs() > 100_000 || y.abs() > 100_000 {
+                return Err(Error("cell out of range".into()));
+            }
+            changed |= tilemap.paint(x, y, tile);
+        }
+        if !changed {
+            return Ok(false);
+        }
+        let settings = serde_json::to_value(&tilemap).map_err(|e| Error(e.to_string()))?;
+        let candidate = self.project.stage_effect(
+            id,
+            axiom_project::EffectKind::Tilemap,
+            Some(Some(settings)),
+        )?;
+        self.publish(candidate, false)?;
+        Ok(true)
+    }
+
+    /// Write a starter UI Toolkit document (`UI/<name>.uxml` and its
+    /// `.uss`) and point the UI Document on `id` at it. Returns the path.
+    pub fn create_ui_document(&mut self, id: u32) -> Result<String> {
+        if !self.project.effects.ui_documents.contains_key(&id) {
+            return Err(Error("the object has no UI Document".into()));
+        }
+        let folder = self.root.join("UI");
+        std::fs::create_dir_all(&folder).map_err(|e| Error(e.to_string()))?;
+        let mut index = 1;
+        let name = loop {
+            let name = if index == 1 {
+                "Document".to_owned()
+            } else {
+                format!("Document{index}")
+            };
+            if !folder.join(format!("{name}.uxml")).exists()
+                && !folder.join(format!("{name}.uss")).exists()
+            {
+                break name;
+            }
+            index += 1;
+            if index > 999 {
+                return Err(Error("too many UI documents".into()));
+            }
+        };
+        let uxml = format!(
+            "<ui:UXML xmlns:ui=\"UnityEngine.UIElements\">\n    <Style src=\"{name}.uss\" />\n    <ui:VisualElement name=\"panel\" class=\"panel\">\n        <ui:Label name=\"title\" text=\"Axiom\" class=\"title\" />\n        <ui:Label name=\"score\" text=\"0\" />\n        <ui:ProgressBar name=\"health\" title=\"HP\" value=\"100\" high-value=\"100\" />\n        <ui:Button name=\"start\" text=\"Start\" />\n        <ui:Toggle name=\"sound\" label=\"Sound\" value=\"true\" />\n    </ui:VisualElement>\n</ui:UXML>\n"
+        );
+        let uss = ".panel {\n    position: absolute;\n    left: 20px;\n    top: 20px;\n    width: 260px;\n    padding: 12px;\n    background-color: rgba(20, 24, 32, 0.8);\n    border-radius: 6px;\n}\n\n.title {\n    font-size: 28px;\n    color: #ffffff;\n}\n\nLabel {\n    color: #e0e6f0;\n    font-size: 18px;\n}\n\nButton {\n    height: 36px;\n    font-size: 18px;\n}\n\nButton:hover {\n    background-color: #4a78c8;\n}\n\nToggle {\n    color: #e0e6f0;\n}\n";
+        std::fs::write(folder.join(format!("{name}.uxml")), uxml)
+            .map_err(|e| Error(e.to_string()))?;
+        std::fs::write(folder.join(format!("{name}.uss")), uss)
+            .map_err(|e| Error(e.to_string()))?;
+        self.files_changed();
+        let path = format!("UI/{name}.uxml");
+        let mut settings = self.project.effects.ui_documents[&id].clone();
+        settings.source = path.clone();
+        let settings = serde_json::to_value(&settings).map_err(|e| Error(e.to_string()))?;
+        self.set_effect(id, axiom_project::EffectKind::UiDocument, settings)?;
+        Ok(path)
+    }
+
     /// Remove an object's effect component.
     pub fn remove_effect(&mut self, id: u32, kind: axiom_project::EffectKind) -> Result<()> {
         let mut candidate = self.project.stage_effect(id, kind, None)?;
+        // The Tilemap Renderer has nothing to draw without its Tilemap.
+        if kind == axiom_project::EffectKind::Tilemap
+            && candidate
+                .effects
+                .has(id, axiom_project::EffectKind::TilemapRenderer)
+        {
+            candidate =
+                candidate.stage_effect(id, axiom_project::EffectKind::TilemapRenderer, None)?;
+        }
+        if kind == axiom_project::EffectKind::Tilemap
+            && self.tile_brush.is_some_and(|brush| brush.id == id)
+        {
+            self.tile_brush = None;
+        }
         // Without its Terrain the object no longer has the terrain mesh.
         let content = kind == axiom_project::EffectKind::Terrain;
         if content {
@@ -2466,6 +2598,7 @@ impl ProjectSession {
             settings_cache: Default::default(),
             skin_cache: Default::default(),
             nav_cache: Default::default(),
+            tile_brush: None,
             particle_restarts: self.particle_restarts,
             profiler: std::mem::take(&mut self.profiler),
             // A running build finishes and reports for the new scene.

@@ -1,0 +1,94 @@
+{
+  "role": "tilemap_section",
+  "revision": 1,
+  "description": "Inspector section for the Tilemap component of the selected object (Add Component › Tilemap). ui_panel receives {panel: \"section\", context: <project_session.tilemap result or null>}: {id, kind, settings (null without the component), selection, images, playing, and the kind's extras (see project_session.<kind>)}. ui_event changes settings with project_session.set_effect and removes the component with remove_effect; the provider adds the component with a menu entry in \"Компонент/Tilemap\" (project_session.add_effect). Objects without the component render nothing.",
+  "commands": [
+    {
+      "name": "ui_panel",
+      "access": "read"
+    },
+    {
+      "name": "ui_event",
+      "access": "write"
+    }
+  ],
+  "tests": [
+    {
+      "name": "renders a sample context",
+      "steps": [
+        {
+          "command": "ui_panel",
+          "input": {
+            "panel": "section",
+            "context": {
+              "generation": 1,
+              "revision": 2,
+              "id": 2,
+              "kind": "tilemap",
+              "settings": {
+                "palette": [],
+                "tiles": [],
+                "color": [
+                  1.0,
+                  1.0,
+                  1.0,
+                  1.0
+                ],
+                "anchor": [
+                  0.5,
+                  0.5
+                ],
+                "brush": 0
+              },
+              "selection": [
+                2
+              ],
+              "playing": false,
+              "objects": [
+                {
+                  "id": 2,
+                  "name": "Object"
+                }
+              ],
+              "images": [],
+              "grid": null,
+              "brush": null,
+              "has_renderer": true,
+              "clip_info": null,
+              "has_mesh": true,
+              "clips": {},
+              "sources": []
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "renders without context",
+      "steps": [
+        {
+          "command": "ui_panel",
+          "input": {
+            "panel": "section",
+            "context": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "rejects unknown panels",
+      "steps": [
+        {
+          "command": "ui_panel",
+          "input": {
+            "panel": "missing",
+            "context": null
+          },
+          "expect": {
+            "ok": false
+          }
+        }
+      ]
+    }
+  ]
+}

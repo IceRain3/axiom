@@ -4,6 +4,7 @@ pub use crate::gpu::GpuContext;
 mod effects;
 mod environment;
 mod post;
+mod screen;
 mod shadow;
 mod timing;
 
@@ -213,6 +214,8 @@ fn depth_texture(device: &wgpu::Device, [width, height]: [u32; 2]) -> wgpu::Text
 }
 
 struct GpuMesh {
+    /// The base color texture (rewritten in place by video frames).
+    base: (wgpu::Texture, [u32; 2]),
     vertices: wgpu::Buffer,
     indices: wgpu::Buffer,
     material_group: wgpu::BindGroup,
@@ -289,7 +292,8 @@ impl GpuMesh {
         });
         let white = Texture::white();
         let texture = asset.map_or(&white, |asset| &asset.texture);
-        let upload =
+        let mut base = None;
+        let mut upload =
             |texture: &Texture, format: wgpu::TextureFormat| -> Result<wgpu::TextureView> {
                 texture.validate()?;
                 let size = wgpu::Extent3d {
@@ -322,7 +326,11 @@ impl GpuMesh {
                     },
                     size,
                 );
-                Ok(gpu_texture.create_view(&Default::default()))
+                let view = gpu_texture.create_view(&Default::default());
+                if base.is_none() {
+                    base = Some((gpu_texture, [texture.width, texture.height]));
+                }
+                Ok(view)
             };
         let texture_view = upload(texture, wgpu::TextureFormat::Rgba8UnormSrgb)?;
         let neutral = Texture {
@@ -388,7 +396,9 @@ impl GpuMesh {
                 },
             ],
         });
+        let base = base.ok_or_else(|| Error("missing base texture".into()))?;
         Ok(Self {
+            base,
             vertices,
             indices,
             material_group,
@@ -635,6 +645,7 @@ pub struct Renderer3d {
     extension_specs: Vec<ExtensionSpec>,
     extensions: Vec<Box<ExtensionEncoder>>,
     effect_gpu: effects::EffectRenderer,
+    screen: screen::ScreenRenderer,
     effect_frame: EffectFrame,
 }
 
@@ -818,6 +829,7 @@ impl Renderer3d {
         let depth = depth(&gpu);
         let timer = GpuTimer::new(&gpu.device, &gpu.queue);
         let effect_gpu = effects::EffectRenderer::new(&gpu.device, &gpu.queue);
+        let screen = screen::ScreenRenderer::new(&gpu.device);
         Ok(Self {
             gpu,
             depth,
@@ -847,6 +859,7 @@ impl Renderer3d {
             extension_specs: Vec::new(),
             extensions: Vec::new(),
             effect_gpu,
+            screen,
             effect_frame: EffectFrame::default(),
         })
     }
@@ -862,6 +875,12 @@ impl Renderer3d {
     pub fn upload_effect_texture(&mut self, texture: &Texture) -> Result<u32> {
         self.effect_gpu
             .upload_texture(&self.gpu.device, &self.gpu.queue, texture)
+    }
+
+    /// Replace an effect texture's image (each video frame).
+    pub fn replace_effect_texture(&mut self, handle: u32, texture: &Texture) -> Result<()> {
+        self.effect_gpu
+            .replace_texture(&self.gpu.device, &self.gpu.queue, handle, texture)
     }
 
     pub fn unload_effect_texture(&mut self, handle: u32) -> Result<()> {
@@ -1144,6 +1163,40 @@ impl Renderer3d {
         *mesh = replacement;
         self.surface_pipelines.remove(&handle);
         Ok(())
+    }
+
+    /// Write a new base color image into a mesh's texture when it has the
+    /// same size (video frames). Returns false (nothing written) when the
+    /// size differs: replace the asset instead.
+    pub fn update_base_texture(&mut self, handle: u32, texture: &Texture) -> Result<bool> {
+        texture.validate()?;
+        let mesh = self
+            .meshes
+            .get_mut(handle)
+            .ok_or_else(|| Error("unknown GPU mesh handle".into()))?;
+        if mesh.base.1 != [texture.width, texture.height] {
+            return Ok(false);
+        }
+        self.gpu.queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &mesh.base.0,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            &texture.rgba,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(texture.width * 4),
+                rows_per_image: Some(texture.height),
+            },
+            wgpu::Extent3d {
+                width: texture.width,
+                height: texture.height,
+                depth_or_array_layers: 1,
+            },
+        );
+        Ok(true)
     }
 
     /// Replace vertex contents without replacing indices, material or handle.
@@ -1618,6 +1671,16 @@ impl Renderer3d {
                     extension_passes += 1;
                 }
                 FramePass::Overlay => {
+                    effect_draw_calls += self.screen.encode(
+                        &self.gpu.device,
+                        &self.gpu.queue,
+                        &mut encoder,
+                        view,
+                        self.gpu.config.format,
+                        viewport,
+                        &self.effect_frame.screen,
+                        &self.effect_gpu,
+                    );
                     if let Some(overlay) = overlay.take() {
                         overlay(&self.gpu.device, &self.gpu.queue, &mut encoder, view);
                     }
@@ -1878,6 +1941,46 @@ mod tests {
         renderer.step_visual_effects(0.016, &[]).unwrap();
         assert_eq!(renderer.visual_effect_usage(), (0, 0));
         assert!(renderer.step_visual_effects(f32::NAN, &[]).is_err());
+        // Screen-space UI: a pure red quad over the corner, after tone
+        // mapping (exactly red), clipped to its scissor.
+        renderer.effects_mut().clear();
+        let corner_quad = |x: f32, y: f32, size: f32| {
+            let v = |px: f32, py: f32| crate::effects::ScreenVertex {
+                position: [px, py],
+                uv: [0.0, 0.0],
+                color: [1.0, 0.0, 0.0, 1.0],
+            };
+            vec![
+                v(x, y),
+                v(x + size, y),
+                v(x + size, y + size),
+                v(x, y),
+                v(x + size, y + size),
+                v(x, y + size),
+            ]
+        };
+        renderer
+            .effects_mut()
+            .screen
+            .push(crate::effects::ScreenBatch {
+                texture: None,
+                clip: None,
+                vertices: corner_quad(0.0, 0.0, 10.0),
+            });
+        renderer
+            .effects_mut()
+            .screen
+            .push(crate::effects::ScreenBatch {
+                texture: None,
+                clip: Some([0, 0, 1, 1]),
+                vertices: corner_quad(20.0, 20.0, 30.0),
+            });
+        let [middle, red] = draw(&mut renderer);
+        assert_eq!(middle, plain);
+        assert!(red[0] > 250 && red[1] < 5 && red[2] < 5, "{red:?}");
+        renderer.effects_mut().screen[0].vertices[0].position[0] = f32::NAN;
+        assert!(renderer.render_to(&mut None, [8, 8], &[], &camera).is_err());
+        renderer.effects_mut().clear();
     }
 
     #[test]

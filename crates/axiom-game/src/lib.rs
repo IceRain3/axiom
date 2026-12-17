@@ -11,6 +11,7 @@ pub mod constraints;
 pub mod desktop;
 pub mod effects;
 pub mod events;
+pub mod media;
 pub mod meshes;
 pub mod native;
 pub mod navigation;
@@ -25,6 +26,11 @@ mod session;
 #[cfg(feature = "render")]
 pub mod skinning;
 pub mod ui;
+pub mod ui_document;
+#[cfg(feature = "render")]
+pub mod ui_render;
+#[cfg(feature = "render")]
+pub mod video_render;
 use behaviors::{Behaviors, ScriptSource};
 use script::{Event, Program, Script};
 
@@ -280,6 +286,7 @@ pub struct GameSetup<'a> {
     /// Objects given bodies during setup.
     created_bodies: &'a mut BTreeSet<u32>,
     physics: &'a mut Option<physics_runtime::PhysicsRuntime>,
+    media: &'a mut Option<media::MediaRuntime>,
 }
 
 /// Triangles of a Mesh or Terrain collider in world space.
@@ -354,6 +361,19 @@ impl GameSetup<'_> {
             self.body_frames
                 .insert(node, (center - translation, rotation));
         }
+        Ok(())
+    }
+
+    /// Install Video Players, Playable Directors and UI Documents;
+    /// `lengths` are the video clips' durations by path.
+    pub fn set_media(
+        &mut self,
+        components: &effects::EffectComponents,
+        lengths: &BTreeMap<String, f32>,
+    ) -> Result<()> {
+        components.validate(|id| self.entities.contains_key(&id))?;
+        let media = media::MediaRuntime::new(components, lengths);
+        *self.media = (!media.is_empty()).then_some(media);
         Ok(())
     }
 
@@ -697,6 +717,8 @@ pub struct Game {
     physics: Option<physics_runtime::PhysicsRuntime>,
     /// Static bodies placed by the runtime (character capsules).
     self_driven: BTreeSet<u32>,
+    /// Video Players, Playable Directors and UI Documents.
+    media: Option<media::MediaRuntime>,
 }
 
 impl Game {
@@ -864,6 +886,7 @@ impl Game {
         let mut body_frames = BTreeMap::new();
         let mut created_bodies = BTreeSet::new();
         let mut physics = None;
+        let mut media = None;
         configure(&mut GameSetup {
             world: &mut world,
             entities: &entities,
@@ -886,6 +909,7 @@ impl Game {
             body_frames: &mut body_frames,
             created_bodies: &mut created_bodies,
             physics: &mut physics,
+            media: &mut media,
         })?;
         // Mesh colliders whose triangles were not given (rule checks without
         // assets) stay without a body.
@@ -971,6 +995,7 @@ impl Game {
             posed: vec![None; objects_len],
             physics,
             self_driven,
+            media,
         };
         game.refresh_animated();
         Ok(game)
@@ -1224,6 +1249,9 @@ impl Game {
         if let Some(physics) = &mut self.physics {
             physics.reset();
         }
+        if let Some(media) = &mut self.media {
+            media.reset();
+        }
         self.posed.fill(None);
         self.reset_epoch = next_epoch;
         self.event_baseline = 0;
@@ -1324,7 +1352,8 @@ impl Game {
             body.velocity[2] = direction.y;
         }
         self.step_ui();
-        let mut calls = self.step_events(input)?;
+        let mut calls = self.step_media();
+        calls.extend(self.step_events(input)?);
         if let Some(input) = input {
             calls.extend(self.step_players(input)?);
         }
@@ -1351,8 +1380,17 @@ impl Game {
                     ui: self.ui.as_ref().map(|_| &self.ui_layout),
                     navigation: self.navigation.as_ref(),
                     physics: self.physics.as_ref(),
+                    media: self.media.as_ref(),
                 },
             )?;
+            if let Some(media) = &mut self.media {
+                for (node, request) in behaviors.take_media() {
+                    media.apply(node, request);
+                }
+                for (node, edit) in behaviors.take_documents() {
+                    media.edit_document(node, edit);
+                }
+            }
             for device in behaviors.take_joins() {
                 self.players.request_join(device);
             }
@@ -1394,6 +1432,87 @@ impl Game {
             contacts.sample(&self.world)?;
         }
         Ok(())
+    }
+
+    /// Advance videos and timelines: Animation tracks pose their objects,
+    /// Audio tracks queue sounds; returns signal and click calls.
+    fn step_media(&mut self) -> Vec<behaviors::ScriptCall> {
+        let Some(media) = &mut self.media else {
+            return Vec::new();
+        };
+        media.step(FIXED_DT as f32);
+        let mut posed = false;
+        for (node, clip, time) in media.poses() {
+            posed |= self.animators.drive(*node, clip, *time);
+        }
+        let sounds = media.take_sounds();
+        if !sounds.is_empty() {
+            if let Ok(mut queue) = self.event_sounds.lock() {
+                queue.extend(sounds);
+            }
+        }
+        let calls = media.take_calls();
+        if posed {
+            self.refresh_animated();
+        }
+        calls
+    }
+
+    /// Playback of the Video Player on `node`.
+    pub fn video_playback(&self, node: u32) -> Option<media::Playback> {
+        self.media.as_ref()?.video(node)
+    }
+
+    /// Playback of the Playable Director on `node`.
+    pub fn director_playback(&self, node: u32) -> Option<media::Playback> {
+        self.media.as_ref()?.director(node)
+    }
+
+    /// Script changes to the UI Document on `node`.
+    pub fn ui_document(&self, node: u32) -> Option<&media::DocumentState> {
+        self.media.as_ref()?.document(node)
+    }
+
+    /// A click on an element of the UI Document on `node` (the host lays
+    /// documents out and hit-tests): calls `on_click(ctx, name)`.
+    pub fn click_ui_document(&mut self, node: u32, element: &str, toggle: Option<bool>) {
+        if let Some(media) = &mut self.media {
+            media.click(node, element, toggle);
+        }
+    }
+
+    /// A video or timeline request from the host or an agent.
+    pub fn media_request(&mut self, node: u32, request: media::MediaRequest) {
+        if let Some(media) = &mut self.media {
+            media.apply(node, request);
+        }
+    }
+
+    /// Objects hidden now (by Activation tracks), with their children.
+    fn timeline_hidden(&self) -> BTreeSet<usize> {
+        let Some(hidden) = self.media.as_ref().map(media::MediaRuntime::hidden) else {
+            return BTreeSet::new();
+        };
+        if hidden.is_empty() {
+            return BTreeSet::new();
+        }
+        (0..self.objects.len())
+            .filter(|&index| {
+                let mut current = Some(index);
+                let mut steps = 0;
+                while let Some(slot) = current {
+                    if hidden.contains(&self.objects[slot].node) {
+                        return true;
+                    }
+                    steps += 1;
+                    if steps > 64 {
+                        break;
+                    }
+                    current = self.objects[slot].parent;
+                }
+                false
+            })
+            .collect()
     }
 
     /// Script physics requests, Constant Forces, Wheel Colliders and
@@ -2019,12 +2138,10 @@ impl Game {
             .column::<Body3d>(BODY_COMPONENT)
             .expect("initialized physics");
         let worlds = self.world_matrices();
-        let authored = self
-            .objects
-            .iter()
-            .zip(worlds)
-            .filter_map(move |(object, matrix)| {
-                if self.world.get(object.entity).is_err() {
+        let hidden = self.timeline_hidden();
+        let authored = self.objects.iter().zip(worlds).enumerate().filter_map(
+            move |(index, (object, matrix))| {
+                if self.world.get(object.entity).is_err() || hidden.contains(&index) {
                     return None;
                 }
                 let body = bodies.get(object.entity);
@@ -2067,7 +2184,8 @@ impl Game {
                     matrix,
                     tint,
                 })
-            });
+            },
+        );
         let spawned = self
             .world
             .components()
@@ -2846,6 +2964,100 @@ mod tests {
         );
         assert!(run("fn update(ctx) { ctx.emit_particles = 5000; ctx }").is_err());
         assert!(run("fn update(ctx) { ctx.emit_particles = \"x\"; ctx }").is_err());
+    }
+
+    #[test]
+    fn scripts_drive_videos_timelines_and_ui_documents() {
+        use effects::{
+            DirectorSettings, EffectComponents, TimelineClip, TimelineTrack, TrackKind,
+            UiDocumentSettings, VideoSettings,
+        };
+        let scene = Scene::new(Document {
+            version: 1,
+            nodes: vec![Node {
+                id: 1,
+                name: "Show".into(),
+                parent: None,
+                transform: Transform::default(),
+                asset: None,
+            }],
+        })
+        .unwrap();
+        let rules = Rules::physics_only(Vec::new());
+        let mut components = EffectComponents::default();
+        components.video_players.insert(
+            1,
+            VideoSettings {
+                clip: "Video/a.avi".into(),
+                play_on_awake: false,
+                ..Default::default()
+            },
+        );
+        components.directors.insert(
+            1,
+            DirectorSettings {
+                tracks: vec![TimelineTrack {
+                    kind: TrackKind::Signal,
+                    clips: vec![TimelineClip {
+                        start: 0.0,
+                        duration: 0.0,
+                        name: "go".into(),
+                    }],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+        );
+        components
+            .ui_documents
+            .insert(1, UiDocumentSettings::default());
+        let lengths = BTreeMap::from([("Video/a.avi".to_owned(), 2.0)]);
+        let run = |source: &str| {
+            let script = ScriptSource {
+                node: 1,
+                path: "Scripts/show.rhai".into(),
+                source: source.into(),
+            };
+            Game::with_setup(&scene, &rules, |setup| {
+                setup.set_media(&components, &lengths)?;
+                setup.set_behaviors(std::slice::from_ref(&script))
+            })
+        };
+        let mut game = run(r#"
+            fn on_signal(ctx, name) { ctx.state.signal = name; ctx.play_video = true; ctx }
+            fn on_click(ctx, name) { ctx.ui_text = #{ title: "clicked " + name }; ctx }
+            fn update(ctx) {
+                ctx.ui_value = #{ hp: 25, sound: true };
+                ctx.ui_show = #{ menu: ctx.video_playing };
+                if ctx.timeline_time > 0.05 { ctx.pause_timeline = true; }
+                ctx
+            }"#)
+        .unwrap();
+        assert!(!game.video_playback(1).unwrap().playing);
+        game.step(Input::default()).unwrap();
+        assert!(
+            game.video_playback(1).unwrap().playing,
+            "the signal started it"
+        );
+        game.click_ui_document(1, "start", None);
+        for _ in 0..10 {
+            game.step(Input::default()).unwrap();
+        }
+        let document = game.ui_document(1).unwrap();
+        assert_eq!(document.texts["title"], "clicked start");
+        assert_eq!(document.values["hp"], 25.0);
+        assert_eq!(document.values["sound"], 1.0);
+        assert!(document.shown["menu"]);
+        assert!(!game.director_playback(1).unwrap().playing);
+        // Wrong types are script errors.
+        let mut bad = run("fn update(ctx) { ctx.ui_text = 5; ctx }").unwrap();
+        assert!(bad.step(Input::default()).is_err());
+        let mut bad = run("fn update(ctx) { ctx.play_video = 1; ctx }").unwrap();
+        assert!(bad.step(Input::default()).is_err());
+        // Reset rewinds and restarts.
+        game.reset().unwrap();
+        assert!(game.ui_document(1).unwrap().texts.is_empty());
+        assert!(game.director_playback(1).unwrap().playing);
     }
 
     #[test]

@@ -273,6 +273,20 @@ impl GameRuntime {
         }
     }
 
+    /// A click on a UI Document element (see [`Game::click_ui_document`]).
+    pub fn click_ui_document(&mut self, node: u32, element: &str, toggle: Option<bool>) {
+        if let Some(game) = self.app.engine_mut().services_mut().get_mut::<Game>() {
+            game.click_ui_document(node, element, toggle);
+        }
+    }
+
+    /// A video or timeline request (see [`Game::media_request`]).
+    pub fn media_request(&mut self, node: u32, request: crate::media::MediaRequest) {
+        if let Some(game) = self.app.engine_mut().services_mut().get_mut::<Game>() {
+            game.media_request(node, request);
+        }
+    }
+
     pub fn state(&self) -> ApplicationState {
         self.app.state()
     }

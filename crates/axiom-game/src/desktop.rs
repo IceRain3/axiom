@@ -42,6 +42,11 @@ struct Batch {
     skin_stamp: Option<(u64, u64)>,
 }
 
+/// The render batch of an object whose material shows a video.
+fn video_key(node: u32) -> String {
+    format!("#video/{node}")
+}
+
 /// Map physical desktop buttons onto the host's normalized input slots.
 /// Different physical buttons use different slots; ActionMap combines slots.
 #[derive(Clone)]
@@ -230,6 +235,8 @@ pub struct DesktopSettings {
     pub effects: crate::effects::EffectComponents,
     /// Mesh Renderer / Skinned Mesh Renderer settings.
     pub meshes: crate::meshes::MeshComponents,
+    /// Parent of each object with a parent (a Tilemap's Grid).
+    pub parents: BTreeMap<u32, u32>,
 }
 
 /// The player window. With a title the window shows only it (a shipped
@@ -274,6 +281,7 @@ impl Default for DesktopSettings {
             particles: BTreeMap::new(),
             effects: Default::default(),
             meshes: Default::default(),
+            parents: BTreeMap::new(),
         }
     }
 }
@@ -347,6 +355,10 @@ pub struct DesktopGame {
     effects: crate::effects::SceneEffects,
     effect_textures: crate::effects::EffectTextures,
     effect_steps: Vec<axiom_render::effects::VisualEffectDraw>,
+    /// Video Player clips and frames.
+    videos: crate::video_render::VideoFrames,
+    /// UI Documents drawn over the game.
+    ui: crate::ui_render::UiDocuments,
     /// Project folder (projector images are loaded from it).
     root: std::path::PathBuf,
     /// The mouse over the window and the camera of the last frame, for
@@ -381,6 +393,7 @@ impl DesktopGame {
         let (batches, mut skins) = match result.and_then(|prepared| {
             particles.sync(&settings.particles)?;
             effects.sync(&settings.effects)?;
+            effects.set_parents(settings.parents.clone());
             Ok(prepared)
         }) {
             Ok(prepared) => prepared,
@@ -393,7 +406,18 @@ impl DesktopGame {
         for (_, mesh) in &mut skins {
             mesh.set_max_influences(settings.meshes.skin(mesh.node).quality.bones());
         }
+        let mut videos = crate::video_render::VideoFrames::default();
+        let mut ui = crate::ui_render::UiDocuments::default();
+        for error in videos
+            .sync(None, root, &settings.effects)
+            .into_iter()
+            .chain(ui.load(root, &settings.effects))
+        {
+            eprintln!("{error}");
+        }
         Ok(Self {
+            videos,
+            ui,
             runtime,
             settings,
             presentation: Presentation::default(),
@@ -586,6 +610,40 @@ impl DesktopGame {
             };
             batches.insert(format!("#cloth/{}", object.node), cloth);
         }
+        // A Video Player on an object's material draws a copy of its mesh
+        // whose texture is the video.
+        for object in runtime.game().render_objects() {
+            let material = settings
+                .effects
+                .video_players
+                .get(&object.node)
+                .is_some_and(|video| {
+                    video.render_mode == crate::effects::VideoRenderMode::MaterialOverride
+                });
+            if !material {
+                continue;
+            }
+            let key = settings
+                .surfaces
+                .key(object.asset.unwrap_or(""), object.node);
+            let Some(batch) = batches
+                .get(key.as_ref())
+                .filter(|batch| batch.asset.is_some())
+            else {
+                continue;
+            };
+            let video = Batch {
+                asset: batch.asset.clone(),
+                settings: batch.settings,
+                maps: batch.maps.clone(),
+                shader: None,
+                handle: 0,
+                instances: Vec::new(),
+                skin: None,
+                skin_stamp: None,
+            };
+            batches.insert(video_key(object.node), video);
+        }
         Ok((batches, skins))
     }
 
@@ -773,6 +831,32 @@ impl DesktopGame {
         self.sync_audio()?;
         let renderer = self.renderer.as_mut().expect("checked renderer");
         let game = self.runtime.game();
+        if !self.videos.is_empty() {
+            let changed = self
+                .videos
+                .advance(|id| game.video_playback(id).map(|clock| clock.time));
+            for id in changed {
+                let (Some(batch), Some(frame)) =
+                    (self.batches.get_mut(&video_key(id)), self.videos.frame(id))
+                else {
+                    continue;
+                };
+                if !renderer.update_base_texture(batch.handle, frame)? {
+                    // The first frame: a texture of the video's size.
+                    if let Some(asset) = &batch.asset {
+                        let copy = Asset {
+                            mesh: asset.mesh.clone(),
+                            texture: frame.clone(),
+                            normal_texture: None,
+                            material: asset.material.clone(),
+                        };
+                        renderer.replace_asset(batch.handle, &copy)?;
+                        renderer.set_material(batch.handle, batch.settings)?;
+                    }
+                }
+            }
+            self.videos.upload_planes(renderer)?;
+        }
         let stamp = (game.reset_epoch(), game.world().tick());
         for batch in self.batches.values_mut() {
             batch.instances.clear();
@@ -852,6 +936,7 @@ impl DesktopGame {
                 continue;
             }
             let cloth_key = format!("#cloth/{}", object.node);
+            let video = video_key(object.node);
             let skinned = self
                 .skins
                 .iter()
@@ -869,6 +954,7 @@ impl DesktopGame {
             let key = match skinned {
                 Some(key) => std::borrow::Cow::Owned(key),
                 None if self.batches.contains_key(&cloth_key) => std::borrow::Cow::Owned(cloth_key),
+                None if self.batches.contains_key(&video) => std::borrow::Cow::Owned(video),
                 None => self
                     .settings
                     .surfaces
@@ -941,6 +1027,29 @@ impl DesktopGame {
                 find,
                 |path| textures.get(path),
             );
+        }
+        // Video Players on the camera's planes; UI Documents on top.
+        let size = renderer.size();
+        let aspect = size[0].max(1) as f32 / size[1].max(1) as f32;
+        if !self.videos.is_empty() {
+            let videos = &self.videos;
+            self.effects.fill_video_planes(
+                renderer.effects_mut(),
+                camera.view_projection(aspect)?.inverse(),
+                aspect,
+                |id| videos.plane(id),
+            );
+        }
+        if !self.ui.is_empty() {
+            let hidden: BTreeSet<u32> = self.settings.hidden_nodes.clone();
+            let pointer = self.pointer.inside.then_some(self.pointer.position);
+            self.ui.draw(
+                renderer,
+                size,
+                pointer,
+                |id| game.ui_document(id),
+                |id| !hidden.contains(&id) && game.node_world(id).is_some(),
+            )?;
         }
         let mut batches: Vec<_> = self
             .batches
@@ -1075,6 +1184,8 @@ impl ApplicationHandler for DesktopGame {
             {
                 eprintln!("{error}");
             }
+            self.videos.unload(&mut renderer);
+            self.ui.unload(&mut renderer);
             for batch in self.batches.values_mut() {
                 if let Some(asset) = &batch.asset {
                     batch.handle = renderer.upload_asset_maps(
@@ -1174,6 +1285,17 @@ impl ApplicationHandler for DesktopGame {
                     winit::event::MouseButton::Middle => Some(2),
                     _ => None,
                 };
+                if index == Some(0) && state == ElementState::Pressed {
+                    // A click on a UI Document's button or toggle.
+                    if let Some((node, name)) = self.ui.hit(self.pointer.position) {
+                        let toggle = self.ui.toggle_value(
+                            node,
+                            &name,
+                            self.runtime.game().ui_document(node),
+                        );
+                        self.runtime.click_ui_document(node, &name, toggle);
+                    }
+                }
                 if let Some(index) = index {
                     let down = state == ElementState::Pressed;
                     self.pointer.buttons[index] = down;

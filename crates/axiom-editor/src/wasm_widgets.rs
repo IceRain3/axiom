@@ -177,6 +177,9 @@ fn kind_color(kind: &str) -> Color32 {
         "grid" => Color32::from_rgb(170, 180, 200),
         "volume" => Color32::from_rgb(200, 150, 240),
         "terrain" => Color32::from_rgb(120, 180, 100),
+        "tilemap" | "tilemap_renderer" => Color32::from_rgb(150, 200, 130),
+        "video" | "director" => Color32::from_rgb(230, 150, 200),
+        "ui_document" => Color32::from_rgb(130, 190, 240),
         "box_collider" | "sphere_collider" | "capsule_collider" | "mesh_collider"
         | "terrain_collider" => Color32::from_rgb(120, 220, 140),
         "fixed_joint" | "hinge_joint" | "spring_joint" | "character_joint"
@@ -876,6 +879,82 @@ pub(crate) fn paint_icon(painter: &egui::Painter, rect: Rect, kind: &str, visual
             painter.line_segment([Pos2::new(r.left() + size * 0.15, top), points[0]], line);
             painter.line_segment([Pos2::new(r.right() - size * 0.15, top), points[8]], line);
             painter.add(egui::Shape::line(points, line));
+        }
+        "tilemap" | "tilemap_renderer" => {
+            // A 3 × 3 grid of tiles, some filled.
+            let a = r.shrink(size * 0.12);
+            let cell = a.width() / 3.0;
+            for row in 0..3 {
+                for column in 0..3 {
+                    let tile = Rect::from_min_size(
+                        a.min + Vec2::new(column as f32 * cell, row as f32 * cell),
+                        Vec2::splat(cell),
+                    )
+                    .shrink(cell * 0.08);
+                    if (row + column) % 2 == 0 || kind == "tilemap_renderer" && row == 2 {
+                        painter.rect_filled(tile, 0.0, color.gamma_multiply(0.6));
+                    }
+                    painter.rect_stroke(tile, 0.0, line, egui::StrokeKind::Inside);
+                }
+            }
+        }
+        "video" => {
+            // A screen with a play triangle.
+            let a = r.shrink(size * 0.1);
+            let screen = Rect::from_min_max(
+                a.min + Vec2::new(0.0, a.height() * 0.15),
+                a.max - Vec2::new(0.0, a.height() * 0.15),
+            );
+            painter.rect_stroke(screen, 2.0, line, egui::StrokeKind::Inside);
+            let c = screen.center();
+            let s = screen.height() * 0.28;
+            painter.add(egui::Shape::convex_polygon(
+                vec![
+                    c + Vec2::new(-s * 0.7, -s),
+                    c + Vec2::new(s, 0.0),
+                    c + Vec2::new(-s * 0.7, s),
+                ],
+                color,
+                Stroke::NONE,
+            ));
+        }
+        "director" => {
+            // Timeline tracks with clips.
+            let a = r.shrink(size * 0.12);
+            for (index, (start, end)) in [(0.0, 0.55), (0.3, 1.0), (0.1, 0.7)].iter().enumerate() {
+                let y = a.top() + a.height() * (0.2 + index as f32 * 0.3);
+                painter.line_segment(
+                    [Pos2::new(a.left(), y), Pos2::new(a.right(), y)],
+                    Stroke::new(1.0_f32, color.gamma_multiply(0.4)),
+                );
+                let clip = Rect::from_min_max(
+                    Pos2::new(a.left() + a.width() * start, y - a.height() * 0.1),
+                    Pos2::new(a.left() + a.width() * end, y + a.height() * 0.1),
+                );
+                painter.rect_filled(clip, 1.5, color.gamma_multiply(0.75));
+            }
+            painter.line_segment(
+                [
+                    Pos2::new(a.center().x, a.top()),
+                    Pos2::new(a.center().x, a.bottom()),
+                ],
+                line,
+            );
+        }
+        "ui_document" => {
+            // A page with a header and a button.
+            let a = r.shrink(size * 0.14);
+            painter.rect_stroke(a, 2.0, line, egui::StrokeKind::Inside);
+            let header = Rect::from_min_size(
+                a.min + Vec2::splat(a.width() * 0.15),
+                Vec2::new(a.width() * 0.7, a.height() * 0.14),
+            );
+            painter.rect_filled(header, 1.0, color.gamma_multiply(0.7));
+            let button = Rect::from_min_size(
+                Pos2::new(a.left() + a.width() * 0.25, a.top() + a.height() * 0.58),
+                Vec2::new(a.width() * 0.5, a.height() * 0.2),
+            );
+            painter.rect_filled(button, 2.0, color);
         }
         "terrain" => {
             // Hills over a ground line.

@@ -892,7 +892,7 @@ impl GridSettings {
         )
     }
 
-    fn swizzle(&self, v: Vec3) -> Vec3 {
+    pub fn swizzle(&self, v: Vec3) -> Vec3 {
         match self.swizzle {
             CellSwizzle::Xyz => v,
             CellSwizzle::Xzy => Vec3::new(v.x, v.z, v.y),
@@ -1229,10 +1229,15 @@ pub enum EffectKind {
     Grid,
     Volume,
     Terrain,
+    Tilemap,
+    TilemapRenderer,
+    Video,
+    Director,
+    UiDocument,
 }
 
 impl EffectKind {
-    pub const ALL: [EffectKind; 14] = [
+    pub const ALL: [EffectKind; 19] = [
         EffectKind::Halo,
         EffectKind::LensFlare,
         EffectKind::Line,
@@ -1247,6 +1252,11 @@ impl EffectKind {
         EffectKind::Grid,
         EffectKind::Volume,
         EffectKind::Terrain,
+        EffectKind::Tilemap,
+        EffectKind::TilemapRenderer,
+        EffectKind::Video,
+        EffectKind::Director,
+        EffectKind::UiDocument,
     ];
 
     pub fn name(self) -> &'static str {
@@ -1265,6 +1275,11 @@ impl EffectKind {
             EffectKind::Grid => "grid",
             EffectKind::Volume => "volume",
             EffectKind::Terrain => "terrain",
+            EffectKind::Tilemap => "tilemap",
+            EffectKind::TilemapRenderer => "tilemap_renderer",
+            EffectKind::Video => "video_player",
+            EffectKind::Director => "playable_director",
+            EffectKind::UiDocument => "ui_document",
         }
     }
 
@@ -1285,6 +1300,11 @@ impl EffectKind {
             EffectKind::Grid => "Grid",
             EffectKind::Volume => "Volume",
             EffectKind::Terrain => "Terrain",
+            EffectKind::Tilemap => "Tilemap",
+            EffectKind::TilemapRenderer => "Tilemap Renderer",
+            EffectKind::Video => "Video Player",
+            EffectKind::Director => "Playable Director",
+            EffectKind::UiDocument => "UI Document",
         }
     }
 
@@ -1308,8 +1328,410 @@ impl EffectKind {
             EffectKind::Grid => MAX_GRIDS,
             EffectKind::Volume => MAX_VOLUMES,
             EffectKind::Terrain => MAX_TERRAINS,
+            EffectKind::Tilemap => MAX_TILEMAPS,
+            EffectKind::TilemapRenderer => MAX_TILEMAPS,
+            EffectKind::Video => MAX_VIDEO_PLAYERS,
+            EffectKind::Director => MAX_DIRECTORS,
+            EffectKind::UiDocument => MAX_UI_DOCUMENTS,
         }
     }
+}
+
+pub const MAX_TILEMAPS: usize = 64;
+pub const MAX_TILES: usize = 65_536;
+pub const MAX_PALETTE: usize = 256;
+pub const MAX_VIDEO_PLAYERS: usize = 8;
+pub const MAX_DIRECTORS: usize = 32;
+pub const MAX_UI_DOCUMENTS: usize = 16;
+pub const MAX_TRACKS: usize = 32;
+pub const MAX_TRACK_CLIPS: usize = 64;
+
+/// One tile of a Tilemap's palette: an image, or one cell of an image cut
+/// into `columns` × `rows` (a tile sheet), tinted by `color`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TileSettings {
+    pub image: String,
+    pub columns: u32,
+    pub rows: u32,
+    pub index: u32,
+    pub color: [f32; 4],
+}
+
+impl Default for TileSettings {
+    fn default() -> Self {
+        Self {
+            image: String::new(),
+            columns: 1,
+            rows: 1,
+            index: 0,
+            color: [1.0; 4],
+        }
+    }
+}
+
+impl TileSettings {
+    /// UV corners (min, max) of the tile's cell in its image.
+    pub fn uv(&self) -> ([f32; 2], [f32; 2]) {
+        let (columns, rows) = (self.columns.max(1), self.rows.max(1));
+        let index = self.index.min(columns * rows - 1);
+        let (column, row) = (index % columns, index / columns);
+        let (w, h) = (1.0 / columns as f32, 1.0 / rows as f32);
+        (
+            [column as f32 * w, row as f32 * h],
+            [(column + 1) as f32 * w, (row + 1) as f32 * h],
+        )
+    }
+}
+
+/// Unity's Tilemap: tiles on the cells of the parent Grid (or a 1 m grid
+/// in the object's own space without one), drawn by a Tilemap Renderer.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TilemapSettings {
+    /// The tiles the map can use.
+    pub palette: Vec<TileSettings>,
+    /// Painted cells: [x, y, palette index].
+    pub tiles: Vec<[i32; 3]>,
+    /// Tint of the whole map.
+    pub color: [f32; 4],
+    /// Where a tile sits in its cell (0.5, 0.5: centred).
+    pub anchor: [f32; 2],
+    /// The palette tile the brush paints with.
+    pub brush: u32,
+}
+
+impl Default for TilemapSettings {
+    fn default() -> Self {
+        Self {
+            palette: Vec::new(),
+            tiles: Vec::new(),
+            color: [1.0; 4],
+            anchor: [0.5, 0.5],
+            brush: 0,
+        }
+    }
+}
+
+impl TilemapSettings {
+    pub fn validate(&self) -> Result<()> {
+        check(
+            self.palette.len() <= MAX_PALETTE
+                && self.tiles.len() <= MAX_TILES
+                && self.palette.iter().all(|tile| {
+                    tile.image.len() <= 1024
+                        && (1..=256).contains(&tile.columns)
+                        && (1..=256).contains(&tile.rows)
+                        && tile.index < tile.columns * tile.rows
+                        && color_ok(&tile.color)
+                })
+                && self.tiles.iter().all(|[x, y, tile]| {
+                    x.abs() <= 100_000
+                        && y.abs() <= 100_000
+                        && (0..MAX_PALETTE as i32).contains(tile)
+                })
+                && color_ok(&self.color)
+                && self.anchor.iter().all(|v| (0.0..=1.0).contains(v)),
+            "Tilemap",
+        )
+    }
+
+    /// The palette tile at a cell.
+    pub fn tile_at(&self, x: i32, y: i32) -> Option<u32> {
+        self.tiles
+            .iter()
+            .find(|cell| cell[0] == x && cell[1] == y)
+            .map(|cell| cell[2] as u32)
+    }
+
+    /// Paint (`Some`) or erase (`None`) a cell; true when it changed.
+    pub fn paint(&mut self, x: i32, y: i32, tile: Option<u32>) -> bool {
+        let position = self
+            .tiles
+            .iter()
+            .position(|cell| cell[0] == x && cell[1] == y);
+        match (position, tile) {
+            (Some(index), Some(tile)) if self.tiles[index][2] == tile as i32 => false,
+            (Some(index), Some(tile)) => {
+                self.tiles[index][2] = tile as i32;
+                true
+            }
+            (Some(index), None) => {
+                self.tiles.remove(index);
+                true
+            }
+            (None, Some(tile)) if self.tiles.len() < MAX_TILES => {
+                self.tiles.push([x, y, tile as i32]);
+                true
+            }
+            _ => false,
+        }
+    }
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TilemapMode {
+    #[default]
+    Chunk,
+    Individual,
+}
+
+/// Unity's Tilemap Renderer: draws its object's Tilemap.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TilemapRendererSettings {
+    pub mode: TilemapMode,
+    /// Higher orders draw over lower ones.
+    pub order_in_layer: i32,
+    pub mask_interaction: MaskInteraction,
+}
+
+impl Default for TilemapRendererSettings {
+    fn default() -> Self {
+        Self {
+            mode: TilemapMode::Chunk,
+            order_in_layer: 0,
+            mask_interaction: MaskInteraction::None,
+        }
+    }
+}
+
+impl TilemapRendererSettings {
+    pub fn validate(&self) -> Result<()> {
+        check(self.order_in_layer.abs() <= 32_767, "Tilemap Renderer")
+    }
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VideoRenderMode {
+    /// On the object's own mesh, in place of its base color texture.
+    #[default]
+    MaterialOverride,
+    /// Behind everything, filling the camera's view.
+    CameraFarPlane,
+    /// In front of the scene, filling the camera's view.
+    CameraNearPlane,
+    /// Decoded for scripts only (time and state), not drawn.
+    ApiOnly,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VideoAspect {
+    Stretch,
+    #[default]
+    FitInside,
+    FitOutside,
+}
+
+/// Unity's Video Player: a Motion-JPEG `.avi` or an animated `.gif`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct VideoSettings {
+    pub clip: String,
+    pub play_on_awake: bool,
+    pub looping: bool,
+    pub playback_speed: f32,
+    pub render_mode: VideoRenderMode,
+    pub aspect: VideoAspect,
+    /// Opacity on the camera planes.
+    pub alpha: f32,
+}
+
+impl Default for VideoSettings {
+    fn default() -> Self {
+        Self {
+            clip: String::new(),
+            play_on_awake: true,
+            looping: true,
+            playback_speed: 1.0,
+            render_mode: VideoRenderMode::MaterialOverride,
+            aspect: VideoAspect::FitInside,
+            alpha: 1.0,
+        }
+    }
+}
+
+impl VideoSettings {
+    pub fn validate(&self) -> Result<()> {
+        check(
+            self.clip.len() <= 1024
+                && (0.0..=10.0).contains(&self.playback_speed)
+                && (0.0..=1.0).contains(&self.alpha),
+            "Video Player",
+        )
+    }
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DirectorWrap {
+    /// Stay on the last frame.
+    Hold,
+    /// Start over.
+    Loop,
+    /// Stop and let go of the bound objects.
+    #[default]
+    None,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TrackKind {
+    /// The bound object is shown only during the track's clips.
+    #[default]
+    Activation,
+    /// The bound object's Animator plays the named clip.
+    Animation,
+    /// The bound object's Audio Source plays during each clip.
+    Audio,
+    /// `on_signal(ctx, name)` is called on the director's scripts at each
+    /// marker.
+    Signal,
+}
+
+/// One clip (or signal marker) on a timeline track.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TimelineClip {
+    /// Seconds from the timeline's start.
+    pub start: f32,
+    /// Seconds (signals ignore it).
+    pub duration: f32,
+    /// An animation clip's name (Animation tracks) or the signal's name.
+    pub name: String,
+}
+
+impl Default for TimelineClip {
+    fn default() -> Self {
+        Self {
+            start: 0.0,
+            duration: 1.0,
+            name: String::new(),
+        }
+    }
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TimelineTrack {
+    pub kind: TrackKind,
+    pub name: String,
+    /// The bound object (signals go to the director itself).
+    pub target: Option<u32>,
+    pub muted: bool,
+    pub clips: Vec<TimelineClip>,
+}
+
+/// Unity's Playable Director with its Timeline: tracks of clips over time
+/// that show and hide objects, play animation and sound and send signals.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct DirectorSettings {
+    pub play_on_awake: bool,
+    pub wrap: DirectorWrap,
+    pub initial_time: f32,
+    pub tracks: Vec<TimelineTrack>,
+}
+
+impl Default for DirectorSettings {
+    fn default() -> Self {
+        Self {
+            play_on_awake: true,
+            wrap: DirectorWrap::None,
+            initial_time: 0.0,
+            tracks: Vec::new(),
+        }
+    }
+}
+
+impl DirectorSettings {
+    pub fn validate(&self) -> Result<()> {
+        check(
+            self.tracks.len() <= MAX_TRACKS
+                && (0.0..=3600.0).contains(&self.initial_time)
+                && self.tracks.iter().all(|track| {
+                    track.name.chars().count() <= 64
+                        && track.clips.len() <= MAX_TRACK_CLIPS
+                        && track.clips.iter().all(|clip| {
+                            (0.0..=3600.0).contains(&clip.start)
+                                && (0.0..=3600.0).contains(&clip.duration)
+                                && clip.name.chars().count() <= 128
+                        })
+                }),
+            "Playable Director",
+        )
+    }
+
+    /// The timeline's length: the end of its last clip.
+    pub fn duration(&self) -> f32 {
+        self.tracks
+            .iter()
+            .flat_map(|track| &track.clips)
+            .map(|clip| clip.start + clip.duration)
+            .fold(0.0, f32::max)
+    }
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PanelScale {
+    /// Pixels as authored.
+    ConstantPixelSize,
+    /// Scaled with the screen against the reference resolution.
+    #[default]
+    ScaleWithScreenSize,
+}
+
+/// Unity's UI Document: a UXML layout (with USS styles) drawn over the
+/// game view.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct UiDocumentSettings {
+    /// A `.uxml` file under the asset root.
+    pub source: String,
+    /// Documents with a higher order draw on top.
+    pub sort_order: i32,
+    pub scale_mode: PanelScale,
+    pub reference_resolution: [u32; 2],
+    /// Extra scale (Constant Pixel Size).
+    pub scale: f32,
+}
+
+impl Default for UiDocumentSettings {
+    fn default() -> Self {
+        Self {
+            source: String::new(),
+            sort_order: 0,
+            scale_mode: PanelScale::ScaleWithScreenSize,
+            reference_resolution: [1280, 720],
+            scale: 1.0,
+        }
+    }
+}
+
+impl UiDocumentSettings {
+    pub fn validate(&self) -> Result<()> {
+        check(
+            self.source.len() <= 1024
+                && (self.source.is_empty() || self.source.to_ascii_lowercase().ends_with(".uxml"))
+                && self.sort_order.abs() <= 32_767
+                && self
+                    .reference_resolution
+                    .iter()
+                    .all(|v| (1..=16_384).contains(v))
+                && (0.05..=20.0).contains(&self.scale),
+            "UI Document",
+        )
+    }
+}
+
+/// Is a path a video clip the Video Player reads?
+pub fn is_video(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    lower.ends_with(".avi") || lower.ends_with(".gif")
 }
 
 /// Effect components by object id.
@@ -1344,6 +1766,16 @@ pub struct EffectComponents {
     pub volumes: BTreeMap<u32, VolumeSettings>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub terrains: BTreeMap<u32, TerrainSettings>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub tilemaps: BTreeMap<u32, TilemapSettings>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub tilemap_renderers: BTreeMap<u32, TilemapRendererSettings>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub video_players: BTreeMap<u32, VideoSettings>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub directors: BTreeMap<u32, DirectorSettings>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub ui_documents: BTreeMap<u32, UiDocumentSettings>,
 }
 
 macro_rules! each_kind {
@@ -1404,6 +1836,26 @@ macro_rules! each_kind {
             let $map = &$self.terrains;
             $body
         }
+        {
+            let $map = &$self.tilemaps;
+            $body
+        }
+        {
+            let $map = &$self.tilemap_renderers;
+            $body
+        }
+        {
+            let $map = &$self.video_players;
+            $body
+        }
+        {
+            let $map = &$self.directors;
+            $body
+        }
+        {
+            let $map = &$self.ui_documents;
+            $body
+        }
     }};
 }
 
@@ -1437,6 +1889,11 @@ impl EffectComponents {
             EffectKind::Grid => self.grids.len(),
             EffectKind::Volume => self.volumes.len(),
             EffectKind::Terrain => self.terrains.len(),
+            EffectKind::Tilemap => self.tilemaps.len(),
+            EffectKind::TilemapRenderer => self.tilemap_renderers.len(),
+            EffectKind::Video => self.video_players.len(),
+            EffectKind::Director => self.directors.len(),
+            EffectKind::UiDocument => self.ui_documents.len(),
         }
     }
 
@@ -1456,6 +1913,11 @@ impl EffectComponents {
             EffectKind::Grid => self.grids.contains_key(&id),
             EffectKind::Volume => self.volumes.contains_key(&id),
             EffectKind::Terrain => self.terrains.contains_key(&id),
+            EffectKind::Tilemap => self.tilemaps.contains_key(&id),
+            EffectKind::TilemapRenderer => self.tilemap_renderers.contains_key(&id),
+            EffectKind::Video => self.video_players.contains_key(&id),
+            EffectKind::Director => self.directors.contains_key(&id),
+            EffectKind::UiDocument => self.ui_documents.contains_key(&id),
         }
     }
 
@@ -1487,6 +1949,11 @@ impl EffectComponents {
             EffectKind::Grid => json(self.grids.get(&id)),
             EffectKind::Volume => json(self.volumes.get(&id)),
             EffectKind::Terrain => json(self.terrains.get(&id)),
+            EffectKind::Tilemap => json(self.tilemaps.get(&id)),
+            EffectKind::TilemapRenderer => json(self.tilemap_renderers.get(&id)),
+            EffectKind::Video => json(self.video_players.get(&id)),
+            EffectKind::Director => json(self.directors.get(&id)),
+            EffectKind::UiDocument => json(self.ui_documents.get(&id)),
         }
     }
 
@@ -1522,6 +1989,11 @@ impl EffectComponents {
                 EffectKind::Grid => self.grids.remove(&id).is_some(),
                 EffectKind::Volume => self.volumes.remove(&id).is_some(),
                 EffectKind::Terrain => self.terrains.remove(&id).is_some(),
+                EffectKind::Tilemap => self.tilemaps.remove(&id).is_some(),
+                EffectKind::TilemapRenderer => self.tilemap_renderers.remove(&id).is_some(),
+                EffectKind::Video => self.video_players.remove(&id).is_some(),
+                EffectKind::Director => self.directors.remove(&id).is_some(),
+                EffectKind::UiDocument => self.ui_documents.remove(&id).is_some(),
             };
             return check(
                 removed,
@@ -1599,6 +2071,31 @@ impl EffectComponents {
                 settings.validate()?;
                 self.terrains.insert(id, settings);
             }
+            EffectKind::Tilemap => {
+                let settings: TilemapSettings = parse(value)?;
+                settings.validate()?;
+                self.tilemaps.insert(id, settings);
+            }
+            EffectKind::TilemapRenderer => {
+                let settings: TilemapRendererSettings = parse(value)?;
+                settings.validate()?;
+                self.tilemap_renderers.insert(id, settings);
+            }
+            EffectKind::Video => {
+                let settings: VideoSettings = parse(value)?;
+                settings.validate()?;
+                self.video_players.insert(id, settings);
+            }
+            EffectKind::Director => {
+                let settings: DirectorSettings = parse(value)?;
+                settings.validate()?;
+                self.directors.insert(id, settings);
+            }
+            EffectKind::UiDocument => {
+                let settings: UiDocumentSettings = parse(value)?;
+                settings.validate()?;
+                self.ui_documents.insert(id, settings);
+            }
         }
         Ok(())
     }
@@ -1619,6 +2116,11 @@ impl EffectComponents {
         self.grids.remove(&id);
         self.volumes.remove(&id);
         self.terrains.remove(&id);
+        self.tilemaps.remove(&id);
+        self.tilemap_renderers.remove(&id);
+        self.video_players.remove(&id);
+        self.directors.remove(&id);
+        self.ui_documents.remove(&id);
     }
 
     /// Keep only the objects `keep` accepts.
@@ -1637,6 +2139,11 @@ impl EffectComponents {
         self.grids.retain(|id, _| keep(*id));
         self.volumes.retain(|id, _| keep(*id));
         self.terrains.retain(|id, _| keep(*id));
+        self.tilemaps.retain(|id, _| keep(*id));
+        self.tilemap_renderers.retain(|id, _| keep(*id));
+        self.video_players.retain(|id, _| keep(*id));
+        self.directors.retain(|id, _| keep(*id));
+        self.ui_documents.retain(|id, _| keep(*id));
     }
 
     /// The components of `from` copied onto `to` (replacing `to`'s).
@@ -1662,6 +2169,11 @@ impl EffectComponents {
         copy!(grids);
         copy!(volumes);
         copy!(terrains);
+        copy!(tilemaps);
+        copy!(tilemap_renderers);
+        copy!(video_players);
+        copy!(directors);
+        copy!(ui_documents);
     }
 
     /// Re-key every component through `map` (prefab instancing); entries
@@ -1690,6 +2202,22 @@ impl EffectComponents {
             grids: rekey!(grids),
             volumes: rekey!(volumes),
             terrains: rekey!(terrains),
+            tilemaps: rekey!(tilemaps),
+            tilemap_renderers: rekey!(tilemap_renderers),
+            video_players: rekey!(video_players),
+            // Track bindings follow their objects (unmapped ones stay).
+            directors: self
+                .directors
+                .iter()
+                .filter_map(|(id, settings)| {
+                    let mut settings = settings.clone();
+                    for track in &mut settings.tracks {
+                        track.target = track.target.map(|target| map(target).unwrap_or(target));
+                    }
+                    map(*id).map(|id| (id, settings))
+                })
+                .collect(),
+            ui_documents: rekey!(ui_documents),
         }
     }
 
@@ -1741,6 +2269,21 @@ impl EffectComponents {
         self.terrains
             .values()
             .try_for_each(TerrainSettings::validate)?;
+        self.tilemaps
+            .values()
+            .try_for_each(TilemapSettings::validate)?;
+        self.tilemap_renderers
+            .values()
+            .try_for_each(TilemapRendererSettings::validate)?;
+        self.video_players
+            .values()
+            .try_for_each(VideoSettings::validate)?;
+        self.directors
+            .values()
+            .try_for_each(DirectorSettings::validate)?;
+        self.ui_documents
+            .values()
+            .try_for_each(UiDocumentSettings::validate)?;
         Ok(())
     }
 }
@@ -1788,9 +2331,27 @@ pub struct SceneEffects {
     /// Sprite Shapes as triangles in their objects' XY plane: fill
     /// triangles and edge triangles.
     shapes: BTreeMap<u32, (Vec<glam::Vec2>, Vec<glam::Vec2>)>,
+    /// Object parents (Tilemaps use their parent's Grid).
+    parents: BTreeMap<u32, u32>,
 }
 
 impl SceneEffects {
+    /// Object parents: a Tilemap lays its tiles on its parent's Grid.
+    pub fn set_parents(&mut self, parents: BTreeMap<u32, u32>) {
+        self.parents = parents;
+    }
+
+    /// The Grid a Tilemap lays its tiles on: (grid object, settings).
+    pub fn tilemap_grid(&self, id: u32) -> (Option<u32>, GridSettings) {
+        match self
+            .parents
+            .get(&id)
+            .and_then(|parent| Some((*parent, *self.components.grids.get(parent)?)))
+        {
+            Some((parent, grid)) => (Some(parent), grid),
+            None => (None, GridSettings::default()),
+        }
+    }
     /// Take new settings: changed trails and Visual Effects start over.
     pub fn sync(&mut self, components: &EffectComponents) -> Result<()> {
         if &self.components == components {
@@ -2350,7 +2911,134 @@ impl SceneEffects {
                 });
             }
         }
+        // Tilemaps with a renderer, lower orders first; one batch per image.
+        let mut maps: Vec<(i32, u32)> = self
+            .components
+            .tilemap_renderers
+            .iter()
+            .filter(|(id, _)| self.components.tilemaps.contains_key(id))
+            .map(|(&id, renderer)| (renderer.order_in_layer, id))
+            .collect();
+        maps.sort_unstable();
+        for (_, id) in maps {
+            let map = &self.components.tilemaps[&id];
+            let renderer = self.components.tilemap_renderers[&id];
+            let (grid_object, grid) = self.tilemap_grid(id);
+            let Some(matrix) = world(grid_object.unwrap_or(id)) else {
+                continue;
+            };
+            let interaction = match renderer.mask_interaction {
+                MaskInteraction::None => sprite::NO_MASK,
+                MaskInteraction::VisibleInsideMask => sprite::VISIBLE_INSIDE,
+                MaskInteraction::VisibleOutsideMask => sprite::VISIBLE_OUTSIDE,
+            };
+            for (index, tile) in map.palette.iter().enumerate() {
+                let quads: Vec<[i32; 3]> = map
+                    .tiles
+                    .iter()
+                    .filter(|cell| cell[2] == index as i32)
+                    .copied()
+                    .collect();
+                if quads.is_empty() || budget < quads.len() * 6 {
+                    continue;
+                }
+                budget -= quads.len() * 6;
+                let ([u0, v0], [u1, v1]) = tile.uv();
+                let color = std::array::from_fn(|k| tile.color[k] * map.color[k]);
+                let mut vertices = Vec::with_capacity(quads.len() * 6);
+                for [x, y, _] in quads {
+                    let [a, b, c, d] = tile_corners(&grid, map.anchor, x, y);
+                    let vertex = |point: Vec3, uv: [f32; 2]| EffectVertex {
+                        position: matrix.transform_point3(point).to_array(),
+                        shape: interaction,
+                        color,
+                        uv,
+                    };
+                    let (a, b, c, d) = (
+                        vertex(a, [u0, v1]),
+                        vertex(b, [u1, v1]),
+                        vertex(c, [u1, v0]),
+                        vertex(d, [u0, v0]),
+                    );
+                    vertices.extend([a, b, c, a, c, d]);
+                }
+                frame.sprites.push(SpriteBatch {
+                    texture: image(&tile.image),
+                    blend: EffectBlend::Alpha,
+                    vertices,
+                });
+            }
+        }
     }
+
+    #[cfg(feature = "render")]
+    /// Video Players drawn on the camera's far or near plane.
+    /// `inverse_view_projection` maps clip space to the world; `texture`
+    /// gives each player's current frame (and its pixel size).
+    pub fn fill_video_planes(
+        &self,
+        frame: &mut axiom_render::effects::EffectFrame,
+        inverse_view_projection: Mat4,
+        aspect: f32,
+        texture: impl Fn(u32) -> Option<(u32, [u32; 2])>,
+    ) {
+        use axiom_render::effects::{sprite, EffectBlend, EffectVertex, SpriteBatch};
+        for (&id, video) in &self.components.video_players {
+            let depth = match video.render_mode {
+                VideoRenderMode::CameraFarPlane => 0.99995,
+                VideoRenderMode::CameraNearPlane => 0.0005,
+                _ => continue,
+            };
+            let Some((handle, [width, height])) = texture(id) else {
+                continue;
+            };
+            let ratio = width.max(1) as f32 / height.max(1) as f32;
+            let (sx, sy) = match video.aspect {
+                VideoAspect::Stretch => (1.0, 1.0),
+                VideoAspect::FitInside if ratio > aspect => (1.0, aspect / ratio),
+                VideoAspect::FitInside => (ratio / aspect, 1.0),
+                VideoAspect::FitOutside if ratio > aspect => (ratio / aspect, 1.0),
+                VideoAspect::FitOutside => (1.0, aspect / ratio),
+            };
+            let corner = |x: f32, y: f32, uv: [f32; 2]| {
+                let point =
+                    inverse_view_projection.project_point3(Vec3::new(x * sx, y * sy, depth));
+                EffectVertex {
+                    position: point.to_array(),
+                    shape: sprite::NO_MASK,
+                    color: [1.0, 1.0, 1.0, video.alpha],
+                    uv,
+                }
+            };
+            let [a, b, c, d] = [
+                corner(-1.0, -1.0, [0.0, 1.0]),
+                corner(1.0, -1.0, [1.0, 1.0]),
+                corner(1.0, 1.0, [1.0, 0.0]),
+                corner(-1.0, 1.0, [0.0, 0.0]),
+            ];
+            frame.sprites.push(SpriteBatch {
+                texture: Some(handle),
+                blend: EffectBlend::Alpha,
+                vertices: vec![a, b, c, a, c, d],
+            });
+        }
+    }
+}
+
+/// The four corners (grid space) of a tile's quad in its cell: bottom
+/// left, bottom right, top right, top left.
+pub fn tile_corners(grid: &GridSettings, anchor: [f32; 2], x: i32, y: i32) -> [Vec3; 4] {
+    let center = grid.cell_center([x, y, 0]);
+    let half_x = grid.swizzle(Vec3::X * grid.cell_size[0] * 0.5);
+    let half_y = grid.swizzle(Vec3::Y * grid.cell_size[1] * 0.5);
+    let shift = half_x * (anchor[0] - 0.5) * 2.0 + half_y * (anchor[1] - 0.5) * 2.0;
+    let middle = center + shift;
+    [
+        middle - half_x - half_y,
+        middle + half_x - half_y,
+        middle + half_x + half_y,
+        middle - half_x + half_y,
+    ]
 }
 
 /// The fill and edge triangles of a Sprite Shape (three points each).
@@ -2519,7 +3207,16 @@ pub fn volume_post(
 #[derive(Default)]
 pub struct EffectTextures {
     loaded: BTreeMap<String, u32>,
-    failed: BTreeMap<String, String>,
+    /// Images that did not load, with the file's modification time then
+    /// (they are tried again when the file changes or appears).
+    failed: BTreeMap<String, Option<std::time::SystemTime>>,
+}
+
+/// Modification time of a project file (None when it is missing).
+#[cfg(feature = "render")]
+pub fn file_stamp(root: &std::path::Path, path: &str) -> Option<std::time::SystemTime> {
+    let file = root.join(path);
+    std::fs::metadata(file).ok()?.modified().ok()
 }
 
 #[cfg(feature = "render")]
@@ -2544,6 +3241,12 @@ impl EffectTextures {
                     .values()
                     .map(|s| s.fill_texture.as_str()),
             )
+            .chain(
+                components
+                    .tilemaps
+                    .values()
+                    .flat_map(|map| map.palette.iter().map(|tile| tile.image.as_str())),
+            )
             .filter(|path| !path.is_empty())
             .collect();
         let stale: Vec<String> = self
@@ -2557,7 +3260,9 @@ impl EffectTextures {
                 let _ = renderer.unload_effect_texture(handle);
             }
         }
-        self.failed.retain(|path, _| wanted.contains(path.as_str()));
+        self.failed.retain(|path, stamp| {
+            wanted.contains(path.as_str()) && file_stamp(root, path) == *stamp
+        });
         let mut errors = Vec::new();
         for path in wanted {
             if self.loaded.contains_key(path) || self.failed.contains_key(path) {
@@ -2574,9 +3279,8 @@ impl EffectTextures {
                     self.loaded.insert(path.to_string(), handle);
                 }
                 Err(error) => {
-                    let message = format!("image {path}: {error}");
-                    self.failed.insert(path.to_string(), message.clone());
-                    errors.push(message);
+                    self.failed.insert(path.to_string(), file_stamp(root, path));
+                    errors.push(format!("image {path}: {error}"));
                 }
             }
         }
@@ -2603,7 +3307,7 @@ mod tests {
             assert_eq!(EffectKind::parse(kind.name()), Some(kind));
             assert!(components.get(3, kind).is_some());
         }
-        assert_eq!(components.kinds(3).len(), 14);
+        assert_eq!(components.kinds(3).len(), EffectKind::ALL.len());
         components
             .set(3, EffectKind::Halo, Some(Some(json!({"size": 2.5}))))
             .unwrap();

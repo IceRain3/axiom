@@ -1,0 +1,18 @@
+{
+  "abi": 1,
+  "id": "tilemap_renderer",
+  "name": "Tilemap Renderer (WASM)",
+  "version": "0.1.0",
+  "description": "Unity's Tilemap Renderer: draws the object's Tilemap (chunk or individual mode), ordered in its layer and shown inside or outside Sprite Masks. Adds it (with a Tilemap) from Add Component › Tilemap.",
+  "module": "plugin.wasm",
+  "role": {
+    "name": "tilemap_renderer_section",
+    "revision": 1
+  },
+  "capabilities": [
+    "call:project_session.tilemap_renderer",
+    "call:project_session.set_effect",
+    "call:project_session.add_effect",
+    "call:project_session.remove_effect"
+  ]
+}

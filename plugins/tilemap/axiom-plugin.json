@@ -1,0 +1,19 @@
+{
+  "abi": 1,
+  "id": "tilemap",
+  "name": "Tilemap (WASM)",
+  "version": "0.1.0",
+  "description": "Unity's Tilemap: a palette of tiles (whole images or cells of a tile sheet, tinted) painted into the cells of the parent Grid with a Scene-view brush, eraser and clear. Adds it (with its Tilemap Renderer) from Add Component › Tilemap.",
+  "module": "plugin.wasm",
+  "role": {
+    "name": "tilemap_section",
+    "revision": 1
+  },
+  "capabilities": [
+    "call:project_session.tilemap",
+    "call:project_session.set_effect",
+    "call:project_session.add_effect",
+    "call:project_session.remove_effect",
+    "call:project_session.tilemap_brush"
+  ]
+}

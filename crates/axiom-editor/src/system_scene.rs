@@ -373,6 +373,16 @@ struct Viewport {
     effect_markers: Vec<(u32, Mat4, &'static str)>,
     /// The pointer over the Game tab this frame (Event System input).
     game_pointer: axiom_game::events::PointerInput,
+    /// The pointer over the Game tab in its pixels (UI Document hover).
+    ui_pointer: Option<[f32; 2]>,
+    /// Video Player clips and frames; objects whose material shows a
+    /// video draw their own mesh copy: (handle, tint, bounds).
+    videos: axiom_game::video_render::VideoFrames,
+    video_meshes: BTreeMap<u32, (u32, [f32; 4], Bounds)>,
+    /// UI Documents drawn over the Game view.
+    ui_documents: axiom_game::ui_render::UiDocuments,
+    /// A tile brush stroke in progress: the last pointer position.
+    tile_stroke: Option<egui::Pos2>,
     /// Profiler: start of the last frame, the last simulation step
     /// (milliseconds, ticks) and the last view's render statistics.
     frame_clock: Option<Instant>,
@@ -501,6 +511,11 @@ impl Viewport {
             effect_clock: Instant::now(),
             effect_markers: Vec::new(),
             game_pointer: Default::default(),
+            ui_pointer: None,
+            videos: Default::default(),
+            video_meshes: BTreeMap::new(),
+            ui_documents: Default::default(),
+            tile_stroke: None,
             frame_clock: None,
             last_game: (0.0, 0),
             last_stats: Default::default(),
@@ -558,6 +573,7 @@ impl Viewport {
     fn clear_assets(&mut self) {
         self.clear_instances();
         self.meshes.clear();
+        self.video_meshes.clear();
         self.skins.clear();
         self.cloths.clear();
         self.skin_stamp = None;
@@ -684,7 +700,106 @@ impl Viewport {
             }
             self.cloths.insert(id, (handle, tint, None));
         }
+        // A Video Player on an object's material: the object's own copy.
+        for (&id, video) in &project.effects.video_players {
+            if video.render_mode != axiom_game::effects::VideoRenderMode::MaterialOverride
+                || project.empty_nodes.contains(&id)
+            {
+                continue;
+            }
+            let Some(path) = project
+                .scene
+                .nodes
+                .iter()
+                .find(|node| node.id == id)
+                .and_then(|node| node.asset.as_deref())
+            else {
+                continue;
+            };
+            let Some(&(_, tint, bounds)) = self.meshes.get(path) else {
+                continue;
+            };
+            let loaded = assets.load(session.root(), Path::new(path))?;
+            let asset = assets.get(loaded)?;
+            let handle = self.renderer.upload_asset(&asset)?;
+            self.handles.push(handle);
+            if let Some(settings) = project.visual.materials.get(path) {
+                self.renderer.set_material(handle, *settings)?;
+            }
+            self.video_meshes.insert(id, (handle, tint, bounds));
+        }
+        // New meshes show their video's current frame again.
+        self.videos = Default::default();
         self.rebuild(session)
+    }
+
+    /// Keep Video Players and UI Documents in step with the project and
+    /// show the frame at each player's time (the first one while
+    /// stopped). Returns whether a video is playing.
+    fn sync_media(&mut self, session: &mut ProjectSession) -> bool {
+        let project = session.project();
+        let root = session.root().to_path_buf();
+        let mut errors = self
+            .videos
+            .sync(Some(&mut self.renderer), &root, &project.effects);
+        errors.extend(self.ui_documents.load(&root, &project.effects));
+        for error in errors {
+            session.log(LogLevel::Warning, "media", error, None, None);
+        }
+        if self.videos.is_empty() {
+            return false;
+        }
+        let game = self.preview.as_ref().map(|preview| preview.runtime.game());
+        let changed = self.videos.advance(|id| {
+            game.and_then(|game| game.video_playback(id))
+                .map(|clock| clock.time)
+        });
+        for id in changed {
+            let (Some(&(handle, _, _)), Some(frame)) =
+                (self.video_meshes.get(&id), self.videos.frame(id))
+            else {
+                continue;
+            };
+            let written = self.renderer.update_base_texture(handle, frame);
+            if let Ok(false) = written {
+                let Some(path) = session
+                    .project()
+                    .scene
+                    .nodes
+                    .iter()
+                    .find(|node| node.id == id)
+                    .and_then(|node| node.asset.clone())
+                else {
+                    continue;
+                };
+                let mut assets = AssetStore::default();
+                let replaced = assets
+                    .load(&root, Path::new(&path))
+                    .and_then(|loaded| assets.get(loaded))
+                    .and_then(|asset| {
+                        let copy = axiom_assets::Asset {
+                            mesh: asset.mesh.clone(),
+                            texture: frame.clone(),
+                            normal_texture: None,
+                            material: asset.material.clone(),
+                        };
+                        self.renderer.replace_asset(handle, &copy)?;
+                        match session.project().visual.materials.get(&path) {
+                            Some(settings) => self.renderer.set_material(handle, *settings),
+                            None => Ok(()),
+                        }
+                    });
+                if let Err(error) = replaced {
+                    self.error = error.to_string();
+                }
+            } else if let Err(error) = written {
+                self.error = error.to_string();
+            }
+        }
+        if let Err(error) = self.videos.upload_planes(&mut self.renderer) {
+            self.error = error.to_string();
+        }
+        game.is_some()
     }
 
     /// Rebuild instances, pick bounds, colliders and cameras from the
@@ -795,6 +910,8 @@ impl Viewport {
             }
             let (handle, color, bounds) = if let Some(slot) = self.skins.get(&node.id) {
                 (slot.handle, slot.tint, slot.bounds)
+            } else if let Some(video) = self.video_meshes.get(&node.id) {
+                *video
             } else if let Some(variant) = self.node_surfaces.get(&node.id) {
                 *variant
             } else {
@@ -1041,6 +1158,8 @@ impl Viewport {
             let (handle, tint) = if let Some(slot) = self.skins.get(&object.node) {
                 (slot.handle, slot.tint)
             } else if let Some(&(handle, tint, _)) = self.cloths.get(&object.node) {
+                (handle, tint)
+            } else if let Some(&(handle, tint, _)) = self.video_meshes.get(&object.node) {
                 (handle, tint)
             } else if let Some(&(handle, tint, _)) = self.node_surfaces.get(&object.node) {
                 (handle, tint)
@@ -2052,6 +2171,9 @@ impl Viewport {
 impl SceneView for Viewport {
     fn ui(&mut self, ui: &mut egui::Ui, session: &mut ProjectSession, views: &mut ViewTextures) {
         self.sync(session);
+        if self.sync_media(session) {
+            ui.ctx().request_repaint();
+        }
         if self.edit_particles(session) {
             ui.ctx().request_repaint();
         }
@@ -2108,7 +2230,9 @@ impl SceneView for Viewport {
         let on_axes = response
             .interact_pointer_pos()
             .is_some_and(|point| point.distance(axes_origin(rect)) < 46.0);
-        let primary = response.clicked_by(egui::PointerButton::Primary)
+        let painting = !playing && self.tile_brush(ui, &response, &view, session);
+        let primary = !painting
+            && response.clicked_by(egui::PointerButton::Primary)
             && !ui.input(|input| input.modifiers.alt)
             && self.hovered.is_none()
             && self.tool != Tool::Hand
@@ -2235,11 +2359,34 @@ impl SceneView for Viewport {
         views: &mut ViewTextures,
     ) {
         self.sync(session);
+        if self.sync_media(session) {
+            ui.ctx().request_repaint();
+        }
         let (rect, response) = ui.allocate_exact_size(
             ui.available_size().max(egui::vec2(1.0, 1.0)),
             egui::Sense::click(),
         );
         views.show(ui, ViewKind::Game, rect);
+        // UI Documents: hover and clicks in the view's pixels.
+        let ppp = ui.ctx().pixels_per_point();
+        self.ui_pointer = response
+            .hover_pos()
+            .map(|at| [(at.x - rect.left()) * ppp, (at.y - rect.top()) * ppp]);
+        if let (true, Some(point), Some(preview)) =
+            (response.clicked(), self.ui_pointer, &mut self.preview)
+        {
+            if let Some((node, name)) = self.ui_documents.hit(point) {
+                let toggle = self.ui_documents.toggle_value(
+                    node,
+                    &name,
+                    preview.runtime.game().ui_document(node),
+                );
+                preview.runtime.click_ui_document(node, &name, toggle);
+            }
+        }
+        if !self.ui_documents.is_empty() {
+            ui.ctx().request_repaint();
+        }
         ui_outlines(
             ui,
             rect,
@@ -2361,6 +2508,34 @@ impl SceneView for Viewport {
             |id| worlds.get(&id).copied(),
             |path| textures.get(path),
         );
+        // The Game view: Video Players on the camera's planes, UI
+        // Documents over everything.
+        if kind == ViewKind::Game {
+            let aspect = size[0].max(1) as f32 / size[1].max(1) as f32;
+            if let Ok(view_projection) = camera.view_projection(aspect) {
+                let videos = &self.videos;
+                self.effects.fill_video_planes(
+                    self.renderer.effects_mut(),
+                    view_projection.inverse(),
+                    aspect,
+                    |id| videos.plane(id),
+                );
+            }
+            if !self.ui_documents.is_empty() {
+                let game = self.preview.as_ref().map(|preview| preview.runtime.game());
+                let worlds = &self.worlds;
+                self.ui_documents.draw(
+                    &mut self.renderer,
+                    size,
+                    self.ui_pointer,
+                    |id| game.and_then(|game| game.ui_document(id)),
+                    |id| match game {
+                        Some(game) => game.node_world(id).is_some(),
+                        None => worlds.contains_key(&id),
+                    },
+                )?;
+            }
+        }
         // Volumes around this view's camera change the post-processing.
         let volumes = &self.effects.components().volumes;
         if !volumes.is_empty() {
@@ -2382,6 +2557,101 @@ impl SceneView for Viewport {
 }
 
 impl Viewport {
+    /// The tile brush: with a Tilemap's brush on and its object selected,
+    /// presses and drags in the Scene view paint (or erase) the cells
+    /// under the pointer, one undo step per stroke. Returns whether the
+    /// brush has the pointer (no selection clicks then).
+    fn tile_brush(
+        &mut self,
+        ui: &egui::Ui,
+        response: &egui::Response,
+        view: &gizmo::View,
+        session: &mut ProjectSession,
+    ) -> bool {
+        let brush = session
+            .tile_brush()
+            .filter(|brush| session.selection().contains(&brush.id));
+        let Some(brush) = brush else {
+            if self.tile_stroke.take().is_some() {
+                session.end_edit_group();
+            }
+            return false;
+        };
+        let (pressed, down, alt) = ui.input(|input| {
+            (
+                input.pointer.primary_pressed(),
+                input.pointer.primary_down(),
+                input.modifiers.alt,
+            )
+        });
+        let (grid_object, grid) = self.effects.tilemap_grid(brush.id);
+        let world = self
+            .worlds
+            .get(&grid_object.unwrap_or(brush.id))
+            .copied()
+            .unwrap_or(Mat4::IDENTITY);
+        let pointer = response.hover_pos().or_else(|| {
+            self.tile_stroke
+                .is_some()
+                .then(|| ui.input(|input| input.pointer.latest_pos()))
+                .flatten()
+        });
+        let rect = view.rect;
+        let cell_at = |point: egui::Pos2| {
+            let uv = Vec2::new(
+                (point.x - rect.min.x) / rect.width(),
+                (point.y - rect.min.y) / rect.height(),
+            );
+            tile_cell(view.view_projection, uv, world, &grid)
+        };
+        // The cell under the pointer, outlined.
+        if let Some([x, y]) = pointer.and_then(cell_at) {
+            let corners = axiom_game::effects::tile_corners(&grid, [0.5, 0.5], x, y)
+                .map(|corner| view.screen(world.transform_point3(corner)));
+            if let [Some(a), Some(b), Some(c), Some(d)] = corners {
+                let color = if brush.erase {
+                    egui::Color32::from_rgb(255, 110, 90)
+                } else {
+                    egui::Color32::from_rgb(120, 220, 255)
+                };
+                ui.painter_at(rect).add(egui::Shape::closed_line(
+                    vec![a, b, c, d],
+                    egui::Stroke::new(2.0_f32, color),
+                ));
+            }
+        }
+        let origin = ui.input(|input| input.pointer.press_origin());
+        if pressed && response.hovered() && !alt && self.tool != Tool::Hand {
+            session.begin_edit_group();
+            self.tile_stroke = origin.or(pointer);
+        }
+        // Every cell along the pointer's path since the last frame (slow
+        // frames must not leave gaps).
+        if let (Some(last), Some(now)) = (self.tile_stroke, pointer) {
+            let steps = ((now - last).length() / 3.0).ceil().clamp(1.0, 400.0) as usize;
+            let mut cells: Vec<[i32; 2]> = Vec::new();
+            for step in 0..=steps {
+                let point = last + (now - last) * (step as f32 / steps as f32);
+                if let Some(cell) = cell_at(point) {
+                    if cells.last() != Some(&cell) && !cells.contains(&cell) {
+                        cells.push(cell);
+                    }
+                }
+            }
+            self.tile_stroke = Some(now);
+            if !cells.is_empty() {
+                if let Err(error) = session.paint_tiles(brush.id, &cells, brush.erase) {
+                    self.notice = error.to_string();
+                }
+            }
+        }
+        if self.tile_stroke.is_some() && !down {
+            session.end_edit_group();
+            self.tile_stroke = None;
+        }
+        response.hovered() && !alt
+    }
+
     /// The camera a view is drawn with.
     fn view_camera(&self, kind: ViewKind) -> Camera3d {
         let editor = self.orbit.camera();
@@ -2528,6 +2798,9 @@ impl Viewport {
             self.error = error.to_string();
             return false;
         }
+        if !session.project().effects.tilemaps.is_empty() {
+            self.effects.set_parents(session.project().parents());
+        }
         for message in self.effect_textures.sync(
             &mut self.renderer,
             session.root(),
@@ -2663,6 +2936,38 @@ fn animated_worlds(
     moved
 }
 
+/// The Tilemap cell under viewport point `uv` (0..1), on the grid's
+/// plane through `world`.
+fn tile_cell(
+    view_projection: Mat4,
+    uv: Vec2,
+    world: Mat4,
+    grid: &axiom_game::effects::GridSettings,
+) -> Option<[i32; 2]> {
+    let inverse = view_projection.inverse();
+    let ndc = Vec2::new(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
+    let near = inverse.project_point3(ndc.extend(0.0));
+    let far = inverse.project_point3(ndc.extend(1.0));
+    let direction = (far - near).normalize_or_zero();
+    let origin = world.w_axis.truncate();
+    let normal = world
+        .transform_vector3(grid.swizzle(Vec3::Z))
+        .normalize_or_zero();
+    let facing = direction.dot(normal);
+    if facing.abs() < 1e-5 || normal == Vec3::ZERO {
+        return None;
+    }
+    let distance = (origin - near).dot(normal) / facing;
+    if !(0.0..=100_000.0).contains(&distance) {
+        return None;
+    }
+    let local = world
+        .inverse()
+        .transform_point3(near + direction * distance);
+    let [x, y, _] = grid.cell_of(local);
+    Some([x, y])
+}
+
 /// Particle icon at a Particle System object.
 /// The marker icon of an effect component.
 fn effect_icon(kind: axiom_project::EffectKind) -> &'static str {
@@ -2682,6 +2987,11 @@ fn effect_icon(kind: axiom_project::EffectKind) -> &'static str {
         EffectKind::Grid => "grid",
         EffectKind::Volume => "volume",
         EffectKind::Terrain => "terrain",
+        EffectKind::Tilemap => "tilemap",
+        EffectKind::TilemapRenderer => "tilemap_renderer",
+        EffectKind::Video => "video",
+        EffectKind::Director => "director",
+        EffectKind::UiDocument => "ui_document",
     }
 }
 

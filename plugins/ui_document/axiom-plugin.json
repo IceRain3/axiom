@@ -1,0 +1,19 @@
+{
+  "abi": 1,
+  "id": "ui_document",
+  "name": "UI Document (WASM)",
+  "version": "0.1.0",
+  "description": "Unity's UI Document (UI Toolkit): a UXML layout styled with USS drawn over the game view, with sort order and pixel or screen-size scaling; creates a starter document; scripts get button clicks and set texts, visibility and values. Adds it from Add Component › UI Toolkit.",
+  "module": "plugin.wasm",
+  "role": {
+    "name": "ui_document_section",
+    "revision": 1
+  },
+  "capabilities": [
+    "call:project_session.ui_document",
+    "call:project_session.set_effect",
+    "call:project_session.add_effect",
+    "call:project_session.remove_effect",
+    "call:project_session.create_ui_document"
+  ]
+}

@@ -1,6 +1,6 @@
 # UI layout
 
-`axiom_game::ui` lays out Unity-style UI rectangles; there is no UI drawing yet (Image, Text and other graphics come with the UI components). The layout already drives pointer events, scripts and the editor's outlines.
+`axiom_game::ui` lays out Unity-style UI rectangles; Canvas UI is not drawn yet (Image, Text and other graphics come with the UI components). The layout already drives pointer events, scripts and the editor's outlines. UI Toolkit documents (the UI Document component) are drawn: see [media.md](media.md).
 
 ## Components
 
@@ -28,7 +28,7 @@ The game lays its UI out every fixed step for the current screen (the Game view'
 
 ## Not yet
 
-- No UI drawing: Canvas Group alpha, Pixel Perfect and sort order only affect hit order until graphics exist.
+- No Canvas UI drawing: Canvas Group alpha, Pixel Perfect and sort order only affect hit order until graphics exist.
 - Screen Space – Camera is laid out like Overlay.
 - A canvas nested in another canvas is laid out as part of the root canvas.
 - A Rect Transform does not move the object's 3D Transform; on a world-space canvas the canvas object's Transform places the plane (scale it down, e.g. 0.01), while children are positioned by layout only for hits and scripts.
