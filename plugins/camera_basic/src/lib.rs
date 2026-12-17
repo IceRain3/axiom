@@ -9,7 +9,9 @@ struct CameraSection;
 
 impl Plugin for CameraSection {
     fn describe() -> Description {
-        Description::new().panel(PANEL, "Камера (WASM)")
+        Description::new()
+            .panel(PANEL, "Камера (WASM)")
+            .menu(MenuEntry::new("Компонент/Рендеринг", "Camera", "add"))
     }
 
     fn invoke(&mut self, name: &str, input: Value) -> PluginResult {
@@ -27,8 +29,39 @@ impl Plugin for CameraSection {
                         &format!("camera/{id}"),
                         "Camera",
                         "camera",
-                        [],
+                        [MenuItem::new("Удалить компонент", &format!("remove/{id}"), false)],
                         [
+                            Ui::property(
+                                "Фон",
+                                [Ui::select(
+                                    "",
+                                    if camera.pointer("/settings/clear").and_then(Value::as_str)
+                                        == Some("solid_color")
+                                    {
+                                        "Цвет"
+                                    } else {
+                                        "Небо"
+                                    },
+                                    ["Небо".to_owned(), "Цвет".to_owned()],
+                                    &format!("clear/{id}"),
+                                )],
+                            ),
+                            Ui::property(
+                                "Цвет фона",
+                                [Ui::color(
+                                    "",
+                                    {
+                                        let channel = |index: usize| {
+                                            camera
+                                                .pointer(&format!("/settings/background/{index}"))
+                                                .and_then(Value::as_f64)
+                                                .unwrap_or(0.0) as f32
+                                        };
+                                        [channel(0), channel(1), channel(2), 1.0]
+                                    },
+                                    &format!("background/{id}"),
+                                )],
+                            ),
                             Ui::property(
                                 "Поле зрения",
                                 [Ui::slider(
@@ -50,6 +83,7 @@ impl Plugin for CameraSection {
                                     &format!("main/{id}"),
                                 )],
                             ),
+                            Ui::hint("«Небо» — Skybox этого объекта или небо по умолчанию; «Цвет» — сплошной фон. Окна Scene и Game показывают фон основной камеры."),
                         ],
                     ),
                     // Objects without a camera show nothing in the Inspector.
@@ -69,6 +103,10 @@ impl Plugin for CameraSection {
                 let id: u64 = id
                     .parse()
                     .map_err(|_| PluginError::invalid("bad object id"))?;
+                if field == "remove" {
+                    host::call("project_session.remove_camera", json!({ "id": id }))?;
+                    return Ok(Value::Null);
+                }
                 let primary = host::call("project_session.object", json!({ "id": id }))?;
                 // The field of view applies to every selected camera; only
                 // one camera can be the main one.
@@ -101,6 +139,25 @@ impl Plugin for CameraSection {
                             .as_f64()
                             .ok_or_else(|| PluginError::invalid("expected a number"))?)
                     }
+                    "clear" => {
+                        settings["clear"] = json!(match event.value.as_str() {
+                            Some("Небо") => "skybox",
+                            Some("Цвет") => "solid_color",
+                            _ => return Err(PluginError::invalid("pick Небо or Цвет")),
+                        })
+                    }
+                    "background" => {
+                        let channels: Vec<f64> = event
+                            .value
+                            .as_array()
+                            .filter(|items| items.len() >= 3)
+                            .ok_or_else(|| PluginError::invalid("background expects channels"))?
+                            [..3]
+                            .iter()
+                            .map(|channel| channel.as_f64().unwrap_or(0.0).clamp(0.0, 1.0))
+                            .collect();
+                        settings["background"] = json!(channels);
+                    }
                     "main" => {
                         main = event
                             .value
@@ -113,6 +170,14 @@ impl Plugin for CameraSection {
                     "project_session.edit_camera",
                     json!({"id": id, "settings": settings, "main": main}),
                 )?;
+                Ok(Value::Null)
+            }
+            "menu" => {
+                let action = input.get("action").and_then(Value::as_str);
+                if action != Some("add") {
+                    return Err(PluginError::invalid("unknown menu action"));
+                }
+                host::call("project_session.add_camera", json!({}))?;
                 Ok(Value::Null)
             }
             _ => Err(PluginError::unknown_command(name)),
@@ -146,6 +211,45 @@ mod tests {
     use std::rc::Rc;
 
     #[test]
+    fn clear_flags_background_menu_and_removal() {
+        let edits = Rc::new(RefCell::new(Vec::new()));
+        let log = edits.clone();
+        mock::install(move |name, input| match name {
+            "project_session.object" => Ok(
+                json!({"id": 4, "camera": {"settings": {"fov_degrees": 50.0, "clear": "skybox", "background": [0.1, 0.2, 0.3]}, "main": true}}),
+            ),
+            _ => {
+                log.borrow_mut().push((name.to_owned(), input));
+                Ok(Value::Null)
+            }
+        });
+        let mut plugin = CameraSection;
+        let event =
+            |action: &str, value: Value| json!({"panel": PANEL, "action": action, "value": value});
+        plugin
+            .invoke("ui_event", event("clear/4", json!("Цвет")))
+            .unwrap();
+        plugin
+            .invoke(
+                "ui_event",
+                event("background/4", json!([1.0, 0.5, 2.0, 1.0])),
+            )
+            .unwrap();
+        assert!(plugin
+            .invoke("ui_event", event("clear/4", json!("?")))
+            .is_err());
+        plugin
+            .invoke("ui_event", event("remove/4", Value::Null))
+            .unwrap();
+        plugin.invoke("menu", json!({"action": "add"})).unwrap();
+        let edits = edits.borrow();
+        assert_eq!(edits[0].1["settings"]["clear"], "solid_color");
+        assert_eq!(edits[1].1["settings"]["background"], json!([1.0, 0.5, 1.0]));
+        assert_eq!(edits[2].0, "project_session.remove_camera");
+        assert_eq!(edits[3].0, "project_session.add_camera");
+    }
+
+    #[test]
     fn edits_field_of_view_keeping_main_flag() {
         let edits = Rc::new(RefCell::new(Vec::new()));
         let log = edits.clone();
@@ -163,7 +267,7 @@ mod tests {
             .invoke("ui_panel", json!({"panel": PANEL, "context": {"id": 4, "camera": {"settings": {"fov_degrees": 50.0}, "main": true}}}))
             .unwrap();
         assert_eq!(tree["type"], "component");
-        assert_eq!(tree["children"][0]["children"][0]["action"], "fov/4");
+        assert_eq!(tree["children"][2]["children"][0]["action"], "fov/4");
         plugin
             .invoke(
                 "ui_event",

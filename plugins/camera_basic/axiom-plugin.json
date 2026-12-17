@@ -3,8 +3,16 @@
   "id": "camera_basic",
   "name": "Camera section (WASM)",
   "version": "0.1.0",
-  "description": "Replacement for the Camera section of the Inspector: field of view and main camera.",
+  "description": "Unity's Camera: clear flags (sky or solid colour), background colour, field of view and main camera; adds a Camera to empty objects from Add Component › Рендеринг and removes it.",
   "module": "plugin.wasm",
-  "role": { "name": "camera_section", "revision": 1 },
-  "capabilities": ["call:project_session.object", "call:project_session.edit_camera"]
+  "role": {
+    "name": "camera_section",
+    "revision": 1
+  },
+  "capabilities": [
+    "call:project_session.add_camera",
+    "call:project_session.edit_camera",
+    "call:project_session.object",
+    "call:project_session.remove_camera"
+  ]
 }

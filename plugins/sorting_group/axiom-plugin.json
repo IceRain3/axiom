@@ -1,0 +1,18 @@
+{
+  "abi": 1,
+  "id": "sorting_group",
+  "name": "Sorting Group (WASM)",
+  "version": "0.1.0",
+  "description": "Unity's Sorting Group: the Sprite Renderers and Tilemaps of an object and its children sort together by the group's order (nested groups inside it, or from the root). Adds it from Add Component › Рендеринг.",
+  "module": "plugin.wasm",
+  "role": {
+    "name": "sorting_group_section",
+    "revision": 1
+  },
+  "capabilities": [
+    "call:project_session.sorting_group",
+    "call:project_session.set_effect",
+    "call:project_session.add_effect",
+    "call:project_session.remove_effect"
+  ]
+}

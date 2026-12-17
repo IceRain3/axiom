@@ -1,0 +1,18 @@
+{
+  "abi": 1,
+  "id": "flare_layer",
+  "name": "Flare Layer (WASM)",
+  "version": "0.1.0",
+  "description": "Unity's Flare Layer: on a camera, that camera shows Lens Flares (cameras without one hide them once any camera has it). Adds it from Add Component › Рендеринг.",
+  "module": "plugin.wasm",
+  "role": {
+    "name": "flare_layer_section",
+    "revision": 1
+  },
+  "capabilities": [
+    "call:project_session.flare_layer",
+    "call:project_session.set_effect",
+    "call:project_session.add_effect",
+    "call:project_session.remove_effect"
+  ]
+}

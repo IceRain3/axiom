@@ -1,0 +1,18 @@
+{
+  "abi": 1,
+  "id": "reflection_probe",
+  "name": "Reflection Probe (WASM)",
+  "version": "0.1.0",
+  "description": "Unity's Reflection Probe: type, importance, intensity, box projection, blend distance, box size and offset (shown in the Scene view), resolution, HDR, clipping planes and a custom image; stored (the engine has one global environment and no probe baking yet). Adds it from Add Component › Рендеринг.",
+  "module": "plugin.wasm",
+  "role": {
+    "name": "reflection_probe_section",
+    "revision": 1
+  },
+  "capabilities": [
+    "call:project_session.reflection_probe",
+    "call:project_session.set_effect",
+    "call:project_session.add_effect",
+    "call:project_session.remove_effect"
+  ]
+}

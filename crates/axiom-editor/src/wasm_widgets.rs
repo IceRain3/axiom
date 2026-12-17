@@ -177,6 +177,12 @@ fn kind_color(kind: &str) -> Color32 {
         "grid" => Color32::from_rgb(170, 180, 200),
         "volume" => Color32::from_rgb(200, 150, 240),
         "terrain" => Color32::from_rgb(120, 180, 100),
+        "lod" | "occlusion" | "portal" | "streaming" | "sorting" => {
+            Color32::from_rgb(170, 200, 230)
+        }
+        "light_probe" | "anchor" => Color32::from_rgb(250, 210, 110),
+        "reflection" => Color32::from_rgb(200, 220, 240),
+        "sprite" => Color32::from_rgb(150, 210, 150),
         "tilemap" | "tilemap_renderer" => Color32::from_rgb(150, 200, 130),
         "video" | "director" => Color32::from_rgb(230, 150, 200),
         "ui_document" => Color32::from_rgb(130, 190, 240),
@@ -1428,6 +1434,131 @@ pub(crate) fn paint_icon(painter: &egui::Painter, rect: Rect, kind: &str, visual
                     })
                     .collect();
                 painter.add(egui::Shape::line(points, Stroke::new(line.width, color)));
+            }
+        }
+        "lod" => {
+            // Three boxes shrinking with distance.
+            let a = r.shrink(size * 0.1);
+            for (index, side) in [0.42, 0.3, 0.18].iter().enumerate() {
+                let x = a.left() + a.width() * (0.18 + index as f32 * 0.33);
+                let box_rect = Rect::from_center_size(
+                    Pos2::new(x, a.center().y),
+                    Vec2::splat(a.width() * side),
+                );
+                painter.rect_stroke(box_rect, 1.0, line, egui::StrokeKind::Inside);
+            }
+        }
+        "anchor" => {
+            // A light on an orbit around a target.
+            let c = r.center();
+            let radius = r.width() * 0.34;
+            painter.circle_stroke(c, radius, Stroke::new(1.0_f32, color.gamma_multiply(0.6)));
+            painter.circle_filled(c, size * 0.06, color.gamma_multiply(0.7));
+            let light = c + Vec2::new(radius * 0.7, -radius * 0.7);
+            painter.circle_filled(light, size * 0.12, color);
+            painter.line_segment([light, c], line);
+        }
+        "light_probe" => {
+            // A cube of probe spheres.
+            let a = r.shrink(size * 0.18);
+            painter.rect_stroke(
+                a,
+                0.0,
+                Stroke::new(1.0_f32, color.gamma_multiply(0.5)),
+                egui::StrokeKind::Inside,
+            );
+            for corner in [
+                a.left_top(),
+                a.right_top(),
+                a.left_bottom(),
+                a.right_bottom(),
+            ] {
+                painter.circle_filled(corner, size * 0.09, color);
+            }
+        }
+        "occlusion" => {
+            // A box hiding an object behind it.
+            let a = r.shrink(size * 0.14);
+            painter.circle_stroke(
+                a.center() + Vec2::new(a.width() * 0.2, -a.height() * 0.2),
+                a.width() * 0.22,
+                Stroke::new(1.0_f32, color.gamma_multiply(0.5)),
+            );
+            let front = Rect::from_min_size(
+                a.min + Vec2::new(0.0, a.height() * 0.3),
+                Vec2::new(a.width() * 0.6, a.height() * 0.7),
+            );
+            painter.rect_filled(front, 1.0, color.gamma_multiply(0.7));
+        }
+        "portal" => {
+            // A doorway.
+            let a = r.shrink(size * 0.16);
+            let door = Rect::from_min_max(
+                Pos2::new(a.left() + a.width() * 0.2, a.top()),
+                Pos2::new(a.right() - a.width() * 0.2, a.bottom()),
+            );
+            painter.rect_stroke(door, 2.0, line, egui::StrokeKind::Inside);
+            painter.rect_filled(door.shrink(size * 0.08), 1.0, color.gamma_multiply(0.35));
+        }
+        "reflection" => {
+            // A mirrored sphere.
+            let c = r.center();
+            let radius = r.width() * 0.36;
+            painter.circle_filled(c, radius, color.gamma_multiply(0.5));
+            painter.circle_stroke(c, radius, line);
+            painter.circle_filled(
+                c + Vec2::new(-radius * 0.35, -radius * 0.35),
+                radius * 0.25,
+                Color32::WHITE,
+            );
+        }
+        "sorting" => {
+            // Stacked layers.
+            let a = r.shrink(size * 0.12);
+            for index in 0..3 {
+                let shift = Vec2::new(index as f32 * size * 0.12, index as f32 * size * 0.12);
+                let layer = Rect::from_min_size(a.min + shift, a.size() * 0.66);
+                painter.rect_filled(layer, 1.5, color.gamma_multiply(0.3 + index as f32 * 0.25));
+                painter.rect_stroke(
+                    layer,
+                    1.5,
+                    Stroke::new(1.0_f32, color),
+                    egui::StrokeKind::Inside,
+                );
+            }
+        }
+        "sprite" => {
+            // A picture: a sun over hills.
+            let a = r.shrink(size * 0.12);
+            painter.rect_stroke(a, 2.0, line, egui::StrokeKind::Inside);
+            painter.circle_filled(
+                a.center() + Vec2::new(a.width() * 0.2, -a.height() * 0.18),
+                size * 0.09,
+                color,
+            );
+            painter.add(egui::Shape::convex_polygon(
+                vec![
+                    Pos2::new(a.left() + 2.0, a.bottom() - 2.0),
+                    Pos2::new(a.center().x - a.width() * 0.05, a.center().y),
+                    Pos2::new(a.right() - 2.0, a.bottom() - 2.0),
+                ],
+                color.gamma_multiply(0.7),
+                Stroke::NONE,
+            ));
+        }
+        "streaming" => {
+            // Arrows streaming down into a box.
+            let a = r.shrink(size * 0.14);
+            let tray =
+                Rect::from_min_max(Pos2::new(a.left(), a.bottom() - a.height() * 0.25), a.max);
+            painter.rect_stroke(tray, 1.0, line, egui::StrokeKind::Inside);
+            for x in [0.3, 0.7] {
+                let px = a.left() + a.width() * x;
+                painter.arrow(
+                    Pos2::new(px, a.top()),
+                    Vec2::new(0.0, a.height() * 0.55),
+                    line,
+                );
             }
         }
         "sky" => {

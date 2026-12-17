@@ -108,6 +108,20 @@ const WIND_ZONE_TOOL: &str = "wind_zone_section";
 const GRID_TOOL: &str = "grid_section";
 const VOLUME_TOOL: &str = "volume_section";
 const TERRAIN_TOOL: &str = "terrain_section";
+const FLARE_LAYER_TOOL: &str = "flare_layer_section";
+const LOD_GROUP_TOOL: &str = "lod_group_section";
+const LIGHT_ANCHOR_TOOL: &str = "light_anchor_section";
+const LIGHT_PROBE_GROUP_TOOL: &str = "light_probe_group_section";
+const PROXY_VOLUME_TOOL: &str = "light_probe_proxy_volume_section";
+const OCCLUSION_AREA_TOOL: &str = "occlusion_area_section";
+const OCCLUSION_PORTAL_TOOL: &str = "occlusion_portal_section";
+const REFLECTION_PROBE_TOOL: &str = "reflection_probe_section";
+const SKYBOX_TOOL: &str = "skybox_section";
+const SORTING_GROUP_TOOL: &str = "sorting_group_section";
+const SPRITE_RENDERER_TOOL: &str = "sprite_renderer_section";
+const STREAMING_CONTROLLER_TOOL: &str = "streaming_controller_section";
+const DECAL_PROJECTOR_TOOL: &str = "decal_projector_section";
+const CANVAS_RENDERER_TOOL: &str = "canvas_renderer_section";
 const TILEMAP_TOOL: &str = "tilemap_section";
 const TILEMAP_RENDERER_TOOL: &str = "tilemap_renderer_section";
 const VIDEO_PLAYER_TOOL: &str = "video_player_section";
@@ -145,7 +159,7 @@ const ASSET_TOOL: &str = "asset_section";
 const CONSOLE_TOOL: &str = "console_view";
 const CATALOG_TOOL: &str = "object_catalog_view";
 
-pub(crate) const TOOL_ROLES: [ToolRole; 80] = [
+pub(crate) const TOOL_ROLES: [ToolRole; 94] = [
     ToolRole {
         role: HIERARCHY_TOOL,
         title: "Иерархия",
@@ -508,6 +522,104 @@ pub(crate) const TOOL_ROLES: [ToolRole; 80] = [
         title: "Инспектор · UI Document",
         panel: "section",
         context: "project_session.ui_document",
+        kind: ToolKind::Section,
+    },
+    ToolRole {
+        role: FLARE_LAYER_TOOL,
+        title: "Инспектор · Flare Layer",
+        panel: "section",
+        context: "project_session.flare_layer",
+        kind: ToolKind::Section,
+    },
+    ToolRole {
+        role: LOD_GROUP_TOOL,
+        title: "Инспектор · LOD Group",
+        panel: "section",
+        context: "project_session.lod_group",
+        kind: ToolKind::Section,
+    },
+    ToolRole {
+        role: LIGHT_ANCHOR_TOOL,
+        title: "Инспектор · Light Anchor",
+        panel: "section",
+        context: "project_session.light_anchor",
+        kind: ToolKind::Section,
+    },
+    ToolRole {
+        role: LIGHT_PROBE_GROUP_TOOL,
+        title: "Инспектор · Light Probe Group",
+        panel: "section",
+        context: "project_session.light_probe_group",
+        kind: ToolKind::Section,
+    },
+    ToolRole {
+        role: PROXY_VOLUME_TOOL,
+        title: "Инспектор · Light Probe Proxy Volume",
+        panel: "section",
+        context: "project_session.light_probe_proxy_volume",
+        kind: ToolKind::Section,
+    },
+    ToolRole {
+        role: OCCLUSION_AREA_TOOL,
+        title: "Инспектор · Occlusion Area",
+        panel: "section",
+        context: "project_session.occlusion_area",
+        kind: ToolKind::Section,
+    },
+    ToolRole {
+        role: OCCLUSION_PORTAL_TOOL,
+        title: "Инспектор · Occlusion Portal",
+        panel: "section",
+        context: "project_session.occlusion_portal",
+        kind: ToolKind::Section,
+    },
+    ToolRole {
+        role: REFLECTION_PROBE_TOOL,
+        title: "Инспектор · Reflection Probe",
+        panel: "section",
+        context: "project_session.reflection_probe",
+        kind: ToolKind::Section,
+    },
+    ToolRole {
+        role: SKYBOX_TOOL,
+        title: "Инспектор · Skybox",
+        panel: "section",
+        context: "project_session.skybox",
+        kind: ToolKind::Section,
+    },
+    ToolRole {
+        role: SORTING_GROUP_TOOL,
+        title: "Инспектор · Sorting Group",
+        panel: "section",
+        context: "project_session.sorting_group",
+        kind: ToolKind::Section,
+    },
+    ToolRole {
+        role: SPRITE_RENDERER_TOOL,
+        title: "Инспектор · Sprite Renderer",
+        panel: "section",
+        context: "project_session.sprite_renderer",
+        kind: ToolKind::Section,
+    },
+    ToolRole {
+        role: STREAMING_CONTROLLER_TOOL,
+        title: "Инспектор · Streaming Controller",
+        panel: "section",
+        context: "project_session.streaming_controller",
+        kind: ToolKind::Section,
+    },
+    ToolRole {
+        role: DECAL_PROJECTOR_TOOL,
+        title: "Инспектор · URP Decal Projector",
+        panel: "section",
+        context: "project_session.decal_projector",
+        kind: ToolKind::Section,
+    },
+    ToolRole {
+        role: CANVAS_RENDERER_TOOL,
+        title: "Инспектор · Canvas Renderer",
+        panel: "section",
+        context: "project_session.canvas_renderer",
         kind: ToolKind::Section,
     },
     ToolRole {
@@ -1182,7 +1294,7 @@ fn draw_sections(ui: &mut egui::Ui) {
     }
 }
 
-const SECTIONS: [&str; 75] = [
+const SECTIONS: [&str; 89] = [
     MESH_FILTER_TOOL,
     MESH_RENDERER_TOOL,
     SKINNED_RENDERER_TOOL,
@@ -1234,6 +1346,20 @@ const SECTIONS: [&str; 75] = [
     GRID_TOOL,
     VOLUME_TOOL,
     TERRAIN_TOOL,
+    FLARE_LAYER_TOOL,
+    LOD_GROUP_TOOL,
+    LIGHT_ANCHOR_TOOL,
+    LIGHT_PROBE_GROUP_TOOL,
+    PROXY_VOLUME_TOOL,
+    OCCLUSION_AREA_TOOL,
+    OCCLUSION_PORTAL_TOOL,
+    REFLECTION_PROBE_TOOL,
+    SKYBOX_TOOL,
+    SORTING_GROUP_TOOL,
+    SPRITE_RENDERER_TOOL,
+    STREAMING_CONTROLLER_TOOL,
+    DECAL_PROJECTOR_TOOL,
+    CANVAS_RENDERER_TOOL,
     TILEMAP_TOOL,
     TILEMAP_RENDERER_TOOL,
     VIDEO_PLAYER_TOOL,
@@ -1418,6 +1544,68 @@ fn section_shared(session: &ProjectSession, role: &str, ids: &[u32]) -> bool {
             project
                 .effects
                 .has(id, axiom_project::EffectKind::UiDocument)
+        }),
+        FLARE_LAYER_TOOL => all(&|id| {
+            project
+                .effects
+                .has(id, axiom_project::EffectKind::FlareLayer)
+        }),
+        LOD_GROUP_TOOL => all(&|id| project.effects.has(id, axiom_project::EffectKind::LodGroup)),
+        LIGHT_ANCHOR_TOOL => all(&|id| {
+            project
+                .effects
+                .has(id, axiom_project::EffectKind::LightAnchor)
+        }),
+        LIGHT_PROBE_GROUP_TOOL => all(&|id| {
+            project
+                .effects
+                .has(id, axiom_project::EffectKind::LightProbeGroup)
+        }),
+        PROXY_VOLUME_TOOL => all(&|id| {
+            project
+                .effects
+                .has(id, axiom_project::EffectKind::LightProbeProxyVolume)
+        }),
+        OCCLUSION_AREA_TOOL => all(&|id| {
+            project
+                .effects
+                .has(id, axiom_project::EffectKind::OcclusionArea)
+        }),
+        OCCLUSION_PORTAL_TOOL => all(&|id| {
+            project
+                .effects
+                .has(id, axiom_project::EffectKind::OcclusionPortal)
+        }),
+        REFLECTION_PROBE_TOOL => all(&|id| {
+            project
+                .effects
+                .has(id, axiom_project::EffectKind::ReflectionProbe)
+        }),
+        SKYBOX_TOOL => all(&|id| project.effects.has(id, axiom_project::EffectKind::Skybox)),
+        SORTING_GROUP_TOOL => all(&|id| {
+            project
+                .effects
+                .has(id, axiom_project::EffectKind::SortingGroup)
+        }),
+        SPRITE_RENDERER_TOOL => all(&|id| {
+            project
+                .effects
+                .has(id, axiom_project::EffectKind::SpriteRenderer)
+        }),
+        STREAMING_CONTROLLER_TOOL => all(&|id| {
+            project
+                .effects
+                .has(id, axiom_project::EffectKind::StreamingController)
+        }),
+        DECAL_PROJECTOR_TOOL => all(&|id| {
+            project
+                .effects
+                .has(id, axiom_project::EffectKind::DecalProjector)
+        }),
+        CANVAS_RENDERER_TOOL => all(&|id| {
+            project
+                .effects
+                .has(id, axiom_project::EffectKind::CanvasRenderer)
         }),
         SPRITE_SHAPE_TOOL => all(&|id| {
             project
@@ -5887,6 +6075,267 @@ mod tests {
         game.click_ui_document(hud, "start", None);
         game.advance(0.1).unwrap();
         game.shutdown().unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn wasm_tools_add_edit_and_remove_rendering_components() {
+        use axiom_project::EffectKind;
+        let Some(source) = std::env::var_os("AXIOM_TEST_PLUGINS") else {
+            eprintln!("skipped: AXIOM_TEST_PLUGINS not set");
+            return;
+        };
+        let source = std::path::PathBuf::from(source);
+        let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let root = std::env::temp_dir().join(format!("axiom-rendering-e2e-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("contracts")).unwrap();
+        for entry in std::fs::read_dir(repo.join("contracts")).unwrap() {
+            let path = entry.unwrap().path();
+            std::fs::copy(
+                &path,
+                root.join("contracts").join(path.file_name().unwrap()),
+            )
+            .unwrap();
+        }
+        let kinds = [
+            ("flare_layer", "Flare Layer", EffectKind::FlareLayer),
+            ("lod_group", "LOD Group", EffectKind::LodGroup),
+            ("light_anchor", "Light Anchor", EffectKind::LightAnchor),
+            (
+                "light_probe_group",
+                "Light Probe Group",
+                EffectKind::LightProbeGroup,
+            ),
+            (
+                "light_probe_proxy_volume",
+                "Light Probe Proxy Volume",
+                EffectKind::LightProbeProxyVolume,
+            ),
+            (
+                "occlusion_area",
+                "Occlusion Area",
+                EffectKind::OcclusionArea,
+            ),
+            (
+                "occlusion_portal",
+                "Occlusion Portal",
+                EffectKind::OcclusionPortal,
+            ),
+            (
+                "reflection_probe",
+                "Reflection Probe",
+                EffectKind::ReflectionProbe,
+            ),
+            ("skybox", "Skybox", EffectKind::Skybox),
+            ("sorting_group", "Sorting Group", EffectKind::SortingGroup),
+            (
+                "sprite_renderer",
+                "Sprite Renderer",
+                EffectKind::SpriteRenderer,
+            ),
+            (
+                "streaming_controller",
+                "Streaming Controller",
+                EffectKind::StreamingController,
+            ),
+            (
+                "decal_projector",
+                "URP Decal Projector",
+                EffectKind::DecalProjector,
+            ),
+            (
+                "canvas_renderer",
+                "Canvas Renderer",
+                EffectKind::CanvasRenderer,
+            ),
+        ];
+        for id in kinds.iter().map(|(id, _, _)| *id).chain([
+            "camera_basic",
+            "light_basic",
+            "lens_flare_basic",
+        ]) {
+            let plugin = root.join("plugins").join(id);
+            std::fs::create_dir_all(&plugin).unwrap();
+            for file in ["axiom-plugin.json", "plugin.wasm"] {
+                std::fs::copy(source.join(id).join(file), plugin.join(file)).unwrap();
+            }
+            axiom_wasm::approve(&root.join("plugins"), id).unwrap();
+        }
+        std::fs::create_dir_all(root.join("Sprites")).unwrap();
+        image::RgbaImage::from_pixel(50, 100, image::Rgba([200, 60, 40, 255]))
+            .save(root.join("Sprites/hero.png"))
+            .unwrap();
+        let mut app = crate::shell::build_with_wasm_plugins(
+            &root,
+            Vec::new(),
+            Vec::new(),
+            None,
+            Some(&root.join("plugins")),
+        )
+        .unwrap();
+        let engine = app.engine_mut();
+        let add = |engine: &mut axiom_core::Engine, kind: &str| {
+            let session = engine.services_mut().get_mut::<ProjectSession>().unwrap();
+            let request = crate::object_catalog::AddRequest {
+                parent: None,
+                generation: session.document_generation(),
+            };
+            let kind = crate::object_catalog::ObjectType::parse(kind).unwrap();
+            session.add_object(request, kind).unwrap()
+        };
+        let select = |engine: &mut axiom_core::Engine, id: u32| {
+            engine
+                .services_mut()
+                .get_mut::<ProjectSession>()
+                .unwrap()
+                .select(Some(id))
+                .unwrap();
+        };
+        let project = |engine: &axiom_core::Engine| {
+            engine
+                .services()
+                .get::<ProjectSession>()
+                .unwrap()
+                .project()
+                .clone()
+        };
+        let mut panels = WasmPanels::default();
+        panels.refresh(engine);
+        let entries = component_entries();
+        let rendering: Vec<String> = entries
+            .iter()
+            .filter(|(_, _, group)| group == "Рендеринг")
+            .map(|(_, entry, _)| entry.label.clone())
+            .collect();
+        for title in ["Camera", "Light", "Lens Flare"]
+            .into_iter()
+            .chain(kinds.iter().map(|(_, title, _)| *title))
+        {
+            assert!(
+                rendering.iter().any(|label| label == title),
+                "{title}: {rendering:?}"
+            );
+        }
+        let run = |title: &str| {
+            let (namespace, entry, _) = entries
+                .iter()
+                .find(|(_, entry, group)| entry.label == title && group == "Рендеринг")
+                .unwrap_or_else(|| panic!("{title}"))
+                .clone();
+            run_component_entry(&namespace, &entry);
+        };
+        // A camera object from Add Component, with every camera-side
+        // component.
+        let eye = add(engine, "empty");
+        select(engine, eye);
+        run("Camera");
+        assert!(panels.apply(engine));
+        assert_eq!(panels.status, None);
+        let current = project(engine);
+        assert!(current.cameras.components.contains_key(&eye));
+        assert_eq!(current.background(), None, "new cameras draw the sky");
+        // Every rendering component goes on an empty object and leaves again.
+        let target = add(engine, "empty");
+        for (_, title, kind) in kinds {
+            let holder = if matches!(
+                kind,
+                EffectKind::Skybox | EffectKind::FlareLayer | EffectKind::StreamingController
+            ) {
+                eye
+            } else {
+                add(engine, "empty")
+            };
+            select(engine, holder);
+            run(title);
+            assert!(panels.apply(engine));
+            assert_eq!(panels.status, None, "{title}");
+            assert!(project(engine).effects.has(holder, kind), "{title}");
+        }
+        // Light: added from the menu; a Light Anchor moves it.
+        let lamp = add(engine, "empty");
+        select(engine, lamp);
+        run("Light");
+        assert!(panels.apply(engine));
+        assert!(project(engine).lights.components.contains_key(&lamp));
+        run("Light Anchor");
+        assert!(panels.apply(engine));
+        panels.refresh(engine);
+        let label = format!("{} ({target})", {
+            let current = project(engine);
+            current
+                .scene
+                .nodes
+                .iter()
+                .find(|node| node.id == target)
+                .unwrap()
+                .name
+                .clone()
+        });
+        tool_event(
+            LIGHT_ANCHOR_TOOL,
+            "section",
+            format!("target/{lamp}"),
+            json!(label),
+        );
+        tool_event(
+            LIGHT_ANCHOR_TOOL,
+            "section",
+            format!("distance/{lamp}"),
+            json!(10.0),
+        );
+        assert!(panels.apply(engine));
+        assert_eq!(panels.status, None);
+        let current = project(engine);
+        let lamp_node = current
+            .scene
+            .nodes
+            .iter()
+            .find(|node| node.id == lamp)
+            .unwrap();
+        let position = glam::Vec3::from_array(lamp_node.transform.translation);
+        assert!((position.length() - 10.0).abs() < 1e-3, "{position}");
+        assert!(position.y > 4.9, "30° above: {position}");
+        // A sprite sized from its pixels.
+        let sprite = add(engine, "empty");
+        select(engine, sprite);
+        run("Sprite Renderer");
+        assert!(panels.apply(engine));
+        panels.refresh(engine);
+        tool_event(
+            SPRITE_RENDERER_TOOL,
+            "section",
+            format!("image/{sprite}"),
+            json!("Sprites/hero.png"),
+        );
+        assert!(panels.apply(engine));
+        let context = crate::project_commands::effect(
+            engine.services().get::<ProjectSession>().unwrap(),
+            sprite,
+            EffectKind::SpriteRenderer,
+        )
+        .unwrap();
+        assert_eq!(context["image_size"], json!([50, 100]));
+        // The camera's clear flags and removal.
+        panels.refresh(engine);
+        tool_event(
+            CAMERA_TOOL,
+            "section",
+            format!("clear/{eye}"),
+            json!("Цвет"),
+        );
+        assert!(panels.apply(engine));
+        assert_eq!(panels.status, None);
+        assert!(project(engine).background().is_some());
+        tool_event(CAMERA_TOOL, "section", format!("remove/{eye}"), Value::Null);
+        assert!(panels.apply(engine));
+        assert!(!project(engine).cameras.components.contains_key(&eye));
+        // Cameras and lights stay off objects with meshes.
+        let cube = add(engine, "cube");
+        select(engine, cube);
+        run("Camera");
+        assert!(panels.apply(engine));
+        assert!(panels.status.is_some());
         let _ = std::fs::remove_dir_all(&root);
     }
 

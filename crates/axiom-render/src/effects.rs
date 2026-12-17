@@ -69,6 +69,21 @@ pub struct ScreenBatch {
     pub vertices: Vec<ScreenVertex>,
 }
 
+/// The sky behind the scene (where nothing was drawn): a gradient of top,
+/// horizon and ground colours, or an equirectangular image.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SkyDraw {
+    pub top: [f32; 3],
+    pub horizon: [f32; 3],
+    pub bottom: [f32; 3],
+    pub tint: [f32; 3],
+    pub exposure: f32,
+    /// Radians around the vertical axis.
+    pub rotation: f32,
+    /// An effect texture holding the panorama (None: the gradient).
+    pub texture: Option<u32>,
+}
+
 /// Most screen-space vertices in a frame.
 pub const MAX_SCREEN_VERTICES: usize = 262_144;
 
@@ -127,6 +142,14 @@ pub struct ProjectorDraw {
     pub shape: ProjectorShape,
     /// Fade towards the far plane (0 none, 1 fades over the whole depth).
     pub falloff: f32,
+    /// Texture coordinates: tiling (x, y) then offset (x, y); the texture
+    /// repeats.
+    pub uv: [f32; 4],
+}
+
+impl ProjectorDraw {
+    /// The texture once, unshifted.
+    pub const PLAIN_UV: [f32; 4] = [1.0, 1.0, 0.0, 0.0];
 }
 
 /// The spawn volume of a Visual Effect, in its object's space.
@@ -258,6 +281,8 @@ pub struct EffectFrame {
     pub masks: Vec<SpriteMaskDraw>,
     /// Screen-space UI, drawn in order over the post-processed image.
     pub screen: Vec<ScreenBatch>,
+    /// The sky, drawn behind everything.
+    pub sky: Option<SkyDraw>,
 }
 
 impl EffectFrame {
@@ -270,10 +295,12 @@ impl EffectFrame {
         self.sprites.clear();
         self.masks.clear();
         self.screen.clear();
+        self.sky = None;
     }
 
     pub fn is_empty(&self) -> bool {
-        self.alpha.is_empty()
+        self.sky.is_none()
+            && self.alpha.is_empty()
             && self.additive.is_empty()
             && self.flares.is_empty()
             && self.projectors.is_empty()
@@ -290,6 +317,18 @@ impl EffectFrame {
     }
 
     pub fn validate(&self) -> Result<()> {
+        if let Some(sky) = &self.sky {
+            let values = sky
+                .top
+                .iter()
+                .chain(&sky.horizon)
+                .chain(&sky.bottom)
+                .chain(&sky.tint)
+                .chain([&sky.exposure, &sky.rotation]);
+            if !values.into_iter().all(|v| v.is_finite() && v.abs() <= 1e4) {
+                return Err(Error("invalid sky".into()));
+            }
+        }
         let screen: usize = self.screen.iter().map(|batch| batch.vertices.len()).sum();
         if screen > MAX_SCREEN_VERTICES
             || self.screen.iter().any(|batch| {

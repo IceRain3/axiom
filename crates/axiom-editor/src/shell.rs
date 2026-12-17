@@ -94,6 +94,49 @@ pub struct ProjectSession {
     tile_brush: Option<TileBrush>,
 }
 
+/// Move a Light Anchor's object to its orbit around the target.
+fn place_anchored_light(project: &mut axiom_project::Project, id: u32) -> Result<()> {
+    let Some(anchor) = project.effects.light_anchors.get(&id).copied() else {
+        return Ok(());
+    };
+    let scene = axiom_scene::Scene::new(project.scene.clone())?;
+    let target = match anchor.target {
+        Some(target) if target != id => scene.world_matrix(target)?.w_axis.truncate(),
+        _ => glam::Vec3::ZERO,
+    };
+    let (position, rotation) = anchor.pose(target);
+    let node = project
+        .scene
+        .nodes
+        .iter()
+        .find(|node| node.id == id)
+        .ok_or_else(|| Error("unknown object".into()))?;
+    let parent = match node.parent {
+        Some(parent) => scene.world_matrix(parent)?,
+        None => glam::Mat4::IDENTITY,
+    };
+    let world = glam::Mat4::from_scale_rotation_translation(
+        glam::Vec3::from_array(node.transform.scale),
+        rotation,
+        position,
+    );
+    let local = parent.inverse() * world;
+    let (scale, rotation, translation) = local.to_scale_rotation_translation();
+    let (rx, ry, rz) = rotation.to_euler(glam::EulerRot::XYZ);
+    let transform = axiom_scene::Transform {
+        translation: translation.to_array(),
+        rotation: [rx, ry, rz],
+        scale: scale.to_array(),
+    };
+    if !transform.matrix().is_ok_and(|matrix| matrix.is_finite()) {
+        return Err(Error("the anchored light cannot be placed there".into()));
+    }
+    if let Some(node) = project.scene.nodes.iter_mut().find(|node| node.id == id) {
+        node.transform = transform;
+    }
+    Ok(())
+}
+
 /// The Scene view paints (or erases) tiles of this Tilemap with clicks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TileBrush {
@@ -475,6 +518,10 @@ impl ProjectSession {
         let mut candidate = self.project.stage_effect(id, kind, Some(Some(settings)))?;
         if candidate.effects == self.project.effects {
             return Ok(());
+        }
+        // A Light Anchor places its light around the target.
+        if kind == axiom_project::EffectKind::LightAnchor {
+            place_anchored_light(&mut candidate, id)?;
         }
         // A Terrain's mesh is generated from its settings.
         let content = kind == axiom_project::EffectKind::Terrain;
@@ -2295,6 +2342,79 @@ impl ProjectSession {
         Ok(())
     }
 
+    /// Give empty objects a Camera (Add Component › Рендеринг › Camera);
+    /// one undo step.
+    pub fn add_camera(&mut self, ids: &[u32]) -> Result<()> {
+        if ids.is_empty() || ids.len() > 64 {
+            return Err(Error("select objects for the Camera".into()));
+        }
+        let mut candidate = self.project.clone();
+        for &id in ids {
+            if candidate.cameras.components.contains_key(&id) {
+                return Err(Error("the object already has a Camera".into()));
+            }
+            if !candidate.empty_nodes.contains(&id) {
+                return Err(Error(
+                    "a Camera goes on an object without a mesh (an empty object)".into(),
+                ));
+            }
+            candidate
+                .cameras
+                .components
+                .insert(id, axiom_project::CameraSettings::default());
+            if candidate.cameras.main.is_none() {
+                candidate.cameras.main = Some(id);
+            }
+        }
+        candidate.validated_scene()?;
+        self.publish(candidate, false)
+    }
+
+    pub fn remove_camera(&mut self, id: u32) -> Result<()> {
+        let mut candidate = self.project.clone();
+        if candidate.cameras.components.remove(&id).is_none() {
+            return Err(Error("the object has no Camera".into()));
+        }
+        if candidate.cameras.main == Some(id) {
+            candidate.cameras.main = None;
+        }
+        candidate.validated_scene()?;
+        self.publish(candidate, false)
+    }
+
+    /// Give empty objects a (point) Light; one undo step.
+    pub fn add_light(&mut self, ids: &[u32]) -> Result<()> {
+        if ids.is_empty() || ids.len() > 64 {
+            return Err(Error("select objects for the Light".into()));
+        }
+        let mut candidate = self.project.clone();
+        for &id in ids {
+            if candidate.lights.components.contains_key(&id) {
+                return Err(Error("the object already has a Light".into()));
+            }
+            if !candidate.empty_nodes.contains(&id) {
+                return Err(Error(
+                    "a Light goes on an object without a mesh (an empty object)".into(),
+                ));
+            }
+            candidate.lights.components.insert(
+                id,
+                axiom_project::LightSettings::new(axiom_project::LightKind::Point),
+            );
+        }
+        candidate.validated_scene()?;
+        self.publish(candidate, false)
+    }
+
+    pub fn remove_light(&mut self, id: u32) -> Result<()> {
+        let mut candidate = self.project.clone();
+        if candidate.lights.components.remove(&id).is_none() {
+            return Err(Error("the object has no Light".into()));
+        }
+        candidate.validated_scene()?;
+        self.publish(candidate, false)
+    }
+
     /// Edit an object's Light component.
     pub fn edit_light(&mut self, id: u32, settings: axiom_project::LightSettings) -> Result<()> {
         if self.project.lights.components.get(&id) == Some(&settings) {
@@ -3413,11 +3533,25 @@ mod tests {
             [0.0, 2.0, 8.0]
         );
         session
-            .edit_camera(camera, CameraSettings { fov_degrees: 75.0 }, true)
+            .edit_camera(
+                camera,
+                CameraSettings {
+                    fov_degrees: 75.0,
+                    ..Default::default()
+                },
+                true,
+            )
             .unwrap();
         let revision = session.revision();
         assert!(session
-            .edit_camera(camera, CameraSettings { fov_degrees: 1.0 }, true)
+            .edit_camera(
+                camera,
+                CameraSettings {
+                    fov_degrees: 1.0,
+                    ..Default::default()
+                },
+                true
+            )
             .is_err());
         assert_eq!(session.revision(), revision);
         let path = root.0.join("camera.ascene");

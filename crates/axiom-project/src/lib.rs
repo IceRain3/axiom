@@ -63,7 +63,7 @@ pub use axiom_game::ui::{
 };
 pub use axiom_input::keys::{KEY_NAMES, PAD_NAMES};
 pub use axiom_physics::joint3d::Motion;
-pub use cameras::{CameraRig, CameraSettings};
+pub use cameras::{CameraClear, CameraRig, CameraSettings};
 pub use clipboard::{ClipCollider, ClipObject, ObjectClip, PasteTarget, CLIP_VERSION};
 pub use deletion::DeletionImpact;
 pub use lighting::LightingSettings;
@@ -617,6 +617,20 @@ impl Project {
             .collect()
     }
 
+    /// The colour behind the scene seen through the main camera (None:
+    /// its sky; scenes without a main camera keep the dark default).
+    pub fn background(&self) -> Option<[f32; 3]> {
+        match self
+            .cameras
+            .main
+            .and_then(|id| self.cameras.components.get(&id))
+        {
+            Some(camera) if camera.clear == CameraClear::Skybox => None,
+            Some(camera) => Some(camera.background),
+            None => Some(axiom_render::scene3d::DEFAULT_BACKGROUND),
+        }
+    }
+
     /// The parent of every object that has one.
     pub fn parents(&self) -> BTreeMap<u32, u32> {
         self.scene
@@ -656,6 +670,8 @@ impl Project {
             effects: self.effects.clone(),
             meshes: self.meshes.clone(),
             parents: self.parents(),
+            view_camera: self.cameras.main,
+            background: self.background(),
         }
     }
 

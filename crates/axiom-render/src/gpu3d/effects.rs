@@ -78,6 +78,7 @@ struct ProjectorUniform {
     color: [f32; 4],
     params: [f32; 4],
     range: [f32; 4],
+    uv: [f32; 4],
 }
 
 #[repr(C)]
@@ -109,6 +110,7 @@ struct Pipelines {
     sprite_additive: wgpu::RenderPipeline,
     /// Multiply, additive, alpha.
     projector: [wgpu::RenderPipeline; 3],
+    sky: wgpu::RenderPipeline,
 }
 
 struct GpuVisualEffect {
@@ -276,7 +278,8 @@ impl EffectRenderer {
         });
         let projectors = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Axiom projectors"),
-            size: PROJECTOR_STRIDE * MAX_PROJECTORS as u64,
+            // The last slot holds the sky.
+            size: PROJECTOR_STRIDE * (MAX_PROJECTORS as u64 + 1),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -607,6 +610,16 @@ impl EffectRenderer {
                 additive_blend,
                 depth_test.clone(),
             ),
+            sky: pipeline(
+                "Axiom sky",
+                &projector_layout,
+                &effects,
+                "vs_fullscreen",
+                &[],
+                "fs_sky",
+                wgpu::BlendState::REPLACE,
+                None,
+            ),
             projector: [multiply_blend, projector_additive, alpha_blend].map(|blend| {
                 pipeline(
                     "Axiom projector",
@@ -745,7 +758,8 @@ impl EffectRenderer {
 
     /// Whether `frame` draws anything (and the opaque depth must be kept).
     pub(super) fn active(&self, frame: &EffectFrame) -> bool {
-        !frame.alpha.is_empty()
+        frame.sky.is_some()
+            || !frame.alpha.is_empty()
             || !frame.additive.is_empty()
             || !frame.sprites.is_empty()
             || !frame.flares.is_empty()
@@ -847,6 +861,26 @@ impl EffectRenderer {
                 bytemuck::bytes_of(&uniform),
             );
         }
+        if let Some(sky) = &frame.sky {
+            let column = |rgb: [f32; 3], w: f32| [rgb[0], rgb[1], rgb[2], w];
+            let uniform = ProjectorUniform {
+                view_projection: [
+                    column(sky.top, sky.exposure),
+                    column(sky.horizon, sky.rotation),
+                    column(sky.bottom, if sky.texture.is_some() { 1.0 } else { 0.0 }),
+                    [0.0; 4],
+                ],
+                color: column(sky.tint, 1.0),
+                params: [0.0; 4],
+                range: [0.0; 4],
+                uv: [0.0; 4],
+            };
+            queue.write_buffer(
+                &self.projectors,
+                MAX_PROJECTORS as u64 * PROJECTOR_STRIDE,
+                bytemuck::bytes_of(&uniform),
+            );
+        }
         let aspect = width as f32 / height.max(1) as f32;
         self.flare_upload.clear();
         for flare in &frame.flares {
@@ -875,6 +909,31 @@ impl EffectRenderer {
             pass.set_viewport(x as f32, y as f32, width as f32, height as f32, 0.0, 1.0);
             pass.set_scissor_rect(x, y, width, height);
         };
+        // The sky fills what the opaque pass left empty.
+        if let Some(sky) = &frame.sky {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("Axiom sky"),
+                color_attachments: &[Some(color(wgpu::LoadOp::Load))],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+            viewport_of(&mut pass);
+            pass.set_bind_group(0, &depth_group, &[]);
+            pass.set_pipeline(&pipelines.sky);
+            pass.set_bind_group(
+                1,
+                &self.projector_group,
+                &[(MAX_PROJECTORS as u64 * PROJECTOR_STRIDE) as u32],
+            );
+            let texture = sky
+                .texture
+                .and_then(|handle| self.textures.get(&handle))
+                .map_or(&self.white, |texture| &texture.group);
+            pass.set_bind_group(2, texture, &[]);
+            pass.draw(0..3, 0..1);
+            draws += 1;
+        }
         // Projectors land on the opaque surfaces before anything transparent.
         if !frame.projectors.is_empty() {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -1082,6 +1141,7 @@ fn projector_uniform(projector: &crate::effects::ProjectorDraw) -> ProjectorUnif
             if orthographic { 1.0 } else { 0.0 },
         ],
         range: [range[0], range[1], 0.0, 0.0],
+        uv: projector.uv,
     }
 }
 
@@ -1264,6 +1324,7 @@ mod tests {
             blend: ProjectorBlend::Additive,
             shape: ProjectorShape::Square,
             falloff: 0.5,
+            uv: crate::effects::ProjectorDraw::PLAIN_UV,
         };
         let uniform = projector_uniform(&draw);
         assert!((uniform.range[0] - 0.5).abs() < 1e-3 && (uniform.range[1] - 8.0).abs() < 1e-2);

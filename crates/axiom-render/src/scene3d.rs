@@ -64,6 +64,9 @@ pub fn register_meshes(world: &mut World) -> Result<()> {
         .register(MESH_COMPONENT, Mesh3d::schema(), Mesh3d::validate)
 }
 
+/// The opaque pass's clear colour until a camera sets one (linear).
+pub const DEFAULT_BACKGROUND: [f32; 3] = [0.012, 0.018, 0.032];
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Camera3d {

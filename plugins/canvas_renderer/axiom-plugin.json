@@ -1,0 +1,18 @@
+{
+  "abi": 1,
+  "id": "canvas_renderer",
+  "name": "Canvas Renderer (WASM)",
+  "version": "0.1.0",
+  "description": "Unity's Canvas Renderer: draws a Canvas UI element, with Cull Transparent Mesh (stored until Canvas drawing arrives). Adds it from Add Component › Рендеринг.",
+  "module": "plugin.wasm",
+  "role": {
+    "name": "canvas_renderer_section",
+    "revision": 1
+  },
+  "capabilities": [
+    "call:project_session.canvas_renderer",
+    "call:project_session.set_effect",
+    "call:project_session.add_effect",
+    "call:project_session.remove_effect"
+  ]
+}

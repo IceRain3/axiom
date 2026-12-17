@@ -133,7 +133,10 @@ fn section(object: &Value) -> Ui {
         &format!("light/{id}"),
         "Light",
         &icon,
-        [MenuItem::new("Сбросить", &action("reset"), false)],
+        [
+            MenuItem::new("Сбросить", &action("reset"), false),
+            MenuItem::new("Удалить компонент", &action("remove"), false),
+        ],
         rows,
     )
 }
@@ -191,7 +194,9 @@ fn apply(settings: &mut Value, field: &str, value: &Value) -> PluginResult<()> {
 
 impl Plugin for LightSection {
     fn describe() -> Description {
-        Description::new().panel(PANEL, "Свет (WASM)")
+        Description::new()
+            .panel(PANEL, "Свет (WASM)")
+            .menu(MenuEntry::new("Компонент/Рендеринг", "Light", "add"))
     }
 
     fn invoke(&mut self, name: &str, input: Value) -> PluginResult {
@@ -219,6 +224,10 @@ impl Plugin for LightSection {
                     .map_err(|_| PluginError::invalid("bad object id"))?;
                 let primary = host::call("project_session.object", json!({ "id": id }))?;
                 for id in targets(&primary, id) {
+                    if field == "remove" {
+                        host::call("project_session.remove_light", json!({ "id": id }))?;
+                        continue;
+                    }
                     let object = host::call("project_session.object", json!({ "id": id }))?;
                     let mut settings = object
                         .pointer("/light/settings")
@@ -231,6 +240,14 @@ impl Plugin for LightSection {
                         json!({"id": id, "settings": settings}),
                     )?;
                 }
+                Ok(Value::Null)
+            }
+            "menu" => {
+                let action = input.get("action").and_then(Value::as_str);
+                if action != Some("add") {
+                    return Err(PluginError::invalid("unknown menu action"));
+                }
+                host::call("project_session.add_light", json!({}))?;
                 Ok(Value::Null)
             }
             _ => Err(PluginError::new(
@@ -268,6 +285,36 @@ mod tests {
 
     fn object(kind: &str) -> Value {
         json!({"id": 7, "light": {"settings": defaults(kind), "ignored": false}})
+    }
+
+    #[test]
+    fn adds_from_the_menu_and_removes() {
+        let calls = Rc::new(RefCell::new(Vec::new()));
+        let log = calls.clone();
+        mock::install(move |name, input| {
+            log.borrow_mut().push(name.to_owned());
+            match name {
+                "project_session.object" => {
+                    Ok(json!({"id": 7, "light": {"settings": defaults("point")}}))
+                }
+                _ => {
+                    let _ = input;
+                    Ok(Value::Null)
+                }
+            }
+        });
+        let mut plugin = LightSection;
+        plugin.invoke("menu", json!({"action": "add"})).unwrap();
+        plugin
+            .invoke(
+                "ui_event",
+                json!({"panel": PANEL, "action": "remove/7", "value": null}),
+            )
+            .unwrap();
+        let calls = calls.borrow();
+        assert!(calls.contains(&"project_session.add_light".to_owned()));
+        assert!(calls.contains(&"project_session.remove_light".to_owned()));
+        assert!(plugin.invoke("menu", json!({"action": "other"})).is_err());
     }
 
     #[test]

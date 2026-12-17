@@ -124,6 +124,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "canvas_renderer"
+version = "0.1.0"
+dependencies = [
+ "axiom-plugin-sdk",
+]
+
+[[package]]
 name = "canvas_scaler"
 version = "0.1.0"
 dependencies = [
@@ -189,6 +196,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "decal_projector"
+version = "0.1.0"
+dependencies = [
+ "axiom-plugin-sdk",
+]
+
+[[package]]
 name = "edit_tools"
 version = "0.1.0"
 dependencies = [
@@ -212,6 +226,13 @@ dependencies = [
 
 [[package]]
 name = "fixed_joint"
+version = "0.1.0"
+dependencies = [
+ "axiom-plugin-sdk",
+]
+
+[[package]]
+name = "flare_layer"
 version = "0.1.0"
 dependencies = [
  "axiom-plugin-sdk",
@@ -296,11 +317,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "light_anchor"
+version = "0.1.0"
+dependencies = [
+ "axiom-plugin-sdk",
+]
+
+[[package]]
 name = "light_basic"
 version = "0.1.0"
 dependencies = [
  "axiom-plugin-sdk",
  "serde",
+]
+
+[[package]]
+name = "light_probe_group"
+version = "0.1.0"
+dependencies = [
+ "axiom-plugin-sdk",
+]
+
+[[package]]
+name = "light_probe_proxy_volume"
+version = "0.1.0"
+dependencies = [
+ "axiom-plugin-sdk",
 ]
 
 [[package]]
@@ -313,6 +355,13 @@ dependencies = [
 
 [[package]]
 name = "line_renderer"
+version = "0.1.0"
+dependencies = [
+ "axiom-plugin-sdk",
+]
+
+[[package]]
+name = "lod_group"
 version = "0.1.0"
 dependencies = [
  "axiom-plugin-sdk",
@@ -381,6 +430,20 @@ version = "0.1.0"
 dependencies = [
  "axiom-plugin-sdk",
  "serde",
+]
+
+[[package]]
+name = "occlusion_area"
+version = "0.1.0"
+dependencies = [
+ "axiom-plugin-sdk",
+]
+
+[[package]]
+name = "occlusion_portal"
+version = "0.1.0"
+dependencies = [
+ "axiom-plugin-sdk",
 ]
 
 [[package]]
@@ -512,6 +575,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "reflection_probe"
+version = "0.1.0"
+dependencies = [
+ "axiom-plugin-sdk",
+]
+
+[[package]]
 name = "rigidbody_basic"
 version = "0.1.0"
 dependencies = [
@@ -592,6 +662,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "skybox"
+version = "0.1.0"
+dependencies = [
+ "axiom-plugin-sdk",
+]
+
+[[package]]
+name = "sorting_group"
+version = "0.1.0"
+dependencies = [
+ "axiom-plugin-sdk",
+]
+
+[[package]]
 name = "sphere_collider"
 version = "0.1.0"
 dependencies = [
@@ -608,6 +692,13 @@ dependencies = [
 
 [[package]]
 name = "sprite_mask"
+version = "0.1.0"
+dependencies = [
+ "axiom-plugin-sdk",
+]
+
+[[package]]
+name = "sprite_renderer"
 version = "0.1.0"
 dependencies = [
  "axiom-plugin-sdk",
@@ -633,6 +724,13 @@ version = "0.1.0"
 dependencies = [
  "axiom-plugin-sdk",
  "serde",
+]
+
+[[package]]
+name = "streaming_controller"
+version = "0.1.0"
+dependencies = [
+ "axiom-plugin-sdk",
 ]
 
 [[package]]

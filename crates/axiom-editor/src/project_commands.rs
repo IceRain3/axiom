@@ -227,7 +227,11 @@ pub fn effect(session: &ProjectSession, id: u32, kind: axiom_project::EffectKind
         | EffectKind::Billboard
         | EffectKind::SpriteShape
         | EffectKind::Terrain
-        | EffectKind::Tilemap => &[".png", ".jpg", ".jpeg"],
+        | EffectKind::Tilemap
+        | EffectKind::SpriteRenderer
+        | EffectKind::DecalProjector
+        | EffectKind::Skybox
+        | EffectKind::ReflectionProbe => &[".png", ".jpg", ".jpeg"],
         EffectKind::Video => &[".avi", ".gif"],
         EffectKind::UiDocument => &[".uxml"],
         _ => &[],
@@ -321,6 +325,58 @@ pub fn effect(session: &ProjectSession, id: u32, kind: axiom_project::EffectKind
                             .iter()
                             .any(|node| node.id == id && node.asset.is_some())
                 ),
+            );
+        }
+        EffectKind::SpriteRenderer => {
+            let size = project
+                .effects
+                .sprite_renderers
+                .get(&id)
+                .filter(|sprite| !sprite.image.is_empty())
+                .and_then(|sprite| {
+                    let path = axiom_assets::resolve_file(
+                        session.root(),
+                        std::path::Path::new(&sprite.image),
+                    )
+                    .ok()?;
+                    image::image_dimensions(path).ok()
+                });
+            extra.insert("image_size".into(), json!(size.map(|(w, h)| [w, h])));
+        }
+        EffectKind::Skybox | EffectKind::FlareLayer | EffectKind::StreamingController => {
+            let camera = project.cameras.components.get(&id);
+            extra.insert("is_camera".into(), json!(camera.is_some()));
+            extra.insert("clear".into(), json!(camera.map(|camera| camera.clear)));
+        }
+        EffectKind::LodGroup | EffectKind::LightAnchor => {
+            // LOD renderers: the object and everything under it; anchor
+            // targets: any object.
+            let mut inside = std::collections::BTreeSet::from([id]);
+            if kind == EffectKind::LodGroup {
+                let mut changed = true;
+                while changed {
+                    changed = false;
+                    for node in &project.scene.nodes {
+                        if node.parent.is_some_and(|parent| inside.contains(&parent))
+                            && inside.insert(node.id)
+                        {
+                            changed = true;
+                        }
+                    }
+                }
+            }
+            let objects: Vec<Value> = project
+                .scene
+                .nodes
+                .iter()
+                .filter(|node| kind == EffectKind::LightAnchor || inside.contains(&node.id))
+                .take(500)
+                .map(|node| json!({"id": node.id, "name": node.name}))
+                .collect();
+            extra.insert("objects".into(), Value::Array(objects));
+            extra.insert(
+                "is_light".into(),
+                json!(project.lights.components.contains_key(&id)),
             );
         }
         EffectKind::Director => {
@@ -1763,7 +1819,7 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
     )?;
     context.command(
         "edit_camera",
-        "Edit a camera component {settings: {fov_degrees}, main} of an object.",
+        "Edit a camera component {settings: {fov_degrees 1..179, clear skybox|solid_color, background [r,g,b] 0..1 (linear)}, main} of an object. With clear skybox the camera draws its object's Skybox component (or the default gradient sky).",
         json!({"type":"object","properties":{"id":{"type":"integer"},"settings":{"type":"object"},"main":{"type":"boolean"}},"required":["id","settings","main"],"additionalProperties":false}),
         json!({"type":"null"}),
         |services, input| {
@@ -2354,7 +2410,7 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
     for kind in axiom_project::EffectKind::ALL {
         context.read_command(
             kind.name(),
-            "Effect section context: {id, kind, settings (the component's settings, or null when the object has none), selection (selected ids with this component), images (the project files the section picks: PNG/JPEG images for projectors, billboards, sprite shapes, terrains and tilemaps; .avi/.gif clips for video_player; .uxml documents for ui_document), playing}. tilemap and tilemap_renderer add grid ({id, name} of the parent Grid or null), brush (paint, erase or null: the Scene view's tile brush on this object) and has_renderer; video_player adds clip_info ({width, height, frames, duration} or {error}) and has_mesh; playable_director adds objects [{id, name}], clips {object id: [animation clip names]} and sources (objects with an Audio Source). See set_effect for the settings of each kind.",
+            "Effect section context: {id, kind, settings (the component's settings, or null when the object has none), selection (selected ids with this component), images (the project files the section picks: PNG/JPEG images for projectors, billboards, sprite shapes, terrains and tilemaps; .avi/.gif clips for video_player; .uxml documents for ui_document), playing}. sprite_renderer adds image_size ([w, h] pixels or null); skybox, flare_layer and streaming_controller add is_camera and clear (the camera's clear flags); lod_group adds objects (the object and its descendants) and light_anchor objects (all) and is_light; tilemap and tilemap_renderer add grid ({id, name} of the parent Grid or null), brush (paint, erase or null: the Scene view's tile brush on this object) and has_renderer; video_player adds clip_info ({width, height, frames, duration} or {error}) and has_mesh; playable_director adds objects [{id, name}], clips {object id: [animation clip names]} and sources (objects with an Audio Source). See set_effect for the settings of each kind.",
             json!({"type":"object","properties":{"id":{"type":"integer"}},"required":["id"],"additionalProperties":false}),
             json!({"type":"object"}),
             move |services, input| {
@@ -2388,7 +2444,7 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
     }
     context.command(
         "set_effect",
-        "Replace an effect component's settings (undoable). kind: halo {color, size, brightness}; lens_flare {color, brightness, directional}; line_renderer {points [[x,y,z]…] 2..256, world_space, looped, width [start,end], color_start, color_end, brightness, blend alpha|additive, soft_edges}; trail_renderer {time, min_vertex_distance, width, color_start, color_end, brightness, blend, soft_edges, emitting}; projector {orthographic, fov, size, aspect, near, far, color, brightness, blend multiply|additive|alpha, shape disc|square|texture, texture (project image path), falloff}; visual_effect {capacity ≤131072, rate, burst, looping, play_on_start, shape point|sphere|cone|box, radius, angle, box_size, lifetime [min,max], speed [min,max], gravity [x,y,z], drag, turbulence, frequency, swirl, color_start, color_end, brightness, size [start,end], world_space, blend}; tilemap {palette [{image, columns, rows, index, color}] ≤256, tiles [[x, y, palette index]] ≤65536, color, anchor [x, y] 0..1, brush (palette index painted)}; tilemap_renderer {mode chunk|individual, order_in_layer, mask_interaction none|visible_inside_mask|visible_outside_mask}; video_player {clip (.avi Motion JPEG or .gif), play_on_awake, looping, playback_speed 0..10, render_mode material_override|camera_far_plane|camera_near_plane|api_only, aspect stretch|fit_inside|fit_outside, alpha}; playable_director {play_on_awake, wrap hold|loop|none, initial_time, tracks [{kind activation|animation|audio|signal, name, target (object id or null), muted, clips [{start, duration, name}]}] ≤32 with ≤64 clips each}; ui_document {source (.uxml), sort_order, scale_mode constant_pixel_size|scale_with_screen_size, reference_resolution [w, h], scale}. Omitted fields take their defaults; colours are 0..1.",
+        "Replace an effect component's settings (undoable). kind: halo {color, size, brightness}; lens_flare {color, brightness, directional}; line_renderer {points [[x,y,z]…] 2..256, world_space, looped, width [start,end], color_start, color_end, brightness, blend alpha|additive, soft_edges}; trail_renderer {time, min_vertex_distance, width, color_start, color_end, brightness, blend, soft_edges, emitting}; projector {orthographic, fov, size, aspect, near, far, color, brightness, blend multiply|additive|alpha, shape disc|square|texture, texture (project image path), falloff}; visual_effect {capacity ≤131072, rate, burst, looping, play_on_start, shape point|sphere|cone|box, radius, angle, box_size, lifetime [min,max], speed [min,max], gravity [x,y,z], drag, turbulence, frequency, swirl, color_start, color_end, brightness, size [start,end], world_space, blend}; tilemap {palette [{image, columns, rows, index, color}] ≤256, tiles [[x, y, palette index]] ≤65536, color, anchor [x, y] 0..1, brush (palette index painted)}; tilemap_renderer {mode chunk|individual, order_in_layer, mask_interaction none|visible_inside_mask|visible_outside_mask}; video_player {clip (.avi Motion JPEG or .gif), play_on_awake, looping, playback_speed 0..10, render_mode material_override|camera_far_plane|camera_near_plane|api_only, aspect stretch|fit_inside|fit_outside, alpha}; playable_director {play_on_awake, wrap hold|loop|none, initial_time, tracks [{kind activation|animation|audio|signal, name, target (object id or null), muted, clips [{start, duration, name}]}] ≤32 with ≤64 clips each}; ui_document {source (.uxml), sort_order, scale_mode constant_pixel_size|scale_with_screen_size, reference_resolution [w, h], scale}; flare_layer {}; lod_group {size, levels [{height 0..1 (falling), renderers [ids]}] 1..8}; light_anchor {target (id or null), yaw, pitch -90..90, roll, distance}; light_probe_group {probes [[x,y,z]] ≤4096}; light_probe_proxy_volume {bounding_box automatic_local|automatic_world|custom, size, origin, resolution [x,y,z] 1..32, refresh automatic|every_frame|via_scripting, quality normal|low}; occlusion_area {size, center, view_volume}; occlusion_portal {open}; reflection_probe {mode baked|custom|realtime, importance, intensity, box_projection, blend_distance, size, offset, resolution (power of two 16..2048), hdr, shadow_distance, near, far, custom (image)}; skybox {mode gradient|panorama, top, horizon, bottom, image, tint, exposure 0..8, rotation}; sorting_group {order_in_layer, sort_at_root}; sprite_renderer {image, color, flip [x, y], draw_mode simple|tiled, size [w, h] (0: the image's pixels over pixels_per_unit), pixels_per_unit, pivot [x, y] 0..1, order_in_layer, mask_interaction}; streaming_controller {mip_bias -3..3, preload}; decal_projector {image, color, size [w, h, depth], pivot [x, y, z], tiling, offset, opacity, draw_distance}; canvas_renderer {cull_transparent_mesh}. Omitted fields take their defaults; colours are 0..1.",
         json!({"type":"object","properties":{"id":{"type":"integer"},"kind":{"type":"string"},"settings":{"type":"object"}},"required":["id","kind","settings"],"additionalProperties":false}),
         json!({"type":"null"}),
         |services, input| {
@@ -2401,7 +2457,7 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
     )?;
     context.command(
         "add_effect",
-        "Add an effect component with default settings to the given objects (default: the selection): kind is halo, lens_flare, line_renderer, trail_renderer, projector, visual_effect, billboard_renderer, sprite_shape_renderer, sprite_mask, particle_system_force_field, wind_zone, grid, volume, terrain (terrain generates its mesh, only on an object without another mesh), tilemap (adds its Tilemap Renderer too), tilemap_renderer (adds the Tilemap it draws), video_player, playable_director or ui_document. One undo step.",
+        "Add an effect component with default settings to the given objects (default: the selection): kind is halo, lens_flare, line_renderer, trail_renderer, projector, visual_effect, billboard_renderer, sprite_shape_renderer, sprite_mask, particle_system_force_field, wind_zone, grid, volume, terrain (terrain generates its mesh, only on an object without another mesh), tilemap (adds its Tilemap Renderer too), tilemap_renderer (adds the Tilemap it draws), video_player, playable_director, ui_document, flare_layer, lod_group, light_anchor (moves its light around the target), light_probe_group, light_probe_proxy_volume, occlusion_area, occlusion_portal, reflection_probe, skybox, sorting_group, sprite_renderer, streaming_controller, decal_projector or canvas_renderer. One undo step.",
         json!({"type":"object","properties":{"kind":{"type":"string"},"ids":{"type":"array","items":{"type":"integer"},"maxItems":64}},"required":["kind"],"additionalProperties":false}),
         json!({"type":"null"}),
         |services, input| {
@@ -2412,6 +2468,55 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
             Ok(Value::Null)
         },
     )?;
+    for (name, doc) in [
+        ("add_camera", "Give empty objects (default: the selection) a Camera (Add Component › Рендеринг › Camera); the first becomes the main camera if there is none. One undo step."),
+        ("add_light", "Give empty objects (default: the selection) a point Light (Add Component › Рендеринг › Light); edit it with edit_light. One undo step."),
+    ] {
+        context.command(
+            name,
+            doc,
+            json!({"type":"object","properties":{"ids":{"type":"array","items":{"type":"integer"},"maxItems":64}},"additionalProperties":false}),
+            json!({"type":"null"}),
+            move |services, input| {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Ids {
+                    #[serde(default)]
+                    ids: Option<Vec<u32>>,
+                }
+                let Ids { ids } = parse(input)?;
+                let session = session_mut(services)?;
+                let ids = ids.unwrap_or_else(|| session.selection().to_vec());
+                if name == "add_camera" {
+                    session.add_camera(&ids)?;
+                } else {
+                    session.add_light(&ids)?;
+                }
+                Ok(Value::Null)
+            },
+        )?;
+    }
+    for (name, doc) in [
+        ("remove_camera", "Remove an object's Camera (undoable)."),
+        ("remove_light", "Remove an object's Light (undoable)."),
+    ] {
+        context.command(
+            name,
+            doc,
+            json!({"type":"object","properties":{"id":{"type":"integer"}},"required":["id"],"additionalProperties":false}),
+            json!({"type":"null"}),
+            move |services, input| {
+                let Id { id } = parse(input)?;
+                let session = session_mut(services)?;
+                if name == "remove_camera" {
+                    session.remove_camera(id)?;
+                } else {
+                    session.remove_light(id)?;
+                }
+                Ok(Value::Null)
+            },
+        )?;
+    }
     context.command(
         "remove_effect",
         "Remove an effect component (see add_effect) from an object (undoable).",

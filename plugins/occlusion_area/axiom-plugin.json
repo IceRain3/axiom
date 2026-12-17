@@ -1,0 +1,18 @@
+{
+  "abi": 1,
+  "id": "occlusion_area",
+  "name": "Occlusion Area (WASM)",
+  "version": "0.1.0",
+  "description": "Unity's Occlusion Area: the box (size, centre) of a view volume for occlusion culling, shown in the Scene view; stored for baked occlusion, which the engine does not compute yet. Adds it from Add Component › Рендеринг.",
+  "module": "plugin.wasm",
+  "role": {
+    "name": "occlusion_area_section",
+    "revision": 1
+  },
+  "capabilities": [
+    "call:project_session.occlusion_area",
+    "call:project_session.set_effect",
+    "call:project_session.add_effect",
+    "call:project_session.remove_effect"
+  ]
+}

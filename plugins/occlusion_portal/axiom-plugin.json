@@ -1,0 +1,18 @@
+{
+  "abi": 1,
+  "id": "occlusion_portal",
+  "name": "Occlusion Portal (WASM)",
+  "version": "0.1.0",
+  "description": "Unity's Occlusion Portal: an open or closed opening for baked occlusion culling (stored; the engine does not bake occlusion yet). Adds it from Add Component › Рендеринг.",
+  "module": "plugin.wasm",
+  "role": {
+    "name": "occlusion_portal_section",
+    "revision": 1
+  },
+  "capabilities": [
+    "call:project_session.occlusion_portal",
+    "call:project_session.set_effect",
+    "call:project_session.add_effect",
+    "call:project_session.remove_effect"
+  ]
+}

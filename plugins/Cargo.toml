@@ -90,6 +90,20 @@ members = [
     "video_player",
     "playable_director",
     "ui_document",
+    "flare_layer",
+    "lod_group",
+    "light_anchor",
+    "light_probe_group",
+    "light_probe_proxy_volume",
+    "occlusion_area",
+    "occlusion_portal",
+    "reflection_probe",
+    "skybox",
+    "sorting_group",
+    "sprite_renderer",
+    "streaming_controller",
+    "decal_projector",
+    "canvas_renderer",
 ]
 resolver = "2"
 

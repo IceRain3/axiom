@@ -1,0 +1,18 @@
+{
+  "abi": 1,
+  "id": "skybox",
+  "name": "Skybox (WASM)",
+  "version": "0.1.0",
+  "description": "Unity's Skybox component: the sky a camera draws (gradient of zenith, horizon and ground colours, or a 360° panorama image) with tint, exposure and rotation. Adds it from Add Component › Рендеринг.",
+  "module": "plugin.wasm",
+  "role": {
+    "name": "skybox_section",
+    "revision": 1
+  },
+  "capabilities": [
+    "call:project_session.skybox",
+    "call:project_session.set_effect",
+    "call:project_session.add_effect",
+    "call:project_session.remove_effect"
+  ]
+}

@@ -1,0 +1,18 @@
+{
+  "abi": 1,
+  "id": "decal_projector",
+  "name": "URP Decal Projector (WASM)",
+  "version": "0.1.0",
+  "description": "URP's Decal Projector: an image (or plain colour) projected onto surfaces inside a box, with colour, size, pivot, tiling, offset, opacity and draw distance. Adds it from Add Component › Рендеринг.",
+  "module": "plugin.wasm",
+  "role": {
+    "name": "decal_projector_section",
+    "revision": 1
+  },
+  "capabilities": [
+    "call:project_session.decal_projector",
+    "call:project_session.set_effect",
+    "call:project_session.add_effect",
+    "call:project_session.remove_effect"
+  ]
+}

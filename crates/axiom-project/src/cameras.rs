@@ -5,15 +5,55 @@ use axiom_scene::Scene;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
+/// What a camera draws behind the scene (Unity's Clear Flags).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CameraClear {
+    /// The object's Skybox component, or the default gradient sky.
+    #[default]
+    Skybox,
+    /// The background colour.
+    SolidColor,
+}
+
+/// Cameras saved before Clear Flags existed keep their dark background.
+fn legacy_clear() -> CameraClear {
+    CameraClear::SolidColor
+}
+
+fn legacy_background() -> [f32; 3] {
+    axiom_render::scene3d::DEFAULT_BACKGROUND
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CameraSettings {
     pub fov_degrees: f32,
+    #[serde(default = "legacy_clear")]
+    pub clear: CameraClear,
+    /// Linear colour 0..1 (Solid Color).
+    #[serde(default = "legacy_background")]
+    pub background: [f32; 3],
 }
 
 impl Default for CameraSettings {
     fn default() -> Self {
-        Self { fov_degrees: 50.0 }
+        Self {
+            fov_degrees: 50.0,
+            clear: CameraClear::Skybox,
+            background: [0.19, 0.3, 0.47],
+        }
+    }
+}
+
+impl CameraSettings {
+    pub fn validate(&self) -> Result<()> {
+        if !(1.0..=179.0).contains(&self.fov_degrees)
+            || !self.background.iter().all(|v| (0.0..=1.0).contains(v))
+        {
+            return Err(Error("invalid camera settings".into()));
+        }
+        Ok(())
     }
 }
 
@@ -55,7 +95,8 @@ impl CameraRig {
         {
             return Err(Error("main camera must reference a camera node".into()));
         }
-        for &id in self.components.keys() {
+        for (&id, settings) in &self.components {
+            settings.validate()?;
             if !empty_nodes.contains(&id) {
                 return Err(Error("camera must be a non-mesh scene node".into()));
             }

@@ -1,0 +1,18 @@
+{
+  "abi": 1,
+  "id": "light_probe_group",
+  "name": "Light Probe Group (WASM)",
+  "version": "0.1.0",
+  "description": "Unity's Light Probe Group: probe positions (add, move, lay out as a grid, remove) shown in the Scene view; stored for baked lighting, which the engine does not compute yet. Adds it from Add Component › Рендеринг.",
+  "module": "plugin.wasm",
+  "role": {
+    "name": "light_probe_group_section",
+    "revision": 1
+  },
+  "capabilities": [
+    "call:project_session.light_probe_group",
+    "call:project_session.set_effect",
+    "call:project_session.add_effect",
+    "call:project_session.remove_effect"
+  ]
+}

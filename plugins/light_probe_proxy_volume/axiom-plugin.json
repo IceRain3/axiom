@@ -1,0 +1,18 @@
+{
+  "abi": 1,
+  "id": "light_probe_proxy_volume",
+  "name": "Light Probe Proxy Volume (WASM)",
+  "version": "0.1.0",
+  "description": "Unity's Light Probe Proxy Volume: bounding box mode (automatic or a custom box shown in the Scene view), probe grid resolution, refresh mode and quality; stored for baked lighting. Adds it from Add Component › Рендеринг.",
+  "module": "plugin.wasm",
+  "role": {
+    "name": "light_probe_proxy_volume_section",
+    "revision": 1
+  },
+  "capabilities": [
+    "call:project_session.light_probe_proxy_volume",
+    "call:project_session.set_effect",
+    "call:project_session.add_effect",
+    "call:project_session.remove_effect"
+  ]
+}

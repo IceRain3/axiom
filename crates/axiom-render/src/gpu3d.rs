@@ -615,6 +615,8 @@ pub struct RenderExtensionContext<'a> {
 
 type ExtensionEncoder = dyn for<'a> FnMut(RenderExtensionContext<'a>) -> Result<()>;
 
+pub use crate::scene3d::DEFAULT_BACKGROUND;
+
 pub struct Renderer3d {
     gpu: GpuSurface,
     depth: wgpu::TextureView,
@@ -646,6 +648,8 @@ pub struct Renderer3d {
     extensions: Vec<Box<ExtensionEncoder>>,
     effect_gpu: effects::EffectRenderer,
     screen: screen::ScreenRenderer,
+    /// Linear colour the opaque pass clears to (a camera's background).
+    background: [f32; 3],
     effect_frame: EffectFrame,
 }
 
@@ -860,6 +864,7 @@ impl Renderer3d {
             extensions: Vec::new(),
             effect_gpu,
             screen,
+            background: DEFAULT_BACKGROUND,
             effect_frame: EffectFrame::default(),
         })
     }
@@ -961,6 +966,19 @@ impl Renderer3d {
 
     pub fn environment(&self) -> EnvironmentSettings {
         self.environment
+    }
+
+    /// The colour behind the scene (linear, 0..16 per channel).
+    pub fn set_background(&mut self, color: [f32; 3]) -> Result<()> {
+        if !color.iter().all(|v| (0.0..=16.0).contains(v)) {
+            return Err(Error("invalid background colour".into()));
+        }
+        self.background = color;
+        Ok(())
+    }
+
+    pub fn background(&self) -> [f32; 3] {
+        self.background
     }
 
     pub fn set_environment(&mut self, settings: EnvironmentSettings) -> Result<()> {
@@ -1560,9 +1578,9 @@ impl Renderer3d {
                                 resolve_target: None,
                                 ops: wgpu::Operations {
                                     load: wgpu::LoadOp::Clear(wgpu::Color {
-                                        r: 0.012,
-                                        g: 0.018,
-                                        b: 0.032,
+                                        r: f64::from(self.background[0]),
+                                        g: f64::from(self.background[1]),
+                                        b: f64::from(self.background[2]),
                                         a: 1.0,
                                     }),
                                     store: wgpu::StoreOp::Store,
@@ -1865,6 +1883,7 @@ mod tests {
         renderer.effects_mut().clear();
         let world = glam::Mat4::from_translation(Vec3::new(0.0, 0.0, 3.0));
         renderer.effects_mut().projectors.push(ProjectorDraw {
+            uv: ProjectorDraw::PLAIN_UV,
             view_projection: projector_matrix(world, Some(20.0), 1.0, 1.0, 0.1, 10.0)
                 .to_cols_array_2d(),
             color: [0.0, 0.0, 0.0, 1.0],
@@ -1890,6 +1909,7 @@ mod tests {
         // A missing projector texture is an error, not a silent draw.
         renderer.effects_mut().clear();
         renderer.effects_mut().projectors.push(ProjectorDraw {
+            uv: ProjectorDraw::PLAIN_UV,
             shape: ProjectorShape::Texture(99),
             view_projection: glam::Mat4::IDENTITY.to_cols_array_2d(),
             color: [1.0; 4],
@@ -1978,6 +1998,41 @@ mod tests {
         let [middle, red] = draw(&mut renderer);
         assert_eq!(middle, plain);
         assert!(red[0] > 250 && red[1] < 5 && red[2] < 5, "{red:?}");
+        // The sky fills the empty background; without it the camera's
+        // background colour does.
+        renderer.effects_mut().screen.clear();
+        renderer.effects_mut().sky = Some(crate::effects::SkyDraw {
+            top: [0.0, 0.0, 1.0],
+            horizon: [0.0, 0.0, 1.0],
+            bottom: [0.0, 0.0, 1.0],
+            tint: [1.0; 3],
+            exposure: 2.0,
+            rotation: 0.0,
+            texture: None,
+        });
+        let mut empty = None;
+        renderer
+            .render_to(&mut empty, [16, 16], &[], &camera)
+            .unwrap();
+        let sky = read_pixel(&context, empty.as_ref().unwrap(), [8, 8]);
+        assert!(sky[2] > 100 && sky[0] < 30, "{sky:?}");
+        renderer.effects_mut().sky = None;
+        renderer.set_background([1.0, 0.0, 0.0]).unwrap();
+        assert!(renderer.set_background([f32::NAN, 0.0, 0.0]).is_err());
+        renderer
+            .render_to(&mut empty, [16, 16], &[], &camera)
+            .unwrap();
+        let background = read_pixel(&context, empty.as_ref().unwrap(), [8, 8]);
+        assert!(background[0] > 100 && background[2] < 30, "{background:?}");
+        renderer.set_background(DEFAULT_BACKGROUND).unwrap();
+        renderer
+            .effects_mut()
+            .screen
+            .push(crate::effects::ScreenBatch {
+                texture: None,
+                clip: None,
+                vertices: corner_quad(0.0, 0.0, 10.0),
+            });
         renderer.effects_mut().screen[0].vertices[0].position[0] = f32::NAN;
         assert!(renderer.render_to(&mut None, [8, 8], &[], &camera).is_err());
         renderer.effects_mut().clear();

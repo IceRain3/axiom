@@ -1,0 +1,18 @@
+{
+  "abi": 1,
+  "id": "light_anchor",
+  "name": "Light Anchor (WASM)",
+  "version": "0.1.0",
+  "description": "Unity's Light Anchor: moves its light onto an orbit around a target object (yaw, pitch, roll, distance) facing it. Adds it from Add Component › Рендеринг.",
+  "module": "plugin.wasm",
+  "role": {
+    "name": "light_anchor_section",
+    "revision": 1
+  },
+  "capabilities": [
+    "call:project_session.light_anchor",
+    "call:project_session.set_effect",
+    "call:project_session.add_effect",
+    "call:project_session.remove_effect"
+  ]
+}

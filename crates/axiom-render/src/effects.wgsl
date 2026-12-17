@@ -61,6 +61,8 @@ struct Projector {
     params: vec4<f32>,
     // near, far.
     range: vec4<f32>,
+    // tiling xy, offset zw.
+    uv: vec4<f32>,
 }
 @group(1) @binding(0) var<uniform> projector: Projector;
 @group(2) @binding(0) var cookie: texture_2d<f32>;
@@ -97,7 +99,7 @@ fn fs_projector(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     } else if shape < 1.5 {
         mask = 1.0 - smoothstep(0.85, 1.0, max(abs(p.x), abs(p.y)));
     } else {
-        let texel = textureSampleLevel(cookie, cookie_sampler, vec2<f32>(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5), 0.0);
+        let texel = textureSampleLevel(cookie, cookie_sampler, fract(vec2<f32>(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5) * projector.uv.xy + projector.uv.zw), 0.0);
         mask = texel.a;
         tint = vec4<f32>(tint.rgb * texel.rgb, tint.a);
     }
@@ -122,4 +124,33 @@ fn fs_projector(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
         return vec4<f32>(tint.rgb * amount, 1.0);
     }
     return vec4<f32>(tint.rgb, amount);
+}
+
+// The sky where nothing was drawn. The projector uniform carries it:
+// view_projection columns are the top, horizon and ground colours (w:
+// exposure, rotation, panorama flag); color is the tint.
+@fragment
+fn fs_sky(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
+    let depth = textureLoad(scene_depth, vec2<i32>(frag.xy), 0).x;
+    if depth < 1.0 {
+        discard;
+    }
+    let local = (frag.xy - camera.viewport.xy) / camera.viewport.zw;
+    let far = camera.inverse_view_projection * vec4<f32>(local.x * 2.0 - 1.0, 1.0 - local.y * 2.0, 1.0, 1.0);
+    let d = normalize(far.xyz / far.w - camera.eye.xyz);
+    let sky = projector.view_projection;
+    var rgb: vec3<f32>;
+    if sky[2].w > 0.5 {
+        let c = cos(sky[1].w);
+        let s = sin(sky[1].w);
+        let r = vec3<f32>(c * d.x - s * d.z, d.y, s * d.x + c * d.z);
+        let u = atan2(r.x, -r.z) / 6.2831853 + 0.5;
+        let v = acos(clamp(r.y, -1.0, 1.0)) / 3.14159265;
+        rgb = textureSampleLevel(cookie, cookie_sampler, vec2<f32>(u, v), 0.0).rgb;
+    } else if d.y >= 0.0 {
+        rgb = mix(sky[1].rgb, sky[0].rgb, pow(d.y, 0.6));
+    } else {
+        rgb = mix(sky[1].rgb, sky[2].rgb, pow(-d.y, 0.4));
+    }
+    return vec4<f32>(rgb * projector.color.rgb * sky[0].w, 1.0);
 }

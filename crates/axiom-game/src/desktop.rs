@@ -237,6 +237,10 @@ pub struct DesktopSettings {
     pub meshes: crate::meshes::MeshComponents,
     /// Parent of each object with a parent (a Tilemap's Grid).
     pub parents: BTreeMap<u32, u32>,
+    /// The camera object the game is seen through (Flare Layer, Skybox).
+    pub view_camera: Option<u32>,
+    /// The colour behind the scene (None: the camera's sky).
+    pub background: Option<[f32; 3]>,
 }
 
 /// The player window. With a title the window shows only it (a shipped
@@ -282,6 +286,8 @@ impl Default for DesktopSettings {
             effects: Default::default(),
             meshes: Default::default(),
             parents: BTreeMap::new(),
+            view_camera: None,
+            background: Some(axiom_render::scene3d::DEFAULT_BACKGROUND),
         }
     }
 }
@@ -394,6 +400,7 @@ impl DesktopGame {
             particles.sync(&settings.particles)?;
             effects.sync(&settings.effects)?;
             effects.set_parents(settings.parents.clone());
+            effects.set_view_camera(settings.view_camera);
             Ok(prepared)
         }) {
             Ok(prepared) => prepared,
@@ -931,8 +938,29 @@ impl DesktopGame {
                 }
             }
         }
+        // LOD Groups hide the levels not shown from the camera (as of the
+        // last frame).
+        let lod_hidden = if self.effects.components().lod_groups.is_empty() {
+            BTreeSet::new()
+        } else {
+            let view = self.last_camera.unwrap_or(self.settings.camera);
+            let groups: Vec<u32> = self
+                .effects
+                .components()
+                .lod_groups
+                .keys()
+                .copied()
+                .collect();
+            let worlds: BTreeMap<u32, glam::Mat4> = game.node_worlds(groups).into_iter().collect();
+            self.effects
+                .lod_hidden(glam::Vec3::from_array(view.eye), view.fov_degrees, |id| {
+                    worlds.get(&id).copied()
+                })
+        };
         for object in game.render_objects() {
-            if self.settings.hidden_nodes.contains(&object.node) {
+            if self.settings.hidden_nodes.contains(&object.node)
+                || lod_hidden.contains(&object.node)
+            {
                 continue;
             }
             let cloth_key = format!("#cloth/{}", object.node);
@@ -1011,7 +1039,19 @@ impl DesktopGame {
         }
         // Effects: trails and Visual Effects follow game time too.
         self.effects.follow_epoch(game.reset_epoch());
+        self.effects.set_image_sizes(self.effect_textures.sizes());
         renderer.effects_mut().clear();
+        // The camera's background: a colour, or its sky.
+        match self.settings.background {
+            Some(color) => renderer.set_background(color)?,
+            None => {
+                let textures = &self.effect_textures;
+                renderer.effects_mut().sky = Some(
+                    self.effects
+                        .sky(self.settings.view_camera, |path| textures.get(path)),
+                );
+            }
+        }
         if !self.effects.is_empty() {
             let worlds = game.node_worlds(self.effects.components().objects());
             let find = |id: u32| worlds.iter().find(|(node, _)| *node == id).map(|e| e.1);

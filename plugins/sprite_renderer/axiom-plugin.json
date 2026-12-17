@@ -1,0 +1,18 @@
+{
+  "abi": 1,
+  "id": "sprite_renderer",
+  "name": "Sprite Renderer (WASM)",
+  "version": "0.1.0",
+  "description": "Unity's Sprite Renderer: an unlit image on a quad (colour, flip, simple or tiled, size from its pixels per unit or set, pivot, order in layer, Sprite Mask interaction). Adds it from Add Component › Рендеринг.",
+  "module": "plugin.wasm",
+  "role": {
+    "name": "sprite_renderer_section",
+    "revision": 1
+  },
+  "capabilities": [
+    "call:project_session.sprite_renderer",
+    "call:project_session.set_effect",
+    "call:project_session.add_effect",
+    "call:project_session.remove_effect"
+  ]
+}

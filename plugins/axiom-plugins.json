@@ -78,8 +78,10 @@
       "call:project_session.open_build_folder"
     ],
     "camera_basic": [
+      "call:project_session.add_camera",
+      "call:project_session.edit_camera",
       "call:project_session.object",
-      "call:project_session.edit_camera"
+      "call:project_session.remove_camera"
     ],
     "canvas_basic": [
       "call:project_session.canvas",
@@ -92,6 +94,12 @@
       "call:project_session.set_ui_component",
       "call:project_session.add_ui_component",
       "call:project_session.remove_ui_component"
+    ],
+    "canvas_renderer": [
+      "call:project_session.canvas_renderer",
+      "call:project_session.set_effect",
+      "call:project_session.add_effect",
+      "call:project_session.remove_effect"
     ],
     "canvas_scaler": [
       "call:project_session.canvas_scaler",
@@ -149,6 +157,12 @@
       "call:project_session.add_ui_component",
       "call:project_session.remove_ui_component"
     ],
+    "decal_projector": [
+      "call:project_session.decal_projector",
+      "call:project_session.set_effect",
+      "call:project_session.add_effect",
+      "call:project_session.remove_effect"
+    ],
     "edit_tools": [
       "call:project_session.selection",
       "call:project_session.select_many",
@@ -175,6 +189,12 @@
       "call:project_session.set_physics",
       "call:project_session.add_physics",
       "call:project_session.remove_physics"
+    ],
+    "flare_layer": [
+      "call:project_session.flare_layer",
+      "call:project_session.set_effect",
+      "call:project_session.add_effect",
+      "call:project_session.remove_effect"
     ],
     "graphic_raycaster": [
       "call:project_session.graphic_raycaster",
@@ -230,9 +250,29 @@
       "call:project_session.add_effect",
       "call:project_session.remove_effect"
     ],
+    "light_anchor": [
+      "call:project_session.light_anchor",
+      "call:project_session.set_effect",
+      "call:project_session.add_effect",
+      "call:project_session.remove_effect"
+    ],
     "light_basic": [
+      "call:project_session.add_light",
+      "call:project_session.edit_light",
       "call:project_session.object",
-      "call:project_session.edit_light"
+      "call:project_session.remove_light"
+    ],
+    "light_probe_group": [
+      "call:project_session.light_probe_group",
+      "call:project_session.set_effect",
+      "call:project_session.add_effect",
+      "call:project_session.remove_effect"
+    ],
+    "light_probe_proxy_volume": [
+      "call:project_session.light_probe_proxy_volume",
+      "call:project_session.set_effect",
+      "call:project_session.add_effect",
+      "call:project_session.remove_effect"
     ],
     "lighting_basic": [
       "observe:project_session.lighting_overview",
@@ -243,6 +283,12 @@
     ],
     "line_renderer": [
       "call:project_session.line_renderer",
+      "call:project_session.set_effect",
+      "call:project_session.add_effect",
+      "call:project_session.remove_effect"
+    ],
+    "lod_group": [
+      "call:project_session.lod_group",
       "call:project_session.set_effect",
       "call:project_session.add_effect",
       "call:project_session.remove_effect"
@@ -297,6 +343,18 @@
       "call:project_session.add_object_target",
       "call:project_session.add_object",
       "call:project_session.close_add_object"
+    ],
+    "occlusion_area": [
+      "call:project_session.occlusion_area",
+      "call:project_session.set_effect",
+      "call:project_session.add_effect",
+      "call:project_session.remove_effect"
+    ],
+    "occlusion_portal": [
+      "call:project_session.occlusion_portal",
+      "call:project_session.set_effect",
+      "call:project_session.add_effect",
+      "call:project_session.remove_effect"
     ],
     "off_mesh_link": [
       "call:project_session.off_mesh_link",
@@ -399,6 +457,12 @@
       "call:project_session.add_ui_component",
       "call:project_session.remove_ui_component"
     ],
+    "reflection_probe": [
+      "call:project_session.reflection_probe",
+      "call:project_session.set_effect",
+      "call:project_session.add_effect",
+      "call:project_session.remove_effect"
+    ],
     "rigidbody_basic": [
       "call:project_session.object",
       "call:project_session.set_collider",
@@ -435,6 +499,18 @@
       "call:project_session.remove_mesh_component",
       "call:project_session.assign_material"
     ],
+    "skybox": [
+      "call:project_session.skybox",
+      "call:project_session.set_effect",
+      "call:project_session.add_effect",
+      "call:project_session.remove_effect"
+    ],
+    "sorting_group": [
+      "call:project_session.sorting_group",
+      "call:project_session.set_effect",
+      "call:project_session.add_effect",
+      "call:project_session.remove_effect"
+    ],
     "sphere_collider": [
       "call:project_session.object",
       "call:project_session.add_collider",
@@ -454,6 +530,12 @@
       "call:project_session.add_effect",
       "call:project_session.remove_effect"
     ],
+    "sprite_renderer": [
+      "call:project_session.sprite_renderer",
+      "call:project_session.set_effect",
+      "call:project_session.add_effect",
+      "call:project_session.remove_effect"
+    ],
     "sprite_shape_renderer": [
       "call:project_session.sprite_shape_renderer",
       "call:project_session.set_effect",
@@ -468,6 +550,12 @@
     ],
     "state_graph": [
       "data"
+    ],
+    "streaming_controller": [
+      "call:project_session.streaming_controller",
+      "call:project_session.set_effect",
+      "call:project_session.add_effect",
+      "call:project_session.remove_effect"
     ],
     "terrain": [
       "call:project_session.terrain",

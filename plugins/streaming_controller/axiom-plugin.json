@@ -1,0 +1,18 @@
+{
+  "abi": 1,
+  "id": "streaming_controller",
+  "name": "Streaming Controller (WASM)",
+  "version": "0.1.0",
+  "description": "Unity's Streaming Controller: a camera's texture streaming mip bias and preload flag (stored; the engine loads textures whole, without streaming). Adds it from Add Component › Рендеринг.",
+  "module": "plugin.wasm",
+  "role": {
+    "name": "streaming_controller_section",
+    "revision": 1
+  },
+  "capabilities": [
+    "call:project_session.streaming_controller",
+    "call:project_session.set_effect",
+    "call:project_session.add_effect",
+    "call:project_session.remove_effect"
+  ]
+}

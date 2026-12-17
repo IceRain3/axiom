@@ -1,0 +1,18 @@
+{
+  "abi": 1,
+  "id": "lod_group",
+  "name": "LOD Group (WASM)",
+  "version": "0.1.0",
+  "description": "Unity's LOD Group: levels of renderers (the object and its descendants) shown by the group's height on screen, culled below the last level. Adds it from Add Component › Рендеринг.",
+  "module": "plugin.wasm",
+  "role": {
+    "name": "lod_group_section",
+    "revision": 1
+  },
+  "capabilities": [
+    "call:project_session.lod_group",
+    "call:project_session.set_effect",
+    "call:project_session.add_effect",
+    "call:project_session.remove_effect"
+  ]
+}

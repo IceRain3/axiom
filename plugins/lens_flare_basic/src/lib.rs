@@ -74,6 +74,12 @@ impl Plugin for Section {
         Description::new()
             .panel(PANEL, PANEL_TITLE)
             .menu(MenuEntry::new(MENU, TITLE, "add"))
+            // Unity lists it under Rendering too.
+            .menu(MenuEntry::new(
+                "Компонент/Рендеринг",
+                TITLE,
+                "add_rendering",
+            ))
     }
 
     fn invoke(&mut self, name: &str, input: Value) -> PluginResult {
@@ -129,7 +135,7 @@ impl Plugin for Section {
                     .get("action")
                     .and_then(Value::as_str)
                     .ok_or_else(|| PluginError::invalid("menu expects an action"))?;
-                if action != "add" {
+                if action != "add" && action != "add_rendering" {
                     return Err(PluginError::invalid(format!("unknown action {action}")));
                 }
                 host::call("project_session.add_effect", json!({ "kind": KIND }))?;

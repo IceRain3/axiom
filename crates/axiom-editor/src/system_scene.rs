@@ -344,6 +344,12 @@ struct Viewport {
     edit_time: f32,
     grid_instances: Vec<Instance3d>,
     batches: BTreeMap<u32, Vec<Instance3d>>,
+    /// The object of each instance in `batches` (LOD Groups hide some).
+    batch_nodes: BTreeMap<u32, Vec<u32>>,
+    /// The main camera object and the colour behind the scene seen
+    /// through it (None: its sky).
+    main_camera_node: Option<u32>,
+    background: Option<[f32; 3]>,
     objects: Vec<(u32, Mat4, Bounds)>,
     cameras: Vec<(u32, Camera3d)>,
     /// Light objects: world matrix and settings, for markers.
@@ -494,6 +500,9 @@ impl Viewport {
             edit_time: 0.0,
             grid_instances: grid_instances(),
             batches: BTreeMap::new(),
+            batch_nodes: BTreeMap::new(),
+            main_camera_node: None,
+            background: Some(axiom_render::scene3d::DEFAULT_BACKGROUND),
             objects: Vec::new(),
             cameras: Vec::new(),
             lights: Vec::new(),
@@ -558,6 +567,7 @@ impl Viewport {
 
     fn clear_instances(&mut self) {
         self.batches.clear();
+        self.batch_nodes.clear();
         self.objects.clear();
         self.collider_lines.clear();
         self.cameras.clear();
@@ -810,6 +820,8 @@ impl Viewport {
         let scene = project.validated_scene()?;
         self.clear_instances();
         self.game_camera = project.game_camera().ok();
+        self.main_camera_node = project.cameras.main;
+        self.background = project.background();
         // An Animator previewed in Edit mode moves its bones.
         let animated = self
             .edit_animation
@@ -942,6 +954,7 @@ impl Viewport {
                 model: matrix.to_cols_array_2d(),
                 color,
             });
+            self.batch_nodes.entry(handle).or_default().push(node.id);
         }
         let worlds = &self.worlds;
         for slot in self.skins.values_mut() {
@@ -1191,6 +1204,10 @@ impl Viewport {
                 model: object.matrix.to_cols_array_2d(),
                 color,
             });
+            self.batch_nodes
+                .entry(handle)
+                .or_default()
+                .push(object.node);
         }
         // Cloth meshes take the simulated vertices when they change.
         for (&id, (handle, _, drawn)) in &mut self.cloths {
@@ -1607,6 +1624,41 @@ impl Viewport {
                         }
                     }
                 }
+            }
+            let at = |offset: [f32; 3]| world * Mat4::from_translation(Vec3::from_array(offset));
+            if let Some(area) = effects.occlusion_areas.get(&id) {
+                cube(at(area.center), Vec3::from_array(area.size) * 0.5, accent);
+            }
+            if let Some(probe) = effects.reflection_probes.get(&id) {
+                cube(at(probe.offset), Vec3::from_array(probe.size) * 0.5, soft);
+                ring(at(probe.offset), 0.25, 1, accent);
+            }
+            if let Some(volume) = effects.light_probe_proxy_volumes.get(&id) {
+                if volume.bounding_box == axiom_game::effects::ProxyBounds::Custom {
+                    cube(at(volume.origin), Vec3::from_array(volume.size) * 0.5, soft);
+                }
+            }
+            if let Some(group) = effects.light_probe_groups.get(&id) {
+                for probe in group.probes.iter().take(512) {
+                    ring(at(*probe), 0.08, 1, accent);
+                    ring(at(*probe), 0.08, 0, accent);
+                }
+            }
+            if let Some(decal) = effects.decal_projectors.get(&id) {
+                // The box reaches along -Z, the way the decal projects.
+                let [w, h, d] = decal.size;
+                let [x, y, z] = decal.pivot;
+                cube(at([x, y, -z]), Vec3::new(w, h, d) * 0.5, accent);
+            }
+            if let Some(group) = effects.lod_groups.get(&id) {
+                ring(world, group.size * 0.5, 1, soft);
+            }
+            if let Some(anchor) = effects.light_anchors.get(&id) {
+                let target = anchor
+                    .target
+                    .and_then(|target| self.worlds.get(&target))
+                    .map_or(Vec3::ZERO, |matrix| matrix.w_axis.truncate());
+                line(origin, target, accent);
             }
             if let Some(wind) = effects.wind_zones.get(&id) {
                 match wind.mode {
@@ -2362,6 +2414,11 @@ impl SceneView for Viewport {
         if self.sync_media(session) {
             ui.ctx().request_repaint();
         }
+        // Effect edits show here too while the Scene tab is hidden (a
+        // second call in the same frame advances nothing).
+        if self.edit_effects(session) {
+            ui.ctx().request_repaint();
+        }
         let (rect, response) = ui.allocate_exact_size(
             ui.available_size().max(egui::vec2(1.0, 1.0)),
             egui::Sense::click(),
@@ -2480,10 +2537,46 @@ impl SceneView for Viewport {
         if let Some(particle_batches) = &mut self.particle_batches {
             particle_batches.fill(&self.particles, Vec3::from_array(camera.eye));
         }
+        // LOD Groups: the levels this view's camera does not show go.
+        let lod_hidden = if self.effects.components().lod_groups.is_empty() {
+            std::collections::BTreeSet::new()
+        } else {
+            let worlds = &self.effect_worlds;
+            self.effects
+                .lod_hidden(Vec3::from_array(camera.eye), camera.fov_degrees, |id| {
+                    worlds.get(&id).copied()
+                })
+        };
+        let filtered: BTreeMap<u32, Vec<Instance3d>> = if lod_hidden.is_empty() {
+            BTreeMap::new()
+        } else {
+            self.batches
+                .iter()
+                .filter_map(|(&handle, instances)| {
+                    let nodes = self.batch_nodes.get(&handle)?;
+                    nodes.iter().any(|node| lod_hidden.contains(node)).then(|| {
+                        let kept = instances
+                            .iter()
+                            .zip(nodes)
+                            .filter(|(_, node)| !lod_hidden.contains(node))
+                            .map(|(instance, _)| *instance)
+                            .collect();
+                        (handle, kept)
+                    })
+                })
+                .collect()
+        };
         let mut batches: Vec<_> = self
             .batches
             .iter()
-            .map(|(&id, instances)| (id, instances.as_slice()))
+            .map(|(&id, instances)| {
+                (
+                    id,
+                    filtered
+                        .get(&id)
+                        .map_or(instances.as_slice(), Vec::as_slice),
+                )
+            })
             .collect();
         if kind == ViewKind::Scene && self.grid && !(self.camera_view && self.main_camera.is_some())
         {
@@ -2496,11 +2589,31 @@ impl SceneView for Viewport {
         if let Some(particle_batches) = &self.particle_batches {
             batches.extend(particle_batches.batches());
         }
-        // Effects face this view's camera.
+        // Effects face this view's camera; the Game view sees through the
+        // main camera (Flare Layer, Skybox).
+        let through = match kind {
+            ViewKind::Game => self.main_camera_node,
+            ViewKind::Scene if self.camera_view && self.main_camera.is_some() => {
+                self.main_camera_node
+            }
+            ViewKind::Scene => None,
+        };
+        self.effects.set_view_camera(through);
+        self.effects.set_image_sizes(self.effect_textures.sizes());
         let (effects, worlds, textures) =
             (&self.effects, &self.effect_worlds, &self.effect_textures);
         let frame = self.renderer.effects_mut();
         frame.clear();
+        // Behind the scene: the main camera's sky or colour (the Scene
+        // view too, like Unity's).
+        match self.background {
+            Some(color) => self.renderer.set_background(color)?,
+            None => {
+                let sky = effects.sky(self.main_camera_node, |path| textures.get(path));
+                self.renderer.effects_mut().sky = Some(sky);
+            }
+        }
+        let frame = self.renderer.effects_mut();
         effects.fill(
             frame,
             Vec3::from_array(camera.eye),
@@ -2798,7 +2911,9 @@ impl Viewport {
             self.error = error.to_string();
             return false;
         }
-        if !session.project().effects.tilemaps.is_empty() {
+        if !session.project().effects.tilemaps.is_empty()
+            || !session.project().effects.sorting_groups.is_empty()
+        {
             self.effects.set_parents(session.project().parents());
         }
         for message in self.effect_textures.sync(
@@ -2992,6 +3107,20 @@ fn effect_icon(kind: axiom_project::EffectKind) -> &'static str {
         EffectKind::Video => "video",
         EffectKind::Director => "director",
         EffectKind::UiDocument => "ui_document",
+        EffectKind::FlareLayer => "flare",
+        EffectKind::LodGroup => "lod",
+        EffectKind::LightAnchor => "anchor",
+        EffectKind::LightProbeGroup => "light_probe",
+        EffectKind::LightProbeProxyVolume => "volume",
+        EffectKind::OcclusionArea => "occlusion",
+        EffectKind::OcclusionPortal => "portal",
+        EffectKind::ReflectionProbe => "reflection",
+        EffectKind::Skybox => "sky",
+        EffectKind::SortingGroup => "sorting",
+        EffectKind::SpriteRenderer => "sprite",
+        EffectKind::StreamingController => "streaming",
+        EffectKind::DecalProjector => "projector",
+        EffectKind::CanvasRenderer => "canvas",
     }
 }
 

@@ -1234,10 +1234,24 @@ pub enum EffectKind {
     Video,
     Director,
     UiDocument,
+    FlareLayer,
+    LodGroup,
+    LightAnchor,
+    LightProbeGroup,
+    LightProbeProxyVolume,
+    OcclusionArea,
+    OcclusionPortal,
+    ReflectionProbe,
+    Skybox,
+    SortingGroup,
+    SpriteRenderer,
+    StreamingController,
+    DecalProjector,
+    CanvasRenderer,
 }
 
 impl EffectKind {
-    pub const ALL: [EffectKind; 19] = [
+    pub const ALL: [EffectKind; 33] = [
         EffectKind::Halo,
         EffectKind::LensFlare,
         EffectKind::Line,
@@ -1257,6 +1271,20 @@ impl EffectKind {
         EffectKind::Video,
         EffectKind::Director,
         EffectKind::UiDocument,
+        EffectKind::FlareLayer,
+        EffectKind::LodGroup,
+        EffectKind::LightAnchor,
+        EffectKind::LightProbeGroup,
+        EffectKind::LightProbeProxyVolume,
+        EffectKind::OcclusionArea,
+        EffectKind::OcclusionPortal,
+        EffectKind::ReflectionProbe,
+        EffectKind::Skybox,
+        EffectKind::SortingGroup,
+        EffectKind::SpriteRenderer,
+        EffectKind::StreamingController,
+        EffectKind::DecalProjector,
+        EffectKind::CanvasRenderer,
     ];
 
     pub fn name(self) -> &'static str {
@@ -1280,6 +1308,20 @@ impl EffectKind {
             EffectKind::Video => "video_player",
             EffectKind::Director => "playable_director",
             EffectKind::UiDocument => "ui_document",
+            EffectKind::FlareLayer => "flare_layer",
+            EffectKind::LodGroup => "lod_group",
+            EffectKind::LightAnchor => "light_anchor",
+            EffectKind::LightProbeGroup => "light_probe_group",
+            EffectKind::LightProbeProxyVolume => "light_probe_proxy_volume",
+            EffectKind::OcclusionArea => "occlusion_area",
+            EffectKind::OcclusionPortal => "occlusion_portal",
+            EffectKind::ReflectionProbe => "reflection_probe",
+            EffectKind::Skybox => "skybox",
+            EffectKind::SortingGroup => "sorting_group",
+            EffectKind::SpriteRenderer => "sprite_renderer",
+            EffectKind::StreamingController => "streaming_controller",
+            EffectKind::DecalProjector => "decal_projector",
+            EffectKind::CanvasRenderer => "canvas_renderer",
         }
     }
 
@@ -1305,6 +1347,20 @@ impl EffectKind {
             EffectKind::Video => "Video Player",
             EffectKind::Director => "Playable Director",
             EffectKind::UiDocument => "UI Document",
+            EffectKind::FlareLayer => "Flare Layer",
+            EffectKind::LodGroup => "LOD Group",
+            EffectKind::LightAnchor => "Light Anchor",
+            EffectKind::LightProbeGroup => "Light Probe Group",
+            EffectKind::LightProbeProxyVolume => "Light Probe Proxy Volume",
+            EffectKind::OcclusionArea => "Occlusion Area",
+            EffectKind::OcclusionPortal => "Occlusion Portal",
+            EffectKind::ReflectionProbe => "Reflection Probe",
+            EffectKind::Skybox => "Skybox",
+            EffectKind::SortingGroup => "Sorting Group",
+            EffectKind::SpriteRenderer => "Sprite Renderer",
+            EffectKind::StreamingController => "Streaming Controller",
+            EffectKind::DecalProjector => "URP Decal Projector",
+            EffectKind::CanvasRenderer => "Canvas Renderer",
         }
     }
 
@@ -1333,6 +1389,20 @@ impl EffectKind {
             EffectKind::Video => MAX_VIDEO_PLAYERS,
             EffectKind::Director => MAX_DIRECTORS,
             EffectKind::UiDocument => MAX_UI_DOCUMENTS,
+            EffectKind::FlareLayer => MAX_FLARE_LAYERS,
+            EffectKind::LodGroup => MAX_LOD_GROUPS,
+            EffectKind::LightAnchor => MAX_LIGHT_ANCHORS,
+            EffectKind::LightProbeGroup => MAX_LIGHT_PROBE_GROUPS,
+            EffectKind::LightProbeProxyVolume => MAX_PROXY_VOLUMES,
+            EffectKind::OcclusionArea => MAX_OCCLUSION_AREAS,
+            EffectKind::OcclusionPortal => MAX_OCCLUSION_PORTALS,
+            EffectKind::ReflectionProbe => MAX_REFLECTION_PROBES,
+            EffectKind::Skybox => MAX_SKYBOXES,
+            EffectKind::SortingGroup => MAX_SORTING_GROUPS,
+            EffectKind::SpriteRenderer => MAX_SPRITE_RENDERERS,
+            EffectKind::StreamingController => MAX_STREAMING_CONTROLLERS,
+            EffectKind::DecalProjector => MAX_DECAL_PROJECTORS,
+            EffectKind::CanvasRenderer => MAX_CANVAS_RENDERERS,
         }
     }
 }
@@ -1343,6 +1413,20 @@ pub const MAX_PALETTE: usize = 256;
 pub const MAX_VIDEO_PLAYERS: usize = 8;
 pub const MAX_DIRECTORS: usize = 32;
 pub const MAX_UI_DOCUMENTS: usize = 16;
+pub const MAX_FLARE_LAYERS: usize = 64;
+pub const MAX_LOD_GROUPS: usize = 1024;
+pub const MAX_LIGHT_ANCHORS: usize = 256;
+pub const MAX_LIGHT_PROBE_GROUPS: usize = 64;
+pub const MAX_PROXY_VOLUMES: usize = 64;
+pub const MAX_OCCLUSION_AREAS: usize = 256;
+pub const MAX_OCCLUSION_PORTALS: usize = 1024;
+pub const MAX_REFLECTION_PROBES: usize = 64;
+pub const MAX_SKYBOXES: usize = 64;
+pub const MAX_SORTING_GROUPS: usize = 1024;
+pub const MAX_SPRITE_RENDERERS: usize = 4096;
+pub const MAX_STREAMING_CONTROLLERS: usize = 64;
+pub const MAX_DECAL_PROJECTORS: usize = 256;
+pub const MAX_CANVAS_RENDERERS: usize = 4096;
 pub const MAX_TRACKS: usize = 32;
 pub const MAX_TRACK_CLIPS: usize = 64;
 
@@ -1728,6 +1812,582 @@ impl UiDocumentSettings {
     }
 }
 
+// ------------------------------------------------------------ Rendering
+
+/// Unity's Flare Layer: on a camera, that camera shows Lens Flares. While
+/// no camera has one, every camera shows them (older scenes).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct FlareLayerSettings {}
+
+impl FlareLayerSettings {
+    pub fn validate(&self) -> Result<()> {
+        Ok(())
+    }
+}
+
+/// One level of detail: shown while the group's height on screen (0..1
+/// of the view) is at least `height` (and below the previous level's).
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct LodLevel {
+    pub height: f32,
+    /// Objects drawn at this level.
+    pub renderers: Vec<u32>,
+}
+
+/// Unity's LOD Group: renderers swapped by how large the group appears;
+/// below the last level everything is culled.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct LodGroupSettings {
+    /// World size of the group (its largest extent).
+    pub size: f32,
+    pub levels: Vec<LodLevel>,
+}
+
+impl Default for LodGroupSettings {
+    fn default() -> Self {
+        Self {
+            size: 1.0,
+            levels: vec![
+                LodLevel {
+                    height: 0.6,
+                    renderers: Vec::new(),
+                },
+                LodLevel {
+                    height: 0.3,
+                    renderers: Vec::new(),
+                },
+                LodLevel {
+                    height: 0.1,
+                    renderers: Vec::new(),
+                },
+            ],
+        }
+    }
+}
+
+impl LodGroupSettings {
+    pub fn validate(&self) -> Result<()> {
+        check(
+            (0.001..=100_000.0).contains(&self.size)
+                && (1..=8).contains(&self.levels.len())
+                && self.levels.iter().all(|level| {
+                    (0.0..=1.0).contains(&level.height) && level.renderers.len() <= 256
+                })
+                && self
+                    .levels
+                    .windows(2)
+                    .all(|pair| pair[1].height < pair[0].height),
+            "LOD Group",
+        )
+    }
+
+    /// The level shown at a relative screen height (None: culled).
+    pub fn level(&self, relative: f32) -> Option<usize> {
+        self.levels
+            .iter()
+            .position(|level| relative >= level.height)
+    }
+
+    /// Height of the group on screen relative to the view's height.
+    pub fn relative_height(&self, distance: f32, fov_degrees: f32, scale: f32) -> f32 {
+        let half = (fov_degrees.to_radians() * 0.5).tan().max(1e-4);
+        self.size * scale / (2.0 * distance.max(1e-3) * half)
+    }
+}
+
+/// Unity's Light Anchor: places its light around a target by orbit
+/// angles and distance, facing it.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct LightAnchorSettings {
+    /// The object aimed at (None: the world origin).
+    pub target: Option<u32>,
+    /// Degrees around the vertical axis.
+    pub yaw: f32,
+    /// Degrees above the horizon.
+    pub pitch: f32,
+    /// Degrees around the light's own axis.
+    pub roll: f32,
+    pub distance: f32,
+}
+
+impl Default for LightAnchorSettings {
+    fn default() -> Self {
+        Self {
+            target: None,
+            yaw: 0.0,
+            pitch: 30.0,
+            roll: 0.0,
+            distance: 5.0,
+        }
+    }
+}
+
+impl LightAnchorSettings {
+    pub fn validate(&self) -> Result<()> {
+        check(
+            (-360.0..=360.0).contains(&self.yaw)
+                && (-90.0..=90.0).contains(&self.pitch)
+                && (-360.0..=360.0).contains(&self.roll)
+                && (0.01..=100_000.0).contains(&self.distance),
+            "Light Anchor",
+        )
+    }
+
+    /// The light's world position and rotation around `target` (its -Z,
+    /// the way lights shine, points at the target).
+    pub fn pose(&self, target: Vec3) -> (Vec3, glam::Quat) {
+        let rotation = glam::Quat::from_euler(
+            glam::EulerRot::YXZ,
+            self.yaw.to_radians(),
+            -self.pitch.to_radians(),
+            self.roll.to_radians(),
+        );
+        (target + rotation * Vec3::Z * self.distance, rotation)
+    }
+}
+
+/// Unity's Light Probe Group: probe positions (object space) where baked
+/// lighting would be sampled.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct LightProbeGroupSettings {
+    pub probes: Vec<[f32; 3]>,
+}
+
+impl Default for LightProbeGroupSettings {
+    fn default() -> Self {
+        // Unity starts with a cube of eight probes.
+        let probes = (0..8)
+            .map(|i| {
+                [
+                    if i & 1 == 0 { -0.5 } else { 0.5 },
+                    if i & 2 == 0 { -0.5 } else { 0.5 },
+                    if i & 4 == 0 { -0.5 } else { 0.5 },
+                ]
+            })
+            .collect();
+        Self { probes }
+    }
+}
+
+impl LightProbeGroupSettings {
+    pub fn validate(&self) -> Result<()> {
+        check(
+            self.probes.len() <= 4096
+                && self
+                    .probes
+                    .iter()
+                    .all(|probe| finite(probe) && probe.iter().all(|v| v.abs() <= 100_000.0)),
+            "Light Probe Group",
+        )
+    }
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProxyBounds {
+    #[default]
+    AutomaticLocal,
+    AutomaticWorld,
+    Custom,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProxyRefresh {
+    #[default]
+    Automatic,
+    EveryFrame,
+    ViaScripting,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProxyQuality {
+    #[default]
+    Normal,
+    Low,
+}
+
+/// Unity's Light Probe Proxy Volume: a 3D grid of interpolated probes
+/// for large objects.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct LightProbeProxyVolumeSettings {
+    pub bounding_box: ProxyBounds,
+    /// Custom box (object space).
+    pub size: [f32; 3],
+    pub origin: [f32; 3],
+    /// Probes along each axis (1..32).
+    pub resolution: [u32; 3],
+    pub refresh: ProxyRefresh,
+    pub quality: ProxyQuality,
+}
+
+impl Default for LightProbeProxyVolumeSettings {
+    fn default() -> Self {
+        Self {
+            bounding_box: ProxyBounds::AutomaticLocal,
+            size: [1.0; 3],
+            origin: [0.0; 3],
+            resolution: [4, 4, 4],
+            refresh: ProxyRefresh::Automatic,
+            quality: ProxyQuality::Normal,
+        }
+    }
+}
+
+impl LightProbeProxyVolumeSettings {
+    pub fn validate(&self) -> Result<()> {
+        check(
+            self.size.iter().all(|v| (0.001..=100_000.0).contains(v))
+                && finite(&self.origin)
+                && self.origin.iter().all(|v| v.abs() <= 100_000.0)
+                && self.resolution.iter().all(|v| (1..=32).contains(v)),
+            "Light Probe Proxy Volume",
+        )
+    }
+}
+
+/// Unity's Occlusion Area: a box of the scene for occlusion culling data.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct OcclusionAreaSettings {
+    pub size: [f32; 3],
+    pub center: [f32; 3],
+    /// The camera can be inside it.
+    pub view_volume: bool,
+}
+
+impl Default for OcclusionAreaSettings {
+    fn default() -> Self {
+        Self {
+            size: [1.0; 3],
+            center: [0.0; 3],
+            view_volume: true,
+        }
+    }
+}
+
+impl OcclusionAreaSettings {
+    pub fn validate(&self) -> Result<()> {
+        check(
+            self.size.iter().all(|v| (0.001..=100_000.0).contains(v))
+                && finite(&self.center)
+                && self.center.iter().all(|v| v.abs() <= 100_000.0),
+            "Occlusion Area",
+        )
+    }
+}
+
+/// Unity's Occlusion Portal: an opening (a door) that can be closed.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct OcclusionPortalSettings {
+    pub open: bool,
+}
+
+impl Default for OcclusionPortalSettings {
+    fn default() -> Self {
+        Self { open: true }
+    }
+}
+
+impl OcclusionPortalSettings {
+    pub fn validate(&self) -> Result<()> {
+        Ok(())
+    }
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProbeMode {
+    #[default]
+    Baked,
+    Custom,
+    Realtime,
+}
+
+/// Unity's Reflection Probe: a box whose surroundings reflect in shiny
+/// surfaces inside it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ReflectionProbeSettings {
+    pub mode: ProbeMode,
+    pub importance: i32,
+    pub intensity: f32,
+    pub box_projection: bool,
+    pub blend_distance: f32,
+    pub size: [f32; 3],
+    pub offset: [f32; 3],
+    /// Cubemap side in pixels (16..2048, a power of two).
+    pub resolution: u32,
+    pub hdr: bool,
+    pub shadow_distance: f32,
+    pub near: f32,
+    pub far: f32,
+    /// The image of a Custom probe.
+    pub custom: String,
+}
+
+impl Default for ReflectionProbeSettings {
+    fn default() -> Self {
+        Self {
+            mode: ProbeMode::Baked,
+            importance: 1,
+            intensity: 1.0,
+            box_projection: false,
+            blend_distance: 1.0,
+            size: [10.0; 3],
+            offset: [0.0; 3],
+            resolution: 128,
+            hdr: true,
+            shadow_distance: 100.0,
+            near: 0.3,
+            far: 1000.0,
+            custom: String::new(),
+        }
+    }
+}
+
+impl ReflectionProbeSettings {
+    pub fn validate(&self) -> Result<()> {
+        check(
+            (0..=10_000).contains(&self.importance)
+                && (0.0..=8.0).contains(&self.intensity)
+                && (0.0..=1000.0).contains(&self.blend_distance)
+                && self.size.iter().all(|v| (0.001..=100_000.0).contains(v))
+                && finite(&self.offset)
+                && self.offset.iter().all(|v| v.abs() <= 100_000.0)
+                && self.resolution.is_power_of_two()
+                && (16..=2048).contains(&self.resolution)
+                && (0.0..=100_000.0).contains(&self.shadow_distance)
+                && (0.01..=100_000.0).contains(&self.near)
+                && self.far > self.near
+                && self.far <= 100_000.0
+                && self.custom.len() <= 1024,
+            "Reflection Probe",
+        )
+    }
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SkyMode {
+    /// Top, horizon and ground colours blended by height.
+    #[default]
+    Gradient,
+    /// An equirectangular (360° × 180°) image.
+    Panorama,
+}
+
+/// Unity's Skybox component: the sky a camera draws behind the scene
+/// (its Clear Flags set to Skybox).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SkyboxSettings {
+    pub mode: SkyMode,
+    pub top: [f32; 3],
+    pub horizon: [f32; 3],
+    pub bottom: [f32; 3],
+    pub image: String,
+    pub tint: [f32; 3],
+    pub exposure: f32,
+    /// Degrees around the vertical axis.
+    pub rotation: f32,
+}
+
+impl Default for SkyboxSettings {
+    fn default() -> Self {
+        Self {
+            mode: SkyMode::Gradient,
+            top: [0.22, 0.42, 0.78],
+            horizon: [0.72, 0.8, 0.88],
+            bottom: [0.32, 0.3, 0.28],
+            image: String::new(),
+            tint: [1.0; 3],
+            exposure: 1.0,
+            rotation: 0.0,
+        }
+    }
+}
+
+impl SkyboxSettings {
+    pub fn validate(&self) -> Result<()> {
+        check(
+            color_ok(&self.top)
+                && color_ok(&self.horizon)
+                && color_ok(&self.bottom)
+                && color_ok(&self.tint)
+                && (0.0..=8.0).contains(&self.exposure)
+                && (-360.0..=360.0).contains(&self.rotation)
+                && self.image.len() <= 1024,
+            "Skybox",
+        )
+    }
+}
+
+/// Unity's Sorting Group: the 2D renderers of the object and its children
+/// sort together by the group's order.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SortingGroupSettings {
+    pub order_in_layer: i32,
+    /// Ignore enclosing groups.
+    pub sort_at_root: bool,
+}
+
+impl SortingGroupSettings {
+    pub fn validate(&self) -> Result<()> {
+        check(self.order_in_layer.abs() <= 32_767, "Sorting Group")
+    }
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SpriteDrawMode {
+    /// The image once, sized by its pixels (or `size`).
+    #[default]
+    Simple,
+    /// The image repeated over `size`.
+    Tiled,
+}
+
+/// Unity's Sprite Renderer: an image drawn on a quad in the object's XY
+/// plane, unlit.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SpriteRendererSettings {
+    pub image: String,
+    pub color: [f32; 4],
+    pub flip: [bool; 2],
+    pub draw_mode: SpriteDrawMode,
+    /// World size; zero: the image's own (pixels over pixels per unit).
+    pub size: [f32; 2],
+    pub pixels_per_unit: f32,
+    /// Pivot within the sprite, 0..1 (0.5: the centre).
+    pub pivot: [f32; 2],
+    pub order_in_layer: i32,
+    pub mask_interaction: MaskInteraction,
+}
+
+impl Default for SpriteRendererSettings {
+    fn default() -> Self {
+        Self {
+            image: String::new(),
+            color: [1.0; 4],
+            flip: [false; 2],
+            draw_mode: SpriteDrawMode::Simple,
+            size: [0.0, 0.0],
+            pixels_per_unit: 100.0,
+            pivot: [0.5, 0.5],
+            order_in_layer: 0,
+            mask_interaction: MaskInteraction::None,
+        }
+    }
+}
+
+impl SpriteRendererSettings {
+    pub fn validate(&self) -> Result<()> {
+        check(
+            color_ok(&self.color)
+                && self.size.iter().all(|v| (0.0..=100_000.0).contains(v))
+                && (0.01..=100_000.0).contains(&self.pixels_per_unit)
+                && self.pivot.iter().all(|v| (0.0..=1.0).contains(v))
+                && self.order_in_layer.abs() <= 32_767
+                && self.image.len() <= 1024,
+            "Sprite Renderer",
+        )
+    }
+}
+
+/// Unity's Streaming Controller: texture mip streaming hints of a camera.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct StreamingControllerSettings {
+    /// Mip map bias (-3..3).
+    pub mip_bias: f32,
+    /// Load textures for this camera before it is enabled.
+    pub preload: bool,
+}
+
+impl StreamingControllerSettings {
+    pub fn validate(&self) -> Result<()> {
+        check(
+            (-3.0..=3.0).contains(&self.mip_bias),
+            "Streaming Controller",
+        )
+    }
+}
+
+/// URP's Decal Projector: an image projected along the object's -Z axis
+/// onto surfaces inside its box.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct DecalProjectorSettings {
+    pub image: String,
+    pub color: [f32; 4],
+    /// Width, height and projection depth.
+    pub size: [f32; 3],
+    /// The box's offset from the object (object space).
+    pub pivot: [f32; 3],
+    pub tiling: [f32; 2],
+    pub offset: [f32; 2],
+    pub opacity: f32,
+    /// Not drawn farther than this from the camera.
+    pub draw_distance: f32,
+}
+
+impl Default for DecalProjectorSettings {
+    fn default() -> Self {
+        Self {
+            image: String::new(),
+            color: [1.0; 4],
+            size: [1.0, 1.0, 1.0],
+            pivot: [0.0, 0.0, 0.5],
+            tiling: [1.0, 1.0],
+            offset: [0.0, 0.0],
+            opacity: 1.0,
+            draw_distance: 1000.0,
+        }
+    }
+}
+
+impl DecalProjectorSettings {
+    pub fn validate(&self) -> Result<()> {
+        check(
+            color_ok(&self.color)
+                && self.size.iter().all(|v| (0.001..=100_000.0).contains(v))
+                && finite(&self.pivot)
+                && self.pivot.iter().all(|v| v.abs() <= 100_000.0)
+                && self.tiling.iter().all(|v| (0.01..=1000.0).contains(v))
+                && self.offset.iter().all(|v| (-1000.0..=1000.0).contains(v))
+                && (0.0..=1.0).contains(&self.opacity)
+                && (0.0..=100_000.0).contains(&self.draw_distance)
+                && self.image.len() <= 1024,
+            "Decal Projector",
+        )
+    }
+}
+
+/// Unity's Canvas Renderer: draws a UI element of a Canvas.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct CanvasRendererSettings {
+    /// Skip elements whose colour is fully transparent.
+    pub cull_transparent_mesh: bool,
+}
+
+impl CanvasRendererSettings {
+    pub fn validate(&self) -> Result<()> {
+        Ok(())
+    }
+}
+
 /// Is a path a video clip the Video Player reads?
 pub fn is_video(path: &str) -> bool {
     let lower = path.to_ascii_lowercase();
@@ -1776,6 +2436,34 @@ pub struct EffectComponents {
     pub directors: BTreeMap<u32, DirectorSettings>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub ui_documents: BTreeMap<u32, UiDocumentSettings>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub flare_layers: BTreeMap<u32, FlareLayerSettings>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub lod_groups: BTreeMap<u32, LodGroupSettings>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub light_anchors: BTreeMap<u32, LightAnchorSettings>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub light_probe_groups: BTreeMap<u32, LightProbeGroupSettings>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub light_probe_proxy_volumes: BTreeMap<u32, LightProbeProxyVolumeSettings>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub occlusion_areas: BTreeMap<u32, OcclusionAreaSettings>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub occlusion_portals: BTreeMap<u32, OcclusionPortalSettings>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub reflection_probes: BTreeMap<u32, ReflectionProbeSettings>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub skyboxes: BTreeMap<u32, SkyboxSettings>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub sorting_groups: BTreeMap<u32, SortingGroupSettings>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub sprite_renderers: BTreeMap<u32, SpriteRendererSettings>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub streaming_controllers: BTreeMap<u32, StreamingControllerSettings>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub decal_projectors: BTreeMap<u32, DecalProjectorSettings>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub canvas_renderers: BTreeMap<u32, CanvasRendererSettings>,
 }
 
 macro_rules! each_kind {
@@ -1856,6 +2544,62 @@ macro_rules! each_kind {
             let $map = &$self.ui_documents;
             $body
         }
+        {
+            let $map = &$self.flare_layers;
+            $body
+        }
+        {
+            let $map = &$self.lod_groups;
+            $body
+        }
+        {
+            let $map = &$self.light_anchors;
+            $body
+        }
+        {
+            let $map = &$self.light_probe_groups;
+            $body
+        }
+        {
+            let $map = &$self.light_probe_proxy_volumes;
+            $body
+        }
+        {
+            let $map = &$self.occlusion_areas;
+            $body
+        }
+        {
+            let $map = &$self.occlusion_portals;
+            $body
+        }
+        {
+            let $map = &$self.reflection_probes;
+            $body
+        }
+        {
+            let $map = &$self.skyboxes;
+            $body
+        }
+        {
+            let $map = &$self.sorting_groups;
+            $body
+        }
+        {
+            let $map = &$self.sprite_renderers;
+            $body
+        }
+        {
+            let $map = &$self.streaming_controllers;
+            $body
+        }
+        {
+            let $map = &$self.decal_projectors;
+            $body
+        }
+        {
+            let $map = &$self.canvas_renderers;
+            $body
+        }
     }};
 }
 
@@ -1894,6 +2638,20 @@ impl EffectComponents {
             EffectKind::Video => self.video_players.len(),
             EffectKind::Director => self.directors.len(),
             EffectKind::UiDocument => self.ui_documents.len(),
+            EffectKind::FlareLayer => self.flare_layers.len(),
+            EffectKind::LodGroup => self.lod_groups.len(),
+            EffectKind::LightAnchor => self.light_anchors.len(),
+            EffectKind::LightProbeGroup => self.light_probe_groups.len(),
+            EffectKind::LightProbeProxyVolume => self.light_probe_proxy_volumes.len(),
+            EffectKind::OcclusionArea => self.occlusion_areas.len(),
+            EffectKind::OcclusionPortal => self.occlusion_portals.len(),
+            EffectKind::ReflectionProbe => self.reflection_probes.len(),
+            EffectKind::Skybox => self.skyboxes.len(),
+            EffectKind::SortingGroup => self.sorting_groups.len(),
+            EffectKind::SpriteRenderer => self.sprite_renderers.len(),
+            EffectKind::StreamingController => self.streaming_controllers.len(),
+            EffectKind::DecalProjector => self.decal_projectors.len(),
+            EffectKind::CanvasRenderer => self.canvas_renderers.len(),
         }
     }
 
@@ -1918,6 +2676,20 @@ impl EffectComponents {
             EffectKind::Video => self.video_players.contains_key(&id),
             EffectKind::Director => self.directors.contains_key(&id),
             EffectKind::UiDocument => self.ui_documents.contains_key(&id),
+            EffectKind::FlareLayer => self.flare_layers.contains_key(&id),
+            EffectKind::LodGroup => self.lod_groups.contains_key(&id),
+            EffectKind::LightAnchor => self.light_anchors.contains_key(&id),
+            EffectKind::LightProbeGroup => self.light_probe_groups.contains_key(&id),
+            EffectKind::LightProbeProxyVolume => self.light_probe_proxy_volumes.contains_key(&id),
+            EffectKind::OcclusionArea => self.occlusion_areas.contains_key(&id),
+            EffectKind::OcclusionPortal => self.occlusion_portals.contains_key(&id),
+            EffectKind::ReflectionProbe => self.reflection_probes.contains_key(&id),
+            EffectKind::Skybox => self.skyboxes.contains_key(&id),
+            EffectKind::SortingGroup => self.sorting_groups.contains_key(&id),
+            EffectKind::SpriteRenderer => self.sprite_renderers.contains_key(&id),
+            EffectKind::StreamingController => self.streaming_controllers.contains_key(&id),
+            EffectKind::DecalProjector => self.decal_projectors.contains_key(&id),
+            EffectKind::CanvasRenderer => self.canvas_renderers.contains_key(&id),
         }
     }
 
@@ -1954,6 +2726,20 @@ impl EffectComponents {
             EffectKind::Video => json(self.video_players.get(&id)),
             EffectKind::Director => json(self.directors.get(&id)),
             EffectKind::UiDocument => json(self.ui_documents.get(&id)),
+            EffectKind::FlareLayer => json(self.flare_layers.get(&id)),
+            EffectKind::LodGroup => json(self.lod_groups.get(&id)),
+            EffectKind::LightAnchor => json(self.light_anchors.get(&id)),
+            EffectKind::LightProbeGroup => json(self.light_probe_groups.get(&id)),
+            EffectKind::LightProbeProxyVolume => json(self.light_probe_proxy_volumes.get(&id)),
+            EffectKind::OcclusionArea => json(self.occlusion_areas.get(&id)),
+            EffectKind::OcclusionPortal => json(self.occlusion_portals.get(&id)),
+            EffectKind::ReflectionProbe => json(self.reflection_probes.get(&id)),
+            EffectKind::Skybox => json(self.skyboxes.get(&id)),
+            EffectKind::SortingGroup => json(self.sorting_groups.get(&id)),
+            EffectKind::SpriteRenderer => json(self.sprite_renderers.get(&id)),
+            EffectKind::StreamingController => json(self.streaming_controllers.get(&id)),
+            EffectKind::DecalProjector => json(self.decal_projectors.get(&id)),
+            EffectKind::CanvasRenderer => json(self.canvas_renderers.get(&id)),
         }
     }
 
@@ -1994,6 +2780,22 @@ impl EffectComponents {
                 EffectKind::Video => self.video_players.remove(&id).is_some(),
                 EffectKind::Director => self.directors.remove(&id).is_some(),
                 EffectKind::UiDocument => self.ui_documents.remove(&id).is_some(),
+                EffectKind::FlareLayer => self.flare_layers.remove(&id).is_some(),
+                EffectKind::LodGroup => self.lod_groups.remove(&id).is_some(),
+                EffectKind::LightAnchor => self.light_anchors.remove(&id).is_some(),
+                EffectKind::LightProbeGroup => self.light_probe_groups.remove(&id).is_some(),
+                EffectKind::LightProbeProxyVolume => {
+                    self.light_probe_proxy_volumes.remove(&id).is_some()
+                }
+                EffectKind::OcclusionArea => self.occlusion_areas.remove(&id).is_some(),
+                EffectKind::OcclusionPortal => self.occlusion_portals.remove(&id).is_some(),
+                EffectKind::ReflectionProbe => self.reflection_probes.remove(&id).is_some(),
+                EffectKind::Skybox => self.skyboxes.remove(&id).is_some(),
+                EffectKind::SortingGroup => self.sorting_groups.remove(&id).is_some(),
+                EffectKind::SpriteRenderer => self.sprite_renderers.remove(&id).is_some(),
+                EffectKind::StreamingController => self.streaming_controllers.remove(&id).is_some(),
+                EffectKind::DecalProjector => self.decal_projectors.remove(&id).is_some(),
+                EffectKind::CanvasRenderer => self.canvas_renderers.remove(&id).is_some(),
             };
             return check(
                 removed,
@@ -2096,6 +2898,76 @@ impl EffectComponents {
                 settings.validate()?;
                 self.ui_documents.insert(id, settings);
             }
+            EffectKind::FlareLayer => {
+                let settings: FlareLayerSettings = parse(value)?;
+                settings.validate()?;
+                self.flare_layers.insert(id, settings);
+            }
+            EffectKind::LodGroup => {
+                let settings: LodGroupSettings = parse(value)?;
+                settings.validate()?;
+                self.lod_groups.insert(id, settings);
+            }
+            EffectKind::LightAnchor => {
+                let settings: LightAnchorSettings = parse(value)?;
+                settings.validate()?;
+                self.light_anchors.insert(id, settings);
+            }
+            EffectKind::LightProbeGroup => {
+                let settings: LightProbeGroupSettings = parse(value)?;
+                settings.validate()?;
+                self.light_probe_groups.insert(id, settings);
+            }
+            EffectKind::LightProbeProxyVolume => {
+                let settings: LightProbeProxyVolumeSettings = parse(value)?;
+                settings.validate()?;
+                self.light_probe_proxy_volumes.insert(id, settings);
+            }
+            EffectKind::OcclusionArea => {
+                let settings: OcclusionAreaSettings = parse(value)?;
+                settings.validate()?;
+                self.occlusion_areas.insert(id, settings);
+            }
+            EffectKind::OcclusionPortal => {
+                let settings: OcclusionPortalSettings = parse(value)?;
+                settings.validate()?;
+                self.occlusion_portals.insert(id, settings);
+            }
+            EffectKind::ReflectionProbe => {
+                let settings: ReflectionProbeSettings = parse(value)?;
+                settings.validate()?;
+                self.reflection_probes.insert(id, settings);
+            }
+            EffectKind::Skybox => {
+                let settings: SkyboxSettings = parse(value)?;
+                settings.validate()?;
+                self.skyboxes.insert(id, settings);
+            }
+            EffectKind::SortingGroup => {
+                let settings: SortingGroupSettings = parse(value)?;
+                settings.validate()?;
+                self.sorting_groups.insert(id, settings);
+            }
+            EffectKind::SpriteRenderer => {
+                let settings: SpriteRendererSettings = parse(value)?;
+                settings.validate()?;
+                self.sprite_renderers.insert(id, settings);
+            }
+            EffectKind::StreamingController => {
+                let settings: StreamingControllerSettings = parse(value)?;
+                settings.validate()?;
+                self.streaming_controllers.insert(id, settings);
+            }
+            EffectKind::DecalProjector => {
+                let settings: DecalProjectorSettings = parse(value)?;
+                settings.validate()?;
+                self.decal_projectors.insert(id, settings);
+            }
+            EffectKind::CanvasRenderer => {
+                let settings: CanvasRendererSettings = parse(value)?;
+                settings.validate()?;
+                self.canvas_renderers.insert(id, settings);
+            }
         }
         Ok(())
     }
@@ -2121,6 +2993,20 @@ impl EffectComponents {
         self.video_players.remove(&id);
         self.directors.remove(&id);
         self.ui_documents.remove(&id);
+        self.flare_layers.remove(&id);
+        self.lod_groups.remove(&id);
+        self.light_anchors.remove(&id);
+        self.light_probe_groups.remove(&id);
+        self.light_probe_proxy_volumes.remove(&id);
+        self.occlusion_areas.remove(&id);
+        self.occlusion_portals.remove(&id);
+        self.reflection_probes.remove(&id);
+        self.skyboxes.remove(&id);
+        self.sorting_groups.remove(&id);
+        self.sprite_renderers.remove(&id);
+        self.streaming_controllers.remove(&id);
+        self.decal_projectors.remove(&id);
+        self.canvas_renderers.remove(&id);
     }
 
     /// Keep only the objects `keep` accepts.
@@ -2144,6 +3030,20 @@ impl EffectComponents {
         self.video_players.retain(|id, _| keep(*id));
         self.directors.retain(|id, _| keep(*id));
         self.ui_documents.retain(|id, _| keep(*id));
+        self.flare_layers.retain(|id, _| keep(*id));
+        self.lod_groups.retain(|id, _| keep(*id));
+        self.light_anchors.retain(|id, _| keep(*id));
+        self.light_probe_groups.retain(|id, _| keep(*id));
+        self.light_probe_proxy_volumes.retain(|id, _| keep(*id));
+        self.occlusion_areas.retain(|id, _| keep(*id));
+        self.occlusion_portals.retain(|id, _| keep(*id));
+        self.reflection_probes.retain(|id, _| keep(*id));
+        self.skyboxes.retain(|id, _| keep(*id));
+        self.sorting_groups.retain(|id, _| keep(*id));
+        self.sprite_renderers.retain(|id, _| keep(*id));
+        self.streaming_controllers.retain(|id, _| keep(*id));
+        self.decal_projectors.retain(|id, _| keep(*id));
+        self.canvas_renderers.retain(|id, _| keep(*id));
     }
 
     /// The components of `from` copied onto `to` (replacing `to`'s).
@@ -2174,6 +3074,20 @@ impl EffectComponents {
         copy!(video_players);
         copy!(directors);
         copy!(ui_documents);
+        copy!(flare_layers);
+        copy!(lod_groups);
+        copy!(light_anchors);
+        copy!(light_probe_groups);
+        copy!(light_probe_proxy_volumes);
+        copy!(occlusion_areas);
+        copy!(occlusion_portals);
+        copy!(reflection_probes);
+        copy!(skyboxes);
+        copy!(sorting_groups);
+        copy!(sprite_renderers);
+        copy!(streaming_controllers);
+        copy!(decal_projectors);
+        copy!(canvas_renderers);
     }
 
     /// Re-key every component through `map` (prefab instancing); entries
@@ -2218,6 +3132,41 @@ impl EffectComponents {
                 })
                 .collect(),
             ui_documents: rekey!(ui_documents),
+            flare_layers: rekey!(flare_layers),
+            light_probe_groups: rekey!(light_probe_groups),
+            light_probe_proxy_volumes: rekey!(light_probe_proxy_volumes),
+            occlusion_areas: rekey!(occlusion_areas),
+            occlusion_portals: rekey!(occlusion_portals),
+            reflection_probes: rekey!(reflection_probes),
+            skyboxes: rekey!(skyboxes),
+            sorting_groups: rekey!(sorting_groups),
+            sprite_renderers: rekey!(sprite_renderers),
+            streaming_controllers: rekey!(streaming_controllers),
+            decal_projectors: rekey!(decal_projectors),
+            canvas_renderers: rekey!(canvas_renderers),
+            // References to other objects follow them (unmapped ones stay).
+            lod_groups: self
+                .lod_groups
+                .iter()
+                .filter_map(|(id, settings)| {
+                    let mut settings = settings.clone();
+                    for level in &mut settings.levels {
+                        for renderer in &mut level.renderers {
+                            *renderer = map(*renderer).unwrap_or(*renderer);
+                        }
+                    }
+                    map(*id).map(|id| (id, settings))
+                })
+                .collect(),
+            light_anchors: self
+                .light_anchors
+                .iter()
+                .filter_map(|(id, settings)| {
+                    let mut settings = *settings;
+                    settings.target = settings.target.map(|target| map(target).unwrap_or(target));
+                    map(*id).map(|id| (id, settings))
+                })
+                .collect(),
         }
     }
 
@@ -2284,6 +3233,48 @@ impl EffectComponents {
         self.ui_documents
             .values()
             .try_for_each(UiDocumentSettings::validate)?;
+        self.flare_layers
+            .values()
+            .try_for_each(FlareLayerSettings::validate)?;
+        self.lod_groups
+            .values()
+            .try_for_each(LodGroupSettings::validate)?;
+        self.light_anchors
+            .values()
+            .try_for_each(LightAnchorSettings::validate)?;
+        self.light_probe_groups
+            .values()
+            .try_for_each(LightProbeGroupSettings::validate)?;
+        self.light_probe_proxy_volumes
+            .values()
+            .try_for_each(LightProbeProxyVolumeSettings::validate)?;
+        self.occlusion_areas
+            .values()
+            .try_for_each(OcclusionAreaSettings::validate)?;
+        self.occlusion_portals
+            .values()
+            .try_for_each(OcclusionPortalSettings::validate)?;
+        self.reflection_probes
+            .values()
+            .try_for_each(ReflectionProbeSettings::validate)?;
+        self.skyboxes
+            .values()
+            .try_for_each(SkyboxSettings::validate)?;
+        self.sorting_groups
+            .values()
+            .try_for_each(SortingGroupSettings::validate)?;
+        self.sprite_renderers
+            .values()
+            .try_for_each(SpriteRendererSettings::validate)?;
+        self.streaming_controllers
+            .values()
+            .try_for_each(StreamingControllerSettings::validate)?;
+        self.decal_projectors
+            .values()
+            .try_for_each(DecalProjectorSettings::validate)?;
+        self.canvas_renderers
+            .values()
+            .try_for_each(CanvasRendererSettings::validate)?;
         Ok(())
     }
 }
@@ -2331,11 +3322,115 @@ pub struct SceneEffects {
     /// Sprite Shapes as triangles in their objects' XY plane: fill
     /// triangles and edge triangles.
     shapes: BTreeMap<u32, (Vec<glam::Vec2>, Vec<glam::Vec2>)>,
-    /// Object parents (Tilemaps use their parent's Grid).
+    /// Object parents (Tilemaps use their parent's Grid; Sorting Groups
+    /// gather their children).
     parents: BTreeMap<u32, u32>,
+    /// The camera object being drawn for (Flare Layer, Skybox).
+    view_camera: Option<u32>,
+    /// Pixel sizes of images (Sprite Renderers).
+    image_sizes: BTreeMap<String, [u32; 2]>,
 }
 
 impl SceneEffects {
+    /// The camera object the next frames are drawn for (None: the editor's
+    /// scene camera).
+    pub fn set_view_camera(&mut self, camera: Option<u32>) {
+        self.view_camera = camera;
+    }
+
+    /// Pixel sizes of the loaded images (see [`EffectTextures::sizes`]).
+    pub fn set_image_sizes(&mut self, sizes: &BTreeMap<String, [u32; 2]>) {
+        if &self.image_sizes != sizes {
+            self.image_sizes = sizes.clone();
+        }
+    }
+
+    /// Whether Lens Flares show for the current camera: on a camera with a
+    /// Flare Layer, or anywhere while no camera has one.
+    pub fn flares_visible(&self) -> bool {
+        let layers = &self.components.flare_layers;
+        layers.is_empty()
+            || self
+                .view_camera
+                .is_none_or(|camera| layers.contains_key(&camera))
+    }
+
+    /// Objects a LOD Group hides from a camera at `eye` with a vertical
+    /// field of view of `fov_degrees`.
+    pub fn lod_hidden(
+        &self,
+        eye: Vec3,
+        fov_degrees: f32,
+        mut world: impl FnMut(u32) -> Option<Mat4>,
+    ) -> std::collections::BTreeSet<u32> {
+        let mut hidden = std::collections::BTreeSet::new();
+        for (&id, group) in &self.components.lod_groups {
+            let Some(matrix) = world(id) else { continue };
+            let (scale, _, origin) = matrix.to_scale_rotation_translation();
+            let relative =
+                group.relative_height(eye.distance(origin), fov_degrees, scale.abs().max_element());
+            let shown = group.level(relative);
+            let keep: std::collections::BTreeSet<u32> = shown
+                .map(|level| group.levels[level].renderers.iter().copied().collect())
+                .unwrap_or_default();
+            for level in &group.levels {
+                hidden.extend(level.renderers.iter().filter(|node| !keep.contains(node)));
+            }
+        }
+        hidden
+    }
+
+    /// The sky a camera object draws (Clear Flags: Skybox): its Skybox
+    /// component, or the default gradient.
+    #[cfg(feature = "render")]
+    pub fn sky(
+        &self,
+        camera: Option<u32>,
+        texture: impl Fn(&str) -> Option<u32>,
+    ) -> axiom_render::effects::SkyDraw {
+        let default = SkyboxSettings::default();
+        let settings = camera
+            .and_then(|camera| self.components.skyboxes.get(&camera))
+            .unwrap_or(&default);
+        let texture = (settings.mode == SkyMode::Panorama && !settings.image.is_empty())
+            .then(|| texture(&settings.image))
+            .flatten();
+        axiom_render::effects::SkyDraw {
+            top: settings.top,
+            horizon: settings.horizon,
+            bottom: settings.bottom,
+            tint: settings.tint,
+            exposure: settings.exposure,
+            rotation: settings.rotation.to_radians(),
+            texture,
+        }
+    }
+
+    /// Sorting order of a 2D renderer: the orders of its enclosing Sorting
+    /// Groups (outermost first), then its own.
+    #[cfg(feature = "render")]
+    fn sorting_key(&self, id: u32, own: i32) -> Vec<i32> {
+        let mut chain = Vec::new();
+        let mut current = Some(id);
+        let mut steps = 0;
+        while let Some(node) = current {
+            if let Some(group) = self.components.sorting_groups.get(&node) {
+                chain.push(group.order_in_layer);
+                if group.sort_at_root {
+                    break;
+                }
+            }
+            steps += 1;
+            if steps > 256 {
+                break;
+            }
+            current = self.parents.get(&node).copied();
+        }
+        chain.reverse();
+        chain.push(own);
+        chain
+    }
+
     /// Object parents: a Tilemap lays its tiles on its parent's Grid.
     pub fn set_parents(&mut self, parents: BTreeMap<u32, u32>) {
         self.parents = parents;
@@ -2661,7 +3756,12 @@ impl SceneEffects {
                 shape::GLOW,
             );
         }
-        for (&id, flare) in &self.components.lens_flares {
+        let flares = if self.flares_visible() {
+            self.components.lens_flares.iter()
+        } else {
+            Default::default()
+        };
+        for (&id, flare) in flares {
             if frame.flares.len() >= axiom_render::effects::MAX_FLARES {
                 break;
             }
@@ -2787,6 +3887,58 @@ impl SceneEffects {
                 },
                 shape,
                 falloff: projector.falloff,
+                uv: ProjectorDraw::PLAIN_UV,
+            });
+        }
+        // Decal Projectors: an orthographic box along the object's -Z.
+        for (&id, decal) in &self.components.decal_projectors {
+            if frame.projectors.len() >= axiom_render::effects::MAX_PROJECTORS {
+                break;
+            }
+            let Some(matrix) = world(id) else { continue };
+            if eye.distance(matrix.w_axis.truncate()) > decal.draw_distance {
+                continue;
+            }
+            let shape = match (!decal.image.is_empty())
+                .then(|| texture(&decal.image))
+                .flatten()
+            {
+                Some(handle) => axiom_render::effects::ProjectorShape::Texture(handle),
+                None if decal.image.is_empty() => axiom_render::effects::ProjectorShape::Square,
+                None => continue,
+            };
+            let [width, height, depth] = decal.size;
+            let [px, py, pz] = decal.pivot;
+            let (scale, _, _) = matrix.to_scale_rotation_translation();
+            let placed = matrix * Mat4::from_translation(Vec3::new(px, py, 0.0));
+            let (sx, sy, sz) = (scale.x.abs(), scale.y.abs(), scale.z.abs());
+            let near = (pz - depth * 0.5) * sz;
+            let far = (pz + depth * 0.5) * sz;
+            frame.projectors.push(ProjectorDraw {
+                view_projection: projector_matrix(
+                    placed,
+                    None,
+                    height * sy * 0.5,
+                    (width * sx) / (height * sy).max(1e-4),
+                    near,
+                    far.max(near + 1e-3),
+                )
+                .to_cols_array_2d(),
+                color: [
+                    decal.color[0],
+                    decal.color[1],
+                    decal.color[2],
+                    decal.color[3] * decal.opacity,
+                ],
+                blend: axiom_render::effects::ProjectorBlend::Alpha,
+                shape,
+                falloff: 0.0,
+                uv: [
+                    decal.tiling[0],
+                    decal.tiling[1],
+                    decal.offset[0],
+                    decal.offset[1],
+                ],
             });
         }
         frame.visual_effects.extend(self.running.iter().copied());
@@ -2911,16 +4063,35 @@ impl SceneEffects {
                 });
             }
         }
-        // Tilemaps with a renderer, lower orders first; one batch per image.
-        let mut maps: Vec<(i32, u32)> = self
+        // Tilemaps with a renderer and Sprite Renderers, lower orders (and
+        // Sorting Groups) first; one batch per image.
+        let mut items: Vec<(Vec<i32>, u32, bool)> = self
             .components
             .tilemap_renderers
             .iter()
             .filter(|(id, _)| self.components.tilemaps.contains_key(id))
-            .map(|(&id, renderer)| (renderer.order_in_layer, id))
+            .map(|(&id, renderer)| (self.sorting_key(id, renderer.order_in_layer), id, true))
+            .chain(
+                self.components
+                    .sprite_renderers
+                    .iter()
+                    .map(|(&id, sprite)| (self.sorting_key(id, sprite.order_in_layer), id, false)),
+            )
             .collect();
-        maps.sort_unstable();
-        for (_, id) in maps {
+        items.sort();
+        for (_, id, is_map) in items {
+            if !is_map {
+                if budget < 6 {
+                    break;
+                }
+                let Some(matrix) = world(id) else { continue };
+                let sprite = &self.components.sprite_renderers[&id];
+                if let Some(batch) = self.sprite_quad(sprite, matrix, image(&sprite.image)) {
+                    budget -= 6;
+                    frame.sprites.push(batch);
+                }
+                continue;
+            }
             let map = &self.components.tilemaps[&id];
             let renderer = self.components.tilemap_renderers[&id];
             let (grid_object, grid) = self.tilemap_grid(id);
@@ -2969,6 +4140,72 @@ impl SceneEffects {
                 });
             }
         }
+    }
+
+    /// A Sprite Renderer's quad in its object's XY plane.
+    #[cfg(feature = "render")]
+    fn sprite_quad(
+        &self,
+        sprite: &SpriteRendererSettings,
+        matrix: Mat4,
+        texture: Option<u32>,
+    ) -> Option<axiom_render::effects::SpriteBatch> {
+        use axiom_render::effects::{sprite as flags, EffectBlend, EffectVertex, SpriteBatch};
+        if !sprite.image.is_empty() && texture.is_none() {
+            return None;
+        }
+        // One image's world size: its pixels over pixels per unit.
+        let native = self
+            .image_sizes
+            .get(&sprite.image)
+            .map(|[w, h]| {
+                [
+                    *w as f32 / sprite.pixels_per_unit,
+                    *h as f32 / sprite.pixels_per_unit,
+                ]
+            })
+            .unwrap_or([1.0, 1.0]);
+        let size = if sprite.size[0] > 0.0 && sprite.size[1] > 0.0 {
+            sprite.size
+        } else {
+            native
+        };
+        let mut shape = match sprite.mask_interaction {
+            MaskInteraction::None => flags::NO_MASK,
+            MaskInteraction::VisibleInsideMask => flags::VISIBLE_INSIDE,
+            MaskInteraction::VisibleOutsideMask => flags::VISIBLE_OUTSIDE,
+        };
+        let (mut u1, mut v1) = (1.0, 1.0);
+        if sprite.draw_mode == SpriteDrawMode::Tiled {
+            shape += flags::REPEAT;
+            u1 = size[0] / native[0].max(1e-4);
+            v1 = size[1] / native[1].max(1e-4);
+        }
+        let (mut u0, mut v0) = (0.0, 0.0);
+        if sprite.flip[0] {
+            std::mem::swap(&mut u0, &mut u1);
+        }
+        if sprite.flip[1] {
+            std::mem::swap(&mut v0, &mut v1);
+        }
+        let left = -sprite.pivot[0] * size[0];
+        let bottom = -sprite.pivot[1] * size[1];
+        let corner = |x: f32, y: f32, uv: [f32; 2]| EffectVertex {
+            position: matrix.transform_point3(Vec3::new(x, y, 0.0)).to_array(),
+            shape,
+            color: sprite.color,
+            uv,
+        };
+        let (right, top) = (left + size[0], bottom + size[1]);
+        let a = corner(left, bottom, [u0, v1]);
+        let b = corner(right, bottom, [u1, v1]);
+        let c = corner(right, top, [u1, v0]);
+        let d = corner(left, top, [u0, v0]);
+        Some(SpriteBatch {
+            texture,
+            blend: EffectBlend::Alpha,
+            vertices: vec![a, b, c, a, c, d],
+        })
     }
 
     #[cfg(feature = "render")]
@@ -3207,6 +4444,8 @@ pub fn volume_post(
 #[derive(Default)]
 pub struct EffectTextures {
     loaded: BTreeMap<String, u32>,
+    /// Pixel size of each loaded image.
+    sizes: BTreeMap<String, [u32; 2]>,
     /// Images that did not load, with the file's modification time then
     /// (they are tried again when the file changes or appears).
     failed: BTreeMap<String, Option<std::time::SystemTime>>,
@@ -3221,6 +4460,11 @@ pub fn file_stamp(root: &std::path::Path, path: &str) -> Option<std::time::Syste
 
 #[cfg(feature = "render")]
 impl EffectTextures {
+    /// Pixel sizes of the loaded images (Sprite Renderers size by them).
+    pub fn sizes(&self) -> &BTreeMap<String, [u32; 2]> {
+        &self.sizes
+    }
+
     /// Load new projector images from `root` and release unused ones.
     /// Returns a message for each image that could not be loaded (once).
     pub fn sync(
@@ -3247,6 +4491,25 @@ impl EffectTextures {
                     .values()
                     .flat_map(|map| map.palette.iter().map(|tile| tile.image.as_str())),
             )
+            .chain(
+                components
+                    .sprite_renderers
+                    .values()
+                    .map(|s| s.image.as_str()),
+            )
+            .chain(
+                components
+                    .decal_projectors
+                    .values()
+                    .map(|d| d.image.as_str()),
+            )
+            .chain(
+                components
+                    .skyboxes
+                    .values()
+                    .filter(|sky| sky.mode == SkyMode::Panorama)
+                    .map(|sky| sky.image.as_str()),
+            )
             .filter(|path| !path.is_empty())
             .collect();
         let stale: Vec<String> = self
@@ -3259,6 +4522,7 @@ impl EffectTextures {
             if let Some(handle) = self.loaded.remove(&path) {
                 let _ = renderer.unload_effect_texture(handle);
             }
+            self.sizes.remove(&path);
         }
         self.failed.retain(|path, stamp| {
             wanted.contains(path.as_str()) && file_stamp(root, path) == *stamp
@@ -3273,10 +4537,16 @@ impl EffectTextures {
                     let bytes = std::fs::read(&file).map_err(|error| Error(error.to_string()))?;
                     axiom_assets::decode_texture(&bytes)
                 })
-                .and_then(|texture| renderer.upload_effect_texture(&texture));
+                .and_then(|texture| {
+                    let size = [texture.width, texture.height];
+                    renderer
+                        .upload_effect_texture(&texture)
+                        .map(|handle| (handle, size))
+                });
             match loaded {
-                Ok(handle) => {
+                Ok((handle, size)) => {
                     self.loaded.insert(path.to_string(), handle);
+                    self.sizes.insert(path.to_string(), size);
                 }
                 Err(error) => {
                     self.failed.insert(path.to_string(), file_stamp(root, path));
@@ -3433,10 +4703,143 @@ mod tests {
         assert_eq!(frame.flares.len(), 1);
         assert_eq!(
             frame.projectors.len(),
-            1,
-            "the textured one waits for its image"
+            2,
+            "the plain decal; the textured projector waits for its image"
         );
         assert_eq!(frame.visual_effects, [1]);
+    }
+
+    #[cfg(feature = "render")]
+    #[test]
+    fn rendering_components_sort_sprites_pick_lods_skies_flares_and_decals() {
+        let mut components = EffectComponents::default();
+        // Sprites: 3 inside a group ordered -5 draws before 2 (order 0).
+        let sprite = |order: i32, flip: bool| json!({"image": "Sprites/hero.png", "order_in_layer": order, "flip": [flip, false], "pivot": [0.0, 0.0]});
+        components
+            .set(2, EffectKind::SpriteRenderer, Some(Some(sprite(0, false))))
+            .unwrap();
+        components
+            .set(3, EffectKind::SpriteRenderer, Some(Some(sprite(10, true))))
+            .unwrap();
+        components
+            .set(
+                4,
+                EffectKind::SortingGroup,
+                Some(Some(json!({"order_in_layer": -5}))),
+            )
+            .unwrap();
+        components
+            .set(
+                5,
+                EffectKind::LodGroup,
+                Some(Some(json!({"size": 2.0, "levels": [
+                    {"height": 0.5, "renderers": [6]},
+                    {"height": 0.1, "renderers": [7]}
+                ]}))),
+            )
+            .unwrap();
+        assert!(
+            components
+                .set(
+                    5,
+                    EffectKind::LodGroup,
+                    Some(Some(json!({"levels": [{"height": 0.1}, {"height": 0.5}]}))),
+                )
+                .is_err(),
+            "heights must fall"
+        );
+        components
+            .set(8, EffectKind::LensFlare, Some(None))
+            .unwrap();
+        components
+            .set(9, EffectKind::FlareLayer, Some(None))
+            .unwrap();
+        components
+            .set(
+                9,
+                EffectKind::Skybox,
+                Some(Some(json!({"top": [1.0, 0.0, 0.0], "rotation": 90.0}))),
+            )
+            .unwrap();
+        components
+            .set(
+                10,
+                EffectKind::DecalProjector,
+                Some(Some(
+                    json!({"size": [2.0, 1.0, 4.0], "tiling": [2.0, 3.0], "opacity": 0.5}),
+                )),
+            )
+            .unwrap();
+        let mut effects = SceneEffects::default();
+        effects.sync(&components).unwrap();
+        effects.set_parents(BTreeMap::from([(3, 4)]));
+        effects.set_image_sizes(&BTreeMap::from([(
+            "Sprites/hero.png".to_owned(),
+            [200, 100],
+        )]));
+        let at = |x: f32| Mat4::from_translation(Vec3::new(x, 0.0, 0.0));
+        let mut frame = axiom_render::effects::EffectFrame::default();
+        let fill = |effects: &SceneEffects, frame: &mut axiom_render::effects::EffectFrame| {
+            frame.clear();
+            effects.fill(
+                frame,
+                Vec3::new(0.0, 0.0, 10.0),
+                Vec3::ZERO,
+                |id| Some(at(id as f32)),
+                |_| Some(7),
+            );
+            frame.validate().unwrap();
+        };
+        fill(&effects, &mut frame);
+        // Sorted: the grouped sprite (3) first, flipped; 2 m × 1 m from
+        // its pixels.
+        assert_eq!(frame.sprites.len(), 2);
+        let first = &frame.sprites[0].vertices;
+        assert_eq!(first[0].position, [3.0, 0.0, 0.0]);
+        assert_eq!(first[1].position, [5.0, 0.0, 0.0]);
+        assert_eq!(first[2].position, [5.0, 1.0, 0.0]);
+        assert_eq!(first[0].uv, [1.0, 1.0], "flipped horizontally");
+        assert_eq!(frame.sprites[1].vertices[0].position, [2.0, 0.0, 0.0]);
+        // The decal: alpha, tiled, half opacity.
+        assert_eq!(frame.projectors.len(), 1);
+        assert_eq!(frame.projectors[0].uv, [2.0, 3.0, 0.0, 0.0]);
+        assert_eq!(frame.projectors[0].color[3], 0.5);
+        // Flares: the scene view shows them; a camera needs a Flare Layer.
+        assert_eq!(frame.flares.len(), 1);
+        effects.set_view_camera(Some(1));
+        fill(&effects, &mut frame);
+        assert!(frame.flares.is_empty());
+        effects.set_view_camera(Some(9));
+        fill(&effects, &mut frame);
+        assert_eq!(frame.flares.len(), 1);
+        // Skies: the camera's Skybox, else the default gradient.
+        let sky = effects.sky(Some(9), |_| None);
+        assert_eq!(sky.top, [1.0, 0.0, 0.0]);
+        assert!((sky.rotation - std::f32::consts::FRAC_PI_2).abs() < 1e-5);
+        assert_eq!(
+            effects.sky(Some(1), |_| None).top,
+            SkyboxSettings::default().top
+        );
+        // LOD: near shows level 0, farther level 1, far away nothing.
+        let hidden = |distance: f32| {
+            effects.lod_hidden(Vec3::new(5.0, 0.0, distance), 60.0, |id| {
+                Some(at(id as f32))
+            })
+        };
+        assert_eq!(hidden(1.0), [7].into());
+        assert_eq!(hidden(5.0), [6].into());
+        assert_eq!(hidden(100.0), [6, 7].into());
+        // Light Anchor: 5 m away, 30° up, facing the target.
+        let (position, rotation) = LightAnchorSettings::default().pose(Vec3::new(1.0, 0.0, 0.0));
+        assert!(
+            (position - Vec3::new(1.0, 2.5, 4.330)).length() < 1e-3,
+            "{position}"
+        );
+        let facing = rotation * Vec3::NEG_Z;
+        assert!((facing - (Vec3::new(1.0, 0.0, 0.0) - position).normalize()).length() < 1e-4);
+        // Copies follow their references.
+        let copy = components.rekey(|id| Some(id + 100));
+        assert_eq!(copy.lod_groups[&105].levels[0].renderers, [106]);
     }
 
     #[test]
