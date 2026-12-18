@@ -2554,6 +2554,20 @@ impl ProjectSession {
             Some(value) => {
                 let value =
                     axiom_game::script_fields::check_value(spec, &stored_to_runtime(&value))?;
+                // A data field takes a data asset of its script.
+                if let (axiom_game::script_fields::FieldKind::Data, Some(path)) =
+                    (spec.kind, value.as_str().filter(|path| !path.is_empty()))
+                {
+                    let asset = Project::read_data_asset(&self.root, path)?;
+                    let script = asset.script.rsplit('/').next().unwrap_or(&asset.script);
+                    let wanted = spec.asset.as_deref().unwrap_or_default();
+                    if script.trim_end_matches(".rhai") != wanted {
+                        return Err(Error(format!(
+                            "{path} holds {}, not {wanted}",
+                            asset.script
+                        )));
+                    }
+                }
                 // Object references are stored as {"id": n} so copies and
                 // prefabs can remap them.
                 let value = match (spec.kind, value.as_u64()) {

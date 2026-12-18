@@ -378,6 +378,17 @@ impl Project {
                     .collect();
                 let source = Self::read_script(root, &component.path)?;
                 let libraries = Self::read_libraries(root, &component.path, &source)?;
+                // Data assets the fields name, read once per load.
+                let mut data = BTreeMap::new();
+                for value in component.fields.values() {
+                    let Some(path) = value.as_str().filter(|path| path.ends_with(".adata")) else {
+                        continue;
+                    };
+                    if !data.contains_key(path) {
+                        let (_, _, values) = Self::data_values(root, path)?;
+                        data.insert(path.to_owned(), Value::Object(values));
+                    }
+                }
                 sources.push(ScriptSource {
                     node,
                     path: component.path.clone(),
@@ -386,6 +397,7 @@ impl Project {
                     disabled: !component.enabled,
                     fields,
                     libraries,
+                    data,
                 });
             }
         }

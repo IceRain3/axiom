@@ -2,7 +2,9 @@
 //! resource selected in the Project window. Material files (`.amat`) are
 //! edited here and saved at once — every object using the file changes
 //! with it (one undo step per edit). Sounds can be listened to; images and
-//! meshes show their size.
+//! meshes show their size. Data assets (`.adata`, Unity's ScriptableObject)
+//! show their script's fields to edit; a script with fields can create
+//! one.
 use axiom_plugin_sdk::prelude::*;
 
 const PANEL: &str = "section";
@@ -149,11 +151,132 @@ fn material_panel(context: &Value) -> Ui {
     )
 }
 
+/// "move_speed" → "Move Speed".
+fn nice(name: &str) -> String {
+    name.split('_')
+        .filter(|part| !part.is_empty())
+        .map(|part| {
+            let mut chars = part.chars();
+            chars
+                .next()
+                .map(|first| first.to_uppercase().chain(chars).collect::<String>())
+                .unwrap_or_default()
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// A data asset: its script's fields with the values, edited in place.
+fn data_panel(context: &Value) -> Ui {
+    let data = &context["data_asset"];
+    if let Some(error) = data["error"].as_str() {
+        return Ui::component(
+            "asset/data",
+            "Данные",
+            "data",
+            [],
+            [Ui::hint(format!("Не удалось прочитать: {error}"))],
+        );
+    }
+    let script = data["script"].as_str().unwrap_or_default();
+    let script_name = script
+        .rsplit('/')
+        .next()
+        .unwrap_or(script)
+        .trim_end_matches(".rhai");
+    let mut rows = vec![Ui::property("Скрипт", [Ui::label(script)])];
+    for field in data["fields"].as_array().into_iter().flatten() {
+        let Some(name) = field["name"].as_str() else {
+            continue;
+        };
+        let value = &data["values"][name];
+        let action = format!("data_field/{name}");
+        let number = |value: &Value| value.as_f64().unwrap_or_default();
+        let widget = match field["kind"].as_str().unwrap_or_default() {
+            "number" => Ui::number("", number(value), 0.1, &action),
+            "integer" => Ui::number("", number(value).round(), 1.0, &action),
+            "slider" => Ui::slider(
+                "",
+                number(value),
+                field["min"].as_f64().unwrap_or(0.0),
+                field["max"].as_f64().unwrap_or(1.0),
+                &action,
+            ),
+            "toggle" => Ui::checkbox("", value.as_bool().unwrap_or_default(), &action),
+            "text" | "asset" | "data" => {
+                Ui::text_input("", value.as_str().unwrap_or_default(), &action)
+            }
+            "vector" => Ui::vector(
+                value.as_array().into_iter().flatten().map(number),
+                0.1,
+                &action,
+            ),
+            "color" => {
+                let mut rgba = [1.0f32; 4];
+                for (slot, item) in rgba.iter_mut().zip(value.as_array().into_iter().flatten()) {
+                    *slot = number(item) as f32;
+                }
+                Ui::color("", rgba, &action)
+            }
+            "choice" => Ui::select(
+                "",
+                value.as_str().unwrap_or_default(),
+                field["options"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>(),
+                &action,
+            ),
+            _ => Ui::hint("— объекты сцены в данных не хранятся —"),
+        };
+        rows.push(Ui::property(nice(name), [widget]));
+    }
+    rows.push(Ui::hint(format!(
+        "Ассет данных: значения полей {script_name} в файле. Скрипты получают их через поле data(\"{script_name}\") как карту: ctx.fields.<поле>.<имя>."
+    )));
+    let mut menu = Vec::new();
+    if data["set"].as_array().is_some_and(|set| !set.is_empty()) {
+        menu.push(MenuItem::new("Сбросить поля", "data_reset", false));
+    }
+    Ui::component(
+        "asset/data",
+        format!(
+            "{} ({script_name})",
+            file_name(context["path"].as_str().unwrap_or_default())
+        ),
+        "data",
+        menu,
+        rows,
+    )
+}
+
 fn panel(context: &Value) -> Ui {
     if let Some(error) = context["error"].as_str() {
         return Ui::hint(format!("Не удалось прочитать: {error}"));
     }
+    if context["data_asset"].is_object() {
+        return data_panel(context);
+    }
     match context["kind"].as_str() {
+        Some("script") if context["script_fields"].as_u64().unwrap_or(0) > 0 => Ui::component(
+            "asset/script",
+            "Скрипт",
+            "script",
+            [],
+            [
+                Ui::property(
+                    "Поля",
+                    [Ui::label(
+                        context["script_fields"].as_u64().unwrap_or(0).to_string(),
+                    )],
+                ),
+                Ui::button("Создать ассет данных", "create_data")
+                    .with_hint("Файл .adata с полями этого скрипта (как ScriptableObject в Unity)"),
+            ],
+        ),
         Some("material") if context["material"].is_object() => material_panel(context),
         Some("audio") if context["audio"].is_object() => {
             let audio = &context["audio"];
@@ -344,6 +467,61 @@ impl AssetSection {
             "reimport" => {
                 host::call("project_session.reimport_model", json!({ "path": path }))?;
             }
+            "create_data" => {
+                host::call(
+                    "project_session.create_data_asset",
+                    json!({ "script": path }),
+                )?;
+            }
+            "data_reset" => {
+                let context = host::call("project_session.asset", json!({ "path": path }))?;
+                for name in context["data_asset"]["set"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                {
+                    host::call(
+                        "project_session.set_data_field",
+                        json!({"path": path, "name": name, "value": null}),
+                    )?;
+                }
+            }
+            field if field.starts_with("data_field/") => {
+                let name = &field["data_field/".len()..];
+                let context = host::call("project_session.asset", json!({ "path": path }))?;
+                let data = &context["data_asset"];
+                let kind = data["fields"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .find(|spec| spec["name"] == name)
+                    .and_then(|spec| spec["kind"].as_str())
+                    .ok_or_else(|| PluginError::invalid(format!("no field {name}")))?;
+                let value = match kind {
+                    "vector" => {
+                        let mut vector = data["values"][name].clone();
+                        let axis = event.value["axis"].as_u64().unwrap_or(0) as usize;
+                        let new = event.value["value"]
+                            .as_f64()
+                            .ok_or_else(|| PluginError::invalid("expected a number"))?;
+                        match vector.as_array_mut().and_then(|items| items.get_mut(axis)) {
+                            Some(item) => *item = json!(new),
+                            None => return Err(PluginError::invalid("bad axis")),
+                        }
+                        vector
+                    }
+                    "integer" => json!(event
+                        .value
+                        .as_f64()
+                        .ok_or_else(|| PluginError::invalid("expected a number"))?
+                        .round() as i64),
+                    _ => event.value.clone(),
+                };
+                host::call(
+                    "project_session.set_data_field",
+                    json!({"path": path, "name": name, "value": value}),
+                )?;
+            }
             field => {
                 let context = host::call("project_session.asset", json!({ "path": path }))?;
                 let mut material = context["material"].clone();
@@ -489,6 +667,76 @@ mod tests {
             .iter()
             .any(|(name, input)| name == "project_session.preview_clip"
                 && input["path"] == "Materials/Red.amat"));
+        mock::clear();
+    }
+
+    #[test]
+    fn data_assets_are_edited_and_scripts_make_them() {
+        let calls = Rc::new(RefCell::new(Vec::new()));
+        let log = calls.clone();
+        let data_context = json!({"path": "Data/Goblin.adata", "kind": "data", "size": 10, "dir": false, "uses": [],
+            "data_asset": {"script": "Scripts/Stats.rhai", "set": ["hp"],
+                "fields": [{"name": "hp", "kind": "integer", "default": 10},
+                           {"name": "move_speed", "kind": "number", "default": 2.0},
+                           {"name": "offset", "kind": "vector", "default": [0.0, 0.0, 0.0]}],
+                "values": {"hp": 30, "move_speed": 2.0, "offset": [0.0, 1.0, 0.0]}}});
+        let shown = data_context.clone();
+        mock::install(move |name, input| {
+            log.borrow_mut().push((name.to_owned(), input));
+            Ok(if name == "project_session.asset" {
+                shown.clone()
+            } else {
+                Value::Null
+            })
+        });
+        let mut plugin = AssetSection::default();
+        let text = show(&mut plugin, data_context);
+        assert!(
+            text.contains("Move Speed")
+                && text.contains("data_field/hp")
+                && text.contains("Goblin.adata (Stats)")
+        );
+        for (action, value) in [
+            ("data_field/hp", json!(41.6)),
+            ("data_field/offset", json!({"axis": 2, "value": 5.0})),
+            ("data_reset", Value::Null),
+        ] {
+            plugin
+                .invoke(
+                    "ui_event",
+                    json!({"panel": PANEL, "action": action, "value": value}),
+                )
+                .unwrap();
+        }
+        let writes: Vec<Value> = calls
+            .borrow()
+            .iter()
+            .filter(|(name, _)| name == "project_session.set_data_field")
+            .map(|(_, input)| input.clone())
+            .collect();
+        assert_eq!(
+            writes[0],
+            json!({"path": "Data/Goblin.adata", "name": "hp", "value": 42})
+        );
+        assert_eq!(writes[1]["value"], json!([0.0, 1.0, 5.0]));
+        assert_eq!(
+            writes[2],
+            json!({"path": "Data/Goblin.adata", "name": "hp", "value": null})
+        );
+        // A script with fields offers a data asset.
+        let script = json!({"path": "Scripts/Stats.rhai", "kind": "script", "size": 10, "dir": false, "uses": [], "script_fields": 3});
+        assert!(show(&mut plugin, script).contains("create_data"));
+        plugin
+            .invoke(
+                "ui_event",
+                json!({"panel": PANEL, "action": "create_data", "value": null}),
+            )
+            .unwrap();
+        assert!(calls
+            .borrow()
+            .iter()
+            .any(|(name, input)| name == "project_session.create_data_asset"
+                && input["script"] == "Scripts/Stats.rhai"));
         mock::clear();
     }
 }

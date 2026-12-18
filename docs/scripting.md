@@ -46,6 +46,7 @@ In the Inspector each script is its own component: the checkbox turns it on or o
 | `asset("sound")` | a project file (sound, image, prefab, material, script, data, model or any): its path, "" for none |
 | `choice("walk", ["walk", "run"])` | one of the options |
 | `slider(0.5, 0.0, 1.0)` | a number between min and max |
+| `data("EnemyStats")` | a data asset of that data script (below): read as a map of its values, `()` for none |
 
 Values set on an object are checked against the field's type; a value that no longer fits (the script changed) falls back to the default. Scripts can change `ctx.fields` while playing; reset restores the authored values.
 
@@ -61,6 +62,17 @@ Values set on an object are checked against the field's type; a value that no lo
 8. `late_update(ctx)` — after every update (follow cameras, final adjustments);
 
 then physics. `ctx.destroy = true` removes the object at the end of the phase, after its scripts' `on_disable` and `on_destroy(ctx)`. A script turns itself off with `ctx.enabled = false` (its `on_disable` runs at the next tick).
+
+## Data assets (ScriptableObject)
+
+A data asset is a file (`.adata`) holding values for a data script's fields — shared settings, item and enemy stats, level tables — like Unity's ScriptableObject. The data script only declares fields:
+
+```rust
+// Scripts/Data/EnemyStats.rhai
+fn fields() { #{ hp: 10, speed: 2.5, name: "Goblin" } }
+```
+
+Select the script in the Project window and press **Создать ассет данных** in the Inspector: `Data/EnemyStats.adata` is created and selected, and the Inspector edits its values (saved to the file at once; **Сбросить поля** in its ⋮ menu). Scripts declare `stats: data("EnemyStats")`, pick the asset in the field's list and read `ctx.fields.stats.hp`. Values missing from the file, or no longer fitting the field, are the script's defaults. Data assets live outside scenes, so they cannot point at scene objects. Agents use `project_session.create_data_asset`, `set_data_field` and `asset`.
 
 ## Scripts working together
 

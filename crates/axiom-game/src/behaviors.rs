@@ -36,6 +36,8 @@ pub struct ScriptSource {
     /// Library scripts named by `fn uses()` (path, source), in order; their
     /// functions are added to this script's (its own win).
     pub libraries: Vec<(String, String)>,
+    /// Field values of the data assets its data fields name (path → map).
+    pub data: BTreeMap<String, serde_json::Value>,
 }
 
 /// Most libraries one script may use (directly or through others).
@@ -785,7 +787,8 @@ impl Behaviors {
             });
             let compiled = compile_with(&engine, &source.source, &source.libraries)
                 .map_err(|error| Error(format!("{}: {error}", source.path)))?;
-            let fields = crate::script_fields::field_map(&compiled.fields, &source.fields);
+            let fields =
+                crate::script_fields::field_map(&compiled.fields, &source.fields, &source.data);
             instances.push(Instance {
                 node: source.node,
                 slot: source.slot,

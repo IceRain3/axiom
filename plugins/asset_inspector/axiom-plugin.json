@@ -3,7 +3,7 @@
   "id": "asset_inspector",
   "name": "Asset Inspector (WASM)",
   "version": "0.1.0",
-  "description": "Inspector section for the selected resource: edit material files (.amat) live, import glTF/GLB models, listen to sounds, image size and mesh size.",
+  "description": "Inspector section for the selected resource: edit material files (.amat) live, import glTF/GLB models, listen to sounds, image size and mesh size; edit data assets (.adata) and create them from scripts with fields.",
   "module": "plugin.wasm",
   "role": {
     "name": "asset_section",
@@ -14,6 +14,8 @@
     "call:project_session.edit_material",
     "call:project_session.preview_clip",
     "call:project_session.import_model",
-    "call:project_session.reimport_model"
+    "call:project_session.reimport_model",
+    "call:project_session.create_data_asset",
+    "call:project_session.set_data_field"
   ]
 }

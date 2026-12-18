@@ -131,6 +131,24 @@ fn field_rows(context: &Value, component: &Value, id: u64, slot: u64) -> Vec<Ui>
                 );
                 Ui::select("", &current, options, &action)
             }
+            "data" => {
+                let script = field["asset"].as_str().unwrap_or_default();
+                let current = value
+                    .as_str()
+                    .filter(|path| !path.is_empty())
+                    .unwrap_or(NONE);
+                let mut options = vec![NONE.to_owned()];
+                options.extend(
+                    context["data_assets"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter(|asset| asset["script"] == script)
+                        .filter_map(|asset| asset["path"].as_str())
+                        .map(str::to_owned),
+                );
+                Ui::select("", current, options, &action)
+            }
             "asset" => {
                 let kind = field["asset"].as_str().unwrap_or("any");
                 let current = value
@@ -301,7 +319,7 @@ fn field_value(field: &Value, value: &Value) -> PluginResult<Value> {
                 .ok_or_else(|| PluginError::invalid(format!("bad object {label}")))?),
             None => value.clone(),
         },
-        "asset" => match value.as_str() {
+        "asset" | "data" => match value.as_str() {
             Some(NONE) => json!(""),
             _ => value.clone(),
         },
@@ -489,9 +507,10 @@ mod tests {
                 {"name": "target", "kind": "object", "default": null},
                 {"name": "hit", "kind": "asset", "asset": "sound", "default": ""},
                 {"name": "mode", "kind": "choice", "options": ["walk", "run"], "default": "walk"},
-                {"name": "lives", "kind": "integer", "default": 3}
+                {"name": "lives", "kind": "integer", "default": 3},
+                {"name": "stats", "kind": "data", "asset": "Stats", "default": ""}
             ], "order": 0, "functions": ["start"], "handlers": []},
-            "values": {"speed": 7.5, "offset": [0.0, 1.0, 0.0], "target": 4, "hit": "", "mode": "run", "lives": 3}})
+            "values": {"speed": 7.5, "offset": [0.0, 1.0, 0.0], "target": 4, "hit": "", "mode": "run", "lives": 3, "stats": ""}})
     }
 
     fn context(source: &str) -> Value {
@@ -499,6 +518,7 @@ mod tests {
             "scripts": ["Scripts/a.rhai", "Scripts/b.rhai"],
             "objects": [{"id": 2, "name": "Player"}, {"id": 4, "name": "Exit"}],
             "assets": [{"path": "Audio/hit.ogg", "kind": "audio"}, {"path": "Art/a.png", "kind": "image"}],
+            "data_assets": [{"path": "Data/Goblin.adata", "script": "Stats"}, {"path": "Data/Sword.adata", "script": "Weapon"}],
             "attach_blocked": null})
     }
 
@@ -573,6 +593,10 @@ mod tests {
             assert!(text.contains(needle), "{needle}");
         }
         assert!(!text.contains("Art/a.png"), "sound fields list audio only");
+        assert!(
+            text.contains("Data/Goblin.adata") && !text.contains("Sword"),
+            "data of the field's script"
+        );
         assert!(!text.contains("move/2/0/-1") && !text.contains("move/2/1/2"));
         assert_eq!(nice("move_speed"), "Move Speed");
         assert_eq!(nice("jumpHeight"), "Jump Height");

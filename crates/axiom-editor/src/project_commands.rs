@@ -279,6 +279,34 @@ pub fn script(session: &ProjectSession, id: u32) -> Result<Value> {
     } else {
         Vec::new()
     };
+    // Data assets for data fields, with the script each holds.
+    let wants_data = components.iter().any(|component| {
+        component["info"]["fields"]
+            .as_array()
+            .is_some_and(|fields| fields.iter().any(|field| field["kind"] == "data"))
+    });
+    let data_assets: Vec<Value> = if wants_data {
+        files(session)["entries"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|entry| entry["path"].as_str())
+            .filter(|path| path.ends_with(".adata"))
+            .take(200)
+            .filter_map(|path| {
+                let asset = axiom_project::Project::read_data_asset(session.root(), path).ok()?;
+                let script = asset
+                    .script
+                    .rsplit('/')
+                    .next()?
+                    .trim_end_matches(".rhai")
+                    .to_owned();
+                Some(json!({"path": path, "script": script}))
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
     let first = components.first();
     let objects: Vec<Value> = project
         .scene
@@ -299,6 +327,7 @@ pub fn script(session: &ProjectSession, id: u32) -> Result<Value> {
         "scripts": scripts,
         "objects": objects,
         "assets": assets,
+        "data_assets": data_assets,
         "attach_blocked": crate::authoring::scripts::add_reason(session, id),
         "selection": selection_of(session, id),
     }))
@@ -2201,7 +2230,7 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
     )?;
     context.read_command(
         "script",
-        "Script section context: components [{slot, path, enabled, source, error, info {fields [{name, kind number|integer|toggle|text|vector|color|object|asset|choice|slider, default, min, max, options, asset}], order, functions, handlers}, info_error, values {field: value}, set [fields set on this object]}], path/source of the first script, scripts (project .rhai files), objects [{id, name}], assets [{path, kind}] (when a script has asset fields), attach_blocked, selection.",
+        "Script section context: components [{slot, path, enabled, source, error, info {fields [{name, kind number|integer|toggle|text|vector|color|object|asset|choice|slider, default, min, max, options, asset}], order, functions, handlers}, info_error, values {field: value}, set [fields set on this object]}], path/source of the first script, scripts (project .rhai files), objects [{id, name}], assets [{path, kind}] (when a script has asset fields), data_assets [{path, script}] (when a script has data fields), attach_blocked, selection.",
         json!({"type":"object","properties":{"id":{"type":"integer"}},"required":["id"],"additionalProperties":false}),
         json!({"type":"object"}),
         |services, input| {
@@ -3317,7 +3346,7 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
     )?;
     context.read_command(
         "asset",
-        "Asset inspector context of a resource: {path, kind, size, uses, material (a .amat definition), resources (textures and shaders for materials), image: {width, height}, audio: {seconds, sample_rate, previewing}, model: {vertices, triangles}, error}.",
+        "Asset inspector context of a resource: {path, kind, size, uses, material (a .amat definition), resources (textures and shaders for materials), image: {width, height}, audio: {seconds, sample_rate, previewing}, model: {vertices, triangles}, data_asset: {script, fields, values, set} or {error} for .adata files, script_fields (how many public fields a script declares), error}.",
         json!({"type":"object","properties":{"path":{"type":"string"}},"required":["path"],"additionalProperties":false}),
         json!({"type":"object"}),
         |services, input| {
@@ -3328,6 +3357,41 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
             }
             let Path_ { path } = parse(input)?;
             crate::authoring::assets::context(session(services)?, &path)
+        },
+    )?;
+    context.command(
+        "create_data_asset",
+        "Create a data asset (Unity's ScriptableObject) Data/<Script>.adata from a data script declaring fn fields(); returns its path and selects it. Scripts take it in a data(\"Script\") field.",
+        json!({"type":"object","properties":{"script":{"type":"string"}},"required":["script"],"additionalProperties":false}),
+        json!({"type":"string"}),
+        |services, input| {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Create {
+                script: String,
+            }
+            let Create { script } = parse(input)?;
+            Ok(json!(crate::authoring::data::create(session_mut(services)?, &script)?))
+        },
+    )?;
+    context.command(
+        "set_data_field",
+        "Set a field of a data asset (.adata), checked against its script's field; value null returns it to the default.",
+        json!({"type":"object","properties":{"path":{"type":"string"},"name":{"type":"string"},"value":{}},"required":["path","name"],"additionalProperties":false}),
+        json!({"type":"null"}),
+        |services, input| {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct SetField {
+                path: String,
+                name: String,
+                #[serde(default)]
+                value: Option<Value>,
+            }
+            let SetField { path, name, value } = parse(input)?;
+            let value = value.filter(|value| !value.is_null());
+            crate::authoring::data::set_field(session_mut(services)?, &path, &name, value)?;
+            Ok(Value::Null)
         },
     )?;
     context.command(

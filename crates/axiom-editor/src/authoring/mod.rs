@@ -2,6 +2,7 @@
 //! scene view. Editor tools themselves are WASM plugins.
 pub mod assets;
 pub mod colliders;
+pub mod data;
 pub mod files;
 pub mod models;
 pub mod prefabs;

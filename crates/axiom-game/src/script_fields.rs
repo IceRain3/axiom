@@ -14,6 +14,7 @@
 //!         hit: asset("sound"),        // a project file
 //!         mode: choice("walk", ["walk", "run"]),
 //!         power: slider(0.5, 0.0, 1.0),
+//!         stats: data("EnemyStats"),  // a data asset of that script
 //!     }
 //! }
 //! fn order() { -100 }                 // runs before order 0
@@ -46,6 +47,9 @@ pub enum FieldKind {
     Asset,
     Choice,
     Slider,
+    /// A data asset (`.adata`, Unity's ScriptableObject) of a data script:
+    /// scripts read its field values as a map.
+    Data,
 }
 
 /// A public field: its name, how it is edited and its default value
@@ -63,7 +67,7 @@ pub struct FieldSpec {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub options: Vec<String>,
     /// For assets: the kind of file (sound, image, prefab, material,
-    /// script, data, any).
+    /// script, data, any); for data fields: the data script's name.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub asset: Option<String>,
 }
@@ -124,6 +128,11 @@ pub(crate) fn register(engine: &mut Engine) {
     });
     engine.register_fn("color", color);
     engine.register_fn("object", || marked("object"));
+    engine.register_fn("data", |script: ImmutableString| {
+        let mut map = marked("data");
+        map.insert("script".into(), Dynamic::from(script));
+        map
+    });
     engine.register_fn("asset", |kind: ImmutableString| {
         let mut map = marked("asset");
         map.insert("kind".into(), Dynamic::from(kind));
@@ -208,6 +217,16 @@ fn spec(name: &str, value: &Dynamic) -> Result<FieldSpec> {
                 spec.default = numbers(4)?;
             }
             "object" => spec.kind = FieldKind::Object,
+            "data" => {
+                spec.kind = FieldKind::Data;
+                let script = map
+                    .get("script")
+                    .and_then(|script| script.clone().into_string().ok())
+                    .filter(|script| !script.is_empty() && script.len() <= 64)
+                    .ok_or_else(|| bad("data(\"ScriptName\") names the data script"))?;
+                spec.asset = Some(script);
+                spec.default = json!("");
+            }
             "asset" => {
                 spec.kind = FieldKind::Asset;
                 let asset = map
@@ -340,10 +359,45 @@ pub(crate) fn read_info(
 /// A field's value for a script: the object's value when it fits the
 /// field, else the default.
 pub fn runtime_value(spec: &FieldSpec, value: Option<&Value>) -> Dynamic {
+    runtime_value_with(spec, value, &Default::default())
+}
+
+/// [`runtime_value`] with the data assets the object's fields name
+/// (path → field values): a data field reads as that map, () without one.
+pub fn runtime_value_with(
+    spec: &FieldSpec,
+    value: Option<&Value>,
+    data: &std::collections::BTreeMap<String, Value>,
+) -> Dynamic {
     let value = value
         .and_then(|value| check_value(spec, value).ok())
         .unwrap_or_else(|| spec.default.clone());
+    if spec.kind == FieldKind::Data {
+        return value
+            .as_str()
+            .and_then(|path| data.get(path))
+            .map_or(Dynamic::UNIT, json_to_dynamic);
+    }
     to_dynamic(spec, &value)
+}
+
+/// A JSON value as a script value (objects become maps).
+pub fn json_to_dynamic(value: &Value) -> Dynamic {
+    match value {
+        Value::Null => Dynamic::UNIT,
+        Value::Bool(flag) => Dynamic::from(*flag),
+        Value::Number(number) => match number.as_i64() {
+            Some(integer) if number.is_i64() => Dynamic::from(integer as INT),
+            _ => Dynamic::from(number.as_f64().unwrap_or_default() as FLOAT),
+        },
+        Value::String(text) => Dynamic::from(ImmutableString::from(text.as_str())),
+        Value::Array(items) => Dynamic::from(items.iter().map(json_to_dynamic).collect::<Array>()),
+        Value::Object(map) => Dynamic::from(
+            map.iter()
+                .map(|(key, item)| (key.as_str().into(), json_to_dynamic(item)))
+                .collect::<Map>(),
+        ),
+    }
 }
 
 fn to_dynamic(spec: &FieldSpec, value: &Value) -> Dynamic {
@@ -353,7 +407,7 @@ fn to_dynamic(spec: &FieldSpec, value: &Value) -> Dynamic {
         }
         FieldKind::Integer => Dynamic::from(value.as_i64().unwrap_or_default() as INT),
         FieldKind::Toggle => Dynamic::from(value.as_bool().unwrap_or_default()),
-        FieldKind::Text | FieldKind::Asset | FieldKind::Choice => {
+        FieldKind::Text | FieldKind::Asset | FieldKind::Choice | FieldKind::Data => {
             Dynamic::from(ImmutableString::from(value.as_str().unwrap_or_default()))
         }
         FieldKind::Vector | FieldKind::Color => Dynamic::from(
@@ -410,6 +464,18 @@ pub fn check_value(spec: &FieldSpec, value: &Value) -> Result<Value> {
             }
             json!(path)
         }
+        FieldKind::Data => {
+            let path = value.as_str().ok_or_else(bad)?;
+            if !path.is_empty()
+                && (!path.ends_with(".adata")
+                    || path.len() > 256
+                    || path.contains(['\\', ':', '\0'])
+                    || path.split('/').any(|part| part == ".."))
+            {
+                return Err(bad());
+            }
+            json!(path)
+        }
         FieldKind::Choice => {
             let option = value.as_str().ok_or_else(bad)?;
             if !spec.options.iter().any(|known| known == option) {
@@ -437,13 +503,17 @@ pub fn check_value(spec: &FieldSpec, value: &Value) -> Result<Value> {
 }
 
 /// A script's field values as `ctx.fields`.
-pub(crate) fn field_map(specs: &[FieldSpec], values: &serde_json::Map<String, Value>) -> Map {
+pub(crate) fn field_map(
+    specs: &[FieldSpec],
+    values: &serde_json::Map<String, Value>,
+    data: &std::collections::BTreeMap<String, Value>,
+) -> Map {
     specs
         .iter()
         .map(|spec| {
             (
                 spec.name.as_str().into(),
-                runtime_value(spec, values.get(&spec.name)),
+                runtime_value_with(spec, values.get(&spec.name), data),
             )
         })
         .collect()
@@ -525,6 +595,20 @@ mod tests {
         assert_eq!(check_value(&fields[9], &json!(3.0)).unwrap(), json!(1.0));
         assert!(check_value(&fields[1], &json!(1.5)).is_err());
         assert!(check_value(&fields[7], &json!("../x.ogg")).is_err());
+        // A data field reads its asset's values as a map.
+        let (data_fields, _) = info("fn fields() { #{ stats: data(\"Stats\") } }").unwrap();
+        assert_eq!(data_fields[0].kind, FieldKind::Data);
+        assert_eq!(data_fields[0].asset.as_deref(), Some("Stats"));
+        let assets = std::collections::BTreeMap::from([(
+            "Data/Goblin.adata".to_owned(),
+            json!({"hp": 30, "speed": 2.5}),
+        )]);
+        let value = runtime_value_with(&data_fields[0], Some(&json!("Data/Goblin.adata")), &assets);
+        let map = value.try_cast::<Map>().unwrap();
+        assert_eq!(map["hp"].as_int().unwrap(), 30);
+        assert_eq!(map["speed"].as_float().unwrap(), 2.5);
+        assert!(runtime_value_with(&data_fields[0], None, &assets).is_unit());
+        assert!(check_value(&data_fields[0], &json!("Data/x.json")).is_err());
     }
 
     #[test]

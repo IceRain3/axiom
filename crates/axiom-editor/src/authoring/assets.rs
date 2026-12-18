@@ -76,6 +76,17 @@ pub fn context(session: &ProjectSession, path: &str) -> Result<Value> {
                 .collect();
             context["model_file"] = json!({"prefab": prefab, "imported": imported, "clips": clips});
         }
+        "data" if path.ends_with(".adata") => {
+            context["data_asset"] = crate::authoring::data::context(session, path);
+        }
+        // A script with fields can make data assets.
+        "script" => {
+            let fields = axiom_project::Project::read_script(session.root(), path)
+                .ok()
+                .and_then(|source| axiom_game::behaviors::script_info(&source).ok())
+                .map_or(0, |info| info.fields.len());
+            context["script_fields"] = json!(fields);
+        }
         "audio" => {
             context["previewing"] =
                 json!(session.audio().previewing() == Some(crate::project_commands::FILE_PREVIEW));

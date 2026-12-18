@@ -39,7 +39,7 @@ pub fn kind(path: &str, dir: bool) -> &'static str {
         }
         "obj" | "gltf" | "glb" | "fbx" | "dae" | "blend" => "model",
         "aanim" => "animation",
-        "askin" => "data",
+        "askin" | "adata" => "data",
         "wav" | "ogg" | "mp3" | "flac" => "audio",
         "json" | "toml" | "yaml" | "yml" | "ron" => "data",
         "txt" | "md" => "text",
