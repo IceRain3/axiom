@@ -62,6 +62,41 @@ Values set on an object are checked against the field's type; a value that no lo
 
 then physics. `ctx.destroy = true` removes the object at the end of the phase, after its scripts' `on_disable` and `on_destroy(ctx)`. A script turns itself off with `ctx.enabled = false` (its `on_disable` runs at the next tick).
 
+## Scripts working together
+
+| Call | Like Unity | Result |
+| --- | --- | --- |
+| `ctx.find("Player")` / `ctx.find_all("Coin")` | `GameObject.Find` | the first live object with that name (−1 for none) / all of them |
+| `ctx.find_script("GameManager")` | `FindObjectOfType<GameManager>()` | the object holding that script (a singleton's home), −1 for none |
+| `ctx.component(id, "Health")` | `GetComponent<Health>()` | that script's `#{fields, state, enabled, slot}` on the object, `()` without it — read-only, as of the start of the current phase |
+| `ctx.send(id, "on_hit", value)` | `SendMessage` | calls `on_hit(ctx, value)` on the object's scripts in the events phase (the same tick when sent before it, else the next) |
+| `ctx.broadcast("on_start_level", value)` | `BroadcastMessage` | the same for every script |
+| `ctx.name` | `gameObject.name` | this object's name |
+
+A **singleton** is a script on one object that others reach with `ctx.find_script`, reading its state with `ctx.component` and changing it through messages; `ctx.globals` is a map every script shares.
+
+**Libraries** play the role of shared classes: a script lists them in `fn uses() { ["Lib/Unit", "Lib/Math"] }` (asset paths, `.rhai` optional) and gets their functions; its own functions replace library functions of the same name, and a library may use other libraries (each read once, at most 16, 4 levels deep). Rhai's object maps give objects with methods — a function called on a map sees it as `this`, and a map may hold function pointers:
+
+```rust
+// Lib/Unit.rhai: a "class"
+fn unit_new(hp) { #{ hp: hp, hit: Fn("unit_hit") } }
+fn unit_hit(damage) { this.hp -= damage; }
+
+// Lib/Boss.rhai: a "subclass" — same shape, another hit
+fn uses() { ["Lib/Unit"] }
+fn boss_new(hp) { let boss = unit_new(hp * 2); boss.hit = Fn("boss_hit"); boss }
+fn boss_hit(damage) { this.hp -= damage / 2; }
+
+// Scripts/Arena.rhai
+fn uses() { ["Lib/Boss"] }
+fn start(ctx) {
+    let boss = boss_new(10);
+    boss.hit(4);              // boss_hit: hp 18
+    ctx.state.boss = boss;
+    ctx
+}
+```
+
 | Field / function | Purpose |
 | --- | --- |
 | ctx.x/y/z | Current world position, writable |
@@ -73,7 +108,7 @@ then physics. `ctx.destroy = true` removes the object at the end of the phase, a
 | ctx.pressed.name / ctx.released.name | True on the one tick the action was pressed / released |
 | ctx.id / ctx.has_body / ctx.dynamic | Object ID and body information |
 | position_of(ctx.nodes, id) | Read-only position snapshot at tick start, empty array if absent |
-| ctx.state | This script component's map, persistent during Play |
+| ctx.state | This script component's map, persistent during Play: up to 64 entries of numbers, true/false, text, function pointers, and arrays and maps of them (4 deep, 512 values in all) |
 | ctx.fields | This component's public field values (see above), writable during Play |
 | ctx.enabled / ctx.slot | Whether the component is on (set false to turn it off) / its place among the object's scripts |
 | ctx.globals | Map shared by all scripts, passed along in execution order |

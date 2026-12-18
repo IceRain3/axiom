@@ -33,6 +33,43 @@ pub struct ScriptSource {
     pub disabled: bool,
     /// Public field values set on this object (see [`crate::script_fields`]).
     pub fields: serde_json::Map<String, serde_json::Value>,
+    /// Library scripts named by `fn uses()` (path, source), in order; their
+    /// functions are added to this script's (its own win).
+    pub libraries: Vec<(String, String)>,
+}
+
+/// Most libraries one script may use (directly or through others).
+pub const MAX_LIBRARIES: usize = 16;
+
+/// A read-only view of the scene for `ctx.find`, `ctx.find_script` and
+/// `ctx.component`: object names and every script's public data, taken at
+/// the start of each phase.
+#[derive(Clone, Default)]
+struct SceneView(Arc<SceneData>);
+
+#[derive(Default)]
+struct SceneData {
+    names: Vec<(u32, String)>,
+    /// (object, script name, #{fields, state, enabled, slot}).
+    scripts: Vec<(u32, String, Map)>,
+}
+
+/// A message from `ctx.send` / `ctx.broadcast`.
+#[derive(Clone)]
+struct Message {
+    /// None: every script.
+    to: Option<u32>,
+    function: String,
+    value: Dynamic,
+}
+
+/// Most messages waiting at once.
+pub const MAX_MESSAGES: usize = 256;
+
+/// A script's name: its file name without folders and `.rhai`.
+fn script_name(path: &str) -> &str {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    name.strip_suffix(".rhai").unwrap_or(name)
 }
 
 #[derive(Clone)]
@@ -150,6 +187,94 @@ fn engine_with(sink: Option<LogSink>) -> Engine {
         }
     }
     engine.register_type_with_name::<Positions>("NodePositions");
+    engine.register_type_with_name::<SceneView>("SceneView");
+    fn view(ctx: &Map) -> SceneView {
+        ctx.get("scene")
+            .and_then(|scene| scene.clone().try_cast::<SceneView>())
+            .unwrap_or_default()
+    }
+    // ctx.find("Name"): the first live object with that name, −1 for none.
+    engine.register_fn("find", |ctx: &mut Map, name: ImmutableString| -> INT {
+        view(ctx)
+            .0
+            .names
+            .iter()
+            .find(|(_, known)| known.as_str() == name.as_str())
+            .map_or(-1, |(id, _)| *id as INT)
+    });
+    engine.register_fn(
+        "find_all",
+        |ctx: &mut Map, name: ImmutableString| -> Array {
+            view(ctx)
+                .0
+                .names
+                .iter()
+                .filter(|(_, known)| known.as_str() == name.as_str())
+                .map(|(id, _)| Dynamic::from(*id as INT))
+                .collect()
+        },
+    );
+    // ctx.find_script("GameManager"): the object holding that script (a
+    // singleton's home), −1 for none.
+    engine.register_fn(
+        "find_script",
+        |ctx: &mut Map, script: ImmutableString| -> INT {
+            view(ctx)
+                .0
+                .scripts
+                .iter()
+                .find(|(_, name, _)| name.as_str() == script.as_str())
+                .map_or(-1, |(id, _, _)| *id as INT)
+        },
+    );
+    // ctx.component(id, "Health"): that script's #{fields, state,
+    // enabled, slot} on the object (like GetComponent), () for none.
+    engine.register_fn(
+        "component",
+        |ctx: &mut Map, id: INT, script: ImmutableString| -> Dynamic {
+            view(ctx)
+                .0
+                .scripts
+                .iter()
+                .find(|(node, name, _)| *node as INT == id && name.as_str() == script.as_str())
+                .map_or(Dynamic::UNIT, |(_, _, data)| Dynamic::from(data.clone()))
+        },
+    );
+    fn post(ctx: &mut Map, to: INT, function: ImmutableString, value: Dynamic) {
+        let mut message = Map::new();
+        message.insert("to".into(), Dynamic::from(to));
+        message.insert("function".into(), Dynamic::from(function));
+        message.insert("value".into(), value);
+        if let Some(outbox) = ctx.get_mut("outbox") {
+            if let Some(mut list) = outbox.write_lock::<Array>() {
+                if list.len() < 64 {
+                    list.push(Dynamic::from(message));
+                }
+            }
+        }
+    }
+    // ctx.send(id, "on_hit", value): call on_hit(ctx, value) on the
+    // object's scripts in the events phase (like SendMessage).
+    engine.register_fn(
+        "send",
+        |ctx: &mut Map, to: INT, function: ImmutableString, value: Dynamic| {
+            post(ctx, to.max(0), function, value)
+        },
+    );
+    engine.register_fn(
+        "send",
+        |ctx: &mut Map, to: INT, function: ImmutableString| {
+            post(ctx, to.max(0), function, Dynamic::UNIT)
+        },
+    );
+    // ctx.broadcast("on_level_start", value): to every script.
+    engine.register_fn(
+        "broadcast",
+        |ctx: &mut Map, function: ImmutableString, value: Dynamic| post(ctx, -1, function, value),
+    );
+    engine.register_fn("broadcast", |ctx: &mut Map, function: ImmutableString| {
+        post(ctx, -1, function, Dynamic::UNIT)
+    });
     engine.register_fn("position_of", |nodes: &mut Positions, id: INT| -> Array {
         u32::try_from(id)
             .ok()
@@ -352,12 +477,35 @@ struct Compiled {
 }
 
 fn compile(engine: &Engine, source: &str) -> Result<Compiled> {
+    compile_with(engine, source, &[])
+}
+
+/// Compile a script with the libraries it uses: their functions first,
+/// the script's own replacing any of the same name.
+fn compile_with(engine: &Engine, source: &str, libraries: &[(String, String)]) -> Result<Compiled> {
     if source.len() > MAX_SOURCE_BYTES {
         return Err(Error("script exceeds source byte limit".into()));
     }
-    let mut ast = engine
+    if libraries.len() > MAX_LIBRARIES {
+        return Err(Error(format!(
+            "a script uses at most {MAX_LIBRARIES} libraries"
+        )));
+    }
+    let own = engine
         .compile(source)
         .map_err(|error| Error(error.to_string()))?;
+    let mut ast = AST::empty();
+    for (path, library) in libraries {
+        if library.len() > MAX_SOURCE_BYTES {
+            return Err(Error(format!("{path}: script exceeds source byte limit")));
+        }
+        let mut compiled = engine
+            .compile(library)
+            .map_err(|error| Error(format!("{path}: {error}")))?;
+        compiled.clear_statements();
+        ast = ast.merge(&compiled);
+    }
+    let mut ast = ast.merge(&own);
     let has = |name: &str, params: usize| {
         ast.iter_functions()
             .any(|f| f.name == name && f.params.len() == params)
@@ -374,7 +522,7 @@ fn compile(engine: &Engine, source: &str) -> Result<Compiled> {
     };
     // Top-level statements never run (no side effects at load).
     ast.clear_statements();
-    let (fields, order) = crate::script_fields::read_info(engine, &ast, source)?;
+    let (fields, order) = crate::script_fields::read_info(engine, &own, source)?;
     Ok(Compiled {
         ast,
         hooks,
@@ -403,6 +551,7 @@ pub fn script_info(source: &str) -> Result<crate::script_fields::ScriptInfo> {
         order: compiled.order,
         functions,
         handlers: handlers(&compiled.ast).into_iter().collect(),
+        uses: script_uses(source)?,
     })
 }
 
@@ -434,6 +583,45 @@ fn destination_request(value: &Dynamic) -> Option<Destination> {
 
 pub fn validate_source(source: &str) -> Result<()> {
     compile(&engine(), source).map(|_| ())
+}
+
+/// The libraries a script names in `fn uses()` (asset paths; `.rhai` may
+/// be left out), for the host to read and pass in
+/// [`ScriptSource::libraries`].
+pub fn script_uses(source: &str) -> Result<Vec<String>> {
+    let engine = engine();
+    let ast = engine
+        .compile(source)
+        .map_err(|error| Error(error.to_string()))?;
+    if !ast
+        .iter_functions()
+        .any(|function| function.name == "uses" && function.params.is_empty())
+    {
+        return Ok(Vec::new());
+    }
+    let value: Dynamic = engine
+        .call_fn(&mut Scope::new(), &ast, "uses", ())
+        .map_err(|error| Error(format!("fn uses(): {error}")))?;
+    let list = value
+        .try_cast::<Array>()
+        .ok_or_else(|| Error("fn uses() must return [\"Lib/Name\", ...]".into()))?;
+    if list.len() > MAX_LIBRARIES {
+        return Err(Error(format!(
+            "a script uses at most {MAX_LIBRARIES} libraries"
+        )));
+    }
+    list.into_iter()
+        .map(|item| {
+            let path = item
+                .into_string()
+                .map_err(|_| Error("fn uses() lists paths as text".into()))?;
+            Ok(if path.ends_with(".rhai") {
+                path
+            } else {
+                format!("{path}.rhai")
+            })
+        })
+        .collect()
 }
 
 pub(crate) struct Instance {
@@ -524,6 +712,14 @@ pub(crate) struct Behaviors {
     /// Objects destroyed this phase (`ctx.destroy`), despawned after their
     /// scripts' `on_disable` and `on_destroy`.
     destroying: Vec<u32>,
+    /// Object names (`ctx.find`).
+    names: BTreeMap<u32, String>,
+    /// The scene as scripts see it during the current phase.
+    view: SceneView,
+    /// Messages waiting for the next events phase, and those being
+    /// delivered in it.
+    messages: Vec<Message>,
+    delivering: Vec<Message>,
     shared: Map,
     log: LogSink,
     sounds: std::sync::Mutex<std::collections::VecDeque<SoundRequest>>,
@@ -587,7 +783,7 @@ impl Behaviors {
                 pose: authored,
                 yaw: 0.0,
             });
-            let compiled = compile(&engine, &source.source)
+            let compiled = compile_with(&engine, &source.source, &source.libraries)
                 .map_err(|error| Error(format!("{}: {error}", source.path)))?;
             let fields = crate::script_fields::field_map(&compiled.fields, &source.fields);
             instances.push(Instance {
@@ -616,6 +812,15 @@ impl Behaviors {
             instances,
             poses,
             destroying: Vec::new(),
+            names: scene
+                .document()
+                .nodes
+                .iter()
+                .map(|node| (node.id, node.name.clone()))
+                .collect(),
+            view: SceneView::default(),
+            messages: Vec::new(),
+            delivering: Vec::new(),
             shared: Map::new(),
             log,
             sounds: Default::default(),
@@ -765,6 +970,8 @@ impl Behaviors {
             sounds.clear();
         }
         self.destroying.clear();
+        self.messages.clear();
+        self.delivering.clear();
         for pose in self.poses.values_mut() {
             pose.pose = pose.authored;
             pose.yaw = 0.0;
@@ -889,6 +1096,10 @@ impl Behaviors {
         // Each phase runs for every script, in execution order, before the
         // next one starts.
         for phase in PHASES {
+            self.view = self.scene_view(&env);
+            if phase == Phase::Handlers {
+                self.delivering = std::mem::take(&mut self.messages);
+            }
             for index in 0..self.instances.len() {
                 let node = self.instances[index].node;
                 let alive = env
@@ -905,8 +1116,49 @@ impl Behaviors {
                 }
             }
             self.finish_destroyed(&mut env)?;
+            self.delivering.clear();
         }
         Ok(())
+    }
+
+    /// Live objects' names and every script's public data.
+    fn scene_view(&self, env: &StepEnv<'_, '_>) -> SceneView {
+        let alive = |node: u32| {
+            env.objects
+                .iter()
+                .find(|object| object.node == node)
+                .is_some_and(|object| env.world.get(object.entity).is_ok())
+        };
+        let names = self
+            .names
+            .iter()
+            .filter(|(node, _)| alive(**node))
+            .map(|(node, name)| (*node, name.clone()))
+            .collect();
+        let mut scripts: Vec<(u32, usize, String, Map)> = self
+            .instances
+            .iter()
+            .filter(|instance| !instance.destroyed && alive(instance.node))
+            .map(|instance| {
+                let mut data = Map::new();
+                data.insert("fields".into(), Dynamic::from(instance.fields.clone()));
+                data.insert("state".into(), Dynamic::from(instance.state.clone()));
+                data.insert("enabled".into(), Dynamic::from(instance.enabled));
+                data.insert("slot".into(), Dynamic::from(instance.slot as INT));
+                (
+                    instance.node,
+                    instance.slot,
+                    script_name(&instance.path).to_owned(),
+                    data,
+                )
+            })
+            .collect();
+        scripts.sort_by_key(|(node, slot, _, _)| (*node, *slot));
+        let scripts = scripts
+            .into_iter()
+            .map(|(node, _, name, data)| (node, name, data))
+            .collect();
+        SceneView(Arc::new(SceneData { names, scripts }))
     }
 
     /// The functions `phase` calls on script `index`, updating its
@@ -993,6 +1245,13 @@ impl Behaviors {
                 }
             }
             Phase::Handlers if running => {
+                for message in &self.delivering {
+                    if message.to.is_none_or(|to| to == instance.node)
+                        && instance.handlers.contains(&message.function)
+                    {
+                        calls.push((message.function.clone(), Some(message.value.clone())));
+                    }
+                }
                 for event in env
                     .events
                     .calls
@@ -1147,6 +1406,14 @@ impl Behaviors {
         ctx.insert("nodes".into(), Dynamic::from(positions.clone()));
         ctx.insert("state".into(), Dynamic::from(instance.state.clone()));
         ctx.insert("fields".into(), Dynamic::from(instance.fields.clone()));
+        ctx.insert("scene".into(), Dynamic::from(self.view.clone()));
+        ctx.insert("outbox".into(), Dynamic::from(Array::new()));
+        ctx.insert(
+            "name".into(),
+            Dynamic::from(ImmutableString::from(
+                self.names.get(&instance.node).map_or("", String::as_str),
+            )),
+        );
         ctx.insert("enabled".into(), Dynamic::from(instance.enabled));
         ctx.insert("slot".into(), Dynamic::from(instance.slot as INT));
         ctx.insert("globals".into(), Dynamic::from(self.shared.clone()));
@@ -1334,6 +1601,32 @@ impl Behaviors {
         let yaw = number(&ctx, "yaw")?.rem_euclid(360.0);
         let state = state_map(&ctx, "state")?;
         let fields = state_map(&ctx, "fields")?;
+        if let Some(outbox) = ctx
+            .get("outbox")
+            .and_then(|outbox| outbox.clone().try_cast::<Array>())
+        {
+            for message in outbox {
+                let Some(message) = message.try_cast::<Map>() else {
+                    continue;
+                };
+                let to = message
+                    .get("to")
+                    .and_then(|to| to.as_int().ok())
+                    .unwrap_or(-1);
+                let function = message
+                    .get("function")
+                    .and_then(|name| name.clone().into_string().ok())
+                    .unwrap_or_default();
+                if function.is_empty() || self.messages.len() >= MAX_MESSAGES {
+                    continue;
+                }
+                self.messages.push(Message {
+                    to: u32::try_from(to).ok(),
+                    function,
+                    value: message.get("value").cloned().unwrap_or(Dynamic::UNIT),
+                });
+            }
+        }
         let enabled = match ctx.get("enabled") {
             None => instance.enabled,
             Some(value) => value
@@ -1703,29 +1996,53 @@ fn number(ctx: &Map, key: &str) -> Result<f32> {
     value.ok_or_else(|| Error(format!("script {key} must be a finite number")))
 }
 
+/// Whether a value may be kept between ticks: true/false, integers,
+/// finite numbers, text up to 1024 bytes, function pointers, and arrays
+/// and maps of those nested up to 4 deep, with at most 512 values in all.
+fn bounded(value: &Dynamic, depth: usize, budget: &mut usize) -> bool {
+    if *budget == 0 {
+        return false;
+    }
+    *budget -= 1;
+    if value.is::<bool>() || value.is::<INT>() || value.is::<rhai::FnPtr>() || value.is_unit() {
+        return true;
+    }
+    if let Some(number) = value.clone().try_cast::<FLOAT>() {
+        return number.is_finite();
+    }
+    if let Some(text) = value.clone().try_cast::<ImmutableString>() {
+        return text.len() <= 1024;
+    }
+    if depth >= 4 {
+        return false;
+    }
+    if let Some(items) = value.clone().try_cast::<Array>() {
+        return items.iter().all(|item| bounded(item, depth + 1, budget));
+    }
+    if let Some(map) = value.clone().try_cast::<Map>() {
+        return map
+            .iter()
+            .all(|(key, item)| key.len() <= 64 && bounded(item, depth + 1, budget));
+    }
+    false
+}
+
+/// `ctx.state`, `ctx.fields` or `ctx.globals` after a call: a map of at
+/// most 64 entries of [`bounded`] values.
 fn state_map(ctx: &Map, key: &str) -> Result<Map> {
     let map = ctx
         .get(key)
         .and_then(|value| value.clone().try_cast::<Map>())
         .ok_or_else(|| Error(format!("script {key} must be a map")))?;
-    if map.len() > 32
-        || map.iter().any(|(key, value)| {
-            key.len() > 64
-                || !(value.is::<bool>()
-                    || value.is::<INT>()
-                    || value
-                        .clone()
-                        .try_cast::<f32>()
-                        .is_some_and(|value| value.is_finite())
-                    || value
-                        .clone()
-                        .try_cast::<ImmutableString>()
-                        .is_some_and(|value| value.len() <= 256))
-        })
+    let mut budget = 512;
+    if map.len() > 64
+        || map
+            .iter()
+            .any(|(name, value)| name.len() > 64 || !bounded(value, 0, &mut budget))
     {
-        return Err(Error(
-            "script state supports at most 32 bounded scalar values".into(),
-        ));
+        return Err(Error(format!(
+            "script {key} holds at most 64 entries and 512 values: numbers, true/false, text, function pointers, and arrays and maps of them up to 4 deep"
+        )));
     }
     Ok(map)
 }

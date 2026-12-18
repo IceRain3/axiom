@@ -79,6 +79,8 @@ pub struct ScriptInfo {
     pub functions: Vec<String>,
     /// Functions taking (ctx, value): event handlers and UI calls.
     pub handlers: Vec<String>,
+    /// Libraries named in `fn uses()`.
+    pub uses: Vec<String>,
 }
 
 fn marked(kind: &str) -> Map {

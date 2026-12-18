@@ -325,6 +325,43 @@ impl Project {
         String::from_utf8(bytes).map_err(|error| Error(error.to_string()))
     }
 
+    /// The library scripts a script names in `fn uses()`, read from the
+    /// asset root: each once, a library's own libraries before it, at most
+    /// 16 and 4 levels deep.
+    pub fn read_libraries(root: &Path, path: &str, source: &str) -> Result<Vec<(String, String)>> {
+        fn visit(
+            root: &Path,
+            path: &str,
+            source: &str,
+            depth: usize,
+            seen: &mut Vec<String>,
+            out: &mut Vec<(String, String)>,
+        ) -> Result<()> {
+            let uses = axiom_game::behaviors::script_uses(source)
+                .map_err(|error| Error(format!("{path}: {error}")))?;
+            for library in uses {
+                if seen.contains(&library) {
+                    continue;
+                }
+                if depth >= 4 || out.len() >= axiom_game::behaviors::MAX_LIBRARIES {
+                    return Err(Error(format!(
+                        "{path}: libraries nest at most 4 deep and number at most 16"
+                    )));
+                }
+                seen.push(library.clone());
+                let text = Project::read_script(root, &library)
+                    .map_err(|error| Error(format!("{path} uses {library}: {}", error.0)))?;
+                visit(root, &library, &text, depth + 1, seen, out)?;
+                out.push((library, text));
+            }
+            Ok(())
+        }
+        let mut out = Vec::new();
+        let mut seen = vec![path.to_owned()];
+        visit(root, path, source, 0, &mut seen, &mut out)?;
+        Ok(out)
+    }
+
     pub fn load_script_sources(&self, root: &Path) -> Result<Vec<ScriptSource>> {
         self.validate_script_bindings()?;
         let mut sources = Vec::new();
@@ -339,13 +376,16 @@ impl Project {
                         (name.clone(), value)
                     })
                     .collect();
+                let source = Self::read_script(root, &component.path)?;
+                let libraries = Self::read_libraries(root, &component.path, &source)?;
                 sources.push(ScriptSource {
                     node,
                     path: component.path.clone(),
-                    source: Self::read_script(root, &component.path)?,
+                    source,
                     slot,
                     disabled: !component.enabled,
                     fields,
+                    libraries,
                 });
             }
         }
@@ -398,5 +438,33 @@ mod tests {
         ] {
             assert_eq!(field_value_ok(&value), ok, "{value}");
         }
+    }
+
+    #[test]
+    fn libraries_are_read_once_in_dependency_order() {
+        let root = std::env::temp_dir().join(format!("axiom-libs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("Lib")).unwrap();
+        let write = |path: &str, text: &str| std::fs::write(root.join(path), text).unwrap();
+        write("Lib/Base.rhai", "fn base() { 1 }");
+        write(
+            "Lib/Unit.rhai",
+            "fn uses() { [\"Lib/Base\"] }\nfn unit() { base() }",
+        );
+        // A cycle back to Unit is read once.
+        write(
+            "Lib/Loop.rhai",
+            "fn uses() { [\"Lib/Unit\", \"Lib/Loop\"] }",
+        );
+        let source = "fn uses() { [\"Lib/Unit\", \"Lib/Loop.rhai\"] }\nfn update(ctx) { ctx }";
+        let libraries = Project::read_libraries(&root, "Scripts/A.rhai", source).unwrap();
+        let paths: Vec<&str> = libraries.iter().map(|(path, _)| path.as_str()).collect();
+        assert_eq!(paths, ["Lib/Base.rhai", "Lib/Unit.rhai", "Lib/Loop.rhai"]);
+        let missing =
+            Project::read_libraries(&root, "Scripts/A.rhai", "fn uses() { [\"Lib/None\"] }");
+        assert!(missing.unwrap_err().0.contains("Lib/None"));
+        let outside = Project::read_libraries(&root, "Scripts/A.rhai", "fn uses() { [\"../x\"] }");
+        assert!(outside.is_err());
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

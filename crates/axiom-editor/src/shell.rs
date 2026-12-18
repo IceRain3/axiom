@@ -2473,6 +2473,7 @@ impl ProjectSession {
     /// A script file that loads (valid source, fields and order).
     fn check_script(&self, path: &str) -> Result<axiom_game::script_fields::ScriptInfo> {
         let source = Project::read_script(&self.root, path)?;
+        Project::read_libraries(&self.root, path, &source)?;
         axiom_game::behaviors::script_info(&source)
             .map_err(|error| Error(format!("{path}: {error}")))
     }

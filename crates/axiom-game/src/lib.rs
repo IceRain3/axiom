@@ -3418,6 +3418,138 @@ mod tests {
     }
 
     #[test]
+    fn scripts_find_each_other_send_messages_and_use_libraries() {
+        let names = ["Manager", "Coin", "Enemy"];
+        let scene = Scene::new(Document {
+            version: 1,
+            nodes: names
+                .iter()
+                .enumerate()
+                .map(|(index, name)| Node {
+                    id: index as u32 + 1,
+                    name: (*name).into(),
+                    parent: None,
+                    transform: Transform::default(),
+                    asset: None,
+                })
+                .collect(),
+        })
+        .unwrap();
+        let rules = Rules::physics_only(Vec::new());
+        let manager = r#"
+            fn awake(ctx) { ctx.state.score = 0; ctx.state.ticks = 0; ctx }
+            fn on_score(ctx, value) { ctx.state.score += value; ctx }
+            fn update(ctx) { ctx.broadcast("on_tick", 1); ctx }
+        "#;
+        let coin = r#"
+            fn awake(ctx) { ctx.state.ticks = 0; ctx }
+            fn fixed_update(ctx) {
+                let manager = ctx.find_script("GameManager");
+                ctx.state.manager = manager;
+                ctx.state.found = ctx.find("Enemy");
+                ctx.state.missing = ctx.find("Nobody");
+                let data = ctx.component(manager, "GameManager");
+                ctx.state.seen = data.state.score;
+                ctx.send(manager, "on_score", 5);
+                ctx
+            }
+            fn on_tick(ctx, value) { ctx.state.ticks += value; ctx }
+        "#;
+        // A class-like library: a constructor, a method through `this`
+        // and a function the script overrides.
+        let unit = r#"
+            fn unit_new(hp) { #{ hp: hp, hit: Fn("unit_hit") } }
+            fn unit_hit(damage) { this.hp -= damage; }
+            fn describe() { "unit" }
+        "#;
+        let boss = r#"
+            fn uses() { ["Lib/Unit"] }
+            fn boss_new(hp) { let boss = unit_new(hp * 2); boss.hit = Fn("boss_hit"); boss }
+            fn boss_hit(damage) { this.hp -= damage / 2; }
+        "#;
+        let enemy = r#"
+            fn uses() { ["Lib/Unit"] }
+            fn fields() { #{ offset: vec3(0.0, 1.0, 0.0), tint: color(1.0, 0.0, 0.0) } }
+            fn describe() { "enemy" }
+            fn start(ctx) {
+                let unit = unit_new(10);
+                unit.hit(3);
+                ctx.state.hp = unit.hp;
+                ctx.state.kind = describe();
+                let boss = boss_new(10);
+                boss.hit(4);
+                ctx.state.boss = boss;
+                ctx.fields.offset[1] = 2.0;
+                ctx
+            }
+        "#;
+        let source = |node: u32, path: &str, text: &str| ScriptSource {
+            node,
+            path: path.into(),
+            source: text.into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            behaviors::script_uses(enemy).unwrap(),
+            vec!["Lib/Unit.rhai".to_owned()]
+        );
+        let mut enemy = source(3, "Scripts/Enemy.rhai", enemy);
+        enemy.libraries = vec![
+            ("Lib/Unit.rhai".into(), unit.into()),
+            ("Lib/Boss.rhai".into(), boss.into()),
+        ];
+        let scripts = [
+            source(1, "Scripts/GameManager.rhai", manager),
+            source(2, "Scripts/Coin.rhai", coin),
+            enemy,
+        ];
+        let mut game =
+            Game::with_setup(&scene, &rules, |setup| setup.set_behaviors(&scripts)).unwrap();
+        let state = |game: &Game, node: u32, key: &str| {
+            game.behaviors
+                .as_ref()
+                .unwrap()
+                .instances
+                .iter()
+                .find(|instance| instance.node == node)
+                .and_then(|instance| instance.state.get(key).cloned())
+                .unwrap_or(Dynamic::UNIT)
+        };
+        use rhai::Dynamic;
+        game.step(Input::default()).unwrap();
+        assert_eq!(state(&game, 2, "manager").as_int().unwrap(), 1);
+        assert_eq!(state(&game, 2, "found").as_int().unwrap(), 3);
+        assert_eq!(state(&game, 2, "missing").as_int().unwrap(), -1);
+        // The message sent in fixed_update arrives in the same tick's
+        // events phase; the broadcast from update in the next tick.
+        assert_eq!(state(&game, 1, "score").as_int().unwrap(), 5);
+        assert_eq!(state(&game, 2, "ticks").as_int().unwrap(), 0);
+        game.step(Input::default()).unwrap();
+        assert_eq!(state(&game, 1, "score").as_int().unwrap(), 10);
+        assert_eq!(
+            state(&game, 2, "seen").as_int().unwrap(),
+            5,
+            "read at phase start"
+        );
+        assert_eq!(state(&game, 2, "ticks").as_int().unwrap(), 1);
+        assert_eq!(state(&game, 3, "hp").as_int().unwrap(), 7);
+        assert_eq!(state(&game, 3, "kind").into_string().unwrap(), "enemy");
+        // Objects kept in state: the "subclass" method ran (20 − 4 / 2).
+        let boss = state(&game, 3, "boss").try_cast::<rhai::Map>().unwrap();
+        assert_eq!(boss["hp"].as_int().unwrap(), 18);
+        let fields = &game.behaviors.as_ref().unwrap().instances[2].fields;
+        assert_eq!(
+            fields["offset"].clone().into_typed_array::<f32>().unwrap(),
+            [0.0, 2.0, 0.0]
+        );
+        // A library that does not compile fails the script.
+        let mut broken = source(3, "Scripts/Enemy.rhai", "fn uses() { [\"Lib/Bad\"] }");
+        broken.libraries = vec![("Lib/Bad.rhai".into(), "fn x( {".into())];
+        assert!(Game::with_setup(&scene, &rules, |setup| setup.set_behaviors(&[broken])).is_err());
+        assert!(behaviors::script_uses("fn uses() { 5 }").is_err());
+    }
+
+    #[test]
     fn scripts_request_particles_and_bad_counts_fail() {
         let scene = Scene::new(Document {
             version: 1,
