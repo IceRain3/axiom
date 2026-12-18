@@ -2464,10 +2464,118 @@ impl ProjectSession {
 
     pub fn set_script(&mut self, id: u32, path: Option<String>) -> Result<()> {
         let candidate = self.project.stage_script(id, path)?;
-        if let Some(path) = candidate.scripts.get(&id) {
-            let source = Project::read_script(&self.root, path)?;
-            axiom_game::behaviors::validate_source(&source)?;
+        if let Some(first) = candidate.scripts_of(id).first() {
+            self.check_script(&first.path)?;
         }
+        self.commit_component(candidate)
+    }
+
+    /// A script file that loads (valid source, fields and order).
+    fn check_script(&self, path: &str) -> Result<axiom_game::script_fields::ScriptInfo> {
+        let source = Project::read_script(&self.root, path)?;
+        axiom_game::behaviors::script_info(&source)
+            .map_err(|error| Error(format!("{path}: {error}")))
+    }
+
+    /// Add a script component at the end of the object's scripts; the same
+    /// script may be added several times. One undo step.
+    pub fn add_script(&mut self, id: u32, path: String) -> Result<()> {
+        self.check_script(&path)?;
+        let candidate = self.project.stage_add_script(id, path)?;
+        self.commit_component(candidate)
+    }
+
+    /// Remove the script component in `slot`.
+    pub fn remove_script(&mut self, id: u32, slot: usize) -> Result<()> {
+        let candidate = self.project.stage_script_slot(id, slot, None)?;
+        self.commit_component(candidate)
+    }
+
+    /// Move a script component among the object's scripts.
+    pub fn move_script(&mut self, id: u32, slot: usize, to: usize) -> Result<()> {
+        let candidate = self.project.stage_move_script(id, slot, to)?;
+        self.commit_component(candidate)
+    }
+
+    fn script_component(&self, id: u32, slot: usize) -> Result<axiom_project::ScriptComponent> {
+        self.project
+            .scripts_of(id)
+            .get(slot)
+            .cloned()
+            .ok_or_else(|| Error(format!("object {id} has no script {slot}")))
+    }
+
+    /// Turn a script component on or off (Unity's checkbox).
+    pub fn set_script_enabled(&mut self, id: u32, slot: usize, enabled: bool) -> Result<()> {
+        let mut component = self.script_component(id, slot)?;
+        component.enabled = enabled;
+        let candidate = self.project.stage_script_slot(id, slot, Some(component))?;
+        self.commit_component(candidate)
+    }
+
+    /// Replace the script of a component; field values whose field the
+    /// new script also declares (with a fitting value) are kept.
+    pub fn set_script_path(&mut self, id: u32, slot: usize, path: String) -> Result<()> {
+        let info = self.check_script(&path)?;
+        let mut component = self.script_component(id, slot)?;
+        component.path = path;
+        component.fields.retain(|name, value| {
+            info.fields.iter().any(|spec| {
+                spec.name == *name
+                    && axiom_game::script_fields::check_value(spec, &stored_to_runtime(value))
+                        .is_ok()
+            })
+        });
+        let candidate = self.project.stage_script_slot(id, slot, Some(component))?;
+        self.commit_component(candidate)
+    }
+
+    /// Set a public field of a script component on this object (checked
+    /// against the field's type); None returns it to the script's default.
+    pub fn set_script_field(
+        &mut self,
+        id: u32,
+        slot: usize,
+        name: &str,
+        value: Option<serde_json::Value>,
+    ) -> Result<()> {
+        let mut component = self.script_component(id, slot)?;
+        let info = self.check_script(&component.path)?;
+        let spec = info
+            .fields
+            .iter()
+            .find(|spec| spec.name == name)
+            .ok_or_else(|| Error(format!("{} has no field {name}", component.path)))?;
+        match value {
+            None => {
+                component.fields.remove(name);
+            }
+            Some(value) => {
+                let value =
+                    axiom_game::script_fields::check_value(spec, &stored_to_runtime(&value))?;
+                // Object references are stored as {"id": n} so copies and
+                // prefabs can remap them.
+                let value = match (spec.kind, value.as_u64()) {
+                    (axiom_game::script_fields::FieldKind::Object, Some(object)) => {
+                        let object =
+                            u32::try_from(object).map_err(|_| Error("bad object id".into()))?;
+                        if !self
+                            .project
+                            .scene
+                            .nodes
+                            .iter()
+                            .any(|node| node.id == object)
+                        {
+                            return Err(Error(format!("no object {object}")));
+                        }
+                        serde_json::json!({ "id": object })
+                    }
+                    _ => value,
+                };
+                component.fields.insert(name.to_owned(), value);
+            }
+        }
+        let candidate = self.project.stage_script_slot(id, slot, Some(component))?;
         self.commit_component(candidate)
     }
 
@@ -3195,6 +3303,12 @@ fn under_canvas(project: &Project, parent: Option<u32>) -> bool {
     false
 }
 
+/// A stored field value as scripts see it (an object reference `{"id": n}`
+/// is the id).
+pub(crate) fn stored_to_runtime(value: &serde_json::Value) -> serde_json::Value {
+    axiom_project::object_ref(value).map_or_else(|| value.clone(), |id| id.into())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3279,7 +3393,7 @@ mod tests {
         let project = session.project();
         assert!(!project.scene.nodes.is_empty());
         assert!(!project.scripts.is_empty());
-        for script in project.scripts.values() {
+        for (_, script) in project.script_paths() {
             Project::read_script(&assets, script).unwrap();
         }
     }

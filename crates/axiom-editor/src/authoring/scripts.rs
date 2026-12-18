@@ -7,7 +7,9 @@ use axiom_project::Project;
 use std::io::Write;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub(crate) const TEMPLATE: &str = "// AXIOM object behavior. Return the updated context.\nfn start(ctx) {\n    ctx\n}\n\nfn update(ctx) {\n    ctx.yaw += 45.0 * ctx.dt;\n    ctx\n}\n";
+/// A new script (Unity's NewBehaviourScript): a public field and the
+/// usual lifecycle functions. Every function gets ctx and returns it.
+pub(crate) const TEMPLATE: &str = "// AXIOM script. Each function gets ctx and returns it.\n// Fields from fn fields() are set per object in the Inspector.\nfn fields() {\n    #{\n        speed: 45.0,\n    }\n}\n\n// Once, before the first update.\nfn start(ctx) {\n    ctx\n}\n\n// Every tick.\nfn update(ctx) {\n    ctx.yaw += ctx.fields.speed * ctx.dt;\n    ctx\n}\n";
 
 fn io(error: std::io::Error) -> Error {
     Error(error.to_string())
@@ -15,8 +17,8 @@ fn io(error: std::io::Error) -> Error {
 
 pub(crate) fn add_reason(session: &ProjectSession, id: u32) -> Option<&'static str> {
     let project = session.project();
-    if project.scripts.contains_key(&id) {
-        Some("A script is already attached.")
+    if project.scripts_of(id).len() >= axiom_game::behaviors::MAX_SCRIPTS_PER_OBJECT {
+        Some("The object holds the most scripts it can.")
     } else if project.has_legacy_gameplay() {
         Some("Convert legacy Game Rules first.")
     } else if project.cameras.components.contains_key(&id) {
@@ -30,7 +32,7 @@ pub(crate) fn attach(session: &mut ProjectSession, id: u32, path: String) -> Res
     if let Some(reason) = add_reason(session, id) {
         return Err(Error(reason.into()));
     }
-    session.set_script(id, Some(path))
+    session.add_script(id, path)
 }
 
 fn script_name(input: &str) -> Result<String> {
@@ -73,7 +75,7 @@ pub(crate) fn create(session: &mut ProjectSession, id: u32, name: &str) -> Resul
     }
     validate_source(TEMPLATE)?;
     let relative = format!("Scripts/{name}");
-    session.project().stage_script(id, Some(relative.clone()))?;
+    session.project().stage_add_script(id, relative.clone())?;
     let path = directory.join(name);
     let mut file = std::fs::OpenOptions::new()
         .write(true)
@@ -82,7 +84,7 @@ pub(crate) fn create(session: &mut ProjectSession, id: u32, name: &str) -> Resul
         .map_err(io)?;
     let written = file.write_all(TEMPLATE.as_bytes()).map_err(io);
     drop(file);
-    let result = written.and_then(|_| session.set_script(id, Some(relative)));
+    let result = written.and_then(|_| session.add_script(id, relative));
     if result.is_err() {
         let _ = std::fs::remove_file(path);
     }
@@ -145,19 +147,84 @@ mod tests {
     }
 
     #[test]
-    fn component_menu_attachment_preserves_existing_script() {
+    fn objects_hold_several_scripts_with_fields_order_and_switches() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata");
         let mut session = ProjectSession::new(&root).unwrap();
         let id = session.add_cube().unwrap();
         assert!(add_reason(&session, id).is_none());
         attach(&mut session, id, "Scripts/orb-player.rhai".into()).unwrap();
-        assert!(add_reason(&session, id).is_some());
-        assert!(attach(&mut session, id, "Scripts/orb-exit.rhai".into()).is_err());
+        // More scripts, the same one twice too.
+        attach(&mut session, id, "Scripts/orb-exit.rhai".into()).unwrap();
+        attach(&mut session, id, "Scripts/orb-exit.rhai".into()).unwrap();
+        let paths = |session: &ProjectSession| -> Vec<String> {
+            session
+                .project()
+                .scripts_of(id)
+                .iter()
+                .map(|script| script.path.clone())
+                .collect()
+        };
         assert_eq!(
-            session.project().scripts.get(&id).map(String::as_str),
-            Some("Scripts/orb-player.rhai")
+            paths(&session),
+            [
+                "Scripts/orb-player.rhai",
+                "Scripts/orb-exit.rhai",
+                "Scripts/orb-exit.rhai"
+            ]
         );
+        session.move_script(id, 0, 2).unwrap();
+        assert_eq!(paths(&session)[2], "Scripts/orb-player.rhai");
+        session.set_script_enabled(id, 1, false).unwrap();
+        assert!(!session.project().scripts_of(id)[1].enabled);
+        session.remove_script(id, 0).unwrap();
+        assert_eq!(paths(&session).len(), 2);
+        assert!(session.remove_script(id, 5).is_err());
+        // Undo brings the removed component back.
+        session.undo().unwrap();
+        assert_eq!(paths(&session).len(), 3);
         session.set_script(id, None).unwrap();
+        assert!(session.project().scripts_of(id).is_empty());
         assert!(add_reason(&session, id).is_none());
+    }
+
+    #[test]
+    fn public_fields_are_checked_and_object_references_stored_by_id() {
+        let root = std::env::temp_dir().join(format!("axiom-fields-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("Scripts")).unwrap();
+        std::fs::write(
+            root.join("Scripts/f.rhai"),
+            "fn fields() { #{ speed: 1.0, target: object(), mode: choice(\"a\", [\"a\", \"b\"]) } }\nfn update(ctx) { ctx }\n",
+        )
+        .unwrap();
+        let mut session = ProjectSession::new(&root).unwrap();
+        let id = session.add_cube().unwrap();
+        let other = session.add_cube().unwrap();
+        session.add_script(id, "Scripts/f.rhai".into()).unwrap();
+        session
+            .set_script_field(id, 0, "speed", Some(serde_json::json!(2.5)))
+            .unwrap();
+        session
+            .set_script_field(id, 0, "target", Some(serde_json::json!(other)))
+            .unwrap();
+        let fields = &session.project().scripts_of(id)[0].fields;
+        assert_eq!(fields["speed"], serde_json::json!(2.5));
+        assert_eq!(fields["target"], serde_json::json!({ "id": other }));
+        for (name, value) in [
+            ("speed", serde_json::json!("fast")),
+            ("mode", serde_json::json!("c")),
+            ("target", serde_json::json!(999_999)),
+            ("missing", serde_json::json!(1)),
+        ] {
+            assert!(
+                session.set_script_field(id, 0, name, Some(value)).is_err(),
+                "{name}"
+            );
+        }
+        session.set_script_field(id, 0, "speed", None).unwrap();
+        assert!(!session.project().scripts_of(id)[0]
+            .fields
+            .contains_key("speed"));
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -98,7 +98,7 @@ fn stage(project: &Project, root: &Path, directory: &Path) -> Result<()> {
     for material in project.surfaces.materials.values() {
         paths.extend(material.dependencies().map(PathBuf::from));
     }
-    for path in project.scripts.values() {
+    for (_, path) in project.script_paths() {
         paths.insert(PathBuf::from(path));
     }
     for clip in project.audio.clips() {

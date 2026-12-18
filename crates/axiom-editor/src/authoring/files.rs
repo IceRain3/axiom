@@ -266,7 +266,11 @@ fn remap(project: &Project, from: &str, to: &str) -> Option<Project> {
             *value = new;
         }
     };
-    candidate.scripts.values_mut().for_each(update);
+    candidate
+        .scripts
+        .values_mut()
+        .flatten()
+        .for_each(|component| update(&mut component.path));
     candidate.prefabs.values_mut().for_each(update);
     for source in candidate.audio.components.values_mut() {
         if let Some(clip) = &mut source.clip {
@@ -318,7 +322,7 @@ pub fn references(project: &Project, path: &str) -> Vec<String> {
             .map_or_else(|| id.to_string(), |node| node.name.clone())
     };
     let mut uses = Vec::new();
-    for (&id, script) in &project.scripts {
+    for (id, script) in project.script_paths() {
         if hits(script) {
             uses.push(format!("скрипт объекта «{}»", name(id)));
         }
@@ -710,7 +714,11 @@ mod tests {
         let id = session.add_cube().unwrap();
         crate::authoring::scripts::create(&mut session, id, "Spin").unwrap();
         assert_eq!(
-            session.project().scripts.get(&id).map(String::as_str),
+            session
+                .project()
+                .scripts_of(id)
+                .first()
+                .map(|script| script.path.as_str()),
             Some("Scripts/Spin.rhai")
         );
         let uses = references(session.project(), "Scripts");
@@ -722,7 +730,11 @@ mod tests {
             "Scripts/Turn.rhai"
         );
         assert_eq!(
-            session.project().scripts.get(&id).map(String::as_str),
+            session
+                .project()
+                .scripts_of(id)
+                .first()
+                .map(|script| script.path.as_str()),
             Some("Scripts/Turn.rhai")
         );
         assert!(session.revision() > revision);
@@ -733,7 +745,11 @@ mod tests {
             "Other/Scripts"
         );
         assert_eq!(
-            session.project().scripts.get(&id).map(String::as_str),
+            session
+                .project()
+                .scripts_of(id)
+                .first()
+                .map(|script| script.path.as_str()),
             Some("Other/Scripts/Turn.rhai")
         );
         // A script must keep its .rhai extension: the rename is undone.

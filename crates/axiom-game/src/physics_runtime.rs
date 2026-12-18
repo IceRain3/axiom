@@ -1103,11 +1103,13 @@ mod tests {
                 source: "fn update(ctx) { ctx.simple_move = [2.0, 0.0, 0.0]; \
                          ctx.state.grounded = ctx.is_grounded; ctx }"
                     .into(),
+                ..Default::default()
             },
             ScriptSource {
                 node: 4,
                 path: "Scripts/car.rhai".into(),
                 source: "fn update(ctx) { ctx.motor_torque = 600.0; ctx }".into(),
+                ..Default::default()
             },
         ];
         let mut game = Game::with_setup(&scene, &rules, |setup| {

@@ -701,8 +701,8 @@ fn scene_summary(session: &ProjectSession) -> String {
         if project.animators.components.contains_key(&node.id) {
             parts.push("animator".into());
         }
-        if let Some(script) = project.scripts.get(&node.id) {
-            parts.push(format!("script {script}"));
+        for script in project.scripts_of(node.id) {
+            parts.push(format!("script {}", script.path));
         }
         let parent = node
             .parent

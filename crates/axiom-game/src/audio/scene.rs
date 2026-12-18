@@ -555,6 +555,7 @@ mod tests {
             source: "fn update(ctx) { if ctx.time > 0.0 { ctx.stop_sound = true; } \
                      else { ctx.play_sound = true; } ctx }"
                 .into(),
+            ..Default::default()
         };
         let mut game = Game::with_setup(&scene, &Rules::physics_only(Vec::new()), |setup| {
             setup.set_behaviors(std::slice::from_ref(&script))

@@ -70,6 +70,7 @@ pub use lighting::LightingSettings;
 pub use lights::{LightKind, LightSettings, Lights, ResolvedLights};
 pub use particles::{ParticleSettings, ParticleShape, Particles, MAX_PARTICLES, MAX_SYSTEMS};
 pub use prefab::{check_prefab_path, Prefab, PREFAB_EXTENSION, PREFAB_VERSION};
+pub use scripts::{object_ref, ScriptComponent};
 pub use settings::{
     default_actions, BuildSettings, CompiledInput, InputAction, ProjectSettings, WindowSettings,
     SETTINGS_FILE,
@@ -209,8 +210,13 @@ pub struct Project {
     /// Prefab instance roots and their `.aprefab` files.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub prefabs: BTreeMap<u32, String>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub scripts: BTreeMap<u32, String>,
+    /// Script components by object, in Inspector order.
+    #[serde(
+        default,
+        skip_serializing_if = "BTreeMap::is_empty",
+        deserialize_with = "scripts::deserialize_scripts"
+    )]
+    pub scripts: BTreeMap<u32, Vec<ScriptComponent>>,
     #[serde(default, skip_serializing_if = "MaterialLibrary::is_empty")]
     pub surfaces: MaterialLibrary,
     pub visual: Visual,

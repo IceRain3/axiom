@@ -442,6 +442,7 @@ mod tests {
                      if ctx.input.jump > 0.5 { ctx.state.held = (ctx.state.held ?? 0) + 1; } \
                      if ctx.released.jump { ctx.state.ups = 1; } ctx }"
                 .into(),
+            ..Default::default()
         };
         let rules = Rules::physics_only(Vec::new());
         let mut runtime = GameRuntime::with_setup(&scene, &rules, map, |setup| {

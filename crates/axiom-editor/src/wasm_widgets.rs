@@ -2910,6 +2910,7 @@ pub(crate) fn component(
     icon: &str,
     open_default: bool,
     menu: &[MenuItem],
+    enabled: Option<&(bool, String)>,
     events: &mut Vec<Event>,
     body: impl FnOnce(&mut egui::Ui, &mut Vec<Event>),
 ) {
@@ -2926,6 +2927,21 @@ pub(crate) fn component(
     );
     let menu_response =
         (!menu.is_empty()).then(|| ui.interact(menu_rect, state.with("menu"), Sense::click()));
+    // Unity's enabled box, after the icon.
+    let toggle_rect = Rect::from_center_size(
+        Pos2::new(
+            rect.left() + if icon.is_empty() { 28.0 } else { 50.0 },
+            rect.center().y,
+        ),
+        Vec2::splat(14.0),
+    );
+    let toggle_response = enabled.map(|_| {
+        ui.interact(
+            toggle_rect.expand(2.0),
+            state.with("enabled"),
+            Sense::click(),
+        )
+    });
     if ui.is_rect_visible(rect) {
         let fill = if header.hovered() {
             visuals.widgets.hovered.weak_bg_fill
@@ -2967,6 +2983,48 @@ pub(crate) fn component(
             );
             x += 22.0;
         }
+        if let Some((on, _)) = enabled {
+            let hovered = toggle_response
+                .as_ref()
+                .is_some_and(egui::Response::hovered);
+            let box_visuals = if hovered {
+                &visuals.widgets.hovered
+            } else {
+                &visuals.widgets.inactive
+            };
+            ui.painter()
+                .rect_filled(toggle_rect, 2.0, box_visuals.bg_fill);
+            ui.painter().rect_stroke(
+                toggle_rect,
+                2.0,
+                Stroke::new(1.0_f32, visuals.text_color().gamma_multiply(0.55)),
+                egui::StrokeKind::Inside,
+            );
+            if *on {
+                let stroke = Stroke::new(1.8_f32, visuals.strong_text_color());
+                let r = toggle_rect.shrink(3.0);
+                ui.painter().line_segment(
+                    [
+                        Pos2::new(r.left(), r.center().y),
+                        Pos2::new(r.left() + r.width() * 0.4, r.bottom()),
+                    ],
+                    stroke,
+                );
+                ui.painter().line_segment(
+                    [
+                        Pos2::new(r.left() + r.width() * 0.4, r.bottom()),
+                        r.right_top(),
+                    ],
+                    stroke,
+                );
+            }
+            x = toggle_rect.right() + 6.0;
+        }
+        let title_color = if enabled.is_some_and(|(on, _)| !on) {
+            visuals.weak_text_color()
+        } else {
+            visuals.strong_text_color()
+        };
         ui.painter()
             .with_clip_rect(
                 rect.shrink2(Vec2::new(0.0, 0.0))
@@ -2977,7 +3035,7 @@ pub(crate) fn component(
                 egui::Align2::LEFT_CENTER,
                 title,
                 egui::FontId::proportional(13.5),
-                visuals.strong_text_color(),
+                title_color,
             );
         if let Some(response) = &menu_response {
             if response.hovered() {
@@ -3007,7 +3065,18 @@ pub(crate) fn component(
             },
         );
     }
-    if header.clicked() && !menu_response.as_ref().is_some_and(egui::Response::hovered) {
+    let on_toggle = toggle_response
+        .as_ref()
+        .is_some_and(egui::Response::hovered);
+    if let (Some(response), Some((on, action))) = (&toggle_response, enabled) {
+        if response.clicked() {
+            push(events, key, action.clone(), Value::Bool(!on));
+        }
+    }
+    if header.clicked()
+        && !on_toggle
+        && !menu_response.as_ref().is_some_and(egui::Response::hovered)
+    {
         open = !open;
         ui.data_mut(|data| data.insert_temp(state, open));
     }

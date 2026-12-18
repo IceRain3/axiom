@@ -88,8 +88,8 @@ fn selection_of(session: &ProjectSession, id: u32) -> Vec<u32> {
 fn script_files(session: &ProjectSession) -> Vec<Value> {
     let project = session.project();
     let mut users: std::collections::BTreeMap<&str, usize> = Default::default();
-    for path in project.scripts.values() {
-        *users.entry(path.as_str()).or_default() += 1;
+    for (_, path) in project.script_paths() {
+        *users.entry(path).or_default() += 1;
     }
     // Read the cached listing without copying it (this runs every frame
     // the Inspector is drawn).
@@ -149,7 +149,8 @@ pub fn object(session: &ProjectSession, id: u32) -> Result<Value> {
         "particles": project.particles.components.get(&id),
         "animator": project.animators.components.get(&id),
         "collider": project.collider(id),
-        "script": project.scripts.get(&id),
+        "script": project.scripts_of(id).first().map(|script| &script.path),
+        "script_count": project.scripts_of(id).len(),
         "script_files": script_files(session),
         "script_add_blocked": crate::authoring::scripts::add_reason(session, id),
         "material": material.map(|name| json!({
@@ -165,25 +166,87 @@ pub fn object(session: &ProjectSession, id: u32) -> Result<Value> {
     }))
 }
 
-/// Script section context: the attached script and its source.
+/// What a script declares, cached by source (the section asks every
+/// frame): its fields, order and functions, or why it does not load.
+fn script_info_cached(
+    source: &str,
+) -> std::result::Result<axiom_game::script_fields::ScriptInfo, String> {
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+    type Cache = std::collections::BTreeMap<
+        u64,
+        std::result::Result<axiom_game::script_fields::ScriptInfo, String>,
+    >;
+    static CACHE: std::sync::Mutex<Option<Cache>> = std::sync::Mutex::new(None);
+    let mut hasher = DefaultHasher::new();
+    source.hash(&mut hasher);
+    let key = hasher.finish();
+    let mut cache = CACHE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let cache = cache.get_or_insert_with(Default::default);
+    if let Some(found) = cache.get(&key) {
+        return found.clone();
+    }
+    let info = axiom_game::behaviors::script_info(source).map_err(|error| error.0);
+    if cache.len() >= 128 {
+        cache.clear();
+    }
+    cache.insert(key, info.clone());
+    info
+}
+
+/// Script section context: the object's script components in order, each
+/// with its source, what it declares and the field values set on this
+/// object; project scripts; why adding is blocked.
 pub fn script(session: &ProjectSession, id: u32) -> Result<Value> {
-    if !session
-        .project()
-        .scene
-        .nodes
-        .iter()
-        .any(|node| node.id == id)
-    {
+    let project = session.project();
+    if !project.scene.nodes.iter().any(|node| node.id == id) {
         return Err(Error(format!("no object {id}")));
     }
-    let path = session.project().scripts.get(&id).cloned();
-    let (source, error) = match &path {
-        Some(path) => match axiom_project::Project::read_script(session.root(), path) {
-            Ok(source) => (Some(source), None),
-            Err(error) => (None, Some(error.0)),
-        },
-        None => (None, None),
-    };
+    let components: Vec<Value> = project
+        .scripts_of(id)
+        .iter()
+        .enumerate()
+        .map(|(slot, component)| {
+            let (source, error) =
+                match axiom_project::Project::read_script(session.root(), &component.path) {
+                    Ok(source) => (Some(source), None),
+                    Err(error) => (None, Some(error.0)),
+                };
+            let (info, info_error) = match source.as_deref().map(script_info_cached) {
+                Some(Ok(info)) => (Some(info), None),
+                Some(Err(error)) => (None, Some(error)),
+                None => (None, None),
+            };
+            // Field values as shown: the object's or the default; object
+            // references as ids.
+            let values: serde_json::Map<String, Value> = info
+                .iter()
+                .flat_map(|info| &info.fields)
+                .map(|spec| {
+                    let value = component
+                        .fields
+                        .get(&spec.name)
+                        .map(crate::shell::stored_to_runtime)
+                        .filter(|value| axiom_game::script_fields::check_value(spec, value).is_ok())
+                        .unwrap_or_else(|| spec.default.clone());
+                    (spec.name.clone(), value)
+                })
+                .collect();
+            json!({
+                "slot": slot,
+                "path": component.path,
+                "enabled": component.enabled,
+                "source": source,
+                "error": error,
+                "info": info,
+                "info_error": info_error,
+                "values": values,
+                "set": component.fields.keys().collect::<Vec<_>>(),
+            })
+        })
+        .collect();
     let scripts: Vec<Value> = files(session)["entries"]
         .as_array()
         .map(|entries| {
@@ -198,14 +261,44 @@ pub fn script(session: &ProjectSession, id: u32) -> Result<Value> {
                 .collect()
         })
         .unwrap_or_default();
+    // Files for asset fields (only when a script declares one).
+    let wants_assets = components.iter().any(|component| {
+        component["info"]["fields"]
+            .as_array()
+            .is_some_and(|fields| fields.iter().any(|field| field["kind"] == "asset"))
+    });
+    let assets: Vec<Value> = if wants_assets {
+        files(session)["entries"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|entry| entry["dir"] != true)
+            .take(2000)
+            .map(|entry| json!({"path": entry["path"], "kind": entry["kind"]}))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let first = components.first();
+    let objects: Vec<Value> = project
+        .scene
+        .nodes
+        .iter()
+        .take(1000)
+        .map(|node| json!({"id": node.id, "name": node.name}))
+        .collect();
     Ok(json!({
         "generation": session.document_generation(),
         "revision": session.revision(),
         "id": id,
-        "path": path,
-        "source": source,
-        "error": error,
+        "components": components,
+        // The first script, for tools written before several scripts.
+        "path": first.map(|first| first["path"].clone()),
+        "source": first.map(|first| first["source"].clone()),
+        "error": first.map(|first| first["error"].clone()),
         "scripts": scripts,
+        "objects": objects,
+        "assets": assets,
         "attach_blocked": crate::authoring::scripts::add_reason(session, id),
         "selection": selection_of(session, id),
     }))
@@ -526,13 +619,21 @@ pub fn event_component(
         .unwrap_or_default();
     let mut functions = serde_json::Map::new();
     if kind == axiom_project::EventComponentKind::Trigger {
-        for (node, path) in &project.scripts {
-            let source = axiom_assets::surfaces::resource_path(session.root(), path)
-                .ok()
-                .filter(|file| file.metadata().is_ok_and(|meta| meta.len() <= 256 * 1024))
-                .and_then(|file| std::fs::read_to_string(file).ok())
-                .unwrap_or_default();
-            functions.insert(node.to_string(), json!(event_handlers(&source)));
+        for (&node, list) in &project.scripts {
+            let mut names: Vec<String> = Vec::new();
+            for component in list {
+                let source = axiom_assets::surfaces::resource_path(session.root(), &component.path)
+                    .ok()
+                    .filter(|file| file.metadata().is_ok_and(|meta| meta.len() <= 256 * 1024))
+                    .and_then(|file| std::fs::read_to_string(file).ok())
+                    .unwrap_or_default();
+                for name in event_handlers(&source) {
+                    if !names.contains(&name) {
+                        names.push(name);
+                    }
+                }
+            }
+            functions.insert(node.to_string(), json!(names));
         }
     }
     let event_system = project.events.event_system().map(|system| {
@@ -671,13 +772,21 @@ pub fn ui_component(
             .map(|path| json!(path))
             .collect();
         let mut functions = serde_json::Map::new();
-        for (node, path) in &project.scripts {
-            let source = axiom_assets::surfaces::resource_path(session.root(), path)
-                .ok()
-                .filter(|file| file.metadata().is_ok_and(|meta| meta.len() <= 256 * 1024))
-                .and_then(|file| std::fs::read_to_string(file).ok())
-                .unwrap_or_default();
-            functions.insert(node.to_string(), json!(event_handlers(&source)));
+        for (&node, list) in &project.scripts {
+            let mut names: Vec<String> = Vec::new();
+            for component in list {
+                let source = axiom_assets::surfaces::resource_path(session.root(), &component.path)
+                    .ok()
+                    .filter(|file| file.metadata().is_ok_and(|meta| meta.len() <= 256 * 1024))
+                    .and_then(|file| std::fs::read_to_string(file).ok())
+                    .unwrap_or_default();
+                for name in event_handlers(&source) {
+                    if !names.contains(&name) {
+                        names.push(name);
+                    }
+                }
+            }
+            functions.insert(node.to_string(), json!(names));
         }
         extra.insert("objects".into(), Value::Array(objects));
         extra.insert("images".into(), Value::Array(images));
@@ -2092,7 +2201,7 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
     )?;
     context.read_command(
         "script",
-        "Script section context: attached path, its source, available .rhai files and why attaching is blocked.",
+        "Script section context: components [{slot, path, enabled, source, error, info {fields [{name, kind number|integer|toggle|text|vector|color|object|asset|choice|slider, default, min, max, options, asset}], order, functions, handlers}, info_error, values {field: value}, set [fields set on this object]}], path/source of the first script, scripts (project .rhai files), objects [{id, name}], assets [{path, kind}] (when a script has asset fields), attach_blocked, selection.",
         json!({"type":"object","properties":{"id":{"type":"integer"}},"required":["id"],"additionalProperties":false}),
         json!({"type":"object"}),
         |services, input| {
@@ -3441,7 +3550,7 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
     )?;
     context.command(
         "create_script",
-        "Create Scripts/<name>.rhai from the default template and attach it to the object.",
+        "Create Scripts/<name>.rhai from the default template and add it to the object as another script component.",
         json!({"type":"object","properties":{"id":{"type":"integer"},"name":{"type":"string"}},"required":["id","name"],"additionalProperties":false}),
         json!({"type":"null"}),
         |services, input| {
@@ -3452,7 +3561,7 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
     )?;
     context.command(
         "attach_script",
-        "Attach an existing .rhai script to an object that has none.",
+        "Add an existing .rhai script to the object as another script component.",
         json!({"type":"object","properties":{"id":{"type":"integer"},"path":{"type":"string"}},"required":["id","path"],"additionalProperties":false}),
         json!({"type":"null"}),
         |services, input| {
@@ -3558,8 +3667,64 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
         },
     )?;
     context.command(
+        "add_script",
+        "Add a script component (an existing .rhai file) after the object's other scripts; the same script may be added several times. The source is validated.",
+        json!({"type":"object","properties":{"id":{"type":"integer"},"path":{"type":"string"}},"required":["id","path"],"additionalProperties":false}),
+        json!({"type":"null"}),
+        |services, input| {
+            let AttachScript { id, path } = parse(input)?;
+            crate::authoring::scripts::attach(session_mut(services)?, id, path)?;
+            Ok(Value::Null)
+        },
+    )?;
+    context.command(
+        "edit_script_component",
+        "Change the script component in slot (see script): remove it, move it to another slot, turn it on or off, replace its script, or set a public field (value null: the script's default; object fields take an object id).",
+        json!({"type":"object","properties":{
+            "id":{"type":"integer"},"slot":{"type":"integer","minimum":0},
+            "remove":{"type":"boolean"},"move_to":{"type":"integer","minimum":0},
+            "enabled":{"type":"boolean"},"path":{"type":"string"},
+            "field":{"type":"string"},"value":{}
+        },"required":["id","slot"],"additionalProperties":false}),
+        json!({"type":"null"}),
+        |services, input| {
+            #[derive(serde::Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Edit {
+                id: u32,
+                slot: usize,
+                #[serde(default)]
+                remove: bool,
+                move_to: Option<usize>,
+                enabled: Option<bool>,
+                path: Option<String>,
+                field: Option<String>,
+                #[serde(default)]
+                value: Option<Value>,
+            }
+            let edit: Edit = parse(input)?;
+            let session = session_mut(services)?;
+            let (id, slot) = (edit.id, edit.slot);
+            if edit.remove {
+                session.remove_script(id, slot)?;
+            } else if let Some(to) = edit.move_to {
+                session.move_script(id, slot, to)?;
+            } else if let Some(enabled) = edit.enabled {
+                session.set_script_enabled(id, slot, enabled)?;
+            } else if let Some(path) = edit.path {
+                session.set_script_path(id, slot, path)?;
+            } else if let Some(field) = edit.field {
+                let value = edit.value.filter(|value| !value.is_null());
+                session.set_script_field(id, slot, &field, value)?;
+            } else {
+                return Err(Error("say what to change: remove, move_to, enabled, path or field".into()));
+            }
+            Ok(Value::Null)
+        },
+    )?;
+    context.command(
         "set_script",
-        "Attach a Rhai script (path relative to the asset root) or detach with null. The source is validated.",
+        "Set the object's first script (path relative to the asset root; its other scripts stay) or remove all its scripts with null. The source is validated. To add another script use add_script.",
         json!({"type":"object","properties":{"id":{"type":"integer"},"path":{"type":["string","null"]}},"required":["id","path"],"additionalProperties":false}),
         json!({"type":"null"}),
         |services, input| {

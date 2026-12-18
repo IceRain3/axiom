@@ -86,8 +86,12 @@ pub struct ClipObject {
     /// Prefab file of an instance root.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prefab: Option<String>,
-    #[serde(default)]
+    /// The object's first script in clips made before several scripts
+    /// per object; read for compatibility, written as `scripts`.
+    #[serde(default, skip_serializing)]
     pub script: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scripts: Vec<crate::ScriptComponent>,
     #[serde(default)]
     pub collider: Option<ClipCollider>,
     #[serde(default)]
@@ -245,7 +249,8 @@ impl Project {
                 })
                 .filter(|physics| !physics.is_empty()),
                 prefab: self.prefabs.get(&id).cloned(),
-                script: self.scripts.get(&id).cloned(),
+                script: None,
+                scripts: self.scripts.get(&id).cloned().unwrap_or_default(),
                 collider: self.collider(id).map(|body| ClipCollider {
                     half_extents: body.half_extents,
                     shape: body.shape,
@@ -396,8 +401,14 @@ impl Project {
                     .physics
                     .copy_object(physics, 0, id, &|other| other);
             }
-            if let Some(path) = &object.script {
-                candidate.scripts.insert(id, path.clone());
+            let mut scripts = object.scripts.clone();
+            if scripts.is_empty() {
+                if let Some(path) = &object.script {
+                    scripts.push(crate::ScriptComponent::new(path.clone()));
+                }
+            }
+            if !scripts.is_empty() {
+                candidate.scripts.insert(id, scripts);
             }
             if let Some(name) = &object.material {
                 if !candidate.surfaces.materials.contains_key(name) {
@@ -522,7 +533,9 @@ mod tests {
         .unwrap();
         let mut project = Project::from_scene(&root, &scene, None, None).unwrap();
         project.empty_nodes.extend([1, 2, 3]);
-        project.scripts.insert(2, "Scripts/a.rhai".into());
+        project
+            .scripts
+            .insert(2, vec![crate::ScriptComponent::new("Scripts/a.rhai")]);
         project
             .cameras
             .components
@@ -560,7 +573,10 @@ mod tests {
             .unwrap();
         assert_eq!(pasted.parent, Some(4));
         assert_eq!(
-            candidate.scripts.get(&5).map(String::as_str),
+            candidate
+                .scripts_of(5)
+                .first()
+                .map(|script| script.path.as_str()),
             Some("Scripts/a.rhai")
         );
         assert!(candidate.collider(4).unwrap().dynamic);

@@ -351,6 +351,9 @@ impl Project {
         rekey(&mut self.animators.components, from, to);
         rekey(&mut self.animators.legacy, from, to);
         rekey(&mut self.scripts, from, to);
+        for component in self.scripts.values_mut().flatten() {
+            component.remap_objects(&|id| (id == from).then_some(to));
+        }
         rekey(&mut self.surfaces.assignments, from, to);
         rekey(&mut self.prefabs, from, to);
         if let Some(rules) = &mut self.rules {

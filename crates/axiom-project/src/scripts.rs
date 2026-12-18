@@ -2,10 +2,109 @@
 use super::Project;
 use axiom_core::{Error, Result};
 use axiom_game::{
-    behaviors::{ScriptSource, MAX_SCRIPTS, MAX_SOURCE_BYTES},
+    behaviors::{ScriptSource, MAX_SCRIPTS, MAX_SCRIPTS_PER_OBJECT, MAX_SOURCE_BYTES},
     Rules,
 };
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::Value;
+use std::collections::BTreeMap;
 use std::io::Read;
+
+/// A script component on an object (an object may hold several, like
+/// MonoBehaviours): the script file, whether it is enabled and the values
+/// of its public fields on this object. Object references in fields are
+/// `{"id": n}` so copies and prefabs can remap them.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ScriptComponent {
+    pub path: String,
+    #[serde(default = "enabled", skip_serializing_if = "is_enabled")]
+    pub enabled: bool,
+    #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
+    pub fields: serde_json::Map<String, Value>,
+}
+
+fn enabled() -> bool {
+    true
+}
+
+fn is_enabled(value: &bool) -> bool {
+    *value
+}
+
+impl ScriptComponent {
+    pub fn new(path: impl Into<String>) -> Self {
+        Self {
+            path: path.into(),
+            enabled: true,
+            fields: Default::default(),
+        }
+    }
+
+    /// Point object references (`{"id": n}`) elsewhere: `map` gives the
+    /// new id, or None to keep the reference.
+    pub fn remap_objects(&mut self, map: &dyn Fn(u32) -> Option<u32>) {
+        for value in self.fields.values_mut() {
+            if let Some(id) = object_ref(value) {
+                if let Some(new) = map(id) {
+                    *value = serde_json::json!({ "id": new });
+                }
+            }
+        }
+    }
+}
+
+/// The object id of a field value `{"id": n}`.
+pub fn object_ref(value: &Value) -> Option<u32> {
+    let map = value.as_object()?;
+    if map.len() != 1 {
+        return None;
+    }
+    map.get("id")?
+        .as_u64()
+        .and_then(|id| u32::try_from(id).ok())
+}
+
+/// Scenes saved before multiple scripts stored one path per object.
+pub(crate) fn deserialize_scripts<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<BTreeMap<u32, Vec<ScriptComponent>>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Stored {
+        One(String),
+        Many(Vec<ScriptComponent>),
+    }
+    let stored = BTreeMap::<u32, Stored>::deserialize(deserializer)?;
+    Ok(stored
+        .into_iter()
+        .map(|(id, stored)| {
+            let list = match stored {
+                Stored::One(path) => vec![ScriptComponent::new(path)],
+                Stored::Many(list) => list,
+            };
+            (id, list)
+        })
+        .filter(|(_, list)| !list.is_empty())
+        .collect())
+}
+
+/// A stored field value: a number, true/false, text, up to four numbers, an
+/// object reference or null.
+fn field_value_ok(value: &Value) -> bool {
+    match value {
+        Value::Null | Value::Bool(_) => true,
+        Value::Number(number) => number.as_f64().is_some_and(f64::is_finite),
+        Value::String(text) => text.chars().count() <= 1024,
+        Value::Array(items) => {
+            items.len() <= 4
+                && items
+                    .iter()
+                    .all(|item| item.as_f64().is_some_and(f64::is_finite))
+        }
+        Value::Object(_) => object_ref(value).is_some(),
+    }
+}
 use std::path::{Component, Path, PathBuf};
 
 fn check_relative(path: &str) -> Result<&Path> {
@@ -40,31 +139,132 @@ impl Project {
         Ok(candidate)
     }
 
+    /// Set the object's first script (keeping its other scripts) or, with
+    /// None, remove all its scripts.
     pub fn stage_script(&self, id: u32, path: Option<String>) -> Result<Self> {
         if !self.scene.nodes.iter().any(|node| node.id == id) {
             return Err(Error("unknown script object".into()));
         }
         let mut candidate = self.clone();
-        if let Some(path) = path {
-            candidate.scripts.insert(id, path);
-        } else {
-            candidate.scripts.remove(&id);
+        match path {
+            Some(path) => {
+                let list = candidate.scripts.entry(id).or_default();
+                match list.first_mut() {
+                    Some(first) if first.path != path => *first = ScriptComponent::new(path),
+                    Some(_) => {}
+                    None => list.push(ScriptComponent::new(path)),
+                }
+            }
+            None => {
+                candidate.scripts.remove(&id);
+            }
         }
         candidate.validated_scene()?;
         Ok(candidate)
     }
 
+    /// Add a script component at the end of the object's scripts (one
+    /// script may be added several times, like a MonoBehaviour).
+    pub fn stage_add_script(&self, id: u32, path: String) -> Result<Self> {
+        if !self.scene.nodes.iter().any(|node| node.id == id) {
+            return Err(Error("unknown script object".into()));
+        }
+        let mut candidate = self.clone();
+        candidate
+            .scripts
+            .entry(id)
+            .or_default()
+            .push(ScriptComponent::new(path));
+        candidate.validated_scene()?;
+        Ok(candidate)
+    }
+
+    /// Replace (Some) or remove (None) the script component in `slot`.
+    pub fn stage_script_slot(
+        &self,
+        id: u32,
+        slot: usize,
+        component: Option<ScriptComponent>,
+    ) -> Result<Self> {
+        let mut candidate = self.clone();
+        let list = candidate
+            .scripts
+            .get_mut(&id)
+            .filter(|list| slot < list.len())
+            .ok_or_else(|| Error(format!("object {id} has no script {slot}")))?;
+        match component {
+            Some(component) => list[slot] = component,
+            None => {
+                list.remove(slot);
+                if list.is_empty() {
+                    candidate.scripts.remove(&id);
+                }
+            }
+        }
+        candidate.validated_scene()?;
+        Ok(candidate)
+    }
+
+    /// Move the script component in `slot` to `to` among the object's
+    /// scripts (Unity's Move Up / Move Down).
+    pub fn stage_move_script(&self, id: u32, slot: usize, to: usize) -> Result<Self> {
+        let mut candidate = self.clone();
+        let list = candidate
+            .scripts
+            .get_mut(&id)
+            .filter(|list| slot < list.len() && to < list.len())
+            .ok_or_else(|| Error(format!("object {id} has no script {slot} or {to}")))?;
+        let component = list.remove(slot);
+        list.insert(to, component);
+        candidate.validated_scene()?;
+        Ok(candidate)
+    }
+
+    /// The script components of an object (empty without scripts).
+    pub fn scripts_of(&self, id: u32) -> &[ScriptComponent] {
+        self.scripts.get(&id).map_or(&[], Vec::as_slice)
+    }
+
+    /// Every script path in use, with the object holding it.
+    pub fn script_paths(&self) -> impl Iterator<Item = (u32, &str)> {
+        self.scripts.iter().flat_map(|(&id, list)| {
+            list.iter()
+                .map(move |component| (id, component.path.as_str()))
+        })
+    }
+
     pub(crate) fn validate_script_bindings(&self) -> Result<()> {
-        if self.scripts.len() > MAX_SCRIPTS {
+        let total: usize = self.scripts.values().map(Vec::len).sum();
+        if total > MAX_SCRIPTS {
             return Err(Error("too many script components".into()));
+        }
+        for (&id, list) in &self.scripts {
+            if list.is_empty() || list.len() > MAX_SCRIPTS_PER_OBJECT {
+                return Err(Error(format!(
+                    "object {id} holds 1…{MAX_SCRIPTS_PER_OBJECT} script components"
+                )));
+            }
+            for component in list {
+                check_relative(&component.path)?;
+                if component.fields.len() > axiom_game::script_fields::MAX_FIELDS {
+                    return Err(Error("too many script field values".into()));
+                }
+                for (name, value) in &component.fields {
+                    if name.is_empty() || name.len() > 64 || !field_value_ok(value) {
+                        return Err(Error(format!(
+                            "{}: bad value for field {name}",
+                            component.path
+                        )));
+                    }
+                }
+            }
         }
         if !self.scripts.is_empty() && self.has_legacy_gameplay() {
             return Err(Error(
                 "convert legacy Game Rules before attaching scripts".into(),
             ));
         }
-        for (&id, path) in &self.scripts {
-            check_relative(path)?;
+        for &id in self.scripts.keys() {
             if self.cameras.components.contains_key(&id) {
                 return Err(Error("scripts cannot be attached to cameras yet".into()));
             }
@@ -127,15 +327,76 @@ impl Project {
 
     pub fn load_script_sources(&self, root: &Path) -> Result<Vec<ScriptSource>> {
         self.validate_script_bindings()?;
-        self.scripts
-            .iter()
-            .map(|(&node, path)| {
-                Ok(ScriptSource {
+        let mut sources = Vec::new();
+        for (&node, list) in &self.scripts {
+            for (slot, component) in list.iter().enumerate() {
+                // Object references reach scripts as ids.
+                let fields = component
+                    .fields
+                    .iter()
+                    .map(|(name, value)| {
+                        let value = object_ref(value).map_or_else(|| value.clone(), |id| id.into());
+                        (name.clone(), value)
+                    })
+                    .collect();
+                sources.push(ScriptSource {
                     node,
-                    path: path.clone(),
-                    source: Self::read_script(root, path)?,
-                })
-            })
-            .collect()
+                    path: component.path.clone(),
+                    source: Self::read_script(root, &component.path)?,
+                    slot,
+                    disabled: !component.enabled,
+                    fields,
+                });
+            }
+        }
+        Ok(sources)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn old_single_scripts_load_and_components_validate() {
+        #[derive(Deserialize)]
+        struct Holder {
+            #[serde(deserialize_with = "deserialize_scripts")]
+            scripts: BTreeMap<u32, Vec<ScriptComponent>>,
+        }
+        let holder: Holder = serde_json::from_value(json!({"scripts": {
+            "2": "Scripts/a.rhai",
+            "3": [{"path": "Scripts/a.rhai"}, {"path": "Scripts/b.rhai", "enabled": false,
+                   "fields": {"speed": 2.5, "target": {"id": 2}}}],
+            "4": []
+        }}))
+        .unwrap();
+        assert_eq!(
+            holder.scripts[&2],
+            vec![ScriptComponent::new("Scripts/a.rhai")]
+        );
+        assert_eq!(holder.scripts[&3].len(), 2);
+        assert!(!holder.scripts[&3][1].enabled);
+        assert!(!holder.scripts.contains_key(&4), "empty lists are dropped");
+        // Saved compactly: enabled and empty fields are left out.
+        assert_eq!(
+            serde_json::to_value(&holder.scripts[&3][0]).unwrap(),
+            json!({"path": "Scripts/a.rhai"})
+        );
+        let mut moved = holder.scripts[&3][1].clone();
+        moved.remap_objects(&|id| (id == 2).then_some(9));
+        assert_eq!(moved.fields["target"], json!({"id": 9}));
+        assert_eq!(object_ref(&json!({"id": 4})), Some(4));
+        assert_eq!(object_ref(&json!({"id": 4, "x": 1})), None);
+        for (value, ok) in [
+            (json!(1.5), true),
+            (json!([1, 2, 3, 4]), true),
+            (json!([1, 2, 3, 4, 5]), false),
+            (json!({"a": 1}), false),
+            (json!("x".repeat(2000)), false),
+        ] {
+            assert_eq!(field_value_ok(&value), ok, "{value}");
+        }
     }
 }

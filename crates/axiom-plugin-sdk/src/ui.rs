@@ -158,6 +158,10 @@ pub enum Ui {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         menu: Vec<MenuItem>,
         children: Vec<Ui>,
+        /// A checkbox in the header (Unity's component enabled box): its
+        /// state and the action sent with the new state.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        enabled: Option<(bool, String)>,
     },
     /// A labelled inspector row: the label column on the left, the value
     /// widgets filling the rest (their own labels are not shown).
@@ -623,7 +627,17 @@ impl Ui {
             open: true,
             menu: menu.into_iter().collect(),
             children: children.into_iter().collect(),
+            enabled: None,
         }
+    }
+
+    /// Show an enabled checkbox in the component's header; clicking it
+    /// sends `action` with the new state. No effect on other widgets.
+    pub fn enabled(mut self, on: bool, action: &str) -> Self {
+        if let Self::Component { enabled, .. } = &mut self {
+            *enabled = Some((on, action.into()));
+        }
+        self
     }
 
     /// Start a component collapsed; no effect on other widgets.

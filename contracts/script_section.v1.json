@@ -1,7 +1,7 @@
 {
   "role": "script_section",
   "revision": 1,
-  "description": "Inspector section for the script of the selected object. ui_panel receives {panel: \"section\", context: <project_session.script result or null>}: {id, path, source, error, scripts, attach_blocked}. ui_event uses project_session.create_script, attach_script, write_script and set_script. An active provider replaces the built-in Scripts section.",
+  "description": "Inspector section for the script components of the selected object (an object may hold several, the same script more than once). ui_panel receives {panel: \"section\", context: <project_session.script result or null>}: {id, components [{slot, path, enabled, source, error, info {fields, order, functions, handlers}, info_error, values, set}], path/source of the first script, scripts, objects, assets, attach_blocked, selection}. ui_event uses project_session.edit_script_component (remove, move_to, enabled, path, field), add_script, create_script, attach_script, write_script and set_script. An active provider replaces the built-in Scripts section.",
   "commands": [
     {
       "name": "ui_panel",
@@ -31,7 +31,42 @@
                 "Scripts/player.rhai",
                 "Scripts/enemy.rhai"
               ],
-              "attach_blocked": "Object already has a script"
+              "attach_blocked": null,
+              "components": [
+                {
+                  "slot": 0,
+                  "path": "Scripts/player.rhai",
+                  "enabled": true,
+                  "source": "fn start(ctx) {\n    ctx\n}\n",
+                  "error": null,
+                  "info": {
+                    "fields": [
+                      {
+                        "name": "speed",
+                        "kind": "number",
+                        "default": 5.0
+                      }
+                    ],
+                    "order": 0,
+                    "functions": [
+                      "start"
+                    ],
+                    "handlers": []
+                  },
+                  "info_error": null,
+                  "values": {
+                    "speed": 5.0
+                  },
+                  "set": []
+                }
+              ],
+              "objects": [
+                {
+                  "id": 2,
+                  "name": "Player"
+                }
+              ],
+              "assets": []
             }
           }
         }

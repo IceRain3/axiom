@@ -22,6 +22,7 @@ pub mod players;
 pub mod probe;
 pub mod runtime;
 pub mod script;
+pub mod script_fields;
 mod session;
 #[cfg(feature = "render")]
 pub mod skinning;
@@ -2616,6 +2617,7 @@ mod tests {
                      fn on_exit(ctx, other) { ctx.state.exited = other; ctx } \
                      fn update(ctx) { if ctx.touching.len() > 0 { ctx.state.seen = true; } ctx }"
                 .into(),
+            ..Default::default()
         };
         let mut game = Game::with_setup(&scene, &rules, |setup| {
             setup.set_behaviors(std::slice::from_ref(&script))
@@ -2688,8 +2690,7 @@ mod tests {
                        ctx.state.button = event.button; ctx } \
                      fn lit(ctx, event) { ctx.state.lit = event.kind; ctx } \
                      fn update(ctx) { ctx.state.hovered = ctx.hovered; ctx }"
-                .into(),
-        };
+                .into(), ..Default::default() };
         let mut components = events::EventComponents::default();
         components
             .set(3, EventComponentKind::EventSystem, Some(None))
@@ -2810,6 +2811,7 @@ mod tests {
             node,
             path: format!("Scripts/{node}.rhai"),
             source: source.into(),
+            ..Default::default()
         };
         let mut components = players::PlayerComponents::default();
         for id in [1, 2] {
@@ -2945,6 +2947,7 @@ mod tests {
                      ctx.state.sent = true; } ctx.state.left = ctx.remaining_distance; \
                      ctx.state.x = ctx.x; ctx.state.moving = ctx.has_path; ctx }"
                 .into(),
+            ..Default::default()
         };
         let mut components = NavComponents::default();
         components.agents.insert(
@@ -3014,6 +3017,7 @@ mod tests {
                      fn update(ctx) { ctx.state.x = ctx.rect[0]; ctx.state.w = ctx.rect[2]; \
                      ctx.state.screen = ctx.screen[0]; ctx }"
                 .into(),
+            ..Default::default()
         };
         let mut ui = ui::UiComponents::default();
         ui.set(1, UiComponentKind::Canvas, Some(None)).unwrap();
@@ -3105,6 +3109,7 @@ mod tests {
             node: 4,
             path: "Scripts/spin.rhai".into(),
             source: "fn update(ctx) { ctx.state.x = ctx.x; ctx }".into(),
+            ..Default::default()
         };
         let mut game = Game::with_setup(&scene, &rules, |setup| {
             setup.set_behaviors(std::slice::from_ref(&script))
@@ -3183,6 +3188,7 @@ mod tests {
             node,
             path: format!("Scripts/n{node}.rhai"),
             source: source.into(),
+            ..Default::default()
         };
         let scripts = [
             script(
@@ -3315,6 +3321,103 @@ mod tests {
     }
 
     #[test]
+    fn script_components_run_in_lifecycle_phases_and_execution_order() {
+        let node = |id: u32| Node {
+            id,
+            name: format!("N{id}"),
+            parent: None,
+            transform: Transform::default(),
+            asset: None,
+        };
+        let scene = Scene::new(Document {
+            version: 1,
+            nodes: (1..=4).map(node).collect(),
+        })
+        .unwrap();
+        let rules = Rules::physics_only(Vec::new());
+        // Every function notes itself in ctx.globals.status.
+        let note = r#"fn note(ctx, text) {
+                let log = if "status" in ctx.globals { ctx.globals.status } else { "" };
+                ctx.globals.status = log + text + ";";
+                ctx
+            }"#;
+        let base = format!(
+            r#"{note}
+            fn fields() {{ #{{ name: "A", speed: 1.0 }} }}
+            fn awake(ctx) {{ note(ctx, "awake:" + ctx.fields.name) }}
+            fn on_enable(ctx) {{ note(ctx, "enable:" + ctx.fields.name) }}
+            fn start(ctx) {{ note(ctx, "start:" + ctx.fields.name) }}
+            fn update(ctx) {{ note(ctx, "update:" + ctx.fields.name) }}
+            fn late_update(ctx) {{ note(ctx, "late:" + ctx.fields.name) }}"#
+        );
+        let early = format!("{base}\nfn order() {{ -10 }}");
+        let quitter = format!(
+            r#"{note}
+            fn update(ctx) {{ ctx.enabled = false; note(ctx, "update:Q") }}
+            fn on_disable(ctx) {{ note(ctx, "disable:Q") }}"#
+        );
+        let doomed = format!(
+            r#"{note}
+            fn fixed_update(ctx) {{ ctx.destroy = true; note(ctx, "fixed:D") }}
+            fn on_destroy(ctx) {{ note(ctx, "destroy:D") }}"#
+        );
+        let source = |node: u32, slot: usize, source: &str| ScriptSource {
+            node,
+            path: format!("Scripts/s{node}_{slot}.rhai"),
+            source: source.into(),
+            slot,
+            ..Default::default()
+        };
+        let mut named_b = source(1, 1, &base);
+        named_b.fields.insert("name".into(), serde_json::json!("B"));
+        let mut off = source(1, 2, &base);
+        off.disabled = true;
+        off.fields.insert("name".into(), serde_json::json!("Off"));
+        let mut early = source(2, 0, &early);
+        early.fields.insert("name".into(), serde_json::json!("E"));
+        let scripts = [
+            source(1, 0, &base),
+            named_b,
+            off,
+            early,
+            source(3, 0, &quitter),
+            source(4, 0, &doomed),
+        ];
+        let mut game =
+            Game::with_setup(&scene, &rules, |setup| setup.set_behaviors(&scripts)).unwrap();
+        game.step(Input::default()).unwrap();
+        let log = game.behavior_status().unwrap_or_default();
+        // Phase by phase over all scripts; order −10 first, then by object
+        // and component; the disabled one only wakes up.
+        assert_eq!(
+            log,
+            "awake:E;awake:A;awake:B;awake:Off;enable:E;enable:A;enable:B;\
+             start:E;start:A;start:B;fixed:D;destroy:D;\
+             update:E;update:A;update:B;update:Q;late:E;late:A;late:B;"
+        );
+        let entity = game.entity_for_node(4).unwrap();
+        assert!(game.world().get(entity).is_err(), "destroyed");
+        game.step(Input::default()).unwrap();
+        let log = game.behavior_status().unwrap_or_default();
+        let second = &log[log.find("late:B;").unwrap() + 7..];
+        assert_eq!(
+            second,
+            "disable:Q;update:E;update:A;update:B;late:E;late:A;late:B;"
+        );
+        // Reset: everything wakes again with the authored switches.
+        game.reset().unwrap();
+        game.step(Input::default()).unwrap();
+        assert!(game.behavior_status().unwrap().starts_with("awake:E;"));
+        // More scripts on one object than allowed, or a bad field: refused.
+        let crowded: Vec<ScriptSource> = (0..=crate::behaviors::MAX_SCRIPTS_PER_OBJECT)
+            .map(|slot| source(1, slot, "fn update(ctx) { ctx }"))
+            .collect();
+        assert!(Game::with_setup(&scene, &rules, |setup| setup.set_behaviors(&crowded)).is_err());
+        let bad = [source(1, 0, "fn fields() { #{ a: [1] } }")];
+        assert!(Game::with_setup(&scene, &rules, |setup| setup.set_behaviors(&bad)).is_err());
+    }
+
+    #[test]
     fn scripts_request_particles_and_bad_counts_fail() {
         let scene = Scene::new(Document {
             version: 1,
@@ -3333,6 +3436,7 @@ mod tests {
                 node: 1,
                 path: "Scripts/fx.rhai".into(),
                 source: source.into(),
+                ..Default::default()
             };
             let mut game = Game::with_setup(&scene, &rules, |setup| {
                 setup.set_behaviors(std::slice::from_ref(&script))
@@ -3410,6 +3514,7 @@ mod tests {
                 node: 1,
                 path: "Scripts/show.rhai".into(),
                 source: source.into(),
+                ..Default::default()
             };
             Game::with_setup(&scene, &rules, |setup| {
                 setup.set_media(&components, &lengths)?;
@@ -3504,6 +3609,7 @@ mod tests {
             path: "Scripts/hero.rhai".into(),
             source: "fn update(ctx) { if ctx.time > 0.2 { ctx.play_animation = \"Run\"; } ctx }"
                 .into(),
+            ..Default::default()
         };
         let mut game = Game::with_setup(&scene, &Rules::physics_only(Vec::new()), |setup| {
             setup.set_animators(&components, &clips)?;

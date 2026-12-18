@@ -484,13 +484,15 @@
       "call:project_session.activate_constraint"
     ],
     "script_basic": [
-      "call:project_session.script",
-      "call:project_session.create_script",
+      "call:project_session.add_script",
       "call:project_session.attach_script",
-      "call:project_session.write_script",
-      "call:project_session.set_script",
+      "call:project_session.create_script",
+      "call:project_session.edit_script_component",
       "call:project_session.open_external",
-      "call:project_session.select_file"
+      "call:project_session.script",
+      "call:project_session.select_file",
+      "call:project_session.set_script",
+      "call:project_session.write_script"
     ],
     "skinned_mesh_renderer": [
       "call:project_session.skinned_mesh_renderer",

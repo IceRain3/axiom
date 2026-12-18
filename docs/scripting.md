@@ -1,22 +1,66 @@
-# AXIOM object scripting (v0.82)
+# AXIOM object scripting
 
-Rhai is an embedded programming language, not the legacy declarative Game Rules format. A script is a UTF-8 .rhai file in the project asset root. Select an object in Inspector and use Add Component > New Script or Existing Script. One file may be attached to many different objects; each gets its own state. One script per non-camera object; a scripted object may have children, which follow its pose. Files are compiled on Play/build, not each frame. Stop discards the runtime. In-game reset restores the authored state and reruns start at the next fixed tick.
+Rhai is an embedded programming language, not the legacy declarative Game Rules format. A script is a UTF-8 .rhai file in the project asset root. Select an object in Inspector and use Add Component › **Новый скрипт…** (asks for a name) or pick an existing script on the **Скрипты** page. An object may hold any number of script components (up to 32), the same script several times too, like MonoBehaviours; each component has its own state and its own public field values. Not on cameras. A scripted object may have children, which follow its pose. Files are compiled on Play/build, not each frame. Stop discards the runtime. In-game reset restores the authored state and runs awake/start again at the next fixed tick.
 
 ```rust
+// Public fields: set per object in the Inspector, read as ctx.fields.
+fn fields() {
+    #{
+        speed: 3.0,
+        spin: slider(45.0, 0.0, 360.0),
+        target: object(),
+    }
+}
+
+fn order() { -100 }   // optional: run before scripts of order 0
+
 fn start(ctx) {
-    ctx.state.speed = 3.0;
+    ctx.state.hits = 0;
     ctx
 }
 
 fn update(ctx) {
-    ctx.x += ctx.input_x * ctx.state.speed * ctx.dt;
-    ctx.z += ctx.input_z * ctx.state.speed * ctx.dt;
-    ctx.yaw += 45.0 * ctx.dt;
+    ctx.x += ctx.input_x * ctx.fields.speed * ctx.dt;
+    ctx.z += ctx.input_z * ctx.fields.speed * ctx.dt;
+    ctx.yaw += ctx.fields.spin * ctx.dt;
     ctx
 }
 ```
 
-Required update(ctx), optional start(ctx), both return ctx. All executable code belongs in functions; top-level statements are not executed. Helpers, variables, arithmetic, loops and conditionals are supported within execution limits. Use float literals for numeric fields.
+Every function is optional and gets ctx (handlers also a value) and returns ctx. All executable code belongs in functions; top-level statements are not executed. Helpers, variables, arithmetic, loops and conditionals are supported within execution limits. Use float literals for numeric fields.
+
+## Script components
+
+In the Inspector each script is its own component: the checkbox turns it on or off, **Скрипт** swaps its file (field values the new script also declares are kept), the public fields follow, then the code. The ⋮ menu has **Сбросить поля**, **Выше** / **Ниже** (order among the object's scripts), opening the file and **Удалить компонент**. Agents use `project_session.script`, `add_script` and `edit_script_component`.
+
+**Public fields** come from `fn fields()`, a map of names to defaults; the Inspector shows them in declaration order with readable names (`move_speed` → Move Speed):
+
+| Default | Field |
+| --- | --- |
+| `5.0` / `3` | number / integer |
+| `true` | checkbox |
+| `"text"` | text |
+| `vec3(x, y, z)` | vector (`[x, y, z]`) |
+| `color(r, g, b)` / `color(r, g, b, a)` | colour (`[r, g, b, a]`) |
+| `object()` | an object of the scene: its id, −1 for none |
+| `asset("sound")` | a project file (sound, image, prefab, material, script, data, model or any): its path, "" for none |
+| `choice("walk", ["walk", "run"])` | one of the options |
+| `slider(0.5, 0.0, 1.0)` | a number between min and max |
+
+Values set on an object are checked against the field's type; a value that no longer fits (the script changed) falls back to the default. Scripts can change `ctx.fields` while playing; reset restores the authored values.
+
+**Lifecycle**: one tick (60 per second) runs these phases, each for every enabled script in execution order (lower `fn order()` first, then by object id and component order) before the next phase starts — like Unity:
+
+1. `awake(ctx)` — once, for every script (disabled ones too) when the game starts;
+2. `on_enable(ctx)` / `on_disable(ctx)` — when a script is turned on (at the start too) or off;
+3. `start(ctx)` — once, before the script's first update;
+4. contacts from the last physics step: `on_enter` / `on_stay` / `on_exit(ctx, other)` for every contact, and `on_trigger_enter/stay/exit` (a trigger is involved) or `on_collision_enter/stay/exit` (solid bodies);
+5. `fixed_update(ctx)`;
+6. events: pointer and UI events, input actions, timeline signals (`fn name(ctx, value)`);
+7. `update(ctx)`;
+8. `late_update(ctx)` — after every update (follow cameras, final adjustments);
+
+then physics. `ctx.destroy = true` removes the object at the end of the phase, after its scripts' `on_disable` and `on_destroy(ctx)`. A script turns itself off with `ctx.enabled = false` (its `on_disable` runs at the next tick).
 
 | Field / function | Purpose |
 | --- | --- |
@@ -29,8 +73,10 @@ Required update(ctx), optional start(ctx), both return ctx. All executable code 
 | ctx.pressed.name / ctx.released.name | True on the one tick the action was pressed / released |
 | ctx.id / ctx.has_body / ctx.dynamic | Object ID and body information |
 | position_of(ctx.nodes, id) | Read-only position snapshot at tick start, empty array if absent |
-| ctx.state | Per-object scalar map, persistent during Play |
-| ctx.globals | Shared scalar map, processed in ascending authored node ID order |
+| ctx.state | This script component's map, persistent during Play |
+| ctx.fields | This component's public field values (see above), writable during Play |
+| ctx.enabled / ctx.slot | Whether the component is on (set false to turn it off) / its place among the object's scripts |
+| ctx.globals | Map shared by all scripts, passed along in execution order |
 | ctx.globals.status | Optional status string shown in game/editor title |
 | ctx.destroy | Set true to remove this object from the live world only |
 | ctx.play_sound / ctx.stop_sound | Set true to play or stop this object's Audio Source |
@@ -38,7 +84,7 @@ Required update(ctx), optional start(ctx), both return ctx. All executable code 
 | ctx.play_particles / ctx.stop_particles | Set true to start (with its burst) or stop emitting; living particles finish their life |
 | ctx.touching | IDs of objects whose colliders touch or overlap this one (triggers included) |
 | ctx.entered / ctx.exited | IDs that started / stopped touching since the previous tick |
-| fn on_enter(ctx, other) / fn on_exit(ctx, other) | Optional; called once per entered / exited object before update, return ctx |
+| fn on_enter / on_stay / on_exit(ctx, other) | Optional; called for each object that started / keeps / stopped touching (also `on_trigger_*` and `on_collision_*`), before fixed_update |
 | fn on_pointer_click(ctx, event) and the other `on_<event>(ctx, event)` | Optional; called before update when the Event System sends that event to this object (see below), return ctx |
 | ctx.hovered / ctx.selected | Object under the pointer / the selected object (-1 for none); needs an Event System |
 | ctx.select | Set an object id to select it, -1 to select nothing |

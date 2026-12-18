@@ -2708,6 +2708,7 @@ fn render(ui: &mut egui::Ui, tree: &Ui, key: &PanelKey, events: &mut Vec<Event>,
             open,
             menu,
             children,
+            enabled,
         } => crate::wasm_widgets::component(
             ui,
             key,
@@ -2716,6 +2717,7 @@ fn render(ui: &mut egui::Ui, tree: &Ui, key: &PanelKey, events: &mut Vec<Event>,
             icon,
             *open,
             menu,
+            enabled.as_ref(),
             events,
             |ui, events| {
                 for child in children.iter().take(MAX_CHILDREN) {
@@ -3640,7 +3642,7 @@ mod tests {
             text[start..start + text[start..].find('"').unwrap()].to_owned()
         };
         let session = engine.services().get::<ProjectSession>().unwrap();
-        let script = session.project().scripts[&wheel].clone();
+        let script = session.project().scripts_of(wheel)[0].path.clone();
         let original = axiom_project::Project::read_script(&root, &script).unwrap();
         let edited = original.replace("45.0", "90.0");
         assert_ne!(edited, original);

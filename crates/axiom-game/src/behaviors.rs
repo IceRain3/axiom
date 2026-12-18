@@ -13,14 +13,26 @@ use rhai::{
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-pub const MAX_SCRIPTS: usize = 64;
+/// Most script components in a scene (several may sit on one object).
+pub const MAX_SCRIPTS: usize = 256;
+/// Most script components on one object.
+pub const MAX_SCRIPTS_PER_OBJECT: usize = 32;
 pub const MAX_SOURCE_BYTES: usize = 32 * 1024;
 
-#[derive(Clone, Debug)]
+/// A script component: the script on an object, its place among the
+/// object's scripts, whether it is enabled and its public field values.
+#[derive(Clone, Debug, Default)]
 pub struct ScriptSource {
     pub node: u32,
     pub path: String,
     pub source: String,
+    /// Position among the object's script components.
+    pub slot: usize,
+    /// Unity's unchecked component: loaded and awake, but its lifecycle
+    /// functions are not called until `ctx.enabled` turns it on.
+    pub disabled: bool,
+    /// Public field values set on this object (see [`crate::script_fields`]).
+    pub fields: serde_json::Map<String, serde_json::Value>,
 }
 
 #[derive(Clone)]
@@ -145,16 +157,48 @@ fn engine_with(sink: Option<LogSink>) -> Engine {
             .map(|p| p.iter().copied().map(Dynamic::from).collect())
             .unwrap_or_default()
     });
+    crate::script_fields::register(&mut engine);
     engine
 }
 
-/// Optional script functions besides `update(ctx)`.
+/// Lifecycle functions a script has (each optional, like Unity's
+/// MonoBehaviour messages).
 #[derive(Clone, Copy, Default)]
 struct Hooks {
+    awake: bool,
+    on_enable: bool,
+    on_disable: bool,
+    on_destroy: bool,
     start: bool,
-    enter: bool,
-    exit: bool,
+    fixed_update: bool,
+    update: bool,
+    late_update: bool,
 }
+
+/// Lifecycle functions called with (ctx), in the order a tick runs them.
+pub const LIFECYCLE: [&str; 8] = [
+    "awake",
+    "on_enable",
+    "start",
+    "fixed_update",
+    "update",
+    "late_update",
+    "on_disable",
+    "on_destroy",
+];
+
+/// Contact functions called with (ctx, other object id).
+const CONTACT_HOOKS: [&str; 9] = [
+    "on_enter",
+    "on_stay",
+    "on_exit",
+    "on_trigger_enter",
+    "on_trigger_stay",
+    "on_trigger_exit",
+    "on_collision_enter",
+    "on_collision_stay",
+    "on_collision_exit",
+];
 
 /// A script function called for an event: an `on_<event>(ctx, event)`
 /// hook or an Event Trigger's `function(ctx, event)`.
@@ -300,30 +344,66 @@ fn handlers(ast: &AST) -> std::collections::BTreeSet<String> {
         .collect()
 }
 
-fn compile(engine: &Engine, source: &str) -> Result<(AST, Hooks)> {
+struct Compiled {
+    ast: AST,
+    hooks: Hooks,
+    fields: Vec<crate::script_fields::FieldSpec>,
+    order: i32,
+}
+
+fn compile(engine: &Engine, source: &str) -> Result<Compiled> {
     if source.len() > MAX_SOURCE_BYTES {
         return Err(Error("script exceeds source byte limit".into()));
     }
     let mut ast = engine
         .compile(source)
         .map_err(|error| Error(error.to_string()))?;
-    let has_update = ast
-        .iter_functions()
-        .any(|f| f.name == "update" && f.params.len() == 1);
     let has = |name: &str, params: usize| {
         ast.iter_functions()
             .any(|f| f.name == name && f.params.len() == params)
     };
     let hooks = Hooks {
+        awake: has("awake", 1),
+        on_enable: has("on_enable", 1),
+        on_disable: has("on_disable", 1),
+        on_destroy: has("on_destroy", 1),
         start: has("start", 1),
-        enter: has("on_enter", 2),
-        exit: has("on_exit", 2),
+        fixed_update: has("fixed_update", 1),
+        update: has("update", 1),
+        late_update: has("late_update", 1),
     };
-    if !has_update {
-        return Err(Error("script requires fn update(ctx) returning ctx".into()));
-    }
+    // Top-level statements never run (no side effects at load).
     ast.clear_statements();
-    Ok((ast, hooks))
+    let (fields, order) = crate::script_fields::read_info(engine, &ast, source)?;
+    Ok(Compiled {
+        ast,
+        hooks,
+        fields,
+        order,
+    })
+}
+
+/// What a script declares (public fields, execution order) and which
+/// lifecycle functions and handlers it has; fails like loading would.
+pub fn script_info(source: &str) -> Result<crate::script_fields::ScriptInfo> {
+    let compiled = compile(&engine(), source)?;
+    let functions = LIFECYCLE
+        .iter()
+        .chain(&CONTACT_HOOKS)
+        .filter(|name| {
+            compiled
+                .ast
+                .iter_functions()
+                .any(|function| function.name == **name)
+        })
+        .map(|name| (*name).to_owned())
+        .collect();
+    Ok(crate::script_fields::ScriptInfo {
+        fields: compiled.fields,
+        order: compiled.order,
+        functions,
+        handlers: handlers(&compiled.ast).into_iter().collect(),
+    })
 }
 
 /// `ctx.destination` as a request: `[x, y, z]`, an object id or `()`.
@@ -358,21 +438,92 @@ pub fn validate_source(source: &str) -> Result<()> {
 
 pub(crate) struct Instance {
     pub(crate) node: u32,
+    pub(crate) slot: usize,
     path: String,
     ast: AST,
     hooks: Hooks,
     /// Functions taking (ctx, event).
     handlers: std::collections::BTreeSet<String>,
+    /// Execution order (lower first).
+    order: i32,
+    authored_enabled: bool,
+    pub(crate) enabled: bool,
+    /// Lifecycle progress: `awake`, `on_enable` (active) and `start` done.
+    awake: bool,
+    active: bool,
     started: bool,
+    destroyed: bool,
+    authored_fields: Map,
+    pub(crate) fields: Map,
+    pub(crate) state: Map,
+}
+
+/// Where a scripted object is: scripts of one object share it.
+#[derive(Clone, Copy)]
+struct Pose {
     authored: Mat4,
     pose: Mat4,
     yaw: f32,
-    pub(crate) state: Map,
+}
+
+/// The phases of a tick, run for every script in execution order before
+/// the next phase starts (like Unity's Awake → OnEnable → Start →
+/// FixedUpdate → OnTrigger/OnCollision → events → Update → LateUpdate).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Phase {
+    Awake,
+    Enable,
+    Start,
+    Contacts,
+    Fixed,
+    Handlers,
+    Update,
+    Late,
+}
+
+const PHASES: [Phase; 8] = [
+    Phase::Awake,
+    Phase::Enable,
+    Phase::Start,
+    Phase::Contacts,
+    Phase::Fixed,
+    Phase::Handlers,
+    Phase::Update,
+    Phase::Late,
+];
+
+/// Contacts of one object this tick: other object ids, and whether the
+/// pair involves a trigger.
+#[derive(Default, Clone)]
+struct ObjectContacts {
+    touching: Array,
+    entered: Vec<(INT, bool)>,
+    stayed: Vec<(INT, bool)>,
+    exited: Vec<(INT, bool)>,
+}
+
+/// Everything a tick's script runs share.
+struct StepEnv<'a, 'w> {
+    world: &'w mut World,
+    objects: &'a [Object],
+    input: Vec2,
+    actions: Option<&'a axiom_input::InputState>,
+    events: ScriptEvents<'a>,
+    values: Map,
+    pressed: Map,
+    released: Map,
+    positions: Positions,
+    tick: u64,
+    contacts: BTreeMap<u32, ObjectContacts>,
 }
 
 pub(crate) struct Behaviors {
     engine: Engine,
     pub(crate) instances: Vec<Instance>,
+    poses: BTreeMap<u32, Pose>,
+    /// Objects destroyed this phase (`ctx.destroy`), despawned after their
+    /// scripts' `on_disable` and `on_destroy`.
+    destroying: Vec<u32>,
     shared: Map,
     log: LogSink,
     sounds: std::sync::Mutex<std::collections::VecDeque<SoundRequest>>,
@@ -411,34 +562,60 @@ impl Behaviors {
         }
         let log = LogSink::default();
         let engine = engine_with(Some(log.clone()));
-        let mut instances = Vec::new();
+        let mut instances: Vec<Instance> = Vec::new();
+        let mut poses = BTreeMap::new();
         for source in sources {
             if instances
                 .iter()
-                .any(|instance: &Instance| instance.node == source.node)
+                .any(|instance| instance.node == source.node && instance.slot == source.slot)
             {
-                return Err(Error("one script per node".into()));
+                return Err(Error("two scripts in one slot".into()));
+            }
+            if instances
+                .iter()
+                .filter(|instance| instance.node == source.node)
+                .count()
+                >= MAX_SCRIPTS_PER_OBJECT
+            {
+                return Err(Error(format!(
+                    "at most {MAX_SCRIPTS_PER_OBJECT} scripts on one object"
+                )));
             }
             let authored = scene.world_matrix(source.node)?;
-            let (ast, hooks) = compile(&engine, &source.source)
-                .map_err(|error| Error(format!("{}: {error}", source.path)))?;
-            instances.push(Instance {
-                node: source.node,
-                path: source.path.clone(),
-                handlers: handlers(&ast),
-                ast,
-                hooks,
-                started: false,
+            poses.entry(source.node).or_insert(Pose {
                 authored,
                 pose: authored,
                 yaw: 0.0,
+            });
+            let compiled = compile(&engine, &source.source)
+                .map_err(|error| Error(format!("{}: {error}", source.path)))?;
+            let fields = crate::script_fields::field_map(&compiled.fields, &source.fields);
+            instances.push(Instance {
+                node: source.node,
+                slot: source.slot,
+                path: source.path.clone(),
+                handlers: handlers(&compiled.ast),
+                ast: compiled.ast,
+                hooks: compiled.hooks,
+                order: compiled.order,
+                authored_enabled: !source.disabled,
+                enabled: !source.disabled,
+                awake: false,
+                active: false,
+                started: false,
+                destroyed: false,
+                authored_fields: fields.clone(),
+                fields,
                 state: Map::new(),
             });
         }
-        instances.sort_by_key(|instance| instance.node);
+        // Execution order, then hierarchy id and component order.
+        instances.sort_by_key(|instance| (instance.order, instance.node, instance.slot));
         Ok(Self {
             engine,
             instances,
+            poses,
+            destroying: Vec::new(),
             shared: Map::new(),
             log,
             sounds: Default::default(),
@@ -467,7 +644,7 @@ impl Behaviors {
         std::mem::take(&mut self.join_requests)
     }
 
-    /// Whether the script on `node` has `function(ctx, event)`.
+    /// Whether a script on `node` has `function(ctx, event)`.
     pub(crate) fn has_handler(&self, node: u32, function: &str) -> bool {
         self.instances
             .iter()
@@ -503,15 +680,11 @@ impl Behaviors {
     /// Place the script's object where something else (a NavMesh Agent)
     /// moved it, so `ctx.x`, `ctx.y`, `ctx.z` and `ctx.yaw` read it.
     pub(crate) fn sync_pose(&mut self, node: u32, matrix: Mat4) {
-        if let Some(instance) = self
-            .instances
-            .iter_mut()
-            .find(|instance| instance.node == node)
-        {
-            instance.pose = matrix;
+        if let Some(pose) = self.poses.get_mut(&node) {
+            pose.pose = matrix;
             let forward = matrix.z_axis.truncate();
             if forward.x.abs() + forward.z.abs() > 1e-6 {
-                instance.yaw = forward.x.atan2(forward.z).to_degrees().rem_euclid(360.0);
+                pose.yaw = forward.x.atan2(forward.z).to_degrees().rem_euclid(360.0);
             }
         }
     }
@@ -566,10 +739,7 @@ fn request_sound(
 
 impl Behaviors {
     pub(crate) fn matrix(&self, node: u32) -> Option<Mat4> {
-        self.instances
-            .iter()
-            .find(|instance| instance.node == node)
-            .map(|instance| instance.pose)
+        self.poses.get(&node).map(|pose| pose.pose)
     }
 
     pub(crate) fn status(&self) -> Option<String> {
@@ -594,10 +764,18 @@ impl Behaviors {
         if let Ok(mut sounds) = self.sounds.lock() {
             sounds.clear();
         }
+        self.destroying.clear();
+        for pose in self.poses.values_mut() {
+            pose.pose = pose.authored;
+            pose.yaw = 0.0;
+        }
         for instance in &mut self.instances {
+            instance.awake = false;
+            instance.active = false;
             instance.started = false;
-            instance.pose = instance.authored;
-            instance.yaw = 0.0;
+            instance.destroyed = false;
+            instance.enabled = instance.authored_enabled;
+            instance.fields = instance.authored_fields.clone();
             instance.state.clear();
         }
     }
@@ -611,16 +789,6 @@ impl Behaviors {
         actions: Option<&axiom_input::InputState>,
         events: ScriptEvents<'_>,
     ) -> Result<()> {
-        let ScriptEvents {
-            calls,
-            status,
-            players,
-            ui,
-            navigation,
-            physics,
-            media,
-            widgets,
-        } = events;
         self.destinations.clear();
         // Action values and this tick's press/release edges, shared by
         // every script.
@@ -671,598 +839,804 @@ impl Behaviors {
             self.contacts.clear();
         }
         self.contacts.sample(world)?;
-        let node_of = |entity: u32| {
-            objects
-                .iter()
-                .find(|object| object.entity == entity)
-                .map(|object| object.node as INT)
-        };
-        for instance in &mut self.instances {
-            self.log.set_current(&instance.path);
-            let Some(object) = objects.iter().find(|object| object.node == instance.node) else {
-                return Err(Error("missing scripted object".into()));
+        // This tick's contacts by object entity.
+        let mut contacts: BTreeMap<u32, ObjectContacts> = BTreeMap::new();
+        {
+            let bodies = world.components().column::<Body3d>(BODY_COMPONENT)?;
+            let node_of = |entity: u32| {
+                objects
+                    .iter()
+                    .find(|object| object.entity == entity)
+                    .map(|object| object.node as INT)
             };
-            if world.get(object.entity).is_err() {
-                continue;
-            }
-            let body = world
-                .components()
-                .column::<Body3d>(BODY_COMPONENT)?
-                .get(object.entity)
-                .cloned();
-            let position = body
-                .as_ref()
-                .map_or(instance.pose.w_axis.truncate().to_array(), |body| {
-                    body.position
-                });
-            let velocity = body.as_ref().map_or([0.0; 3], |body| body.velocity);
-            let (mut touching, mut entered, mut exited) =
-                (Array::new(), Array::new(), Array::new());
-            let entity = object.entity;
             for event in self.contacts.events() {
-                if !event.pair.contains(entity) {
-                    continue;
-                }
-                let other = if event.pair.a == entity {
-                    event.pair.b
-                } else {
-                    event.pair.a
-                };
-                let Some(other) = node_of(other) else {
-                    continue;
-                };
-                match event.phase {
-                    ContactPhase::Begin => {
-                        entered.push(Dynamic::from(other));
-                        touching.push(Dynamic::from(other));
+                let (a, b) = (event.pair.a, event.pair.b);
+                let trigger = [a, b]
+                    .iter()
+                    .any(|entity| bodies.get(*entity).is_some_and(|body| body.trigger));
+                for (own, other) in [(a, b), (b, a)] {
+                    let Some(other) = node_of(other) else {
+                        continue;
+                    };
+                    let lists = contacts.entry(own).or_default();
+                    match event.phase {
+                        ContactPhase::Begin => {
+                            lists.entered.push((other, trigger));
+                            lists.touching.push(Dynamic::from(other));
+                        }
+                        ContactPhase::Stay => {
+                            lists.stayed.push((other, trigger));
+                            lists.touching.push(Dynamic::from(other));
+                        }
+                        ContactPhase::End => lists.exited.push((other, trigger)),
                     }
-                    ContactPhase::Stay => touching.push(Dynamic::from(other)),
-                    ContactPhase::End => exited.push(Dynamic::from(other)),
                 }
             }
-            let mut ctx = Map::new();
-            for (name, value) in [
-                ("x", position[0]),
-                ("y", position[1]),
-                ("z", position[2]),
-                ("vx", velocity[0]),
-                ("vy", velocity[1]),
-                ("vz", velocity[2]),
-                ("yaw", instance.yaw),
-                ("dt", super::FIXED_DT as f32),
-                ("time", tick as f32 * super::FIXED_DT as f32),
-                ("input_x", input.x),
-                ("input_z", input.y),
-            ] {
-                ctx.insert(name.into(), Dynamic::from(value));
-            }
-            ctx.insert("id".into(), Dynamic::from(instance.node as INT));
-            ctx.insert("has_body".into(), Dynamic::from(body.is_some()));
-            ctx.insert(
-                "dynamic".into(),
-                Dynamic::from(body.as_ref().is_some_and(|body| body.inverse_mass > 0.0)),
-            );
-            ctx.insert("destroy".into(), Dynamic::from(false));
-            ctx.insert("play_sound".into(), Dynamic::from(false));
-            ctx.insert("stop_sound".into(), Dynamic::from(false));
-            ctx.insert("play_particles".into(), Dynamic::from(false));
-            ctx.insert("stop_particles".into(), Dynamic::from(false));
-            ctx.insert("emit_particles".into(), Dynamic::from(0 as INT));
-            ctx.insert(
-                "play_animation".into(),
-                Dynamic::from(ImmutableString::new()),
-            );
-            ctx.insert("stop_animation".into(), Dynamic::from(false));
-            ctx.insert("nodes".into(), Dynamic::from(positions.clone()));
-            ctx.insert("state".into(), Dynamic::from(instance.state.clone()));
-            ctx.insert("globals".into(), Dynamic::from(self.shared.clone()));
-            ctx.insert("touching".into(), Dynamic::from(touching));
-            // A Player Input object reads its own device.
-            let player = players.and_then(|players| players.player(instance.node));
-            if let (Some(players), Some(actions)) = (players.filter(|_| player.is_some()), actions)
-            {
-                let state = players.input_for(instance.node, actions).flatten();
-                let (own_values, own_pressed, own_released) = action_maps(state, actions);
-                ctx.insert("input".into(), Dynamic::from(own_values));
-                ctx.insert("pressed".into(), Dynamic::from(own_pressed));
-                ctx.insert("released".into(), Dynamic::from(own_released));
-            } else {
-                ctx.insert("input".into(), Dynamic::from(values.clone()));
-                ctx.insert("pressed".into(), Dynamic::from(pressed.clone()));
-                ctx.insert("released".into(), Dynamic::from(released.clone()));
-            }
-            ctx.insert(
-                "player".into(),
-                Dynamic::from(
-                    player
-                        .and_then(|player| player.index)
-                        .map_or(-1, |index| index as INT),
-                ),
-            );
-            ctx.insert(
-                "joined".into(),
-                Dynamic::from(player.is_some_and(|player| player.joined())),
-            );
-            ctx.insert(
-                "device".into(),
-                Dynamic::from(ImmutableString::from(
-                    player
-                        .map(|player| player.device_name())
-                        .unwrap_or_default(),
-                )),
-            );
-            ctx.insert("join_player".into(), Dynamic::from(-1 as INT));
-            if let Some(ui) = ui {
-                let array = |values: &[f32]| {
-                    Dynamic::from(values.iter().map(|v| Dynamic::from(*v)).collect::<Array>())
-                };
-                ctx.insert("screen".into(), array(&ui.screen));
-                if let Some(rect) = ui.rects.get(&instance.node) {
-                    // Screen pixels for screen-space canvases, canvas units
-                    // (lower left, size) for world-space ones.
-                    let bounds = rect.screen_bounds().unwrap_or_else(|| {
-                        let [x, y] = rect.corners[0];
-                        [x, y, rect.size[0], rect.size[1]]
-                    });
-                    ctx.insert("rect".into(), array(&bounds));
+        }
+        let mut env = StepEnv {
+            world,
+            objects,
+            input,
+            actions,
+            events,
+            values,
+            pressed,
+            released,
+            positions,
+            tick,
+            contacts,
+        };
+        // Each phase runs for every script, in execution order, before the
+        // next one starts.
+        for phase in PHASES {
+            for index in 0..self.instances.len() {
+                let node = self.instances[index].node;
+                let alive = env
+                    .objects
+                    .iter()
+                    .find(|object| object.node == node)
+                    .is_some_and(|object| env.world.get(object.entity).is_ok());
+                if !alive {
+                    continue;
+                }
+                let calls = self.phase_calls(index, phase, &env);
+                if !calls.is_empty() {
+                    self.run(index, &calls, &mut env)?;
                 }
             }
-            // The agent on this object: where it goes and how far it is.
-            let agent = navigation.and_then(|navigation| navigation.status(instance.node));
-            let destination_in = agent.map(|status| match status.destination {
-                Some(point) => Dynamic::from(
-                    point
-                        .to_array()
-                        .iter()
-                        .map(|v| Dynamic::from(*v as FLOAT))
-                        .collect::<Array>(),
-                ),
-                None => Dynamic::UNIT,
-            });
-            if let (Some(status), Some(destination)) = (agent, &destination_in) {
-                ctx.insert("destination".into(), destination.clone());
-                ctx.insert(
-                    "remaining_distance".into(),
-                    Dynamic::from(status.remaining_distance as FLOAT),
-                );
-                ctx.insert("has_path".into(), Dynamic::from(status.has_path));
-                ctx.insert("on_link".into(), Dynamic::from(status.on_link));
-                ctx.insert("on_navmesh".into(), Dynamic::from(status.on_navmesh));
-                ctx.insert(
-                    "agent_speed".into(),
-                    Dynamic::from(status.velocity.length() as FLOAT),
-                );
+            self.finish_destroyed(&mut env)?;
+        }
+        Ok(())
+    }
+
+    /// The functions `phase` calls on script `index`, updating its
+    /// lifecycle progress.
+    fn phase_calls(
+        &mut self,
+        index: usize,
+        phase: Phase,
+        env: &StepEnv<'_, '_>,
+    ) -> Vec<(String, Option<Dynamic>)> {
+        let instance = &mut self.instances[index];
+        let mut calls = Vec::new();
+        if instance.destroyed {
+            return calls;
+        }
+        let hooks = instance.hooks;
+        let running = instance.enabled && instance.active;
+        let mut call = |wanted: bool, name: &str| {
+            if wanted {
+                calls.push((name.to_owned(), None));
             }
-            for key in ["move", "simple_move", "add_force", "add_torque"] {
-                ctx.insert(key.into(), Dynamic::UNIT);
+        };
+        match phase {
+            Phase::Awake => {
+                if !instance.awake {
+                    instance.awake = true;
+                    call(hooks.awake, "awake");
+                }
             }
-            let physics_in = physics.and_then(|physics| physics.status(instance.node));
-            if let Some(status) = physics_in {
-                if status.controller {
-                    ctx.insert("is_grounded".into(), Dynamic::from(status.grounded));
-                    ctx.insert(
-                        "controller_velocity".into(),
-                        Dynamic::from(
-                            status
-                                .velocity
-                                .to_array()
-                                .iter()
-                                .map(|v| Dynamic::from(*v as FLOAT))
-                                .collect::<Array>(),
+            Phase::Enable => {
+                if instance.enabled && !instance.active {
+                    instance.active = true;
+                    call(hooks.on_enable, "on_enable");
+                } else if !instance.enabled && instance.active {
+                    instance.active = false;
+                    call(hooks.on_disable, "on_disable");
+                }
+            }
+            Phase::Start => {
+                if running && !instance.started {
+                    instance.started = true;
+                    call(hooks.start, "start");
+                }
+            }
+            Phase::Fixed => call(running && hooks.fixed_update, "fixed_update"),
+            Phase::Update => call(running && hooks.update, "update"),
+            Phase::Late => call(running && hooks.late_update, "late_update"),
+            Phase::Contacts if running => {
+                let entity = env
+                    .objects
+                    .iter()
+                    .find(|object| object.node == instance.node)
+                    .map(|object| object.entity);
+                if let Some(lists) = entity.and_then(|entity| env.contacts.get(&entity)) {
+                    for (list, plain, trigger, collision) in [
+                        (
+                            &lists.entered,
+                            "on_enter",
+                            "on_trigger_enter",
+                            "on_collision_enter",
                         ),
-                    );
-                }
-                if status.wheel {
-                    ctx.insert("rpm".into(), Dynamic::from(status.rpm as FLOAT));
-                    ctx.insert(
-                        "wheel_grounded".into(),
-                        Dynamic::from(status.wheel_grounded),
-                    );
-                }
-                ctx.insert(
-                    "motor_torque".into(),
-                    Dynamic::from(status.motor_torque as FLOAT),
-                );
-                ctx.insert(
-                    "brake_torque".into(),
-                    Dynamic::from(status.brake_torque as FLOAT),
-                );
-                ctx.insert(
-                    "steer_angle".into(),
-                    Dynamic::from(status.steer_angle as FLOAT),
-                );
-            }
-            let video_in = media.and_then(|media| media.video(instance.node));
-            let director_in = media.and_then(|media| media.director(instance.node));
-            let document_in = media.is_some_and(|media| media.document(instance.node).is_some());
-            for (clock, prefix) in [(video_in, "video"), (director_in, "timeline")] {
-                if let Some(clock) = clock {
-                    ctx.insert(
-                        format!("{prefix}_time").into(),
-                        Dynamic::from(clock.time as FLOAT),
-                    );
-                    ctx.insert(
-                        format!("{prefix}_length").into(),
-                        Dynamic::from(clock.length as FLOAT),
-                    );
-                    ctx.insert(
-                        format!("{prefix}_playing").into(),
-                        Dynamic::from(clock.playing),
-                    );
-                    for action in ["play", "pause", "stop"] {
-                        ctx.insert(format!("{action}_{prefix}").into(), Dynamic::from(false));
+                        (
+                            &lists.stayed,
+                            "on_stay",
+                            "on_trigger_stay",
+                            "on_collision_stay",
+                        ),
+                        (
+                            &lists.exited,
+                            "on_exit",
+                            "on_trigger_exit",
+                            "on_collision_exit",
+                        ),
+                    ] {
+                        for &(other, is_trigger) in list {
+                            let typed = if is_trigger { trigger } else { collision };
+                            for name in [plain, typed] {
+                                if instance.handlers.contains(name) {
+                                    calls.push((name.to_owned(), Some(Dynamic::from(other))));
+                                }
+                            }
+                        }
                     }
                 }
             }
-            // UI: a Text's text and a control's value, writable.
-            let text_in = widgets
-                .filter(|(ui, _)| ui.texts.contains_key(&instance.node))
-                .and_then(|(ui, runtime)| runtime.text_of(ui, instance.node));
-            if let Some(text) = &text_in {
+            Phase::Handlers if running => {
+                for event in env
+                    .events
+                    .calls
+                    .iter()
+                    .filter(|event| event.node == instance.node)
+                {
+                    if instance.handlers.contains(&event.function) {
+                        calls.push((event.function.clone(), Some(argument(&event.argument))));
+                    }
+                }
+            }
+            Phase::Contacts | Phase::Handlers => {}
+        }
+        calls
+    }
+
+    /// Objects destroyed by scripts: their scripts get `on_disable` and
+    /// `on_destroy`, then the objects leave the world.
+    fn finish_destroyed(&mut self, env: &mut StepEnv<'_, '_>) -> Result<()> {
+        for _ in 0..64 {
+            let nodes = std::mem::take(&mut self.destroying);
+            if nodes.is_empty() {
+                return Ok(());
+            }
+            for node in nodes {
+                for index in 0..self.instances.len() {
+                    let instance = &mut self.instances[index];
+                    if instance.node != node || instance.destroyed {
+                        continue;
+                    }
+                    instance.destroyed = true;
+                    let mut calls = Vec::new();
+                    if instance.active && instance.hooks.on_disable {
+                        calls.push(("on_disable".to_owned(), None));
+                    }
+                    if instance.awake && instance.hooks.on_destroy {
+                        calls.push(("on_destroy".to_owned(), None));
+                    }
+                    instance.active = false;
+                    if !calls.is_empty() {
+                        self.run(index, &calls, env)?;
+                    }
+                }
+                if let Some(object) = env.objects.iter().find(|object| object.node == node) {
+                    if env.world.get(object.entity).is_ok() {
+                        env.world.despawn(object.entity)?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Run `calls` on script `index` with one ctx: build it from the
+    /// object's state, call each function in turn (each returns ctx), then
+    /// apply what the script changed.
+    fn run(
+        &mut self,
+        index: usize,
+        calls: &[(String, Option<Dynamic>)],
+        env: &mut StepEnv<'_, '_>,
+    ) -> Result<()> {
+        let StepEnv {
+            world,
+            objects,
+            input,
+            actions,
+            events,
+            values,
+            pressed,
+            released,
+            positions,
+            tick,
+            contacts,
+        } = env;
+        let (input, actions, tick) = (*input, *actions, *tick);
+        let ScriptEvents {
+            players,
+            ui,
+            navigation,
+            physics,
+            media,
+            widgets,
+            status,
+            ..
+        } = *events;
+        let world: &mut World = world;
+        let objects: &[Object] = objects;
+        let instance = &mut self.instances[index];
+        let pose = self
+            .poses
+            .get(&instance.node)
+            .copied()
+            .ok_or_else(|| Error("missing scripted object pose".into()))?;
+        self.log.set_current(&instance.path);
+        let Some(object) = objects.iter().find(|object| object.node == instance.node) else {
+            return Err(Error("missing scripted object".into()));
+        };
+        if world.get(object.entity).is_err() {
+            return Ok(());
+        }
+        let body = world
+            .components()
+            .column::<Body3d>(BODY_COMPONENT)?
+            .get(object.entity)
+            .cloned();
+        let position = body
+            .as_ref()
+            .map_or(pose.pose.w_axis.truncate().to_array(), |body| body.position);
+        let velocity = body.as_ref().map_or([0.0; 3], |body| body.velocity);
+        let lists = contacts.get(&object.entity).cloned().unwrap_or_default();
+        let touching = lists.touching;
+        let ids = |list: &[(INT, bool)]| -> Array {
+            list.iter()
+                .map(|(other, _)| Dynamic::from(*other))
+                .collect()
+        };
+        let (entered, exited) = (ids(&lists.entered), ids(&lists.exited));
+        let mut ctx = Map::new();
+        for (name, value) in [
+            ("x", position[0]),
+            ("y", position[1]),
+            ("z", position[2]),
+            ("vx", velocity[0]),
+            ("vy", velocity[1]),
+            ("vz", velocity[2]),
+            ("yaw", pose.yaw),
+            ("dt", super::FIXED_DT as f32),
+            ("time", tick as f32 * super::FIXED_DT as f32),
+            ("input_x", input.x),
+            ("input_z", input.y),
+        ] {
+            ctx.insert(name.into(), Dynamic::from(value));
+        }
+        ctx.insert("id".into(), Dynamic::from(instance.node as INT));
+        ctx.insert("has_body".into(), Dynamic::from(body.is_some()));
+        ctx.insert(
+            "dynamic".into(),
+            Dynamic::from(body.as_ref().is_some_and(|body| body.inverse_mass > 0.0)),
+        );
+        ctx.insert("destroy".into(), Dynamic::from(false));
+        ctx.insert("play_sound".into(), Dynamic::from(false));
+        ctx.insert("stop_sound".into(), Dynamic::from(false));
+        ctx.insert("play_particles".into(), Dynamic::from(false));
+        ctx.insert("stop_particles".into(), Dynamic::from(false));
+        ctx.insert("emit_particles".into(), Dynamic::from(0 as INT));
+        ctx.insert(
+            "play_animation".into(),
+            Dynamic::from(ImmutableString::new()),
+        );
+        ctx.insert("stop_animation".into(), Dynamic::from(false));
+        ctx.insert("nodes".into(), Dynamic::from(positions.clone()));
+        ctx.insert("state".into(), Dynamic::from(instance.state.clone()));
+        ctx.insert("fields".into(), Dynamic::from(instance.fields.clone()));
+        ctx.insert("enabled".into(), Dynamic::from(instance.enabled));
+        ctx.insert("slot".into(), Dynamic::from(instance.slot as INT));
+        ctx.insert("globals".into(), Dynamic::from(self.shared.clone()));
+        ctx.insert("touching".into(), Dynamic::from(touching));
+        // A Player Input object reads its own device.
+        let player = players.and_then(|players| players.player(instance.node));
+        if let (Some(players), Some(actions)) = (players.filter(|_| player.is_some()), actions) {
+            let state = players.input_for(instance.node, actions).flatten();
+            let (own_values, own_pressed, own_released) = action_maps(state, actions);
+            ctx.insert("input".into(), Dynamic::from(own_values));
+            ctx.insert("pressed".into(), Dynamic::from(own_pressed));
+            ctx.insert("released".into(), Dynamic::from(own_released));
+        } else {
+            ctx.insert("input".into(), Dynamic::from(values.clone()));
+            ctx.insert("pressed".into(), Dynamic::from(pressed.clone()));
+            ctx.insert("released".into(), Dynamic::from(released.clone()));
+        }
+        ctx.insert(
+            "player".into(),
+            Dynamic::from(
+                player
+                    .and_then(|player| player.index)
+                    .map_or(-1, |index| index as INT),
+            ),
+        );
+        ctx.insert(
+            "joined".into(),
+            Dynamic::from(player.is_some_and(|player| player.joined())),
+        );
+        ctx.insert(
+            "device".into(),
+            Dynamic::from(ImmutableString::from(
+                player
+                    .map(|player| player.device_name())
+                    .unwrap_or_default(),
+            )),
+        );
+        ctx.insert("join_player".into(), Dynamic::from(-1 as INT));
+        if let Some(ui) = ui {
+            let array = |values: &[f32]| {
+                Dynamic::from(values.iter().map(|v| Dynamic::from(*v)).collect::<Array>())
+            };
+            ctx.insert("screen".into(), array(&ui.screen));
+            if let Some(rect) = ui.rects.get(&instance.node) {
+                // Screen pixels for screen-space canvases, canvas units
+                // (lower left, size) for world-space ones.
+                let bounds = rect.screen_bounds().unwrap_or_else(|| {
+                    let [x, y] = rect.corners[0];
+                    [x, y, rect.size[0], rect.size[1]]
+                });
+                ctx.insert("rect".into(), array(&bounds));
+            }
+        }
+        // The agent on this object: where it goes and how far it is.
+        let agent = navigation.and_then(|navigation| navigation.status(instance.node));
+        let destination_in = agent.map(|status| match status.destination {
+            Some(point) => Dynamic::from(
+                point
+                    .to_array()
+                    .iter()
+                    .map(|v| Dynamic::from(*v as FLOAT))
+                    .collect::<Array>(),
+            ),
+            None => Dynamic::UNIT,
+        });
+        if let (Some(status), Some(destination)) = (agent, &destination_in) {
+            ctx.insert("destination".into(), destination.clone());
+            ctx.insert(
+                "remaining_distance".into(),
+                Dynamic::from(status.remaining_distance as FLOAT),
+            );
+            ctx.insert("has_path".into(), Dynamic::from(status.has_path));
+            ctx.insert("on_link".into(), Dynamic::from(status.on_link));
+            ctx.insert("on_navmesh".into(), Dynamic::from(status.on_navmesh));
+            ctx.insert(
+                "agent_speed".into(),
+                Dynamic::from(status.velocity.length() as FLOAT),
+            );
+        }
+        for key in ["move", "simple_move", "add_force", "add_torque"] {
+            ctx.insert(key.into(), Dynamic::UNIT);
+        }
+        let physics_in = physics.and_then(|physics| physics.status(instance.node));
+        if let Some(status) = physics_in {
+            if status.controller {
+                ctx.insert("is_grounded".into(), Dynamic::from(status.grounded));
                 ctx.insert(
-                    "text".into(),
-                    Dynamic::from(ImmutableString::from(text.as_str())),
+                    "controller_velocity".into(),
+                    Dynamic::from(
+                        status
+                            .velocity
+                            .to_array()
+                            .iter()
+                            .map(|v| Dynamic::from(*v as FLOAT))
+                            .collect::<Array>(),
+                    ),
                 );
             }
-            let value_in = widgets.and_then(|(ui, runtime)| runtime.value(ui, instance.node));
-            if let Some(value) = &value_in {
-                use crate::ui_widgets::WidgetValue;
-                let dynamic = match value {
-                    WidgetValue::Flag(on) => Dynamic::from(*on),
-                    WidgetValue::Number(number) => Dynamic::from(*number as FLOAT),
-                    WidgetValue::Text(text) => Dynamic::from(ImmutableString::from(text.as_str())),
-                    WidgetValue::None => Dynamic::UNIT,
-                };
-                ctx.insert("value".into(), dynamic);
+            if status.wheel {
+                ctx.insert("rpm".into(), Dynamic::from(status.rpm as FLOAT));
+                ctx.insert(
+                    "wheel_grounded".into(),
+                    Dynamic::from(status.wheel_grounded),
+                );
             }
-            if document_in {
-                ctx.insert("ui_text".into(), Dynamic::from(Map::new()));
-                ctx.insert("ui_show".into(), Dynamic::from(Map::new()));
-                ctx.insert("ui_value".into(), Dynamic::from(Map::new()));
-            }
-            ctx.insert("entered".into(), Dynamic::from(entered.clone()));
-            ctx.insert("exited".into(), Dynamic::from(exited.clone()));
-            let id = |node: Option<u32>| Dynamic::from(node.map_or(-1, |node| node as INT));
-            ctx.insert("hovered".into(), id(status.hovered));
-            ctx.insert("selected".into(), id(status.selected));
-            ctx.insert("select".into(), Dynamic::from(-2 as INT));
-            if !instance.started && instance.hooks.start {
-                ctx = call(&self.engine, instance, "start", (ctx,))?;
-            }
-            if instance.hooks.enter {
-                for other in entered {
-                    ctx = call(&self.engine, instance, "on_enter", (ctx, other))?;
+            ctx.insert(
+                "motor_torque".into(),
+                Dynamic::from(status.motor_torque as FLOAT),
+            );
+            ctx.insert(
+                "brake_torque".into(),
+                Dynamic::from(status.brake_torque as FLOAT),
+            );
+            ctx.insert(
+                "steer_angle".into(),
+                Dynamic::from(status.steer_angle as FLOAT),
+            );
+        }
+        let video_in = media.and_then(|media| media.video(instance.node));
+        let director_in = media.and_then(|media| media.director(instance.node));
+        let document_in = media.is_some_and(|media| media.document(instance.node).is_some());
+        for (clock, prefix) in [(video_in, "video"), (director_in, "timeline")] {
+            if let Some(clock) = clock {
+                ctx.insert(
+                    format!("{prefix}_time").into(),
+                    Dynamic::from(clock.time as FLOAT),
+                );
+                ctx.insert(
+                    format!("{prefix}_length").into(),
+                    Dynamic::from(clock.length as FLOAT),
+                );
+                ctx.insert(
+                    format!("{prefix}_playing").into(),
+                    Dynamic::from(clock.playing),
+                );
+                for action in ["play", "pause", "stop"] {
+                    ctx.insert(format!("{action}_{prefix}").into(), Dynamic::from(false));
                 }
             }
-            if instance.hooks.exit {
-                for other in exited {
-                    ctx = call(&self.engine, instance, "on_exit", (ctx, other))?;
-                }
-            }
-            for event in calls.iter().filter(|call| call.node == instance.node) {
-                if instance.handlers.contains(&event.function) {
-                    ctx = call(
-                        &self.engine,
-                        instance,
-                        &event.function,
-                        (ctx, argument(&event.argument)),
-                    )?;
-                }
-            }
-            ctx = call(&self.engine, instance, "update", (ctx,))?;
-            let next_position = [number(&ctx, "x")?, number(&ctx, "y")?, number(&ctx, "z")?];
-            let next_velocity = [
-                number(&ctx, "vx")?,
-                number(&ctx, "vy")?,
-                number(&ctx, "vz")?,
-            ];
-            let yaw = number(&ctx, "yaw")?.rem_euclid(360.0);
-            let state = state_map(&ctx, "state")?;
-            let shared = state_map(&ctx, "globals")?;
-            let destroy = ctx
-                .get("destroy")
-                .and_then(|value| value.clone().try_cast::<bool>())
-                .ok_or_else(|| Error("script destroy must be a bool".into()))?;
-            let flag = |key: &str| -> Result<bool> {
-                match ctx.get(key) {
-                    None => Ok(false),
-                    Some(value) => value
-                        .clone()
-                        .try_cast::<bool>()
-                        .ok_or_else(|| Error(format!("script {key} must be a bool"))),
-                }
+        }
+        // UI: a Text's text and a control's value, writable.
+        let text_in = widgets
+            .filter(|(ui, _)| ui.texts.contains_key(&instance.node))
+            .and_then(|(ui, runtime)| runtime.text_of(ui, instance.node));
+        if let Some(text) = &text_in {
+            ctx.insert(
+                "text".into(),
+                Dynamic::from(ImmutableString::from(text.as_str())),
+            );
+        }
+        let value_in = widgets.and_then(|(ui, runtime)| runtime.value(ui, instance.node));
+        if let Some(value) = &value_in {
+            use crate::ui_widgets::WidgetValue;
+            let dynamic = match value {
+                WidgetValue::Flag(on) => Dynamic::from(*on),
+                WidgetValue::Number(number) => Dynamic::from(*number as FLOAT),
+                WidgetValue::Text(text) => Dynamic::from(ImmutableString::from(text.as_str())),
+                WidgetValue::None => Dynamic::UNIT,
             };
-            let (play_sound, stop_sound) = (flag("play_sound")?, flag("stop_sound")?);
-            let (play_particles, stop_particles) =
-                (flag("play_particles")?, flag("stop_particles")?);
-            let emit = match ctx.get("emit_particles") {
-                None => 0,
+            ctx.insert("value".into(), dynamic);
+        }
+        if document_in {
+            ctx.insert("ui_text".into(), Dynamic::from(Map::new()));
+            ctx.insert("ui_show".into(), Dynamic::from(Map::new()));
+            ctx.insert("ui_value".into(), Dynamic::from(Map::new()));
+        }
+        ctx.insert("entered".into(), Dynamic::from(entered.clone()));
+        ctx.insert("exited".into(), Dynamic::from(exited.clone()));
+        let id = |node: Option<u32>| Dynamic::from(node.map_or(-1, |node| node as INT));
+        ctx.insert("hovered".into(), id(status.hovered));
+        ctx.insert("selected".into(), id(status.selected));
+        ctx.insert("select".into(), Dynamic::from(-2 as INT));
+        for (name, argument) in calls {
+            ctx = match argument {
+                None => call(&self.engine, instance, name, (ctx,))?,
+                Some(argument) => call(&self.engine, instance, name, (ctx, argument.clone()))?,
+            };
+        }
+        let next_position = [number(&ctx, "x")?, number(&ctx, "y")?, number(&ctx, "z")?];
+        let next_velocity = [
+            number(&ctx, "vx")?,
+            number(&ctx, "vy")?,
+            number(&ctx, "vz")?,
+        ];
+        let yaw = number(&ctx, "yaw")?.rem_euclid(360.0);
+        let state = state_map(&ctx, "state")?;
+        let fields = state_map(&ctx, "fields")?;
+        let enabled = match ctx.get("enabled") {
+            None => instance.enabled,
+            Some(value) => value
+                .clone()
+                .try_cast::<bool>()
+                .ok_or_else(|| Error("script enabled must be a bool".into()))?,
+        };
+        let shared = state_map(&ctx, "globals")?;
+        let destroy = ctx
+            .get("destroy")
+            .and_then(|value| value.clone().try_cast::<bool>())
+            .ok_or_else(|| Error("script destroy must be a bool".into()))?;
+        let flag = |key: &str| -> Result<bool> {
+            match ctx.get(key) {
+                None => Ok(false),
                 Some(value) => value
                     .clone()
-                    .try_cast::<INT>()
-                    .filter(|count| {
-                        (0..=i64::from(crate::particles::MAX_PARTICLES)).contains(count)
-                    })
-                    .ok_or_else(|| {
-                        Error("script emit_particles must be an integer 0..2000".into())
-                    })? as u32,
-            };
-            let stop_animation = flag("stop_animation")?;
-            {
-                use crate::ui_widgets::WidgetValue;
-                let text_out = match (&text_in, ctx.get("text")) {
-                    (Some(before), Some(value)) => {
-                        let text = value
-                            .clone()
-                            .into_string()
-                            .map_err(|_| Error("script text must be a string".into()))?;
-                        (text != *before).then(|| text.chars().take(16_384).collect::<String>())
-                    }
-                    _ => None,
-                };
-                let value_out = match (&value_in, ctx.get("value")) {
-                    (Some(before), Some(value)) => {
-                        let after = match before {
-                            WidgetValue::Flag(_) => {
-                                value.clone().try_cast::<bool>().map(WidgetValue::Flag)
-                            }
-                            WidgetValue::Number(_) => value
-                                .as_float()
-                                .ok()
-                                .or_else(|| value.as_int().ok().map(|v| v as FLOAT))
-                                .filter(|v| v.is_finite())
-                                .map(WidgetValue::Number),
-                            WidgetValue::Text(_) => {
-                                value.clone().into_string().ok().map(WidgetValue::Text)
-                            }
-                            WidgetValue::None => None,
-                        }
-                        .ok_or_else(|| Error("script value has the wrong type".into()))?;
-                        (after != *before).then_some(after)
-                    }
-                    _ => None,
-                };
-                if (text_out.is_some() || value_out.is_some()) && self.widget_edits.len() < 4096 {
-                    self.widget_edits.push((instance.node, text_out, value_out));
-                }
+                    .try_cast::<bool>()
+                    .ok_or_else(|| Error(format!("script {key} must be a bool"))),
             }
-            {
-                use crate::media::MediaRequest;
-                let mut requests = Vec::new();
-                if video_in.is_some() {
-                    for (key, request) in [
-                        ("stop_video", MediaRequest::StopVideo),
-                        ("pause_video", MediaRequest::PauseVideo),
-                        ("play_video", MediaRequest::PlayVideo),
-                    ] {
-                        if flag(key)? {
-                            requests.push(request);
+        };
+        let (play_sound, stop_sound) = (flag("play_sound")?, flag("stop_sound")?);
+        let (play_particles, stop_particles) = (flag("play_particles")?, flag("stop_particles")?);
+        let emit = match ctx.get("emit_particles") {
+            None => 0,
+            Some(value) => value
+                .clone()
+                .try_cast::<INT>()
+                .filter(|count| (0..=i64::from(crate::particles::MAX_PARTICLES)).contains(count))
+                .ok_or_else(|| Error("script emit_particles must be an integer 0..2000".into()))?
+                as u32,
+        };
+        let stop_animation = flag("stop_animation")?;
+        {
+            use crate::ui_widgets::WidgetValue;
+            let text_out = match (&text_in, ctx.get("text")) {
+                (Some(before), Some(value)) => {
+                    let text = value
+                        .clone()
+                        .into_string()
+                        .map_err(|_| Error("script text must be a string".into()))?;
+                    (text != *before).then(|| text.chars().take(16_384).collect::<String>())
+                }
+                _ => None,
+            };
+            let value_out = match (&value_in, ctx.get("value")) {
+                (Some(before), Some(value)) => {
+                    let after = match before {
+                        WidgetValue::Flag(_) => {
+                            value.clone().try_cast::<bool>().map(WidgetValue::Flag)
                         }
-                    }
-                }
-                if director_in.is_some() {
-                    for (key, request) in [
-                        ("stop_timeline", MediaRequest::StopTimeline),
-                        ("pause_timeline", MediaRequest::PauseTimeline),
-                        ("play_timeline", MediaRequest::PlayTimeline),
-                    ] {
-                        if flag(key)? {
-                            requests.push(request);
-                        }
-                    }
-                }
-                for request in requests {
-                    if self.media.len() < MAX_SOUND_REQUESTS {
-                        self.media.push((instance.node, request));
-                    }
-                }
-                if document_in {
-                    let texts = ui_map(&ctx, "ui_text", |value| {
-                        let text = value.clone().into_string().ok().or_else(|| {
-                            (value.is_int() || value.is_float() || value.is_bool())
-                                .then(|| value.to_string())
-                        })?;
-                        Some(text.chars().take(1024).collect::<String>())
-                    })?;
-                    let shown = ui_map(&ctx, "ui_show", |value| value.clone().try_cast::<bool>())?;
-                    let values = ui_map(&ctx, "ui_value", |value| {
-                        let value = value
+                        WidgetValue::Number(_) => value
                             .as_float()
                             .ok()
                             .or_else(|| value.as_int().ok().map(|v| v as FLOAT))
-                            .or_else(|| {
-                                value.as_bool().ok().map(|on| if on { 1.0 } else { 0.0 })
-                            })?;
-                        value.is_finite().then_some(value.clamp(-1e9, 1e9))
-                    })?;
-                    if !texts.is_empty() || !shown.is_empty() || !values.is_empty() {
-                        self.documents.push((
-                            instance.node,
-                            crate::media::DocumentEdit {
-                                texts,
-                                shown,
-                                values,
-                            },
-                        ));
-                    }
-                }
-            }
-            match ctx
-                .get("join_player")
-                .map(|value| value.clone().try_cast::<INT>())
-            {
-                None | Some(Some(-1)) => {}
-                Some(Some(device)) if (0..crate::players::MAX_DEVICES as INT).contains(&device) => {
-                    if self.join_requests.len() < crate::players::MAX_DEVICES {
-                        self.join_requests.push(device as usize);
-                    }
-                }
-                Some(_) => {
-                    return Err(Error(
-                        "script join_player must be a device 0..4 or -1".into(),
-                    ))
-                }
-            }
-            if let Some(before) = &destination_in {
-                if let Some(value) = ctx.get("destination") {
-                    if value.to_string() != before.to_string()
-                        || value.type_name() != before.type_name()
-                    {
-                        let request = destination_request(value).ok_or_else(|| {
-                            Error("script destination must be [x, y, z], an object id or ()".into())
-                        })?;
-                        self.destinations.push((instance.node, request));
-                    }
-                }
-            }
-            {
-                use crate::physics_runtime::PhysicsRequest;
-                let vector = |key: &str| -> Result<Option<Vec3>> {
-                    match ctx.get(key) {
-                        None => Ok(None),
-                        Some(value) if value.is_unit() => Ok(None),
-                        Some(value) => {
-                            let items = value
-                                .clone()
-                                .try_cast::<Array>()
-                                .filter(|items| items.len() == 3)
-                                .ok_or_else(|| Error(format!("script {key} must be [x, y, z]")))?;
-                            let mut out = [0.0f32; 3];
-                            for (slot, item) in out.iter_mut().zip(items) {
-                                let number = item
-                                    .as_float()
-                                    .ok()
-                                    .or_else(|| item.as_int().ok().map(|v| v as FLOAT))
-                                    .filter(|v| v.is_finite() && v.abs() <= 1e6)
-                                    .ok_or_else(|| {
-                                        Error(format!("script {key} must hold numbers"))
-                                    })?;
-                                *slot = number;
-                            }
-                            Ok(Some(Vec3::from_array(out)))
+                            .filter(|v| v.is_finite())
+                            .map(WidgetValue::Number),
+                        WidgetValue::Text(_) => {
+                            value.clone().into_string().ok().map(WidgetValue::Text)
                         }
+                        WidgetValue::None => None,
                     }
-                };
-                let node = instance.node;
-                for (key, make) in [
-                    ("move", PhysicsRequest::Move as fn(Vec3) -> PhysicsRequest),
-                    ("simple_move", PhysicsRequest::SimpleMove),
-                    ("add_force", PhysicsRequest::Force),
-                    ("add_torque", PhysicsRequest::Torque),
+                    .ok_or_else(|| Error("script value has the wrong type".into()))?;
+                    (after != *before).then_some(after)
+                }
+                _ => None,
+            };
+            if (text_out.is_some() || value_out.is_some()) && self.widget_edits.len() < 4096 {
+                self.widget_edits.push((instance.node, text_out, value_out));
+            }
+        }
+        {
+            use crate::media::MediaRequest;
+            let mut requests = Vec::new();
+            if video_in.is_some() {
+                for (key, request) in [
+                    ("stop_video", MediaRequest::StopVideo),
+                    ("pause_video", MediaRequest::PauseVideo),
+                    ("play_video", MediaRequest::PlayVideo),
                 ] {
-                    if let Some(value) = vector(key)? {
+                    if flag(key)? {
+                        requests.push(request);
+                    }
+                }
+            }
+            if director_in.is_some() {
+                for (key, request) in [
+                    ("stop_timeline", MediaRequest::StopTimeline),
+                    ("pause_timeline", MediaRequest::PauseTimeline),
+                    ("play_timeline", MediaRequest::PlayTimeline),
+                ] {
+                    if flag(key)? {
+                        requests.push(request);
+                    }
+                }
+            }
+            for request in requests {
+                if self.media.len() < MAX_SOUND_REQUESTS {
+                    self.media.push((instance.node, request));
+                }
+            }
+            if document_in {
+                let texts = ui_map(&ctx, "ui_text", |value| {
+                    let text = value.clone().into_string().ok().or_else(|| {
+                        (value.is_int() || value.is_float() || value.is_bool())
+                            .then(|| value.to_string())
+                    })?;
+                    Some(text.chars().take(1024).collect::<String>())
+                })?;
+                let shown = ui_map(&ctx, "ui_show", |value| value.clone().try_cast::<bool>())?;
+                let values = ui_map(&ctx, "ui_value", |value| {
+                    let value = value
+                        .as_float()
+                        .ok()
+                        .or_else(|| value.as_int().ok().map(|v| v as FLOAT))
+                        .or_else(|| value.as_bool().ok().map(|on| if on { 1.0 } else { 0.0 }))?;
+                    value.is_finite().then_some(value.clamp(-1e9, 1e9))
+                })?;
+                if !texts.is_empty() || !shown.is_empty() || !values.is_empty() {
+                    self.documents.push((
+                        instance.node,
+                        crate::media::DocumentEdit {
+                            texts,
+                            shown,
+                            values,
+                        },
+                    ));
+                }
+            }
+        }
+        match ctx
+            .get("join_player")
+            .map(|value| value.clone().try_cast::<INT>())
+        {
+            None | Some(Some(-1)) => {}
+            Some(Some(device)) if (0..crate::players::MAX_DEVICES as INT).contains(&device) => {
+                if self.join_requests.len() < crate::players::MAX_DEVICES {
+                    self.join_requests.push(device as usize);
+                }
+            }
+            Some(_) => {
+                return Err(Error(
+                    "script join_player must be a device 0..4 or -1".into(),
+                ))
+            }
+        }
+        if let Some(before) = &destination_in {
+            if let Some(value) = ctx.get("destination") {
+                if value.to_string() != before.to_string()
+                    || value.type_name() != before.type_name()
+                {
+                    let request = destination_request(value).ok_or_else(|| {
+                        Error("script destination must be [x, y, z], an object id or ()".into())
+                    })?;
+                    self.destinations.push((instance.node, request));
+                }
+            }
+        }
+        {
+            use crate::physics_runtime::PhysicsRequest;
+            let vector = |key: &str| -> Result<Option<Vec3>> {
+                match ctx.get(key) {
+                    None => Ok(None),
+                    Some(value) if value.is_unit() => Ok(None),
+                    Some(value) => {
+                        let items = value
+                            .clone()
+                            .try_cast::<Array>()
+                            .filter(|items| items.len() == 3)
+                            .ok_or_else(|| Error(format!("script {key} must be [x, y, z]")))?;
+                        let mut out = [0.0f32; 3];
+                        for (slot, item) in out.iter_mut().zip(items) {
+                            let number = item
+                                .as_float()
+                                .ok()
+                                .or_else(|| item.as_int().ok().map(|v| v as FLOAT))
+                                .filter(|v| v.is_finite() && v.abs() <= 1e6)
+                                .ok_or_else(|| Error(format!("script {key} must hold numbers")))?;
+                            *slot = number;
+                        }
+                        Ok(Some(Vec3::from_array(out)))
+                    }
+                }
+            };
+            let node = instance.node;
+            for (key, make) in [
+                ("move", PhysicsRequest::Move as fn(Vec3) -> PhysicsRequest),
+                ("simple_move", PhysicsRequest::SimpleMove),
+                ("add_force", PhysicsRequest::Force),
+                ("add_torque", PhysicsRequest::Torque),
+            ] {
+                if let Some(value) = vector(key)? {
+                    self.physics.push((node, make(value)));
+                }
+            }
+            if let Some(before) = physics_in {
+                for (key, old, make) in [
+                    (
+                        "motor_torque",
+                        before.motor_torque,
+                        PhysicsRequest::Motor as fn(f32) -> PhysicsRequest,
+                    ),
+                    ("brake_torque", before.brake_torque, PhysicsRequest::Brake),
+                    ("steer_angle", before.steer_angle, PhysicsRequest::Steer),
+                ] {
+                    let value = number(&ctx, key)?;
+                    if !value.is_finite() || value.abs() > 1e7 {
+                        return Err(Error(format!("script {key} is out of range")));
+                    }
+                    if value != old {
                         self.physics.push((node, make(value)));
                     }
                 }
-                if let Some(before) = physics_in {
-                    for (key, old, make) in [
-                        (
-                            "motor_torque",
-                            before.motor_torque,
-                            PhysicsRequest::Motor as fn(f32) -> PhysicsRequest,
-                        ),
-                        ("brake_torque", before.brake_torque, PhysicsRequest::Brake),
-                        ("steer_angle", before.steer_angle, PhysicsRequest::Steer),
-                    ] {
-                        let value = number(&ctx, key)?;
-                        if !value.is_finite() || value.abs() > 1e7 {
-                            return Err(Error(format!("script {key} is out of range")));
-                        }
-                        if value != old {
-                            self.physics.push((node, make(value)));
-                        }
+            }
+        }
+        match ctx.get("select") {
+            None => {}
+            Some(value) => match value.clone().try_cast::<INT>() {
+                Some(-2) => {}
+                Some(-1) => self.select_request = Some(None),
+                Some(id) => {
+                    let id = u32::try_from(id)
+                        .map_err(|_| Error("script select must be an object id or -1".into()))?;
+                    self.select_request = Some(Some(id));
+                }
+                None => return Err(Error("script select must be an object id or -1".into())),
+            },
+        }
+        let play_animation = match ctx.get("play_animation") {
+            None => String::new(),
+            Some(value) => value
+                .clone()
+                .try_cast::<ImmutableString>()
+                .filter(|name| name.chars().count() <= 128)
+                .ok_or_else(|| Error("script play_animation must be a clip name (text)".into()))?
+                .to_string(),
+        };
+        if next_position.iter().any(|value| value.abs() > 100_000.0) {
+            return Err(Error("script position exceeds world limit".into()));
+        }
+        if let Some(mut body) = body {
+            body.position = next_position;
+            body.velocity = next_velocity;
+            body.validate()?;
+            let column = world
+                .components_mut()
+                .column_mut::<Body3d>(BODY_COMPONENT)?;
+            *column
+                .get_mut(object.entity)
+                .ok_or_else(|| Error("missing script body".into()))? = body;
+        } else if next_velocity != [0.0; 3] {
+            return Err(Error("script velocity requires a physics body".into()));
+        }
+        let mut matrix = pose.authored;
+        matrix.w_axis = glam::Vec4::W;
+        matrix = Mat4::from_rotation_y(yaw.to_radians()) * matrix;
+        matrix.w_axis = Vec3::from_array(next_position).extend(1.0);
+        if let Some(pose) = self.poses.get_mut(&instance.node) {
+            pose.pose = matrix;
+            pose.yaw = yaw;
+        }
+        instance.state = state;
+        instance.fields = fields;
+        instance.enabled = enabled;
+        self.shared = shared;
+        let node = instance.node;
+        for (wanted, action) in [
+            (stop_particles, ParticleAction::Stop),
+            (play_particles, ParticleAction::Play),
+            (emit > 0, ParticleAction::Emit(emit)),
+        ] {
+            if wanted {
+                if let Ok(mut requests) = self.particles.lock() {
+                    if requests.len() >= MAX_SOUND_REQUESTS {
+                        requests.pop_front();
                     }
+                    requests.push_back(ParticleRequest { node, action });
                 }
             }
-            match ctx.get("select") {
-                None => {}
-                Some(value) => match value.clone().try_cast::<INT>() {
-                    Some(-2) => {}
-                    Some(-1) => self.select_request = Some(None),
-                    Some(id) => {
-                        let id = u32::try_from(id).map_err(|_| {
-                            Error("script select must be an object id or -1".into())
-                        })?;
-                        self.select_request = Some(Some(id));
+        }
+        {
+            use crate::animators::{AnimationAction, AnimationRequest};
+            let actions = [
+                stop_animation.then_some(AnimationAction::Stop),
+                (!play_animation.is_empty()).then_some(AnimationAction::Play(play_animation)),
+            ];
+            if let Ok(mut requests) = self.animations.lock() {
+                for action in actions.into_iter().flatten() {
+                    if requests.len() >= MAX_SOUND_REQUESTS {
+                        requests.pop_front();
                     }
-                    None => return Err(Error("script select must be an object id or -1".into())),
-                },
-            }
-            let play_animation = match ctx.get("play_animation") {
-                None => String::new(),
-                Some(value) => value
-                    .clone()
-                    .try_cast::<ImmutableString>()
-                    .filter(|name| name.chars().count() <= 128)
-                    .ok_or_else(|| {
-                        Error("script play_animation must be a clip name (text)".into())
-                    })?
-                    .to_string(),
-            };
-            if next_position.iter().any(|value| value.abs() > 100_000.0) {
-                return Err(Error("script position exceeds world limit".into()));
-            }
-            if let Some(mut body) = body {
-                body.position = next_position;
-                body.velocity = next_velocity;
-                body.validate()?;
-                let column = world
-                    .components_mut()
-                    .column_mut::<Body3d>(BODY_COMPONENT)?;
-                *column
-                    .get_mut(object.entity)
-                    .ok_or_else(|| Error("missing script body".into()))? = body;
-            } else if next_velocity != [0.0; 3] {
-                return Err(Error("script velocity requires a physics body".into()));
-            }
-            let mut pose = instance.authored;
-            pose.w_axis = glam::Vec4::W;
-            pose = Mat4::from_rotation_y(yaw.to_radians()) * pose;
-            pose.w_axis = Vec3::from_array(next_position).extend(1.0);
-            instance.pose = pose;
-            instance.yaw = yaw;
-            instance.state = state;
-            instance.started = true;
-            self.shared = shared;
-            let node = instance.node;
-            for (wanted, action) in [
-                (stop_particles, ParticleAction::Stop),
-                (play_particles, ParticleAction::Play),
-                (emit > 0, ParticleAction::Emit(emit)),
-            ] {
-                if wanted {
-                    if let Ok(mut requests) = self.particles.lock() {
-                        if requests.len() >= MAX_SOUND_REQUESTS {
-                            requests.pop_front();
-                        }
-                        requests.push_back(ParticleRequest { node, action });
-                    }
+                    requests.push_back(AnimationRequest { node, action });
                 }
             }
-            {
-                use crate::animators::{AnimationAction, AnimationRequest};
-                let actions = [
-                    stop_animation.then_some(AnimationAction::Stop),
-                    (!play_animation.is_empty()).then_some(AnimationAction::Play(play_animation)),
-                ];
-                if let Ok(mut requests) = self.animations.lock() {
-                    for action in actions.into_iter().flatten() {
-                        if requests.len() >= MAX_SOUND_REQUESTS {
-                            requests.pop_front();
-                        }
-                        requests.push_back(AnimationRequest { node, action });
-                    }
-                }
-            }
-            if stop_sound {
-                request_sound(&self.sounds, node, false);
-            }
-            if play_sound {
-                request_sound(&self.sounds, node, true);
-            }
-            if destroy {
-                world.despawn(object.entity)?;
-            }
+        }
+        if stop_sound {
+            request_sound(&self.sounds, node, false);
+        }
+        if play_sound {
+            request_sound(&self.sounds, node, true);
+        }
+        if destroy && !self.destroying.contains(&node) {
+            self.destroying.push(node);
         }
         Ok(())
     }
@@ -1363,7 +1737,7 @@ mod tests {
     fn print_and_debug_reach_the_log_with_the_script_path() {
         let sink = LogSink::default();
         let engine = engine_with(Some(sink.clone()));
-        let (ast, _) = compile(
+        let Compiled { ast, .. } = compile(
             &engine,
             "fn update(ctx) {\n print(\"hello\");\n debug(42);\n ctx }",
         )
@@ -1391,7 +1765,7 @@ mod tests {
         }
         assert_eq!(sink.drain().len(), MAX_LOG_LINES);
         // debug("text") shows the text without quotes; errors carry the line.
-        let (ast, _) = compile(
+        let Compiled { ast, .. } = compile(
             &engine,
             "fn update(ctx) {\n debug(\"s\");\n let b = missing + 1;\n ctx }",
         )
@@ -1412,10 +1786,12 @@ mod tests {
     #[test]
     fn checks_hooks_and_rejects_unbounded_execution() {
         assert!(validate_source("fn update(ctx) { ctx }").is_ok());
-        assert!(validate_source("fn start(ctx) { ctx }").is_err());
+        // Every lifecycle function is optional, like Unity's messages.
+        assert!(validate_source("fn start(ctx) { ctx }").is_ok());
+        assert!(validate_source("fn fields() { #{ a: [1] } }").is_err());
         assert!(validate_source("fn update(ctx) { let x = ; }").is_err());
         let engine = engine();
-        let (ast, _) = compile(&engine, "fn update(ctx) { loop { } ctx }").unwrap();
+        let Compiled { ast, .. } = compile(&engine, "fn update(ctx) { loop { } ctx }").unwrap();
         assert!(engine
             .call_fn_with_options::<Map>(
                 CallFnOptions::new().eval_ast(false),

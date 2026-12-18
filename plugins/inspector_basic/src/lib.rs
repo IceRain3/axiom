@@ -244,13 +244,11 @@ fn add_items(object: &Value) -> Vec<MenuItem> {
 /// Add Component's scripts: **Новый скрипт…** (asks for a name, like
 /// Unity's New Script; also at the end of the category list) and the
 /// project's scripts on the Скрипты page, under their folders, with how
-/// many objects use each. An object has one script for now.
+/// many objects use each. An object may hold any number of scripts (the
+/// same one several times too), like MonoBehaviours.
 fn script_items(object: &Value) -> Vec<MenuItem> {
     let id = object["id"].as_u64().unwrap_or(0);
-    let blocked = object["script_add_blocked"]
-        .as_str()
-        .map(script_reason)
-        .or_else(|| (!object["script"].is_null()).then_some("У объекта уже есть скрипт"));
+    let blocked = object["script_add_blocked"].as_str().map(script_reason);
     if let Some(reason) = blocked {
         return vec![MenuItem::new(reason, "blocked_script", false)
             .group("Скрипты")
@@ -299,7 +297,7 @@ fn script_items(object: &Value) -> Vec<MenuItem> {
 /// Why a script cannot be added, in the Inspector's language.
 fn script_reason(reason: &str) -> &str {
     match reason {
-        "A script is already attached." => "У объекта уже есть скрипт",
+        "The object holds the most scripts it can." => "На объекте уже 32 скрипта",
         "Convert legacy Game Rules first." => "Сначала преобразуйте старые Game Rules",
         "Scripts cannot be attached to cameras yet." => "К камере скрипт пока не добавить",
         other => other,
@@ -1194,12 +1192,14 @@ mod tests {
         assert_eq!(patrol.action, "attach/5/Scripts/AI/Patrol.rhai");
         let moved = items.iter().find(|item| item.label == "Move").unwrap();
         assert_eq!(moved.note, "×3");
-        // One script per object: the page says why.
+        // The page says why nothing can be added.
         let mut taken = object.clone();
-        taken["script_add_blocked"] = json!("A script is already attached.");
+        taken["script"] = json!("Scripts/Move.rhai");
+        assert_eq!(script_items(&taken).len(), 4, "more scripts can be added");
+        taken["script_add_blocked"] = json!("The object holds the most scripts it can.");
         let items = script_items(&taken);
         assert_eq!(items.len(), 1);
-        assert!(items[0].disabled && items[0].label == "У объекта уже есть скрипт");
+        assert!(items[0].disabled && items[0].label == "На объекте уже 32 скрипта");
 
         let calls = Rc::new(RefCell::new(Vec::new()));
         let log = calls.clone();
