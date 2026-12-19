@@ -1,7 +1,7 @@
 # Axiom
 
 <p align="center">
-  <img src="assets/branding/axiom-icon.svg" alt="Axiom logo" width="180" />
+  <img src="logo.png" alt="Axiom logo" width="512" />
 </p>
 
 **The Agent-Native Game Engine.**
