@@ -1,5 +1,9 @@
 # Axiom
 
+<p align="center">
+  <img src="assets/branding/axiom-icon.svg" alt="Axiom logo" width="180" />
+</p>
+
 **The Agent-Native Game Engine.**
 
 Fast by design. Composable by nature. Built for humans and AI agents.
