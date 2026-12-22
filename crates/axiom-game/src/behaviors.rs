@@ -751,7 +751,7 @@ impl Behaviors {
     }
 
     pub(crate) fn drain_requests(&self) -> Vec<HostRequest> {
-        lock(&self.cell).requests.drain(..).collect()
+        std::mem::take(&mut lock(&self.cell).requests)
     }
 
     /// Destroy an object with its scripts' `on_destroy` in the next step.
