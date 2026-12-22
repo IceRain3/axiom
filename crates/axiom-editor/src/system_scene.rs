@@ -1,6 +1,7 @@
 //! Replaceable Scene View provider. Native rendering and camera navigation.
 use crate::authoring::colliders::{wireframe, Wireframe};
 use crate::gizmo::{self, Drag, Gizmo, Handle, Space, Tool};
+use crate::i18n::t;
 use crate::shell::{LogLevel, ProjectSession, PROJECT_REVISION, PROJECT_ROLE};
 use crate::viewport::{project, Bounds, Ray};
 use axiom_assets::AssetStore;
@@ -107,7 +108,7 @@ pub trait SceneView {
         _session: &mut ProjectSession,
         _views: &mut ViewTextures,
     ) {
-        ui.label("Game view недоступен.");
+        ui.label(t("Окно «Игра» недоступно."));
     }
     fn play_state(&self) -> PlayState {
         PlayState::Stopped
@@ -1696,11 +1697,11 @@ impl Viewport {
                 (Tool::Hand, "✋", "Рука (Q): перемещение вида"),
                 (Tool::Move, "✠", "Перемещение (W)"),
                 (Tool::Rotate, "⟲", "Вращение (E)"),
-                (Tool::Scale, "⛶", "Масштаб (R), равномерный"),
+                (Tool::Scale, "⛶", "Масштаб (R)"),
             ] {
                 if ui
                     .selectable_label(self.tool == tool, icon)
-                    .on_hover_text(hint)
+                    .on_hover_text(t(hint))
                     .clicked()
                 {
                     self.tool = tool;
@@ -1708,12 +1709,12 @@ impl Viewport {
             }
             ui.separator();
             let space = match self.space {
-                Space::Global => "🌐 Global",
-                Space::Local => "Local",
+                Space::Global => t("🌐 Мировые оси"),
+                Space::Local => t("Оси объекта"),
             };
             if ui
                 .button(space)
-                .on_hover_text("Оси гизмо: мира или объекта (X)")
+                .on_hover_text(t("Оси гизмо: мира или объекта (X)"))
                 .clicked()
             {
                 self.space = match self.space {
@@ -1721,23 +1722,23 @@ impl Viewport {
                     Space::Local => Space::Global,
                 };
             }
-            ui.toggle_value(&mut self.snap, "Привязка")
-                .on_hover_text(format!(
+            ui.toggle_value(&mut self.snap, t("Привязка"))
+                .on_hover_text(t(&format!(
                     "Шаг {} м, {}°, {} (Ctrl — временно)",
                     gizmo::MOVE_SNAP,
                     gizmo::ROTATE_SNAP,
                     gizmo::SCALE_SNAP
-                ));
+                )));
             ui.separator();
-            ui.checkbox(&mut self.grid, "Сетка");
-            ui.checkbox(&mut self.sky, "Небо");
-            ui.checkbox(&mut self.show_all_colliders, "Коллайдеры");
+            ui.checkbox(&mut self.grid, t("Сетка"));
+            ui.checkbox(&mut self.sky, t("Небо"));
+            ui.checkbox(&mut self.show_all_colliders, t("Коллайдеры"));
             if self.main_camera.is_none() {
                 self.camera_view = false;
             }
             ui.add_enabled(
                 self.main_camera.is_some(),
-                egui::Checkbox::new(&mut self.camera_view, "Вид камеры"),
+                egui::Checkbox::new(&mut self.camera_view, t("Вид камеры")),
             );
         });
     }
@@ -1869,15 +1870,19 @@ impl Viewport {
                     "{}/{}{}",
                     game.score(),
                     game.target(),
-                    if game.won() { " — Победа" } else { "" }
+                    if game.won() {
+                        t(" — Победа")
+                    } else {
+                        String::new()
+                    }
                 ));
             }
         }
         if self.paused {
-            lines.push("Пауза".into());
+            lines.push(t("Пауза"));
         }
         if !response.has_focus() {
-            lines.push("Щёлкните по игре, чтобы управлять (WASD)".into());
+            lines.push(t("Щёлкните по игре, чтобы управлять (WASD)"));
         }
         let mut y = response.rect.top() + 8.0;
         for line in lines {
@@ -2302,7 +2307,7 @@ impl Viewport {
             painter.text(
                 origin + egui::vec2(offset, 48.0 + offset),
                 egui::Align2::CENTER_CENTER,
-                "Persp",
+                t("Persp"),
                 egui::FontId::proportional(11.0),
                 color,
             );
@@ -2330,7 +2335,7 @@ impl SceneView for Viewport {
             ui.colored_label(ui.visuals().error_fg_color, &self.error);
         }
         if !self.notice.is_empty() {
-            ui.colored_label(ui.visuals().warn_fg_color, &self.notice);
+            ui.colored_label(ui.visuals().warn_fg_color, t(&self.notice));
         }
         ui.separator();
         let (rect, response) = ui.allocate_exact_size(
@@ -2561,7 +2566,7 @@ impl SceneView for Viewport {
         ui.painter_at(rect).text(
             rect.left_top() + egui::vec2(8.0, 8.0),
             egui::Align2::LEFT_TOP,
-            hint,
+            t(hint),
             egui::FontId::proportional(13.0),
             egui::Color32::from_white_alpha(170),
         );

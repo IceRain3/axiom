@@ -2,6 +2,7 @@
 //! or rich interaction: the asset browser, file icons and image previews,
 //! trees, split panes and breadcrumbs. Plugins describe the model; every
 //! interaction becomes an event for `ui_event` (see `axiom_plugin_sdk::ui`).
+use crate::i18n::t;
 use crate::wasm_panels::PanelKey;
 use axiom_plugin_sdk::ui::Ui;
 use axiom_plugin_sdk::ui::{
@@ -2437,7 +2438,7 @@ pub(crate) fn menu(
             |ui| {
                 ui.set_min_width(160.0);
                 for item in items.iter().take(64) {
-                    if ui.button(&item.label).clicked() {
+                    if ui.button(t(&item.label)).clicked() {
                         push(events, key, item.action.clone(), Value::Null);
                     }
                 }
@@ -2446,9 +2447,9 @@ pub(crate) fn menu(
         return;
     }
     if !search && !wide {
-        ui.menu_button(text, |ui| {
+        ui.menu_button(t(text), |ui| {
             for item in items.iter().take(64) {
-                if ui.button(&item.label).clicked() {
+                if ui.button(t(&item.label)).clicked() {
                     push(events, key, item.action.clone(), Value::Null);
                     ui.close_menu();
                 }
@@ -2460,11 +2461,11 @@ pub(crate) fn menu(
     let button = if wide {
         let width = ui.available_width().clamp(120.0, 260.0);
         let response = ui
-            .vertical_centered(|ui| ui.add_sized([width, 26.0], egui::Button::new(text)))
+            .vertical_centered(|ui| ui.add_sized([width, 26.0], egui::Button::new(t(text))))
             .inner;
         response
     } else {
-        ui.button(text)
+        ui.button(t(text))
     };
     let filter_id = popup.with("filter");
     if button.clicked() {
@@ -2484,7 +2485,7 @@ pub(crate) fn menu(
             if search {
                 let edit = ui.add(
                     egui::TextEdit::singleline(&mut filter)
-                        .hint_text("🔍 Поиск")
+                        .hint_text(t("🔍 Поиск"))
                         .desired_width(f32::INFINITY),
                 );
                 if !edit.has_focus() && filter.is_empty() {
@@ -2495,14 +2496,14 @@ pub(crate) fn menu(
             let needle = filter.trim().to_lowercase();
             let mut shown = 0;
             for item in items.iter().take(128) {
-                if !needle.is_empty() && !item.label.to_lowercase().contains(&needle) {
+                if !needle.is_empty() && !crate::i18n::matches(&item.label, &needle) {
                     continue;
                 }
                 shown += 1;
                 let pressed = ui
                     .add_sized(
                         [ui.available_width(), 22.0],
-                        egui::Button::new(&item.label).frame(false),
+                        egui::Button::new(t(&item.label)).frame(false),
                     )
                     .clicked();
                 let enter = shown == 1
@@ -2515,9 +2516,9 @@ pub(crate) fn menu(
             }
             if shown == 0 {
                 ui.weak(if items.is_empty() {
-                    "Нечего добавить"
+                    t("Нечего добавить")
                 } else {
-                    "Ничего не найдено"
+                    t("Ничего не найдено")
                 });
             }
             ui.data_mut(|data| data.insert_temp(filter_id, filter));
@@ -2565,7 +2566,7 @@ fn menu_row(
     painter.text(
         Pos2::new(x, rect.center().y),
         egui::Align2::LEFT_CENTER,
-        label,
+        t(label),
         egui::FontId::proportional(13.0),
         visuals.text_color(),
     );
@@ -2585,7 +2586,7 @@ fn menu_row(
         painter.text(
             Pos2::new(right, rect.center().y),
             egui::Align2::RIGHT_CENTER,
-            note,
+            t(note),
             egui::FontId::proportional(11.5),
             // The weak color is lost on the highlight.
             if response.hovered() {
@@ -2616,7 +2617,7 @@ pub(crate) fn component_menu(
     let popup = ui.id().with(("wasm_component_menu", text));
     let width = ui.available_width().clamp(120.0, 260.0);
     let button = ui
-        .vertical_centered(|ui| ui.add_sized([width, 26.0], egui::Button::new(text)))
+        .vertical_centered(|ui| ui.add_sized([width, 26.0], egui::Button::new(t(text))))
         .inner;
     let state_id = popup.with("state");
     if button.clicked() {
@@ -2663,8 +2664,8 @@ pub(crate) fn component_menu(
     rows.sort_by_key(|row| {
         (
             row.order,
-            row.section.to_lowercase(),
-            row.label.to_lowercase(),
+            t(row.section).to_lowercase(),
+            t(row.label).to_lowercase(),
         )
     });
     // Stars and options clicked: the menu stays open.
@@ -2704,13 +2705,13 @@ pub(crate) fn component_menu(
                     return;
                 };
                 ui.horizontal(|ui| {
-                    if ui.small_button("‹").on_hover_text("Назад").clicked() {
+                    if ui.small_button("‹").on_hover_text(t("Назад")).clicked() {
                         state.prompt = None;
                     }
-                    ui.centered_and_justified(|ui| ui.strong(row.label.trim_end_matches('…')));
+                    ui.centered_and_justified(|ui| ui.strong(t(row.label).trim_end_matches('…')));
                 });
                 ui.add_space(4.0);
-                ui.label("Имя");
+                ui.label(t("Имя"));
                 let edit = ui.add(
                     egui::TextEdit::singleline(&mut state.name)
                         .desired_width(f32::INFINITY)
@@ -2725,7 +2726,7 @@ pub(crate) fn component_menu(
                 let submit = ui
                     .add_enabled(
                         !name.is_empty(),
-                        egui::Button::new("Создать и добавить")
+                        egui::Button::new(t("Создать и добавить"))
                             .min_size(Vec2::new(ui.available_width(), 24.0)),
                     )
                     .clicked()
@@ -2742,16 +2743,16 @@ pub(crate) fn component_menu(
             }
             // Header: the page title, with a way back to the categories.
             ui.horizontal(|ui| {
-                if state.page.is_some() && ui.small_button("‹").on_hover_text("Назад").clicked()
+                if state.page.is_some() && ui.small_button("‹").on_hover_text(t("Назад")).clicked()
                 {
                     state.page = None;
                 }
                 let title = state.page.as_deref().unwrap_or("Компонент");
-                ui.centered_and_justified(|ui| ui.strong(title));
+                ui.centered_and_justified(|ui| ui.strong(t(title)));
             });
             let edit = ui.add(
                 egui::TextEdit::singleline(&mut state.filter)
-                    .hint_text("🔍 Поиск")
+                    .hint_text(t("🔍 Поиск"))
                     .desired_width(f32::INFINITY),
             );
             if !edit.has_focus() && state.filter.is_empty() && state.page.is_none() {
@@ -2770,7 +2771,7 @@ pub(crate) fn component_menu(
                         // An item listed on two pages is found once.
                         let mut seen = std::collections::BTreeSet::new();
                         for row in &rows {
-                            if !row.label.to_lowercase().contains(&needle) {
+                            if !crate::i18n::matches(row.label, &needle) {
                                 continue;
                             }
                             if let Some(item) = row.choice.item() {
@@ -2797,7 +2798,7 @@ pub(crate) fn component_menu(
                             }
                         }
                         if shown == 0 {
-                            ui.weak("Ничего не найдено");
+                            ui.weak(t("Ничего не найдено"));
                         }
                     } else if let Some(group) = &state.page {
                         let mut shown = 0;
@@ -2806,7 +2807,7 @@ pub(crate) fn component_menu(
                             if !row.section.is_empty() && section != Some(row.section) {
                                 ui.add_space(if shown == 0 { 0.0 } else { 4.0 });
                                 ui.label(
-                                    egui::RichText::new(row.section)
+                                    egui::RichText::new(t(row.section))
                                         .small()
                                         .color(ui.visuals().weak_text_color()),
                                 );
@@ -2822,7 +2823,7 @@ pub(crate) fn component_menu(
                         }
                         if shown == 0 {
                             ui.add_space(4.0);
-                            ui.weak("Пока нет компонентов этой категории");
+                            ui.weak(t("Пока нет компонентов этой категории"));
                         }
                     } else {
                         for group in groups {
@@ -2932,7 +2933,7 @@ fn component_row(
                 menu_row(ui, Some(row.icon), row.label, note, false)
             })
             .inner;
-        return response.on_disabled_hover_text(row.note);
+        return response.on_disabled_hover_text(t(row.note));
     }
     let Some((lit, action)) = row.star else {
         return hinted(menu_row(ui, Some(row.icon), row.label, note, false), row);
@@ -2962,9 +2963,9 @@ fn component_row(
             }
             if star
                 .on_hover_text(if *lit {
-                    "Убрать из избранного"
+                    t("Убрать из избранного")
                 } else {
-                    "В избранное"
+                    t("В избранное")
                 })
                 .clicked()
             {
@@ -2980,7 +2981,7 @@ fn hinted(response: egui::Response, row: &ComponentRow<'_>) -> egui::Response {
     if row.hint.is_empty() {
         response
     } else {
-        response.on_hover_text(row.hint)
+        response.on_hover_text(t(row.hint))
     }
 }
 
@@ -3037,6 +3038,7 @@ pub(crate) fn component(
     events: &mut Vec<Event>,
     body: impl FnOnce(&mut egui::Ui, &mut Vec<Event>),
 ) {
+    let shown_title = t(title);
     let state = egui::Id::new(("wasm_component", &key.namespace, id));
     let mut open = ui
         .data(|data| data.get_temp::<bool>(state))
@@ -3156,7 +3158,7 @@ pub(crate) fn component(
             .text(
                 Pos2::new(x, rect.center().y),
                 egui::Align2::LEFT_CENTER,
-                title,
+                &shown_title,
                 egui::FontId::proportional(13.5),
                 title_color,
             );
@@ -3181,7 +3183,7 @@ pub(crate) fn component(
             |ui| {
                 ui.set_min_width(160.0);
                 for item in menu.iter().take(64) {
-                    if ui.button(&item.label).clicked() {
+                    if ui.button(t(&item.label)).clicked() {
                         push(events, key, item.action.clone(), Value::Null);
                     }
                 }
@@ -3202,6 +3204,10 @@ pub(crate) fn component(
     {
         open = !open;
         ui.data_mut(|data| data.insert_temp(state, open));
+    }
+    // Unity's name of a component shown under another one.
+    if shown_title != title {
+        header.on_hover_text(title);
     }
     if open {
         egui::Frame::NONE
@@ -3229,7 +3235,7 @@ pub(crate) fn paint_dots(painter: &egui::Painter, center: Pos2, color: Color32) 
 
 /// Label column width of inspector rows.
 fn label_width(ui: &egui::Ui) -> f32 {
-    (ui.available_width() * 0.4).clamp(70.0, 150.0)
+    (ui.available_width() * 0.42).clamp(70.0, 190.0)
 }
 
 /// Width of a widget that keeps its natural size in a property row.
@@ -3251,7 +3257,7 @@ const LEADING: f32 = 26.0;
 /// sits at the end of the label column (Unity's scale lock).
 pub(crate) fn property(
     ui: &mut egui::Ui,
-    text: &str,
+    text: String,
     children: &[Ui],
     mut field: impl FnMut(&mut egui::Ui, &Ui),
 ) {
@@ -3283,11 +3289,11 @@ pub(crate) fn property(
             let font = egui::FontId::proportional(13.0);
             let full = ui
                 .painter()
-                .layout_no_wrap(text.to_owned(), font.clone(), Color32::WHITE)
+                .layout_no_wrap(text.clone(), font.clone(), Color32::WHITE)
                 .size()
                 .x;
             if full > text_width - 2.0 {
-                response.on_hover_text(text);
+                response.on_hover_text(&text);
             }
             ui.painter().with_clip_rect(rect).text(
                 Pos2::new(rect.left(), rect.center().y),
@@ -3574,7 +3580,7 @@ struct TreeRename(Option<(String, String, bool)>);
 /// The empty-area entries of a tree's context menu.
 fn area_menu(ui: &mut egui::Ui, tree: &Tree, key: &PanelKey, events: &mut Vec<Event>) {
     for item in tree.menu.iter().filter(|item| !item.item_only) {
-        if ui.button(&item.label).clicked() {
+        if ui.button(t(&item.label)).clicked() {
             tree_send(
                 events,
                 key,
@@ -3601,7 +3607,7 @@ fn tree_filter(
         if tree.menu.iter().any(|item| !item.item_only) {
             ui.menu_button(" + ", |ui| area_menu(ui, tree, key, events))
                 .response
-                .on_hover_text("Создать");
+                .on_hover_text(t("Создать"));
         }
         let id = ui.id().with(("wasm_tree_filter", &tree.id));
         let mut edited = ui
@@ -3612,14 +3618,14 @@ fn tree_filter(
         let width = ui.available_width() - if clear { button + 4.0 } else { 4.0 };
         let response = ui.add(
             egui::TextEdit::singleline(&mut edited)
-                .hint_text("🔍 Поиск")
+                .hint_text(t("🔍 Поиск"))
                 .desired_width(width.max(60.0)),
         );
         let mut changed = response.changed();
         if clear
             && ui
                 .add_sized([20.0, 18.0], egui::Button::new("×"))
-                .on_hover_text("Очистить")
+                .on_hover_text(t("Очистить"))
                 .clicked()
         {
             edited.clear();
@@ -3695,7 +3701,7 @@ fn tree_header(
         painter.text(
             Pos2::new(rect.left() + 24.0, rect.center().y),
             egui::Align2::LEFT_CENTER,
-            root,
+            t(root),
             egui::FontId::proportional(12.5),
             visuals.selection.stroke.color,
         );
@@ -3744,7 +3750,9 @@ fn tree_header(
         tree_drop(events, key, tree, &payload, None);
     }
     if tree.root.is_some() {
-        response.on_hover_text("Перетащите объект сюда, чтобы отцепить его в корень сцены");
+        response.on_hover_text(t(
+            "Перетащите объект сюда, чтобы отцепить его в корень сцены",
+        ));
     }
 }
 
@@ -3768,7 +3776,7 @@ pub(crate) fn tree(ui: &mut egui::Ui, tree: &Tree, key: &PanelKey, events: &mut 
                 egui::Frame::group(ui.style()).inner_margin(egui::Margin::same(3)),
                 |ui| {
                     ui.set_min_width(ui.available_width());
-                    ui.label(root);
+                    ui.label(t(root));
                 },
             );
             if let Some(payload) = dropped {
@@ -3819,7 +3827,7 @@ fn tree_rows(
 ) {
     if tree.rows.is_empty() && !tree.empty.is_empty() {
         ui.add_space(4.0);
-        ui.weak(&tree.empty);
+        ui.weak(t(&tree.empty));
     }
     let visuals = ui.visuals().clone();
     // Compact rows like Unity's Hierarchy: 18 px, no gap between them.
@@ -3995,14 +4003,14 @@ fn tree_rows(
             response.context_menu(|ui| {
                 if tree.rename
                     && ui
-                        .add(egui::Button::new("Переименовать").shortcut_text("F2"))
+                        .add(egui::Button::new(t("Переименовать")).shortcut_text("F2"))
                         .clicked()
                 {
                     rename.0 = Some((row.id.clone(), row.label.clone(), false));
                     ui.close_menu();
                 }
                 for item in &tree.menu {
-                    if ui.button(&item.label).clicked() {
+                    if ui.button(t(&item.label)).clicked() {
                         tree_send(
                             events,
                             key,
@@ -4109,9 +4117,10 @@ fn tile(
         } else {
             visuals.text_color()
         };
-        let mut job = egui::text::LayoutJob::simple(item.label.clone(), font, color, label.width());
+        let mut job = egui::text::LayoutJob::simple(item_label(item), font, color, label.width());
         job.wrap.max_rows = 2;
-        job.wrap.break_anywhere = true;
+        // File names may be one long word; names of kinds break at spaces.
+        job.wrap.break_anywhere = item.draggable;
         job.halign = egui::Align::Center;
         let galley = ui.painter().layout_job(job);
         let text_rect = Rect::from_center_size(
@@ -4179,7 +4188,7 @@ fn list_row(ui: &mut egui::Ui, item: &AssetItem, selected: bool, drop_hover: boo
         // Detail on the right; the label gets the rest and ends with "…".
         let detail = (!item.detail.is_empty()).then(|| {
             painter.layout_no_wrap(
-                item.detail.clone(),
+                t(&item.detail),
                 egui::FontId::proportional(12.0),
                 if selected {
                     color.gamma_multiply(0.75)
@@ -4190,7 +4199,7 @@ fn list_row(ui: &mut egui::Ui, item: &AssetItem, selected: bool, drop_hover: boo
         });
         let detail_width = detail.as_ref().map_or(0.0, |galley| galley.size().x + 20.0);
         let mut job = egui::text::LayoutJob::single_section(
-            item.label.clone(),
+            item_label(item),
             egui::TextFormat::simple(egui::FontId::proportional(13.0), color),
         );
         job.wrap = egui::text::TextWrapping::truncate_at_width(
@@ -4254,6 +4263,16 @@ fn rename_editor(
     None
 }
 
+/// The name under an item: of a file as it is, of a kind of object (Add
+/// Object's cards, which stand for no file) in the editor's language.
+fn item_label(item: &AssetItem) -> String {
+    if item.asset.is_none() && !item.folder && !item.draggable {
+        t(&item.label)
+    } else {
+        item.label.clone()
+    }
+}
+
 /// `Ui::Assets`: the asset browser.
 pub(crate) fn assets(ui: &mut egui::Ui, assets: &Assets, key: &PanelKey, events: &mut Vec<Event>) {
     let id = ui.id().with(("wasm_assets", &assets.id));
@@ -4292,7 +4311,7 @@ pub(crate) fn assets(ui: &mut egui::Ui, assets: &Assets, key: &PanelKey, events:
             let background = ui.interact(ui.max_rect(), id.with("background"), Sense::click());
             if items.is_empty() && !assets.empty.is_empty() {
                 ui.add_space(12.0);
-                ui.vertical_centered(|ui| ui.weak(&assets.empty));
+                ui.vertical_centered(|ui| ui.weak(t(&assets.empty)));
             }
             let size = assets.size.clamp(32.0, 192.0);
             let cell = size + 12.0 + ui.spacing().item_spacing.x;
@@ -4388,14 +4407,16 @@ pub(crate) fn assets(ui: &mut egui::Ui, assets: &Assets, key: &PanelKey, events:
                             }
                         }
                         if !item.detail.is_empty() && assets.view == AssetView::Grid {
-                            *response = response
-                                .clone()
-                                .on_hover_text(format!("{}\n{}", item.label, item.detail));
+                            *response = response.clone().on_hover_text(format!(
+                                "{}\n{}",
+                                item_label(item),
+                                t(&item.detail)
+                            ));
                         }
                         if !assets.menu.is_empty() {
                             response.context_menu(|ui| {
                                 for entry in &assets.menu {
-                                    if ui.button(&entry.label).clicked() {
+                                    if ui.button(t(&entry.label)).clicked() {
                                         assets_send(
                                             events,
                                             key,
@@ -4413,7 +4434,7 @@ pub(crate) fn assets(ui: &mut egui::Ui, assets: &Assets, key: &PanelKey, events:
                                     Some(path) => ("Копировать путь", path.clone()),
                                     None => ("Копировать текст", item.label.clone()),
                                 };
-                                if ui.button(label).clicked() {
+                                if ui.button(t(label)).clicked() {
                                     ui.ctx().copy_text(text);
                                     ui.close_menu();
                                 }
@@ -4461,7 +4482,7 @@ pub(crate) fn assets(ui: &mut egui::Ui, assets: &Assets, key: &PanelKey, events:
             if assets.menu.iter().any(|item| !item.item_only) {
                 background.context_menu(|ui| {
                     for entry in assets.menu.iter().filter(|item| !item.item_only) {
-                        if ui.button(&entry.label).clicked() {
+                        if ui.button(t(&entry.label)).clicked() {
                             assets_send(
                                 events,
                                 key,
@@ -4555,7 +4576,9 @@ pub(crate) fn assets(ui: &mut egui::Ui, assets: &Assets, key: &PanelKey, events:
     if !assets.footer.is_empty() {
         ui.separator();
         ui.horizontal(|ui| {
-            ui.add(egui::Label::new(egui::RichText::new(&assets.footer).small().weak()).truncate());
+            ui.add(
+                egui::Label::new(egui::RichText::new(t(&assets.footer)).small().weak()).truncate(),
+            );
         });
     }
     ui.data_mut(|data| data.insert_temp(id, state));

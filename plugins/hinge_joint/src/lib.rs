@@ -39,8 +39,8 @@ const FIELDS: &[Field] = &[
     toggle("use_limits", "Пределы"),
     number("min", "Мин. угол", 1.0, -180.0, 180.0).when(|settings| settings["use_limits"] == true),
     number("max", "Макс. угол", 1.0, -180.0, 180.0).when(|settings| settings["use_limits"] == true),
-    optional("break_force", "Порог, Н", 10.0, 0.0, 1e9),
-    optional("break_torque", "Порог, Н·м", 10.0, 0.0, 1e9),
+    optional("break_force", "Порог силы, Н", 10.0, 0.0, 1e9),
+    optional("break_torque", "Порог момента, Н·м", 10.0, 0.0, 1e9),
     toggle("enable_collision", "Касания"),
 ];
 
@@ -205,7 +205,7 @@ fn top_rows(settings: &Value, id: u64, context: &Value) -> Vec<Ui> {
     let mut rows = Vec::new();
     if context["has_rigidbody"] == false {
         rows.push(Ui::hint(
-            "Нужен Rigidbody на этом объекте (Добавить компонент › Физика › Rigidbody).",
+            "Нужен компонент «Физическое тело» на этом объекте (Добавить компонент › Физика).",
         ));
     }
     rows.push(Ui::property(

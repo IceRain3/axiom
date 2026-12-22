@@ -25,7 +25,7 @@ const FIELDS: &[Field] = &[
     number("mass", "Масса", 0.05, 0.01, 100000.0),
     toggle("use_gravity", "Гравитация"),
     number("linear_damping", "Затухание", 0.01, 0.0, 100.0),
-    number("angular_damping", "Угл. затух.", 0.01, 0.0, 100.0),
+    number("angular_damping", "Угловое затухание", 0.01, 0.0, 100.0),
     choice("joint_type", "Сустав", TYPES),
     vector("anchor", "Якорь", 0.05, -10000.0, 10000.0)
         .when(|settings| settings["joint_type"] != "fixed"),
@@ -44,11 +44,11 @@ const FIELDS: &[Field] = &[
         .when(|settings| settings["joint_type"] != "fixed"),
     number("target", "Цель", 0.5, -10000.0, 10000.0)
         .when(|settings| settings["joint_type"] != "fixed"),
-    number("target_velocity", "Скор. цели", 0.5, -100000.0, 100000.0)
+    number("target_velocity", "Скорость цели", 0.5, -100000.0, 100000.0)
         .when(|settings| settings["joint_type"] != "fixed"),
 ];
 
-const HINT: &str = "Тело, связанное с ближайшим Articulation Body выше по иерархии одним суставом: Неподвижное, Сдвиг вдоль Оси (От/До в метрах), Поворот вокруг Оси (в градусах) или Шаровое. Привод тянет к Цели с Жёсткостью и Демпфером. Без коллайдера тело ни с чем не сталкивается.";
+const HINT: &str = "Тело, связанное с ближайшим сочленённым телом выше по иерархии одним суставом: Неподвижное, Сдвиг вдоль Оси (От/До в метрах), Поворот вокруг Оси (в градусах) или Шаровое. Привод тянет к Цели с Жёсткостью и Демпфером. Без коллайдера тело ни с чем не сталкивается.";
 const MOTIONS: &[(&str, &str)] = &[
     ("locked", "Закреплено"),
     ("limited", "Ограничено"),
@@ -215,7 +215,7 @@ fn top_rows(settings: &Value, id: u64, context: &Value) -> Vec<Ui> {
     match context["articulated_parent"].as_u64() {
         None => {
             rows.push(Ui::hint(
-                "Корень цепочки: дочерние Articulation Body соединяются с ним.",
+                "Корень цепочки: дочерние сочленённые тела соединяются с ним.",
             ));
             rows.push(Ui::property(
                 "Неподвижен",

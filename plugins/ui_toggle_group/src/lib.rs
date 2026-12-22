@@ -20,16 +20,16 @@ fn defaults() -> Value {
     json!({"allow_switch_off": false})
 }
 
-const FIELDS: &[Field] = &[toggle("allow_switch_off", "Можно выкл.")];
+const FIELDS: &[Field] = &[toggle("allow_switch_off", "Можно выключить все")];
 
-const HINT: &str = "Флажки, у которых Группа — этот объект, работают как переключатель: включение одного выключает остальные. Можно выкл. — щелчок по включённому выключает его (все могут быть выключены).";
+const HINT: &str = "Флажки, у которых Группа — этот объект, работают как переключатель: включение одного выключает остальные. Можно выключить все — щелчок по включённому выключает его (все могут быть выключены).";
 
 /// Whether the object is under a Canvas, and its size laid out for the
 /// reference screen.
 fn status_rows(context: &Value) -> Vec<Ui> {
     if context["canvas"].is_null() {
         return vec![Ui::hint(
-            "Объект не внутри Canvas: компонент пока не действует. Создайте «UI › Canvas» (Добавить объект) и положите объект в него.",
+            "Объект не внутри холста: компонент пока не действует. Добавьте холст (Добавить объект › Интерфейс) и положите объект в него.",
         )];
     }
     let at = |value: &Value, index: usize| value[index].as_f64().unwrap_or(0.0);

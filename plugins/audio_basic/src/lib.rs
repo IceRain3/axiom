@@ -112,7 +112,7 @@ fn section(context: &Value) -> Ui {
         ));
     }
     rows.push(Ui::hint(if clip.is_none() {
-        "Выберите клип или перетащите wav/ogg/mp3/flac из окна Project на объект."
+        "Выберите клип или перетащите wav/ogg/mp3/flac из окна «Проект» на объект."
     } else if spatial {
         "3D: тише с расстоянием до камеры; голубые круги в сцене — дальность. \
          В скрипте: ctx.play_sound = true / ctx.stop_sound = true."

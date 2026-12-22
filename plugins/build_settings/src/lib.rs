@@ -8,7 +8,7 @@ use axiom_plugin_sdk::prelude::*;
 const PANEL: &str = "build";
 const CONTEXT: &str = "project_session.build_status";
 const OPTIONS: [(&str, &str); 3] = [
-    ("development", "Dev-сборка"),
+    ("development", "Отладочная сборка"),
     ("sound", "Звук"),
     ("run_after", "Запуск после"),
 ];
@@ -124,7 +124,7 @@ fn panel(context: &Value) -> Ui {
         }
     }
     rows.push(Ui::hint(
-        "Управление — в «Файл › Настройки Player Input». Dev-сборка (Development Build) \
+        "Управление — в «Файл › Настройки ввода». Отладочная сборка \
          собирается быстрее, но игра работает медленнее. «Запуск после» — запустить игру, \
          когда сборка готова. Первая сборка может занять несколько минут; \
          готовые игры лежат в папке builds движка.",
@@ -192,7 +192,7 @@ impl Plugin for BuildSettings {
     fn describe() -> Description {
         Description::new()
             .window_with_context(PANEL, "Build Settings", CONTEXT)
-            .menu(MenuEntry::opens("Файл", "Настройки Build", PANEL).order(20))
+            .menu(MenuEntry::opens("Файл", "Настройки сборки", PANEL).order(20))
     }
 
     fn invoke(&mut self, name: &str, input: Value) -> PluginResult {

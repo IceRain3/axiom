@@ -1,6 +1,8 @@
 //! First replaceable system plugin: native window, menu and dialogs.
+use crate::i18n::{t, Language};
 use crate::object_catalog::ObjectCatalog;
 use crate::plugins::PluginSettings;
+use crate::preferences::Preferences;
 use crate::shell::{
     PreparedDeletion, ProjectSession, UiDriver, PROJECT_ROLE, UI_REQUIREMENTS, UI_REVISION, UI_ROLE,
 };
@@ -84,7 +86,7 @@ fn run(app: &mut Application) -> Result<()> {
         dialog: None,
         after_save: None,
         dialog_waker,
-        ui: Menu::default(),
+        ui: Menu::with_preferences(),
         panels: Panels {
             workspace: docking::Workspace::default(),
             wasm,
@@ -196,6 +198,13 @@ struct Menu {
     plugin_error: String,
     dark: bool,
     zoom: f32,
+    language: Language,
+    /// What is applied and saved of the three above.
+    kept: Preferences,
+    /// Where plugins (and their dictionaries) are.
+    plugins_dir: PathBuf,
+    /// Every window is to be drawn again: the language changed.
+    redraw: bool,
     status: String,
 }
 
@@ -217,6 +226,10 @@ impl Default for Menu {
             plugin_error: String::new(),
             dark: true,
             zoom: 1.0,
+            language: Language::default(),
+            kept: Preferences::default(),
+            plugins_dir: PathBuf::from("plugins"),
+            redraw: false,
             status: "Готово".into(),
         }
     }
@@ -239,6 +252,25 @@ fn open_github() -> Result<()> {
 }
 
 impl Menu {
+    /// The menu in the language, theme and scale kept from last time.
+    fn with_preferences() -> Self {
+        let kept = crate::preferences::file()
+            .map(|file| Preferences::load(&file))
+            .unwrap_or_default();
+        let mut menu = Self {
+            language: kept.language,
+            dark: kept.dark,
+            zoom: kept.zoom,
+            kept,
+            ..Self::default()
+        };
+        let problems = crate::i18n::set_language(menu.language, Some(&menu.plugins_dir));
+        if !problems.is_empty() {
+            menu.status = format!("Ошибка словаря плагина: {}", problems.join("; "));
+        }
+        menu
+    }
+
     fn ui(
         &mut self,
         ctx: &egui::Context,
@@ -257,13 +289,13 @@ impl Menu {
         }
         egui::TopBottomPanel::top("main_menu").show(ctx, |ui| {
             egui::menu::bar(ui, |ui| {
-                ui.menu_button("Файл", |ui| {
+                ui.menu_button(t("Файл"), |ui| {
                     for (label, shortcut, mode) in [
                         ("Новый проект…", "Ctrl+Shift+N", FileMode::NewProject),
                         ("Открыть проект…", "Ctrl+O", FileMode::OpenProject),
                     ] {
                         if ui
-                            .add(egui::Button::new(label).shortcut_text(shortcut))
+                            .add(egui::Button::new(t(label)).shortcut_text(shortcut))
                             .clicked()
                         {
                             ui.close_menu();
@@ -271,7 +303,7 @@ impl Menu {
                         }
                     }
                     if ui
-                        .add(egui::Button::new("Сохранить").shortcut_text("Ctrl+S"))
+                        .add(egui::Button::new(t("Сохранить")).shortcut_text("Ctrl+S"))
                         .clicked()
                     {
                         ui.close_menu();
@@ -279,7 +311,7 @@ impl Menu {
                     }
                     if ui
                         .add(
-                            egui::Button::new("Сохранить проект как…")
+                            egui::Button::new(t("Сохранить проект как…"))
                                 .shortcut_text("Ctrl+Shift+S"),
                         )
                         .clicked()
@@ -289,7 +321,7 @@ impl Menu {
                     }
                     ui.separator();
                     if ui
-                        .add(egui::Button::new("Настройки").shortcut_text("Ctrl+,"))
+                        .add(egui::Button::new(t("Настройки")).shortcut_text("Ctrl+,"))
                         .clicked()
                     {
                         self.settings = true;
@@ -299,10 +331,10 @@ impl Menu {
                     let entries = crate::wasm_panels::plugin_menu_entries("Файл");
                     crate::wasm_panels::menu_buttons(ui, &entries);
                 });
-                ui.menu_button("Правка", |ui| {
+                ui.menu_button(t("Правка"), |ui| {
                     let undo = ui.add_enabled(
                         session.can_undo(),
-                        egui::Button::new("Отменить").shortcut_text("Ctrl+Z"),
+                        egui::Button::new(t("Отменить")).shortcut_text("Ctrl+Z"),
                     );
                     if undo.clicked() {
                         self.history(session, true);
@@ -310,7 +342,7 @@ impl Menu {
                     }
                     let redo = ui.add_enabled(
                         session.can_redo(),
-                        egui::Button::new("Повторить").shortcut_text("Ctrl+Y"),
+                        egui::Button::new(t("Повторить")).shortcut_text("Ctrl+Y"),
                     );
                     if redo.clicked() {
                         self.history(session, false);
@@ -339,7 +371,7 @@ impl Menu {
                             if ui
                                 .add_enabled(
                                     enabled,
-                                    egui::Button::new(label).shortcut_text(shortcut),
+                                    egui::Button::new(t(label)).shortcut_text(shortcut),
                                 )
                                 .clicked()
                             {
@@ -356,12 +388,12 @@ impl Menu {
                     "Помощь",
                     "О программе",
                 ]) {
-                    ui.menu_button(&name, |ui| {
+                    ui.menu_button(t(&name), |ui| {
                         let entries = crate::wasm_panels::plugin_menu_entries(&name);
                         crate::wasm_panels::menu_buttons(ui, &entries);
                     });
                 }
-                ui.menu_button("Окно", |ui| {
+                ui.menu_button(t("Окно"), |ui| {
                     for (tab, shortcut) in WINDOW_TABS {
                         if ui
                             .add(egui::Button::new(tab.title()).shortcut_text(shortcut))
@@ -372,6 +404,9 @@ impl Menu {
                         }
                     }
                     let mut extensions = crate::wasm_panels::plugin_panels();
+                    for (_, title) in &mut extensions {
+                        *title = t(title);
+                    }
                     extensions.sort_by(|a, b| a.1.cmp(&b.1));
                     if !extensions.is_empty() {
                         ui.separator();
@@ -388,7 +423,7 @@ impl Menu {
                         crate::wasm_panels::menu_buttons(ui, &entries);
                     }
                 });
-                ui.menu_button("Помощь", |ui| {
+                ui.menu_button(t("Помощь"), |ui| {
                     ui.label(concat!("AXIOM Engine ", env!("CARGO_PKG_VERSION")));
                     if ui.link(GITHUB).clicked() {
                         if let Err(error) = open_github() {
@@ -398,8 +433,8 @@ impl Menu {
                     }
                     ui.separator();
                     if ui
-                        .button("Создать ярлык")
-                        .on_hover_text(crate::branding::SHORTCUT_HINT)
+                        .button(t("Создать ярлык"))
+                        .on_hover_text(t(crate::branding::SHORTCUT_HINT))
                         .clicked()
                     {
                         self.status = match crate::branding::create_shortcut() {
@@ -415,11 +450,11 @@ impl Menu {
         egui::TopBottomPanel::bottom("status").show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.label(session.path().map_or_else(
-                    || "Новая сцена (не сохранена)".into(),
+                    || t("Новая сцена (не сохранена)"),
                     |path| path.display().to_string(),
                 ));
                 ui.separator();
-                ui.label(&self.status);
+                ui.label(t(&self.status));
             });
         });
         let frame = egui::Frame::central_panel(&ctx.style()).inner_margin(0.0);
@@ -434,10 +469,10 @@ impl Menu {
             // waits for its answer.
             egui::Modal::new(egui::Id::new("system_dialog")).show(ctx, |ui| {
                 ui.set_max_width(360.0);
-                ui.label("Ответьте в системном окне.");
-                ui.weak(
+                ui.label(t("Ответьте в системном окне."));
+                ui.weak(t(
                     "Если его не видно, оно может быть за окном редактора или на панели задач.",
-                );
+                ));
             });
         }
     }
@@ -455,19 +490,22 @@ impl Menu {
         let dialog = egui::Modal::new(egui::Id::new("confirm_file_deletion")).show(ctx, |ui| {
             ui.set_max_width(420.0);
             ui.heading(if deletion.directory {
-                "Удалить папку?"
+                t("Удалить папку?")
             } else {
-                "Удалить файл?"
+                t("Удалить файл?")
             });
             ui.label(format!("«{}»", deletion.path));
             if deletion.directory {
-                ui.label(format!("Вместе с содержимым: файлов — {}.", deletion.files));
+                ui.label(t(&format!(
+                    "Вместе с содержимым: файлов — {}.",
+                    deletion.files
+                )));
             }
-            ui.label("Это действие нельзя отменить.");
+            ui.label(t("Это действие нельзя отменить."));
             ui.horizontal(|ui| {
-                if ui.button("Отмена").clicked() {
+                if ui.button(t("Отмена")).clicked() {
                     Some(false)
-                } else if ui.button("Удалить").clicked() {
+                } else if ui.button(t("Удалить")).clicked() {
                     Some(true)
                 } else {
                     None
@@ -503,14 +541,14 @@ impl Menu {
             .unwrap_or_default();
         let dialog = egui::Modal::new(egui::Id::new("confirm_scene_open")).show(ctx, |ui| {
             ui.set_max_width(420.0);
-            ui.heading("Несохранённые изменения");
-            ui.label(format!(
+            ui.heading(t("Несохранённые изменения"));
+            ui.label(t(&format!(
                 "Открыть «{name}»? Изменения текущей сцены не сохранены и будут потеряны."
-            ));
+            )));
             ui.horizontal(|ui| {
-                if ui.button("Отмена").clicked() {
+                if ui.button(t("Отмена")).clicked() {
                     Some(false)
-                } else if ui.button("Открыть без сохранения").clicked() {
+                } else if ui.button(t("Открыть без сохранения")).clicked() {
                     Some(true)
                 } else {
                     None
@@ -560,9 +598,9 @@ impl Menu {
                     .min_size(egui::vec2(26.0, 18.0)),
             )
             .on_hover_text(if playing {
-                "Остановить (Ctrl+P)"
+                t("Остановить (Ctrl+P)")
             } else {
-                "Играть (Ctrl+P)"
+                t("Играть (Ctrl+P)")
             })
             .clicked()
         {
@@ -579,7 +617,7 @@ impl Menu {
                     .selected(state == PlayState::Paused)
                     .min_size(egui::vec2(26.0, 18.0)),
             )
-            .on_hover_text("Пауза (Ctrl+Shift+P)")
+            .on_hover_text(t("Пауза (Ctrl+Shift+P)"))
             .clicked()
         {
             command = Some(PlayCommand::Pause);
@@ -589,7 +627,7 @@ impl Menu {
                 playing,
                 egui::Button::new("⏭").min_size(egui::vec2(26.0, 18.0)),
             )
-            .on_hover_text("Один кадр (Ctrl+Alt+P)")
+            .on_hover_text(t("Один кадр (Ctrl+Alt+P)"))
             .clicked()
         {
             command = Some(PlayCommand::Step);
@@ -754,19 +792,19 @@ impl Menu {
         let impact = prepared.impact();
         let dialog = egui::Modal::new(egui::Id::new("confirm_gameplay_deletion")).show(ctx, |ui| {
             ui.set_max_width(420.0);
-            ui.heading("Удаление изменит игровые правила");
-            ui.label(format!(
+            ui.heading(t("Удаление изменит игровые правила"));
+            ui.label(t(&format!(
                 "Объектов: {} · Физических тел: {} · Дорожек: {}",
                 impact.nodes.len(), impact.bodies, impact.animation_tracks
-            ));
+            )));
             if impact.player_removed {
-                ui.label("Будет удалён игровой персонаж.");
+                ui.label(t("Будет удалён игровой персонаж."));
             }
             if impact.pickups != 0 {
-                ui.label(format!("Удаляемые игровые цели: {}", impact.pickups));
+                ui.label(t(&format!("Удаляемые игровые цели: {}", impact.pickups)));
             }
             if !impact.script_rules.is_empty() {
-                ui.label(format!("Удаляемые правила: {}", impact.script_rules.len()));
+                ui.label(t(&format!("Удаляемые правила: {}", impact.script_rules.len())));
                 egui::ScrollArea::vertical().max_height(100.0).show(ui, |ui| {
                     for rule in &impact.script_rules {
                         ui.label(rule);
@@ -774,18 +812,18 @@ impl Menu {
                 });
             }
             if impact.physics_only {
-                ui.label("Сцена перейдёт в обычный режим с оставшейся физикой, без прежней игровой цели.");
+                ui.label(t("Сцена перейдёт в обычный режим с оставшейся физикой, без прежней игровой цели."));
             } else {
-                ui.label("Заданные вручную цели и пороги очков не изменятся. Победа может стать недостижимой.");
+                ui.label(t("Заданные вручную цели и пороги очков не изменятся. Победа может стать недостижимой."));
             }
             if impact.native_bindings {
-                ui.label("Внешний нативный код может ссылаться на удаляемые объекты.");
+                ui.label(t("Внешний нативный код может ссылаться на удаляемые объекты."));
             }
-            ui.label("Файлы ресурсов не удаляются.");
+            ui.label(t("Файлы ресурсов не удаляются."));
             ui.horizontal(|ui| {
-                if ui.button("Отмена").clicked() {
+                if ui.button(t("Отмена")).clicked() {
                     Some(false)
-                } else if ui.button("Удалить").clicked() {
+                } else if ui.button(t("Удалить")).clicked() {
                     Some(true)
                 } else {
                     None
@@ -820,7 +858,7 @@ impl Menu {
     ) {
         egui::TopBottomPanel::bottom("settings_footer").show(ctx, |ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("Закрыть").clicked() {
+                if ui.button(t("Закрыть")).clicked() {
                     self.settings = false;
                 }
             });
@@ -829,16 +867,16 @@ impl Menu {
             .resizable(false)
             .exact_width(164.0)
             .show(ctx, |ui| {
-                ui.heading("Настройки");
+                ui.heading(t("Настройки"));
                 ui.add_space(12.0);
-                ui.selectable_value(&mut self.settings_page, SettingsPage::General, "Общие");
-                ui.selectable_value(&mut self.settings_page, SettingsPage::Plugins, "Плагины");
+                ui.selectable_value(&mut self.settings_page, SettingsPage::General, t("Общие"));
+                ui.selectable_value(&mut self.settings_page, SettingsPage::Plugins, t("Плагины"));
             });
         egui::CentralPanel::default().show(ctx, |ui| match self.settings_page {
             SettingsPage::General => {
-                ui.heading("Общие");
+                ui.heading(t("Общие"));
                 ui.add_space(8.0);
-                if ui.checkbox(&mut self.dark, "Тёмная тема").changed() {
+                if ui.checkbox(&mut self.dark, t("Тёмная тема")).changed() {
                     ctx.set_visuals(if self.dark {
                         egui::Visuals::dark()
                     } else {
@@ -846,15 +884,50 @@ impl Menu {
                     });
                 }
                 if ui
-                    .add(egui::Slider::new(&mut self.zoom, 0.8..=1.5).text("Масштаб интерфейса"))
+                    .add(egui::Slider::new(&mut self.zoom, 0.8..=1.5).text(t("Масштаб интерфейса")))
                     .changed()
                 {
                     ctx.set_zoom_factor(self.zoom);
                 }
-                ui.label("Тема и масштаб действуют до закрытия приложения.");
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    // Both words, for who cannot read the current one.
+                    ui.label("Язык · Language");
+                    egui::ComboBox::from_id_salt("language")
+                        .selected_text(self.language.name())
+                        .show_ui(ui, |ui| {
+                            for language in Language::ALL {
+                                ui.selectable_value(&mut self.language, language, language.name());
+                            }
+                        });
+                });
             }
             SettingsPage::Plugins => self.plugin_page(ui, plugins, wasm),
         });
+        // Dragging the scale is kept once, when it is let go.
+        if !ctx.input(|input| input.pointer.any_down()) {
+            self.keep_preferences();
+        }
+    }
+
+    /// Use and save the language, theme and scale chosen in Settings.
+    fn keep_preferences(&mut self) {
+        let chosen = Preferences {
+            language: self.language,
+            dark: self.dark,
+            zoom: self.zoom,
+        };
+        if chosen == self.kept {
+            return;
+        }
+        if chosen.language != self.kept.language {
+            crate::i18n::set_language(chosen.language, Some(&self.plugins_dir));
+            self.redraw = true;
+        }
+        if let Some(Err(error)) = crate::preferences::file().map(|file| chosen.save(&file)) {
+            self.status = format!("Настройки не сохранены: {error}");
+        }
+        self.kept = chosen;
     }
 
     fn plugin_page(
@@ -863,13 +936,13 @@ impl Menu {
         plugins: &mut PluginSettings,
         wasm: &mut crate::wasm_panels::WasmPanels,
     ) {
-        ui.heading("Плагины");
-        ui.label("Системные плагины обязательны и всегда включены.");
+        ui.heading(t("Плагины"));
+        ui.label(t("Системные плагины обязательны и всегда включены."));
         if plugins.restart_required() {
-            ui.label("Перезапустите AXIOM, чтобы применить изменения.");
+            ui.label(t("Перезапустите AXIOM, чтобы применить изменения."));
         }
         if !self.plugin_error.is_empty() {
-            ui.colored_label(ui.visuals().error_fg_color, &self.plugin_error);
+            ui.colored_label(ui.visuals().error_fg_color, t(&self.plugin_error));
         }
         ui.add_space(8.0);
         ui.separator();
@@ -890,13 +963,14 @@ impl Menu {
                                 |ui| {
                                     ui.set_width(details_width);
                                     let name = match entry.info.role {
-                                        UI_ROLE => "UI",
+                                        UI_ROLE => "Окно и меню",
                                         PROJECT_ROLE => "Служба проекта",
-                                        SCENE_ROLE => "Scene View",
-                                        BUILDER_ROLE => "Builder",
+                                        SCENE_ROLE => "Сцена",
+                                        BUILDER_ROLE => "Сборка",
+                                        crate::system_agent::AGENT_ROLE => "ИИ-агент",
                                         role => role,
                                     };
-                                    ui.strong(name);
+                                    ui.strong(t(name));
                                     ui.small(format!(
                                         "{} · v{} · API {}",
                                         entry.info.implementation,
@@ -904,18 +978,18 @@ impl Menu {
                                         entry.info.revision
                                     ));
                                     ui.small(if entry.system {
-                                        "Системный · всегда включён"
+                                        t("Системный · всегда включён")
                                     } else if entry.active != entry.enabled {
-                                        "Изменение после перезапуска"
+                                        t("Изменение после перезапуска")
                                     } else if entry.active {
-                                        "Пользовательский · активен"
+                                        t("Пользовательский · активен")
                                     } else {
-                                        "Пользовательский · отключён"
+                                        t("Пользовательский · отключён")
                                     });
                                     if let Some(note) =
                                         crate::wasm_panels::role_note(entry.info.role)
                                     {
-                                        ui.small(note);
+                                        ui.small(t(&note));
                                     }
                                 },
                             );
@@ -926,14 +1000,14 @@ impl Menu {
                             if response.changed() {
                                 change = Some((entry.info.role, enabled));
                             }
-                            ui.small(if enabled { "Вкл" } else { "Выкл" });
+                            ui.small(if enabled { t("Вкл") } else { t("Выкл") });
                         });
                         ui.add_space(4.0);
                         ui.separator();
                     });
                 }
                 if plugins.entries().iter().all(|entry| entry.system) {
-                    ui.small("Дополнительные встроенные плагины не подключены.");
+                    ui.small(t("Дополнительные встроенные плагины не подключены."));
                 }
                 wasm.settings(ui);
             });
@@ -1005,6 +1079,15 @@ impl Menu {
 /// next start.
 fn remember_project(session: &ProjectSession) {
     let _ = crate::authoring::projects::Recent::load().remember(session.root(), session.path());
+}
+
+fn tool_window_title(tab: EditorTab) -> String {
+    let app = if is_window_tab(tab) {
+        "AXIOM Engine"
+    } else {
+        "AXIOM"
+    };
+    format!("{app} — {}", tab.title())
 }
 
 /// A plugin panel that lives in its own OS window (Player Input, Build).
@@ -1470,7 +1553,7 @@ impl Desktop<'_> {
             .and_then(|session| session.path())
             .and_then(|path| path.file_name())
             .map_or_else(
-                || "Новая сцена".into(),
+                || t("Новая сцена"),
                 |name| name.to_string_lossy().into_owned(),
             )
     }
@@ -1726,19 +1809,13 @@ impl Desktop<'_> {
             }
             // Window panels (Player Input, Build) are sized like Settings.
             let window_panel = is_window_tab(tab);
-            let (title, size) = if window_panel {
-                (
-                    format!("AXIOM Engine — {}", tab.title()),
-                    LogicalSize::new(720.0, 620.0),
-                )
+            let size = if window_panel {
+                LogicalSize::new(720.0, 620.0)
             } else {
-                (
-                    format!("AXIOM — {}", tab.title()),
-                    LogicalSize::new(560.0, 480.0),
-                )
+                LogicalSize::new(560.0, 480.0)
             };
             let mut attributes = Window::default_attributes()
-                .with_title(title)
+                .with_title(tool_window_title(tab))
                 .with_inner_size(size)
                 .with_min_inner_size(LogicalSize::new(180.0, 120.0))
                 .with_resizable(true);
@@ -1810,7 +1887,7 @@ impl Desktop<'_> {
                     let response =
                         ui.add(egui::Label::new(tab.title()).sense(egui::Sense::click_and_drag()));
                     response.context_menu(|ui| {
-                        if ui.button("Закрепить в редакторе").clicked() {
+                        if ui.button(t("Закрепить в редакторе")).clicked() {
                             dock_back = true;
                             ui.close_menu();
                         }
@@ -1882,7 +1959,7 @@ impl Desktop<'_> {
                 event_loop,
                 &self.proxy,
                 Window::default_attributes()
-                    .with_title("AXIOM Engine — Настройки")
+                    .with_title(format!("AXIOM Engine — {}", t("Настройки")))
                     .with_inner_size(LogicalSize::new(900.0, 620.0))
                     .with_min_inner_size(LogicalSize::new(560.0, 360.0))
                     .with_resizable(true),
@@ -1917,7 +1994,7 @@ impl Desktop<'_> {
             event_loop,
             &self.proxy,
             Window::default_attributes()
-                .with_title("AXIOM Engine — Добавить объект")
+                .with_title(format!("AXIOM Engine — {}", t("Добавить объект")))
                 .with_inner_size(LogicalSize::new(760.0, 520.0))
                 .with_min_inner_size(LogicalSize::new(420.0, 300.0))
                 .with_resizable(true),
@@ -1967,8 +2044,14 @@ impl Desktop<'_> {
             // The viewport logs play events itself; skip the echo.
             let echoed = session
                 .console()
-                .last()
-                .is_some_and(|entry| entry.text.starts_with(self.ui.status.as_str()));
+                .rev()
+                .take(64)
+                .enumerate()
+                .any(|(age, entry)| {
+                    // Scripts may have printed since the game started.
+                    (age == 0 || entry.source == "play")
+                        && entry.text.starts_with(self.ui.status.as_str())
+                });
             if !self.ui.status.is_empty() && !echoed {
                 let lower = self.ui.status.to_lowercase();
                 let level = if lower.contains("ошибка") || lower.contains("error") {
@@ -1997,7 +2080,7 @@ impl Desktop<'_> {
                 .path()
                 .and_then(|path| path.file_name())
                 .map_or_else(
-                    || "Новая сцена".into(),
+                    || t("Новая сцена"),
                     |name| name.to_string_lossy().into_owned(),
                 );
             let project = crate::authoring::projects::project_name(
@@ -2053,9 +2136,21 @@ impl Desktop<'_> {
                 }
             }
         }
+        let renamed = std::mem::take(&mut self.ui.redraw);
+        if renamed {
+            if let Some(window) = &self.settings_window {
+                window
+                    .window
+                    .set_title(&format!("AXIOM Engine — {}", t("Настройки")));
+                window.window.request_redraw();
+            }
+            for (tab, window) in &self.tool_windows {
+                window.window.set_title(&tool_window_title(*tab));
+            }
+        }
         let deleted = apply_delete_request(session, &mut self.ui);
         let requested = apply_file_requests(session, &mut self.ui);
-        if deleted || requested || previous != session_stamp(session) {
+        if renamed || deleted || requested || previous != session_stamp(session) {
             self.redraw_authoring();
         }
         if !settings && !object {
@@ -2216,7 +2311,7 @@ impl ApplicationHandler<UiEvent> for Desktop<'_> {
                     match (driver.create)(window.surface.context(), window.surface.format()) {
                         Ok(view) => self.scene = Some(view),
                         Err(error) => {
-                            self.ui.status = format!("Scene View недоступен: {error}");
+                            self.ui.status = format!("Окно «Сцена» недоступно: {error}");
                         }
                     }
                 }

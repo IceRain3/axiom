@@ -28,7 +28,7 @@ const FIELDS: &[Field] = &[
     number("speed", "Скорость", 0.05, -10.0, 10.0),
 ];
 
-const HINT: &str = "Проигрывает клипы модели без Animator (как устаревший Animation в Unity). Основной клип играет сам, если включён Автозапуск. Конец: «Один раз» — сыграть и вернуться к началу, «Повтор», «Туда-обратно», «Держать конец». Скрипт: ctx.play_animation = \"Имя\", ctx.stop_animation = true.";
+const HINT: &str = "Проигрывает клипы модели без компонента «Аниматор» (как «Простая анимация» в Unity). Основной клип играет сам, если включён Автозапуск. Конец: «Один раз» — сыграть и вернуться к началу, «Повтор», «Туда-обратно», «Держать конец». Скрипт: ctx.play_animation = \"Имя\", ctx.stop_animation = true.";
 const NONE: &str = "— нет —";
 
 const WRAPS: &[(&str, &str)] = &[
@@ -43,7 +43,7 @@ fn top_rows(settings: &Value, id: u64, context: &Value) -> Vec<Ui> {
     let mut rows = Vec::new();
     if context["has_animator"] == true {
         rows.push(Ui::hint(
-            "У объекта есть Animator: Animation с ним не работает.",
+            "У объекта есть «Аниматор»: «Простая анимация» с ним не работает.",
         ));
     }
     let clips: Vec<String> = settings["clips"]

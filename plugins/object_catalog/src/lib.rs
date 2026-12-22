@@ -16,28 +16,34 @@ const ITEMS: [(&str, &str, &str, &str, &str); 16] = [
         "empty",
         "Empty Object",
         "empty",
-        "Группа или точка привязки",
+        "Пустой объект: группа или точка привязки",
         "empty",
     ),
     ("cube", "Cube", "cube", "Куб 1×1×1", "3d"),
     ("sphere", "Sphere", "sphere", "Сфера диаметром 1", "3d"),
     ("cylinder", "Cylinder", "cylinder", "Цилиндр", "3d"),
-    ("capsule", "Capsule", "capsule", "Тело персонажа", "3d"),
-    ("plane", "Plane", "plane", "Пол или земля", "3d"),
+    (
+        "capsule",
+        "Capsule",
+        "capsule",
+        "Капсула: тело персонажа",
+        "3d",
+    ),
+    ("plane", "Plane", "plane", "Плоскость: пол или земля", "3d"),
     ("quad", "Quad", "quad", "Квадрат 1×1", "2d"),
     ("circle", "Circle", "circle", "Круг", "2d"),
     (
         "directional_light",
         "Directional Light",
         "directional_light",
-        "Солнце: вся сцена и тени",
+        "Направленный свет, как солнце: вся сцена и тени",
         "light",
     ),
     (
         "point_light",
         "Point Light",
         "point_light",
-        "Лампа: свет во все стороны",
+        "Точечный свет, как лампа: во все стороны",
         "light",
     ),
     (
@@ -164,11 +170,6 @@ impl Catalog {
         } else {
             category_name(self.category()).to_owned()
         };
-        let empty = if self.category() == "canvas" && !searching {
-            "UI-холст появится вместе с рендером интерфейса."
-        } else {
-            "Ничего не найдено"
-        };
         let grid = Assets {
             id: GRID.into(),
             items: shown
@@ -180,8 +181,8 @@ impl Catalog {
                     item
                 })
                 .collect(),
-            size: 64.0,
-            empty: empty.into(),
+            size: 80.0,
+            empty: "Ничего не найдено".into(),
             footer: if self.error.is_empty() {
                 "Клик — создать  ·  Esc — закрыть".into()
             } else {

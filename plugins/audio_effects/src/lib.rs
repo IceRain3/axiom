@@ -51,8 +51,8 @@ fn fields(kind: &str) -> &'static [Field] {
             ("damping", "Глушение ВЧ", 0.0, 1.0, true),
         ],
         "reverb_zone" => &[
-            ("min_distance", "Мин. дист.", 0.0, 1000.0, false),
-            ("max_distance", "Макс. дист.", 0.0, 1000.0, false),
+            ("min_distance", "Мин. расстояние", 0.0, 1000.0, false),
+            ("max_distance", "Макс. расстояние", 0.0, 1000.0, false),
             ("room", "Комната", 0.0, 1.0, true),
             ("decay_time", "Затухание, с", 0.1, 20.0, false),
             ("damping", "Глушение ВЧ", 0.0, 1.0, true),
@@ -75,7 +75,7 @@ fn hint(kind: &str, context: &Value) -> Option<String> {
                 .into(),
         ),
         _ if !source && !listener => Some(
-            "Фильтр работает на объекте с Audio Source (его звук) или с Audio Listener (весь звук)."
+            "Фильтр работает на объекте с компонентом «Источник звука» (его звук) или с компонентом «Слушатель звука» (весь звук)."
                 .into(),
         ),
         _ => None,

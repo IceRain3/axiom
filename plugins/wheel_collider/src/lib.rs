@@ -166,7 +166,7 @@ fn set_axis(settings: &mut Value, key: &str, value: &Value) -> PluginResult<bool
 fn top_rows(_settings: &Value, _id: u64, context: &Value) -> Vec<Ui> {
     if context["vehicle"].is_null() {
         vec![Ui::hint(
-            "Колесу нужен Rigidbody на объекте выше по иерархии (корпус машины).",
+            "Колесу нужен компонент «Физическое тело» на объекте выше по иерархии (корпус машины).",
         )]
     } else {
         Vec::new()
@@ -175,20 +175,23 @@ fn top_rows(_settings: &Value, _id: u64, context: &Value) -> Vec<Ui> {
 
 /// Tire grip: stiffness of the forward and sideways friction.
 fn bottom_rows(settings: &Value, id: u64, _context: &Value) -> Vec<Ui> {
-    [("forward", "Сцепл. вперёд"), ("sideways", "Сцепл. вбок")]
-        .iter()
-        .map(|(side, label)| {
-            Ui::property(
-                *label,
-                [Ui::number(
-                    "",
-                    settings[*side]["stiffness"].as_f64().unwrap_or(1.0),
-                    0.05,
-                    &format!("{side}.stiffness/{id}"),
-                )],
-            )
-        })
-        .collect()
+    [
+        ("forward", "Сцепление вперёд"),
+        ("sideways", "Сцепление вбок"),
+    ]
+    .iter()
+    .map(|(side, label)| {
+        Ui::property(
+            *label,
+            [Ui::number(
+                "",
+                settings[*side]["stiffness"].as_f64().unwrap_or(1.0),
+                0.05,
+                &format!("{side}.stiffness/{id}"),
+            )],
+        )
+    })
+    .collect()
 }
 
 fn edit(settings: &mut Value, key: &str, value: &Value) -> PluginResult<()> {
@@ -399,7 +402,7 @@ mod tests {
         assert!(edit_in(&ctx, &mut settings, "forward.color", &json!(1.0)).is_err());
         let mut lonely = ctx.clone();
         lonely["vehicle"] = Value::Null;
-        assert!(text(&section(&lonely)).contains("Rigidbody"));
+        assert!(text(&section(&lonely)).contains("Физическое тело"));
         assert!(text(&section(&ctx)).contains("sideways.stiffness/4"));
         let sent = run(&[("motor/4", json!(true))]);
         assert_eq!(sets(&sent)[0]["motor"], true);

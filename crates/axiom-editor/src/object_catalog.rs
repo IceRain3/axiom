@@ -1,4 +1,5 @@
 //! Shared context action and independent Add Object window content.
+use crate::i18n::t;
 use crate::shell::ProjectSession;
 use axiom_assets::builtin::Primitive;
 use axiom_project::LightKind;
@@ -77,7 +78,7 @@ pub fn context_menu(response: &egui::Response, session: &mut ProjectSession, par
         response.ctx.request_repaint();
     }
     response.context_menu(|ui| {
-        if ui.button("Добавить объект").clicked() {
+        if ui.button(t("Добавить объект")).clicked() {
             session.request_add_object(parent);
             ui.close_menu();
         }
@@ -90,9 +91,9 @@ pub fn context_menu(response: &egui::Response, session: &mut ProjectSession, par
             }
             let count = session.selection().len();
             let label = if count > 1 {
-                format!("Удалить объекты ({count})")
+                t(&format!("Удалить объекты ({count})"))
             } else {
-                "Удалить объект".into()
+                t("Удалить объект")
             };
             if ui
                 .add(egui::Button::new(label).shortcut_text("Delete"))
@@ -156,14 +157,14 @@ const EMPTY: [Item; 1] = [Item {
     kind: ObjectType::Empty,
     icon: "empty",
     title: "Empty Object",
-    hint: "Группа или точка привязки",
+    hint: "Пустой объект: группа или точка привязки",
 }];
 const THREE_D: [Item; 5] = [
     mesh(Primitive::Cube, "cube", "Куб 1×1×1"),
     mesh(Primitive::Sphere, "sphere", "Сфера диаметром 1"),
     mesh(Primitive::Cylinder, "cylinder", "Цилиндр"),
-    mesh(Primitive::Capsule, "capsule", "Тело персонажа"),
-    mesh(Primitive::Plane, "plane", "Пол или земля"),
+    mesh(Primitive::Capsule, "capsule", "Капсула: тело персонажа"),
+    mesh(Primitive::Plane, "plane", "Плоскость: пол или земля"),
 ];
 const TWO_D: [Item; 2] = [
     mesh(Primitive::Quad, "quad", "Квадрат 1×1"),
@@ -174,13 +175,13 @@ const LIGHTS: [Item; 3] = [
         kind: ObjectType::Light(LightKind::Directional),
         icon: "directional_light",
         title: "",
-        hint: "Солнце: вся сцена и тени",
+        hint: "Направленный свет, как солнце: вся сцена и тени",
     },
     Item {
         kind: ObjectType::Light(LightKind::Point),
         icon: "point_light",
         title: "",
-        hint: "Лампа: свет во все стороны",
+        hint: "Точечный свет, как лампа: во все стороны",
     },
     Item {
         kind: ObjectType::Light(LightKind::Spot),
@@ -310,8 +311,8 @@ impl ObjectCatalog {
             .items()
             .into_iter()
             .filter(|item| {
-                item.title().to_lowercase().contains(&query)
-                    || item.hint.to_lowercase().contains(&query)
+                crate::i18n::matches(item.title(), &query)
+                    || crate::i18n::matches(item.hint, &query)
             })
             .collect()
     }
@@ -378,11 +379,15 @@ impl ObjectCatalog {
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new("Добавить объект").size(19.0).strong());
+                    ui.label(
+                        egui::RichText::new(t("Добавить объект"))
+                            .size(19.0)
+                            .strong(),
+                    );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let place = match &parent {
-                            Some(name) => format!("внутрь «{name}»"),
-                            None => "в корень сцены".into(),
+                            Some(name) => t(&format!("внутрь «{name}»")),
+                            None => t("в корень сцены"),
                         };
                         ui.weak(place);
                     });
@@ -390,7 +395,7 @@ impl ObjectCatalog {
                 ui.add_space(8.0);
                 let search = ui.add(
                     egui::TextEdit::singleline(&mut self.search)
-                        .hint_text("🔍  Поиск: куб, свет, камера…")
+                        .hint_text(t("🔍  Поиск: куб, свет, камера…"))
                         .desired_width(f32::INFINITY)
                         .margin(egui::Margin::symmetric(8, 6)),
                 );
@@ -411,9 +416,11 @@ impl ObjectCatalog {
             )
             .show(ctx, |ui| {
                 if self.error.is_empty() {
-                    ui.weak("Клик — создать  ·  Enter — первый найденный  ·  Esc — закрыть");
+                    ui.weak(t(
+                        "Клик — создать  ·  Enter — первый найденный  ·  Esc — закрыть",
+                    ));
                 } else {
-                    ui.colored_label(ui.visuals().error_fg_color, &self.error);
+                    ui.colored_label(ui.visuals().error_fg_color, t(&self.error));
                 }
             });
         egui::SidePanel::left("object_categories")
@@ -455,12 +462,12 @@ impl ObjectCatalog {
                     painter.text(
                         rect.left_center() + egui::vec2(36.0, 0.0),
                         egui::Align2::LEFT_CENTER,
-                        category.name(),
+                        t(category.name()),
                         egui::FontId::proportional(14.0),
                         text,
                     );
                     let badge = if count == 0 {
-                        "скоро".to_owned()
+                        t("скоро")
                     } else {
                         count.to_string()
                     };
@@ -489,20 +496,16 @@ impl ObjectCatalog {
                 let searching = !self.search.trim().is_empty();
                 let total: usize = groups.iter().map(|(_, items)| items.len()).sum();
                 let title = if searching {
-                    format!("Найдено: {total}")
+                    t(&format!("Найдено: {total}"))
                 } else {
-                    self.category.name().to_owned()
+                    t(self.category.name())
                 };
                 ui.label(egui::RichText::new(title).size(16.0).strong());
                 ui.add_space(8.0);
                 if total == 0 {
                     ui.add_space(24.0);
                     ui.vertical_centered(|ui| {
-                        ui.weak(if self.category == Category::Canvas && !searching {
-                            "UI-холст появится вместе с рендером интерфейса."
-                        } else {
-                            "Ничего не найдено"
-                        });
+                        ui.weak(t("Ничего не найдено"));
                     });
                     return;
                 }
@@ -521,7 +524,7 @@ impl ObjectCatalog {
                             if let Some(header) = header {
                                 ui.add_space(4.0);
                                 ui.label(
-                                    egui::RichText::new(header.to_uppercase())
+                                    egui::RichText::new(t(header).to_uppercase())
                                         .size(11.0)
                                         .color(ui.visuals().weak_text_color()),
                                 );

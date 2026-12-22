@@ -23,7 +23,7 @@ fn defaults() -> Value {
 const FIELDS: &[Field] = &[
     vector("anchor", "Якорь", 0.05, -10000.0, 10000.0),
     vector("axis", "Ось", 0.05, -1.0, 1.0),
-    vector("secondary_axis", "Ось кач.", 0.05, -1.0, 1.0),
+    vector("secondary_axis", "Ось качания", 0.05, -1.0, 1.0),
     toggle("auto_connect", "Авто-якорь"),
     vector("connected_anchor", "Якорь 2", 0.05, -100000.0, 100000.0)
         .when(|settings| settings["auto_connect"] == false),
@@ -31,10 +31,10 @@ const FIELDS: &[Field] = &[
     number("high_twist", "Кручение до", 1.0, -180.0, 180.0),
     number("swing1", "Качание 1", 1.0, 0.0, 180.0),
     number("swing2", "Качание 2", 1.0, 0.0, 180.0),
-    number("limit_spring", "Пружина пр.", 1.0, 0.0, 1e9),
-    number("limit_damper", "Демпф. пр.", 0.1, 0.0, 1e9),
-    optional("break_force", "Порог, Н", 10.0, 0.0, 1e9),
-    optional("break_torque", "Порог, Н·м", 10.0, 0.0, 1e9),
+    number("limit_spring", "Пружина предела", 1.0, 0.0, 1e9),
+    number("limit_damper", "Демпфер предела", 0.1, 0.0, 1e9),
+    optional("break_force", "Порог силы, Н", 10.0, 0.0, 1e9),
+    optional("break_torque", "Порог момента, Н·м", 10.0, 0.0, 1e9),
     toggle("enable_collision", "Касания"),
 ];
 
@@ -199,7 +199,7 @@ fn top_rows(settings: &Value, id: u64, context: &Value) -> Vec<Ui> {
     let mut rows = Vec::new();
     if context["has_rigidbody"] == false {
         rows.push(Ui::hint(
-            "Нужен Rigidbody на этом объекте (Добавить компонент › Физика › Rigidbody).",
+            "Нужен компонент «Физическое тело» на этом объекте (Добавить компонент › Физика).",
         ));
     }
     rows.push(Ui::property(

@@ -2353,7 +2353,7 @@ impl ProjectSession {
         candidate.high_id = id;
         candidate.scene.nodes.push(Node {
             id,
-            name: format!("{} {}", kind.name(), id),
+            name: format!("{} {id}", crate::i18n::t(kind.name())),
             parent: request.parent,
             transform,
             asset,
@@ -3055,7 +3055,7 @@ impl ProjectSession {
         }
     }
 
-    pub fn console(&self) -> impl Iterator<Item = &ConsoleEntry> {
+    pub fn console(&self) -> impl DoubleEndedIterator<Item = &ConsoleEntry> {
         self.console.entries.iter()
     }
 

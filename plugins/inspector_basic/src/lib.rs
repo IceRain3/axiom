@@ -29,8 +29,8 @@ const GROUPS: [&str; 16] = [
     "Рендеринг",
     "Скрипты",
     "Tilemap",
-    "UI Toolkit",
     "UI",
+    "UI Toolkit",
     "Видео",
 ];
 
@@ -351,7 +351,7 @@ fn script_item(id: u64, file: &Value) -> MenuItem {
 fn script_reason(reason: &str) -> &str {
     match reason {
         "The object holds the most scripts it can." => "На объекте уже 32 скрипта",
-        "Convert legacy Game Rules first." => "Сначала преобразуйте старые Game Rules",
+        "Convert legacy Game Rules first." => "Сначала преобразуйте старые игровые правила",
         "Scripts cannot be attached to cameras yet." => "К камере скрипт пока не добавить",
         other => other,
     }

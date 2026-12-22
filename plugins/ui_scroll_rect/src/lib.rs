@@ -21,8 +21,8 @@ fn defaults() -> Value {
 }
 
 const FIELDS: &[Field] = &[
-    toggle("horizontal", "По гориз."),
-    toggle("vertical", "По верт."),
+    toggle("horizontal", "По горизонтали"),
+    toggle("vertical", "По вертикали"),
     choice("movement_type", "Движение", MOVEMENT),
     number("elasticity", "Упругость", 0.01, 0.0, 10.0)
         .when(|settings| settings["movement_type"] == "elastic"),
@@ -32,7 +32,7 @@ const FIELDS: &[Field] = &[
     number("scroll_sensitivity", "Колесо", 0.1, 0.0, 1000.0),
 ];
 
-const HINT: &str = "Прокрутка: Содержимое (дочерний объект, обычно больше Окна) двигается перетаскиванием и колесом мыши внутри Окна (нет — этот объект; добавьте Mask или Rect Mask 2D на окно, чтобы лишнее не было видно). «Упруго» — за краем возвращается (Упругость — время), «Ограничено» — не выходит за края. Инерция — продолжает двигаться после отпускания. Полосы — Scrollbar-объекты, связанные с прокруткой. «При смене» вызывает fn имя(ctx, value) — value: позиция по вертикали (0…1).";
+const HINT: &str = "Прокрутка: Содержимое (дочерний объект, обычно больше Окна) двигается перетаскиванием и колесом мыши внутри Окна (нет — этот объект; добавьте на окно «Маска» или «Прямоугольная маска», чтобы лишнее не было видно). «Упруго» — за краем возвращается (Упругость — время), «Ограничено» — не выходит за края. Инерция — продолжает двигаться после отпускания. Полосы — объекты с компонентом «Полоса прокрутки». «При смене» вызывает fn имя(ctx, value) — value: позиция по вертикали (0…1).";
 const MOVEMENT: &[(&str, &str)] = &[
     ("unrestricted", "Свободно"),
     ("elastic", "Упруго"),
@@ -44,7 +44,7 @@ const MOVEMENT: &[(&str, &str)] = &[
 fn status_rows(context: &Value) -> Vec<Ui> {
     if context["canvas"].is_null() {
         return vec![Ui::hint(
-            "Объект не внутри Canvas: компонент пока не действует. Создайте «UI › Canvas» (Добавить объект) и положите объект в него.",
+            "Объект не внутри холста: компонент пока не действует. Добавьте холст (Добавить объект › Интерфейс) и положите объект в него.",
         )];
     }
     let at = |value: &Value, index: usize| value[index].as_f64().unwrap_or(0.0);
@@ -396,14 +396,14 @@ fn top_rows(settings: &Value, id: u64, context: &Value) -> Vec<Ui> {
     rows.push(object_row("Содержимое", "content", settings, id, context));
     rows.push(object_row("Окно", "viewport", settings, id, context));
     rows.push(object_row(
-        "Гор. полоса",
+        "Горизонтальная полоса",
         "horizontal_scrollbar",
         settings,
         id,
         context,
     ));
     rows.push(object_row(
-        "Верт. полоса",
+        "Вертикальная полоса",
         "vertical_scrollbar",
         settings,
         id,

@@ -23,18 +23,19 @@ fn defaults() -> Value {
 const FIELDS: &[Field] = &[
     number("font_size", "Размер", 1.0, 1.0, 512.0).when(|settings| settings["best_fit"] != true),
     color("color", "Цвет", true),
-    choice("alignment", "Выравн.", ALIGNMENTS),
+    choice("alignment", "Выравнивание", ALIGNMENTS),
     number("line_spacing", "Интервал", 0.05, 0.1, 10.0),
-    choice("horizontal_overflow", "По шир.", HORIZONTAL),
-    choice("vertical_overflow", "По выс.", VERTICAL),
+    choice("horizontal_overflow", "По ширине", HORIZONTAL),
+    choice("vertical_overflow", "По высоте", VERTICAL),
     toggle("best_fit", "Подгонка"),
-    number("min_size", "Мин. разм.", 1.0, 1.0, 512.0).when(|settings| settings["best_fit"] == true),
-    number("max_size", "Макс. разм.", 1.0, 1.0, 512.0)
+    number("min_size", "Мин. размер", 1.0, 1.0, 512.0)
+        .when(|settings| settings["best_fit"] == true),
+    number("max_size", "Макс. размер", 1.0, 1.0, 512.0)
         .when(|settings| settings["best_fit"] == true),
     toggle("raycast_target", "Ловит лучи"),
 ];
 
-const HINT: &str = "Текст в прямоугольнике объекта (встроенный шрифт редактора; размер — в единицах холста). По шир.: «Переносить» по словам или «Выходить» за край; по выс.: «Обрезать» строки, что не влезли, или «Выходить». Подгонка — наибольший размер от Мин. до Макс., при котором текст влезает. Скрипт на этом объекте читает и меняет ctx.text (Input Field и Dropdown пишут в свой Text сами).";
+const HINT: &str = "Текст в прямоугольнике объекта (встроенный шрифт редактора; размер — в единицах холста). По ширине: «Переносить» по словам или «Выходить» за край; по высоте: «Обрезать» строки, что не влезли, или «Выходить». Подгонка — наибольший размер от Мин. до Макс., при котором текст влезает. Скрипт на этом объекте читает и меняет ctx.text (поле ввода и выпадающий список пишут в свой текст сами).";
 const ALIGNMENTS: &[(&str, &str)] = &[
     ("upper_left", "Сверху слева"),
     ("upper_center", "Сверху по центру"),
@@ -54,7 +55,7 @@ const VERTICAL: &[(&str, &str)] = &[("truncate", "Обрезать"), ("overflow
 fn status_rows(context: &Value) -> Vec<Ui> {
     if context["canvas"].is_null() {
         return vec![Ui::hint(
-            "Объект не внутри Canvas: компонент пока не действует. Создайте «UI › Canvas» (Добавить объект) и положите объект в него.",
+            "Объект не внутри холста: компонент пока не действует. Добавьте холст (Добавить объект › Интерфейс) и положите объект в него.",
         )];
     }
     let at = |value: &Value, index: usize| value[index].as_f64().unwrap_or(0.0);

@@ -38,26 +38,32 @@ const FIELDS: &[Field] = &[
         .when(|settings| settings["angular_motion"][1] == "limited"),
     number("swing2", "Качание Z", 1.0, 0.0, 180.0)
         .when(|settings| settings["angular_motion"][2] == "limited"),
-    number("limit_spring", "Пружина пр.", 1.0, 0.0, 1e9),
-    number("limit_damper", "Демпф. пр.", 0.1, 0.0, 1e9),
-    vector("target_position", "Цель сдв.", 0.05, -10000.0, 10000.0),
-    vector("target_velocity", "Скор. сдв.", 0.05, -10000.0, 10000.0),
+    number("limit_spring", "Пружина предела", 1.0, 0.0, 1e9),
+    number("limit_damper", "Демпфер предела", 0.1, 0.0, 1e9),
+    vector("target_position", "Цель сдвига", 0.05, -10000.0, 10000.0),
+    vector(
+        "target_velocity",
+        "Скорость сдвига",
+        0.05,
+        -10000.0,
+        10000.0,
+    ),
     number("spring", "Жёсткость", 1.0, 0.0, 1e9),
     number("damper", "Демпфер", 0.1, 0.0, 1e9),
     number("max_force", "Макс. сила", 10.0, 0.0, 1e12),
-    vector("target_rotation", "Цель пов.", 1.0, -3600.0, 3600.0),
+    vector("target_rotation", "Цель поворота", 1.0, -3600.0, 3600.0),
     vector(
         "target_angular_velocity",
-        "Скор. пов.",
+        "Скорость поворота",
         1.0,
         -100000.0,
         100000.0,
     ),
-    number("angular_spring", "Жёстк. пов.", 1.0, 0.0, 1e9),
-    number("angular_damper", "Демпф. пов.", 0.1, 0.0, 1e9),
+    number("angular_spring", "Жёсткость поворота", 1.0, 0.0, 1e9),
+    number("angular_damper", "Демпфер поворота", 0.1, 0.0, 1e9),
     number("angular_max_force", "Макс. момент", 10.0, 0.0, 1e12),
-    optional("break_force", "Порог, Н", 10.0, 0.0, 1e9),
-    optional("break_torque", "Порог, Н·м", 10.0, 0.0, 1e9),
+    optional("break_force", "Порог силы, Н", 10.0, 0.0, 1e9),
+    optional("break_torque", "Порог момента, Н·м", 10.0, 0.0, 1e9),
     toggle("enable_collision", "Касания"),
 ];
 
@@ -222,7 +228,7 @@ fn top_rows(settings: &Value, id: u64, context: &Value) -> Vec<Ui> {
     let mut rows = Vec::new();
     if context["has_rigidbody"] == false {
         rows.push(Ui::hint(
-            "Нужен Rigidbody на этом объекте (Добавить компонент › Физика › Rigidbody).",
+            "Нужен компонент «Физическое тело» на этом объекте (Добавить компонент › Физика).",
         ));
     }
     rows.push(Ui::property(

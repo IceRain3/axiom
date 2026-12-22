@@ -30,8 +30,8 @@ const FIELDS: &[Field] = &[
     number("damper", "Демпфер", 0.05, 0.0, 1e9),
     number("min_distance", "Мин., м", 0.05, 0.0, 10000.0),
     number("max_distance", "Макс., м", 0.05, 0.0, 10000.0),
-    optional("break_force", "Порог, Н", 10.0, 0.0, 1e9),
-    optional("break_torque", "Порог, Н·м", 10.0, 0.0, 1e9),
+    optional("break_force", "Порог силы, Н", 10.0, 0.0, 1e9),
+    optional("break_torque", "Порог момента, Н·м", 10.0, 0.0, 1e9),
     toggle("enable_collision", "Касания"),
 ];
 
@@ -196,7 +196,7 @@ fn top_rows(settings: &Value, id: u64, context: &Value) -> Vec<Ui> {
     let mut rows = Vec::new();
     if context["has_rigidbody"] == false {
         rows.push(Ui::hint(
-            "Нужен Rigidbody на этом объекте (Добавить компонент › Физика › Rigidbody).",
+            "Нужен компонент «Физическое тело» на этом объекте (Добавить компонент › Физика).",
         ));
     }
     rows.push(Ui::property(

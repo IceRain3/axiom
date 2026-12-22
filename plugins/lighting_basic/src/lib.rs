@@ -72,7 +72,7 @@ fn lights_section(overview: &Value) -> Ui {
     if lights.is_empty() {
         rows.push(Ui::hint(
             "В сцене нет источников света — сцену освещает солнце по умолчанию (ниже). \
-             Добавьте Directional Light, чтобы управлять солнцем как объектом.",
+             Добавьте направленный свет, чтобы управлять солнцем как объектом.",
         ));
     }
     for light in &lights {

@@ -145,7 +145,7 @@ impl ColliderSection {
                 &format!("mask/{id}"),
             )],
         ));
-        children.push(Ui::hint("Столкновения с рельефом Terrain этого объекта (сетка высот, толкает вверх по склону). Меняется вместе с Terrain."));
+        children.push(Ui::hint("Столкновения с рельефом этого объекта (сетка высот, толкает вверх по склону). Меняется вместе с компонентом «Ландшафт»."));
         let _ = &center;
         let mut menu = Vec::new();
         if false {

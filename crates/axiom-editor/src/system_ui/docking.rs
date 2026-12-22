@@ -1,5 +1,6 @@
 //! Dock placement belongs to the UI host, never to the tool providers.
 use super::Canvas;
+use crate::i18n::t;
 use crate::shell::ProjectSession;
 use egui_dock::{
     DockArea, DockState, NodeIndex, OverlayType, Split, Style, SurfaceIndex, TabInsert, TabViewer,
@@ -19,15 +20,16 @@ pub(super) enum EditorTab {
 
 impl EditorTab {
     pub(super) fn title(self) -> String {
-        match self {
-            Self::Scene => "Scene".into(),
-            Self::Hierarchy => "Hierarchy".into(),
-            Self::Inspector => "Inspector".into(),
-            Self::Explorer => "Project".into(),
-            Self::Game => "Game".into(),
-            Self::Console => "Console".into(),
-            Self::Panel(id) => crate::wasm_panels::panel_tab_title(id),
-        }
+        let title = match self {
+            Self::Scene => "Scene",
+            Self::Hierarchy => "Hierarchy",
+            Self::Inspector => "Inspector",
+            Self::Explorer => "Project",
+            Self::Game => "Game",
+            Self::Console => "Console",
+            Self::Panel(id) => return crate::wasm_panels::panel_tab_title(id),
+        };
+        t(title)
     }
 }
 
@@ -42,13 +44,13 @@ pub(super) fn tab_ui(
         EditorTab::Scene => match canvas.view.as_deref_mut() {
             Some(view) => view.ui(ui, session, canvas.textures),
             None => {
-                ui.label("Scene View недоступен.");
+                ui.label(t("Окно «Сцена» недоступно."));
             }
         },
         EditorTab::Game => match canvas.view.as_deref_mut() {
             Some(view) => view.game_ui(ui, session, canvas.textures),
             None => {
-                ui.label("Game view недоступен.");
+                ui.label(t("Окно «Игра» недоступно."));
             }
         },
         EditorTab::Hierarchy => crate::wasm_panels::hierarchy_tab(ui),
@@ -83,7 +85,6 @@ impl Default for Workspace {
             vec![EditorTab::Explorer, EditorTab::Console],
         );
         tree.split_left(upper, 0.25, vec![EditorTab::Hierarchy]);
-        dock.translations.tab_context_menu.eject_button = "Открыть в отдельном окне".into();
         Self {
             dock,
             dragged: None,
@@ -255,6 +256,7 @@ impl Workspace {
         session: &mut ProjectSession,
         canvas: &mut Canvas<'_>,
     ) {
+        self.dock.translations.tab_context_menu.eject_button = t("Открыть в отдельном окне");
         let bounds = ui.available_rect_before_wrap();
         let release_hint = self.release_hint.take();
         let pointer = release_hint.or_else(|| ui.input(|input| input.pointer.interact_pos()));
@@ -380,7 +382,7 @@ impl TabViewer for Viewer<'_, '_> {
                 ("Разделить сверху", Split::Above),
                 ("Разделить снизу", Split::Below),
             ] {
-                if ui.button(title).clicked() {
+                if ui.button(t(title)).clicked() {
                     self.split = Some((*tab, split));
                     ui.close_menu();
                 }

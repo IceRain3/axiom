@@ -26,7 +26,7 @@ const FIELDS: &[Field] = &[
     choice("behavior", "Поведение", BEHAVIORS),
 ];
 
-const HINT: &str = "Объект — один игрок (до четырёх в сцене). Его скрипт читает в ctx.input, ctx.pressed, ctx.released только своё устройство: клавиатуру с мышью или свой геймпад. Также ctx.player (номер с 0), ctx.joined и ctx.device. Send Messages вызывает fn on_<действие>(ctx, value) при нажатии, отпускании и изменении значения, например on_jump; Broadcast — ещё и у детей. Без Player Input Manager игроки играют сразу: «Любое» — все устройства, «Геймпад» — следующий свободный. С менеджером ждут подключения.";
+const HINT: &str = "Объект — один игрок (до четырёх в сцене). Его скрипт читает в ctx.input, ctx.pressed, ctx.released только своё устройство: клавиатуру с мышью или свой геймпад. Также ctx.player (номер с 0), ctx.joined и ctx.device. «Вызывать функции» вызывает fn on_<действие>(ctx, value) при нажатии, отпускании и изменении значения, например on_jump; «Вызывать и у детей» — ещё и у дочерних объектов. Без компонента «Менеджер игроков» игроки играют сразу: «Любое» — все устройства, «Геймпад» — следующий свободный. С менеджером ждут подключения.";
 
 const SCHEMES: &[(&str, &str)] = &[
     ("any", "Любое"),
@@ -57,7 +57,7 @@ fn top_rows(settings: &Value, id: u64, context: &Value) -> Vec<Ui> {
     )];
     if settings["scheme"] == "gamepad" && context["gamepad_bindings"] != true {
         rows.push(Ui::hint(
-            "Ни одно действие не привязано к геймпаду: добавьте PadSouth, PadLeftX… в «Файл › Настройки Player Input».",
+            "Ни одно действие не привязано к геймпаду: добавьте кнопку или стик в «Файл › Настройки ввода».",
         ));
     }
     rows
@@ -255,7 +255,7 @@ mod tests {
         assert!(text(&section(&ctx)).contains("1 из 2"));
         ctx["settings"]["scheme"] = json!("gamepad");
         ctx["gamepad_bindings"] = json!(false);
-        assert!(text(&section(&ctx)).contains("PadSouth"));
+        assert!(text(&section(&ctx)).contains("кнопку или стик"));
         let sent = run(&[
             ("scheme/4", json!("Геймпад")),
             ("behavior/4", json!("Broadcast Messages")),

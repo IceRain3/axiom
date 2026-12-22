@@ -33,7 +33,7 @@ const HINT: &str = "Рисует текстуру целиком в прямоу
 fn status_rows(context: &Value) -> Vec<Ui> {
     if context["canvas"].is_null() {
         return vec![Ui::hint(
-            "Объект не внутри Canvas: компонент пока не действует. Создайте «UI › Canvas» (Добавить объект) и положите объект в него.",
+            "Объект не внутри холста: компонент пока не действует. Добавьте холст (Добавить объект › Интерфейс) и положите объект в него.",
         )];
     }
     let at = |value: &Value, index: usize| value[index].as_f64().unwrap_or(0.0);

@@ -27,7 +27,7 @@ const FIELDS: &[Field] = &[
         .when(|settings| settings["scale_mode"] == "constant_pixel_size"),
 ];
 
-const HINT: &str = "Интерфейс из файла .uxml (UI Toolkit) со стилями .uss поверх окна Game. Поддерживаются VisualElement, Label, Button, Image, Toggle, ProgressBar, TextField (только показ), селекторы по типу, .классу, #имени, :hover, :checked и основные свойства (размеры, flex, отступы, цвета, шрифт, рамки, position: absolute). «Создать документ» пишет пример в папку UI. Скрипты этого объекта: on_click(ctx, имя) на кнопках; ctx.ui_text = #{score: \"10\"}, ctx.ui_show = #{menu: false}, ctx.ui_value = #{health: 50}. «Порядок» — какой документ выше.";
+const HINT: &str = "Интерфейс из файла .uxml (UI Toolkit) со стилями .uss поверх окна «Игра». Поддерживаются элементы VisualElement, Label, Button, Image, Toggle, ProgressBar, TextField (только показ), селекторы по типу, .классу, #имени, :hover, :checked и основные свойства (размеры, flex, отступы, цвета, шрифт, рамки, position: absolute). «Создать документ» пишет пример в папку UI. Скрипты этого объекта: on_click(ctx, имя) на кнопках; ctx.ui_text = #{score: \"10\"}, ctx.ui_show = #{menu: false}, ctx.ui_value = #{health: 50}. «Порядок» — какой документ выше.";
 const SCALES: &[(&str, &str)] = &[
     ("constant_pixel_size", "Пиксели"),
     ("scale_with_screen_size", "По экрану"),

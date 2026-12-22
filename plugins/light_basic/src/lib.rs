@@ -119,7 +119,7 @@ fn section(object: &Value) -> Ui {
     }
     if object.pointer("/light/ignored").and_then(Value::as_bool) == Some(true) {
         rows.push(Ui::hint(if sun {
-            "Не используется: в сцене уже есть Directional Light (работает первый)."
+            "Не используется: в сцене уже есть другой направленный свет (работает первый)."
         } else {
             "Не используется: в сцене больше 8 точечных и прожекторов."
         }));

@@ -74,7 +74,7 @@ fn section(object: &Value) -> Ui {
             )],
         ),
         Ui::property(
-            "Угл. затух.",
+            "Угловое затухание",
             [Ui::slider(
                 "",
                 settings["angular_damping"].as_f64().unwrap_or(0.0),
@@ -100,7 +100,7 @@ fn section(object: &Value) -> Ui {
             )],
         ),
         Ui::property(
-            "Непрерыв.",
+            "Непрерывно",
             [Ui::checkbox(
                 "не пролетать насквозь",
                 settings["continuous"].as_bool().unwrap_or(false),
@@ -109,7 +109,8 @@ fn section(object: &Value) -> Ui {
         ),
     ];
     let locks = settings["locks"].as_u64().unwrap_or(0);
-    for (label, offset) in [("Замор. поз.", 0), ("Замор. пов.", 3)] {
+    for (label, offset) in [("Закрепить позицию", 0), ("Закрепить поворот", 3)]
+    {
         rows.push(Ui::property(
             label,
             [Ui::row(["X", "Y", "Z"].iter().enumerate().map(
@@ -124,9 +125,7 @@ fn section(object: &Value) -> Ui {
         ));
     }
     if settings["continuous"] == true && collider["shape"].as_str() != Some("sphere") {
-        rows.push(Ui::hint(
-            "Непрерывное обнаружение работает только у шаров (Sphere Collider).",
-        ));
+        rows.push(Ui::hint("Непрерывное обнаружение работает только у шаров."));
     }
     if settings["trigger"].as_bool().unwrap_or(false) {
         rows.push(Ui::hint(

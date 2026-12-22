@@ -12,6 +12,7 @@
 //! read command) to `ui_panel` and draws the result in the tool's tab; the
 //! Inspector tab is the `inspector_view` provider followed by the section
 //! providers for the selected object.
+use crate::i18n::t;
 use crate::shell::ProjectSession;
 use axiom_core::Engine;
 use axiom_plugin_sdk::ui::{Edge, Graph, GraphAction, Ui};
@@ -193,7 +194,7 @@ pub(crate) const TOOL_ROLES: [ToolRole; 111] = [
     },
     ToolRole {
         role: EXPLORER_TOOL,
-        title: "Проводник",
+        title: "Проект",
         panel: "explorer",
         context: "project_session.files",
         kind: ToolKind::Tab,
@@ -1019,10 +1020,10 @@ pub(crate) fn panel_tab_title(id: u16) -> String {
     let shared = tools();
     let state = shared.borrow();
     match state.panels.get(&id) {
-        Some((_, title)) => title.clone(),
+        Some((_, title)) => crate::i18n::t(title),
         None => PANEL_IDS
             .with(|ids| ids.borrow().get(id as usize).map(|key| key.id.clone()))
-            .unwrap_or_else(|| "Панель".into()),
+            .unwrap_or_else(|| t("Панель")),
     }
 }
 
@@ -1071,7 +1072,7 @@ pub(crate) fn panel_tab(ui: &mut egui::Ui, id: u16) {
         (key, state.panel_trees.get(&id).cloned())
     };
     let (Some(key), Some(tree)) = (key, tree) else {
-        ui.weak("Плагин этой панели не активен.");
+        ui.weak(t("Плагин этой панели не активен."));
         return;
     };
     let mut events = Vec::new();
@@ -1079,7 +1080,7 @@ pub(crate) fn panel_tab(ui: &mut egui::Ui, id: u16) {
         Ok(tree) if fills(tree) => render(ui, tree, &key, &mut events, 0),
         Ok(tree) => scroll(ui, |ui| render(ui, tree, &key, &mut events, 0)),
         Err(error) => {
-            ui.colored_label(ui.visuals().error_fg_color, error);
+            ui.colored_label(ui.visuals().error_fg_color, t(error));
         }
     }
     tools().borrow_mut().events.extend(events);
@@ -1169,7 +1170,7 @@ const CLIPBOARD_LIMIT: usize = 4 << 20;
 /// Draw plugin entries as menu buttons.
 pub(crate) fn menu_buttons(ui: &mut egui::Ui, entries: &[(String, axiom_wasm::MenuEntry)]) {
     for (namespace, entry) in entries {
-        let mut button = egui::Button::new(&entry.label);
+        let mut button = egui::Button::new(t(&entry.label));
         if let Some(shortcut) = &entry.shortcut {
             button = button.shortcut_text(shortcut);
         }
@@ -1330,9 +1331,9 @@ fn draw_tree(
 }
 
 fn missing(ui: &mut egui::Ui, role: &str) {
-    ui.weak(format!(
+    ui.weak(t(&format!(
         "Нет WASM-плагина роли {role}. Установите его в папку plugins и разрешите в «Файл › Настройки › Плагины»."
-    ));
+    )));
 }
 
 fn scroll(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
@@ -2407,37 +2408,39 @@ impl WasmPanels {
     /// The WASM part of Settings → Plugins.
     pub fn settings(&mut self, ui: &mut egui::Ui) {
         ui.add_space(12.0);
-        ui.heading("WASM-плагины");
+        ui.heading(t("WASM-плагины"));
         match &self.dir {
-            Some(dir) => ui.small(format!("Папка: {}", dir.display())),
-            None => ui.small("Папка plugins не подключена"),
+            Some(dir) => ui.small(t(&format!("Папка: {}", dir.display()))),
+            None => ui.small(t("Папка plugins не подключена")),
         };
         ui.horizontal(|ui| {
-            if ui.button("Перезагрузить изменённые").clicked() {
+            if ui.button(t("Перезагрузить изменённые")).clicked() {
                 self.reload_requested = true;
             }
-            ui.small("Без перезапуска редактора");
+            ui.small(t("Без перезапуска редактора"));
         });
         if self.config_changed {
-            ui.label("Перезапустите AXIOM, чтобы включить, отключить или разрешить плагины.");
+            ui.label(t(
+                "Перезапустите AXIOM, чтобы включить, отключить или разрешить плагины.",
+            ));
         }
         if !self.config_error.is_empty() {
-            ui.colored_label(ui.visuals().error_fg_color, &self.config_error);
+            ui.colored_label(ui.visuals().error_fg_color, t(&self.config_error));
         }
         ui.add_space(8.0);
-        ui.strong("Инструменты редактора");
+        ui.strong(t("Инструменты редактора"));
         {
             let shared = tools();
             let state = shared.borrow();
             for tool in &TOOL_ROLES {
                 match state.providers.get(tool.role) {
-                    Some(provider) => ui.small(format!("{}: {provider}", tool.title)),
+                    Some(provider) => ui.small(format!("{}: {provider}", t(tool.title))),
                     None => ui.colored_label(
                         ui.visuals().warn_fg_color,
-                        egui::RichText::new(format!(
+                        egui::RichText::new(t(&format!(
                             "{}: нет плагина роли {}",
                             tool.title, tool.role
-                        ))
+                        )))
                         .small(),
                     ),
                 };
@@ -2446,7 +2449,9 @@ impl WasmPanels {
         ui.add_space(8.0);
         ui.separator();
         if self.plugins.is_empty() {
-            ui.small("Плагины не найдены. Соберите: axiom plugin build <папка-плагина> plugins");
+            ui.small(t(
+                "Плагины не найдены. Соберите: axiom plugin build <папка-плагина> plugins",
+            ));
         }
         let mut toggle = None;
         let mut approve = None;
@@ -2462,10 +2467,10 @@ impl WasmPanels {
                             ui.set_width(details_width);
                             ui.strong(&plugin.id);
                             let kind = match plugin.role.as_deref().and_then(tool) {
-                                Some(tool) => format!("инструмент «{}»", tool.title),
+                                Some(tool) => t(&format!("инструмент «{}»", tool.title)),
                                 None => match &plugin.role {
-                                    Some(role) => format!("роль {role}"),
-                                    None => "расширение".into(),
+                                    Some(role) => t(&format!("роль {role}")),
+                                    None => t("расширение"),
                                 },
                             };
                             ui.small(format!("WASM · v{} · {kind}", plugin.version));
@@ -2479,9 +2484,9 @@ impl WasmPanels {
                                     plugin.reason.as_deref().unwrap_or("")
                                 ),
                             };
-                            ui.small(state);
+                            ui.small(t(&state));
                             if !plugin.capabilities.is_empty() {
-                                ui.small(format!("Права: {}", plugin.capabilities.join(", ")));
+                                ui.small(t(&format!("Права: {}", plugin.capabilities.join(", "))));
                             }
                             let missing: Vec<_> =
                                 self.config.as_ref().map_or(Vec::new(), |config| {
@@ -2499,7 +2504,7 @@ impl WasmPanels {
                                 });
                             if !missing.is_empty()
                                 && ui
-                                    .button(format!("Разрешить: {}", missing.join(", ")))
+                                    .button(t(&format!("Разрешить: {}", missing.join(", "))))
                                     .clicked()
                             {
                                 approve = Some((plugin.id.clone(), plugin.capabilities.clone()));
@@ -2512,7 +2517,7 @@ impl WasmPanels {
                                 let id = panel_tab_id(key);
                                 let mut open = self.open_tabs.contains(&id);
                                 if ui
-                                    .checkbox(&mut open, format!("Панель «{title}»"))
+                                    .checkbox(&mut open, t(&format!("Панель «{title}»")))
                                     .changed()
                                 {
                                     open_change = Some((id, open));
@@ -2528,7 +2533,7 @@ impl WasmPanels {
                     if crate::system_ui::toggle(ui, &mut enabled).changed() {
                         toggle = Some((plugin.id.clone(), enabled));
                     }
-                    ui.small(if enabled { "Вкл" } else { "Выкл" });
+                    ui.small(if enabled { t("Вкл") } else { t("Выкл") });
                 });
                 ui.add_space(4.0);
                 ui.separator();
@@ -2691,10 +2696,10 @@ fn render(ui: &mut egui::Ui, tree: &Ui, key: &PanelKey, events: &mut Vec<Event>,
             });
         }
         Ui::Heading { text } => {
-            ui.heading(text);
+            ui.heading(t(text));
         }
         Ui::Label { text } => {
-            ui.label(text);
+            ui.label(t(text));
         }
         Ui::Separator => {
             ui.separator();
@@ -2706,18 +2711,19 @@ fn render(ui: &mut egui::Ui, tree: &Ui, key: &PanelKey, events: &mut Vec<Event>,
             disabled,
             tooltip,
         } => {
-            let response = ui.add_enabled(!*disabled, egui::Button::new(text).selected(*selected));
+            let response =
+                ui.add_enabled(!*disabled, egui::Button::new(t(text)).selected(*selected));
             let response = if tooltip.is_empty() {
                 response
             } else {
-                response.on_hover_text(tooltip)
+                response.on_hover_text(t(tooltip))
             };
             if response.clicked() {
                 push(events, key, action, Value::Null);
             }
         }
         Ui::Hint { text } => {
-            ui.label(egui::RichText::new(text).small().weak());
+            ui.label(egui::RichText::new(t(text)).small().weak());
         }
         Ui::Checkbox {
             text,
@@ -2725,7 +2731,7 @@ fn render(ui: &mut egui::Ui, tree: &Ui, key: &PanelKey, events: &mut Vec<Event>,
             action,
         } => {
             let mut checked = *value;
-            if ui.checkbox(&mut checked, text).changed() {
+            if ui.checkbox(&mut checked, t(text)).changed() {
                 push(events, key, action, json!(checked));
             }
         }
@@ -2742,7 +2748,7 @@ fn render(ui: &mut egui::Ui, tree: &Ui, key: &PanelKey, events: &mut Vec<Event>,
             }
             let mut current = *value;
             if ui
-                .add(egui::Slider::new(&mut current, *min..=*max).text(text))
+                .add(egui::Slider::new(&mut current, *min..=*max).text(t(text)))
                 .changed()
             {
                 push(events, key, action, json!(current));
@@ -2762,9 +2768,9 @@ fn render(ui: &mut egui::Ui, tree: &Ui, key: &PanelKey, events: &mut Vec<Event>,
             let response = ui
                 .horizontal(|ui| {
                     if !text.is_empty() {
-                        ui.label(text);
+                        ui.label(t(text));
                     }
-                    let mut edit = egui::TextEdit::singleline(&mut buffer).hint_text(hint.as_str());
+                    let mut edit = egui::TextEdit::singleline(&mut buffer).hint_text(t(hint));
                     if *live {
                         edit = edit.desired_width(ui.available_width().clamp(80.0, 220.0));
                     }
@@ -2792,7 +2798,7 @@ fn render(ui: &mut egui::Ui, tree: &Ui, key: &PanelKey, events: &mut Vec<Event>,
             ..
         } => {
             if !text.is_empty() {
-                ui.label(text);
+                ui.label(t(text));
             }
             let mut shown = value.as_str();
             let mut viewer = egui::TextEdit::multiline(&mut shown)
@@ -2815,7 +2821,7 @@ fn render(ui: &mut egui::Ui, tree: &Ui, key: &PanelKey, events: &mut Vec<Event>,
             let mut buffer = ui
                 .data(|data| data.get_temp::<String>(id))
                 .unwrap_or_else(|| value.clone());
-            ui.label(text);
+            ui.label(t(text));
             let mut editor = egui::TextEdit::multiline(&mut buffer)
                 .desired_rows((*rows).clamp(1, 60) as usize)
                 .desired_width(f32::INFINITY);
@@ -2845,7 +2851,7 @@ fn render(ui: &mut egui::Ui, tree: &Ui, key: &PanelKey, events: &mut Vec<Event>,
                 }
             });
             ui.horizontal(|ui| {
-                ui.label(text);
+                ui.label(t(text));
                 if ui.color_edit_button_rgba_unmultiplied(&mut color).changed() {
                     push(events, key, action, json!(color));
                 }
@@ -2864,7 +2870,7 @@ fn render(ui: &mut egui::Ui, tree: &Ui, key: &PanelKey, events: &mut Vec<Event>,
             }
             let mut current = *value;
             ui.horizontal(|ui| {
-                ui.label(text);
+                ui.label(t(text));
                 if ui
                     .add(crate::wasm_widgets::mixed_drag(
                         egui::DragValue::new(&mut current).speed(*speed),
@@ -2883,12 +2889,12 @@ fn render(ui: &mut egui::Ui, tree: &Ui, key: &PanelKey, events: &mut Vec<Event>,
             action,
         } => {
             ui.horizontal(|ui| {
-                ui.label(text);
+                ui.label(t(text));
                 egui::ComboBox::from_id_salt(ui.id().with(("wasm_select", action)))
-                    .selected_text(value)
+                    .selected_text(t(value))
                     .show_ui(ui, |ui| {
                         for option in options.iter().take(MAX_CHILDREN) {
-                            if ui.selectable_label(option == value, option).clicked()
+                            if ui.selectable_label(option == value, t(option)).clicked()
                                 && option != value
                             {
                                 push(events, key, action, json!(option));
@@ -2969,6 +2975,9 @@ fn render(ui: &mut egui::Ui, tree: &Ui, key: &PanelKey, events: &mut Vec<Event>,
             },
         ),
         Ui::Property { text, children } => {
+            // The fields of a script are named by its author.
+            let own = key.namespace == SCRIPT_TOOL && text.is_ascii();
+            let text = if own { text.clone() } else { t(text) };
             crate::wasm_widgets::property(ui, text, children, |ui, child| {
                 field(ui, child, key, events, depth + 1)
             })
@@ -3019,12 +3028,13 @@ fn field(ui: &mut egui::Ui, tree: &Ui, key: &PanelKey, events: &mut Vec<Event>, 
             ..
         } => {
             egui::ComboBox::from_id_salt(ui.id().with(("wasm_select", action)))
-                .selected_text(value)
+                .selected_text(t(value))
                 .width(width)
                 .truncate()
                 .show_ui(ui, |ui| {
                     for option in options.iter().take(MAX_CHILDREN) {
-                        if ui.selectable_label(option == value, option).clicked() && option != value
+                        if ui.selectable_label(option == value, t(option)).clicked()
+                            && option != value
                         {
                             push(events, key, action, json!(option));
                         }
@@ -3059,7 +3069,7 @@ fn field(ui: &mut egui::Ui, tree: &Ui, key: &PanelKey, events: &mut Vec<Event>, 
             let response = if text.is_empty() {
                 response
             } else {
-                response.on_hover_text(text)
+                response.on_hover_text(t(text))
             };
             if response.changed() {
                 push(events, key, action, json!(checked));
@@ -3090,7 +3100,7 @@ fn field(ui: &mut egui::Ui, tree: &Ui, key: &PanelKey, events: &mut Vec<Event>, 
                 .unwrap_or_else(|| value.clone());
             let response = ui.add(
                 egui::TextEdit::singleline(&mut buffer)
-                    .hint_text(hint.as_str())
+                    .hint_text(t(hint))
                     .desired_width(width),
             );
             if *live && response.changed() {
@@ -3250,7 +3260,7 @@ fn graph_widget(ui: &mut egui::Ui, graph: &Graph, key: &PanelKey, events: &mut V
                 id.with(("edge", index)),
                 egui::Sense::click(),
             )
-            .on_hover_text("Нажмите, чтобы удалить связь");
+            .on_hover_text(t("Нажмите, чтобы удалить связь"));
         let color = if handle_response.hovered() {
             visuals.error_fg_color
         } else {
@@ -3300,7 +3310,7 @@ fn graph_widget(ui: &mut egui::Ui, graph: &Graph, key: &PanelKey, events: &mut V
             send(events, GraphAction::Select(Some(node.id.clone())));
         }
         node_response.context_menu(|ui| {
-            if ui.button("Удалить узел").clicked() {
+            if ui.button(t("Удалить узел")).clicked() {
                 send(events, GraphAction::Delete(node.id.clone()));
                 ui.close_menu();
             }
@@ -3366,7 +3376,7 @@ fn graph_widget(ui: &mut egui::Ui, graph: &Graph, key: &PanelKey, events: &mut V
                     id.with(("out", &node.id, pin)),
                     egui::Sense::drag(),
                 )
-                .on_hover_text("Перетащите на вход другого узла");
+                .on_hover_text(t("Перетащите на вход другого узла"));
             if pin_response.drag_started() {
                 view.wire = Some((node.id.clone(), pin.clone()));
             }
@@ -3418,15 +3428,16 @@ fn graph_widget(ui: &mut egui::Ui, graph: &Graph, key: &PanelKey, events: &mut V
         }
     }
     ui.add_space(4.0);
-    ui.weak(
+    ui.weak(t(
         "ЛКМ — перетащить узел, от выхода к входу — связь, ПКМ/СКМ — сдвиг холста, Del — удалить",
-    );
+    ));
     ui.data_mut(|data| data.insert_temp(id, view));
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::i18n::Language;
     use axiom_plugin_sdk::ui::{AssetsAction, GraphNode, Tree, TreeAction};
 
     fn key() -> PanelKey {
@@ -3777,9 +3788,10 @@ mod tests {
     fn page_head(group: &str) -> String {
         format!(
             "<!-- Создано из плагинов тестом wiki_describes_every_component. Не правьте вручную. -->\n\
-             Компоненты из **Добавить компонент › {group}**. Значения в таблицах — те, что стоят сразу после добавления.\n{}",
+             Компоненты из **Добавить компонент › {}**. Под названием — имя в Unity и в английском редакторе. Значения в таблицах — те, что стоят сразу после добавления.\n{}",
+            t(group),
             if matches!(group, "UI" | "Макет") {
-                "\nДействуют только на объектах внутри Canvas: **Добавить объект › UI › Canvas**.\n"
+                "\nДействуют только на объектах внутри холста: **Добавить объект › Интерфейс › Холст**.\n"
             } else {
                 ""
             }
@@ -3800,14 +3812,14 @@ mod tests {
         rows: &mut Vec<[String; 3]>,
         hints: &mut Vec<String>,
     ) {
-        let cell = |text: &str| plain(text).replace('|', "\\|").replace('\n', " ");
+        let cell = |text: &str| plain(&t(text)).replace('|', "\\|").replace('\n', " ");
         let round = |v: f64| {
             let text = format!("{v:.3}");
             text.trim_end_matches('0').trim_end_matches('.').to_owned()
         };
         let mut row = |own: &str, kind: String, value: String| {
             let name = match (label.is_empty(), own.is_empty()) {
-                (false, false) => format!("{label}: {own}"),
+                (false, false) => format!("{}: {}", t(label), t(own)),
                 (true, _) => own.to_owned(),
                 (false, true) => label.to_owned(),
             };
@@ -3838,7 +3850,7 @@ mod tests {
                     }
                 }
             }
-            Ui::Hint { text } => hints.push(plain(text)),
+            Ui::Hint { text } => hints.push(plain(&t(text))),
             Ui::Checkbox { text, value, .. } => row(
                 text,
                 "галочка".into(),
@@ -3887,7 +3899,10 @@ mod tests {
             } => {
                 // Long lists are the project's files and objects.
                 let kind = if options.len() <= 12 && options.len() > 1 {
-                    format!("выбор: {}", options.join(", "))
+                    {
+                        let options: Vec<_> = options.iter().map(|option| t(option)).collect();
+                        format!("выбор: {}", options.join(", "))
+                    }
                 } else {
                     "выбор из списка".into()
                 };
@@ -3898,6 +3913,63 @@ mod tests {
             }
             _ => {}
         }
+    }
+
+    /// Everything a tree shows (not ids, actions and values of fields).
+    fn texts(tree: &Value, seen: &mut std::collections::BTreeSet<String>) {
+        match tree {
+            Value::Array(items) => items.iter().for_each(|item| texts(item, seen)),
+            Value::Object(map) => {
+                for (key, value) in map {
+                    match (key.as_str(), value) {
+                        ("text" | "title" | "label" | "tooltip" | "hint", Value::String(text)) => {
+                            seen.insert(text.clone());
+                        }
+                        ("options", Value::Array(options)) => seen.extend(
+                            options
+                                .iter()
+                                .filter_map(|option| Some(option.as_str()?.to_owned())),
+                        ),
+                        _ => texts(value, seen),
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Each text is Russian in the Russian editor and English in the
+    /// English one.
+    fn check_languages(seen: &std::collections::BTreeSet<String>) {
+        let cyrillic = |text: &str| text.chars().any(|c| ('А'..='я').contains(&c));
+        let latin = |text: &str| text.chars().filter(char::is_ascii_alphabetic).count() > 2;
+        // Objects of the scene, names in code and what has no translation.
+        let same = |text: &str| {
+            [
+                "XYZ", "XZY", "YXZ", "YZX", "ZXY", "ZYX", "DPI", "PIN", "HDR", "WGSL",
+            ]
+            .contains(&text)
+                || ["fire", "jump", "move_x", "move_z"].contains(&text)
+                || text.contains(" #")
+                || text.starts_with("Option ")
+                || text.starts_with("Scripts/")
+                || text
+                    .rsplit_once(" (")
+                    .is_some_and(|(_, id)| id.trim_end_matches(')').parse::<u32>().is_ok())
+        };
+        let mut wrong = Vec::new();
+        for text in seen.iter().filter(|text| !same(text)) {
+            crate::i18n::set_language(Language::English, None);
+            if cyrillic(&t(text)) {
+                wrong.push(format!("English: {text}"));
+            }
+            crate::i18n::set_language(Language::Russian, None);
+            if latin(&t(text)) && !cyrillic(&t(text)) {
+                wrong.push(format!("Russian: {text}"));
+            }
+        }
+        assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
+        assert!(seen.len() > 500, "{} texts", seen.len());
     }
 
     /// The wiki's component pages come from the plugins themselves: what
@@ -3919,6 +3991,8 @@ mod tests {
             Some(std::path::Path::new(&source)),
         )
         .unwrap();
+        crate::i18n::set_language(Language::Russian, None);
+        let mut seen = std::collections::BTreeSet::new();
         let engine = app.engine_mut();
         let mut panels = WasmPanels::default();
         panels.refresh(engine);
@@ -3945,7 +4019,7 @@ mod tests {
                 json!({"command": command}),
             ));
         }
-        parts.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
+        parts.sort_by_key(|part| (t(&part.0), t(&part.1)));
         parts.dedup_by(|a, b| (&a.0, &a.1) == (&b.0, &b.1));
         let mut pages: BTreeMap<&str, String> = BTreeMap::new();
         let mut index = String::new();
@@ -4031,11 +4105,12 @@ mod tests {
                     // Needs a model with bones, which this test has not.
                     if group != last_group {
                         last_group = group;
-                        index.push_str(&format!("\n### [[{group}|Компоненты {group}]]\n\n"));
+                        let name = t(group);
+                        index.push_str(&format!("\n### [[{name}|Компоненты {name}]]\n\n"));
                     }
-                    index.push_str(&format!("- {label}\n"));
+                    index.push_str(&format!("- {} ({label})\n", t(label)));
                     pages.entry(group.as_str()).or_insert_with(|| page_head(group)).push_str(
-                        "\n## Skinned Mesh Renderer\n\nРисует меш, который гнут кости. Появляется сам, когда вы бросаете в сцену модель с костями (FBX, glTF); на обычный куб его добавить нельзя.\n",
+                        "\n## Отображение меша с костями\n\n*Skinned Mesh Renderer*\n\nРисует меш, который гнут кости. Появляется сам, когда вы бросаете в сцену модель с костями (FBX, glTF); на обычный куб его добавить нельзя.\n",
                     );
                     continue;
                 }
@@ -4044,24 +4119,27 @@ mod tests {
             };
             let (mut rows, mut hints) = (Vec::new(), Vec::new());
             describe_fields(&tree, "", &mut rows, &mut hints);
+            texts(&serde_json::to_value(&tree).unwrap(), &mut seen);
+            seen.extend([group.clone(), label.clone()]);
             if group != last_group {
                 last_group = group;
-                index.push_str(&format!("\n### [[{group}|Компоненты {group}]]\n\n"));
+                let name = t(group);
+                index.push_str(&format!("\n### [[{name}|Компоненты {name}]]\n\n"));
             }
-            index.push_str(&format!("- {label}\n"));
+            index.push_str(&format!("- {} ({label})\n", t(label)));
             let page = pages
                 .entry(group.as_str())
                 .or_insert_with(|| page_head(group));
-            page.push_str(&format!("\n## {label}\n\n"));
-            let elsewhere = "Объект не внутри Canvas";
+            page.push_str(&format!("\n## {}\n\n*{label}*\n\n", t(label)));
+            let elsewhere = "Объект не внутри холста";
             for hint in hints.iter().filter(|hint| !hint.starts_with(elsewhere)) {
                 page.push_str(&format!("{}\n\n", hint.replace(&format!("/{id}"), "")));
             }
             if kind != "cube" {
                 let on = match kind {
                     "empty" => "объект без меша",
-                    "canvas" => "объект Canvas",
-                    "terrain" => "объект с компонентом Terrain",
+                    "canvas" => "объект «Холст»",
+                    "terrain" => "объект с компонентом «Ландшафт»",
                     _ => "объект с камерой",
                 };
                 page.push_str(&format!("*Добавляется на {on}.*\n\n"));
@@ -4077,15 +4155,19 @@ mod tests {
         }
         std::fs::remove_dir_all(&root).unwrap();
         assert!(failures.is_empty(), "\n{}", failures.join("\n"));
+        check_languages(&seen);
         for (group, text) in pages {
-            wiki_page(&format!("Компоненты-{}.md", group.replace(' ', "-")), &text);
+            wiki_page(
+                &format!("Компоненты-{}.md", t(group).replace(' ', "-")),
+                &text,
+            );
         }
         wiki_page(
             "Компоненты.md",
             &format!(
                 "<!-- Создано из плагинов тестом wiki_describes_every_component. Не правьте вручную. -->\n\
                  Компонент даёт объекту одну способность: рисоваться, сталкиваться, звучать. Добавляются кнопкой **Добавить компонент** внизу инспектора. Каждый пункт здесь — отдельный плагин в папке `plugins/`.\n\n\
-                 Одинаковых компонентов на объекте может быть несколько (два коллайдера, три звука), кроме тех, что описывают объект целиком: Rigidbody, Camera, Animator, Canvas, Button и подобных. Скрипт обращается к первому.\n{index}"
+                 Одинаковых компонентов на объекте может быть несколько (два коллайдера, три звука), кроме тех, что описывают объект целиком: «Физическое тело», «Камера», «Аниматор», «Холст», «Кнопка» и подобных. Скрипт обращается к первому.\n{index}"
             ),
         );
     }
@@ -5208,7 +5290,7 @@ mod tests {
         assert!(plugin_panels().iter().all(|(id, _)| *id != settings_tab));
         let entries = plugin_menu_entries("Файл");
         assert_eq!(entries.len(), 1);
-        assert_eq!(entries[0].1.label, "Настройки Player Input");
+        assert_eq!(entries[0].1.label, "Настройки ввода");
         activate(&entries[0].0, &entries[0].1, None);
         assert_eq!(take_window_requests(), [settings_tab]);
         panels.set_open_tabs([settings_tab]);

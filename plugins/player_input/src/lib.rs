@@ -319,7 +319,7 @@ impl Plugin for PlayerInput {
     fn describe() -> Description {
         Description::new()
             .window_with_context(PANEL, "Player Input", CONTEXT)
-            .menu(MenuEntry::opens("Файл", "Настройки Player Input", PANEL).order(10))
+            .menu(MenuEntry::opens("Файл", "Настройки ввода", PANEL).order(10))
     }
 
     fn invoke(&mut self, name: &str, input: Value) -> PluginResult {

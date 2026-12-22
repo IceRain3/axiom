@@ -176,10 +176,10 @@ pub fn new_project(session: &mut ProjectSession, folder: &Path) -> Result<()> {
     let root = create(folder)?;
     session.open(&root.join(MAIN_SCENE), &root)?;
     for (kind, name) in [
-        (ObjectType::Camera, "Main Camera"),
+        (ObjectType::Camera, crate::i18n::t("Main Camera")),
         (
             ObjectType::Light(LightKind::Directional),
-            "Directional Light",
+            crate::i18n::t("Directional Light"),
         ),
     ] {
         let request = AddRequest {
@@ -195,7 +195,7 @@ pub fn new_project(session: &mut ProjectSession, folder: &Path) -> Result<()> {
             .find(|node| node.id == id)
             .map(|node| node.transform)
             .unwrap_or_default();
-        session.edit_node(id, name.into(), transform)?;
+        session.edit_node(id, name, transform)?;
     }
     session.save()?;
     // Reopened so the starting objects are not in the undo history.

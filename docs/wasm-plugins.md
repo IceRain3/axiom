@@ -123,6 +123,12 @@ The SDK (`crates/axiom-plugin-sdk`) implements all of this; plugin code writes a
 
 `wasm.reload` loads the manifest and module again, verifies them, and swaps the instance between commands. The previous version stays active if anything fails: invalid module, unapproved new capabilities, contract violation, or a changed command set (names and access). Changing id, role or requires needs a restart. When both versions export save/load state, the state bytes are handed over (`state_transferred: true`); the start hook is not run again. A faulted plugin is reloaded without state transfer.
 
+## Languages
+
+The editor is shown in Russian or English (**Файл › Настройки › Общие › Язык**). Every text a plugin's UI tree, panel title or menu entry holds is looked up in `crates/axiom-editor/lang/ru.json` and `en.json` when it is drawn; a text without a translation is shown as written. Select options and actions reach the plugin as it wrote them, whatever is shown.
+
+A plugin brings its own words in `lang/ru.json` and `lang/en.json` beside its manifest: `{"written": "shown"}`. `{}` in a key stands for anything; in the translation `{}` puts it back and `{t}` translates it too. A plugin's words never replace the editor's. First-party plugins write Russian texts and Unity's English component names; the test `every_russian_text_has_english` keeps `en.json` complete.
+
 ## Plugin data and projects
 
 A plugin with the `data` capability owns one block `{"schema": data_schema, "value": …}`. Blocks are engine data, exported with `wasm.data_export` and stored in the project file under `plugin_data`. Blocks of plugins that are not installed are kept verbatim. When the editor opens a project it imports the blocks and restarts plugins, which re-read their block in `on_start`; on save it exports them into the project.

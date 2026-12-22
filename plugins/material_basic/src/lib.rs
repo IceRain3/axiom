@@ -9,8 +9,8 @@ const SHADERS: [&str; 4] = ["standard", "legacy", "unlit", "custom"];
 const MAPS: [(&str, &str); 4] = [
     ("albedo", "Альбедо"),
     ("normal", "Нормали"),
-    ("metallic_map", "Металл, карта"),
-    ("roughness_map", "Шерох., карта"),
+    ("metallic_map", "Карта металличности"),
+    ("roughness_map", "Карта шероховатости"),
 ];
 const NONE: &str = "—";
 

@@ -22,28 +22,28 @@ fn defaults() -> Value {
 
 const FIELDS: &[Field] = &[
     toggle("ignore_layout", "Вне группы"),
-    optional("min_width", "Мин. шир.", 1.0, 0.0, 100000.0)
+    optional("min_width", "Мин. ширина", 1.0, 0.0, 100000.0)
         .when(|settings| settings["ignore_layout"] != true),
-    optional("min_height", "Мин. выс.", 1.0, 0.0, 100000.0)
+    optional("min_height", "Мин. высота", 1.0, 0.0, 100000.0)
         .when(|settings| settings["ignore_layout"] != true),
-    optional("preferred_width", "Пред. шир.", 1.0, 0.0, 100000.0)
+    optional("preferred_width", "Желаемая ширина", 1.0, 0.0, 100000.0)
         .when(|settings| settings["ignore_layout"] != true),
-    optional("preferred_height", "Пред. выс.", 1.0, 0.0, 100000.0)
+    optional("preferred_height", "Желаемая высота", 1.0, 0.0, 100000.0)
         .when(|settings| settings["ignore_layout"] != true),
-    optional("flexible_width", "Гибк. шир.", 0.1, 0.0, 100000.0)
+    optional("flexible_width", "Гибкая ширина", 0.1, 0.0, 100000.0)
         .when(|settings| settings["ignore_layout"] != true),
-    optional("flexible_height", "Гибк. выс.", 0.1, 0.0, 100000.0)
+    optional("flexible_height", "Гибкая высота", 0.1, 0.0, 100000.0)
         .when(|settings| settings["ignore_layout"] != true),
 ];
 
-const HINT: &str = "Что объект просит у группы родителя (галочка включает значение). Мин. — меньше не бывает; Пред. (предпочтительный) — столько, если хватает места; Гибк. — доля оставшегося места относительно соседей (0 — не растёт). Без значений группа берёт размер из Rect Transform. Вне группы — группа не трогает объект, он стоит по своему Rect Transform.";
+const HINT: &str = "Что объект просит у группы родителя (галочка включает значение). Мин. ширина и высота — меньше не бывает; Желаемая — столько, если хватает места; Гибкая — доля оставшегося места относительно соседей (0 — не растёт). Без значений группа берёт размер из компонента «Прямоугольник интерфейса». Вне группы — группа не трогает объект, он стоит по своему компоненту «Прямоугольник интерфейса».";
 
 /// Whether the object is under a Canvas, and its size laid out for the
 /// reference screen.
 fn status_rows(context: &Value) -> Vec<Ui> {
     if context["canvas"].is_null() {
         return vec![Ui::hint(
-            "Объект не внутри Canvas: компонент пока не действует. Создайте «UI › Canvas» (Добавить объект) и положите объект в него.",
+            "Объект не внутри холста: компонент пока не действует. Добавьте холст (Добавить объект › Интерфейс) и положите объект в него.",
         )];
     }
     let at = |value: &Value, index: usize| value[index].as_f64().unwrap_or(0.0);

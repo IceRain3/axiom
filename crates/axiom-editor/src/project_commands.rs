@@ -1797,6 +1797,19 @@ pub fn console(session: &ProjectSession) -> Value {
             crate::shell::LogLevel::Error => error += 1,
         })
         .collect();
+    // The editor's own lines and errors in its language; what scripts print
+    // stays as printed.
+    let entries: Vec<Value> = entries
+        .into_iter()
+        .map(|entry| {
+            let mut line = json!(entry);
+            let printed = entry.source == "script" && entry.level == crate::shell::LogLevel::Info;
+            if !printed {
+                line["text"] = json!(crate::i18n::t(&entry.text));
+            }
+            line
+        })
+        .collect();
     json!({
         "entries": entries,
         "counts": {"info": info, "warning": warning, "error": error},

@@ -15,9 +15,13 @@ pub(crate) mod control;
 #[cfg(feature = "desktop")]
 pub(crate) mod gizmo;
 #[cfg(feature = "desktop")]
+pub mod i18n;
+#[cfg(feature = "desktop")]
 pub mod object_catalog;
 #[cfg(feature = "desktop")]
 pub mod plugins;
+#[cfg(feature = "desktop")]
+pub mod preferences;
 #[cfg(feature = "desktop")]
 pub mod profiler;
 #[cfg(feature = "desktop")]

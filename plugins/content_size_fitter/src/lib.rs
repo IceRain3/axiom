@@ -25,11 +25,11 @@ const FIELDS: &[Field] = &[
     choice("vertical", "По высоте", FITS),
 ];
 
-const HINT: &str = "Подгоняет размер объекта под содержимое — под мин. или предпочтительный размер его группы (Horizontal, Vertical или Grid Layout Group на этом же объекте), а без группы — под его Layout Element. «Нет» — размер задаёт Rect Transform. Удобно для списков, которые растут вместе с числом детей.";
+const HINT: &str = "Подгоняет размер объекта под содержимое — под мин. или желаемый размер его группы («Раскладка в ряд», «в столбик» или «сеткой» на этом же объекте), а без группы — под его компонент «Элемент раскладки». «Нет» — размер задаёт «Прямоугольник интерфейса». Удобно для списков, которые растут вместе с числом детей.";
 const FITS: &[(&str, &str)] = &[
     ("unconstrained", "Нет"),
     ("min_size", "Мин. размер"),
-    ("preferred_size", "Предпочтительный"),
+    ("preferred_size", "Желаемый размер"),
 ];
 
 /// Whether the object is under a Canvas, and its size laid out for the
@@ -37,7 +37,7 @@ const FITS: &[(&str, &str)] = &[
 fn status_rows(context: &Value) -> Vec<Ui> {
     if context["canvas"].is_null() {
         return vec![Ui::hint(
-            "Объект не внутри Canvas: компонент пока не действует. Создайте «UI › Canvas» (Добавить объект) и положите объект в него.",
+            "Объект не внутри холста: компонент пока не действует. Добавьте холст (Добавить объект › Интерфейс) и положите объект в него.",
         )];
     }
     let at = |value: &Value, index: usize| value[index].as_f64().unwrap_or(0.0);
@@ -250,7 +250,7 @@ mod tests {
     #[test]
     fn edits_reach_every_selected_object() {
         let sent = run(&[
-            ("vertical/4", json!("Предпочтительный")),
+            ("vertical/4", json!("Желаемый размер")),
             ("horizontal/4", json!("Мин. размер")),
         ]);
         let sets = sets(&sent);

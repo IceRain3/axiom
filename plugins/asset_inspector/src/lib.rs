@@ -12,8 +12,8 @@ const SHADERS: [&str; 4] = ["standard", "legacy", "unlit", "custom"];
 const MAPS: [(&str, &str); 4] = [
     ("albedo", "Альбедо"),
     ("normal", "Нормали"),
-    ("metallic_map", "Металл, карта"),
-    ("roughness_map", "Шерох., карта"),
+    ("metallic_map", "Карта металличности"),
+    ("roughness_map", "Карта шероховатости"),
 ];
 const NONE: &str = "—";
 
@@ -352,7 +352,7 @@ fn panel(context: &Value) -> Ui {
                         [Ui::column(clips.into_iter().map(Ui::label))],
                     ));
                     rows.push(Ui::hint(
-                        "Клипы добавляются в Animator любого персонажа (список «Клип» в его \
+                        "Клипы добавляются любому персонажу (список «Клип» в его \
                          инспекторе).",
                     ));
                 }

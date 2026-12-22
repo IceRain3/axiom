@@ -29,13 +29,13 @@ const FIELDS: &[Field] = &[
         settings["render_mode"] == "camera_far_plane"
             || settings["render_mode"] == "camera_near_plane"
     }),
-    slider("alpha", "Непрозр.", 0.0, 1.0).when(|settings| {
+    slider("alpha", "Непрозрачность", 0.0, 1.0).when(|settings| {
         settings["render_mode"] == "camera_far_plane"
             || settings["render_mode"] == "camera_near_plane"
     }),
 ];
 
-const HINT: &str = "Проигрывает видео: .avi с Motion JPEG (или без сжатия) и анимированные .gif; другое сначала перекодируйте, например: ffmpeg -i in.mp4 -c:v mjpeg -q:v 3 -an out.avi. Звук из видео не воспроизводится (используйте Audio Source). «На материал» — вместо текстуры меша объекта; «Дальний/Передний план» — на весь кадр камеры за сценой или поверх неё. Скрипты: ctx.play_video, ctx.pause_video, ctx.stop_video, ctx.video_time.";
+const HINT: &str = "Проигрывает видео: .avi с Motion JPEG (или без сжатия) и анимированные .gif; другое сначала перекодируйте, например: ffmpeg -i in.mp4 -c:v mjpeg -q:v 3 -an out.avi. Звук из видео не воспроизводится (для звука добавьте «Источник звука»). «На материал» — вместо текстуры меша объекта; «Дальний/Передний план» — на весь кадр камеры за сценой или поверх неё. Скрипты: ctx.play_video, ctx.pause_video, ctx.stop_video, ctx.video_time.";
 const RENDER_MODES: &[(&str, &str)] = &[
     ("material_override", "На материал"),
     ("camera_far_plane", "Дальний план"),

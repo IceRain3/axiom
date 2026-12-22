@@ -52,6 +52,10 @@ A **project** is a folder whose `assets/` subfolder is the resource root (a fold
 - **Сохранить проект как** asks for a location and a name the same way, copies the resources to that new folder, saves the open scene there (at the same path, or `Scenes/Main.ascene` if it was never saved) and continues in the copy.
 - The editor remembers the last 10 projects and the scene open in each (`editor.json` in `%APPDATA%\axiom` or `~/.config/axiom`, or `AXIOM_EDITOR_CONFIG`) and starts in the last one; without it, in `./assets`. The window title shows the project and the scene.
 
+## Preferences
+
+**Файл › Настройки › Общие** has the language (Russian or English, applied at once), the theme and the scale. They are kept in `interface.json` next to `editor.json`. In Russian, component names are translated too: the tooltip of a component's header shows Unity's name and Add Component's search finds both. New objects are named in the editor's language; names of files, objects and script fields are never translated. This document uses the names of the English editor. See [languages](wasm-plugins.md#languages).
+
 ## Saving, Play mode and Console
 
 | Action | Input |

@@ -380,7 +380,7 @@ impl Agent {
         let url = endpoint_url(&self.settings.endpoint, "chat/completions")?;
         if self.settings.model.trim().is_empty() {
             return Err(Error(
-                "choose a model in the agent settings (Обновить lists the server's models)".into(),
+                "выберите модель в настройках агента (список моделей сервера можно обновить там же)".into(),
             ));
         }
         self.trim_history();

@@ -24,17 +24,23 @@ const FIELDS: &[Field] = &[
     color("color", "Цвет", true),
     toggle("raycast_target", "Ловит лучи"),
     choice("image_type", "Тип", TYPES),
-    toggle("preserve_aspect", "Аспект").when(|settings| settings["image_type"] == "simple"),
+    toggle("preserve_aspect", "Пропорции").when(|settings| settings["image_type"] == "simple"),
     vector4("border", "Рамка", ["Л", "П", "В", "Н"], 1.0, 0.0, 10000.0)
         .when(|settings| settings["image_type"] == "sliced"),
-    number("pixels_per_unit", "Пикс/ед", 1.0, 0.01, 100000.0)
-        .when(|settings| matches!(settings["image_type"].as_str(), Some("sliced" | "tiled"))),
+    number(
+        "pixels_per_unit",
+        "Пикселей на единицу",
+        1.0,
+        0.01,
+        100000.0,
+    )
+    .when(|settings| matches!(settings["image_type"].as_str(), Some("sliced" | "tiled"))),
     choice("fill_method", "Заливка", METHODS).when(|settings| settings["image_type"] == "filled"),
     slider("fill_amount", "Доля", 0.0, 1.0).when(|settings| settings["image_type"] == "filled"),
     toggle("fill_reverse", "Обратно").when(|settings| settings["image_type"] == "filled"),
 ];
 
-const HINT: &str = "Рисует картинку (или просто цвет без неё) в прямоугольнике Rect Transform; цвет умножается на картинку. Типы: «Простой» — растянуть (Пропорции — вписать без искажения); «9 частей» — края шириной Рамка (пиксели картинки: Л, П, В, Н) не тянутся; «Плитка» — повторять, Пикс/ед — пикселей картинки на 100 единиц холста; «Заливка» — видна Доля: по горизонтали, вертикали или по кругу (часовая стрелка от 12). Ловит лучи — нажатия попадают в объект (нужен Graphic Raycaster на холсте). На объекте одна графика: Image, Raw Image или Text.";
+const HINT: &str = "Рисует картинку (или просто цвет без неё) в прямоугольнике объекта; цвет умножается на картинку. Типы: «Простой» — растянуть (Пропорции — вписать без искажения); «9 частей» — края шириной Рамка (пиксели картинки: Л, П, В, Н) не тянутся; «Плитка» — повторять, Пикселей на единицу — пикселей картинки на 100 единиц холста; «Заливка» — видна Доля: по горизонтали, вертикали или по кругу (часовая стрелка от 12). Ловит лучи — нажатия попадают в объект (нужен компонент «Лучи по видимым объектам» на холсте). На объекте одна графика: «Картинка», «Простая картинка» или «Текст».";
 const TYPES: &[(&str, &str)] = &[
     ("simple", "Простой"),
     ("sliced", "9 частей"),
@@ -52,7 +58,7 @@ const METHODS: &[(&str, &str)] = &[
 fn status_rows(context: &Value) -> Vec<Ui> {
     if context["canvas"].is_null() {
         return vec![Ui::hint(
-            "Объект не внутри Canvas: компонент пока не действует. Создайте «UI › Canvas» (Добавить объект) и положите объект в него.",
+            "Объект не внутри холста: компонент пока не действует. Добавьте холст (Добавить объект › Интерфейс) и положите объект в него.",
         )];
     }
     let at = |value: &Value, index: usize| value[index].as_f64().unwrap_or(0.0);
@@ -629,6 +635,6 @@ mod tests {
         assert!(text(&section(
             &json!({"id": 4, "settings": defaults(), "canvas": null})
         ))
-        .contains("не внутри Canvas"));
+        .contains("не внутри холста"));
     }
 }

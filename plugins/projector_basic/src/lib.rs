@@ -124,7 +124,7 @@ fn edit(settings: &mut Value, key: &str, value: &Value) -> PluginResult<()> {
             if settings["shape"] == "texture"
                 && settings["texture"].as_str().unwrap_or_default().is_empty()
             {
-                return Err(PluginError::invalid("choose a picture first (Картинка)"));
+                return Err(PluginError::invalid("сначала выберите картинку"));
             }
         }
     }

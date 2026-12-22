@@ -47,7 +47,7 @@
 | `ctx.input` | Ч | значения действий: `ctx.input.fire` |
 | `ctx.pressed` | Ч | действие нажали в этом такте |
 | `ctx.released` | Ч | действие отпустили в этом такте |
-| `ctx.player` | Ч | номер игрока с 0, `-1` без Player Input |
+| `ctx.player` | Ч | номер игрока с 0, `-1` без компонента «Ввод игрока» |
 | `ctx.joined` | Ч | вступил ли игрок в игру |
 | `ctx.device` | Ч | `"keyboard"`, `"gamepad1"`… |
 | `ctx.join_player` | М | номер устройства, чтобы добавить игрока: 0 клавиатура, 1–4 геймпады |
@@ -67,14 +67,14 @@
 | Поле | | Что это |
 | --- | --- | --- |
 | `ctx.has_body` | Ч | есть ли коллайдер |
-| `ctx.dynamic` | Ч | есть ли Rigidbody |
+| `ctx.dynamic` | Ч | есть ли компонент «Физическое тело» |
 | `ctx.vx`, `ctx.vy`, `ctx.vz` | ЧМ | скорость, м/с |
 | `ctx.touching` | Ч | кого касается сейчас |
 | `ctx.entered`, `ctx.exited` | Ч | кого начал и перестал касаться |
 | `ctx.add_force` | М | сила `[x, y, z]` на этот такт, ньютоны |
 | `ctx.add_torque` | М | вращающая сила `[x, y, z]` на этот такт |
 
-**Character Controller**
+**Контроллер персонажа**
 
 | Поле | | Что это |
 | --- | --- | --- |
@@ -83,7 +83,7 @@
 | `ctx.is_grounded` | Ч | стоит ли на земле |
 | `ctx.controller_velocity` | Ч | последняя скорость |
 
-**Wheel Collider** и машина
+**Коллайдер колеса** и машина
 
 | Поле | | Что это |
 | --- | --- | --- |
@@ -95,7 +95,7 @@
 
 Подробно: [[Физика в скриптах|Физика-в-скриптах]].
 
-## Поиск пути (NavMesh Agent)
+## Поиск пути (компонент «Агент навигации»)
 
 | Поле | | Что это |
 | --- | --- | --- |
@@ -103,7 +103,7 @@
 | `ctx.remaining_distance` | Ч | сколько осталось |
 | `ctx.has_path` | Ч | идёт ли сейчас |
 | `ctx.on_navmesh` | Ч | стоит ли на полу, по которому можно ходить |
-| `ctx.on_link` | Ч | переходит ли через Off Mesh Link |
+| `ctx.on_link` | Ч | идёт ли сейчас по переходу навигации |
 | `ctx.agent_speed` | Ч | скорость |
 
 ## Звук, частицы, анимация
@@ -112,19 +112,19 @@
 
 | Поле | | Что это |
 | --- | --- | --- |
-| `ctx.play_sound`, `ctx.stop_sound` | М | Audio Source этого объекта |
-| `ctx.play_particles`, `ctx.stop_particles` | М | Particle System этого объекта |
+| `ctx.play_sound`, `ctx.stop_sound` | М | источник звука этого объекта |
+| `ctx.play_particles`, `ctx.stop_particles` | М | система частиц этого объекта |
 | `ctx.emit_particles` | М | выпустить столько частиц сразу, до 2000 |
-| `ctx.play_animation` | М | имя клипа Animator: `"Run"` |
+| `ctx.play_animation` | М | имя клипа аниматора: `"Run"` |
 | `ctx.stop_animation` | М | остановить анимацию |
 
 ## Видео и таймлайн
 
 | Поле | | Что это |
 | --- | --- | --- |
-| `ctx.play_video`, `ctx.pause_video`, `ctx.stop_video` | М | Video Player |
+| `ctx.play_video`, `ctx.pause_video`, `ctx.stop_video` | М | видеоплеер |
 | `ctx.video_time`, `ctx.video_length`, `ctx.video_playing` | Ч | где сейчас, длина, играет ли |
-| `ctx.play_timeline`, `ctx.pause_timeline`, `ctx.stop_timeline` | М | Playable Director |
+| `ctx.play_timeline`, `ctx.pause_timeline`, `ctx.stop_timeline` | М | таймлайн |
 | `ctx.timeline_time`, `ctx.timeline_length`, `ctx.timeline_playing` | Ч | где сейчас, длина, играет ли |
 
 Метка на дорожке «Сигнал» вызывает `on_signal(ctx, name)`.
@@ -133,13 +133,13 @@
 
 | Поле | | Что это |
 | --- | --- | --- |
-| `ctx.text` | ЧМ | текст компонента Text |
-| `ctx.value` | ЧМ | значение Toggle, Slider, Scrollbar, Dropdown, Input Field |
+| `ctx.text` | ЧМ | текст компонента «Текст» |
+| `ctx.value` | ЧМ | значение флажка, ползунка, полосы прокрутки, выпадающего списка, поля ввода |
 | `ctx.screen` | Ч | размер экрана `[ширина, высота]` |
 | `ctx.rect` | Ч | место элемента `[x, y, ширина, высота]` |
-| `ctx.ui_text` | М | UI Document: тексты по именам, `#{score: "10"}` |
-| `ctx.ui_show` | М | UI Document: показать или спрятать, `#{menu: false}` |
-| `ctx.ui_value` | М | UI Document: полоски и галочки, `#{health: 50}` |
+| `ctx.ui_text` | М | документ интерфейса: тексты по именам, `#{score: "10"}` |
+| `ctx.ui_show` | М | документ интерфейса: показать или спрятать, `#{menu: false}` |
+| `ctx.ui_value` | М | документ интерфейса: полоски и галочки, `#{health: 50}` |
 
 Подробно: [[Интерфейс из скрипта|Интерфейс]].
 

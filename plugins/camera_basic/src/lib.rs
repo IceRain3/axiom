@@ -83,7 +83,7 @@ impl Plugin for CameraSection {
                                     &format!("main/{id}"),
                                 )],
                             ),
-                            Ui::hint("«Небо» — Skybox этого объекта или небо по умолчанию; «Цвет» — сплошной фон. Окна Scene и Game показывают фон основной камеры."),
+                            Ui::hint("«Небо» — из компонента «Небо» этого объекта или небо по умолчанию; «Цвет» — сплошной фон. Окна «Сцена» и «Игра» показывают фон основной камеры."),
                         ],
                     ),
                     // Objects without a camera show nothing in the Inspector.
@@ -143,7 +143,7 @@ impl Plugin for CameraSection {
                         settings["clear"] = json!(match event.value.as_str() {
                             Some("Небо") => "skybox",
                             Some("Цвет") => "solid_color",
-                            _ => return Err(PluginError::invalid("pick Небо or Цвет")),
+                            _ => return Err(PluginError::invalid("выберите «Небо» или «Цвет»")),
                         })
                     }
                     "background" => {

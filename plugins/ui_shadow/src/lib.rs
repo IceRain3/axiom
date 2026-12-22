@@ -23,17 +23,17 @@ fn defaults() -> Value {
 const FIELDS: &[Field] = &[
     color("effect_color", "Цвет", true),
     pair("effect_distance", "Смещение", 0.5, -600.0, 600.0),
-    toggle("use_graphic_alpha", "Альфа граф."),
+    toggle("use_graphic_alpha", "Прозрачность графики"),
 ];
 
-const HINT: &str = "Тень: копия графики объекта (Image, Raw Image, Text) цвета Цвет, сдвинутая на Смещение (единицы холста: x вправо, y вверх; 1, −1 — вправо вниз), рисуется под ней. Альфа граф. — умножать на прозрачность графики.";
+const HINT: &str = "Тень: копия графики объекта (картинки и текст) цвета Цвет, сдвинутая на Смещение (единицы холста: x вправо, y вверх; 1, −1 — вправо вниз), рисуется под ней. Прозрачность графики — учитывать прозрачность графики.";
 
 /// Whether the object is under a Canvas, and its size laid out for the
 /// reference screen.
 fn status_rows(context: &Value) -> Vec<Ui> {
     if context["canvas"].is_null() {
         return vec![Ui::hint(
-            "Объект не внутри Canvas: компонент пока не действует. Создайте «UI › Canvas» (Добавить объект) и положите объект в него.",
+            "Объект не внутри холста: компонент пока не действует. Добавьте холст (Добавить объект › Интерфейс) и положите объект в него.",
         )];
     }
     let at = |value: &Value, index: usize| value[index].as_f64().unwrap_or(0.0);

@@ -28,7 +28,7 @@ const FIELDS: &[Field] = &[
         .when(|settings| settings["mode"] == "scale_with_screen_size"),
     choice("screen_match", "Подгонка", MATCHES)
         .when(|settings| settings["mode"] == "scale_with_screen_size"),
-    slider("match_width_or_height", "Ш или В", 0.0, 1.0).when(|settings| {
+    slider("match_width_or_height", "Баланс сторон", 0.0, 1.0).when(|settings| {
         settings["mode"] == "scale_with_screen_size"
             && settings["screen_match"] == "match_width_or_height"
     }),
@@ -38,7 +38,7 @@ const FIELDS: &[Field] = &[
         .when(|settings| settings["mode"] == "constant_physical_size"),
 ];
 
-const HINT: &str = "Сколько пикселей экрана в единице холста. «Постоянные пиксели» — единица = пиксель × Масштаб. «По размеру экрана» — интерфейс рисуется под Эталон и растягивается: «Ш или В» 0 — по ширине, 1 — по высоте; «Расширить» — весь холст виден, «Сжать» — заполняет экран. «Физический размер» — единицы в см, мм, дюймах или пунктах при DPI экрана (DPI берётся из поля). Нужен Canvas на этом же объекте.";
+const HINT: &str = "Сколько пикселей экрана в единице холста. «Постоянные пиксели» — единица = пиксель × Масштаб. «По размеру экрана» — интерфейс рисуется под Эталон и растягивается: «Баланс сторон» 0 — по ширине, 1 — по высоте; «Расширить» — весь холст виден, «Сжать» — заполняет экран. «Физический размер» — единицы в см, мм, дюймах или пунктах при DPI экрана (DPI берётся из поля). Нужен компонент «Холст» на этом же объекте.";
 const MODES: &[(&str, &str)] = &[
     ("constant_pixel_size", "Постоянные пиксели"),
     ("scale_with_screen_size", "По размеру экрана"),
@@ -62,7 +62,7 @@ const UNITS: &[(&str, &str)] = &[
 fn status_rows(context: &Value) -> Vec<Ui> {
     if context["canvas"].is_null() {
         return vec![Ui::hint(
-            "Объект не внутри Canvas: компонент пока не действует. Создайте «UI › Canvas» (Добавить объект) и положите объект в него.",
+            "Объект не внутри холста: компонент пока не действует. Добавьте холст (Добавить объект › Интерфейс) и положите объект в него.",
         )];
     }
     let at = |value: &Value, index: usize| value[index].as_f64().unwrap_or(0.0);

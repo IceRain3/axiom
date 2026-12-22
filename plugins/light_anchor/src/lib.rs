@@ -171,7 +171,7 @@ fn top_rows(settings: &Value, id: u64, context: &Value) -> Vec<Ui> {
         )],
     ));
     if context["is_light"] == false {
-        rows.push(Ui::hint("Обычно ставится на объект со светом (Light)"));
+        rows.push(Ui::hint("Обычно ставится на источник света"));
     }
     rows
 }

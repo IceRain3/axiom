@@ -4,6 +4,7 @@
 //! keeps drawing (and says that a system window is waiting) instead of
 //! freezing inside the dialog, so a dialog can never leave it stuck.
 use super::FileMode;
+use crate::i18n::t;
 use rfd::{AsyncFileDialog, AsyncMessageDialog, MessageButtons, MessageDialogResult, MessageLevel};
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -111,19 +112,23 @@ pub(super) fn choose(mode: FileMode, start: &Start<'_>, parent: Option<&Window>)
     let step = Step::Choose(mode);
     match mode {
         FileMode::NewProject => {
-            let picked = file_dialog("Новый проект — папка и имя проекта", beside, parent)
-                .set_file_name("Новый проект")
+            let picked = file_dialog(&t("Новый проект — папка и имя проекта"), beside, parent)
+                .set_file_name(t("Новый проект"))
                 .save_file();
             Pending::new(step, async move { path_of(picked.await) })
         }
         FileMode::SaveProjectAs => {
-            let picked = file_dialog("Сохранить проект как — папка и имя копии", beside, parent)
-                .set_file_name(format!("{} копия", start.project_name))
-                .save_file();
+            let picked = file_dialog(
+                &t("Сохранить проект как — папка и имя копии"),
+                beside,
+                parent,
+            )
+            .set_file_name(t(&format!("{} копия", start.project_name)))
+            .save_file();
             Pending::new(step, async move { path_of(picked.await) })
         }
         FileMode::OpenProject => {
-            let picked = file_dialog("Открыть проект", beside, parent).pick_folder();
+            let picked = file_dialog(&t("Открыть проект"), beside, parent).pick_folder();
             Pending::new(step, async move { path_of(picked.await) })
         }
         FileMode::SaveScene => {
@@ -133,8 +138,8 @@ pub(super) fn choose(mode: FileMode, start: &Start<'_>, parent: Option<&Window>)
             } else {
                 start.root.to_path_buf()
             };
-            let picked = file_dialog("Сохранить сцену", &directory, parent)
-                .add_filter("Сцена AXIOM", &["ascene"])
+            let picked = file_dialog(&t("Сохранить сцену"), &directory, parent)
+                .add_filter(t("Сцена AXIOM"), &["ascene"])
                 .set_file_name("Scene.ascene")
                 .save_file();
             Pending::new(step, async move { path_of(picked.await) })
@@ -151,8 +156,8 @@ fn message(
 ) -> impl Future<Output = Answer> + 'static {
     let mut dialog = AsyncMessageDialog::new()
         .set_level(level)
-        .set_title(title)
-        .set_description(text)
+        .set_title(t(title))
+        .set_description(t(text))
         .set_buttons(buttons);
     if let Some(parent) = parent {
         dialog = dialog.set_parent(parent);
@@ -170,18 +175,20 @@ fn message(
 /// «Save changes?» before New / Open Project: Yes saves and goes on, No
 /// goes on without saving, Cancel stays.
 pub(super) fn save_first(mode: FileMode, scene: &str, parent: Option<&Window>) -> Pending {
-    let action = match mode {
-        FileMode::NewProject => "созданием нового проекта",
-        _ => "открытием другого проекта",
+    let text = match mode {
+        FileMode::NewProject => format!(
+            "В сцене «{scene}» есть несохранённые изменения. Сохранить их перед созданием нового проекта?"
+        ),
+        _ => format!(
+            "В сцене «{scene}» есть несохранённые изменения. Сохранить их перед открытием другого проекта?"
+        ),
     };
     Pending::new(
         Step::SaveFirst(mode),
         message(
             MessageLevel::Warning,
             "Сохранить изменения?",
-            &format!(
-                "В сцене «{scene}» есть несохранённые изменения. Сохранить их перед {action}?"
-            ),
+            &text,
             MessageButtons::YesNoCancel,
             parent,
         ),

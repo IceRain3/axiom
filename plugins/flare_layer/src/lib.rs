@@ -21,7 +21,7 @@ fn defaults() -> Value {
 
 const FIELDS: &[Field] = &[];
 
-const HINT: &str = "Камера с этим компонентом показывает Lens Flare. Пока ни у одной камеры его нет, вспышки видны везде (как в старых сценах); окно Scene показывает их всегда.";
+const HINT: &str = "Камера с этим компонентом показывает блики объектива. Пока ни у одной камеры его нет, вспышки видны везде (как в старых сценах); окно «Сцена» показывает их всегда.";
 const NONE: &str = "— нет —";
 
 /// "Name (id)" of a scene object from the context.
@@ -156,7 +156,7 @@ fn top_rows(settings: &Value, id: u64, context: &Value) -> Vec<Ui> {
     #[allow(unused_mut)]
     let mut rows: Vec<Ui> = Vec::new();
     if context["is_camera"] == false {
-        rows.push(Ui::hint("Работает на объекте с компонентом Camera"));
+        rows.push(Ui::hint("Работает на объекте с компонентом «Камера»"));
     }
     rows
 }

@@ -161,7 +161,7 @@ impl ColliderSection {
                 &format!("mask/{id}"),
             )],
         ));
-        children.push(Ui::hint("Шар вокруг объекта: Центр и Радиус в метрах мира. Шары с Rigidbody и «Вращение» катятся."));
+        children.push(Ui::hint("Шар вокруг объекта: Центр и Радиус в метрах мира. Шары с компонентом «Физическое тело» и «Вращение» катятся."));
         let _ = &center;
         let mut menu = Vec::new();
         if true {

@@ -76,7 +76,7 @@ fn section(context: &Value) -> Ui {
         .collect();
     if !retargeted.is_empty() {
         rows.push(Ui::hint(format!(
-            "Humanoid-ретаргет (клип другой модели): {}",
+            "Клип другой модели, перенесён на эту: {}",
             retargeted.join(", ")
         )));
     }
@@ -345,7 +345,7 @@ mod tests {
         let ui = text(&section(&context()));
         for part in [
             "Animator",
-            "Humanoid-ретаргет (клип другой модели): «Idle»",
+            "Клип другой модели, перенесён на эту: «Idle»",
             "Run",
             "preview/4/0",
             "start/4/1",
