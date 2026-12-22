@@ -742,7 +742,7 @@ pub(crate) fn contact(a: &Body3d, b: &Body3d, shapes: &Shapes, tolerance: f32) -
                 crate::geometry::oriented_contact(a, b, tolerance).map(|(normal, depth)| Contact {
                     normal,
                     depth,
-                    point: crate::geometry::contact_point(a, b, normal),
+                    point: crate::geometry::contact_point(a, b, normal, depth),
                 })
             }
             (true, false) => {

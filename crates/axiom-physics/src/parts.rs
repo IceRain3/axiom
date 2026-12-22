@@ -252,7 +252,12 @@ impl Links {
             if let Some(contact) = shapes::contact(&shape_a, &shape_b, shapes, 0.0)
                 .filter(|contact| contact.depth > 0.0)
             {
-                crate::solver::apply_contact(&mut a, &mut b, contact, mass);
+                if (shape_a.shape, shape_b.shape) == (ColliderShape::Box, ColliderShape::Box) {
+                    let correction = contact.normal * contact.depth;
+                    crate::solver::move_apart(&mut a, &mut b, correction, mass);
+                } else {
+                    crate::solver::apply_contact(&mut a, &mut b, contact, mass);
+                }
             }
         }
         (a.friction, a.restitution, b.friction, b.restitution) = materials;
