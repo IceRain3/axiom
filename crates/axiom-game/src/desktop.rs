@@ -381,7 +381,6 @@ pub struct DesktopGame {
     /// Cloth stamps already uploaded, by object.
     cloth_stamps: BTreeMap<u32, u64>,
     particles: crate::particles::SceneParticles,
-    particle_batches: Option<crate::particles::ParticleBatches>,
     effects: crate::effects::SceneEffects,
     effect_textures: crate::effects::EffectTextures,
     effect_steps: Vec<axiom_render::effects::VisualEffectDraw>,
@@ -502,7 +501,6 @@ impl DesktopGame {
             skin_stamp: None,
             cloth_stamps: BTreeMap::new(),
             particles,
-            particle_batches: None,
             effects,
             effect_textures: Default::default(),
             effect_steps: Vec::new(),
@@ -851,13 +849,12 @@ impl DesktopGame {
     fn create_renderer(&mut self, window: &Arc<Window>) -> Result<Renderer3d> {
         let mut renderer = create_renderer(window.clone())?;
         self.settings.apply(&mut renderer)?;
-        if !self.particles.is_empty() {
-            self.particle_batches = Some(crate::particles::ParticleBatches::upload(&mut renderer)?);
-        }
-        for error in self
-            .effect_textures
-            .sync(&mut renderer, &self.root, self.effects.components())
-        {
+        for error in self.effect_textures.sync(
+            &mut renderer,
+            &self.root,
+            self.effects.components(),
+            self.particles.images(),
+        ) {
             eprintln!("{error}");
         }
         self.videos.unload(&mut renderer);
@@ -1230,9 +1227,6 @@ impl DesktopGame {
                 |_| true,
             );
         }
-        if let Some(particle_batches) = &mut self.particle_batches {
-            particle_batches.fill(&self.particles, glam::Vec3::from_array(camera.eye));
-        }
         // Effects: trails and Visual Effects follow game time too.
         self.effects.follow_epoch(game.reset_epoch());
         self.effects.follow_objects(|id| game.incarnation(id));
@@ -1273,6 +1267,12 @@ impl DesktopGame {
             self.texts
                 .draw(renderer, texts, find, |id| game.text_mesh(id))?;
         }
+        let textures = &self.effect_textures;
+        self.particles.fill(
+            renderer.effects_mut(),
+            glam::Vec3::from_array(camera.eye),
+            |path| textures.get(path),
+        );
         // Video Players on the camera's planes; UI Documents on top.
         let size = renderer.size();
         let aspect = size[0].max(1) as f32 / size[1].max(1) as f32;
@@ -1308,14 +1308,11 @@ impl DesktopGame {
                 |id| game.shows_ui_document(id),
             )?;
         }
-        let mut batches: Vec<_> = self
+        let batches: Vec<_> = self
             .batches
             .values()
             .map(|batch| (batch.handle, batch.instances.as_slice()))
             .collect();
-        if let Some(particle_batches) = &self.particle_batches {
-            batches.extend(particle_batches.batches());
-        }
         // Volumes near the camera change the post-processing.
         let volumes = &self.settings.effects.volumes;
         if !volumes.is_empty() {

@@ -117,7 +117,7 @@ fn main() -> Result<()> {
             let scenes = project.linked_scenes(&package.root)?;
             for project in std::iter::once(&project).chain(scenes.values()) {
                 let (playable, mut runtime) = package.start(project)?;
-                playable.effects.validate_images()?;
+                playable.validate_images()?;
                 runtime.advance(axiom_game::FIXED_DT)?;
                 runtime.shutdown()?;
             }

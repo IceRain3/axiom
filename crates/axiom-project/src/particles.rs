@@ -89,7 +89,7 @@ mod tests {
             burst: 30,
             ..ParticleSettings::default()
         };
-        let staged = project.stage_particles(1, Some(settings)).unwrap();
+        let staged = project.stage_particles(1, Some(settings.clone())).unwrap();
         assert_eq!(staged.particles.components[&1], settings);
         let text = serde_json::to_string(&staged).unwrap();
         let loaded: Project = serde_json::from_str(&text).unwrap();
@@ -104,7 +104,7 @@ mod tests {
             ..ParticleSettings::default()
         };
         assert!(project.stage_particles(1, Some(bad)).is_err());
-        assert!(project.stage_particles(9, Some(settings)).is_err());
+        assert!(project.stage_particles(9, Some(settings.clone())).is_err());
         assert!(project.stage_particles(1, None).is_err());
         let removed = staged.stage_particles(1, None).unwrap();
         assert!(removed.particles.is_empty());

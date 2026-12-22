@@ -289,6 +289,64 @@ pub struct SpriteMaskDraw {
     pub ellipse: bool,
 }
 
+/// How a particle covers its quad.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ParticleCover {
+    /// The whole quad (and the sides of cubes).
+    #[default]
+    Square,
+    /// A round point fading to the quad's edge.
+    Soft,
+    /// The same, brighter in the middle: light.
+    Glow,
+    /// A disc with a clean edge.
+    Disc,
+}
+
+/// One quad of a particle, with its texture's colour multiplied by `color`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "gpu", derive(bytemuck::Pod, bytemuck::Zeroable))]
+pub struct ParticleQuad {
+    pub center: [f32; 3],
+    cover: f32,
+    /// From the centre to the middle of the right and of the upper side.
+    pub right: [f32; 3],
+    additive: f32,
+    pub up: [f32; 3],
+    pad: f32,
+    /// Linear colour and opacity.
+    pub color: [f32; 4],
+}
+
+impl ParticleQuad {
+    pub fn new(
+        center: Vec3,
+        [right, up]: [Vec3; 2],
+        color: [f32; 4],
+        cover: ParticleCover,
+        blend: EffectBlend,
+    ) -> Self {
+        Self {
+            center: center.to_array(),
+            cover: match cover {
+                ParticleCover::Square => 0.0,
+                ParticleCover::Soft => 1.0,
+                ParticleCover::Glow => 2.0,
+                ParticleCover::Disc => 3.0,
+            },
+            right: right.to_array(),
+            additive: f32::from(u8::from(blend == EffectBlend::Additive)),
+            up: up.to_array(),
+            pad: 0.0,
+            color,
+        }
+    }
+}
+
+/// Most particle quads drawn in one view.
+pub const MAX_PARTICLE_QUADS: usize = 262_144;
+
 /// Sprite Masks applied in one view.
 pub const MAX_SPRITE_MASKS: usize = 8;
 
@@ -307,6 +365,10 @@ pub struct EffectFrame {
     pub visual_effects: Vec<u32>,
     /// Textured sprites, drawn after the alpha triangles.
     pub sprites: Vec<SpriteBatch>,
+    /// Particles, far ones first, drawn over the sprites.
+    pub particles: Vec<ParticleQuad>,
+    /// Effect texture and number of the next particles that use it.
+    pub particle_runs: Vec<(Option<u32>, u32)>,
     pub masks: Vec<SpriteMaskDraw>,
     /// Screen-space UI, drawn in order over the post-processed image.
     pub screen: Vec<ScreenBatch>,
@@ -324,6 +386,8 @@ impl EffectFrame {
         self.projectors.clear();
         self.visual_effects.clear();
         self.sprites.clear();
+        self.particles.clear();
+        self.particle_runs.clear();
         self.masks.clear();
         self.screen.clear();
         self.sky = None;
@@ -339,6 +403,7 @@ impl EffectFrame {
             && self.projectors.is_empty()
             && self.visual_effects.is_empty()
             && self.sprites.is_empty()
+            && self.particles.is_empty()
     }
 
     /// The triangle list of `blend`.
@@ -421,6 +486,16 @@ impl EffectFrame {
                 })
         {
             return Err(Error("invalid sprites or sprite masks".into()));
+        }
+        let runs: usize = self.particle_runs.iter().map(|run| run.1 as usize).sum();
+        if self.particles.len() > MAX_PARTICLE_QUADS
+            || runs != self.particles.len()
+            || !self.particles.iter().all(|quad| {
+                let place = quad.center.iter().chain(&quad.right).chain(&quad.up);
+                place.chain(&quad.color).all(|v| v.is_finite())
+            })
+        {
+            return Err(Error("invalid particles".into()));
         }
         if self.flares.len() > MAX_FLARES || self.projectors.len() > MAX_PROJECTORS {
             return Err(Error("too many lens flares or projectors".into()));

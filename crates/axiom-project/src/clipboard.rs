@@ -225,7 +225,7 @@ impl Project {
                 light: self.lights.components.get(&id).copied(),
                 audio: self.audio.components.get(&id).cloned(),
                 audio_effects: self.audio_effects.components.get(&id).copied(),
-                particles: self.particles.components.get(&id).copied(),
+                particles: self.particles.components.get(&id).cloned(),
                 effects: Some(self.effects.rekey(|key| (key == id).then_some(0)))
                     .filter(|effects| !effects.is_empty()),
                 events: Some(self.events.rekey(|key| (key == id).then_some(0)))
@@ -416,7 +416,7 @@ impl Project {
             if let Some(own) = &object.events {
                 events.copy_object(own, 0, object.key);
             }
-            if let Some(particles) = object.particles {
+            if let Some(particles) = object.particles.clone() {
                 particles.validate()?;
                 candidate.particles.components.insert(id, particles);
             }

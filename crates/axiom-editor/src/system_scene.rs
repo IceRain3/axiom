@@ -380,8 +380,6 @@ struct Viewport {
     /// Simulated particles: selected systems in edit mode (like Unity),
     /// every system while playing.
     particles: axiom_game::particles::SceneParticles,
-    /// GPU meshes and instances of the particles (uploaded on first use).
-    particle_batches: Option<axiom_game::particles::ParticleBatches>,
     /// Restart requests seen and the time of the last particle update.
     particle_restarts: u64,
     particle_clock: Instant,
@@ -507,7 +505,6 @@ impl Viewport {
             sounds: Vec::new(),
             emitters: Vec::new(),
             particles: Default::default(),
-            particle_batches: None,
             particle_restarts: 0,
             particle_clock: Instant::now(),
             effects: Default::default(),
@@ -2931,14 +2928,6 @@ impl SceneView for Viewport {
     fn render_view(&mut self, kind: ViewKind, size: [u32; 2]) -> Result<&wgpu::TextureView> {
         // Billboards face the camera of the view being drawn.
         let camera = self.view_camera(kind);
-        if !self.particles.is_empty() && self.particle_batches.is_none() {
-            self.particle_batches = Some(axiom_game::particles::ParticleBatches::upload(
-                &mut self.renderer,
-            )?);
-        }
-        if let Some(particle_batches) = &mut self.particle_batches {
-            particle_batches.fill(&self.particles, Vec3::from_array(camera.eye));
-        }
         // LOD Groups: the levels this view's camera does not show go.
         let lod_hidden = if self.effects.components().lod_groups.is_empty() {
             std::collections::BTreeSet::new()
@@ -2968,7 +2957,7 @@ impl SceneView for Viewport {
                 })
                 .collect()
         };
-        let mut batches: Vec<_> = self
+        let batches: Vec<_> = self
             .batches
             .iter()
             .map(|(&id, instances)| {
@@ -2987,9 +2976,6 @@ impl SceneView for Viewport {
             ViewKind::Scene => &mut self.targets.0,
             ViewKind::Game => &mut self.targets.1,
         };
-        if let Some(particle_batches) = &self.particle_batches {
-            batches.extend(particle_batches.batches());
-        }
         // Effects face this view's camera; the Game view sees through the
         // main camera (Flare Layer, Skybox).
         let through = match kind {
@@ -3044,6 +3030,11 @@ impl SceneView for Viewport {
             |id| worlds.get(&id).copied(),
             |id| game.and_then(|game| game.text_mesh(id)),
         )?;
+        self.particles.fill(
+            self.renderer.effects_mut(),
+            Vec3::from_array(camera.eye),
+            |path| textures.get(path),
+        );
         // The Game view: Video Players on the camera's planes, UI
         // Documents over everything.
         if kind == ViewKind::Game {
@@ -3379,6 +3370,7 @@ impl Viewport {
             &mut self.renderer,
             session.root(),
             self.effects.components(),
+            axiom_game::particles::images(session.shown_project().particles.components.values()),
         ) {
             session.log(LogLevel::Warning, "effects", message, None, None);
         }
@@ -4230,10 +4222,12 @@ mod tests {
         }
         components.text_meshes.insert(1, Default::default());
         let mut textures = EffectTextures::default();
-        let messages = textures.sync(&mut renderer, &root, &components);
+        let messages = textures.sync(&mut renderer, &root, &components, []);
         assert_eq!(messages.len(), 1, "{messages:?}");
         assert!(messages[0].starts_with("20 images"), "{messages:?}");
-        assert!(textures.sync(&mut renderer, &root, &components).is_empty());
+        assert!(textures
+            .sync(&mut renderer, &root, &components, [])
+            .is_empty());
         let mut texts = axiom_game::text_mesh::TextMeshPainter::default();
         let world = |_| Some(Mat4::IDENTITY);
         texts
@@ -4245,7 +4239,9 @@ mod tests {
             .unwrap();
         // With fewer images the ones left out come back.
         components.sprite_renderers.retain(|id, _| *id > 20);
-        assert!(textures.sync(&mut renderer, &root, &components).is_empty());
+        assert!(textures
+            .sync(&mut renderer, &root, &components, [])
+            .is_empty());
         assert_eq!(textures.sizes().len(), MAX_EFFECT_IMAGES);
         std::fs::remove_dir_all(&root).unwrap();
     }

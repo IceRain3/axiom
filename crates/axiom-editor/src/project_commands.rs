@@ -379,6 +379,25 @@ pub fn audio_effects(session: &ProjectSession, id: u32) -> Result<Value> {
     }))
 }
 
+/// Paths of the project's files with one of the `extensions`.
+fn project_files(session: &ProjectSession, extensions: &[&str]) -> Vec<Value> {
+    if extensions.is_empty() {
+        return Vec::new();
+    }
+    let ends = |path: &str| {
+        let lower = path.to_ascii_lowercase();
+        extensions.iter().any(|end| lower.ends_with(end))
+    };
+    files(session)["entries"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| entry["path"].as_str())
+        .filter(|path| ends(path))
+        .map(|path| json!(path))
+        .collect()
+}
+
 /// Context of an effect component section (Halo, Lens Flare, Line and
 /// Trail Renderer, Projector, Visual Effect): the object's settings or
 /// null, the selected objects with the same component, and (for
@@ -410,26 +429,7 @@ pub fn effect(session: &ProjectSession, id: u32, kind: axiom_project::EffectKind
         EffectKind::UiDocument => &[".uxml"],
         _ => &[],
     };
-    let images: Vec<Value> = if extensions.is_empty() {
-        Vec::new()
-    } else {
-        files(session)["entries"]
-            .as_array()
-            .map(|entries| {
-                entries
-                    .iter()
-                    .filter_map(|entry| entry["path"].as_str())
-                    .filter(|path| {
-                        let lower = path.to_ascii_lowercase();
-                        extensions
-                            .iter()
-                            .any(|extension| lower.ends_with(extension))
-                    })
-                    .map(|path| json!(path))
-                    .collect()
-            })
-            .unwrap_or_default()
-    };
+    let images = project_files(session, extensions);
     let name = |id: u32| {
         project
             .scene
@@ -1147,6 +1147,7 @@ pub fn particles(session: &ProjectSession, id: u32) -> Result<Value> {
         "settings": project.particles.components.get(&id),
         "selection": selection_of(session, id),
         "max_particles": axiom_project::MAX_PARTICLES,
+        "images": project_files(session, &[".png", ".jpg", ".jpeg"]),
     }))
 }
 
@@ -2503,7 +2504,7 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
     )?;
     context.read_command(
         "particles",
-        "Particle section context: {id, settings: {shape billboard|cube|sphere, rate, burst, lifetime, speed, spread_degrees, gravity, size [start,end], color_start, color_end, brightness, max_particles, looping, play_on_start, world_space} or null, selection}.",
+        "Particle section context: {id, settings: {shape billboard|cube|sphere, rate, burst, lifetime, speed, spread_degrees, gravity, size [start,end], color_start, color_end, brightness, max_particles, looping, play_on_start, world_space, texture, soft_edges, blend alpha|additive} or null, selection, images (PNG/JPEG files of the project)}.",
         json!({"type":"object","properties":{"id":{"type":"integer"}},"required":["id"],"additionalProperties":false}),
         json!({"type":"object"}),
         |services, input| {
@@ -2527,7 +2528,7 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
     )?;
     context.command(
         "set_particles",
-        "Replace an object's Particle System settings (all fields optional, defaults otherwise): shape billboard|cube|sphere, rate 0..1000/s, burst 0..2000, lifetime 0.05..30 s, speed 0..100, spread_degrees 0..180 around local +Y, gravity -10..10, size [start, end] 0..10, color_start/color_end RGBA 0..1, brightness 0..20 (unlit glow), max_particles 1..2000, looping, play_on_start, world_space. Validated and undoable.",
+        "Replace an object's Particle System settings (all fields optional, defaults otherwise): shape billboard|cube|sphere, rate 0..1000/s, burst 0..2000, lifetime 0.05..30 s, speed 0..100, spread_degrees 0..180 around local +Y, gravity -10..10, size [start, end] 0..10, color_start/color_end RGBA 0..1, brightness 0..20 (unlit glow), max_particles 1..2000, looping, play_on_start, world_space, texture (project image of a billboard, empty: none), soft_edges (billboards without an image: round points fading to the edge, otherwise squares), blend alpha|additive (light). The alpha of the colours is the opacity. Validated and undoable.",
         json!({"type":"object","properties":{"id":{"type":"integer"},"settings":{"type":"object"}},"required":["id","settings"],"additionalProperties":false}),
         json!({"type":"null"}),
         |services, input| {

@@ -3,9 +3,9 @@
 //! Pipelines are built on first use for each target format.
 use super::DEPTH_FORMAT;
 use crate::effects::{
-    camera_axes, shape, EffectBlend, EffectFrame, EffectVertex, FlareDraw, ProjectorBlend,
-    ProjectorShape, VfxShape, VisualEffectDraw, MAX_EFFECT_TEXTURES, MAX_FLARES, MAX_PROJECTORS,
-    MAX_VISUAL_EFFECTS,
+    camera_axes, shape, EffectBlend, EffectFrame, EffectVertex, FlareDraw, ParticleQuad,
+    ProjectorBlend, ProjectorShape, VfxShape, VisualEffectDraw, MAX_EFFECT_TEXTURES, MAX_FLARES,
+    MAX_PROJECTORS, MAX_VISUAL_EFFECTS,
 };
 use crate::scene3d::Camera3d;
 use axiom_assets::Texture;
@@ -20,14 +20,16 @@ const VFX_TYPES: &str = include_str!("../vfx_types.wgsl");
 const VFX_DRAW: &str = include_str!("../vfx.wgsl");
 const VFX_SIM: &str = include_str!("../vfx_sim.wgsl");
 const SPRITES: &str = include_str!("../effect_sprites.wgsl");
+const PARTICLES: &str = include_str!("../particles.wgsl");
 
 /// Shader sources, as compiled (for validation tests).
-pub(crate) fn shader_sources() -> [String; 4] {
+pub(crate) fn shader_sources() -> [String; 5] {
     [
         format!("{COMMON}{EFFECTS}"),
         format!("{COMMON}{VFX_TYPES}{VFX_DRAW}"),
         format!("{VFX_TYPES}{VFX_SIM}"),
         format!("{COMMON}{SPRITES}"),
+        format!("{COMMON}{PARTICLES}"),
     ]
 }
 
@@ -108,6 +110,7 @@ struct Pipelines {
     flare: wgpu::RenderPipeline,
     sprite_alpha: wgpu::RenderPipeline,
     sprite_additive: wgpu::RenderPipeline,
+    particles: wgpu::RenderPipeline,
     /// Multiply, additive, alpha.
     projector: [wgpu::RenderPipeline; 3],
     sky: wgpu::RenderPipeline,
@@ -149,6 +152,7 @@ pub(super) struct EffectRenderer {
     next_texture: u32,
     /// Alpha, additive and sprite vertices.
     vertices: [Option<(wgpu::Buffer, usize)>; 3],
+    particles: Option<(wgpu::Buffer, usize)>,
     flares: wgpu::Buffer,
     flare_upload: Vec<FlareVertex>,
     pipelines: Vec<Pipelines>,
@@ -330,6 +334,7 @@ impl EffectRenderer {
             textures: BTreeMap::new(),
             next_texture: 1,
             vertices: [None, None, None],
+            particles: None,
             flares,
             flare_upload: Vec::new(),
             pipelines: Vec::new(),
@@ -429,10 +434,11 @@ impl EffectRenderer {
         if let Some(index) = self.pipelines.iter().position(|set| set.format == format) {
             return &self.pipelines[index];
         }
-        let [effects_source, vfx_source, _, sprites_source] = shader_sources();
+        let [effects_source, vfx_source, _, sprites_source, particles_source] = shader_sources();
         let effects = Self::shader(device, "Axiom effects", effects_source);
         let sprites = Self::shader(device, "Axiom sprites", sprites_source);
         let vfx = Self::shader(device, "Axiom visual effects", vfx_source);
+        let particles = Self::shader(device, "Axiom particles", particles_source);
         let layout = |groups: &[&wgpu::BindGroupLayout]| {
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: None,
@@ -444,6 +450,7 @@ impl EffectRenderer {
         let with_depth = layout(&[&self.depth_layout]);
         let vfx_layout = layout(&[&self.camera_layout, &self.vfx_draw_layout]);
         let sprite_layout = layout(&[&self.camera_layout, &self.texture_layout, &self.mask_layout]);
+        let particle_layout = layout(&[&self.camera_layout, &self.texture_layout]);
         let projector_layout = layout(&[
             &self.depth_layout,
             &self.projector_layout,
@@ -488,6 +495,27 @@ impl EffectRenderer {
         let flare_attributes = wgpu::vertex_attr_array![
             0 => Float32x3, 1 => Float32, 2 => Float32x4, 3 => Float32x2, 4 => Float32x4
         ];
+        let particle_attributes = wgpu::vertex_attr_array![
+            0 => Float32x3, 1 => Float32, 2 => Float32x3, 3 => Float32, 4 => Float32x3
+        ];
+        let particle_attributes = [
+            particle_attributes[0],
+            particle_attributes[1],
+            particle_attributes[2],
+            particle_attributes[3],
+            particle_attributes[4],
+            // After the padding of `up`.
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x4,
+                offset: 48,
+                shader_location: 5,
+            },
+        ];
+        let particle_buffer = [wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<ParticleQuad>() as u64,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: &particle_attributes,
+        }];
         let effect_buffer = [wgpu::VertexBufferLayout {
             array_stride: std::mem::size_of::<EffectVertex>() as u64,
             step_mode: wgpu::VertexStepMode::Vertex,
@@ -611,6 +639,16 @@ impl EffectRenderer {
                 additive_blend,
                 depth_test.clone(),
             ),
+            particles: pipeline(
+                "Axiom particles",
+                &particle_layout,
+                &particles,
+                "vs_particle_quad",
+                &particle_buffer,
+                "fs_particle_quad",
+                wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING,
+                depth_test.clone(),
+            ),
             sky: pipeline(
                 "Axiom sky",
                 &projector_layout,
@@ -673,7 +711,7 @@ impl EffectRenderer {
         self.time = (self.time + dt) % 3600.0;
         self.steps = self.steps.wrapping_add(1);
         let pipeline = self.step_pipeline.get_or_insert_with(|| {
-            let [_, _, source, _] = shader_sources();
+            let [_, _, source, _, _] = shader_sources();
             let module = Self::shader(device, "Axiom visual effect step", source);
             let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: None,
@@ -774,6 +812,7 @@ impl EffectRenderer {
             || !frame.alpha.is_empty()
             || !frame.additive.is_empty()
             || !frame.sprites.is_empty()
+            || !frame.particles.is_empty()
             || !frame.flares.is_empty()
             || !frame.projectors.is_empty()
             || frame
@@ -864,6 +903,25 @@ impl EffectRenderer {
             }
             let (buffer, _) = self.vertices[slot].as_ref().expect("effect vertices");
             queue.write_buffer(buffer, 0, bytemuck::cast_slice(list));
+        }
+        if !frame.particles.is_empty() {
+            let needed = frame.particles.len();
+            if self
+                .particles
+                .as_ref()
+                .is_none_or(|(_, capacity)| *capacity < needed)
+            {
+                let capacity = needed.next_power_of_two().max(1024);
+                let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("Axiom particles"),
+                    size: (capacity * std::mem::size_of::<ParticleQuad>()) as u64,
+                    usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+                self.particles = Some((buffer, capacity));
+            }
+            let (buffer, _) = self.particles.as_ref().expect("particles");
+            queue.write_buffer(buffer, 0, bytemuck::cast_slice(&frame.particles));
         }
         for (index, projector) in frame.projectors.iter().enumerate() {
             let uniform = projector_uniform(projector);
@@ -1018,6 +1076,7 @@ impl EffectRenderer {
         let transparent = !frame.alpha.is_empty()
             || !frame.additive.is_empty()
             || !sprite_vertices.is_empty()
+            || !frame.particles.is_empty()
             || frame
                 .visual_effects
                 .iter()
@@ -1076,6 +1135,18 @@ impl EffectRenderer {
                 pass.set_vertex_buffer(0, buffer.slice(..));
                 pass.draw(0..list.len() as u32, 0..1);
                 draws += 1;
+            }
+            if !frame.particles.is_empty() {
+                let (buffer, _) = self.particles.as_ref().expect("particles");
+                pass.set_pipeline(&pipelines.particles);
+                pass.set_vertex_buffer(0, buffer.slice(..));
+                let mut start = 0;
+                for &(texture, count) in &frame.particle_runs {
+                    pass.set_bind_group(1, self.texture_bind(texture), &[]);
+                    pass.draw(0..6, start..start + count);
+                    start += count;
+                    draws += 1;
+                }
             }
             for id in &frame.visual_effects {
                 let Some(effect) = self.effects.get(id) else {

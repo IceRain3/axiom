@@ -34,7 +34,7 @@ use winit::window::Window;
 
 /// The effect shaders as compiled (validation tests).
 #[cfg(test)]
-pub(crate) fn effect_shader_sources() -> [String; 4] {
+pub(crate) fn effect_shader_sources() -> [String; 5] {
     effects::shader_sources()
 }
 
@@ -1872,6 +1872,109 @@ mod tests {
             .render_to(&mut game, [40, 20], &[(0, &cube)], &looking)
             .unwrap();
         assert_eq!(game.unwrap().size(), [40, 20]);
+    }
+
+    #[test]
+    fn particles_are_transparent_soft_and_do_not_hide_each_other() {
+        use crate::effects::*;
+        let Ok(context) = pollster::block_on(GpuContext::headless()) else {
+            eprintln!("no GPU adapter; skipped");
+            return;
+        };
+        let mut renderer = pollster::block_on(Renderer3d::offscreen(
+            &context,
+            wgpu::TextureFormat::Rgba8Unorm,
+        ))
+        .unwrap();
+        let camera = Camera3d {
+            eye: [0.0, 0.0, 6.0],
+            target: [0.0; 3],
+            fov_degrees: 45.0,
+        };
+        let wall = [Instance3d {
+            model: (glam::Mat4::from_translation(Vec3::new(0.0, 0.0, -2.0))
+                * glam::Mat4::from_scale(Vec3::new(20.0, 20.0, 0.1)))
+            .to_cols_array_2d(),
+            color: [0.5, 0.5, 0.5, 2.0],
+        }];
+        let mut target = None;
+        // Pixels of the middle and near a corner of the 2 m quads.
+        let mut draw = |renderer: &mut Renderer3d, quads: &[ParticleQuad], texture| {
+            let frame = renderer.effects_mut();
+            frame.clear();
+            frame.particles.extend_from_slice(quads);
+            if !quads.is_empty() {
+                frame.particle_runs.push((texture, quads.len() as u32));
+            }
+            renderer
+                .render_to(&mut target, [64, 64], &[(0, &wall)], &camera)
+                .unwrap();
+            let target = target.as_ref().unwrap();
+            [[32, 32], [44, 44]].map(|at| read_pixel(&context, target, at))
+        };
+        let quad = |z: f32, color: [f32; 4], cover, blend| {
+            let axes = [Vec3::X, Vec3::Y];
+            ParticleQuad::new(Vec3::new(0.0, 0.0, z), axes, color, cover, blend)
+        };
+        let red = |alpha: f32| [1.0, 0.0, 0.0, alpha];
+        let square = ParticleCover::Square;
+        let (alpha, additive) = (EffectBlend::Alpha, EffectBlend::Additive);
+        let [plain, _] = draw(&mut renderer, &[], None);
+        let [full, corner] = draw(&mut renderer, &[quad(0.0, red(1.0), square, alpha)], None);
+        assert!(full[1] < 20 && corner[1] < 20, "opaque: {full:?}");
+        let [half, _] = draw(&mut renderer, &[quad(0.0, red(0.5), square, alpha)], None);
+        assert!(
+            half[1] > full[1] + 20 && half[1] + 20 < plain[1],
+            "half of the wall shows: {half:?} between {full:?} and {plain:?}"
+        );
+        let [gone, _] = draw(&mut renderer, &[quad(0.0, red(0.0), square, alpha)], None);
+        assert_eq!(gone, plain);
+        // Soft and round ones end before the corner of their square.
+        for cover in [
+            ParticleCover::Soft,
+            ParticleCover::Glow,
+            ParticleCover::Disc,
+        ] {
+            let [middle, corner] = draw(&mut renderer, &[quad(0.0, red(1.0), cover, alpha)], None);
+            assert!(middle[1] + 20 < plain[1], "{cover:?}: {middle:?}");
+            assert!(corner[1].abs_diff(plain[1]) <= 3, "{cover:?}: {corner:?}");
+        }
+        // Light is added.
+        let [lit, _] = draw(
+            &mut renderer,
+            &[quad(0.0, red(0.5), square, additive)],
+            None,
+        );
+        assert!(lit[0] > plain[0] && lit[1] >= plain[1], "{lit:?} {plain:?}");
+        // The near one is drawn over the far one and lets it through; the
+        // other way round it does not hide it either: no depth is written.
+        let blue = quad(1.0, [0.0, 0.0, 1.0, 0.5], square, alpha);
+        let far = quad(-1.0, red(1.0), square, alpha);
+        let [both, _] = draw(&mut renderer, &[far, blue], None);
+        assert!(both[0] > 60 && both[2] > 60, "{both:?}");
+        let [turned, _] = draw(&mut renderer, &[blue, far], None);
+        assert!(turned[0] > both[0], "{turned:?}");
+        // Behind the wall nothing shows.
+        let [behind, _] = draw(&mut renderer, &[quad(-4.0, red(1.0), square, alpha)], None);
+        assert_eq!(behind, plain);
+        // An image gives its colour and opacity.
+        let image = axiom_assets::Texture {
+            width: 1,
+            height: 1,
+            rgba: vec![0, 255, 0, 128],
+        };
+        let texture = renderer.upload_effect_texture(&image).unwrap();
+        let white = quad(0.0, [1.0; 4], square, alpha);
+        let [green, _] = draw(&mut renderer, &[white], Some(texture));
+        assert!(
+            green[1] > plain[1] && green[0] < plain[0] && green[0] > 20,
+            "{green:?}"
+        );
+        // Wrong lists are refused before drawing.
+        renderer.effects_mut().particle_runs.clear();
+        assert!(renderer
+            .render_to(&mut None, [8, 8], &[(0, &wall)], &camera)
+            .is_err());
     }
 
     #[test]

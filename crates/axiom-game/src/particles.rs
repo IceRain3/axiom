@@ -1,9 +1,11 @@
 //! Bounded CPU particle systems (Unity's Particle System, simplified):
 //! particles leave an emitter in a cone around its local +Y, fall with
-//! gravity, change size and colour over their life and are drawn as
-//! instanced quads facing the camera, cubes or spheres. Simulation uses a
-//! fixed per-system capacity and a seeded generator; nothing allocates
-//! after creation and no JSON is involved per frame.
+//! gravity, change size, colour and opacity over their life and are drawn
+//! as soft points facing the camera, images, cubes or spheres, unlit,
+//! transparent and far ones first. Simulation uses a fixed per-system
+//! capacity and a seeded generator; it does not allocate after creation
+//! and no JSON is involved per frame.
+use crate::effects::Blend;
 use axiom_core::{Error, Result};
 use glam::{Mat4, Quat, Vec3};
 use serde::{Deserialize, Serialize};
@@ -16,14 +18,15 @@ pub const MAX_SYSTEMS: usize = 1024;
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ParticleShape {
-    /// A square that always faces the camera.
+    /// A quad that always faces the camera: a soft point, a square or an
+    /// image.
     #[default]
     Billboard,
     Cube,
     Sphere,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ParticleSettings {
     pub shape: ParticleShape,
@@ -41,7 +44,7 @@ pub struct ParticleSettings {
     pub gravity: f32,
     /// Size at birth and at death, metres.
     pub size: [f32; 2],
-    /// Colour at birth and at death (RGBA, 0..1).
+    /// Colour and opacity at birth and at death (RGBA, 0..1).
     pub color_start: [f32; 4],
     pub color_end: [f32; 4],
     /// Glow multiplier of the (unlit) colour, 0..20; above 1 blooms.
@@ -53,6 +56,14 @@ pub struct ParticleSettings {
     /// Particles stay where they were emitted; otherwise they move with
     /// the emitter.
     pub world_space: bool,
+    /// Image of a billboard (a project path, empty: none), multiplied by
+    /// the colour.
+    pub texture: String,
+    /// Billboards without an image are round points fading to the edge,
+    /// otherwise squares.
+    pub soft_edges: bool,
+    /// Mixed with what is behind, or added to it as light.
+    pub blend: Blend,
 }
 
 impl Default for ParticleSettings {
@@ -67,12 +78,15 @@ impl Default for ParticleSettings {
             gravity: 0.0,
             size: [0.2, 0.05],
             color_start: [1.0, 0.85, 0.4, 1.0],
-            color_end: [1.0, 0.3, 0.1, 1.0],
+            color_end: [1.0, 0.3, 0.1, 0.0],
             brightness: 1.0,
             max_particles: 300,
             looping: true,
             play_on_start: true,
             world_space: true,
+            texture: String::new(),
+            soft_edges: true,
+            blend: Blend::Alpha,
         }
     }
 }
@@ -94,6 +108,9 @@ impl ParticleSettings {
         {
             return Err(Error("invalid particle settings".into()));
         }
+        if !self.texture.is_empty() {
+            crate::effects::axiom_assets_path(&self.texture)?;
+        }
         Ok(())
     }
 }
@@ -103,6 +120,17 @@ struct Particle {
     position: Vec3,
     velocity: Vec3,
     age: f32,
+}
+
+/// The images particle systems use (project paths, some repeatedly).
+pub fn images<'a>(
+    systems: impl IntoIterator<Item = &'a ParticleSettings>,
+) -> impl Iterator<Item = &'a str> {
+    systems
+        .into_iter()
+        .filter(|settings| settings.shape == ParticleShape::Billboard)
+        .map(|settings| settings.texture.as_str())
+        .filter(|path| !path.is_empty())
 }
 
 /// One running system. `update` advances it with the emitter's world
@@ -123,15 +151,15 @@ impl ParticleSystem {
     pub fn new(settings: ParticleSettings, seed: u32) -> Result<Self> {
         settings.validate()?;
         let mut system = Self {
-            settings,
             particles: Vec::with_capacity(settings.max_particles as usize),
+            settings,
             emitting: false,
             carry: 0.0,
             pending: 0,
             seed: seed.max(1),
             emitter: None,
         };
-        if settings.play_on_start {
+        if system.settings.play_on_start {
             system.play();
         }
         Ok(system)
@@ -200,7 +228,7 @@ impl ParticleSystem {
     /// Like [`ParticleSystem::update`], with Force Fields and Wind Zones.
     pub fn update_with(&mut self, dt: f32, emitter: Mat4, forces: &ExternalForces) {
         let dt = dt.clamp(0.0, 0.25);
-        let settings = self.settings;
+        let settings = self.settings.clone();
         // Local-space particles move with the emitter.
         if !settings.world_space {
             if let Some(previous) = self.emitter {
@@ -357,7 +385,7 @@ impl SceneParticles {
             {
                 let seed = id.wrapping_mul(2_654_435_761).max(1);
                 self.systems
-                    .insert(id, ParticleSystem::new(*settings, seed)?);
+                    .insert(id, ParticleSystem::new(settings.clone(), seed)?);
             }
         }
         Ok(())
@@ -463,6 +491,11 @@ impl SceneParticles {
         }
     }
 
+    /// The images the particles use (project paths).
+    pub fn images(&self) -> impl Iterator<Item = &str> {
+        images(self.systems.values().map(ParticleSystem::settings))
+    }
+
     /// Every particle: shape, model matrix and (unlit) colour.
     pub fn draw(&self, eye: Vec3, mut out: impl FnMut(ParticleShape, Mat4, [f32; 4])) {
         for system in self.systems.values() {
@@ -472,66 +505,76 @@ impl SceneParticles {
     }
 }
 
-/// GPU meshes and per-frame instance lists for drawing [`SceneParticles`]
-/// with a [`Renderer3d`](axiom_render::gpu3d::Renderer3d): one built-in
-/// mesh per shape, instances unlit and shadowless.
 #[cfg(feature = "render")]
-pub struct ParticleBatches {
-    handles: [u32; 3],
-    instances: [Vec<axiom_render::scene3d::Instance3d>; 3],
-}
-
-#[cfg(feature = "render")]
-impl ParticleBatches {
-    /// Upload the quad, cube and sphere meshes (once per renderer).
-    pub fn upload(renderer: &mut axiom_render::gpu3d::Renderer3d) -> Result<Self> {
-        use axiom_assets::builtin::Primitive;
-        let mut handles = [0; 3];
-        for (handle, primitive) in
-            handles
-                .iter_mut()
-                .zip([Primitive::Quad, Primitive::Cube, Primitive::Sphere])
-        {
-            *handle = renderer.upload_asset(&primitive.asset()?)?;
-        }
-        Ok(Self {
-            handles,
-            instances: Default::default(),
-        })
-    }
-
-    /// Collect this frame's instances; billboards face `eye`.
-    pub fn fill(&mut self, particles: &SceneParticles, eye: Vec3) {
-        for list in &mut self.instances {
-            list.clear();
-        }
-        particles.draw(eye, |shape, matrix, color| {
-            let index = match shape {
-                ParticleShape::Billboard => 0,
-                ParticleShape::Cube => 1,
-                ParticleShape::Sphere => 2,
+impl SceneParticles {
+    /// Queue every particle for a view from `eye`, far ones first; `texture`
+    /// finds a loaded image by its path.
+    pub fn fill(
+        &self,
+        frame: &mut axiom_render::effects::EffectFrame,
+        eye: Vec3,
+        texture: impl Fn(&str) -> Option<u32>,
+    ) {
+        use axiom_render::effects::{
+            EffectBlend, ParticleCover as Cover, ParticleQuad, MAX_PARTICLE_QUADS,
+        };
+        // (how far, image, quad)
+        let mut quads: Vec<(f32, Option<u32>, ParticleQuad)> = Vec::new();
+        for system in self.systems.values() {
+            let settings = system.settings();
+            let billboard = settings.shape == ParticleShape::Billboard;
+            let image = (billboard && !settings.texture.is_empty())
+                .then(|| texture(&settings.texture))
+                .flatten();
+            let blend = match settings.blend {
+                Blend::Alpha => EffectBlend::Alpha,
+                Blend::Additive => EffectBlend::Additive,
             };
-            self.instances[index].push(axiom_render::scene3d::Instance3d {
-                model: matrix.to_cols_array_2d(),
-                color: [color[0], color[1], color[2], axiom_render::scene3d::UNLIT],
+            let cover = match (settings.shape, settings.blend) {
+                (ParticleShape::Sphere, _) => Cover::Disc,
+                (ParticleShape::Cube, _) => Cover::Square,
+                _ if image.is_some() || !settings.soft_edges => Cover::Square,
+                (_, Blend::Alpha) => Cover::Soft,
+                (_, Blend::Additive) => Cover::Glow,
+            };
+            system.instances(eye, |matrix, color| {
+                if color[3] <= 0.002 {
+                    return;
+                }
+                let center = matrix.w_axis.truncate();
+                let half =
+                    [matrix.x_axis, matrix.y_axis, matrix.z_axis].map(|axis| axis.truncate() * 0.5);
+                let far = center.distance_squared(eye);
+                let mut push = |at: Vec3, axes: [Vec3; 2]| {
+                    quads.push((far, image, ParticleQuad::new(at, axes, color, cover, blend)));
+                };
+                if settings.shape != ParticleShape::Cube {
+                    push(center, [half[0], half[1]]);
+                    return;
+                }
+                // Only the sides toward the eye: the others would shine
+                // through them.
+                for side in 0..3 {
+                    let toward = (eye - center).dot(half[side]);
+                    if toward.abs() > half[side].length_squared() {
+                        push(
+                            center + half[side] * toward.signum(),
+                            [half[(side + 1) % 3], half[(side + 2) % 3]],
+                        );
+                    }
+                }
             });
-        });
-    }
-
-    /// Clear the instances (nothing to draw this frame).
-    pub fn clear(&mut self) {
-        for list in &mut self.instances {
-            list.clear();
         }
-    }
-
-    /// Nonempty `(mesh handle, instances)` batches to render.
-    pub fn batches(&self) -> impl Iterator<Item = (u32, &[axiom_render::scene3d::Instance3d])> {
-        self.handles
-            .iter()
-            .zip(&self.instances)
-            .filter(|(_, list)| !list.is_empty())
-            .map(|(&handle, list)| (handle, list.as_slice()))
+        quads.sort_by(|a, b| b.0.total_cmp(&a.0));
+        // With too many the far ones go.
+        let skipped = quads.len().saturating_sub(MAX_PARTICLE_QUADS);
+        for (_, image, quad) in quads.into_iter().skip(skipped) {
+            frame.particles.push(quad);
+            match frame.particle_runs.last_mut() {
+                Some((last, count)) if *last == image => *count += 1,
+                _ => frame.particle_runs.push((image, 1)),
+            }
+        }
     }
 }
 
@@ -616,6 +659,81 @@ mod tests {
             ..ParticleSettings::default()
         };
         assert!(ParticleSystem::new(bad, 1).is_err());
+    }
+
+    #[cfg(feature = "render")]
+    #[test]
+    fn particles_are_queued_with_their_opacity_far_ones_first() {
+        let burst = |settings: ParticleSettings| ParticleSettings {
+            rate: 0.0,
+            burst: 1,
+            looping: false,
+            speed: 0.0,
+            size: [1.0, 1.0],
+            lifetime: 10.0,
+            color_start: [1.0, 1.0, 1.0, 0.5],
+            color_end: [1.0, 1.0, 1.0, 0.5],
+            ..settings
+        };
+        let plain = ParticleSettings::default;
+        let components = BTreeMap::from([
+            (1, burst(plain())),
+            (
+                2,
+                burst(ParticleSettings {
+                    shape: ParticleShape::Cube,
+                    ..plain()
+                }),
+            ),
+            (
+                3,
+                burst(ParticleSettings {
+                    texture: "Leaf.png".into(),
+                    blend: Blend::Additive,
+                    ..plain()
+                }),
+            ),
+            (
+                4,
+                ParticleSettings {
+                    color_start: [1.0, 1.0, 1.0, 0.0],
+                    color_end: [1.0, 1.0, 1.0, 0.0],
+                    ..burst(plain())
+                },
+            ),
+        ]);
+        let mut scene = SceneParticles::default();
+        scene.sync(&components).unwrap();
+        assert_eq!(scene.images().collect::<Vec<_>>(), ["Leaf.png"]);
+        // The first is the nearest to the eye.
+        let place = |id: u32| Some(Mat4::from_translation(Vec3::Z * (4.0 - id as f32 * 3.0)));
+        scene.update(0.01, place, |_| true);
+        let mut frame = axiom_render::effects::EffectFrame::default();
+        scene.fill(&mut frame, Vec3::new(2.0, 3.0, 10.0), |path| {
+            (path == "Leaf.png").then_some(7)
+        });
+        frame.validate().unwrap();
+        // The image, the three seen sides of the cube, the point; what is
+        // wholly transparent is not drawn.
+        assert_eq!(frame.particle_runs, [(Some(7), 1), (None, 4)]);
+        assert!(frame.particles.iter().all(|quad| quad.color[3] == 0.5));
+        assert!((frame.particles[0].center[2] + 5.0).abs() < 0.01);
+        assert!((frame.particles[4].center[2] - 1.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn old_settings_open_and_wrong_images_are_refused() {
+        let old = serde_json::json!({"shape": "billboard", "rate": 5.0,
+            "color_end": [1.0, 0.0, 0.0, 1.0]});
+        let settings: ParticleSettings = serde_json::from_value(old).unwrap();
+        settings.validate().unwrap();
+        assert!(settings.soft_edges && settings.texture.is_empty());
+        assert_eq!(settings.blend, Blend::Alpha);
+        let outside = ParticleSettings {
+            texture: "../secret.png".into(),
+            ..settings
+        };
+        assert!(outside.validate().is_err());
     }
 
     #[test]

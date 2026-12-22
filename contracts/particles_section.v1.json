@@ -1,7 +1,7 @@
 {
   "role": "particles_section",
   "revision": 1,
-  "description": "Inspector section for the Particle System of the selected object. ui_panel receives {panel: \"section\", context: <project_session.particles result or null>}: {id, settings: {shape, rate, burst, lifetime, speed, spread_degrees, gravity, size, color_start, color_end, brightness, max_particles, looping, play_on_start, world_space} or null, selection, max_particles}. ui_event uses project_session.set_particles, remove_particles and restart_particles. Objects without a Particle System render nothing.",
+  "description": "Inspector section for the Particle System of the selected object. ui_panel receives {panel: \"section\", context: <project_session.particles result or null>}: {id, settings: {shape, rate, burst, lifetime, speed, spread_degrees, gravity, size, color_start, color_end, brightness, max_particles, looping, play_on_start, world_space, texture (a project image or \"\"), soft_edges, blend alpha|additive} or null, selection, max_particles, images}. ui_event uses project_session.set_particles, remove_particles and restart_particles. Objects without a Particle System render nothing.",
   "commands": [
     {
       "name": "ui_panel",
@@ -52,12 +52,16 @@
                 "max_particles": 300,
                 "looping": true,
                 "play_on_start": true,
-                "world_space": true
+                "world_space": true,
+                "texture": "",
+                "soft_edges": true,
+                "blend": "alpha"
               },
               "selection": [
                 2
               ],
-              "max_particles": 2000
+              "max_particles": 2000,
+              "images": []
             }
           }
         }

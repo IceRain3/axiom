@@ -461,6 +461,13 @@ impl Project {
         Ok(scene)
     }
 
+    /// Whether a game can show every image of its effects and particles.
+    pub fn validate_images(&self) -> Result<()> {
+        let particles = self.particles.components.values();
+        self.effects
+            .validate_images(axiom_game::particles::images(particles))
+    }
+
     /// Resolve and decode every referenced manifest under a host-selected root.
     /// The returned map describes actual normal-texture availability.
     /// This performs synchronous file I/O and is not a frame-loop operation.

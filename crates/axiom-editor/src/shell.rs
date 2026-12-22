@@ -4640,14 +4640,14 @@ mod tests {
         };
         let fire = session.add_object(request, ObjectType::Particles).unwrap();
         assert!(session.project().empty_nodes.contains(&fire));
-        let mut settings = session.project().particles.components[&fire];
+        let mut settings = session.project().particles.components[&fire].clone();
         settings.burst = 50;
         settings.shape = axiom_project::ParticleShape::Sphere;
-        session.set_particles(fire, Some(settings)).unwrap();
+        session.set_particles(fire, Some(settings.clone())).unwrap();
         let copy = session.duplicate(Some(&[fire])).unwrap()[0];
         assert_eq!(session.project().particles.components[&copy], settings);
         settings.rate = -5.0;
-        assert!(session.set_particles(fire, Some(settings)).is_err());
+        assert!(session.set_particles(fire, Some(settings.clone())).is_err());
         session.set_particles(fire, None).unwrap();
         assert!(!session.project().particles.components.contains_key(&fire));
         session.undo().unwrap();

@@ -5304,7 +5304,7 @@ mod tests {
         {
             let session = engine.services().get::<ProjectSession>().unwrap();
             let particles = &session.project().particles.components[&car];
-            assert_eq!(particles.shape, axiom_project::ParticleShape::Cube);
+            assert_eq!(particles.blend, axiom_game::effects::Blend::Additive);
             assert_eq!(particles.speed, 7.5);
             assert!(
                 session.particle_restarts() > 0,

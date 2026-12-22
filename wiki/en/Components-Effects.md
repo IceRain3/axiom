@@ -43,13 +43,16 @@ A ribbon through points that always faces the camera. The points are in the obje
 
 ## Particle System
 
-Burst: how many particles at once at the start. Size is at the start (X) and at the end (Y) of life. “In the world”: particles do not follow the object. Particles fly along the object's +Y axis. The scene shows them while the object is selected (as in Unity), the game always. In a script: ctx.emit_particles = 30; ctx.play_particles = true; ctx.stop_particles = true.
+Burst: how many particles come at once at the start. Size: at the beginning (X) and at the end (Y) of life. Opacity is the fourth number of a color: 0 at the end, and the particle melts away. “Soft edge”: a round point instead of a square. Blending “Light” adds the color to what is behind: fire, sparks, magic. “In world”: particles do not follow the object. Particles fly along the object's +Y axis. In the scene they show while the object is selected (as in Unity), in the game always. In a script: ctx.emit_particles = 30; ctx.play_particles = true; ctx.stop_particles = true.
 
 | Field | What it is | At first |
 | --- | --- | --- |
 | Preset | choice: — preset —, Fire, Sparks, Smoke, Magic, Snow, Explosion | — preset — |
 | Shape | choice: Square facing the camera, Cube, Sphere | Square facing the camera |
 | Loop | checkbox | on |
+| Image | choice from a list | — none — |
+| Soft edge | checkbox | on |
+| Blending | choice: Transparency, Light | Transparency |
 | Particles per second | number from 0 to 300 | 20 |
 | Burst | number | 0 |
 | Lifetime, s | number from 0.1 to 10 | 2 |
@@ -58,7 +61,7 @@ Burst: how many particles at once at the start. Size is at the start (X) and at 
 | Gravity | number from -2 to 2 | 0 |
 | Size | vector of 2 | 0.2, 0.05 |
 | Color: start | colour | 1, 0.85, 0.4, 1 |
-| Color: end | colour | 1, 0.3, 0.1, 1 |
+| Color: end | colour | 1, 0.3, 0.1, 0 |
 | Brightness | number from 0 to 8 | 1 |
 | Max. particles | number | 300 |
 | On start | checkbox | on |

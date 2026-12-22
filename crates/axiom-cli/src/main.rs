@@ -202,7 +202,7 @@ fn run(args: &[String]) -> CliResult<()> {
                 ("validate", [root, path]) => {
                     let project = Project::load(Path::new(path))?;
                     let assets = project.validate_assets(Path::new(root))?;
-                    project.effects.validate_images()?;
+                    project.validate_images()?;
                     println!(
                         "{}",
                         json!({"valid":true,"nodes":project.scene.nodes.len(),"assets":assets.len()})

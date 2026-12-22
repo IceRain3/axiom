@@ -307,7 +307,7 @@ impl ProjectorSettings {
 }
 
 /// A project-relative path without parent steps, drive letters or roots.
-fn axiom_assets_path(path: &str) -> Result<()> {
+pub(crate) fn axiom_assets_path(path: &str) -> Result<()> {
     use std::path::{Component, Path};
     if path.is_empty()
         || path.len() > 256
@@ -3265,9 +3265,12 @@ impl EffectComponents {
     }
 
     /// Whether a game can show every image (it leaves out the ones over the
-    /// limit, so builds and checks refuse them).
-    pub fn validate_images(&self) -> Result<()> {
-        let count = self.images().len();
+    /// limit, so builds and checks refuse them). `others` are the images of
+    /// its particles.
+    pub fn validate_images<'a>(&'a self, others: impl IntoIterator<Item = &'a str>) -> Result<()> {
+        let mut images = self.images();
+        images.extend(others);
+        let count = images.len();
         if count > MAX_EFFECT_IMAGES {
             return Err(Error(format!(
                 "sprites, tiles, decals and other effects use {count} different images; \
@@ -4607,15 +4610,18 @@ impl EffectTextures {
         &self.sizes
     }
 
-    /// Load new projector images from `root` and release unused ones.
+    /// Load new images of `components` and `others` (the images of
+    /// particles) from `root` and release unused ones.
     /// Returns a message for each image that could not be loaded (once).
-    pub fn sync(
+    pub fn sync<'a>(
         &mut self,
         renderer: &mut axiom_render::gpu3d::Renderer3d,
         root: &std::path::Path,
-        components: &EffectComponents,
+        components: &'a EffectComponents,
+        others: impl IntoIterator<Item = &'a str>,
     ) -> Vec<String> {
-        let wanted = components.images();
+        let mut wanted = components.images();
+        wanted.extend(others);
         let stale: Vec<String> = self
             .loaded
             .keys()
@@ -4693,11 +4699,11 @@ mod tests {
                 .unwrap();
         }
         components.validate(|_| true).unwrap();
-        let error = components.validate_images().unwrap_err().to_string();
+        let error = components.validate_images([]).unwrap_err().to_string();
         assert!(error.contains("257") && error.contains("256"), "{error}");
         // The same picture on many sprites counts once.
         components.sprite_renderers.get_mut(&1).unwrap().image = "Pictures/9.png".into();
-        components.validate_images().unwrap();
+        components.validate_images([]).unwrap();
     }
 
     #[test]

@@ -68,7 +68,7 @@ impl SceneCheck {
             add(&mut self.warnings, None, None, warning);
         }
         // The game leaves the images over the limit out and goes on.
-        if let Err(error) = playable.project.effects.validate_images() {
+        if let Err(error) = playable.project.validate_images() {
             add(&mut self.errors, None, None, error.to_string());
         }
         let mut runtime = playable.project.start_project_game(root, &input)?;
