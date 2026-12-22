@@ -388,10 +388,17 @@ impl CanvasPainter {
         };
         // Shadows and outlines draw copies first: (offset, colour factor).
         let mut copies: Vec<([f32; 2], ShadowSettings)> = Vec::new();
-        if let Some(shadow) = components.shadows.get(&node) {
+        let more = |outline: bool| {
+            components
+                .more_shadows
+                .iter()
+                .filter(move |(id, kind, _)| *id == node && *kind == outline)
+                .map(|(_, _, settings)| settings)
+        };
+        for shadow in components.shadows.get(&node).into_iter().chain(more(false)) {
             copies.push((shadow.effect_distance, *shadow));
         }
-        if let Some(outline) = components.outlines.get(&node) {
+        for outline in components.outlines.get(&node).into_iter().chain(more(true)) {
             let [dx, dy] = outline.effect_distance;
             for offset in [[dx, dy], [dx, -dy], [-dx, dy], [-dx, -dy]] {
                 copies.push((offset, *outline));

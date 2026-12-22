@@ -11,6 +11,7 @@ mod data_assets;
 mod deletion;
 mod effects;
 mod events;
+mod extras;
 mod lighting;
 mod lights;
 mod materials;
@@ -68,6 +69,7 @@ pub use cameras::{CameraClear, CameraRig, CameraSettings};
 pub use clipboard::{ClipCollider, ClipObject, ObjectClip, PasteTarget, CLIP_VERSION};
 pub use data_assets::{check_data_path, DataAsset, DATA_EXTENSION, MAX_DATA_BYTES};
 pub use deletion::DeletionImpact;
+pub use extras::{Extra, Repeatable, MAX_EXTRAS_PER_OBJECT};
 pub use lighting::LightingSettings;
 pub use lights::{LightKind, LightSettings, Lights, ResolvedLights};
 pub use particles::{ParticleSettings, ParticleShape, Particles, MAX_PARTICLES, MAX_SYSTEMS};
@@ -168,6 +170,10 @@ pub struct Project {
     /// Explicit non-mesh authoring nodes, absent in legacy snapshots.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub empty_nodes: BTreeSet<u32>,
+    /// Hidden nodes holding further components of objects that have several
+    /// of a kind (see [`Repeatable`]).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub extras: BTreeMap<u32, Extra>,
     #[serde(default, skip_serializing_if = "CameraRig::is_empty")]
     pub cameras: CameraRig,
     #[serde(default, skip_serializing_if = "Lights::is_empty")]
@@ -299,6 +305,7 @@ impl Project {
             scene: scene.document().clone(),
             high_id,
             empty_nodes: BTreeSet::new(),
+            extras: BTreeMap::new(),
             cameras: CameraRig::default(),
             lights: Lights::default(),
             audio: AudioSources::default(),
@@ -380,6 +387,7 @@ impl Project {
                 return Err(Error("empty node must exist and have no mesh asset".into()));
             }
         }
+        self.validate_extras()?;
         self.cameras.validate(&scene, &self.empty_nodes)?;
         self.lights.validate(&scene, &self.empty_nodes)?;
         self.audio.validate(self)?;
@@ -537,17 +545,18 @@ impl Project {
                 if !self.animators.is_empty() {
                     setup.set_animators(&self.animators.players(), &clips)?;
                 }
+                setup.set_extras(self.extra_owners())?;
                 setup.set_behaviors(&sources)?;
                 if !self.players.is_empty() {
                     setup.set_players(self.players.clone())?;
                 }
-                setup.set_ui(self.ui.clone())?;
-                setup.set_constraints(self.constraints.clone())?;
+                setup.set_ui(self.game_ui())?;
+                setup.set_constraints(self.game_constraints())?;
                 setup.set_media(&self.effects, &self.video_lengths(root))?;
                 setup.set_collider_meshes(self.collider_meshes(root)?)?;
                 if !self.physics.is_empty() {
                     setup.set_physics(
-                        &self.physics,
+                        &self.game_physics(),
                         &self.cloth_meshes(root)?,
                         self.effects
                             .wind_zones
@@ -846,6 +855,7 @@ mod tests {
             scene: scene.document().clone(),
             high_id,
             empty_nodes: BTreeSet::new(),
+            extras: BTreeMap::new(),
             cameras: CameraRig::default(),
             lights: Lights::default(),
             audio: AudioSources::default(),

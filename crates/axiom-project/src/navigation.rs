@@ -75,7 +75,12 @@ impl Project {
             .collect();
         let mut solids = Vec::new();
         for (node, matrix) in scene.iter() {
-            if skip.contains(&node.id) || under_canvas(node.id) {
+            let owner = self.owner_of(node.id);
+            if skip.contains(&node.id) || skip.contains(&owner) || under_canvas(node.id) {
+                continue;
+            }
+            // A further collider of a Rigidbody moves with it.
+            if owner != node.id && self.collider(owner).is_some_and(|body| body.dynamic) {
                 continue;
             }
             // Mesh and Terrain colliders bake from their meshes below.

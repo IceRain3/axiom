@@ -147,14 +147,18 @@ pub fn move_capsule(
     let shapes = Shapes::from_components(world.components());
     let reach = crate::geometry::world_extents(&capsule)
         + Vec3::splat(displacement.length() + settings.step_offset + settings.skin_width + 0.1);
+    let owners = crate::parts::Owners::of(world.components());
     let others: Vec<(u32, Body3d)> = bodies
         .iter()
         .filter(|(id, body)| {
-            *id != own && !body.trigger && body.collision.allows(capsule.collision) && {
-                let delta = (Vec3::from_array(body.position) - start).abs();
-                let extent = crate::geometry::world_extents(body);
-                (delta - extent).cmple(reach).all()
-            }
+            owners.owner(*id) != own
+                && !body.trigger
+                && body.collision.allows(capsule.collision)
+                && {
+                    let delta = (Vec3::from_array(body.position) - start).abs();
+                    let extent = crate::geometry::world_extents(body);
+                    (delta - extent).cmple(reach).all()
+                }
         })
         .map(|(id, body)| (id, *body))
         .collect();

@@ -1,8 +1,8 @@
 //! A WASM provider of the Inspector's `capsule_collider_section` role: Unity's Capsule Collider
 //! on the selected object — a capsule with its center, radius, height and direction (X, Y or Z). Trigger, physic
 //! material (friction, bounciness) and collision layers are shared by every
-//! collider; mass and gravity live in the Rigidbody section. One collider
-//! per object.
+//! collider; mass and gravity live in the Rigidbody section. An
+//! object may have several colliders: they are parts of one body.
 use axiom_plugin_sdk::prelude::*;
 
 const PANEL: &str = "section";

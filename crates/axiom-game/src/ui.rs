@@ -613,6 +613,10 @@ pub struct UiComponents {
     pub dropdowns: BTreeMap<u32, crate::ui_widgets::DropdownSettings>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub input_fields: BTreeMap<u32, crate::ui_widgets::InputFieldSettings>,
+    /// Further Shadows (false) and Outlines (true) of objects that have
+    /// several (set up for a game, never saved here).
+    #[serde(skip)]
+    pub more_shadows: Vec<(u32, bool, crate::ui_widgets::ShadowSettings)>,
 }
 
 macro_rules! ui_maps {
@@ -729,6 +733,19 @@ macro_rules! ui_maps {
 }
 
 impl UiComponents {
+    /// Hand the Shadow or Outline of `from` to `to`, beside its own.
+    pub fn repeat_shadow(&mut self, from: u32, to: u32, kind: UiComponentKind) {
+        let outline = kind == UiComponentKind::Outline;
+        let map = if outline {
+            &mut self.outlines
+        } else {
+            &mut self.shadows
+        };
+        if let Some(settings) = map.remove(&from) {
+            self.more_shadows.push((to, outline, settings));
+        }
+    }
+
     pub fn is_empty(&self) -> bool {
         let mut empty = true;
         let mut this = self.clone();
@@ -992,6 +1009,7 @@ impl UiComponents {
             layout_elements: rekey!(layout_elements),
             content_fitters: rekey!(content_fitters),
             aspect_fitters: rekey!(aspect_fitters),
+            more_shadows: Vec::new(),
         };
         crate::ui_widgets::remap_references(&mut out, &map);
         out

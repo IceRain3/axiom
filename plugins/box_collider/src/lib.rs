@@ -1,8 +1,8 @@
 //! A WASM provider of the Inspector's `box_collider_section` role: Unity's Box Collider
 //! on the selected object — a box with its center and size (world units, along the world axes). Trigger, physic
 //! material (friction, bounciness) and collision layers are shared by every
-//! collider; mass and gravity live in the Rigidbody section. One collider
-//! per object.
+//! collider; mass and gravity live in the Rigidbody section. An
+//! object may have several colliders: they are parts of one body.
 use axiom_plugin_sdk::prelude::*;
 
 const PANEL: &str = "section";

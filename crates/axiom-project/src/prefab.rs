@@ -354,6 +354,11 @@ impl Project {
         for component in self.scripts.values_mut().flatten() {
             component.remap_objects(&|id| (id == from).then_some(to));
         }
+        for extra in self.extras.values_mut() {
+            if extra.owner == from {
+                extra.owner = to;
+            }
+        }
         rekey(&mut self.surfaces.assignments, from, to);
         rekey(&mut self.prefabs, from, to);
         if let Some(rules) = &mut self.rules {

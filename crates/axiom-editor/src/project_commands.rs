@@ -7,7 +7,7 @@ use crate::shell::ProjectSession;
 use axiom_assets::surfaces::SurfaceMaterial;
 use axiom_core::{Error, PluginContext, Result, Services};
 use axiom_game::BodySpec;
-use axiom_project::CameraSettings;
+use axiom_project::{CameraSettings, Repeatable};
 use axiom_scene::Transform;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -34,9 +34,7 @@ fn parse<T: for<'de> Deserialize<'de>>(input: Value) -> Result<T> {
 pub fn nodes(session: &ProjectSession) -> Value {
     let project = session.project();
     let nodes: Vec<Value> = project
-        .scene
-        .nodes
-        .iter()
+        .objects()
         .map(|node| {
             json!({
                 "id": node.id,
@@ -159,6 +157,13 @@ pub fn object(session: &ProjectSession, id: u32) -> Result<Value> {
         "particles": project.particles.components.get(&id),
         "animator": project.animators.components.get(&id),
         "collider": project.collider(id),
+        // Further components of kinds the object has several of: commands
+        // take their ids like the object's.
+        "components": project
+            .extras_of(id)
+            .map(|node| json!({"id": node, "component": project.extras[&node].component}))
+            .collect::<Vec<_>>(),
+        "component_of": project.extras.get(&id).map(|extra| extra.owner),
         "script": project.scripts_of(id).first().map(|script| &script.path),
         "script_count": project.scripts_of(id).len(),
         "script_files": script_files(session),
@@ -320,9 +325,7 @@ pub fn script(session: &ProjectSession, id: u32) -> Result<Value> {
     };
     let first = components.first();
     let objects: Vec<Value> = project
-        .scene
-        .nodes
-        .iter()
+        .objects()
         .take(1000)
         .map(|node| json!({"id": node.id, "name": node.name}))
         .collect();
@@ -534,9 +537,7 @@ pub fn effect(session: &ProjectSession, id: u32, kind: axiom_project::EffectKind
                 }
             }
             let objects: Vec<Value> = project
-                .scene
-                .nodes
-                .iter()
+                .objects()
                 .filter(|node| kind == EffectKind::LightAnchor || inside.contains(&node.id))
                 .take(500)
                 .map(|node| json!({"id": node.id, "name": node.name}))
@@ -549,9 +550,7 @@ pub fn effect(session: &ProjectSession, id: u32, kind: axiom_project::EffectKind
         }
         EffectKind::Director => {
             let objects: Vec<Value> = project
-                .scene
-                .nodes
-                .iter()
+                .objects()
                 .take(500)
                 .map(|node| json!({"id": node.id, "name": node.name}))
                 .collect();
@@ -641,9 +640,7 @@ pub fn event_component(
         .filter(|&other| project.events.has(other, kind))
         .collect();
     let objects: Vec<Value> = project
-        .scene
-        .nodes
-        .iter()
+        .objects()
         .take(512)
         .map(|node| json!({"id": node.id, "name": node.name}))
         .collect();
@@ -791,9 +788,7 @@ pub fn ui_component(
     let mut extra = serde_json::Map::new();
     if widget {
         let objects: Vec<Value> = project
-            .scene
-            .nodes
-            .iter()
+            .objects()
             .take(512)
             .map(|node| json!({"id": node.id, "name": node.name}))
             .collect();
@@ -985,9 +980,7 @@ pub fn nav_component(
         .filter(|other| project.navigation.has(*other, kind))
         .collect();
     let objects: Vec<Value> = project
-        .scene
-        .nodes
-        .iter()
+        .objects()
         .take(2000)
         .map(|node| json!({"id": node.id, "name": node.name}))
         .collect();
@@ -1243,9 +1236,7 @@ pub fn constraint(
         .filter(|other| project.constraints.has(*other, kind))
         .collect();
     let objects: Vec<Value> = project
-        .scene
-        .nodes
-        .iter()
+        .objects()
         .take(2000)
         .map(|node| json!({"id": node.id, "name": node.name}))
         .collect();
@@ -1280,9 +1271,7 @@ pub fn physics(
         .filter(|other| project.physics.has(*other, kind))
         .collect();
     let objects: Vec<Value> = project
-        .scene
-        .nodes
-        .iter()
+        .objects()
         .take(2000)
         .map(|node| json!({"id": node.id, "name": node.name}))
         .collect();
@@ -1318,7 +1307,7 @@ pub fn physics(
         "settings": project.physics.get(id, kind),
         "selection": selection,
         "objects": objects,
-        "has_rigidbody": project.collider(id).is_some_and(|spec| spec.dynamic),
+        "has_rigidbody": project.collider(project.owner_of(id)).is_some_and(|spec| spec.dynamic),
         "has_mesh": node.asset.is_some(),
         "vehicle": vehicle,
         "articulated_parent": articulated_parent,
@@ -2362,7 +2351,7 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
             let project = session.project();
             let mut report = session.profiler().report();
             report["scene"] = json!({
-                "objects": project.scene.nodes.len(),
+                "objects": project.objects().count(),
                 "scripts": project.scripts.len(),
                 "bodies": project.rules.as_ref().map_or(0, |rules| rules.bodies.len()),
                 "lights": project.lights.components.len(),
@@ -2454,14 +2443,9 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
         |services, input| {
             let Id { id } = parse(input)?;
             let session = session_mut(services)?;
-            let settings = session
-                .project()
-                .particles
-                .components
-                .get(&id)
-                .copied()
-                .unwrap_or_default();
-            session.set_particles(id, Some(settings))?;
+            session.add_repeatable(&[id], Repeatable::Particles, |session, id| {
+                session.set_particles(id, Some(Default::default()))
+            })?;
             Ok(Value::Null)
         },
     )?;
@@ -2592,17 +2576,15 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
             }
             let AddAudio { id, clip } = parse(input)?;
             let session = session_mut(services)?;
-            let mut settings = session
-                .project()
-                .audio
-                .components
-                .get(&id)
-                .cloned()
-                .unwrap_or_default();
-            if clip.is_some() {
-                settings.clip = clip;
-            }
-            session.set_audio(id, Some(settings))?;
+            session.add_repeatable(&[id], Repeatable::Audio, |session, id| {
+                session.set_audio(
+                    id,
+                    Some(axiom_project::AudioSourceSettings {
+                        clip: clip.clone(),
+                        ..Default::default()
+                    }),
+                )
+            })?;
             Ok(Value::Null)
         },
     )?;
@@ -2717,7 +2699,12 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
             let EffectInput { kind, ids, .. } = parse(input)?;
             let session = session_mut(services)?;
             let ids = ids.unwrap_or_else(|| session.selection().to_vec());
-            session.add_effect(&ids, effect_kind(&kind)?)?;
+            let kind = effect_kind(&kind)?;
+            match Repeatable::effect(kind) {
+                Some(repeatable) => session
+                    .add_repeatable(&ids, repeatable, |session, id| session.add_effect(&[id], kind))?,
+                None => session.add_effect(&ids, kind)?,
+            }
             Ok(Value::Null)
         },
     )?;
@@ -2743,7 +2730,9 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
                 if name == "add_camera" {
                     session.add_camera(&ids)?;
                 } else {
-                    session.add_light(&ids)?;
+                    session.add_repeatable(&ids, Repeatable::Light, |session, id| {
+                        session.add_light(&[id])
+                    })?;
                 }
                 Ok(Value::Null)
             },
@@ -2884,7 +2873,13 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
             let EffectInput { kind, ids, .. } = parse(input)?;
             let session = session_mut(services)?;
             let ids = ids.unwrap_or_else(|| session.selection().to_vec());
-            session.add_ui_component(&ids, ui_kind(&kind)?)?;
+            let kind = ui_kind(&kind)?;
+            match Repeatable::ui(kind) {
+                Some(repeatable) => session.add_repeatable(&ids, repeatable, |session, id| {
+                    session.add_ui_component(&[id], kind)
+                })?,
+                None => session.add_ui_component(&ids, kind)?,
+            }
             Ok(Value::Null)
         },
     )?;
@@ -2987,7 +2982,13 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
             let EffectInput { kind, ids, .. } = parse(input)?;
             let session = session_mut(services)?;
             let ids = ids.unwrap_or_else(|| session.selection().to_vec());
-            session.add_physics(&ids, physics_kind(&kind)?)?;
+            let kind = physics_kind(&kind)?;
+            match Repeatable::physics(kind) {
+                Some(repeatable) => session.add_repeatable(&ids, repeatable, |session, id| {
+                    session.add_physics(&[id], kind)
+                })?,
+                None => session.add_physics(&ids, kind)?,
+            }
             Ok(Value::Null)
         },
     )?;
@@ -3044,7 +3045,10 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
             let EffectInput { kind, ids, .. } = parse(input)?;
             let session = session_mut(services)?;
             let ids = ids.unwrap_or_else(|| session.selection().to_vec());
-            session.add_constraint(&ids, constraint_kind(&kind)?)?;
+            let kind = constraint_kind(&kind)?;
+            session.add_repeatable(&ids, Repeatable::constraint(kind), |session, id| {
+                session.add_constraint(&[id], kind)
+            })?;
             Ok(Value::Null)
         },
     )?;
@@ -3187,7 +3191,13 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
             let EffectInput { kind, ids, .. } = parse(input)?;
             let session = session_mut(services)?;
             let ids = ids.unwrap_or_else(|| session.selection().to_vec());
-            session.add_nav_component(&ids, nav_kind(&kind)?)?;
+            let kind = nav_kind(&kind)?;
+            match Repeatable::navigation(kind) {
+                Some(repeatable) => session.add_repeatable(&ids, repeatable, |session, id| {
+                    session.add_nav_component(&[id], kind)
+                })?,
+                None => session.add_nav_component(&ids, kind)?,
+            }
             Ok(Value::Null)
         },
     )?;
@@ -3711,9 +3721,7 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
             if ids.is_empty() {
                 return Err(Error("select objects for the collider".into()));
             }
-            for id in ids {
-                crate::authoring::colliders::add(session, id, shape)?;
-            }
+            crate::authoring::colliders::add_all(session, &ids, shape)?;
             Ok(Value::Null)
         },
     )?;

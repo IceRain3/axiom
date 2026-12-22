@@ -853,6 +853,8 @@ impl Viewport {
                 .unwrap_or(*authored);
             let matrix = &world;
             self.worlds.insert(node.id, *matrix);
+            // Further components are picked with their object.
+            let own = !project.extras.contains_key(&node.id);
             if let (Some(path), Some(_)) =
                 (node.asset.as_deref(), project.surfaces.for_node(node.id))
             {
@@ -867,7 +869,7 @@ impl Viewport {
                 let center = matrix.w_axis.truncate();
                 self.collider_lines
                     .push((node.id, wireframe(spec, center), spec.physics.trigger));
-                if project.empty_nodes.contains(&node.id) {
+                if own && project.empty_nodes.contains(&node.id) {
                     let model = Mat4::from_scale_rotation_translation(
                         Vec3::from_array(spec.half_extents) * 2.0,
                         glam::Quat::IDENTITY,
@@ -880,7 +882,8 @@ impl Viewport {
                 let range = source.spatial.then_some(source.range);
                 self.sounds.push((node.id, *matrix, range));
                 // An empty object with only a sound is picked by its icon.
-                if project.empty_nodes.contains(&node.id)
+                if own
+                    && project.empty_nodes.contains(&node.id)
                     && !project.lights.components.contains_key(&node.id)
                     && !project.cameras.components.contains_key(&node.id)
                     && project.collider(node.id).is_none()
@@ -892,7 +895,8 @@ impl Viewport {
             if project.particles.components.contains_key(&node.id) {
                 self.emitters.push((node.id, *matrix));
                 // An empty object with only particles is picked by its icon.
-                if project.empty_nodes.contains(&node.id)
+                if own
+                    && project.empty_nodes.contains(&node.id)
                     && !project.audio.components.contains_key(&node.id)
                     && !project.lights.components.contains_key(&node.id)
                     && !project.cameras.components.contains_key(&node.id)
@@ -906,7 +910,8 @@ impl Viewport {
                 self.effect_markers
                     .push((node.id, *matrix, effect_icon(kind)));
                 // An empty object with only effects is picked by its icon.
-                if project.empty_nodes.contains(&node.id)
+                if own
+                    && project.empty_nodes.contains(&node.id)
                     && !project.particles.components.contains_key(&node.id)
                     && !project.audio.components.contains_key(&node.id)
                     && !project.lights.components.contains_key(&node.id)
@@ -919,8 +924,10 @@ impl Viewport {
             }
             if let Some(light) = project.lights.components.get(&node.id) {
                 self.lights.push((node.id, *matrix, *light));
-                let pick = *matrix * Mat4::from_scale(Vec3::splat(0.6));
-                self.objects.push((node.id, pick, Bounds::CUBE));
+                if own {
+                    let pick = *matrix * Mat4::from_scale(Vec3::splat(0.6));
+                    self.objects.push((node.id, pick, Bounds::CUBE));
+                }
                 continue;
             }
             if project.cameras.components.contains_key(&node.id) {
@@ -1377,7 +1384,7 @@ impl Viewport {
                 .unwrap_or_default();
             self.nav_edges = Some((session.revision(), edges));
         }
-        let selection = session.selection();
+        let selection = session.selection_parts();
         let floor = egui::Stroke::new(1.2_f32, egui::Color32::from_rgb(80, 150, 255));
         if let Some((_, edges)) = &self.nav_edges {
             for [a, b] in edges {
@@ -1517,7 +1524,7 @@ impl Viewport {
             1.0_f32,
             egui::Color32::from_rgb(140, 200, 255).gamma_multiply(0.8),
         );
-        for &id in session.selection() {
+        for id in session.selection_parts() {
             let Some(&world) = self.worlds.get(&id) else {
                 continue;
             };
@@ -1793,7 +1800,7 @@ impl Viewport {
         }
         self.canvas_scene = Some(CanvasSnapshot {
             revision,
-            components: project.ui.clone(),
+            components: project.game_ui(),
             nodes: project.ui_nodes(),
             parents: project.parents(),
         });
@@ -2434,7 +2441,7 @@ impl SceneView for Viewport {
             response.request_focus();
             ui.ctx().request_repaint();
         }
-        let selection = session.selection().to_vec();
+        let selection = session.selection_parts();
         for (id, lines, trigger) in &self.collider_lines {
             let selected = selection.contains(id);
             if selected || self.show_all_colliders {
@@ -3321,7 +3328,7 @@ fn constrained_worlds(
         })
         .collect();
     axiom_game::constraints::apply(
-        &project.constraints,
+        &project.game_constraints(),
         &ids,
         &parents,
         &|at| locals[at],

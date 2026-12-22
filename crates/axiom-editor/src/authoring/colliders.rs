@@ -20,7 +20,7 @@ pub(crate) fn fit(session: &ProjectSession, spec: &mut BodySpec) -> Result<()> {
         .document()
         .nodes
         .iter()
-        .find(|node| node.id == spec.node)
+        .find(|node| node.id == session.project().owner_of(spec.node))
         .ok_or_else(|| Error("unknown collider object".into()))?;
     let matrix = scene.world_matrix(spec.node)?;
     let origin = matrix.w_axis.truncate();
@@ -77,9 +77,7 @@ pub(crate) fn fit(session: &ProjectSession, spec: &mut BodySpec) -> Result<()> {
 
 pub(crate) fn add_reason(session: &ProjectSession, id: u32) -> Option<&'static str> {
     let project = session.project();
-    if project.collider(id).is_some() {
-        Some("A collider is already attached: remove it first.")
-    } else if project.physics.character_controllers.contains_key(&id) {
+    if project.physics.character_controllers.contains_key(&id) {
         Some("A Character Controller is already the object's capsule.")
     } else if project.cameras.components.contains_key(&id) {
         Some("Camera objects do not support colliders yet.")
@@ -96,12 +94,32 @@ pub(crate) fn add_reason(session: &ProjectSession, id: u32) -> Option<&'static s
     }
 }
 
+/// Add colliders to objects; an object with a collider gets another one
+/// (they move together), except a Terrain Collider.
+pub(crate) fn add_all(
+    session: &mut ProjectSession,
+    ids: &[u32],
+    shape: ColliderShape,
+) -> Result<()> {
+    session.add_repeatable(ids, axiom_project::Repeatable::Collider, |session, id| {
+        add(session, id, shape)
+    })
+}
+
 pub(crate) fn add(session: &mut ProjectSession, id: u32, shape: ColliderShape) -> Result<()> {
     if let Some(reason) = add_reason(session, id) {
         return Err(Error(reason.into()));
     }
     let project = session.project();
+    if project.collider(id).is_some() {
+        return Err(Error("The object already has a collider.".into()));
+    }
     match shape {
+        ColliderShape::Terrain if project.owner_of(id) != id => {
+            return Err(Error(
+                "The object already has a collider: a Terrain Collider goes first.".into(),
+            ))
+        }
         ColliderShape::Terrain if !project.effects.terrains.contains_key(&id) => {
             return Err(Error(
                 "A Terrain Collider needs a Terrain on the object.".into(),
@@ -112,7 +130,7 @@ pub(crate) fn add(session: &mut ProjectSession, id: u32, shape: ColliderShape) -
                 .scene
                 .nodes
                 .iter()
-                .any(|node| node.id == id && node.asset.is_some()) =>
+                .any(|node| node.id == project.owner_of(id) && node.asset.is_some()) =>
         {
             return Err(Error("A Mesh Collider needs an object with a mesh.".into()))
         }
@@ -313,12 +331,23 @@ mod tests {
         let id = session.add_cube().unwrap();
         assert!(add_reason(&session, id).is_none());
         add(&mut session, id, ColliderShape::Box).unwrap();
-        assert!(add_reason(&session, id).is_some());
         assert!(add(&mut session, id, ColliderShape::Sphere).is_err());
+        // Add Component adds another one beside it.
+        add_all(&mut session, &[id], ColliderShape::Sphere).unwrap();
+        let project = session.project();
+        assert_eq!(project.collider(id).unwrap().shape, ColliderShape::Box);
+        let further: Vec<_> = project.extras_of(id).collect();
+        assert_eq!(further.len(), 1);
         assert_eq!(
-            session.project().collider(id).unwrap().shape,
-            ColliderShape::Box
+            project.collider(further[0]).unwrap().shape,
+            ColliderShape::Sphere
         );
+        // Nothing changes when one of the objects refuses.
+        let revision = session.revision();
+        assert!(add_all(&mut session, &[id, 999], ColliderShape::Box).is_err());
+        assert!(add_all(&mut session, &[id], ColliderShape::Terrain).is_err());
+        assert_eq!(session.revision(), revision);
+        assert_eq!(session.project().extras.len(), 1);
     }
 
     #[test]

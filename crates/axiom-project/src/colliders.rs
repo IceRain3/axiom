@@ -43,12 +43,41 @@ impl Project {
                 rules.bodies.push(spec);
             }
         } else {
+            let extras: Vec<u32> = candidate
+                .extras_of(id)
+                .filter(|node| candidate.extras[node].component == crate::Repeatable::Collider)
+                .collect();
             let rules = candidate
                 .rules
                 .as_mut()
                 .ok_or_else(|| Error("object has no collider".into()))?;
-            if !rules.bodies.iter().any(|body| body.node == id) {
+            let Some(old) = rules.bodies.iter().find(|body| body.node == id).cloned() else {
                 return Err(Error("object has no collider".into()));
+            };
+            // The object's next collider takes the place of the first; the
+            // Rigidbody stays, with the shape and material of that one.
+            let next = extras
+                .iter()
+                .find_map(|node| rules.bodies.iter().find(|body| body.node == *node))
+                .cloned();
+            if let Some(next) = next {
+                let node = next.node;
+                let mut spec = next.clone();
+                spec.node = id;
+                spec.dynamic = old.dynamic;
+                spec.physics = axiom_game::BodyPhysics {
+                    friction: next.physics.friction,
+                    bounciness: next.physics.bounciness,
+                    trigger: next.physics.trigger,
+                    ..old.physics
+                };
+                rules
+                    .bodies
+                    .retain(|body| body.node != id && body.node != node);
+                rules.bodies.push(spec);
+                candidate.settle_extras();
+                candidate.validated_scene()?;
+                return Ok(candidate);
             }
             rules.bodies.retain(|body| body.node != id);
             if rules.player == id {

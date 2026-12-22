@@ -754,7 +754,12 @@ pub(crate) struct Behaviors {
 pub const MAX_SCRIPT_CONTACTS: usize = 4096;
 
 impl Behaviors {
-    pub(crate) fn new(scene: &Scene, sources: &[ScriptSource]) -> Result<Self> {
+    /// `extras`: hidden nodes holding further components of objects.
+    pub(crate) fn new(
+        scene: &Scene,
+        sources: &[ScriptSource],
+        extras: &BTreeMap<u32, u32>,
+    ) -> Result<Self> {
         if sources.len() > MAX_SCRIPTS {
             return Err(Error("too many script components".into()));
         }
@@ -819,6 +824,7 @@ impl Behaviors {
                 .document()
                 .nodes
                 .iter()
+                .filter(|node| !extras.contains_key(&node.id))
                 .map(|node| (node.id, node.name.clone()))
                 .collect(),
             view: SceneView::default(),
@@ -1024,6 +1030,7 @@ impl Behaviors {
             let bodies = world.components().column::<Body3d>(BODY_COMPONENT)?;
             let positions = objects
                 .iter()
+                .filter(|object| object.extra_of.is_none())
                 .filter_map(|object| {
                     world.get(object.entity).ok()?;
                     let position = bodies.get(object.entity).map_or_else(
@@ -1057,7 +1064,16 @@ impl Behaviors {
                 objects
                     .iter()
                     .find(|object| object.entity == entity)
-                    .map(|object| object.node as INT)
+                    .map(|object| object.extra_of.unwrap_or(object.node) as INT)
+            };
+            // A further collider's contacts belong to its object.
+            let entity_of = |entity: u32| {
+                objects
+                    .iter()
+                    .find(|object| object.entity == entity)
+                    .and_then(|object| object.extra_of)
+                    .and_then(|owner| objects.iter().find(|object| object.node == owner))
+                    .map_or(entity, |object| object.entity)
             };
             for event in self.contacts.events() {
                 let (a, b) = (event.pair.a, event.pair.b);
@@ -1068,7 +1084,7 @@ impl Behaviors {
                     let Some(other) = node_of(other) else {
                         continue;
                     };
-                    let lists = contacts.entry(own).or_default();
+                    let lists = contacts.entry(entity_of(own)).or_default();
                     match event.phase {
                         ContactPhase::Begin => {
                             lists.entered.push((other, trigger));
@@ -1301,6 +1317,7 @@ impl Behaviors {
                 if let Some(object) = env.objects.iter().find(|object| object.node == node) {
                     if env.world.get(object.entity).is_ok() {
                         env.world.despawn(object.entity)?;
+                        super::despawn_extras(env.world, env.objects, node)?;
                     }
                 }
             }

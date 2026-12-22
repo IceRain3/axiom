@@ -970,6 +970,9 @@ struct ActiveTool {
 #[derive(Default)]
 struct ToolState {
     active: BTreeMap<&'static str, ActiveTool>,
+    /// Sections of the selected object's further components (its second
+    /// collider, third sound…), drawn after the first of their role.
+    repeated: Vec<(&'static str, ActiveTool)>,
     /// Active provider id per tool role, whether or not it drew this frame.
     providers: BTreeMap<&'static str, String>,
     events: Vec<Event>,
@@ -1295,6 +1298,21 @@ fn draw_tool(ui: &mut egui::Ui, role: &'static str, subject: Option<u32>) -> boo
             .clone()
             .map_err(|error| format!("{}: {error}", provider.provider))
     };
+    draw_tree(ui, role, None, tree);
+    true
+}
+
+/// Draw a tool's tree; `subject` tells a further component's section apart
+/// from the first one's.
+fn draw_tree(
+    ui: &mut egui::Ui,
+    role: &'static str,
+    subject: Option<u32>,
+    tree: std::result::Result<Ui, String>,
+) {
+    if matches!(&tree, Ok(Ui::Column { children }) if children.is_empty()) {
+        return;
+    }
     let key = PanelKey {
         namespace: role.into(),
         id: tool(role).map_or("", |tool| tool.panel).into(),
@@ -1302,14 +1320,13 @@ fn draw_tool(ui: &mut egui::Ui, role: &'static str, subject: Option<u32>) -> boo
     let mut events = Vec::new();
     // Sections share one Inspector column: widget ids are kept apart per
     // role, so two plugins may use the same action names.
-    ui.push_id(("wasm_tool", role), |ui| match &tree {
+    ui.push_id(("wasm_tool", role, subject), |ui| match &tree {
         Ok(tree) => render(ui, tree, &key, &mut events, 0),
         Err(error) => {
             ui.colored_label(ui.visuals().error_fg_color, error);
         }
     });
     tools().borrow_mut().events.extend(events);
-    true
 }
 
 fn missing(ui: &mut egui::Ui, role: &str) {
@@ -1427,6 +1444,53 @@ fn draw_sections(ui: &mut egui::Ui) {
     };
     for (role, subject) in sections {
         draw_tool(ui, role, subject);
+        let repeated: Vec<_> = tools()
+            .borrow()
+            .repeated
+            .iter()
+            .filter(|(known, _)| *known == role)
+            .map(|(_, tool)| (tool.subject, tool.tree.clone()))
+            .collect();
+        for (subject, tree) in repeated {
+            draw_tree(ui, role, subject, tree);
+        }
+    }
+}
+
+/// Whether a role's section edits components of this kind.
+fn repeated_in(component: axiom_project::Repeatable, role: &str) -> bool {
+    use axiom_project::Repeatable as R;
+    let section = |name: &str| role.strip_suffix("_section") == Some(name);
+    match component {
+        R::Collider => [
+            BOX_COLLIDER_TOOL,
+            SPHERE_COLLIDER_TOOL,
+            CAPSULE_COLLIDER_TOOL,
+            MESH_COLLIDER_TOOL,
+        ]
+        .contains(&role),
+        R::Audio => role == AUDIO_TOOL,
+        R::Particles => role == PARTICLES_TOOL,
+        R::Light => role == LIGHT_TOOL,
+        R::Effect(kind) => section(kind.name()),
+        R::Physics(kind) => section(kind.name()),
+        R::Constraint(kind) => section(kind.name()),
+        R::Navigation(kind) => section(kind.name()),
+        R::Ui(kind) => section(kind.name()),
+    }
+}
+
+/// Sections remember by component id whether they are folded: a further
+/// component gets its own, also when its plugin uses one id for all.
+fn number_components(tree: &mut Ui, node: u32) {
+    match tree {
+        Ui::Component { id, .. } => id.push_str(&format!("#{node}")),
+        Ui::Column { children } => {
+            for child in children {
+                number_components(child, node);
+            }
+        }
+        _ => {}
     }
 }
 
@@ -1970,6 +2034,7 @@ impl WasmPanels {
         let shared = tools();
         let mut state = shared.borrow_mut();
         state.active.clear();
+        state.repeated.clear();
         state.providers.clear();
         let Some(host) = engine.services().get::<WasmHost>() else {
             self.plugins.clear();
@@ -2041,6 +2106,17 @@ impl WasmPanels {
         let selected = session.and_then(ProjectSession::selected);
         let selection: Vec<u32> =
             session.map_or_else(Vec::new, |session| session.selection().to_vec());
+        // Further components are shown for one object at a time.
+        let repeats: Vec<(u32, axiom_project::Repeatable)> = match (session, &selection[..]) {
+            (Some(session), [id]) => {
+                let project = session.project();
+                project
+                    .extras_of(*id)
+                    .map(|node| (node, project.extras[&node].component))
+                    .collect()
+            }
+            _ => Vec::new(),
+        };
         let selected_file = session
             .filter(|_| selected.is_none())
             .and_then(ProjectSession::selected_file)
@@ -2079,17 +2155,39 @@ impl WasmPanels {
                 }
                 ToolKind::Catalog => continue,
             };
-            let context = engine.observe(tool.context, input).unwrap_or(Value::Null);
-            let tree = engine
-                .observe(
-                    &format!("{}.ui_panel", tool.role),
-                    json!({"panel": tool.panel, "context": context}),
-                )
-                .map_err(|error| error.0)
-                .and_then(|value| {
-                    serde_json::from_value::<Ui>(value)
-                        .map_err(|error| format!("invalid UI tree: {error}"))
-                });
+            let section = |input: Value| {
+                let context = engine.observe(tool.context, input).unwrap_or(Value::Null);
+                engine
+                    .observe(
+                        &format!("{}.ui_panel", tool.role),
+                        json!({"panel": tool.panel, "context": context}),
+                    )
+                    .map_err(|error| error.0)
+                    .and_then(|value| {
+                        serde_json::from_value::<Ui>(value)
+                            .map_err(|error| format!("invalid UI tree: {error}"))
+                    })
+            };
+            let tree = section(input);
+            for node in repeats
+                .iter()
+                .filter(|(_, component)| repeated_in(*component, tool.role))
+                .map(|(node, _)| *node)
+                .filter(|_| tool.kind == ToolKind::Section)
+            {
+                let mut tree = section(json!({ "id": node }));
+                if let Ok(tree) = &mut tree {
+                    number_components(tree, node);
+                }
+                state.repeated.push((
+                    tool.role,
+                    ActiveTool {
+                        provider: provider.id.clone(),
+                        subject: Some(node),
+                        tree,
+                    },
+                ));
+            }
             state.active.insert(
                 tool.role,
                 ActiveTool {
@@ -3309,6 +3407,269 @@ mod tests {
         // Two frames: layout, then a frame with no input.
         assert!(run(&tree, egui::RawInput::default()).is_empty());
         assert!(run(&tree, egui::RawInput::default()).is_empty());
+    }
+
+    /// Every kind an object may repeat has a section for each component,
+    /// with the plugins that already edit one of them.
+    #[test]
+    fn further_components_are_added_shown_edited_and_removed() {
+        use axiom_project::Repeatable;
+        let project = |engine: &axiom_core::Engine| {
+            engine
+                .services()
+                .get::<ProjectSession>()
+                .unwrap()
+                .project()
+                .clone()
+        };
+        let Some(source) = std::env::var_os("AXIOM_TEST_PLUGINS") else {
+            eprintln!("skipped: AXIOM_TEST_PLUGINS not set");
+            return;
+        };
+        let source = std::path::PathBuf::from(source);
+        let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let root = std::env::temp_dir().join(format!("axiom-repeat-e2e-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("contracts")).unwrap();
+        for entry in std::fs::read_dir(repo.join("contracts")).unwrap() {
+            let path = entry.unwrap().path();
+            std::fs::copy(
+                &path,
+                root.join("contracts").join(path.file_name().unwrap()),
+            )
+            .unwrap();
+        }
+        // (plugin, the kind it adds)
+        let effect = |name: &str| {
+            Repeatable::effect(axiom_project::EffectKind::parse(name).expect(name)).expect(name)
+        };
+        let physics = |name: &str| {
+            Repeatable::physics(axiom_project::PhysicsKind::parse(name).expect(name)).expect(name)
+        };
+        let constraint = |name: &str| {
+            Repeatable::constraint(axiom_project::ConstraintKind::parse(name).expect(name))
+        };
+        let nav = |name: &str| {
+            Repeatable::navigation(axiom_project::NavComponentKind::parse(name).expect(name))
+                .expect(name)
+        };
+        let ui = |name: &str| {
+            Repeatable::ui(axiom_project::UiComponentKind::parse(name).expect(name)).expect(name)
+        };
+        let cases = [
+            ("box_collider", Repeatable::Collider),
+            ("halo_basic", effect("halo")),
+            ("lens_flare_basic", effect("lens_flare")),
+            ("line_renderer", effect("line_renderer")),
+            ("trail_renderer", effect("trail_renderer")),
+            ("projector_basic", effect("projector")),
+            ("visual_effect", effect("visual_effect")),
+            ("billboard_renderer", effect("billboard_renderer")),
+            ("sprite_shape_renderer", effect("sprite_shape_renderer")),
+            ("sprite_mask", effect("sprite_mask")),
+            ("sprite_renderer", effect("sprite_renderer")),
+            (
+                "particle_system_force_field",
+                effect("particle_system_force_field"),
+            ),
+            ("wind_zone", effect("wind_zone")),
+            ("volume", effect("volume")),
+            ("video_player", effect("video_player")),
+            ("playable_director", effect("playable_director")),
+            ("ui_document", effect("ui_document")),
+            ("light_probe_group", effect("light_probe_group")),
+            (
+                "light_probe_proxy_volume",
+                effect("light_probe_proxy_volume"),
+            ),
+            ("occlusion_area", effect("occlusion_area")),
+            ("occlusion_portal", effect("occlusion_portal")),
+            ("reflection_probe", effect("reflection_probe")),
+            ("decal_projector", effect("decal_projector")),
+            ("fixed_joint", physics("fixed_joint")),
+            ("hinge_joint", physics("hinge_joint")),
+            ("spring_joint", physics("spring_joint")),
+            ("character_joint", physics("character_joint")),
+            ("configurable_joint", physics("configurable_joint")),
+            ("constant_force", physics("constant_force")),
+            ("aim_constraint", constraint("aim_constraint")),
+            ("look_at_constraint", constraint("look_at_constraint")),
+            ("parent_constraint", constraint("parent_constraint")),
+            ("position_constraint", constraint("position_constraint")),
+            ("rotation_constraint", constraint("rotation_constraint")),
+            ("scale_constraint", constraint("scale_constraint")),
+            ("nav_mesh_obstacle", nav("nav_mesh_obstacle")),
+            ("off_mesh_link", nav("off_mesh_link")),
+            ("ui_shadow", ui("shadow")),
+            ("ui_outline", ui("outline")),
+        ];
+        let sections = [
+            "audio_basic",
+            "particles_basic",
+            "light_basic",
+            "inspector_basic",
+        ];
+        let single = ["event_trigger", "sorting_group"];
+        for id in cases
+            .iter()
+            .map(|(id, _)| *id)
+            .chain(sections)
+            .chain(single)
+        {
+            let plugin = root.join("plugins").join(id);
+            std::fs::create_dir_all(&plugin).unwrap();
+            for file in ["axiom-plugin.json", "plugin.wasm"] {
+                std::fs::copy(source.join(id).join(file), plugin.join(file)).unwrap();
+            }
+            axiom_wasm::approve(&root.join("plugins"), id).unwrap();
+        }
+        let mut app = crate::shell::build_with_wasm_plugins(
+            &root,
+            Vec::new(),
+            Vec::new(),
+            None,
+            Some(&root.join("plugins")),
+        )
+        .unwrap();
+        let engine = app.engine_mut();
+        let session = engine.services_mut().get_mut::<ProjectSession>().unwrap();
+        let id = session.add_cube().unwrap();
+        session.select(Some(id)).unwrap();
+        let mut panels = WasmPanels::default();
+        panels.refresh(engine);
+        let entries = component_entries();
+        let nodes = |engine: &axiom_core::Engine| {
+            let input = json!({});
+            let list = engine.observe("project_session.nodes", input).unwrap();
+            list["nodes"].as_array().unwrap().len()
+        };
+        let mut count = 0;
+        for (plugin, kind) in cases {
+            let (namespace, entry, _) = entries
+                .iter()
+                .find(|(namespace, _, _)| {
+                    namespace.ends_with(plugin) || {
+                        let role = panels
+                            .plugins
+                            .iter()
+                            .find(|status| status.id == plugin)
+                            .map(|status| status.namespace.clone());
+                        role.as_deref() == Some(namespace.as_str())
+                    }
+                })
+                .unwrap_or_else(|| panic!("{plugin} adds a component"));
+            for _ in 0..2 {
+                run_component_entry(namespace, entry);
+                assert!(panels.apply(engine), "{plugin}");
+                assert_eq!(panels.status, None, "{plugin}");
+            }
+            count += 1;
+            let current = project(engine);
+            assert!(current.has_component(id, kind), "{plugin}");
+            assert_eq!(current.extras.len(), count, "{plugin}");
+            // The second one is one undo step.
+            let session = engine.services_mut().get_mut::<ProjectSession>().unwrap();
+            session.undo().unwrap();
+            assert_eq!(session.project().extras.len(), count - 1, "{plugin}");
+            session.redo().unwrap();
+            assert_eq!(nodes(engine), 1, "component nodes are not objects");
+        }
+        for call in ["add_audio", "add_audio", "add_particles", "add_particles"] {
+            engine
+                .invoke(&format!("project_session.{call}"), json!({ "id": id }))
+                .unwrap();
+            count += 1;
+        }
+        count -= 2;
+        panels.refresh(engine);
+        let current = project(engine);
+        assert_eq!(current.extras.len(), count);
+        {
+            let state = tools();
+            let state = state.borrow();
+            for (&node, extra) in &current.extras {
+                let drawn: Vec<_> = state
+                    .repeated
+                    .iter()
+                    .filter(|(_, tool)| tool.subject == Some(node))
+                    .filter(|(_, tool)| {
+                        serde_json::to_string(tool.tree.as_ref().unwrap())
+                            .unwrap()
+                            .contains(&format!("/{node}"))
+                    })
+                    .map(|(role, _)| *role)
+                    .collect();
+                assert_eq!(
+                    drawn.len(),
+                    1,
+                    "{:?} is shown once: {drawn:?}",
+                    extra.component
+                );
+            }
+        }
+        // Each section edits and removes its own component.
+        let box_node = current
+            .extras
+            .iter()
+            .find(|(_, extra)| extra.component == Repeatable::Collider)
+            .map(|(&node, _)| node)
+            .unwrap();
+        tool_event(
+            BOX_COLLIDER_TOOL,
+            "section",
+            format!("center/{box_node}/1"),
+            json!(2.0),
+        );
+        assert!(panels.apply(engine));
+        assert_eq!(panels.status, None);
+        let edited = project(engine);
+        assert_eq!(edited.collider(box_node).unwrap().collider.center[1], 2.0);
+        assert_ne!(edited.collider(id).unwrap().collider.center[1], 2.0);
+        assert!(
+            edited.collider(id).unwrap().dynamic,
+            "the joints' Rigidbody"
+        );
+        // Without its first collider the object keeps the Rigidbody and
+        // takes the next collider.
+        for action in ["remove", "confirm_remove"] {
+            tool_event(
+                BOX_COLLIDER_TOOL,
+                "section",
+                format!("{action}/{id}"),
+                Value::Null,
+            );
+        }
+        assert!(panels.apply(engine));
+        assert_eq!(panels.status, None);
+        let edited = project(engine);
+        let first = edited.collider(id).unwrap();
+        assert!(first.dynamic && first.collider.center[1] == 2.0);
+        assert_eq!(edited.extras.len(), count - 1);
+        assert!(!edited.extras.contains_key(&box_node));
+        // The game starts with all of them, and components that describe
+        // the object as a whole stay single.
+        edited.validated_scene().unwrap();
+        for plugin in single {
+            let namespace = panels
+                .plugins
+                .iter()
+                .find(|status| status.id == plugin)
+                .unwrap()
+                .namespace
+                .clone();
+            let (_, entry, _) = entries
+                .iter()
+                .find(|(known, _, _)| *known == namespace)
+                .unwrap();
+            run_component_entry(&namespace, entry);
+            panels.apply(engine);
+            assert_eq!(panels.status, None, "{plugin}");
+            run_component_entry(&namespace, entry);
+            panels.apply(engine);
+            let status = panels.status.take().expect("refused");
+            assert!(status.contains("already has"), "{plugin}: {status}");
+        }
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     fn tool_event(role: &str, panel: &str, action: String, value: Value) {

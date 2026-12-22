@@ -720,6 +720,12 @@ pub struct PhysicsComponents {
     pub wheels: BTreeMap<u32, WheelSettings>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub cloths: BTreeMap<u32, ClothSettings>,
+    /// Further joints and Constant Forces of objects that have several
+    /// (set up for a game, never saved here).
+    #[serde(skip)]
+    pub more_joints: Vec<(PhysicsKind, u32, JointSettings)>,
+    #[serde(skip)]
+    pub more_forces: Vec<(u32, ConstantForceSettings)>,
 }
 
 macro_rules! each_map {
@@ -920,6 +926,36 @@ impl PhysicsComponents {
         ]
         .into_iter()
         .flat_map(|(kind, map)| map.iter().map(move |(&id, settings)| (kind, id, settings)))
+        .chain(
+            self.more_joints
+                .iter()
+                .map(|(kind, id, settings)| (*kind, *id, settings)),
+        )
+    }
+
+    /// Every Constant Force: (object, settings).
+    pub fn forces(&self) -> impl Iterator<Item = (u32, &ConstantForceSettings)> {
+        self.constant_forces
+            .iter()
+            .map(|(&id, settings)| (id, settings))
+            .chain(
+                self.more_forces
+                    .iter()
+                    .map(|(id, settings)| (*id, settings)),
+            )
+    }
+
+    /// Hand the joint or Constant Force of `from` to `to`, beside the ones
+    /// `to` already has.
+    pub fn repeat(&mut self, from: u32, to: u32, kind: PhysicsKind) {
+        if kind == PhysicsKind::ConstantForce {
+            if let Some(settings) = self.constant_forces.remove(&from) {
+                self.more_forces.push((to, settings));
+            }
+        } else if let Some(settings) = self.joint(kind, from).cloned() {
+            self.more_joints.push((kind, to, settings));
+            each_map_mut!(self, kind, map => { map.remove(&from); });
+        }
     }
 
     fn joints_mut(&mut self) -> impl Iterator<Item = &mut JointSettings> {

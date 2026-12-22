@@ -222,6 +222,10 @@ pub struct ConstraintComponents {
     pub rotation: BTreeMap<u32, ConstraintSettings>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub scale: BTreeMap<u32, ConstraintSettings>,
+    /// Further constraints of objects that have several of a kind, applied
+    /// after their own in this order (set up for a game, never saved here).
+    #[serde(skip)]
+    pub more: BTreeMap<u32, Vec<(ConstraintKind, ConstraintSettings)>>,
 }
 
 impl ConstraintComponents {
@@ -251,6 +255,14 @@ impl ConstraintComponents {
         ConstraintKind::ALL
             .into_iter()
             .all(|kind| self.map(kind).is_empty())
+            && self.more.is_empty()
+    }
+
+    /// Hand the constraint of `from` to `to`, after the ones `to` has.
+    pub fn repeat(&mut self, from: u32, to: u32, kind: ConstraintKind) {
+        if let Some(settings) = self.map_mut(kind).remove(&from) {
+            self.more.entry(to).or_default().push((kind, settings));
+        }
     }
 
     pub fn objects(&self) -> BTreeSet<u32> {
@@ -311,7 +323,13 @@ impl ConstraintComponents {
             if map.len() > MAX_CONSTRAINTS {
                 return Err(Error(format!("too many {}s", kind.title())));
             }
-            for (&id, settings) in map {
+            let more = self.more.iter().flat_map(|(&id, list)| {
+                list.iter()
+                    .filter(move |(other, _)| *other == kind)
+                    .map(move |(_, settings)| (id, settings))
+            });
+            let own = map.iter().map(|(&id, settings)| (id, settings));
+            for (id, settings) in own.chain(more) {
                 settings.validate(kind)?;
                 let references = settings
                     .sources
@@ -674,10 +692,16 @@ pub fn apply(
                 dirty[at] = true;
             }
         }
-        for kind in ConstraintKind::ALL {
-            let Some(settings) = components.map(kind).get(&ids[at]) else {
-                continue;
-            };
+        let own = ConstraintKind::ALL
+            .into_iter()
+            .filter_map(|kind| Some((kind, components.map(kind).get(&ids[at])?)));
+        let more = components
+            .more
+            .get(&ids[at])
+            .into_iter()
+            .flatten()
+            .map(|(kind, settings)| (*kind, settings));
+        for (kind, settings) in own.chain(more) {
             let solved = {
                 let snapshot: &[Mat4] = worlds;
                 let world = |id: u32| index.get(&id).map(|&slot| snapshot[slot]);

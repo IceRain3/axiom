@@ -822,6 +822,7 @@ mod tests {
                 1.0 / 60.0,
                 &[],
                 &mut compiled,
+                Vec::new(),
                 &Default::default(),
             );
         }
@@ -960,6 +961,7 @@ mod tests {
                 1.0 / 60.0,
                 &[],
                 &mut compiled,
+                Vec::new(),
                 &Default::default(),
             );
         }

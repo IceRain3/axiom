@@ -1367,9 +1367,13 @@ impl ProjectSession {
                 axiom_project::PhysicsKind::Cloth if !has_mesh => {
                     return Err(Error("Cloth needs an object with a mesh".into()))
                 }
+                // A further joint acts on its object's Rigidbody.
                 kind if kind.needs_rigidbody()
-                    && !candidate.collider(id).is_some_and(|spec| spec.dynamic) =>
+                    && !candidate
+                        .collider(candidate.owner_of(id))
+                        .is_some_and(|spec| spec.dynamic) =>
                 {
+                    let id = candidate.owner_of(id);
                     if candidate.physics.character_controllers.contains_key(&id) {
                         return Err(Error(
                             "an object with a Character Controller cannot have a Rigidbody".into(),
@@ -1713,7 +1717,9 @@ impl ProjectSession {
         self.selection.last().copied()
     }
 
+    /// A further component's node selects its object.
     pub fn select(&mut self, selected: Option<u32>) -> Result<()> {
+        let selected = selected.map(|id| self.project.owner_of(id));
         if selected.is_some_and(|id| !self.project.scene.nodes.iter().any(|node| node.id == id)) {
             return Err(Error("unknown selected node".into()));
         }
@@ -1730,6 +1736,8 @@ impl ProjectSession {
     /// Change the selection like Unity: replace it, toggle objects
     /// (Ctrl+click) or add objects keeping the order (Shift+click ranges).
     pub fn select_with(&mut self, ids: &[u32], mode: SelectMode) -> Result<()> {
+        let ids: Vec<u32> = ids.iter().map(|&id| self.project.owner_of(id)).collect();
+        let ids = ids.as_slice();
         if let Some(id) = ids
             .iter()
             .find(|id| !self.project.scene.nodes.iter().any(|node| node.id == **id))
@@ -1805,7 +1813,8 @@ impl ProjectSession {
 
     /// Publish a validated candidate as a new revision and record the
     /// previous state for undo.
-    fn publish(&mut self, candidate: Project, content: bool) -> Result<()> {
+    fn publish(&mut self, mut candidate: Project, content: bool) -> Result<()> {
+        candidate.settle_extras();
         let revision = self
             .revision
             .checked_add(1)
@@ -1825,6 +1834,49 @@ impl ProjectSession {
             self.content_revision = self.content_revision.wrapping_add(1);
         }
         Ok(())
+    }
+
+    /// Add components of `kind` to objects with `add` (one at a time). An
+    /// object that already has one gets another on a hidden node of its
+    /// own; everything is one undo step, or nothing changes on an error.
+    pub(crate) fn add_repeatable(
+        &mut self,
+        ids: &[u32],
+        kind: axiom_project::Repeatable,
+        mut add: impl FnMut(&mut Self, u32) -> Result<()>,
+    ) -> Result<()> {
+        if ids.is_empty() || ids.len() > 64 {
+            return Err(Error("select objects for the component".into()));
+        }
+        let before = self.project.clone();
+        let (revision, content) = (self.revision, self.content_revision);
+        // The steps inside (an empty node, then its component) are not
+        // undone on their own.
+        let history = std::mem::take(&mut self.history);
+        let result = ids.iter().try_for_each(|&id| {
+            let id = self.project.owner_of(id);
+            if !self.project.has_component(id, kind) {
+                return add(self, id);
+            }
+            let (candidate, node) = self.project.stage_extra(id, kind)?;
+            self.project = candidate;
+            add(self, node)
+        });
+        self.history = history;
+        let added = std::mem::replace(&mut self.project, before);
+        (self.revision, self.content_revision) = (revision, content);
+        result?;
+        added.validated_scene()?;
+        self.publish(added, true)
+    }
+
+    /// The selected objects, each followed by the nodes of its further
+    /// components (gizmos and collider outlines).
+    pub fn selection_parts(&self) -> Vec<u32> {
+        self.selection
+            .iter()
+            .flat_map(|&id| std::iter::once(id).chain(self.project.extras_of(id)))
+            .collect()
     }
 
     /// Start an edit group: following changes undo as one step (a gizmo

@@ -241,7 +241,7 @@ impl PhysicsRuntime {
                 .joints
                 .push((node, PhysicsKind::ArticulationBody, owner));
         }
-        for (&node, settings) in &components.constant_forces {
+        for (node, settings) in components.forces() {
             let entity = entity(scene, node)?;
             match body(scene.world, entity) {
                 Some(body) if body.inverse_mass > 0.0 => {}

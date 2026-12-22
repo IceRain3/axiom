@@ -137,6 +137,7 @@ impl ContactTracker {
         }
         let bodies = world.components().column::<Body3d>(BODY_COMPONENT)?;
         let shapes = crate::shapes::Shapes::from_components(world.components());
+        let owners = crate::parts::Owners::of(world.components());
         let tolerance = f64::from(self.config.tolerance);
         self.order.clear();
         self.candidate.clear();
@@ -158,7 +159,9 @@ impl ContactTracker {
                     break;
                 }
                 let right = bodies.get(b).expect("current body column");
-                if left.inverse_mass == 0.0 && right.inverse_mass == 0.0 {
+                if !owners.dynamic(a, left, bodies) && !owners.dynamic(b, right, bodies)
+                    || owners.owner(a) == owners.owner(b)
+                {
                     continue;
                 }
                 if !self.config.include_nonresponding && !left.collision.allows(right.collision) {

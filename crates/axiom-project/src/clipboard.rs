@@ -94,6 +94,9 @@ pub struct ClipObject {
     pub scripts: Vec<crate::ScriptComponent>,
     #[serde(default)]
     pub collider: Option<ClipCollider>,
+    /// Holds one more component of this kind for its parent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extra: Option<crate::Repeatable>,
     #[serde(default)]
     pub material: Option<String>,
 }
@@ -259,6 +262,7 @@ impl Project {
                     physics: body.physics,
                     extra: body.collider.clone(),
                 }),
+                extra: self.extras.get(&id).map(|extra| extra.component),
                 material,
             });
         }
@@ -322,6 +326,11 @@ impl Project {
             });
             if object.empty {
                 candidate.empty_nodes.insert(id);
+            }
+            if let (Some(component), Some(owner)) = (object.extra, parent) {
+                candidate
+                    .extras
+                    .insert(id, crate::Extra { owner, component });
             }
             if let Some(path) = &object.asset {
                 candidate
@@ -496,6 +505,7 @@ impl Project {
             }
             candidate.scene = scene.document().clone();
         }
+        candidate.settle_extras();
         candidate.validated_scene()?;
         candidate.surfaces.validate()?;
         Ok((candidate, roots))

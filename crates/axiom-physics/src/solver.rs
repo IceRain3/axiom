@@ -1,6 +1,7 @@
 //! Discrete AABB sweep-and-prune and sequential linear contact impulses.
 use crate::geometry;
 use crate::joints::Constraint;
+use crate::parts::{self, Links};
 use crate::shapes::{self, Shapes};
 use crate::{
     ccd, joint3d, Body3d, ColliderShape, GRAVITY, MAX_ANGULAR_SPEED, MAX_POSITION, MAX_SPEED,
@@ -27,12 +28,12 @@ fn keep_in_bounds(body: &mut Body3d) {
 
 #[cfg(test)]
 pub(crate) fn step(bodies: &mut [Body3d], dt: f32) {
-    step_full(bodies, dt, &[], &mut [], &Shapes::default());
+    step_full(bodies, dt, &[], &mut [], Vec::new(), &Shapes::default());
 }
 
 #[cfg(test)]
 pub(crate) fn step_with_joints(bodies: &mut [Body3d], dt: f32, joints: &[Constraint]) {
-    step_full(bodies, dt, joints, &mut [], &Shapes::default());
+    step_full(bodies, dt, joints, &mut [], Vec::new(), &Shapes::default());
 }
 
 /// One fixed step: velocities (gravity, drag, joint drives), positions,
@@ -42,8 +43,10 @@ pub(crate) fn step_full(
     dt: f32,
     distance: &[Constraint],
     joints: &mut [joint3d::Compiled],
+    parts: Vec<parts::Compiled>,
     shapes: &Shapes,
 ) {
+    let links = Links::new(parts, bodies.len());
     let fixed_boxes = if bodies.iter().any(|body| body.ccd) {
         bodies
             .iter()
@@ -53,8 +56,12 @@ pub(crate) fn step_full(
     } else {
         Vec::new()
     };
-    let mut jointed = vec![false; if joints.is_empty() { 0 } else { bodies.len() }];
+    let turning = !joints.is_empty() || !links.is_empty();
+    let mut jointed = vec![false; if turning { bodies.len() } else { 0 }];
     joint3d::mark_jointed(joints, &mut jointed);
+    for owner in links.owners() {
+        jointed[owner] = true;
+    }
     let ignored = joint3d::ignored_pairs(joints);
     for body in bodies.iter_mut().filter(|body| body.inverse_mass > 0.0) {
         let mut velocity =
@@ -104,6 +111,7 @@ pub(crate) fn step_full(
                 joint.solve(bodies, dt);
             }
         }
+        links.pose(bodies);
         order.clear();
         order.extend(bodies.iter().enumerate().map(|(i, body)| {
             let extent = geometry::world_extents(body).x;
@@ -116,7 +124,16 @@ pub(crate) fn step_full(
                     break;
                 }
                 let (left, right) = if a < b { (a, b) } else { (b, a) };
-                if !ignored.is_empty() && ignored.binary_search(&(left, right)).is_ok() {
+                let owners = (links.owner(left), links.owner(right));
+                if owners.0 == owners.1 {
+                    continue;
+                }
+                let pair = (owners.0.min(owners.1), owners.0.max(owners.1));
+                if !ignored.is_empty() && ignored.binary_search(&pair).is_ok() {
+                    continue;
+                }
+                if owners != (left, right) {
+                    links.resolve(bodies, (left, right), shapes, &mut scratch);
                     continue;
                 }
                 let (before, after) = bodies.split_at_mut(right);
@@ -138,6 +155,7 @@ pub(crate) fn step_full(
             integrate_rotation(body, dt);
         }
     }
+    links.pose(bodies);
 }
 
 /// Pairs with a capsule or a static mesh: each contact moves the bodies
@@ -183,7 +201,7 @@ fn resolve_general(a: &mut Body3d, b: &mut Body3d, shapes: &Shapes, scratch: &mu
     }
 }
 
-fn apply_contact(a: &mut Body3d, b: &mut Body3d, contact: shapes::Contact, mass: f32) {
+pub(crate) fn apply_contact(a: &mut Body3d, b: &mut Body3d, contact: shapes::Contact, mass: f32) {
     let correction = contact.normal * contact.depth;
     a.position = (Vec3::from_array(a.position)
         - correction * (a.inverse_mass / mass) * a.linear_mask())
@@ -544,7 +562,7 @@ mod tests {
         let ball = Body3d::rolling_sphere([-3.0, 1.5, 3.0], 0.5);
         let mut bodies = [ground, capsule, tumbling, ball];
         for _ in 0..240 {
-            step_full(&mut bodies, 1.0 / 60.0, &[], &mut [], &shapes);
+            step_full(&mut bodies, 1.0 / 60.0, &[], &mut [], Vec::new(), &shapes);
         }
         assert!(
             (bodies[1].position[1] - 1.0).abs() < 0.03,
@@ -569,7 +587,7 @@ mod tests {
         lying.locks = crate::lock::ALL_ROTATION;
         let mut bodies = [ground, lying];
         for _ in 0..180 {
-            step_full(&mut bodies, 1.0 / 60.0, &[], &mut [], &shapes);
+            step_full(&mut bodies, 1.0 / 60.0, &[], &mut [], Vec::new(), &shapes);
         }
         assert!(
             (bodies[1].position[1] - 0.4).abs() < 0.03,

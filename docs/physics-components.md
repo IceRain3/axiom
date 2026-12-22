@@ -4,7 +4,7 @@ Unity's **Add Component › Physics** (here **Физика**). Each component ha
 
 ## Colliders and Rigidbody
 
-One collider per object (Unity allows several), with **Center** and sizes in world units along the world axes (rotating bodies turn them):
+An object may have several colliders of any of these kinds except Terrain Collider ([more than one component](#several-colliders-on-one-object)), with **Center** and sizes in world units along the world axes (rotating bodies turn them):
 
 - **Box Collider**, **Sphere Collider**.
 - **Capsule Collider**: radius, total height and direction (X, Y or Z). On a Rigidbody without **Вращение** it stays upright.
@@ -68,3 +68,14 @@ The object's mesh (up to 4096 vertices) as fabric: welded vertices are particles
 - Character Controllers do not push bodies or report `OnControllerColliderHit`.
 - Wheels use a simplified tire model; the wheel's own mass only affects its free spin.
 - Cloth is visual: no self-collision, no tearing, no skinned-mesh cloth.
+
+## Several colliders on one object
+
+Adding a collider to an object that has one adds another, with its own shape, center, trigger flag, material and layers. Under a Rigidbody they are parts of one body: they move and turn with it, their contacts push it at the point of contact, and they never collide with each other. `on_enter` / `on_exit` and raycasts report the object, whichever of its colliders was touched. Limits, compared with Unity:
+
+- mass is not redistributed: the inertia and the center of mass stay those of the first collider;
+- a further Mesh Collider under a Rigidbody collides as its bounds' box (like a convex one);
+- **Непрерывно** (continuous collision) sweeps only the first collider;
+- removing the first collider keeps the Rigidbody and moves the next collider into its place.
+
+Joints and Constant Forces may repeat too: each acts on the object's Rigidbody.

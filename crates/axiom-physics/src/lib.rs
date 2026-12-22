@@ -7,6 +7,7 @@ pub mod contacts;
 mod geometry;
 pub mod joint3d;
 pub mod joints;
+pub mod parts;
 pub mod queries;
 pub mod shapes;
 mod solver;
@@ -475,6 +476,7 @@ impl Body3d {
 fn physics_system(_: &[Entity], components: &mut Components, dt: f64) {
     let dt = dt as f32;
     let shapes = shapes::Shapes::from_components(components);
+    let parts = parts::compile(components);
     let distance = match components.columns_read_write::<joints::DistanceJoint, Body3d>(
         joints::DISTANCE_COMPONENT,
         BODY_COMPONENT,
@@ -486,10 +488,17 @@ fn physics_system(_: &[Entity], components: &mut Components, dt: f64) {
         components.columns_mut::<joint3d::Joint3d, Body3d>(joint3d::JOINT_COMPONENT, BODY_COMPONENT)
     {
         let mut compiled = joint3d::compile(joints, bodies);
-        solver::step_full(bodies.values_mut(), dt, &distance, &mut compiled, &shapes);
+        solver::step_full(
+            bodies.values_mut(),
+            dt,
+            &distance,
+            &mut compiled,
+            parts,
+            &shapes,
+        );
         joint3d::write_back(joints, &compiled, dt);
     } else if let Ok(column) = components.column_mut::<Body3d>(BODY_COMPONENT) {
-        solver::step_full(column.values_mut(), dt, &distance, &mut [], &shapes);
+        solver::step_full(column.values_mut(), dt, &distance, &mut [], parts, &shapes);
     }
 }
 

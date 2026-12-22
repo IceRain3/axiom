@@ -14,6 +14,13 @@ impl Project {
     pub(crate) fn validate_physics(&self) -> Result<()> {
         self.physics
             .validate(|id| self.scene.nodes.iter().any(|node| node.id == id))?;
+        if !self.extras.is_empty() {
+            // Repeated joints and constraints as the game gets them: on
+            // their objects.
+            let known = |id: u32| self.scene.nodes.iter().any(|node| node.id == id);
+            self.game_physics().validate(known)?;
+            self.game_constraints().validate(known)?;
+        }
         for &id in self.physics.character_controllers.keys() {
             if self.collider(id).is_some() {
                 return Err(Error(format!(
@@ -76,7 +83,7 @@ impl Project {
                         self.scene
                             .nodes
                             .iter()
-                            .find(|node| node.id == body.node)
+                            .find(|node| node.id == self.owner_of(body.node))
                             .and_then(|node| node.asset.clone())
                             .ok_or_else(|| {
                                 Error(format!(

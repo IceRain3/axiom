@@ -236,6 +236,19 @@ impl Input {
     }
 }
 
+/// Remove a destroyed object's further components with it.
+fn despawn_extras(world: &mut World, objects: &[Object], owner: u32) -> Result<()> {
+    for object in objects
+        .iter()
+        .filter(|object| object.extra_of == Some(owner))
+    {
+        if world.get(object.entity).is_ok() {
+            world.despawn(object.entity)?;
+        }
+    }
+    Ok(())
+}
+
 struct Object {
     node: u32,
     name: String,
@@ -252,6 +265,8 @@ struct Object {
     /// body position − q·offset with rotation q·rotation.
     body_offset: Vec3,
     body_rotation: Quat,
+    /// The object this hidden node holds a further component of.
+    extra_of: Option<u32>,
 }
 
 pub struct RenderObject<'a> {
@@ -289,6 +304,8 @@ pub struct GameSetup<'a> {
     body_frames: &'a mut BTreeMap<u32, (Vec3, Quat)>,
     /// Objects given bodies during setup.
     created_bodies: &'a mut BTreeSet<u32>,
+    /// Hidden component nodes and their objects.
+    extras: &'a mut BTreeMap<u32, u32>,
     physics: &'a mut Option<physics_runtime::PhysicsRuntime>,
     media: &'a mut Option<media::MediaRuntime>,
 }
@@ -303,6 +320,41 @@ pub struct ColliderMesh {
 }
 
 impl GameSetup<'_> {
+    /// Nodes that only hold a further component of another object (their
+    /// parent): `node → object`. Call it before the other setters. Their
+    /// colliders become parts of the object's body, contacts and hits are
+    /// reported on the object, scripts do not find them, and they go when
+    /// it is destroyed.
+    pub fn set_extras(&mut self, extras: BTreeMap<u32, u32>) -> Result<()> {
+        for (node, owner) in &extras {
+            if !self.entities.contains_key(node)
+                || !self.entities.contains_key(owner)
+                || extras.contains_key(owner)
+            {
+                return Err(Error("invalid component node".into()));
+            }
+        }
+        *self.extras = extras;
+        Ok(())
+    }
+
+    /// Whether the node's collider moves with a Rigidbody.
+    fn on_rigidbody(&self, node: u32) -> bool {
+        self.extras
+            .get(&node)
+            .and_then(|owner| self.entities.get(owner))
+            .is_some_and(|&entity| {
+                self.world
+                    .components()
+                    .column::<Body3d>(BODY_COMPONENT)
+                    .is_ok_and(|bodies| {
+                        bodies
+                            .get(entity)
+                            .is_some_and(|body| body.inverse_mass > 0.0)
+                    })
+            })
+    }
+
     /// Give Mesh and Terrain colliders their triangles (world space). A
     /// Mesh Collider on a Rigidbody (convex) collides as its bounds' box.
     pub fn set_collider_meshes(&mut self, meshes: BTreeMap<u32, ColliderMesh>) -> Result<()> {
@@ -338,7 +390,7 @@ impl GameSetup<'_> {
             body.collision = spec.collision;
             spec.physics.validate()?;
             spec.physics.apply(&mut body);
-            if body.inverse_mass == 0.0 {
+            if body.inverse_mass == 0.0 && !self.on_rigidbody(node) {
                 // Static: the triangles themselves.
                 axiom_physics::shapes::initialize(self.world)?;
                 let relative = mesh
@@ -450,7 +502,7 @@ impl GameSetup<'_> {
                 "scripts require an unused portable scene runtime".into(),
             ));
         }
-        *self.behaviors = Some(Behaviors::new(self.scene, sources)?);
+        *self.behaviors = Some(Behaviors::new(self.scene, sources, self.extras)?);
         Ok(())
     }
 
@@ -858,6 +910,7 @@ impl Game {
                 render_proxy: false,
                 body_offset: frame.0,
                 body_rotation: frame.1,
+                extra_of: None,
             });
         }
         let index: BTreeMap<u32, usize> = objects
@@ -891,6 +944,7 @@ impl Game {
         let mut constraint_components = None;
         let mut body_frames = BTreeMap::new();
         let mut created_bodies = BTreeSet::new();
+        let mut extras = BTreeMap::new();
         let mut physics = None;
         let mut media = None;
         configure(&mut GameSetup {
@@ -914,13 +968,26 @@ impl Game {
             pending_meshes: &mut pending_meshes,
             body_frames: &mut body_frames,
             created_bodies: &mut created_bodies,
+            extras: &mut extras,
             physics: &mut physics,
             media: &mut media,
         })?;
         // Mesh colliders whose triangles were not given (rule checks without
         // assets) stay without a body.
         drop(pending_meshes);
+        for (node, owner) in &extras {
+            let (part, body) = (entities[node], entities[owner]);
+            if world
+                .components()
+                .column::<Body3d>(BODY_COMPONENT)?
+                .get(part)
+                .is_some()
+            {
+                axiom_physics::parts::attach(&mut world, part, body)?;
+            }
+        }
         for object in &mut objects {
+            object.extra_of = extras.get(&object.node).copied();
             if let Some(&(offset, rotation)) = body_frames.get(&object.node) {
                 // Frames of bodies made during setup start unrotated.
                 let q0 = world
@@ -1669,6 +1736,7 @@ impl Game {
         let nodes: Vec<ui::UiNode> = self
             .objects
             .iter()
+            .filter(|object| object.extra_of.is_none())
             .map(|object| ui::UiNode {
                 node: object.node,
                 parent: object.parent.map(|parent| self.objects[parent].node),
@@ -1833,7 +1901,7 @@ impl Game {
         let node_of: BTreeMap<u32, u32> = self
             .objects
             .iter()
-            .map(|object| (object.entity, object.node))
+            .map(|object| (object.entity, object.extra_of.unwrap_or(object.node)))
             .collect();
         let world = &self.world;
         let raycast = |origin: Vec3, direction: Vec3, distance: f32, layers: u32| {
@@ -2056,6 +2124,7 @@ impl Game {
                         if let Some(&entity) = self.entities.get(&target) {
                             if self.world.get(entity).is_ok() {
                                 self.world.despawn(entity)?;
+                                despawn_extras(&mut self.world, &self.objects, target)?;
                             }
                         }
                     }
@@ -2188,12 +2257,22 @@ impl Game {
             return Ok(());
         }
         let worlds = self.world_matrices();
+        let bodies = self.world.components().column::<Body3d>(BODY_COMPONENT)?;
+        let moving = |entity: u32| {
+            bodies
+                .get(entity)
+                .is_some_and(|body| body.inverse_mass > 0.0)
+        };
         let targets: Vec<(u32, Vec3)> = self
             .objects
             .iter()
             .filter(|object| !self.self_driven.contains(&object.entity))
             .filter_map(|object| {
                 let parent = object.parent?;
+                // Parts of a Rigidbody move with it inside the step.
+                if object.extra_of.is_some() && moving(self.objects[parent].entity) {
+                    return None;
+                }
                 let position =
                     (worlds[parent] * object.local).w_axis.truncate() + object.body_offset;
                 Some((object.entity, position))
@@ -2290,7 +2369,10 @@ impl Game {
         let hidden = self.timeline_hidden();
         let authored = self.objects.iter().zip(worlds).enumerate().filter_map(
             move |(index, (object, matrix))| {
-                if self.world.get(object.entity).is_err() || hidden.contains(&index) {
+                if self.world.get(object.entity).is_err()
+                    || hidden.contains(&index)
+                    || object.extra_of.is_some()
+                {
                     return None;
                 }
                 let body = bodies.get(object.entity);

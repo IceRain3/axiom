@@ -188,20 +188,17 @@ fn add_items(object: &Value) -> Vec<MenuItem> {
     // Colliders, Rigidbody and the other physics components come from
     // their own plugins (group "Физика").
     items.extend(script_items(object));
-    if object["audio"].is_null() {
-        items.push(
-            MenuItem::new("Audio Source", &format!("add/{id}/audio"), false)
-                .group("Аудио")
-                .icon("speaker"),
-        );
-    }
-    if object["particles"].is_null() {
-        items.push(
-            MenuItem::new("Particle System", &format!("add/{id}/particles"), false)
-                .group("Эффекты")
-                .icon("particles"),
-        );
-    }
+    // An object may have several of these (each its own section).
+    items.push(
+        MenuItem::new("Audio Source", &format!("add/{id}/audio"), false)
+            .group("Аудио")
+            .icon("speaker"),
+    );
+    items.push(
+        MenuItem::new("Particle System", &format!("add/{id}/particles"), false)
+            .group("Эффекты")
+            .icon("particles"),
+    );
     if object["animator"].is_null() {
         items.push(
             MenuItem::new("Animator", &format!("add/{id}/animator"), false)

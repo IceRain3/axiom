@@ -1,8 +1,9 @@
 //! Read-only spatial queries on the current native collider column.
+use crate::parts::Owners;
 use crate::shapes::{self, Shapes};
 use crate::{ccd, Body3d, ColliderShape, BODY_COMPONENT, MAX_POSITION};
 use axiom_core::{Error, PluginContext, Result, Services};
-use axiom_runtime::World;
+use axiom_runtime::{Column, World};
 use glam::{DVec3, Vec3};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -40,13 +41,15 @@ impl Default for Filter {
 }
 
 impl Filter {
-    fn accepts(self, id: u32, body: &Body3d) -> bool {
+    /// Parts of a body are left out with it and are dynamic like it.
+    fn accepts(self, id: u32, body: &Body3d, bodies: &Column<Body3d>, owners: &Owners) -> bool {
         self.exclude != Some(id)
+            && self.exclude != Some(owners.owner(id))
             && self.layers & body.collision.layers != 0
             && match self.kind {
                 BodyKind::All => true,
-                BodyKind::Static => body.inverse_mass == 0.0,
-                BodyKind::Dynamic => body.inverse_mass > 0.0,
+                BodyKind::Static => !owners.dynamic(id, body, bodies),
+                BodyKind::Dynamic => owners.dynamic(id, body, bodies),
             }
     }
 }
@@ -298,9 +301,10 @@ fn cast(
 ) -> Result<Option<Hit>> {
     let bodies = world.components().column::<Body3d>(BODY_COMPONENT)?;
     let shapes = Shapes::from_components(world.components());
+    let owners = Owners::of(world.components());
     let mut best: Option<Hit> = None;
     for (id, body) in bodies.iter() {
-        if !filter.accepts(id, body) {
+        if !filter.accepts(id, body, bodies, &owners) {
             continue;
         }
         let initial_overlap = overlaps(origin, radius, body, &shapes);
@@ -394,10 +398,13 @@ pub fn overlap_sphere(world: &World, query: SphereOverlap) -> Result<Overlap> {
     }
     let bodies = world.components().column::<Body3d>(BODY_COMPONENT)?;
     let shapes = Shapes::from_components(world.components());
+    let owners = Owners::of(world.components());
     let mut total = 0;
     let mut ids = BinaryHeap::with_capacity(query.limit);
     for (id, body) in bodies.iter() {
-        if query.filter.accepts(id, body) && overlaps(origin, radius, body, &shapes) {
+        if query.filter.accepts(id, body, bodies, &owners)
+            && overlaps(origin, radius, body, &shapes)
+        {
             total += 1;
             if ids.len() < query.limit {
                 ids.push(id);

@@ -207,7 +207,8 @@ impl Project {
                 effects: self
                     .audio_effects
                     .components
-                    .get(&node)
+                    // The object's filters apply to each of its sources.
+                    .get(&self.owner_of(node))
                     .map(crate::AudioEffectSettings::effects)
                     .unwrap_or_default(),
             })

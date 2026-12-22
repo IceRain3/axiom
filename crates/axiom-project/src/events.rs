@@ -260,9 +260,7 @@ impl Project {
 
     /// The scene's objects for UI layout, in hierarchy order.
     pub fn ui_nodes(&self) -> Vec<crate::UiNode> {
-        self.scene
-            .nodes
-            .iter()
+        self.objects()
             .map(|node| crate::UiNode {
                 node: node.id,
                 parent: node.parent,

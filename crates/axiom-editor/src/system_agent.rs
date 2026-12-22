@@ -678,7 +678,7 @@ fn scene_summary(session: &ProjectSession) -> String {
         },
         session.selection(),
     );
-    for node in project.scene.nodes.iter().take(MAX_SUMMARY_NODES) {
+    for node in project.objects().take(MAX_SUMMARY_NODES) {
         let mut parts = Vec::new();
         if let Some(asset) = &node.asset {
             parts.push(format!("mesh {asset}"));
@@ -714,10 +714,11 @@ fn scene_summary(session: &ProjectSession) -> String {
             parts.join(", ")
         ));
     }
-    if project.scene.nodes.len() > MAX_SUMMARY_NODES {
+    let count = project.objects().count();
+    if count > MAX_SUMMARY_NODES {
         text.push_str(&format!(
             "… {} more (project_session.nodes lists all)\n",
-            project.scene.nodes.len() - MAX_SUMMARY_NODES
+            count - MAX_SUMMARY_NODES
         ));
     }
     text
