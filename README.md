@@ -76,7 +76,7 @@ Each line is a request such as `{"id":1,"method":"call","command":"project_sessi
 
 ## Wiki
 
-How the code works and how to make games with it, in Russian: [the wiki](https://github.com/IceRain3/axiom/wiki). Its pages are in [`wiki/`](wiki/) and published from `main`; edit them there. Tests run every script example, check the `ctx` reference against the engine and compare the component and command pages with the editor (`AXIOM_WRITE_WIKI=1 AXIOM_TEST_PLUGINS=$PWD/plugins cargo test -p axiom-editor --features desktop --lib wiki_` rewrites those).
+How the code works and how to make games with it, in Russian and English: [the wiki](https://github.com/IceRain3/axiom/wiki). Its pages are in [`wiki/`](wiki/) and published from `main`; edit them there. The same pages are in `wiki/ru` and `wiki/en`. Tests run every script example, check the `ctx` reference against the engine and compare the component and command pages with the editor (`AXIOM_WRITE_WIKI=1 AXIOM_TEST_PLUGINS=$PWD/plugins cargo test -p axiom-editor --features desktop --lib wiki_` rewrites those).
 
 ## Development
 

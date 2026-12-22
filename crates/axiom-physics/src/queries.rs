@@ -28,6 +28,8 @@ pub struct Filter {
     pub exclude: Option<u32>,
     /// Query membership mask; independent of physical response masks.
     pub layers: u32,
+    /// Leave trigger zones out.
+    pub solid_only: bool,
 }
 
 impl Default for Filter {
@@ -36,6 +38,7 @@ impl Default for Filter {
             kind: BodyKind::All,
             exclude: None,
             layers: u32::MAX,
+            solid_only: false,
         }
     }
 }
@@ -46,6 +49,7 @@ impl Filter {
         self.exclude != Some(id)
             && self.exclude != Some(owners.owner(id))
             && self.layers & body.collision.layers != 0
+            && !(self.solid_only && body.trigger)
             && match self.kind {
                 BodyKind::All => true,
                 BodyKind::Static => !owners.dynamic(id, body, bodies),
@@ -299,10 +303,35 @@ fn cast(
     radius: f64,
     filter: Filter,
 ) -> Result<Option<Hit>> {
+    let mut best: Option<Hit> = None;
+    cast_each(world, origin, dir, distance, radius, filter, |hit| {
+        if best.as_ref().is_none_or(|old| nearer(&hit, old)) {
+            best = Some(hit);
+        }
+    })?;
+    Ok(best)
+}
+
+fn nearer(a: &Hit, b: &Hit) -> bool {
+    a.distance
+        .total_cmp(&b.distance)
+        .then(a.id.cmp(&b.id))
+        .is_lt()
+}
+
+/// Visit every collider a ray (radius 0) or moving sphere hits.
+fn cast_each(
+    world: &World,
+    origin: DVec3,
+    dir: DVec3,
+    distance: f32,
+    radius: f64,
+    filter: Filter,
+    mut visit: impl FnMut(Hit),
+) -> Result<()> {
     let bodies = world.components().column::<Body3d>(BODY_COMPONENT)?;
     let shapes = Shapes::from_components(world.components());
     let owners = Owners::of(world.components());
-    let mut best: Option<Hit> = None;
     for (id, body) in bodies.iter() {
         if !filter.accepts(id, body, bodies, &owners) {
             continue;
@@ -352,20 +381,35 @@ fn cast(
         if t > f64::from(distance) {
             continue;
         }
-        if best
-            .as_ref()
-            .is_none_or(|hit| t.total_cmp(&hit.distance).then(id.cmp(&hit.id)).is_lt())
-        {
-            best = Some(Hit {
-                id,
-                distance: t,
-                position: (origin + dir * t).to_array(),
-                normal: normal.to_array(),
-                initial_overlap,
-            });
-        }
+        visit(Hit {
+            id,
+            distance: t,
+            position: (origin + dir * t).to_array(),
+            normal: normal.to_array(),
+            initial_overlap,
+        });
     }
-    Ok(best)
+    Ok(())
+}
+
+/// Every collider a ray hits, nearest first (at most
+/// [`MAX_OVERLAP_RESULTS`]).
+pub fn raycast_all(world: &World, query: Ray) -> Result<Vec<Hit>> {
+    let origin = position(query.origin)?;
+    let dir = direction(query.direction, query.distance)?;
+    let mut hits = Vec::new();
+    cast_each(
+        world,
+        origin,
+        dir,
+        query.distance,
+        0.0,
+        query.filter,
+        |hit| hits.push(hit),
+    )?;
+    hits.sort_by(|a, b| a.distance.total_cmp(&b.distance).then(a.id.cmp(&b.id)));
+    hits.truncate(MAX_OVERLAP_RESULTS);
+    Ok(hits)
 }
 
 /// Closest hit against either collider type, without stepping the world.

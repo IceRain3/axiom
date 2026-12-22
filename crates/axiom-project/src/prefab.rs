@@ -361,6 +361,10 @@ impl Project {
         }
         rekey(&mut self.surfaces.assignments, from, to);
         rekey(&mut self.prefabs, from, to);
+        rekey(&mut self.tags, from, to);
+        if self.inactive.remove(&from) {
+            self.inactive.insert(to);
+        }
         if let Some(rules) = &mut self.rules {
             for body in &mut rules.bodies {
                 if body.node == from {

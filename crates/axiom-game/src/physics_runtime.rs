@@ -604,12 +604,21 @@ impl PhysicsRuntime {
 
     pub fn reset(&mut self) {
         self.requests.clear();
-        for controller in &mut self.controllers {
+        self.restart_where(|_| true);
+        for (cloth, pose) in self.cloths.iter_mut().zip(&self.cloth_rest) {
+            cloth.reset(*pose);
+        }
+    }
+
+    /// Controllers and wheels of the objects `filter` accepts stand still
+    /// again.
+    pub fn restart_where(&mut self, filter: impl Fn(u32) -> bool) {
+        for controller in self.controllers.iter_mut().filter(|c| filter(c.node)) {
             controller.vertical = 0.0;
             controller.grounded = false;
             controller.velocity = Vec3::ZERO;
         }
-        for wheel in &mut self.wheels {
+        for wheel in self.wheels.iter_mut().filter(|wheel| filter(wheel.node)) {
             wheel.motor_torque = 0.0;
             wheel.brake_torque = 0.0;
             wheel.steer_angle = 0.0;
@@ -617,9 +626,6 @@ impl PhysicsRuntime {
             wheel.angular_speed = 0.0;
             wheel.compression = 0.0;
             wheel.grounded = false;
-        }
-        for (cloth, pose) in self.cloths.iter_mut().zip(&self.cloth_rest) {
-            cloth.reset(*pose);
         }
     }
 
@@ -709,6 +715,9 @@ impl PhysicsRuntime {
         self.step_wheels(world, dt, worlds)?;
         // Character controllers.
         for controller in &mut self.controllers {
+            if world.get(controller.entity).is_err() {
+                continue;
+            }
             let (delta, simple) = moves.remove(&controller.node).unwrap_or_default();
             let mut displacement = delta;
             if let Some(speed) = simple {
@@ -924,7 +933,7 @@ impl PhysicsRuntime {
 }
 
 /// Add an angular impulse to a body that can turn.
-fn turn(body: &mut Body3d, impulse: Vec3) {
+pub(crate) fn turn(body: &mut Body3d, impulse: Vec3) {
     let change = body.inverse_inertia_vector(impulse);
     if let Some(angular) = &mut body.angular {
         angular.velocity = (Vec3::from_array(angular.velocity) + change)

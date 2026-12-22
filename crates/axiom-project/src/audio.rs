@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 
 /// Sources a scene can have (the mixer's voice budget).
-pub const MAX_AUDIO_SOURCES: usize = 32;
+pub const MAX_AUDIO_SOURCES: usize = 1024;
 /// Clip files a source may reference.
 pub const AUDIO_EXTENSIONS: [&str; 4] = ["wav", "ogg", "mp3", "flac"];
 

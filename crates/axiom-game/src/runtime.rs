@@ -263,6 +263,9 @@ impl GameRuntime {
     }
 
     pub fn clear_controls(&mut self) {
+        if let Some(game) = self.app.engine_mut().services_mut().get_mut::<Game>() {
+            game.clear_keys();
+        }
         self.input_mut().clear_controls();
     }
 
@@ -270,6 +273,41 @@ impl GameRuntime {
     pub fn set_pointer(&mut self, pointer: crate::events::PointerInput) {
         if let Some(game) = self.app.engine_mut().services_mut().get_mut::<Game>() {
             game.set_pointer(pointer);
+        }
+    }
+
+    /// A keyboard key for scripts (see [`Game::set_key`]).
+    pub fn set_key(&mut self, name: &str, down: bool) {
+        if let Some(game) = self.app.engine_mut().services_mut().get_mut::<Game>() {
+            game.set_key(name, down);
+        }
+    }
+
+    /// Release every key (the game view lost the focus).
+    pub fn release_keys(&mut self) {
+        if let Some(game) = self.app.engine_mut().services_mut().get_mut::<Game>() {
+            game.clear_keys();
+        }
+    }
+
+    /// Values scripts saved in earlier runs.
+    pub fn set_saves(&mut self, saves: std::collections::BTreeMap<String, serde_json::Value>) {
+        if let Some(game) = self.app.engine_mut().services_mut().get_mut::<Game>() {
+            game.set_saves(saves);
+        }
+    }
+
+    /// Another start for `random()` (see [`Game::set_random_seed`]).
+    pub fn set_random_seed(&mut self, seed: u64) {
+        if let Some(game) = self.app.engine_mut().services_mut().get_mut::<Game>() {
+            game.set_random_seed(seed);
+        }
+    }
+
+    /// `ctx.globals` and saves of the scene before.
+    pub fn restore_script_memory(&mut self, memory: crate::behaviors::ScriptMemory) {
+        if let Some(game) = self.app.engine_mut().services_mut().get_mut::<Game>() {
+            game.restore_script_memory(memory);
         }
     }
 

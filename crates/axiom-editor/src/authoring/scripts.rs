@@ -9,7 +9,23 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 /// A new script (Unity's NewBehaviourScript): a public field and the
 /// usual lifecycle functions. Every function gets ctx and returns it.
-pub(crate) const TEMPLATE: &str = "// AXIOM script. Each function gets ctx and returns it.\n// Fields from fn fields() are set per object in the Inspector.\nfn fields() {\n    #{\n        speed: 45.0,\n    }\n}\n\n// Once, before the first update.\nfn start(ctx) {\n    ctx\n}\n\n// Every tick.\nfn update(ctx) {\n    ctx.yaw += ctx.fields.speed * ctx.dt;\n    ctx\n}\n";
+pub(crate) const TEMPLATE: &str = "// AXIOM script. ctx is this object and everything around it.
+// Fields from fn fields() are set per object in the Inspector.
+fn fields() {
+    #{
+        speed: 45.0,
+    }
+}
+
+// Once, before the first update.
+fn start(ctx) {
+}
+
+// Every tick, 60 times a second.
+fn update(ctx) {
+    ctx.yaw += ctx.fields.speed * ctx.dt;
+}
+";
 
 fn io(error: std::io::Error) -> Error {
     Error(error.to_string())

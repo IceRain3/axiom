@@ -1,0 +1,194 @@
+**Русский** · [[English|ctx-Reference]]
+
+Всё, что скрипт может прочитать (**Ч**) и поменять (**М**). Если у объекта нет нужного компонента, поле равно `()`.
+
+Поля и функции из разделов **«Любой объект»** есть и у `ctx`, и у номера другого объекта: `ctx.position`, `enemy.position`. Остальные — только у `ctx`.
+
+## Любой объект: место
+
+| Поле | | Что это |
+| --- | --- | --- |
+| `ctx.x`, `ctx.y`, `ctx.z`, `ctx.position` | ЧМ | положение в мире, до 100 000 в каждую сторону |
+| `ctx.yaw` | ЧМ | поворот вокруг Y в градусах от того, что стоит в сцене |
+| `ctx.rotation`, `ctx.orientation` | ЧМ | углы в градусах; кватернион |
+| `ctx.scale` | ЧМ | размер, `vec3` или число; коллайдер растёт вместе с объектом |
+| `ctx.local_position`, `ctx.local_rotation`, `ctx.local_scale` | ЧМ | то же относительно родителя |
+| `ctx.forward` | ЧМ | куда смотрит |
+| `ctx.right`, `ctx.up` | Ч | вправо и вверх от него |
+
+| Функция | Что делает |
+| --- | --- |
+| `translate(v)`, `translate_local(v)` | сдвинуть по осям мира; по своим |
+| `rotate(углы)`, `rotate_around(точка, ось, градусы)` | повернуть |
+| `look_at(кто или точка)` | повернуться к |
+| `distance_to(кто или точка)`, `direction_to(…)` | расстояние и направление |
+| `to_world(точка)`, `to_local(точка)`, `direction_to_world(v)`, `direction_to_local(v)` | перевод координат |
+
+## Любой объект: кто он
+
+| Поле | | Что это |
+| --- | --- | --- |
+| `ctx.id` | Ч | номер |
+| `ctx.name`, `ctx.tag` | ЧМ | имя и тег |
+| `ctx.active` | ЧМ | включён ли сам |
+| `ctx.in_game` | Ч | в игре ли сейчас: включён сам и все родители |
+| `ctx.parent` | ЧМ | номер родителя или `-1` |
+| `ctx.root`, `ctx.children` | Ч | самый верхний родитель; список детей |
+
+| Функция | Что делает |
+| --- | --- |
+| `child("Имя")`, `is_child_of(id)` | ребёнок на любой глубине или `-1`; внутри ли |
+| `set_active(true)` | включить или выключить прямо сейчас |
+| `destroy()`, `destroy(секунды)` | уничтожить |
+| `component("Скрипт")`, `has_script("Скрипт")` | данные скрипта или `()`; есть ли он |
+| `invoke("функция", значение)` | вызвать сейчас и получить ответ |
+| `send("функция", значение)` | послать сообщение |
+
+## Любой объект: вид, звук, частицы
+
+| Поле | | Что это |
+| --- | --- | --- |
+| `ctx.visible` | ЧМ | рисуется ли |
+| `ctx.color` | ЧМ | цвет поверх материала |
+| `ctx.light_on`, `ctx.light_color`, `ctx.light_intensity`, `ctx.light_range`, `ctx.light_angle` | ЧМ | свет |
+| `ctx.fov`, `ctx.background` | ЧМ | камера: угол обзора; цвет фона, `()` — небо |
+| `ctx.volume`, `ctx.pitch` | ЧМ | источник звука: громкость 0…1, высота 0.1…3 |
+
+Просьбы можно писать функцией `other.play_sound()` или полем `ctx.play_sound = true`:
+
+| Просьба | Что делает |
+| --- | --- |
+| `ctx.play_sound`, `ctx.stop_sound` | источник звука |
+| `play_one_shot()`, `play_one_shot(громкость)` | тот же звук ещё раз, поверх играющего |
+| `ctx.play_particles`, `ctx.stop_particles`, `ctx.emit_particles` | частицы; последней — сколько, до 2000 |
+| `ctx.play_animation`, `ctx.stop_animation` | клип аниматора: `play_animation("Run")` |
+| `ctx.play_video`, `ctx.pause_video`, `ctx.stop_video` | видеоплеер |
+| `ctx.play_timeline`, `ctx.pause_timeline`, `ctx.stop_timeline` | таймлайн |
+
+Только читаются: `ctx.video_time`, `ctx.video_length`, `ctx.video_playing`, `ctx.timeline_time`, `ctx.timeline_length`, `ctx.timeline_playing`. Метка на дорожке «Сигнал» вызывает `on_signal(ctx, name)`.
+
+## Любой объект: физика
+
+| Поле | | Что это |
+| --- | --- | --- |
+| `ctx.has_body`, `ctx.dynamic` | Ч | есть ли коллайдер; есть ли «Физическое тело» |
+| `ctx.vx`, `ctx.vy`, `ctx.vz`, `ctx.velocity` | ЧМ | скорость, м/с |
+| `ctx.angular_velocity` | ЧМ | вращение, градусов в секунду |
+| `ctx.kinematic`, `ctx.trigger`, `ctx.freeze_rotation` | ЧМ | заморожено; триггер; не вращается |
+| `ctx.mass`, `ctx.gravity_scale`, `ctx.damping`, `ctx.angular_damping` | ЧМ | масса, гравитация, торможение |
+| `ctx.friction`, `ctx.bounciness` | ЧМ | трение и упругость, 0…1 |
+| `ctx.layers` | ЧМ | слои коллайдера, число-маска |
+| `ctx.is_grounded`, `ctx.controller_velocity` | Ч | контроллер персонажа |
+| `ctx.motor_torque`, `ctx.brake_torque`, `ctx.steer_angle` | ЧМ | машина: мотор, тормоз, руль |
+| `ctx.rpm`, `ctx.wheel_grounded` | Ч | колесо |
+
+Функции: `add_force(v)`, `add_force(v, режим)`, `add_impulse(v)`, `add_impulse_at(v, точка)`, `add_torque(v)`, `add_explosion(сила, центр, радиус)`, `move_by(v)` — сдвинуть контроллер персонажа. Подробно: [[Физика в скриптах|Физика-в-скриптах]].
+
+## Любой объект: поиск пути
+
+| Поле | | Что это |
+| --- | --- | --- |
+| `ctx.destination` | ЧМ | куда идти: точка, номер объекта или `()` |
+| `ctx.remaining_distance`, `ctx.has_path` | Ч | сколько осталось; идёт ли |
+| `ctx.on_navmesh`, `ctx.on_link`, `ctx.agent_speed` | Ч | на полу ли; на переходе ли; скорость |
+
+Функции: `go_to(куда)`, `stop()`.
+
+## Любой объект: интерфейс
+
+| Поле | | Что это |
+| --- | --- | --- |
+| `ctx.text` | ЧМ | текст компонента «Текст» |
+| `ctx.value` | ЧМ | значение флажка, ползунка, полосы прокрутки, выпадающего списка, поля ввода |
+| `ctx.ui_text`, `ctx.ui_show`, `ctx.ui_value` | М | документ интерфейса: `#{score: "10"}`, `#{menu: false}`, `#{health: 50}` |
+
+## Скрипт и время
+
+| Поле | | Что это |
+| --- | --- | --- |
+| `ctx.fields` | ЧМ | [[поля из инспектора|Поля-в-инспекторе]] |
+| `ctx.state` | ЧМ | память этого компонента |
+| `ctx.globals` | ЧМ | общая память всех скриптов; `ctx.globals.status` видно в заголовке окна |
+| `ctx.enabled`, `ctx.slot` | ЧМ, Ч | включён ли скрипт; который по счёту на объекте |
+| `ctx.dt`, `ctx.time` | Ч | секунд за такт и с начала игры |
+| `ctx.time_scale` | ЧМ | скорость игры: 0.5 вдвое медленнее, 0 пауза |
+| `ctx.real_time`, `ctx.frame` | Ч | секунды и такты, которые идут и на паузе |
+
+| Функция | Что делает |
+| --- | --- |
+| `ctx.after(секунды, "функция")`, `ctx.every(секунды, "функция")` | позвать позже; звать снова и снова. Третьим можно дать значение |
+| `ctx.run("функция")` | выполнять по шагам |
+| `ctx.cancel("функция")`, `ctx.cancel_all()`, `ctx.is_waiting("функция")` | отменить; ждёт ли |
+| `print(x)`, `warn(x)`, `error(x)`, `debug(x)` | написать в консоль |
+| `ctx.draw_line(a, b)`, `ctx.draw_ray(a, v)` | линия для проверки; ещё можно дать цвет и секунды |
+
+## Другие объекты
+
+| Функция | Ответ |
+| --- | --- |
+| `ctx.find("Имя")`, `ctx.find_all("Имя")` | номер или `-1`; список |
+| `ctx.find_tag("тег")`, `ctx.find_all_tag("тег")` | по тегу |
+| `ctx.find_script("Скрипт")`, `ctx.find_all_scripts("Скрипт")` | у кого есть скрипт |
+| `ctx.exists(id)` | не уничтожен ли |
+| `ctx.instantiate(префаб, точка, поворот, родитель)` | номер нового объекта или `-1` |
+| `ctx.prefabs_left(префаб)` | сколько ещё можно создать |
+| `ctx.broadcast("функция", значение)` | вызвать у всех |
+
+Подробно: [[Объекты из скрипта|Объекты-из-скрипта]], [[Скрипты вместе|Скрипты-вместе]]. Старый способ `ctx.nodes` и `position_of(ctx.nodes, id)` тоже работает.
+
+## Касания и лучи
+
+| Поле | | Что это |
+| --- | --- | --- |
+| `ctx.touching`, `ctx.entered`, `ctx.exited` | Ч | кого касается; кого начал и перестал касаться |
+| `ctx.contact` | Ч | внутри `on_…enter`: `#{id, point, normal, depth, velocity}` или `()` |
+| `ctx.move`, `ctx.simple_move` | М | контроллер персонажа: сдвиг за такт; скорость |
+| `ctx.add_force`, `ctx.add_torque` | М | сила на этот такт, как функции выше |
+
+Функции: `ctx.contact_with(id)`, `ctx.raycast(…)`, `ctx.raycast_all(…)`, `ctx.sphere_cast(…)`, `ctx.overlap_sphere(…)`, `ctx.can_see(id)`.
+
+## Ввод
+
+| Поле | | Что это |
+| --- | --- | --- |
+| `ctx.input_x`, `ctx.input_z` | Ч | движение, от −1 до 1 |
+| `ctx.input`, `ctx.pressed`, `ctx.released` | Ч | действия: `ctx.pressed.fire` |
+| `ctx.mouse`, `ctx.mouse_x`, `ctx.mouse_y` | Ч | мышь в пикселях от левого верхнего угла |
+| `ctx.mouse_dx`, `ctx.mouse_dy`, `ctx.scroll` | Ч | движение мыши и колесо за такт |
+| `ctx.cursor_visible`, `ctx.cursor_locked` | ЧМ | виден ли курсор; заперт ли в окне |
+| `ctx.player`, `ctx.joined`, `ctx.device` | Ч | игрок этого объекта и его устройство |
+| `ctx.join_player` | М | добавить игрока: 0 клавиатура, 1–4 геймпады |
+| `ctx.hovered`, `ctx.selected` | Ч | объект под курсором; выбранный |
+| `ctx.select` | М | выбрать объект; `-1` снимает выбор |
+| `ctx.screen`, `ctx.rect` | Ч | размер экрана; место элемента интерфейса `[x, y, ширина, высота]` |
+
+Функции: `ctx.key(имя)`, `ctx.key_down(имя)`, `ctx.key_up(имя)`, `ctx.mouse_button(n)`, `ctx.mouse_down(n)`, `ctx.mouse_up(n)`, `ctx.mouse_hit()`, `ctx.mouse_ray()`, `ctx.screen_ray(x, y)`, `ctx.to_screen(точка)`. Подробно: [[События и ввод|События-и-ввод]].
+
+## Игра целиком
+
+| | Что делает |
+| --- | --- |
+| `ctx.load_scene("Scenes/Level2")` | перейти на другую сцену проекта |
+| `ctx.save("имя", значение)`, `ctx.load("имя", запасное)` | записать на диск и прочитать |
+| `ctx.has_save("имя")`, `ctx.delete_save("имя")`, `ctx.delete_all_saves()` | есть ли; удалить |
+| `ctx.quit()` | закончить игру |
+| `ctx.destroy` | М: `true` уничтожает объект скрипта |
+
+## Без ctx
+
+`vec3`, `color`, `hsv`, `euler`, `angle_axis`, `look_rotation`, `lerp`, `slerp`, `inverse_lerp`, `remap`, `clamp`, `clamp01`, `move_towards`, `smooth_damp`, `smoothstep`, `delta_angle`, `lerp_angle`, `move_towards_angle`, `repeat`, `ping_pong`, `noise`, `distance`, `dot`, `cross`, `normalize`, `angle`, `reflect`, `project`, `project_on_plane`, `clamp_length`, `random`, `random_int`, `random_of`, `random_direction`, `random_in_sphere`, `random_in_circle`, `random_seed`: [[Векторы и математика|Векторы-и-математика]].
+
+Списки: `len`, `push`, `pop`, `remove`, `contains`, `sort`, `map`, `filter`. Карты: `keys`, `values`, `contains`, `remove`. Текст: `len`, `to_upper`, `split`, `contains`, `replace`. Вектор в список: `to_array`.
+
+## Пределы
+
+| Что | Сколько |
+| --- | --- |
+| Скриптов на объекте / в сцене | 32 / 8192 |
+| Размер файла скрипта | 256 КБ |
+| Операций за один вызов функции | 200 000 |
+| Функций в одном файле | 256 |
+| Записей в `ctx.state` / значений в них | 256 / 16 384 |
+| Таймеров / сообщений в очереди | 4096 / 4096 |
+| Экземпляров одного префаба | 2000 |
+| Сохранённых значений / размер одного | 1024 / 64 КБ |

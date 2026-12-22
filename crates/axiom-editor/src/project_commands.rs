@@ -46,6 +46,7 @@ pub fn nodes(session: &ProjectSession) -> Value {
                 "particles": project.particles.components.contains_key(&node.id),
                 "animator": project.animators.components.contains_key(&node.id),
                 "prefab": project.prefabs.get(&node.id),
+                "inactive": project.inactive.contains(&node.id),
                 "asset": node.asset,
             })
         })
@@ -81,7 +82,7 @@ fn selection_of(session: &ProjectSession, id: u32) -> Vec<u32> {
     }
 }
 
-/// The project's scripts for Add Component › Скрипты: path, how many
+/// The project's scripts for Add Component › Scripts: path, how many
 /// objects use each, whether it is starred and its place among the last
 /// ones added (at most 500).
 fn script_files(session: &ProjectSession) -> Vec<Value> {
@@ -139,6 +140,8 @@ pub fn object(session: &ProjectSession, id: u32) -> Result<Value> {
         "revision": session.revision(),
         "id": id,
         "name": node.name,
+        "active": !project.inactive.contains(&id),
+        "tag": project.tags.get(&id),
         "parent": node.parent,
         "asset": node.asset,
         "transform": session.shown_transform(id).unwrap_or(node.transform),
@@ -2722,8 +2725,8 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
         },
     )?;
     for (name, doc) in [
-        ("add_camera", "Give empty objects (default: the selection) a Camera (Add Component › Рендеринг › Camera); the first becomes the main camera if there is none. One undo step."),
-        ("add_light", "Give empty objects (default: the selection) a point Light (Add Component › Рендеринг › Light); edit it with edit_light. One undo step."),
+        ("add_camera", "Give empty objects (default: the selection) a Camera (Add Component › Rendering › Camera); the first becomes the main camera if there is none. One undo step."),
+        ("add_light", "Give empty objects (default: the selection) a point Light (Add Component › Rendering › Light); edit it with edit_light. One undo step."),
     ] {
         context.command(
             name,
@@ -3683,7 +3686,7 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
     )?;
     context.command(
         "set_script_favorite",
-        "Star a script (relative .rhai path) or remove its star: starred scripts come first in Add Component › Скрипты. A preference of this user, not project data.",
+        "Star a script (relative .rhai path) or remove its star: starred scripts come first in Add Component › Scripts. A preference of this user, not project data.",
         json!({"type":"object","properties":{"path":{"type":"string"},"favorite":{"type":"boolean"}},"required":["path","favorite"],"additionalProperties":false}),
         json!({"type":"null"}),
         |services, input| {
@@ -3694,7 +3697,7 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
     )?;
     context.command(
         "set_script_sort",
-        "Sort Add Component › Скрипты by folder or by usage (the most used in the scene first). A preference of this user, not project data.",
+        "Sort Add Component › Scripts by folder or by usage (the most used in the scene first). A preference of this user, not project data.",
         json!({"type":"object","properties":{"sort":{"enum":["folder","usage"]}},"required":["sort"],"additionalProperties":false}),
         json!({"type":"null"}),
         |services, input| {
@@ -4003,6 +4006,40 @@ pub(crate) fn register(context: &mut PluginContext) -> Result<()> {
                 .map(|node| node.transform)
                 .ok_or_else(|| Error(format!("no object {id}")))?;
             session.edit_node(id, name, transform)?;
+            Ok(Value::Null)
+        },
+    )?;
+    context.command(
+        "set_active",
+        "Switch an object on or off at the start (undoable). An object that is off waits outside the game with its children until a script switches it on (other.active = true).",
+        json!({"type":"object","properties":{"id":{"type":"integer"},"active":{"type":"boolean"}},"required":["id","active"],"additionalProperties":false}),
+        json!({"type":"null"}),
+        |services, input| {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Input {
+                id: u32,
+                active: bool,
+            }
+            let Input { id, active } = parse(input)?;
+            session_mut(services)?.set_active(id, active)?;
+            Ok(Value::Null)
+        },
+    )?;
+    context.command(
+        "set_tag",
+        "Give an object a tag scripts find it by (ctx.find_tag), or take it away with an empty one (undoable).",
+        json!({"type":"object","properties":{"id":{"type":"integer"},"tag":{"type":"string","maxLength":64}},"required":["id","tag"],"additionalProperties":false}),
+        json!({"type":"null"}),
+        |services, input| {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Input {
+                id: u32,
+                tag: String,
+            }
+            let Input { id, tag } = parse(input)?;
+            session_mut(services)?.set_tag(id, &tag)?;
             Ok(Value::Null)
         },
     )?;

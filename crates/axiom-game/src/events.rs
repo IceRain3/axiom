@@ -17,7 +17,7 @@ pub const MAX_TRIGGER_ENTRIES: usize = 32;
 /// Raycasters of each kind per scene.
 pub const MAX_RAYCASTERS: usize = 16;
 /// Event Triggers per scene.
-pub const MAX_TRIGGERS: usize = 256;
+pub const MAX_TRIGGERS: usize = 1024;
 /// Events dispatched in one fixed step.
 pub const MAX_EVENTS_PER_STEP: usize = 64;
 
@@ -703,6 +703,9 @@ pub struct PointerInput {
     pub released: [bool; 3],
     /// Wheel lines this frame (positive: away from the user).
     pub scroll: f32,
+    /// Mouse movement this frame in pixels when the host knows it apart
+    /// from the position (a locked cursor); zero: from the position.
+    pub motion: [f32; 2],
     /// The camera showing the game (Graphic Raycasters cast through it).
     pub camera: Option<ViewCamera>,
 }
@@ -1360,14 +1363,21 @@ impl EventRuntime {
 
     /// The pointer's ray through the camera showing the game.
     pub fn pointer_ray(&self) -> Option<(Vec3, Vec3)> {
-        let camera = self.pointer.camera?;
-        let [width, height] = self.pointer.size;
+        self.pointer.ray(self.pointer.position)
+    }
+}
+
+impl PointerInput {
+    /// The ray through a point of the view, from the camera showing it.
+    pub fn ray(&self, position: [f32; 2]) -> Option<(Vec3, Vec3)> {
+        let camera = self.camera?;
+        let [width, height] = self.size;
         if width < 1.0 || height < 1.0 {
             return None;
         }
         let ndc = Vec2::new(
-            self.pointer.position[0] / width * 2.0 - 1.0,
-            1.0 - self.pointer.position[1] / height * 2.0,
+            position[0] / width * 2.0 - 1.0,
+            1.0 - position[1] / height * 2.0,
         );
         let eye = Vec3::from_array(camera.eye);
         let forward = (Vec3::from_array(camera.target) - eye).normalize_or_zero();
@@ -1381,6 +1391,28 @@ impl EventRuntime {
                 width / height,
                 ndc,
             ),
+        ))
+    }
+
+    /// Where a world point is in the view: pixels from the top-left corner
+    /// and the distance in front of the camera (negative: behind it).
+    pub fn project(&self, point: Vec3) -> Option<Vec3> {
+        let camera = self.camera?;
+        let [width, height] = self.size;
+        if width < 1.0 || height < 1.0 {
+            return None;
+        }
+        let eye = Vec3::from_array(camera.eye);
+        let forward = (Vec3::from_array(camera.target) - eye).normalize_or_zero();
+        let right = forward.cross(Vec3::Y).normalize_or_zero();
+        let up = right.cross(forward);
+        let to = point - eye;
+        let depth = to.dot(forward);
+        let scale = (camera.fov_degrees.to_radians() * 0.5).tan() * depth.abs().max(1e-4);
+        Some(Vec3::new(
+            (to.dot(right) / (scale * width / height) + 1.0) * 0.5 * width,
+            (1.0 - to.dot(up) / scale) * 0.5 * height,
+            depth,
         ))
     }
 }

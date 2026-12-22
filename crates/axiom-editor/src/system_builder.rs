@@ -64,15 +64,8 @@ fn start(session: &ProjectSession) -> Result<BuildJob> {
     Ok(BuildJob { result })
 }
 
-/// Copy only the validated asset dependencies; no arbitrary directory copy.
-fn stage(project: &Project, root: &Path, directory: &Path) -> Result<()> {
-    let settings = axiom_project::ProjectSettings::load(root)?;
-    let input = settings.compile_input()?;
-    let mut runtime = project.start_project_game(root, &input)?;
-    runtime.shutdown()?;
-    let root = root.canonicalize().map_err(io)?;
-    let dest = directory.join("assets");
-    std::fs::create_dir(&dest).map_err(io)?;
+/// The files a scene needs, by path in the asset root.
+fn dependencies(project: &Project, root: &Path) -> Result<BTreeSet<PathBuf>> {
     let mut store = AssetStore::default();
     let mut paths = BTreeSet::new();
     for manifest in project.visual.materials.keys() {
@@ -80,7 +73,7 @@ fn stage(project: &Project, root: &Path, directory: &Path) -> Result<()> {
         if Primitive::from_path(path).is_some() {
             continue;
         }
-        let id = store.load(&root, path)?;
+        let id = store.load(root, path)?;
         let asset = store.get(id)?;
         paths.insert(path.to_path_buf());
         paths.insert(PathBuf::from(&asset.material.mesh));
@@ -104,12 +97,35 @@ fn stage(project: &Project, root: &Path, directory: &Path) -> Result<()> {
     for clip in project.audio.clips() {
         paths.insert(PathBuf::from(clip));
     }
-    paths.extend(
-        project
-            .resource_files(&root)?
-            .into_iter()
-            .map(PathBuf::from),
-    );
+    // Prefabs scripts create are loaded again when the game starts.
+    paths.extend(project.pools.iter().map(|pool| PathBuf::from(&pool.path)));
+    paths.extend(project.resource_files(root)?.into_iter().map(PathBuf::from));
+    Ok(paths)
+}
+
+/// Copy only the validated asset dependencies; no arbitrary directory copy.
+fn stage(project: &Project, root: &Path, directory: &Path) -> Result<()> {
+    let settings = axiom_project::ProjectSettings::load(root)?;
+    let input = settings.compile_input()?;
+    let root = root.canonicalize().map_err(io)?;
+    // This scene and those its scripts go on to, each with the prefabs it
+    // creates.
+    let scenes = project.linked_scenes(&root)?;
+    let mut paths = BTreeSet::new();
+    for (name, scene) in std::iter::once(("this scene", project))
+        .chain(scenes.iter().map(|(name, scene)| (name.as_str(), scene)))
+    {
+        let checked = (|| {
+            let playable = scene.for_play(&root)?.project;
+            let mut runtime = playable.start_project_game(&root, &input)?;
+            runtime.shutdown()?;
+            dependencies(&playable, &root)
+        })();
+        paths.extend(checked.map_err(|error| Error(format!("{name}: {error}")))?);
+    }
+    paths.extend(scenes.keys().map(PathBuf::from));
+    let dest = directory.join("assets");
+    std::fs::create_dir(&dest).map_err(io)?;
     for path in paths {
         if path.as_os_str().is_empty()
             || path
@@ -130,9 +146,14 @@ fn stage(project: &Project, root: &Path, directory: &Path) -> Result<()> {
     }
     // The validated settings, rewritten (not copied) into the package.
     settings.save(&dest)?;
-    let mut packaged_runtime = project.start_project_game(&dest, &input)?;
-    packaged_runtime.advance(axiom_game::FIXED_DT)?;
-    packaged_runtime.shutdown()?;
+    for scene in std::iter::once(project).chain(scenes.values()) {
+        let mut packaged = scene
+            .for_play(&dest)?
+            .project
+            .start_project_game(&dest, &input)?;
+        packaged.advance(axiom_game::FIXED_DT)?;
+        packaged.shutdown()?;
+    }
     let validated = project.validate_assets(&dest)?;
     project.save_new(&directory.join("project.ascene"), &validated)
 }

@@ -34,6 +34,9 @@ struct Node {
     /// Prefab file of an instance root.
     #[serde(default)]
     prefab: Option<String>,
+    /// Switched off at the start.
+    #[serde(default)]
+    inactive: bool,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -105,6 +108,28 @@ impl Hierarchy {
             }
             false
         };
+        // Switched off itself or under an object that is.
+        let off: BTreeSet<u32> = snapshot
+            .nodes
+            .iter()
+            .filter(|node| node.inactive)
+            .map(|node| node.id)
+            .collect();
+        let switched_off = |mut id: u32| {
+            for _ in 0..=parents.len() {
+                if off.is_empty() {
+                    return false;
+                }
+                if off.contains(&id) {
+                    return true;
+                }
+                match parents.get(&id).copied().flatten() {
+                    Some(parent) => id = parent,
+                    None => return false,
+                }
+            }
+            false
+        };
         let row_of = |node: &Node, depth: u32| {
             let light = node.light.as_deref().map(|kind| format!("{kind}_light"));
             let icon = match (&light, node.camera) {
@@ -117,6 +142,7 @@ impl Hierarchy {
                 (None, false) => "object",
             };
             let row = TreeRow::new(node.id.to_string(), node.name.clone(), depth).icon(icon);
+            let row = row.dim(switched_off(node.id));
             if in_prefab(node.id) {
                 row.accent()
             } else {

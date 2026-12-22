@@ -260,11 +260,12 @@ impl Project {
 
     /// The scene's objects for UI layout, in hierarchy order.
     pub fn ui_nodes(&self) -> Vec<crate::UiNode> {
+        let inactive = self.inactive_objects();
         self.objects()
             .map(|node| crate::UiNode {
                 node: node.id,
                 parent: node.parent,
-                alive: true,
+                alive: !inactive.contains(&node.id),
             })
             .collect()
     }

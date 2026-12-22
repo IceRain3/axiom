@@ -65,6 +65,27 @@ pub struct ContactEvent {
     pub phase: ContactPhase,
 }
 
+/// Where two colliders touch.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ContactPoint {
+    pub point: [f32; 3],
+    /// Out of `b`, toward `a`.
+    pub normal: [f32; 3],
+    pub depth: f32,
+}
+
+/// Where the colliders of `a` and `b` touch now (None when apart).
+pub fn contact_point(world: &World, a: u32, b: u32) -> Option<ContactPoint> {
+    let bodies = world.components().column::<Body3d>(BODY_COMPONENT).ok()?;
+    let shapes = crate::shapes::Shapes::from_components(world.components());
+    let contact = crate::shapes::contact(bodies.get(a)?, bodies.get(b)?, &shapes, 0.02)?;
+    Some(ContactPoint {
+        point: contact.point.to_array(),
+        normal: (-contact.normal).to_array(),
+        depth: contact.depth,
+    })
+}
+
 pub struct ContactTracker {
     config: ContactConfig,
     order: Vec<(u32, f64, f64)>,

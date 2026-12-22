@@ -937,6 +937,26 @@ impl WidgetRuntime {
         };
     }
 
+    /// Authored values again for the objects `filter` accepts.
+    pub fn restart_where(&mut self, components: &UiComponents, filter: impl Fn(u32) -> bool) {
+        let fresh = Self::new(components);
+        fn restore<T: Clone>(
+            values: &mut BTreeMap<u32, T>,
+            fresh: BTreeMap<u32, T>,
+            filter: &impl Fn(u32) -> bool,
+        ) {
+            values.retain(|id, _| !filter(*id));
+            values.extend(fresh.into_iter().filter(|(id, _)| filter(*id)));
+        }
+        restore(&mut self.toggles, fresh.toggles, &filter);
+        restore(&mut self.sliders, fresh.sliders, &filter);
+        restore(&mut self.scrollbars, fresh.scrollbars, &filter);
+        restore(&mut self.scrolls, fresh.scrolls, &filter);
+        restore(&mut self.dropdowns, fresh.dropdowns, &filter);
+        restore(&mut self.inputs, fresh.inputs, &filter);
+        restore(&mut self.texts, fresh.texts, &filter);
+    }
+
     /// Whether a control on `node` takes this pointer event.
     pub fn handles(components: &UiComponents, node: u32, kind: EventKind) -> bool {
         use EventKind::*;

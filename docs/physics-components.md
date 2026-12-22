@@ -40,7 +40,6 @@ A capsule that only scripts move: `ctx.move = [dx, dy, dz]` (a displacement this
 ```rust
 fn update(ctx) {
     ctx.simple_move = [ctx.input_x * 4.0, 0.0, ctx.input_z * 4.0];
-    ctx
 }
 ```
 
@@ -52,7 +51,6 @@ A ray-cast suspension and tire of the nearest Rigidbody above the wheel's object
 fn update(ctx) {
     ctx.motor_torque = ctx.input_z * 400.0;
     ctx.steer_angle = ctx.input_x * 25.0;
-    ctx
 }
 ```
 

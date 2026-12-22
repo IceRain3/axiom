@@ -83,6 +83,11 @@ pub struct ClipObject {
     /// Joints, controllers, wheels…, keyed by 0 (references keep ids).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub physics: Option<crate::PhysicsComponents>,
+    /// Switched off at the start.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub inactive: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tag: Option<String>,
     /// Prefab file of an instance root.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prefab: Option<String>,
@@ -252,6 +257,8 @@ impl Project {
                 })
                 .filter(|physics| !physics.is_empty()),
                 prefab: self.prefabs.get(&id).cloned(),
+                inactive: self.inactive.contains(&id),
+                tag: self.tags.get(&id).cloned(),
                 script: None,
                 scripts: self.scripts.get(&id).cloned().unwrap_or_default(),
                 collider: self.collider(id).map(|body| ClipCollider {
@@ -284,8 +291,28 @@ impl Project {
             }
         }
         let mut candidate = self.clone();
+        let roots = candidate.paste_objects(clip, target)?;
+        candidate.settle_extras();
+        candidate.validated_scene()?;
+        candidate.surfaces.validate()?;
+        Ok((candidate, roots))
+    }
+
+    /// Add the clip's objects under new ids without validating the result
+    /// (the caller does, after its last change).
+    pub(crate) fn paste_objects(
+        &mut self,
+        clip: &ObjectClip,
+        target: PasteTarget,
+    ) -> Result<Vec<u32>> {
+        let known: BTreeSet<u32> = self.scene.nodes.iter().map(|node| node.id).collect();
+        let candidate = self;
         let mut ids: BTreeMap<u32, u32> = BTreeMap::new();
         let mut roots = Vec::new();
+        // Events, UI and effects by their old ids, to map their references.
+        let mut events = crate::EventComponents::default();
+        let mut ui = crate::UiComponents::default();
+        let mut effects = crate::EffectComponents::default();
         for object in &clip.objects {
             let id = candidate
                 .high_id
@@ -307,9 +334,7 @@ impl Project {
                     roots.push(id);
                     // Beside the original when its parent is still here;
                     // otherwise at the root with the copied world transform.
-                    let beside = object
-                        .source_parent
-                        .filter(|parent| self.scene.nodes.iter().any(|node| node.id == *parent));
+                    let beside = object.source_parent.filter(|parent| known.contains(parent));
                     match (target, beside) {
                         (PasteTarget::Beside, Some(parent)) => (Some(parent), object.transform),
                         (_, _) if object.source_parent.is_none() => (None, object.transform),
@@ -363,11 +388,17 @@ impl Project {
                     candidate.audio_effects.components.insert(id, effects);
                 }
             }
-            if let Some(effects) = &object.effects {
-                candidate.effects.copy_object(effects, 0, id);
+            if let Some(own) = &object.effects {
+                effects.copy_object(own, 0, object.key);
             }
-            if let Some(ui) = &object.ui {
-                candidate.ui.copy_object(ui, 0, id);
+            if let Some(own) = &object.ui {
+                ui.copy_object(own, 0, object.key);
+            }
+            if object.inactive {
+                candidate.inactive.insert(id);
+            }
+            if let Some(tag) = &object.tag {
+                candidate.tags.insert(id, tag.clone());
             }
             if let Some(meshes) = &object.meshes {
                 candidate.meshes.copy_object(meshes, 0, id);
@@ -382,12 +413,8 @@ impl Project {
                 // that leave them out.
                 candidate.players.copy_object(players, 0, id);
             }
-            if let Some(events) = &object.events {
-                // A scene keeps one Event System: a copy leaves it out.
-                candidate.events.copy_object(events, 0, id);
-                if !candidate.cameras.components.contains_key(&id) {
-                    candidate.events.physics_raycasters.remove(&id);
-                }
+            if let Some(own) = &object.events {
+                events.copy_object(own, 0, object.key);
             }
             if let Some(particles) = object.particles {
                 particles.validate()?;
@@ -433,13 +460,38 @@ impl Project {
                 candidate.surfaces.assignments.insert(id, name.clone());
             }
         }
-        // Colliders after all nodes exist.
+        // References between the copied objects point at the copies.
+        let mapped = |old: u32| Some(ids.get(&old).copied().unwrap_or(old));
+        let (events, ui, effects) = (
+            events.rekey(mapped),
+            ui.rekey(mapped),
+            effects.rekey(mapped),
+        );
+        for &id in ids.values() {
+            // A scene keeps one Event System: a copy leaves it out.
+            candidate.events.copy_object(&events, id, id);
+            if !candidate.cameras.components.contains_key(&id) {
+                candidate.events.physics_raycasters.remove(&id);
+            }
+            candidate.ui.copy_object(&ui, id, id);
+            candidate.effects.copy_object(&effects, id, id);
+            for script in candidate.scripts.get_mut(&id).into_iter().flatten() {
+                script.remap_objects(&|old| ids.get(&old).copied());
+            }
+        }
         for object in &clip.objects {
             if let Some(collider) = object.collider.clone() {
                 let id = ids[&object.key];
-                candidate = candidate.stage_collider(
-                    id,
-                    Some(BodySpec {
+                if object.camera.is_some() || object.light.is_some() {
+                    return Err(Error(
+                        "colliders require a non-camera, non-light object".into(),
+                    ));
+                }
+                candidate
+                    .rules
+                    .get_or_insert_with(|| axiom_game::Rules::physics_only(Vec::new()))
+                    .bodies
+                    .push(BodySpec {
                         collider: collider.extra,
                         physics: collider.physics,
                         node: id,
@@ -447,8 +499,7 @@ impl Project {
                         shape: collider.shape,
                         collision: collider.collision,
                         dynamic: collider.dynamic,
-                    }),
-                )?;
+                    });
             }
         }
         // Navigation references to copied objects point at the copies;
@@ -505,10 +556,7 @@ impl Project {
             }
             candidate.scene = scene.document().clone();
         }
-        candidate.settle_extras();
-        candidate.validated_scene()?;
-        candidate.surfaces.validate()?;
-        Ok((candidate, roots))
+        Ok(roots)
     }
 }
 

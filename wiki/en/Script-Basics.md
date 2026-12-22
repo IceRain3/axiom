@@ -1,0 +1,130 @@
+[[Русский|Скрипты]] · **English**
+
+A script is a `.rhai` text file put on an object as a component. The language, [Rhai](https://rhai.rs/book/), looks like Rust and JavaScript but is simpler. A script cannot harm the computer: it has no access to files, the network or programs.
+
+## The main rule
+
+The engine calls the script's functions and gives them `ctx`: the object itself and everything around it. Change `ctx` and the game changes, at once:
+
+```rust
+fn update(ctx) {
+    ctx.x += 1.0 * ctx.dt;
+}
+```
+
+There is no need to return `ctx`. Old scripts that end with a `ctx` line work as before.
+
+## The language in a minute
+
+```rust
+fn double(value) { value * 2 }
+
+fn start(ctx) {
+    let speed = 5.0;             // a number with a fraction
+    let lives = 3;               // a whole number
+    let name = "Player";
+    let list = [1, 2, 3];
+    let map = #{hp: 10, mana: 5};
+    if lives > 0 && speed > 1.0 {
+        name += " " + lives;
+    } else {
+        name = "Nobody";
+    }
+    for item in list { lives += item; }
+    while lives > 5 { lives -= 1; }
+    map.hp -= double(2);
+    let safe = map.armor ?? 0;   // no such value: take 0
+    print(`${name}: ${map.hp} and ${safe}`);
+}
+```
+
+A whole number divided by a whole number is whole: `5 / 2` is `2`. For a fraction write `5.0 / 2.0`.
+
+## What is called when
+
+Every function is optional. One tick of the game is 1/60 of a second, and in it, in order:
+
+| No. | Function | When |
+| --- | --- | --- |
+| 1 | `awake(ctx)` | once, when the object appears in the game |
+| 2 | `on_enable(ctx)`, `on_disable(ctx)` | the script or the object was switched on or off |
+| 3 | `start(ctx)` | once, before the first `update` |
+| 4 | `on_enter`, `on_stay`, `on_exit(ctx, other)` | contacts |
+| 5 | `fixed_update(ctx)` | every tick |
+| 6 | `on_…(ctx, value)` | messages, mouse, buttons, input |
+| 7 | timers | `ctx.after`, `ctx.every`, `ctx.run` |
+| 8 | `update(ctx)` | every tick |
+| 9 | `late_update(ctx)` | every tick, after all `update` calls |
+
+Physics comes next. When an object goes away, `on_destroy(ctx)` is called.
+
+Each step runs for **all** scripts before the next one begins. So `start` can look for objects another `awake` prepared, and in `late_update` everything is already in place.
+
+Here `fixed_update` and `update` run at the same rate, unlike Unity.
+
+## Who goes first
+
+```rust
+fn order() { -100 }
+
+fn update(ctx) { ctx.state.time = ctx.time; }
+```
+
+Lower goes first; without the function it is 0. With equal numbers the object's id decides, then the script's place in the Inspector.
+
+## What a script remembers
+
+```rust
+fn start(ctx) {
+    ctx.state.jumps = 0;      // this component only
+    ctx.globals.level = 1;    // shared by every script
+}
+
+fn update(ctx) {
+    let half = ctx.dt * 0.5;  // gone when the function ends
+    if ctx.pressed.jump { ctx.state.jumps += 1; }
+}
+```
+
+Both boxes hold numbers, text, `true`/`false`, `vec3`, colours, lists and maps. `ctx.globals` survives going to another scene. To keep data after the game is closed, there is `ctx.save`: [[Recipes]].
+
+## Waiting
+
+```rust
+fn start(ctx) {
+    ctx.after(2.0, "boom");          // once, in 2 seconds
+    ctx.every(0.5, "tick", 10);      // every half a second, with a value
+    ctx.run("blink");                // step by step, like a coroutine
+}
+
+fn boom(ctx) { print("boom"); }
+
+fn tick(ctx, points) {
+    ctx.state.score = (ctx.state.score ?? 0) + points;
+    if ctx.state.score >= 50 { ctx.cancel("tick"); }
+}
+
+// Returns how many seconds to wait for the next step. Nothing returned: the end.
+fn blink(ctx, step) {
+    ctx.visible = !ctx.visible;
+    if step < 5 { return 0.1; }
+}
+```
+
+Timers follow game time: they stand still while the game is paused. When the object is switched off or destroyed, its timers are gone.
+
+## Errors
+
+An error in a script stops the game, and the **Console** shows the file and line. A double click opens the script. The usual ones:
+
+| Message | Cause |
+| --- | --- |
+| `Function not found: + ((), i64)` | adding to something that is not there yet: write `?? 0` |
+| `there is no such object (its id is -1…` | `ctx.find` found nothing: check `if id != -1` |
+| `object 12 is not in the game` | the object was destroyed: check `ctx.exists(id)` |
+| `Expecting name of a property` | the language uses this word itself: `until`, `new`, `default`, `match`, `is`, `spawn` and others |
+| `Too many operations` | a loop that is too long or never ends |
+
+For yourself, write `print("text")`, `warn("careful")`, `error("bad")` or `debug(value)`. `ctx.draw_line` draws a line in the scene.
+
+Next: [[Objects from Scripts|Objects-from-Scripts]], [[Vectors and Math|Vectors-and-Math]], [[Recipes]].

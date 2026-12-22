@@ -11,10 +11,10 @@ use serde_json::Value;
 use std::collections::{BTreeMap, VecDeque};
 
 /// Limits per scene.
-pub const MAX_HALOS: usize = 64;
+pub const MAX_HALOS: usize = 512;
 pub const MAX_LENS_FLARES: usize = 16;
-pub const MAX_LINES: usize = 64;
-pub const MAX_TRAILS: usize = 64;
+pub const MAX_LINES: usize = 512;
+pub const MAX_TRAILS: usize = 512;
 pub const MAX_PROJECTORS: usize = 32;
 pub const MAX_VISUAL_EFFECTS: usize = 16;
 /// Points of one Line Renderer.
@@ -3319,6 +3319,7 @@ pub struct SceneEffects {
     running: Vec<u32>,
     time: f32,
     epoch: Option<u64>,
+    incarnations: BTreeMap<u32, u32>,
     /// Sprite Shapes as triangles in their objects' XY plane: fill
     /// triangles and edge triangles.
     shapes: BTreeMap<u32, (Vec<glam::Vec2>, Vec<glam::Vec2>)>,
@@ -3545,7 +3546,36 @@ impl SceneEffects {
     /// Restart when the game's reset epoch changed (R in Play).
     pub fn follow_epoch(&mut self, epoch: u64) {
         if self.epoch.replace(epoch).is_some_and(|old| old != epoch) {
+            self.incarnations.clear();
             self.restart();
+        }
+    }
+
+    /// Start over the objects that entered the game again since the last
+    /// call (spawned or switched on): `incarnation` is
+    /// [`Game::incarnation`](crate::Game::incarnation).
+    pub fn follow_objects(&mut self, incarnation: impl Fn(u32) -> Option<u32>) {
+        let mut entered = std::collections::BTreeSet::new();
+        for id in self
+            .trails
+            .keys()
+            .chain(self.effects.keys())
+            .copied()
+            .collect::<Vec<_>>()
+        {
+            let Some(now) = incarnation(id) else {
+                continue;
+            };
+            if self
+                .incarnations
+                .insert(id, now)
+                .is_some_and(|old| old != now)
+            {
+                entered.insert(id);
+            }
+        }
+        if !entered.is_empty() {
+            self.restart_where(|id| entered.contains(&id));
         }
     }
 

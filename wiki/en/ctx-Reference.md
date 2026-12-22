@@ -1,0 +1,194 @@
+[[Русский|Справочник-ctx]] · **English**
+
+Everything a script can read (**R**) and change (**W**). If the object lacks the component, the property is `()`.
+
+Properties and functions of the **«Any object»** sections belong both to `ctx` and to another object's id: `ctx.position`, `enemy.position`. The rest are on `ctx` only.
+
+## Any object: place
+
+| Property | | What it is |
+| --- | --- | --- |
+| `ctx.x`, `ctx.y`, `ctx.z`, `ctx.position` | RW | the place in the world, up to 100,000 each way |
+| `ctx.yaw` | RW | the turn about Y in degrees from how it stands in the scene |
+| `ctx.rotation`, `ctx.orientation` | RW | angles in degrees; a quaternion |
+| `ctx.scale` | RW | the size, a `vec3` or a number; the collider grows with the object |
+| `ctx.local_position`, `ctx.local_rotation`, `ctx.local_scale` | RW | the same relative to the parent |
+| `ctx.forward` | RW | where it looks |
+| `ctx.right`, `ctx.up` | R | to its right and up |
+
+| Function | What it does |
+| --- | --- |
+| `translate(v)`, `translate_local(v)` | move along the world's axes; along its own |
+| `rotate(angles)`, `rotate_around(point, axis, degrees)` | turn |
+| `look_at(who or point)` | turn toward |
+| `distance_to(who or point)`, `direction_to(…)` | distance and direction |
+| `to_world(point)`, `to_local(point)`, `direction_to_world(v)`, `direction_to_local(v)` | change of coordinates |
+
+## Any object: who it is
+
+| Property | | What it is |
+| --- | --- | --- |
+| `ctx.id` | R | the id |
+| `ctx.name`, `ctx.tag` | RW | name and tag |
+| `ctx.active` | RW | whether its own switch is on |
+| `ctx.in_game` | R | whether it is in the game now: it and all its parents are on |
+| `ctx.parent` | RW | the parent's id or `-1` |
+| `ctx.root`, `ctx.children` | R | the topmost parent; a list of children |
+
+| Function | What it does |
+| --- | --- |
+| `child("Name")`, `is_child_of(id)` | a child at any depth or `-1`; whether it is inside |
+| `set_active(true)` | switch on or off right now |
+| `destroy()`, `destroy(seconds)` | destroy |
+| `component("Script")`, `has_script("Script")` | the script's data or `()`; whether it is there |
+| `invoke("function", value)` | call it now and get the answer |
+| `send("function", value)` | send a message |
+
+## Any object: looks, sound, particles
+
+| Property | | What it is |
+| --- | --- | --- |
+| `ctx.visible` | RW | whether it is drawn |
+| `ctx.color` | RW | a colour over the material |
+| `ctx.light_on`, `ctx.light_color`, `ctx.light_intensity`, `ctx.light_range`, `ctx.light_angle` | RW | a light |
+| `ctx.fov`, `ctx.background` | RW | a camera: field of view; background colour, `()` for the sky |
+| `ctx.volume`, `ctx.pitch` | RW | an Audio Source: volume 0…1, pitch 0.1…3 |
+
+A request can be a function, `other.play_sound()`, or a property, `ctx.play_sound = true`:
+
+| Request | What it does |
+| --- | --- |
+| `ctx.play_sound`, `ctx.stop_sound` | the Audio Source |
+| `play_one_shot()`, `play_one_shot(volume)` | the same sound once more, over the one playing |
+| `ctx.play_particles`, `ctx.stop_particles`, `ctx.emit_particles` | particles; the last takes how many, up to 2000 |
+| `ctx.play_animation`, `ctx.stop_animation` | an Animator's clip: `play_animation("Run")` |
+| `ctx.play_video`, `ctx.pause_video`, `ctx.stop_video` | the Video Player |
+| `ctx.play_timeline`, `ctx.pause_timeline`, `ctx.stop_timeline` | the timeline |
+
+Read only: `ctx.video_time`, `ctx.video_length`, `ctx.video_playing`, `ctx.timeline_time`, `ctx.timeline_length`, `ctx.timeline_playing`. A mark on a Signal track calls `on_signal(ctx, name)`.
+
+## Any object: physics
+
+| Property | | What it is |
+| --- | --- | --- |
+| `ctx.has_body`, `ctx.dynamic` | R | whether it has a collider; a Rigidbody |
+| `ctx.vx`, `ctx.vy`, `ctx.vz`, `ctx.velocity` | RW | velocity, m/s |
+| `ctx.angular_velocity` | RW | spin, degrees a second |
+| `ctx.kinematic`, `ctx.trigger`, `ctx.freeze_rotation` | RW | frozen; a trigger; does not turn |
+| `ctx.mass`, `ctx.gravity_scale`, `ctx.damping`, `ctx.angular_damping` | RW | mass, gravity, drag |
+| `ctx.friction`, `ctx.bounciness` | RW | friction and bounce, 0…1 |
+| `ctx.layers` | RW | the collider's layers, a mask number |
+| `ctx.is_grounded`, `ctx.controller_velocity` | R | the Character Controller |
+| `ctx.motor_torque`, `ctx.brake_torque`, `ctx.steer_angle` | RW | a car: motor, brake, steering |
+| `ctx.rpm`, `ctx.wheel_grounded` | R | a wheel |
+
+Functions: `add_force(v)`, `add_force(v, mode)`, `add_impulse(v)`, `add_impulse_at(v, point)`, `add_torque(v)`, `add_explosion(force, center, radius)`, `move_by(v)` to move a Character Controller. More: [[Physics in Scripts|Physics-in-Scripts]].
+
+## Any object: path finding
+
+| Property | | What it is |
+| --- | --- | --- |
+| `ctx.destination` | RW | where to go: a point, an object's id or `()` |
+| `ctx.remaining_distance`, `ctx.has_path` | R | how far is left; whether it is going |
+| `ctx.on_navmesh`, `ctx.on_link`, `ctx.agent_speed` | R | on the floor; on a link; its speed |
+
+Functions: `go_to(where)`, `stop()`.
+
+## Any object: interface
+
+| Property | | What it is |
+| --- | --- | --- |
+| `ctx.text` | RW | the text of a Text component |
+| `ctx.value` | RW | the value of a toggle, slider, scrollbar, dropdown or input field |
+| `ctx.ui_text`, `ctx.ui_show`, `ctx.ui_value` | W | a UI Document: `#{score: "10"}`, `#{menu: false}`, `#{health: 50}` |
+
+## Script and time
+
+| Property | | What it is |
+| --- | --- | --- |
+| `ctx.fields` | RW | [[Inspector fields|Inspector-Fields]] |
+| `ctx.state` | RW | the memory of this component |
+| `ctx.globals` | RW | the common memory of all scripts; `ctx.globals.status` shows in the window's title |
+| `ctx.enabled`, `ctx.slot` | RW, R | whether the script is on; its place on the object |
+| `ctx.dt`, `ctx.time` | R | seconds in a tick and since the game began |
+| `ctx.time_scale` | RW | the speed of the game: 0.5 is half, 0 is a pause |
+| `ctx.real_time`, `ctx.frame` | R | seconds and ticks that go on through a pause |
+
+| Function | What it does |
+| --- | --- |
+| `ctx.after(seconds, "function")`, `ctx.every(seconds, "function")` | call later; again and again. A value may come third |
+| `ctx.run("function")` | run step by step |
+| `ctx.cancel("function")`, `ctx.cancel_all()`, `ctx.is_waiting("function")` | cancel; whether it waits |
+| `print(x)`, `warn(x)`, `error(x)`, `debug(x)` | write to the Console |
+| `ctx.draw_line(a, b)`, `ctx.draw_ray(a, v)` | a line for checking; a colour and seconds may follow |
+
+## Other objects
+
+| Function | Answer |
+| --- | --- |
+| `ctx.find("Name")`, `ctx.find_all("Name")` | an id or `-1`; a list |
+| `ctx.find_tag("tag")`, `ctx.find_all_tag("tag")` | by tag |
+| `ctx.find_script("Script")`, `ctx.find_all_scripts("Script")` | who has the script |
+| `ctx.exists(id)` | whether it was not destroyed |
+| `ctx.instantiate(prefab, point, rotation, parent)` | the new object's id or `-1` |
+| `ctx.prefabs_left(prefab)` | how many more can be created |
+| `ctx.broadcast("function", value)` | call it on everyone |
+
+More: [[Objects from Scripts|Objects-from-Scripts]], [[Scripts Together|Scripts-Together]]. The old way, `ctx.nodes` and `position_of(ctx.nodes, id)`, works too.
+
+## Contacts and rays
+
+| Property | | What it is |
+| --- | --- | --- |
+| `ctx.touching`, `ctx.entered`, `ctx.exited` | R | who it touches; began and stopped touching |
+| `ctx.contact` | R | inside `on_…enter`: `#{id, point, normal, depth, velocity}` or `()` |
+| `ctx.move`, `ctx.simple_move` | W | the Character Controller: a move for this tick; a speed |
+| `ctx.add_force`, `ctx.add_torque` | W | a force for this tick, like the functions above |
+
+Functions: `ctx.contact_with(id)`, `ctx.raycast(…)`, `ctx.raycast_all(…)`, `ctx.sphere_cast(…)`, `ctx.overlap_sphere(…)`, `ctx.can_see(id)`.
+
+## Input
+
+| Property | | What it is |
+| --- | --- | --- |
+| `ctx.input_x`, `ctx.input_z` | R | movement, from −1 to 1 |
+| `ctx.input`, `ctx.pressed`, `ctx.released` | R | actions: `ctx.pressed.fire` |
+| `ctx.mouse`, `ctx.mouse_x`, `ctx.mouse_y` | R | the mouse in pixels from the top left corner |
+| `ctx.mouse_dx`, `ctx.mouse_dy`, `ctx.scroll` | R | mouse movement and wheel in this tick |
+| `ctx.cursor_visible`, `ctx.cursor_locked` | RW | whether the cursor shows; is held in the window |
+| `ctx.player`, `ctx.joined`, `ctx.device` | R | this object's player and its device |
+| `ctx.join_player` | W | add a player: 0 the keyboard, 1–4 gamepads |
+| `ctx.hovered`, `ctx.selected` | R | the object under the cursor; the selected one |
+| `ctx.select` | W | select an object; `-1` deselects |
+| `ctx.screen`, `ctx.rect` | R | the size of the screen; an element's place `[x, y, width, height]` |
+
+Functions: `ctx.key(name)`, `ctx.key_down(name)`, `ctx.key_up(name)`, `ctx.mouse_button(n)`, `ctx.mouse_down(n)`, `ctx.mouse_up(n)`, `ctx.mouse_hit()`, `ctx.mouse_ray()`, `ctx.screen_ray(x, y)`, `ctx.to_screen(point)`. More: [[Events and Input|Events-and-Input]].
+
+## The whole game
+
+| | What it does |
+| --- | --- |
+| `ctx.load_scene("Scenes/Level2")` | go to another scene of the project |
+| `ctx.save("name", value)`, `ctx.load("name", default)` | write to the disk and read |
+| `ctx.has_save("name")`, `ctx.delete_save("name")`, `ctx.delete_all_saves()` | whether it is there; delete |
+| `ctx.quit()` | end the game |
+| `ctx.destroy` | W: `true` destroys the script's object |
+
+## Without ctx
+
+`vec3`, `color`, `hsv`, `euler`, `angle_axis`, `look_rotation`, `lerp`, `slerp`, `inverse_lerp`, `remap`, `clamp`, `clamp01`, `move_towards`, `smooth_damp`, `smoothstep`, `delta_angle`, `lerp_angle`, `move_towards_angle`, `repeat`, `ping_pong`, `noise`, `distance`, `dot`, `cross`, `normalize`, `angle`, `reflect`, `project`, `project_on_plane`, `clamp_length`, `random`, `random_int`, `random_of`, `random_direction`, `random_in_sphere`, `random_in_circle`, `random_seed`: [[Vectors and Math|Vectors-and-Math]].
+
+Lists: `len`, `push`, `pop`, `remove`, `contains`, `sort`, `map`, `filter`. Maps: `keys`, `values`, `contains`, `remove`. Text: `len`, `to_upper`, `split`, `contains`, `replace`. A vector to a list: `to_array`.
+
+## Limits
+
+| What | How many |
+| --- | --- |
+| Scripts on an object / in a scene | 32 / 8192 |
+| Size of a script file | 256 KB |
+| Operations in one call of a function | 200,000 |
+| Functions in one file | 256 |
+| Entries in `ctx.state` / values in them | 256 / 16,384 |
+| Timers / messages waiting | 4096 / 4096 |
+| Instances of one prefab | 2000 |
+| Saved values / size of one | 1024 / 64 KB |

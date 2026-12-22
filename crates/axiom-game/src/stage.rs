@@ -1,0 +1,991 @@
+//! The running scene: objects with their transforms, hierarchy, names and
+//! switches, the world holding their bodies and the runtimes of their
+//! components. [`crate::Game`] owns it; while scripts run it is lent to
+//! them, so what one script changes the next one sees.
+use crate::{
+    animators, constraints, events::PointerInput, media, navigation, physics_runtime, players, ui,
+    ui_widgets,
+};
+use axiom_animation::RuntimePose;
+use axiom_core::{Error, Result};
+use axiom_physics::{Body3d, BODY_COMPONENT};
+use axiom_runtime::World;
+use glam::{Mat4, Quat, Vec3};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+/// Farthest coordinate of an object.
+pub(crate) const MAX_COORDINATE: f32 = 100_000.0;
+/// Deepest hierarchy followed.
+const MAX_DEPTH: usize = 256;
+
+/// An object as the scene (or prefab) has it, restored by a reset and when
+/// a pooled object goes back to its pool.
+#[derive(Clone, Default)]
+pub(crate) struct Authored {
+    pub parent: Option<usize>,
+    pub local: Mat4,
+    pub matrix: Mat4,
+    pub name: String,
+    pub tag: String,
+    pub active: bool,
+}
+
+pub(crate) struct Object {
+    pub node: u32,
+    pub name: String,
+    pub tag: String,
+    pub entity: u32,
+    pub asset: Option<String>,
+    /// The last known world matrix: objects without a parent stand here,
+    /// bodies take their scale (and rotation, unless they turn) from it.
+    pub matrix: Mat4,
+    /// Parent object index and the transform relative to it: undriven
+    /// children follow a moving (scripted, animated or simulated) parent.
+    pub parent: Option<usize>,
+    pub local: Mat4,
+    pub children: Vec<usize>,
+    pub pickup: bool,
+    pub render_proxy: bool,
+    /// The object's offset and rotation in its body's frame: drawn at
+    /// body position − q·offset with rotation q·rotation.
+    pub body_offset: Vec3,
+    pub body_rotation: Quat,
+    /// The object this hidden node holds a further component of.
+    pub extra_of: Option<u32>,
+    /// The object's own switch (`SetActive`); it is in the world while its
+    /// parents are active too.
+    pub active: bool,
+    /// A script placed it: animation no longer does.
+    pub moved: bool,
+    /// The rotation and value of the last `ctx.yaw = …` (reads give it
+    /// back exactly while the object stays turned so).
+    pub yaw: Option<(Quat, f32)>,
+    /// Mass to return to when a kinematic body is let go.
+    pub mass: f32,
+    pub authored: Authored,
+}
+
+/// Objects of a prefab kept ready for `ctx.instantiate`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Pool {
+    /// The prefab file scripts name.
+    pub path: String,
+    /// The root object of each instance.
+    pub roots: Vec<u32>,
+}
+
+/// One pool while the game runs.
+#[derive(Default)]
+pub(crate) struct Spawner {
+    path: String,
+    /// Every object of an instance, its root first.
+    instances: Vec<Vec<usize>>,
+    /// Instances not in the game, the next one last.
+    free: Vec<usize>,
+    warned: bool,
+}
+
+/// Looks of one object that scripts change and hosts draw. `None`: the
+/// object has no such component.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Look {
+    /// Multiplies the material's colour.
+    pub color: Option<[f32; 3]>,
+    /// The mesh is not drawn (Unity's `renderer.enabled = false`).
+    pub hidden: bool,
+    pub light: Option<LightLook>,
+    pub camera: Option<CameraLook>,
+    pub audio: Option<AudioLook>,
+}
+
+/// A Light's settings scripts change.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LightLook {
+    pub on: bool,
+    pub color: [f32; 3],
+    pub intensity: f32,
+    pub range: f32,
+    pub spot_angle: f32,
+}
+
+/// A Camera's settings scripts change.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CameraLook {
+    pub fov: f32,
+    /// None: the sky.
+    pub background: Option<[f32; 3]>,
+}
+
+/// An Audio Source's settings scripts change.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AudioLook {
+    pub volume: f32,
+    pub pitch: f32,
+}
+
+/// The mouse cursor a script asked for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Cursor {
+    pub visible: bool,
+    /// Kept in the window: scripts read `ctx.mouse_dx` / `mouse_dy`.
+    pub locked: bool,
+}
+
+impl Default for Cursor {
+    fn default() -> Self {
+        Self {
+            visible: true,
+            locked: false,
+        }
+    }
+}
+
+/// A line drawn over the Scene and Game views for debugging.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DebugLine {
+    pub from: [f32; 3],
+    pub to: [f32; 3],
+    pub color: [f32; 3],
+    /// Game time it goes at.
+    pub until: f64,
+}
+
+/// Most debug lines at once.
+pub const MAX_DEBUG_LINES: usize = 4096;
+
+/// The mouse and keyboard as scripts read them (`ctx.mouse`, `ctx.key`),
+/// gathered between two ticks.
+#[derive(Default)]
+pub(crate) struct Devices {
+    pub pointer: PointerInput,
+    pub motion: [f32; 2],
+    pub scroll: f32,
+    pub pressed: [bool; 3],
+    pub released: [bool; 3],
+    pub keys: BTreeSet<String>,
+    pub keys_down: BTreeSet<String>,
+    /// A script asked for Escape: it does not close the game.
+    pub escape_used: bool,
+    pub keys_up: BTreeSet<String>,
+}
+
+impl Devices {
+    pub fn set_pointer(&mut self, pointer: PointerInput) {
+        let finite = pointer
+            .position
+            .iter()
+            .chain(&pointer.motion)
+            .all(|v| v.is_finite())
+            && pointer.scroll.is_finite();
+        if !finite {
+            return;
+        }
+        for button in 0..3 {
+            let was = self.pointer.buttons[button];
+            let down = pointer.buttons[button];
+            self.pressed[button] |= pointer.pressed[button] || (down && !was);
+            self.released[button] |= pointer.released[button] || (!down && was);
+        }
+        let moved = if pointer.motion != [0.0; 2] {
+            pointer.motion
+        } else if self.pointer.inside && pointer.inside {
+            [
+                pointer.position[0] - self.pointer.position[0],
+                pointer.position[1] - self.pointer.position[1],
+            ]
+        } else {
+            [0.0; 2]
+        };
+        self.motion[0] += moved[0];
+        self.motion[1] += moved[1];
+        self.scroll += pointer.scroll;
+        self.pointer = pointer;
+    }
+
+    pub fn set_key(&mut self, name: &str, down: bool) {
+        if name.is_empty() || name.len() > 32 {
+            return;
+        }
+        let name = &key_name(name);
+        if down {
+            if self.keys.len() < 128 && self.keys.insert(name.to_owned()) {
+                self.keys_down.insert(name.to_owned());
+            }
+        } else if self.keys.remove(name) {
+            self.keys_up.insert(name.to_owned());
+        }
+    }
+
+    /// Release everything (the window lost the focus).
+    pub fn clear_keys(&mut self) {
+        self.keys_up.append(&mut self.keys);
+    }
+
+    /// Presses, releases and movement were seen by a tick.
+    pub fn consume(&mut self) {
+        self.motion = [0.0; 2];
+        self.scroll = 0.0;
+        self.pressed = [false; 3];
+        self.released = [false; 3];
+        self.keys_down.clear();
+        self.keys_up.clear();
+    }
+}
+
+/// A key by the name of the input settings (`W`, `1`, `Space`, `Up`,
+/// `Shift`), whatever a host or script calls it (`w`, `KeyW`, `ArrowUp`,
+/// `ShiftLeft`).
+pub(crate) fn key_name(name: &str) -> String {
+    let short = ["Key", "Digit", "Num", "Arrow"]
+        .iter()
+        .find_map(|prefix| name.strip_prefix(prefix))
+        .filter(|rest| rest.len() == 1 || name.starts_with("Arrow"))
+        .unwrap_or(name);
+    match short {
+        "ShiftLeft" | "ShiftRight" => "Shift".into(),
+        "ControlLeft" | "ControlRight" | "Control" => "Ctrl".into(),
+        "AltLeft" | "AltRight" => "Alt".into(),
+        "Esc" => "Escape".into(),
+        "Return" | "NumpadEnter" => "Enter".into(),
+        _ if short.len() == 1 => short.to_ascii_uppercase(),
+        _ => short.into(),
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Stage {
+    pub world: World,
+    pub objects: Vec<Object>,
+    /// Object indices by node and by entity.
+    pub index: HashMap<u32, usize>,
+    pub by_entity: HashMap<u32, usize>,
+    pub entities: BTreeMap<u32, u32>,
+    /// The world's state at the start.
+    pub checkpoint: u32,
+    pub animation: Option<RuntimePose>,
+    pub animators: animators::SceneAnimators,
+    /// Animated local matrix of each object (index-aligned with objects).
+    pub animated: Vec<Option<Mat4>>,
+    /// Local matrices set by physics (wheel suspension, steering, spin).
+    pub posed: Vec<Option<Mat4>>,
+    /// Input devices, Player Inputs and the Player Input Manager.
+    pub players: players::PlayerRuntime,
+    /// Canvases and layout components, and their layout for the screen.
+    pub ui: Option<ui::UiComponents>,
+    pub ui_layout: ui::UiLayout,
+    /// Values and states of UI controls (Toggle, Slider, Input Field…).
+    pub widgets: ui_widgets::WidgetRuntime,
+    /// The game view's size in pixels (from the host's pointer).
+    pub screen: [f32; 2],
+    /// NavMesh Agents, Obstacles and Off Mesh Links over the baked floors.
+    pub navigation: Option<navigation::NavRuntime>,
+    /// Constraints applied to world matrices.
+    pub constraints: Option<constraints::ConstraintComponents>,
+    /// Joints, controllers, wheels, forces and cloth.
+    pub physics: Option<physics_runtime::PhysicsRuntime>,
+    /// Static bodies placed by the runtime (character capsules).
+    pub self_driven: BTreeSet<u32>,
+    /// Video Players, Playable Directors and UI Documents.
+    pub media: Option<media::MediaRuntime>,
+    pub pools: Vec<Spawner>,
+    /// Times each object entered the game (hosts restart its sounds,
+    /// particles and trails when it changes).
+    pub incarnations: Vec<u32>,
+    pub looks: BTreeMap<u32, Look>,
+    pub authored_looks: BTreeMap<u32, Look>,
+    pub devices: Devices,
+    /// Seconds of game time, and of this tick.
+    pub time: f64,
+    pub dt: f32,
+    pub time_scale: f32,
+    /// Ticks since the start, paused ones too.
+    pub frame: u64,
+    pub cursor: Cursor,
+    pub lines: Vec<DebugLine>,
+}
+
+impl Stage {
+    pub fn alive(&self, index: usize) -> bool {
+        self.world.get(self.objects[index].entity).is_ok()
+    }
+
+    /// The index of a live object.
+    pub fn live(&self, node: u32) -> Option<usize> {
+        let index = *self.index.get(&node)?;
+        self.alive(index).then_some(index)
+    }
+
+    pub fn body(&self, index: usize) -> Option<&Body3d> {
+        self.world
+            .components()
+            .column::<Body3d>(BODY_COMPONENT)
+            .ok()?
+            .get(self.objects[index].entity)
+    }
+
+    /// Change a body; the change is refused when it makes the body invalid.
+    pub fn edit_body(&mut self, index: usize, edit: impl FnOnce(&mut Body3d)) -> Result<()> {
+        let entity = self.objects[index].entity;
+        let column = self
+            .world
+            .components_mut()
+            .column_mut::<Body3d>(BODY_COMPONENT)?;
+        let body = column
+            .get_mut(entity)
+            .ok_or_else(|| Error("the object has no Rigidbody or collider".into()))?;
+        let mut next = *body;
+        edit(&mut next);
+        next.validate()?;
+        *body = next;
+        Ok(())
+    }
+
+    /// Fill the lookups after the objects were created.
+    pub fn index_objects(&mut self) {
+        self.index = self
+            .objects
+            .iter()
+            .enumerate()
+            .map(|(index, object)| (object.node, index))
+            .collect();
+        self.by_entity = self
+            .objects
+            .iter()
+            .enumerate()
+            .map(|(index, object)| (object.entity, index))
+            .collect();
+        self.link_children();
+        self.incarnations = vec![0; self.objects.len()];
+        for object in &mut self.objects {
+            object.authored = Authored {
+                parent: object.parent,
+                local: object.local,
+                matrix: object.matrix,
+                name: object.name.clone(),
+                tag: object.tag.clone(),
+                active: object.active,
+            };
+        }
+    }
+
+    fn link_children(&mut self) {
+        for object in &mut self.objects {
+            object.children.clear();
+        }
+        for index in 0..self.objects.len() {
+            if let Some(parent) = self.objects[index].parent {
+                self.objects[parent].children.push(index);
+            }
+        }
+    }
+
+    /// Objects under `root` (itself first).
+    pub fn subtree(&self, root: usize) -> Vec<usize> {
+        let mut out = vec![root];
+        let mut at = 0;
+        while at < out.len() && out.len() <= self.objects.len() {
+            out.extend(&self.objects[out[at]].children);
+            at += 1;
+        }
+        out
+    }
+
+    /// Install the authored looks (lights, cameras, sounds).
+    pub fn set_looks(&mut self, looks: BTreeMap<u32, Look>) {
+        self.authored_looks = looks.clone();
+        self.looks = looks;
+    }
+
+    /// Install prefab pools, their instances out of the game, and park the
+    /// objects that start inactive. Call before the checkpoint.
+    pub fn set_pools(&mut self, pools: &[Pool]) -> Result<()> {
+        for pool in pools {
+            let mut instances = Vec::with_capacity(pool.roots.len());
+            for root in &pool.roots {
+                let root = *self
+                    .index
+                    .get(root)
+                    .ok_or_else(|| Error("unknown pooled object".into()))?;
+                self.objects[root].active = false;
+                self.objects[root].authored.active = false;
+                instances.push(self.subtree(root));
+            }
+            self.pools.push(Spawner {
+                path: pool.path.clone(),
+                free: (0..instances.len()).rev().collect(),
+                instances,
+                warned: false,
+            });
+        }
+        for index in 0..self.objects.len() {
+            if !self.in_hierarchy(index) {
+                self.world.park(self.objects[index].entity)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether the object and every parent are switched on.
+    fn in_hierarchy(&self, index: usize) -> bool {
+        let mut current = Some(index);
+        for _ in 0..MAX_DEPTH {
+            let Some(at) = current else {
+                return true;
+            };
+            if !self.objects[at].active {
+                return false;
+            }
+            current = self.objects[at].parent;
+        }
+        false
+    }
+
+    /// Switch an object on or off (`SetActive`). Returns the objects that
+    /// entered and left the game.
+    pub fn set_active(&mut self, index: usize, active: bool) -> Result<(Vec<usize>, Vec<usize>)> {
+        self.objects[index].active = active;
+        self.refresh_activity(index)
+    }
+
+    fn refresh_activity(&mut self, root: usize) -> Result<(Vec<usize>, Vec<usize>)> {
+        let (mut entered, mut left) = (Vec::new(), Vec::new());
+        for index in self.subtree(root) {
+            let entity = self.objects[index].entity;
+            let wanted = self.in_hierarchy(index);
+            if wanted && self.world.is_parked(entity) {
+                self.world.unpark(entity)?;
+                self.incarnations[index] = self.incarnations[index].wrapping_add(1);
+                entered.push(index);
+            } else if !wanted && self.alive(index) {
+                self.world.park(entity)?;
+                left.push(index);
+            }
+        }
+        self.restart(&entered, false);
+        Ok((entered, left))
+    }
+
+    /// The components of objects that entered the game start again.
+    fn restart(&mut self, objects: &[usize], fresh: bool) {
+        if objects.is_empty() {
+            return;
+        }
+        let nodes: BTreeSet<u32> = objects.iter().map(|&at| self.objects[at].node).collect();
+        let among = |node: u32| nodes.contains(&node);
+        if !self.animators.is_empty() {
+            self.animators.restart_where(among);
+            self.refresh_animated();
+        }
+        if let Some(navigation) = &mut self.navigation {
+            for &node in &nodes {
+                navigation.restart_agent(node);
+            }
+        }
+        if let Some(physics) = &mut self.physics {
+            physics.restart_where(among);
+        }
+        if let Some(media) = &mut self.media {
+            media.restart_where(among);
+        }
+        if fresh {
+            if let Some(components) = &self.ui {
+                self.widgets.restart_where(components, among);
+            }
+        }
+    }
+
+    /// Whether `path` has a pool, and how many of its objects are left.
+    pub fn pool(&self, path: &str) -> Option<usize> {
+        self.pools
+            .iter()
+            .find(|pool| pool.path == path)
+            .map(|pool| pool.free.len())
+    }
+
+    /// The first time a pool runs out (one warning per pool).
+    pub fn warn_exhausted(&mut self, path: &str) -> bool {
+        self.pools
+            .iter_mut()
+            .find(|pool| pool.path == path)
+            .is_some_and(|pool| !std::mem::replace(&mut pool.warned, true))
+    }
+
+    /// Bring an instance of a prefab into the game: at its own place, or
+    /// where `place` puts its root. Returns every object of the instance
+    /// that is in the game, the root first; None when none is left.
+    pub fn spawn(
+        &mut self,
+        path: &str,
+        place: impl FnOnce(Mat4) -> Mat4,
+        parent: Option<usize>,
+    ) -> Result<Option<Vec<usize>>> {
+        let Some(pool) = self.pools.iter_mut().find(|pool| pool.path == path) else {
+            return Err(Error(format!("no prefab {path} was prepared")));
+        };
+        let Some(instance) = pool.free.pop() else {
+            return Ok(None);
+        };
+        let nodes = pool.instances[instance].clone();
+        let root = nodes[0];
+        for &index in &nodes {
+            self.restore(index);
+        }
+        let world = place(self.objects[root].matrix);
+        check_matrix(world)?;
+        self.objects[root].active = true;
+        let from = self.objects[root].matrix;
+        self.attach(root, parent);
+        self.objects[root].matrix = world;
+        self.objects[root].local = match parent {
+            Some(parent) => self.world_of(parent).inverse() * world,
+            None => world,
+        };
+        let (entered, _) = self.refresh_activity(root)?;
+        self.restart(&entered, true);
+        // Bodies stand where their objects are now.
+        let mut worlds: HashMap<usize, Mat4> = HashMap::from([(root, world)]);
+        for &index in &nodes {
+            let matrix = match (worlds.get(&index), self.objects[index].parent) {
+                (Some(matrix), _) => *matrix,
+                (None, Some(parent)) => {
+                    let parent = worlds.get(&parent).copied().unwrap_or(world);
+                    parent * self.objects[index].local
+                }
+                (None, None) => self.objects[index].local,
+            };
+            worlds.insert(index, matrix);
+            self.objects[index].matrix = matrix;
+            self.sync_body(index, matrix);
+        }
+        self.shift_anchors(&nodes, world * from.inverse())?;
+        let mut objects = entered;
+        objects.sort_by_key(|&index| index != root);
+        Ok(Some(objects))
+    }
+
+    /// Joints fixed to a point of the world move with a spawned object.
+    fn shift_anchors(&mut self, objects: &[usize], shift: Mat4) -> Result<()> {
+        use axiom_physics::joint3d::{Joint3d, JOINT_COMPONENT};
+        let entities: BTreeSet<u32> = objects.iter().map(|&at| self.objects[at].entity).collect();
+        let Ok(joints) = self
+            .world
+            .components_mut()
+            .column_mut::<Joint3d>(JOINT_COMPONENT)
+        else {
+            return Ok(());
+        };
+        let (_, turn, _) = shift.to_scale_rotation_translation();
+        for (_, joint) in joints.iter_mut() {
+            if joint.b == 0 && entities.contains(&joint.a) {
+                joint.anchor_b = shift
+                    .transform_point3(Vec3::from_array(joint.anchor_b))
+                    .to_array();
+                joint.frame_b = (turn * Quat::from_array(joint.frame_b))
+                    .normalize()
+                    .to_array();
+            }
+        }
+        Ok(())
+    }
+
+    /// An object back as the scene has it (its entity is not touched).
+    fn restore(&mut self, index: usize) {
+        let authored = self.objects[index].authored.clone();
+        self.attach(index, authored.parent);
+        let object = &mut self.objects[index];
+        object.local = authored.local;
+        object.matrix = authored.matrix;
+        object.name = authored.name;
+        object.tag = authored.tag;
+        object.active = authored.active;
+        object.moved = false;
+        object.yaw = None;
+        let node = object.node;
+        match self.authored_looks.get(&node) {
+            Some(look) => self.looks.insert(node, look.clone()),
+            None => self.looks.remove(&node),
+        };
+    }
+
+    /// Change only the hierarchy link.
+    fn attach(&mut self, index: usize, parent: Option<usize>) {
+        let old = self.objects[index].parent;
+        if old == parent {
+            return;
+        }
+        if let Some(old) = old {
+            self.objects[old].children.retain(|&child| child != index);
+        }
+        if let Some(parent) = parent {
+            self.objects[parent].children.push(index);
+        }
+        self.objects[index].parent = parent;
+    }
+
+    /// Give an object another parent, keeping its place in the world
+    /// (`transform.parent = …`). Returns the objects that entered and left
+    /// the game.
+    pub fn set_parent(
+        &mut self,
+        index: usize,
+        parent: Option<usize>,
+    ) -> Result<(Vec<usize>, Vec<usize>)> {
+        if parent.is_some_and(|parent| self.subtree(index).contains(&parent)) {
+            return Err(Error("an object cannot be its own parent".into()));
+        }
+        let world = self.world_of(index);
+        let parent_world = parent.map(|parent| self.world_of(parent));
+        self.attach(index, parent);
+        let object = &mut self.objects[index];
+        object.matrix = world;
+        object.local = parent_world.map_or(world, |parent| parent.inverse() * world);
+        object.moved = true;
+        self.refresh_activity(index)
+    }
+
+    /// Take an object and everything under it out of the game for good
+    /// (pooled objects go back to their pools).
+    pub fn destroy(&mut self, root: usize) -> Result<()> {
+        for index in self.subtree(root).into_iter().rev() {
+            let object = &self.objects[index];
+            let (node, entity) = (object.node, object.entity);
+            if self.alive(index) {
+                self.world.despawn(entity)?;
+            } else {
+                self.world.discard_parked(entity);
+            }
+            self.looks.remove(&node);
+            let returned = self.pools.iter().enumerate().find_map(|(pool, spawner)| {
+                let instance = spawner
+                    .instances
+                    .iter()
+                    .position(|objects| objects[0] == index)?;
+                (!spawner.free.contains(&instance)).then_some((pool, instance))
+            });
+            if let Some((pool, instance)) = returned {
+                for at in self.pools[pool].instances[instance].clone() {
+                    self.restore(at);
+                    let entity = self.objects[at].entity;
+                    self.world.repark(self.checkpoint, entity)?;
+                }
+                self.pools[pool].free.push(instance);
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether the object was destroyed (or waits in a pool).
+    pub fn destroyed(&self, index: usize) -> bool {
+        !self.alive(index)
+            && (!self.world.is_parked(self.objects[index].entity) || self.pooled(index))
+    }
+
+    /// Whether the object waits in a pool.
+    fn pooled(&self, index: usize) -> bool {
+        self.pools.iter().any(|pool| {
+            pool.free
+                .iter()
+                .any(|&instance| pool.instances[instance].contains(&index))
+        })
+    }
+
+    /// Everything as at the start (the world was rolled back).
+    pub fn reset(&mut self) {
+        for index in 0..self.objects.len() {
+            self.restore(index);
+            self.incarnations[index] = self.incarnations[index].wrapping_add(1);
+        }
+        // Restoring one by one keeps the lists right but not their order.
+        self.link_children();
+        for pool in &mut self.pools {
+            pool.free = (0..pool.instances.len()).rev().collect();
+            pool.warned = false;
+        }
+        self.looks = self.authored_looks.clone();
+        self.lines.clear();
+        self.cursor = Cursor::default();
+        self.time = 0.0;
+        self.time_scale = 1.0;
+        self.frame = 0;
+        self.posed.fill(None);
+    }
+
+    /// Copy the Animators' local matrices onto their objects.
+    pub fn refresh_animated(&mut self) {
+        if self.animators.is_empty() {
+            return;
+        }
+        for (slot, object) in self.animated.iter_mut().zip(&self.objects) {
+            *slot = self.animators.local(object.node);
+        }
+    }
+
+    /// The transform of an undriven object relative to its parent.
+    pub fn local_of(&self, index: usize) -> Mat4 {
+        let object = &self.objects[index];
+        let local = match self.animated[index] {
+            Some(animated) if !object.moved => animated,
+            _ if object.parent.is_some() => object.local,
+            _ => object.matrix,
+        };
+        match self.posed[index] {
+            Some(pose) => local * pose,
+            None => local,
+        }
+    }
+
+    /// The world matrix of an object driven this frame by an agent, an
+    /// animation or a physics body; `None` when it only follows its parent.
+    pub fn driven_matrix(&self, index: usize, body: Option<&Body3d>) -> Option<Mat4> {
+        let object = &self.objects[index];
+        // A NavMesh Agent places its object.
+        if let Some(matrix) = self
+            .navigation
+            .as_ref()
+            .and_then(|navigation| navigation.agent_matrix(object.node))
+        {
+            return Some(matrix);
+        }
+        let base = self
+            .animation
+            .as_ref()
+            .filter(|pose| !object.moved && pose.affects(object.node))
+            .and_then(|pose| pose.matrix_at(index));
+        // A static body under a parent is carried by it (see
+        // carry_static_children), so it follows the parent's pose.
+        let Some(body) = body.filter(|body| {
+            !(body.inverse_mass == 0.0
+                && object.parent.is_some()
+                && !self.self_driven.contains(&object.entity))
+        }) else {
+            return base;
+        };
+        let mut matrix = base.unwrap_or(object.matrix);
+        let q = body.orientation();
+        let position = Vec3::from_array(body.position) - q * object.body_offset;
+        if body.angular.is_some() {
+            let scale = Vec3::new(
+                matrix.x_axis.truncate().length(),
+                matrix.y_axis.truncate().length(),
+                matrix.z_axis.truncate().length(),
+            );
+            matrix = Mat4::from_scale_rotation_translation(
+                scale,
+                (q * object.body_rotation).normalize(),
+                position,
+            );
+        } else {
+            matrix.w_axis = position.extend(1.0);
+        }
+        Some(matrix)
+    }
+
+    /// The current world matrix of one object.
+    pub fn world_of(&self, index: usize) -> Mat4 {
+        if self.constraints.is_some() {
+            return self.world_matrices()[index];
+        }
+        // Up to the first driven object, then back down.
+        let mut chain = Vec::new();
+        let mut current = Some(index);
+        let mut matrix = Mat4::IDENTITY;
+        while let Some(at) = current {
+            if let Some(driven) = self.driven_matrix(at, self.body(at)) {
+                matrix = driven;
+                break;
+            }
+            chain.push(at);
+            if chain.len() > MAX_DEPTH {
+                break;
+            }
+            current = self.objects[at].parent;
+        }
+        for &at in chain.iter().rev() {
+            matrix *= self.local_of(at);
+        }
+        matrix
+    }
+
+    /// Current world matrices of all objects. Driven objects use their
+    /// simulated pose; the others keep their offset from the parent, so
+    /// children move with a moving parent.
+    pub fn world_matrices(&self) -> Vec<Mat4> {
+        let bodies = self
+            .world
+            .components()
+            .column::<Body3d>(BODY_COMPONENT)
+            .expect("initialized physics");
+        let mut worlds: Vec<Option<Mat4>> = vec![None; self.objects.len()];
+        let mut chain = Vec::new();
+        for start in 0..self.objects.len() {
+            chain.clear();
+            let mut current = Some(start);
+            while let Some(index) = current {
+                if worlds[index].is_some() || chain.len() > self.objects.len() {
+                    break;
+                }
+                chain.push(index);
+                current = self.objects[index].parent;
+            }
+            for &index in chain.iter().rev() {
+                let object = &self.objects[index];
+                let matrix = self
+                    .driven_matrix(index, bodies.get(object.entity))
+                    .unwrap_or_else(|| {
+                        let local = self.local_of(index);
+                        match object.parent.and_then(|parent| worlds[parent]) {
+                            Some(parent) => parent * local,
+                            None => local,
+                        }
+                    });
+                worlds[index] = Some(matrix);
+            }
+        }
+        let mut worlds: Vec<Mat4> = worlds
+            .into_iter()
+            .zip(&self.objects)
+            .map(|(world, object)| world.unwrap_or(object.matrix))
+            .collect();
+        if let Some(components) = &self.constraints {
+            let ids: Vec<u32> = self.objects.iter().map(|object| object.node).collect();
+            let parents: Vec<Option<usize>> =
+                self.objects.iter().map(|object| object.parent).collect();
+            let locals = |at: usize| match self.animated[at] {
+                Some(animated) if !self.objects[at].moved => animated,
+                _ => self.objects[at].local,
+            };
+            let follows = |at: usize| {
+                self.driven_matrix(at, bodies.get(self.objects[at].entity))
+                    .is_none()
+            };
+            constraints::apply(components, &ids, &parents, &locals, &follows, &mut worlds);
+        }
+        worlds
+    }
+
+    /// Put an object at a world matrix: its body follows (keeping its
+    /// velocity) and its children come along.
+    pub fn set_world(&mut self, index: usize, world: Mat4) -> Result<()> {
+        check_matrix(world)?;
+        let parent = self.objects[index]
+            .parent
+            .map(|parent| self.world_of(parent));
+        let object = &mut self.objects[index];
+        object.local = parent.map_or(world, |parent| parent.inverse() * world);
+        object.matrix = world;
+        object.moved = true;
+        let node = object.node;
+        self.sync_body(index, world);
+        if let Some(navigation) = &mut self.navigation {
+            if navigation.is_agent(node) {
+                navigation.warp(node, world);
+            }
+        }
+        Ok(())
+    }
+
+    /// The body of an object at `world`, at its place.
+    pub fn sync_body(&mut self, index: usize, world: Mat4) {
+        let object = &self.objects[index];
+        let (entity, offset, rotation) = (object.entity, object.body_offset, object.body_rotation);
+        let Ok(column) = self
+            .world
+            .components_mut()
+            .column_mut::<Body3d>(BODY_COMPONENT)
+        else {
+            return;
+        };
+        let Some(body) = column.get_mut(entity) else {
+            return;
+        };
+        let (_, turn, position) = world.to_scale_rotation_translation();
+        let orientation = (turn * rotation.inverse()).normalize();
+        if let Some(angular) = &mut body.angular {
+            angular.orientation = orientation.to_array();
+        } else if body.inverse_mass == 0.0
+            && !self.self_driven.contains(&entity)
+            && matches!(
+                body.shape,
+                axiom_physics::ColliderShape::Box | axiom_physics::ColliderShape::Capsule
+            )
+            && orientation.dot(Quat::IDENTITY).abs() < 0.999_999
+        {
+            // A kinematic or static collider turned by a script.
+            body.angular = Some(axiom_physics::AngularMotion {
+                orientation: orientation.to_array(),
+                velocity: [0.0; 3],
+            });
+        }
+        let q = body.orientation();
+        body.position = (position + q * offset).to_array();
+    }
+
+    /// Static bodies under a moving parent are carried with it (like a
+    /// kinematic child collider); dynamic bodies simulate on their own.
+    pub fn carry_static_children(&mut self) -> Result<()> {
+        if self.objects.iter().all(|object| object.parent.is_none()) {
+            return Ok(());
+        }
+        let worlds = self.world_matrices();
+        let bodies = self.world.components().column::<Body3d>(BODY_COMPONENT)?;
+        let moving = |entity: u32| {
+            bodies
+                .get(entity)
+                .is_some_and(|body| body.inverse_mass > 0.0)
+        };
+        let targets: Vec<(u32, Vec3, Option<Quat>)> = self
+            .objects
+            .iter()
+            .enumerate()
+            .filter(|(_, object)| !self.self_driven.contains(&object.entity))
+            .filter_map(|(index, object)| {
+                let parent = object.parent?;
+                let body = bodies.get(object.entity)?;
+                if body.inverse_mass != 0.0 {
+                    return None;
+                }
+                // Parts of a Rigidbody move with it inside the step.
+                if object.extra_of.is_some() && moving(self.objects[parent].entity) {
+                    return None;
+                }
+                let world = worlds[index];
+                if object.extra_of.is_some() || body.angular.is_none() {
+                    let position =
+                        (worlds[parent] * object.local).w_axis.truncate() + object.body_offset;
+                    return Some((object.entity, position, None));
+                }
+                let (_, turn, position) = world.to_scale_rotation_translation();
+                let q = (turn * object.body_rotation.inverse()).normalize();
+                Some((object.entity, position + q * object.body_offset, Some(q)))
+            })
+            .collect();
+        let bodies = self
+            .world
+            .components_mut()
+            .column_mut::<Body3d>(BODY_COMPONENT)?;
+        for (entity, position, turn) in targets {
+            if let Some(body) = bodies.get_mut(entity) {
+                body.position = position.to_array();
+                if let (Some(angular), Some(turn)) = (&mut body.angular, turn) {
+                    angular.orientation = turn.to_array();
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The object holding an entity (its further colliders count as it).
+    pub fn owner_of(&self, entity: u32) -> Option<u32> {
+        let object = &self.objects[*self.by_entity.get(&entity)?];
+        Some(object.extra_of.unwrap_or(object.node))
+    }
+}
+
+pub(crate) fn check_matrix(matrix: Mat4) -> Result<()> {
+    if !matrix.is_finite() || matrix.w_axis.truncate().abs().max_element() > MAX_COORDINATE {
+        return Err(Error(
+            "object transform must be finite and within the world".into(),
+        ));
+    }
+    Ok(())
+}

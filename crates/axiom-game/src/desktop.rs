@@ -241,6 +241,9 @@ pub struct DesktopSettings {
     pub view_camera: Option<u32>,
     /// The colour behind the scene (None: the camera's sky).
     pub background: Option<[f32; 3]>,
+    /// The scene's light objects; with any, they light the game where they
+    /// are instead of `lighting`.
+    pub lights: Vec<crate::lights::SceneLight>,
 }
 
 /// The player window. With a title the window shows only it (a shipped
@@ -288,6 +291,7 @@ impl Default for DesktopSettings {
             parents: BTreeMap::new(),
             view_camera: None,
             background: Some(axiom_render::scene3d::DEFAULT_BACKGROUND),
+            lights: Vec::new(),
         }
     }
 }
@@ -345,6 +349,9 @@ pub struct Presentation {
     pub title: Option<fn(&crate::Game) -> String>,
 }
 
+/// Builds the game of another scene file by its name in the project.
+pub type SceneLoader = Arc<dyn Fn(&str) -> Result<DesktopGame>>;
+
 pub struct DesktopGame {
     runtime: GameRuntime,
     settings: DesktopSettings,
@@ -375,6 +382,16 @@ pub struct DesktopGame {
     last_camera: Option<Camera3d>,
     window: Option<Arc<Window>>,
     renderer: Option<Renderer3d>,
+    /// The lights and shadows the renderer has.
+    lit: Option<(LightRig, bool)>,
+    /// The cursor as the window shows it.
+    cursor: crate::Cursor,
+    /// Starts another scene (`ctx.load_scene`).
+    loader: Option<SceneLoader>,
+    /// Where `ctx.save` values are kept.
+    saves: Option<std::path::PathBuf>,
+    /// A script ended the game.
+    quit: bool,
     last: Instant,
     error: Option<Error>,
     #[cfg(feature = "gamepad")]
@@ -402,6 +419,9 @@ fn frame_camera(
     let mut camera = settings.camera;
     if let Some(node) = settings.view_camera {
         game.follow_camera(node, &mut camera);
+        if let Some(look) = game.look(node).and_then(|look| look.camera) {
+            camera.fov_degrees = look.fov;
+        }
     }
     if let Some(update) = presentation.camera {
         update(game, &mut camera)?;
@@ -443,6 +463,12 @@ impl DesktopGame {
         }
         let mut canvas = crate::ui_canvas::CanvasPainter::default();
         canvas.set_root(root);
+        // Every run rolls other random numbers.
+        runtime.set_random_seed(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(1, |time| time.as_nanos() as u64),
+        );
         Ok(Self {
             videos,
             ui,
@@ -464,6 +490,11 @@ impl DesktopGame {
             last_camera: None,
             window: None,
             renderer: None,
+            lit: None,
+            cursor: crate::Cursor::default(),
+            loader: None,
+            saves: None,
+            quit: false,
             last: Instant::now(),
             error: None,
             #[cfg(feature = "gamepad")]
@@ -827,6 +858,128 @@ impl DesktopGame {
         shutdown
     }
 
+    /// A renderer for the window with the scene's assets uploaded.
+    fn create_renderer(&mut self, window: &Arc<Window>) -> Result<Renderer3d> {
+        let mut renderer = create_renderer(window.clone())?;
+        self.settings.apply(&mut renderer)?;
+        if !self.particles.is_empty() {
+            self.particle_batches = Some(crate::particles::ParticleBatches::upload(&mut renderer)?);
+        }
+        for error in self
+            .effect_textures
+            .sync(&mut renderer, &self.root, self.effects.components())
+        {
+            eprintln!("{error}");
+        }
+        self.videos.unload(&mut renderer);
+        self.ui.unload(&mut renderer);
+        self.canvas.unload(&mut renderer);
+        for batch in self.batches.values_mut() {
+            if let Some(asset) = &batch.asset {
+                batch.handle = renderer
+                    .upload_asset_maps(asset, [batch.maps[0].as_ref(), batch.maps[1].as_ref()])?;
+                renderer.set_material(batch.handle, batch.settings)?;
+                if let Some(shader) = &batch.shader {
+                    pollster::block_on(renderer.set_surface_shader(batch.handle, shader))?;
+                }
+            }
+        }
+        Ok(renderer)
+    }
+
+    /// Start other scenes with `loader` when scripts ask for them.
+    pub fn with_scene_loader(mut self, loader: SceneLoader) -> Self {
+        self.loader = Some(loader);
+        self
+    }
+
+    /// Keep the values scripts save in this file.
+    pub fn with_saves(mut self, path: std::path::PathBuf) -> Self {
+        let saved = std::fs::read(&path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok());
+        if let Some(saves) = saved {
+            self.runtime.set_saves(saves);
+        }
+        self.saves = Some(path);
+        self
+    }
+
+    /// What scripts asked of the window: console lines, the cursor, saved
+    /// values, another scene.
+    fn serve_scripts(&mut self) -> Result<()> {
+        use crate::behaviors::LogKind;
+        for line in self.runtime.game().drain_script_logs() {
+            let kind = match line.kind {
+                LogKind::Info => "",
+                LogKind::Warning => "warning: ",
+                LogKind::Error => "error: ",
+            };
+            eprintln!("{}: {kind}{}", line.path, line.text);
+        }
+        if let (Some(path), Some(saves)) = (&self.saves, self.runtime.game().take_changed_saves()) {
+            if let Err(error) = write_saves(path, &saves) {
+                eprintln!("the game could not be saved: {error}");
+            }
+        }
+        let cursor = self.runtime.game().cursor();
+        if let Some(window) = self.window.as_ref().filter(|_| cursor != self.cursor) {
+            use winit::window::CursorGrabMode;
+            window.set_cursor_visible(cursor.visible);
+            let grabbed = if cursor.locked {
+                window
+                    .set_cursor_grab(CursorGrabMode::Locked)
+                    .or_else(|_| window.set_cursor_grab(CursorGrabMode::Confined))
+            } else {
+                window.set_cursor_grab(CursorGrabMode::None)
+            };
+            if let Err(error) = grabbed {
+                eprintln!("the cursor cannot be locked: {error}");
+            }
+            self.cursor = cursor;
+        }
+        for request in self.runtime.game().drain_host_requests() {
+            match request {
+                crate::HostRequest::Quit => self.quit = true,
+                crate::HostRequest::LoadScene(path) => match self.load_scene(&path) {
+                    Ok(()) => break,
+                    Err(error) => eprintln!("load_scene {path}: {error}"),
+                },
+            }
+        }
+        Ok(())
+    }
+
+    /// Continue with another scene in the same window.
+    fn load_scene(&mut self, path: &str) -> Result<()> {
+        let loader = self
+            .loader
+            .clone()
+            .ok_or_else(|| Error("this host plays one scene".into()))?;
+        let mut next = loader(path)?;
+        next.runtime
+            .restore_script_memory(self.runtime.game().script_memory());
+        next.loader = Some(loader);
+        next.saves = self.saves.clone();
+        next.presentation = self.presentation;
+        next.pointer = self.pointer;
+        next.quit = self.quit;
+        next.cursor = self.cursor;
+        next.window = self.window.take();
+        #[cfg(feature = "gamepad")]
+        {
+            next.focused = self.focused;
+        }
+        // The window has one renderer: the old one goes first.
+        self.renderer = None;
+        if let Some(window) = next.window.clone() {
+            next.renderer = Some(next.create_renderer(&window)?);
+        }
+        next.last = Instant::now();
+        let mut old = std::mem::replace(self, next);
+        old.runtime.shutdown()
+    }
+
     fn draw(&mut self) -> Result<()> {
         if self.renderer.is_none() {
             return Ok(());
@@ -853,9 +1006,11 @@ impl DesktopGame {
         });
         self.runtime.set_pointer(self.pointer);
         self.pointer.scroll = 0.0;
+        self.pointer.motion = [0.0; 2];
         self.pointer.pressed = [false; 3];
         self.pointer.released = [false; 3];
         self.runtime.advance(elapsed)?;
+        self.serve_scripts()?;
         #[cfg(feature = "device-audio")]
         self.sync_audio()?;
         let renderer = self.renderer.as_mut().expect("checked renderer");
@@ -1027,9 +1182,24 @@ impl DesktopGame {
         }
         let camera = frame_camera(&self.settings, &self.presentation, game)?;
         self.last_camera = Some(camera);
+        // Lights shine from where their objects are now.
+        if !self.settings.lights.is_empty() {
+            let live = game.live_lights(&self.settings.lights);
+            let lit = crate::lights::light_rig(&live, glam::Vec3::from_array(camera.eye));
+            if self.lit.as_ref() != Some(&lit) {
+                renderer.set_lighting(lit.0.directional)?;
+                renderer.set_local_lights(&lit.0.local)?;
+                renderer.set_shadows(ShadowSettings {
+                    enabled: lit.1,
+                    ..self.settings.shadows
+                })?;
+                self.lit = Some(lit);
+            }
+        }
         // Particles follow game time (still while paused) and restart
         // with the game.
         self.particles.follow_epoch(game.reset_epoch());
+        self.particles.follow_objects(|id| game.incarnation(id));
         for request in game.drain_particle_requests() {
             self.particles.apply(request);
         }
@@ -1058,10 +1228,16 @@ impl DesktopGame {
         }
         // Effects: trails and Visual Effects follow game time too.
         self.effects.follow_epoch(game.reset_epoch());
+        self.effects.follow_objects(|id| game.incarnation(id));
         self.effects.set_image_sizes(self.effect_textures.sizes());
         renderer.effects_mut().clear();
         // The camera's background: a colour, or its sky.
-        match self.settings.background {
+        let background = self
+            .settings
+            .view_camera
+            .and_then(|node| game.look(node)?.camera)
+            .map_or(self.settings.background, |look| look.background);
+        match background {
             Some(color) => renderer.set_background(color)?,
             None => {
                 let textures = &self.effect_textures;
@@ -1214,7 +1390,35 @@ impl DesktopGame {
     }
 }
 
+/// Write saved values so that a crash leaves the old file or the new one.
+pub fn write_saves(
+    path: &Path,
+    saves: &BTreeMap<String, serde_json::Value>,
+) -> std::result::Result<(), std::io::Error> {
+    if let Some(folder) = path.parent() {
+        std::fs::create_dir_all(folder)?;
+    }
+    let temporary = path.with_extension("tmp");
+    std::fs::write(&temporary, serde_json::to_vec_pretty(saves)?)?;
+    std::fs::rename(&temporary, path)
+}
+
 impl ApplicationHandler for DesktopGame {
+    fn device_event(
+        &mut self,
+        _: &ActiveEventLoop,
+        _: winit::event::DeviceId,
+        event: winit::event::DeviceEvent,
+    ) {
+        // A locked cursor stays in place: only its movement counts.
+        if let (winit::event::DeviceEvent::MouseMotion { delta }, true) =
+            (event, self.cursor.locked)
+        {
+            self.pointer.motion[0] += delta.0 as f32;
+            self.pointer.motion[1] += delta.1 as f32;
+        }
+    }
+
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.window.is_some() {
             return;
@@ -1244,33 +1448,7 @@ impl ApplicationHandler for DesktopGame {
                     )
                     .map_err(|error| Error(error.to_string()))?,
             );
-            let mut renderer = create_renderer(window.clone())?;
-            self.settings.apply(&mut renderer)?;
-            if !self.particles.is_empty() {
-                self.particle_batches =
-                    Some(crate::particles::ParticleBatches::upload(&mut renderer)?);
-            }
-            for error in
-                self.effect_textures
-                    .sync(&mut renderer, &self.root, self.effects.components())
-            {
-                eprintln!("{error}");
-            }
-            self.videos.unload(&mut renderer);
-            self.ui.unload(&mut renderer);
-            self.canvas.unload(&mut renderer);
-            for batch in self.batches.values_mut() {
-                if let Some(asset) = &batch.asset {
-                    batch.handle = renderer.upload_asset_maps(
-                        asset,
-                        [batch.maps[0].as_ref(), batch.maps[1].as_ref()],
-                    )?;
-                    renderer.set_material(batch.handle, batch.settings)?;
-                    if let Some(shader) = &batch.shader {
-                        pollster::block_on(renderer.set_surface_shader(batch.handle, shader))?;
-                    }
-                }
-            }
+            let renderer = self.create_renderer(&window)?;
             Ok((window, renderer))
         })();
         match result {
@@ -1307,8 +1485,12 @@ impl ApplicationHandler for DesktopGame {
                 {
                     self.focused = focused;
                 }
+                // The window takes the cursor again when it is back.
+                self.cursor = crate::Cursor::default();
                 if !focused {
                     self.runtime.clear_controls();
+                    let _ = window.set_cursor_grab(winit::window::CursorGrabMode::None);
+                    window.set_cursor_visible(true);
                 }
                 Ok(())
             }
@@ -1338,7 +1520,7 @@ impl ApplicationHandler for DesktopGame {
                 }
                 if let PhysicalKey::Code(key) = event.physical_key {
                     let pressed = event.state == ElementState::Pressed;
-                    if key == KeyCode::Escape && pressed {
+                    if key == KeyCode::Escape && pressed && !self.runtime.game().uses_escape() {
                         event_loop.exit();
                         return;
                     }
@@ -1346,6 +1528,9 @@ impl ApplicationHandler for DesktopGame {
                     // game's controls (releases still do).
                     if typing && pressed {
                         return;
+                    }
+                    if !event.repeat {
+                        self.runtime.set_key(&format!("{key:?}"), pressed);
                     }
                     self.key(key, pressed, event.repeat)
                 } else {
@@ -1417,6 +1602,10 @@ impl ApplicationHandler for DesktopGame {
         };
         if let Err(error) = result {
             self.error = Some(error);
+            event_loop.exit();
+            return;
+        }
+        if self.quit {
             event_loop.exit();
             return;
         }

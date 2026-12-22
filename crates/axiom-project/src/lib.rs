@@ -19,6 +19,7 @@ mod navigation;
 mod parenting;
 mod particles;
 mod physics;
+mod play;
 mod prefab;
 mod resources;
 mod scripts;
@@ -74,7 +75,9 @@ pub use extras::{Extra, Repeatable, MAX_EXTRAS_PER_OBJECT};
 pub use lighting::LightingSettings;
 pub use lights::{LightKind, LightSettings, Lights, ResolvedLights};
 pub use particles::{ParticleSettings, ParticleShape, Particles, MAX_PARTICLES, MAX_SYSTEMS};
+pub use play::Playable;
 pub use prefab::{check_prefab_path, Prefab, PREFAB_EXTENSION, PREFAB_VERSION};
+pub use resources::{saves_file, scene_file};
 pub use scripts::{object_ref, ScriptComponent};
 pub use settings::{
     default_actions, BuildSettings, CompiledInput, InputAction, ProjectSettings, WindowSettings,
@@ -219,6 +222,16 @@ pub struct Project {
     /// Prefab instance roots and their `.aprefab` files.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub prefabs: BTreeMap<u32, String>,
+    /// Objects switched off at the start (with their children).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub inactive: BTreeSet<u32>,
+    /// Tags of objects (`ctx.find_tag`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub tags: BTreeMap<u32, String>,
+    /// Prefab instances waiting out of the game; only in a project made by
+    /// [`Project::for_play`], never saved.
+    #[serde(skip)]
+    pub pools: Vec<axiom_game::Pool>,
     /// Script components by object, in Inspector order.
     #[serde(
         default,
@@ -322,6 +335,9 @@ impl Project {
             physics: PhysicsComponents::default(),
             animators: Animators::default(),
             prefabs: BTreeMap::new(),
+            inactive: BTreeSet::new(),
+            tags: BTreeMap::new(),
+            pools: Vec::new(),
             scripts: BTreeMap::new(),
             surfaces: MaterialLibrary::default(),
             visual: Visual {
@@ -364,6 +380,8 @@ impl Project {
             material.validate(true)?;
         }
         let scene = Scene::new(self.scene.clone())?;
+        let known: std::collections::HashSet<u32> =
+            self.scene.nodes.iter().map(|node| node.id).collect();
         for node in &self.scene.nodes {
             if node.id > self.high_id {
                 return Err(Error("invalid project node ID high-water mark".into()));
@@ -378,15 +396,15 @@ impl Project {
                 ));
             }
         }
-        for id in &self.empty_nodes {
-            if !self
-                .scene
-                .nodes
-                .iter()
-                .any(|node| node.id == *id && node.asset.is_none())
-            {
-                return Err(Error("empty node must exist and have no mesh asset".into()));
-            }
+        let meshless: std::collections::HashSet<u32> = self
+            .scene
+            .nodes
+            .iter()
+            .filter(|node| node.asset.is_none())
+            .map(|node| node.id)
+            .collect();
+        if !self.empty_nodes.iter().all(|id| meshless.contains(id)) {
+            return Err(Error("empty node must exist and have no mesh asset".into()));
         }
         self.validate_extras()?;
         self.cameras.validate(&scene, &self.empty_nodes)?;
@@ -394,18 +412,14 @@ impl Project {
         self.audio.validate(self)?;
         self.audio_effects.validate(self)?;
         self.particles.validate(self)?;
-        self.effects
-            .validate(|id| self.scene.nodes.iter().any(|node| node.id == id))?;
+        self.effects.validate(|id| known.contains(&id))?;
         self.events.validate(
-            |id| self.scene.nodes.iter().any(|node| node.id == id),
+            |id| known.contains(&id),
             |id| self.cameras.components.contains_key(&id),
         )?;
-        self.players
-            .validate(|id| self.scene.nodes.iter().any(|node| node.id == id))?;
-        self.ui
-            .validate(|id| self.scene.nodes.iter().any(|node| node.id == id))?;
-        self.meshes
-            .validate(|id| self.scene.nodes.iter().any(|node| node.id == id))?;
+        self.players.validate(|id| known.contains(&id))?;
+        self.ui.validate(|id| known.contains(&id))?;
+        self.meshes.validate(|id| known.contains(&id))?;
         if self.meshes.empty_filters.iter().any(|id| {
             self.scene
                 .nodes
@@ -416,13 +430,12 @@ impl Project {
                 "a Mesh Filter without a mesh is on an object with one".into(),
             ));
         }
-        self.navigation
-            .validate(|id| self.scene.nodes.iter().any(|node| node.id == id))?;
-        self.constraints
-            .validate(|id| self.scene.nodes.iter().any(|node| node.id == id))?;
+        self.navigation.validate(|id| known.contains(&id))?;
+        self.constraints.validate(|id| known.contains(&id))?;
         self.validate_physics()?;
         self.animators.validate(self)?;
         self.validate_prefab_links()?;
+        self.validate_switches()?;
         if self
             .lights
             .components
@@ -547,6 +560,9 @@ impl Project {
                     setup.set_animators(&self.animators.players(), &clips)?;
                 }
                 setup.set_extras(self.extra_owners())?;
+                setup.set_pools(self.pools.clone())?;
+                setup.set_objects(self.inactive.clone(), self.tags.clone())?;
+                setup.set_looks(self.looks())?;
                 setup.set_behaviors(&sources)?;
                 if !self.players.is_empty() {
                     setup.set_players(self.players.clone())?;
@@ -689,6 +705,7 @@ impl Project {
             parents: self.parents(),
             view_camera: self.cameras.main,
             background: self.background(),
+            lights: self.scene_lights(),
         }
     }
 
@@ -871,6 +888,9 @@ mod tests {
             physics: PhysicsComponents::default(),
             animators: Animators::default(),
             prefabs: BTreeMap::new(),
+            inactive: BTreeSet::new(),
+            tags: BTreeMap::new(),
+            pools: Vec::new(),
             scripts: BTreeMap::new(),
             surfaces: MaterialLibrary::default(),
             visual: Visual {

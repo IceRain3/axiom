@@ -971,6 +971,9 @@ pub struct TreeRow {
     /// Drawn in the accent colour (Unity's prefab instances are blue).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub accent: bool,
+    /// Drawn weakly (an object switched off).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dim: bool,
 }
 
 fn yes() -> bool {
@@ -988,11 +991,17 @@ impl TreeRow {
             draggable: true,
             icon: String::new(),
             accent: false,
+            dim: false,
         }
     }
 
     pub fn accent(mut self) -> Self {
         self.accent = true;
+        self
+    }
+
+    pub fn dim(mut self, dim: bool) -> Self {
+        self.dim = dim;
         self
     }
 

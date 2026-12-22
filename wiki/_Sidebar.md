@@ -1,24 +1,26 @@
-**[[Home]]**
+**[[Русский|Home]]** · **[[English|Home-in-English]]**
+
+<details open>
+<summary>Русский</summary>
+
+**[[Главная|Home]]**
 
 **Начало**
 - [[Установка и запуск|Установка-и-запуск]]
 - [[Первая сцена|Первая-сцена]]
 - [[Редактор]]
 
-**Как устроен код**
-- [[Как работает движок|Как-работает-движок]]
-- [[Свой плагин|Свой-плагин]]
-- [[Команды редактора|Команды-редактора]]
-
 **Скрипты**
 - [[Основы скриптов|Скрипты]]
-- [[Поля в инспекторе|Поля-в-инспекторе]]
-- [[Справочник ctx|Справочник-ctx]]
+- [[Объекты из скрипта|Объекты-из-скрипта]]
 - [[Скрипты вместе|Скрипты-вместе]]
+- [[Поля в инспекторе|Поля-в-инспекторе]]
+- [[Векторы и математика|Векторы-и-математика]]
 - [[События и ввод|События-и-ввод]]
 - [[Физика в скриптах|Физика-в-скриптах]]
 - [[Интерфейс из скрипта|Интерфейс]]
 - [[Рецепты]]
+- [[Справочник ctx|Справочник-ctx]]
 
 **Компоненты**
 - [[Все компоненты|Компоненты]]
@@ -26,3 +28,46 @@
 **Игра**
 - [[Сборка игры|Сборка-игры]]
 - [[Ограничения]]
+
+**Как устроен код**
+- [[Как работает движок|Как-работает-движок]]
+- [[Свой плагин|Свой-плагин]]
+- [[Команды редактора|Команды-редактора]]
+
+</details>
+
+<details>
+<summary>English</summary>
+
+**[[Home|Home-in-English]]**
+
+**Start**
+- [[Install and Run|Install-and-Run]]
+- [[First Scene|First-Scene]]
+- [[The Editor|The-Editor]]
+
+**Scripts**
+- [[Script Basics|Script-Basics]]
+- [[Objects from Scripts|Objects-from-Scripts]]
+- [[Scripts Together|Scripts-Together]]
+- [[Inspector Fields|Inspector-Fields]]
+- [[Vectors and Math|Vectors-and-Math]]
+- [[Events and Input|Events-and-Input]]
+- [[Physics in Scripts|Physics-in-Scripts]]
+- [[UI from Scripts|UI-from-Scripts]]
+- [[Recipes]]
+- [[ctx Reference|ctx-Reference]]
+
+**Components**
+- [[All components|Components]]
+
+**The game**
+- [[Building a Game|Building-a-Game]]
+- [[Limitations]]
+
+**The code**
+- [[How the Engine Works|How-the-Engine-Works]]
+- [[Your Own Plugin|Your-Own-Plugin]]
+- [[Editor Commands|Editor-Commands]]
+
+</details>

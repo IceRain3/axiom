@@ -27,7 +27,87 @@ fn strings<'a>(value: &'a Value, out: &mut Vec<&'a str>) {
     }
 }
 
+/// A scene file as scripts name it: `Scenes/Level2`, with or without
+/// `.ascene`.
+pub fn scene_file(name: &str) -> String {
+    if name.ends_with(".ascene") || name.ends_with(".axiom.json") {
+        name.to_owned()
+    } else {
+        format!("{name}.ascene")
+    }
+}
+
+/// Where a game keeps the values its scripts save: the user's data folder,
+/// by the game's name. None when the system names no such folder.
+pub fn saves_file(product_name: &str) -> Option<std::path::PathBuf> {
+    let variable = |name: &str| {
+        std::env::var_os(name)
+            .filter(|value| !value.is_empty())
+            .map(std::path::PathBuf::from)
+    };
+    let data = if cfg!(windows) {
+        variable("APPDATA")
+    } else if cfg!(target_os = "macos") {
+        variable("HOME").map(|home| home.join("Library/Application Support"))
+    } else {
+        variable("XDG_DATA_HOME").or_else(|| Some(variable("HOME")?.join(".local/share")))
+    }?;
+    let name: String = product_name
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || " -_".contains(c) {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let name = name.trim();
+    Some(
+        data.join(if name.is_empty() { "Game" } else { name })
+            .join("saves.json"),
+    )
+}
+
 impl Project {
+    /// The scene a running game asks for by name (`ctx.load_scene`).
+    pub fn load_named_scene(root: &Path, name: &str) -> Result<Project> {
+        let path = scene_file(name);
+        if !file(root, &path) {
+            return Err(Error(format!("there is no scene {path} in the project")));
+        }
+        Project::load(&axiom_assets::resolve_file(root, Path::new(&path))?)
+    }
+
+    /// The scenes this one leads to, directly or through others, by file.
+    pub fn linked_scenes(
+        &self,
+        root: &Path,
+    ) -> Result<std::collections::BTreeMap<String, Project>> {
+        let mut scenes = std::collections::BTreeMap::new();
+        let mut open: Vec<String> = Vec::new();
+        let find = |project: &Project, open: &mut Vec<String>| -> Result<()> {
+            open.extend(
+                project
+                    .resource_files(root)?
+                    .into_iter()
+                    .filter(|path| path.ends_with(".ascene")),
+            );
+            Ok(())
+        };
+        find(self, &mut open)?;
+        while let Some(path) = open.pop() {
+            if scenes.contains_key(&path) {
+                continue;
+            }
+            let scene = Self::load_named_scene(root, &path)
+                .map_err(|error| Error(format!("{path}: {error}")))?;
+            find(&scene, &mut open)?;
+            scenes.insert(path, scene);
+        }
+        Ok(scenes)
+    }
+
     /// The files components and scripts name: images, videos, sounds, UI
     /// documents with their styles and images, scripts with their
     /// libraries, data assets with their scripts. Asset manifests are
@@ -56,8 +136,28 @@ impl Project {
             match Path::new(&path).extension().and_then(|ext| ext.to_str()) {
                 Some("rhai") => {
                     let source = Self::read_script(root, &path)?;
+                    // Prefabs and scenes a script names in its code.
+                    for text in source.split('"').filter(|text| text.len() <= 256) {
+                        for name in [
+                            text.to_owned(),
+                            format!("{text}.aprefab"),
+                            format!("{text}.ascene"),
+                        ] {
+                            if name.ends_with(".aprefab") || name.ends_with(".ascene") {
+                                open.push((name, None));
+                            }
+                        }
+                    }
                     let libraries = Self::read_libraries(root, &path, &source)?;
                     open.extend(libraries.into_iter().map(|(library, _)| (library, None)));
+                }
+                Some("aprefab") => {
+                    let prefab = crate::Prefab::load(root, &path)?;
+                    let value =
+                        serde_json::to_value(&prefab).map_err(|error| Error(error.to_string()))?;
+                    let mut named = Vec::new();
+                    strings(&value, &mut named);
+                    open.extend(named.into_iter().map(|path| (path.to_owned(), None)));
                 }
                 Some(super::DATA_EXTENSION) => {
                     let asset = Self::read_data_asset(root, &path)?;

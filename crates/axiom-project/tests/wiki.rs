@@ -18,19 +18,28 @@ fn wiki() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../wiki")
 }
 
-/// (page name, text) of every page.
+/// (page name, text) of every page: the two languages lie in `ru` and
+/// `en`, and page names are unique, as the site wants.
 fn pages() -> Vec<(String, String)> {
-    let mut pages: Vec<_> = std::fs::read_dir(wiki())
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .filter(|path| path.extension().is_some_and(|ext| ext == "md"))
-        .map(|path| {
-            (
-                path.file_stem().unwrap().to_string_lossy().into_owned(),
-                std::fs::read_to_string(&path).unwrap(),
-            )
-        })
-        .collect();
+    let mut pages = Vec::new();
+    for folder in ["", "ru", "en"] {
+        for entry in std::fs::read_dir(wiki().join(folder)).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_none_or(|ext| ext != "md") {
+                continue;
+            }
+            let mut name = path.file_stem().unwrap().to_string_lossy().into_owned();
+            if name.starts_with('_') {
+                name = format!("{name}{folder}");
+            }
+            assert!(
+                !pages.iter().any(|(known, _)| *known == name),
+                "two pages are called {name}"
+            );
+            let text = std::fs::read_to_string(&path).unwrap();
+            pages.push((name, text.replace("\r\n", "\n")));
+        }
+    }
     pages.sort();
     pages
 }
@@ -43,7 +52,12 @@ struct Example {
 }
 
 /// Pages whose ```rust blocks are Rust itself, not scripts.
-const RUST_PAGES: [&str; 2] = ["Как-работает-движок", "Свой-плагин"];
+const RUST_PAGES: [&str; 4] = [
+    "Как-работает-движок",
+    "Свой-плагин",
+    "How-the-Engine-Works",
+    "Your-Own-Plugin",
+];
 
 /// The scripts of a page (```rust: GitHub does not colour Rhai).
 fn examples(page: &str, text: &str) -> Vec<Example> {
@@ -90,6 +104,7 @@ fn project(root: &Path, source: &str) -> axiom_core::Result<Project> {
             .iter()
             .any(|name| source.contains(&format!("ctx.{name}")))
     };
+    let camera = source.contains("ctx.look_at(target)");
     let car = has(&["motor_torque", "steer_angle"]);
     let node = |id: u32, name: &str, at: [f32; 3]| Node {
         id,
@@ -114,6 +129,10 @@ fn project(root: &Path, source: &str) -> axiom_core::Result<Project> {
     })?;
     let mut project = Project::from_scene(root, &scene, None, None)?;
     project.empty_nodes.extend(1..=5);
+    if camera {
+        let settings = axiom_project::CameraSettings::default();
+        project.cameras.components.insert(PLAYER, settings);
+    }
     let body = |node, half_extents, dynamic| BodySpec {
         node,
         half_extents,
@@ -142,7 +161,7 @@ fn project(root: &Path, source: &str) -> axiom_core::Result<Project> {
             Ui::Text
         };
         project = project.stage_ui(PLAYER, kind, Some(None))?;
-    } else {
+    } else if !camera {
         project = project.stage_collider(PLAYER, Some(body(PLAYER, [0.4; 3], true)))?;
         if car {
             project.physics.set(
@@ -158,15 +177,61 @@ fn project(root: &Path, source: &str) -> axiom_core::Result<Project> {
     Ok(project)
 }
 
+/// Prefabs the examples create, each a small body.
+fn prefabs(root: &Path) -> axiom_core::Result<()> {
+    std::fs::create_dir_all(root.join("Prefabs")).unwrap();
+    let scene = Scene::new(Document {
+        version: 1,
+        nodes: vec![Node {
+            id: 1,
+            name: "Bullet".into(),
+            parent: None,
+            transform: Transform::default(),
+            asset: None,
+        }],
+    })?;
+    let mut project = Project::from_scene(root, &scene, None, None)?;
+    project.empty_nodes.insert(1);
+    let bullet = BodySpec {
+        node: 1,
+        half_extents: [0.1; 3],
+        shape: ColliderShape::Sphere,
+        collision: CollisionFilter::default(),
+        dynamic: true,
+        physics: Default::default(),
+        collider: Default::default(),
+    };
+    project
+        .stage_collider(1, Some(bullet))?
+        .export_prefab(1)?
+        .save(root, "Prefabs/Bullet.aprefab")
+}
+
+/// The fields a person would fill in the Inspector: a prefab and objects.
+fn fill_fields(project: &mut Project, source: &str) -> axiom_core::Result<()> {
+    use axiom_game::script_fields::FieldKind;
+    let info = axiom_game::behaviors::script_info(source)?;
+    let script = &mut project.scripts.get_mut(&PLAYER).unwrap()[0];
+    for field in info.fields {
+        let value = match (field.kind, field.asset.as_deref()) {
+            (FieldKind::Object, _) => serde_json::json!({ "id": ENEMY }),
+            (FieldKind::Asset, Some("prefab")) => "Prefabs/Bullet.aprefab".into(),
+            _ => continue,
+        };
+        script.fields.insert(field.name, value);
+    }
+    Ok(())
+}
+
 /// Calls every handler of the example once, with a value of its kind.
 fn driver(source: &str) -> String {
     let event = "#{kind: \"click\", button: 0, x: 1.0, y: 2.0, dx: 1.0, dy: 0.0, scroll: 0.0, \
-                 point: [0.0, 0.0, 0.0], distance: 1.0, other: 3, move_x: 0, move_y: 0}";
+                 point: vec3(), distance: 1.0, other: 3, move_x: 0, move_y: 0}";
     let mut calls = String::new();
     for name in source
         .lines()
         .filter_map(|line| line.trim_start().strip_prefix("fn on_"))
-        .filter(|rest| rest.contains("(ctx,"))
+        .filter(|rest| rest.contains("(ctx"))
         .filter_map(|rest| rest.split('(').next())
     {
         let value = match name {
@@ -178,7 +243,6 @@ fn driver(source: &str) -> String {
             | "submit" | "cancel" | "move" => event,
             "player_joined" | "player_left" => "#{index: 0, id: 2, device: \"keyboard\"}",
             "click" | "signal" => "\"play\"",
-            "fire" => "#{from: [0.0, 2.0, 0.0], speed: [5.0, 0.0], owner: 5}",
             _ => "1",
         };
         calls.push_str(&format!("ctx.send({PLAYER}, \"on_{name}\", {value});\n"));
@@ -203,19 +267,38 @@ fn every_script_example_runs() {
             std::fs::create_dir_all(file.parent().unwrap()).unwrap();
             std::fs::write(file, &example.source).unwrap();
         }
+        prefabs(&root).unwrap();
         for example in examples {
             std::fs::write(root.join("Driver.rhai"), driver(&example.source)).unwrap();
             let run = || -> axiom_core::Result<()> {
-                let project = project(&root, &example.source)?
+                let mut project = project(&root, &example.source)?
                     .stage_script(PLAYER, Some(example.path.clone()))?
                     .stage_script(DRIVER, Some("Driver.rhai".into()))?;
-                let mut game = project.start_project_game(&root, &input)?;
+                fill_fields(&mut project, &example.source)?;
+                let playable = project.for_play(&root)?;
+                let mut game = playable.project.start_project_game(&root, &input)?;
                 for tick in 0..240 {
                     // Hold each key for a while.
                     let held = if (30..60).contains(&tick) { 1.0 } else { 0.0 };
                     for control in 0..input.slots.len() {
                         game.set_control(control as u16, held)?;
                     }
+                    for key in ["E", "W", "Shift", "Space", "Escape"] {
+                        game.set_key(key, held > 0.5);
+                    }
+                    let look = axiom_game::events::ViewCamera {
+                        eye: [0.0, 3.0, 9.0],
+                        target: [0.0; 3],
+                        fov_degrees: 60.0,
+                    };
+                    game.set_pointer(axiom_game::events::PointerInput {
+                        position: [400.0 + tick as f32, 300.0],
+                        size: [800.0, 600.0],
+                        inside: true,
+                        buttons: [held > 0.5, false, false],
+                        camera: Some(look),
+                        ..Default::default()
+                    });
                     game.advance(axiom_game::FIXED_DT)?;
                 }
                 game.shutdown()
@@ -230,90 +313,156 @@ fn every_script_example_runs() {
     assert!(count >= 30, "{count} examples");
 }
 
+/// Every name a script can use is on the reference page of each language.
 #[test]
 fn the_reference_lists_everything_scripts_can_use() {
+    use axiom_game::{CTX_KEYS, OBJECT_KEYS, REQUEST_KEYS};
     let pages: BTreeMap<String, String> = pages().into_iter().collect();
     let read = |name: &str| {
-        std::fs::read_to_string(
+        let text = std::fs::read_to_string(
             Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("../axiom-game/src")
                 .join(name),
         )
-        .unwrap()
+        .unwrap();
+        text.split("#[cfg(test)]").next().unwrap().to_owned()
     };
-    let behaviors = read("behaviors.rs");
-    let source = behaviors.split("#[cfg(test)]").next().unwrap();
-    let quoted = |text: &str| text.split('"').nth(1).map(str::to_owned);
-    let mut fields: Vec<String> = Vec::new();
-    for (index, found) in source.match_indices("ctx.insert(") {
-        let rest = source[index + found.len()..].trim_start();
-        if rest.starts_with('"') {
-            fields.extend(quoted(rest));
-        }
-    }
-    // Position, velocity and the like are filled in from a table.
-    let table = source.find("for (name, value) in [").unwrap();
-    let table = &source[table..table + source[table..].find("] {").unwrap()];
-    fields.extend(
-        table
-            .lines()
-            .filter(|line| line.contains("(\""))
-            .filter_map(quoted),
-    );
-    for prefix in ["video", "timeline"] {
-        fields.extend(["time", "length", "playing"].map(|name| format!("{prefix}_{name}")));
-        fields.extend(["play", "pause", "stop"].map(|action| format!("{action}_{prefix}")));
-    }
-    fields.extend(["move", "simple_move", "add_force", "add_torque"].map(str::to_owned));
-    assert!(fields.len() > 70, "{fields:?}");
-    let page = &pages["Справочник-ctx"];
-    // How the engine passes things to its own functions.
-    let internal = ["scene", "outbox"];
-    let missing: Vec<_> = fields
-        .iter()
-        .filter(|name| !internal.contains(&name.as_str()))
-        .filter(|name| !page.contains(&format!("`ctx.{name}`")))
-        .collect();
-    assert!(
-        missing.is_empty(),
-        "wiki/Справочник-ctx.md lacks {missing:?}"
-    );
-
-    let told = [page, &pages["Поля-в-инспекторе"]]
-        .map(String::as_str)
-        .concat();
-    for text in [source, read("script_fields.rs").as_str()] {
-        for (index, found) in text.match_indices("register_fn(") {
-            let rest = text[index + found.len()..].trim_start();
-            if let Some(name) = Some(rest).filter(|r| r.starts_with('"')).and_then(quoted) {
-                assert!(
-                    told.contains(&format!("{name}(")),
-                    "the wiki lacks {name}()"
-                );
+    // Functions by the name they are registered under.
+    let mut functions: Vec<String> = Vec::new();
+    let sources = ["script_api.rs", "script_math.rs", "script_fields.rs"].map(read);
+    for text in &sources {
+        for start in ["register_fn(", "method!(engine, cell, T, "] {
+            for (index, found) in text.match_indices(start) {
+                let rest = text[index + found.len()..].trim_start();
+                let rest = rest.strip_prefix("engine,").unwrap_or(rest).trim_start();
+                if let Some(name) = rest.strip_prefix('"').and_then(|r| r.split('"').next()) {
+                    if name.starts_with(|c: char| c.is_ascii_lowercase()) {
+                        functions.push(name.to_owned());
+                    }
+                }
             }
         }
+        // Tables of functions made alike: for (name, …) in [("find", …)].
+        for table in text
+            .split("for (")
+            .skip(1)
+            .chain(text.split("for key in [").skip(1))
+        {
+            let table = table.split(") {\n").next().unwrap_or_default();
+            let table = table.split("] {").next().unwrap_or_default();
+            if table.len() > 400 {
+                continue;
+            }
+            functions.extend(
+                table
+                    .split('"')
+                    .skip(1)
+                    .step_by(2)
+                    .filter(|name| {
+                        name.len() > 1 && name.chars().all(|c| c == '_' || c.is_ascii_lowercase())
+                    })
+                    .map(str::to_owned),
+            );
+        }
+    }
+    functions.sort();
+    functions.dedup();
+    // Written by the language itself or kept for old scripts' sake.
+    let own = ["to_string", "to_debug", "contains", "len", "triggers"];
+    functions.retain(|name| !own.contains(&name.as_str()));
+    assert!(functions.len() > 110, "{functions:?}");
+    for (reference, fields) in [
+        ("Справочник-ctx", "Поля-в-инспекторе"),
+        ("ctx-Reference", "Inspector-Fields"),
+    ] {
+        let page = &pages[reference];
+        let missing: Vec<_> = CTX_KEYS
+            .iter()
+            .chain(OBJECT_KEYS)
+            .chain(REQUEST_KEYS)
+            .filter(|name| !page.contains(&format!("`ctx.{name}`")))
+            .collect();
+        assert!(missing.is_empty(), "{reference}.md lacks {missing:?}");
+        let told = [page.as_str(), &pages[fields]].concat();
+        let missing: Vec<_> = functions
+            .iter()
+            .filter(|name| {
+                ![
+                    format!("{name}("),
+                    format!("`{name}`"),
+                    format!("`ctx.{name}`"),
+                ]
+                .iter()
+                .any(|text| told.contains(text))
+            })
+            .collect();
+        assert!(missing.is_empty(), "{reference}.md lacks {missing:?}");
     }
 }
 
-/// `[[Page]]` and `[[text|Page]]` lead somewhere, and the sidebar has all.
+/// `[[Page]]` and `[[text|Page]]` lead somewhere, the sidebars have every
+/// page, and each page leads to itself in the other language.
 #[test]
-fn links_lead_to_pages() {
+fn links_lead_to_pages_in_both_languages() {
     let pages = pages();
-    let mut linked = Vec::new();
+    let targets = |text: &str| -> Vec<String> {
+        text.split("[[")
+            .skip(1)
+            .map(|part| {
+                let target = part.split("]]").next().unwrap();
+                target.rsplit('|').next().unwrap().replace(' ', "-")
+            })
+            .collect()
+    };
+    let russian = |name: &str| name.chars().any(|c| ('А'..='я').contains(&c)) || name == "Home";
+    let find = |name: &str| pages.iter().find(|(known, _)| known == name);
+    let mut linked: BTreeMap<bool, Vec<String>> = BTreeMap::new();
     for (page, text) in &pages {
-        for part in text.split("[[").skip(1) {
-            let target = part.split("]]").next().unwrap();
-            let target = target.rsplit('|').next().unwrap().replace(' ', "-");
-            assert!(
-                pages.iter().any(|(name, _)| *name == target),
-                "{page}.md links to {target:?}"
-            );
-            if page == "_Sidebar" || page == "Компоненты" {
-                linked.push(target);
+        for target in targets(text) {
+            assert!(find(&target).is_some(), "{page}.md links to {target:?}");
+            match page.as_str() {
+                "_Sidebarru" | "Компоненты" => {
+                    linked.entry(true).or_default().push(target)
+                }
+                "_Sidebaren" | "Components" => linked.entry(false).or_default().push(target),
+                _ => {}
             }
         }
+        if page.starts_with('_') {
+            continue;
+        }
+        // The first line switches the language, there and back.
+        let head = text
+            .lines()
+            .find(|line| !line.starts_with("<!--"))
+            .unwrap_or_default();
+        let other = targets(head).first().cloned().unwrap_or_default();
+        assert!(
+            head.contains("Русский") && head.contains("English") && !other.is_empty(),
+            "{page}.md does not start with the language switch"
+        );
+        assert_ne!(russian(page), russian(&other), "{page}.md: {other}");
+        let back = &find(&other).unwrap().1;
+        assert!(
+            targets(back.lines().find(|line| !line.starts_with("<!--")).unwrap()).contains(page),
+            "{other}.md does not lead back to {page}"
+        );
     }
     for (page, _) in pages.iter().filter(|(page, _)| !page.starts_with('_')) {
-        assert!(linked.contains(page), "_Sidebar.md lacks {page}");
+        assert!(
+            linked[&russian(page)].contains(page),
+            "no sidebar has {page}"
+        );
     }
+    let count = |of: bool| {
+        pages
+            .iter()
+            .filter(|(page, _)| !page.starts_with('_') && russian(page) == of)
+            .count()
+    };
+    assert_eq!(
+        count(true),
+        count(false),
+        "the same pages in both languages"
+    );
 }

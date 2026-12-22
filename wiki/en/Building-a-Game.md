@@ -1,0 +1,30 @@
+[[Русский|Сборка-игры]] · **English**
+
+**File › Build Settings**: the game's name, window size, full screen, sound. Then **Build** or **Build and Run**.
+
+The finished game appears in the engine's `builds/game-…` folder:
+
+```
+MyGame.exe          the game itself (without .exe on Linux and macOS)
+project.ascene      the scene
+assets/             only the files the game needs
+LICENSE-…           the engine's licences
+```
+
+Send the whole folder. The other computer needs no editor, plugins or Rust.
+
+## What happens during a build
+
+1. The engine runs the game for one tick without a window. If a script has an error, the build stops here.
+2. It gathers the list of files: what components and scripts name, prefabs, other scenes, script libraries, data assets, pictures and interface styles.
+3. It copies them and checks the game again, now from the new folder.
+4. It compiles `axiom-player`, a small program that can only play.
+5. It runs the finished game with the `--verify` key. Only then does the build count as done.
+
+## Good to know
+
+- The computer that builds needs the engine's sources and Rust.
+- The game is built for the system you work on. For Windows, build on Windows.
+- The game begins with the **open** scene. Other levels get into the build by themselves if a script names them: `ctx.load_scene("Scenes/Level2")`. The name must stand whole in the code or in a field.
+- The player's saves lie apart from the game: `%APPDATA%\<game name>\saves.json` on Windows, `~/.local/share/<game name>/` on Linux, `~/Library/Application Support/<game name>/` on macOS.
+- **Esc** closes the game unless its scripts read this key themselves.

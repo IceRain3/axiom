@@ -1,0 +1,964 @@
+//! Scripts in a running scene: what they change happens in the game.
+use crate::behaviors::{LogKind, ScriptSource};
+use crate::*;
+use axiom_scene::{Document, Node, Transform};
+use rhai::Dynamic;
+
+/// (id, name, parent, position).
+type Place = (u32, &'static str, Option<u32>, [f32; 3]);
+
+fn scene(places: &[Place]) -> Scene {
+    Scene::new(Document {
+        version: 1,
+        nodes: places
+            .iter()
+            .map(|(id, name, parent, at)| Node {
+                id: *id,
+                name: (*name).into(),
+                parent: *parent,
+                transform: Transform {
+                    translation: *at,
+                    ..Transform::default()
+                },
+                asset: None,
+            })
+            .collect(),
+    })
+    .unwrap()
+}
+
+fn body(node: u32, dynamic: bool) -> BodySpec {
+    BodySpec {
+        node,
+        half_extents: [0.5; 3],
+        shape: ColliderShape::Box,
+        collision: CollisionFilter::default(),
+        dynamic,
+        physics: BodyPhysics::default(),
+        collider: Default::default(),
+    }
+}
+
+fn script(node: u32, name: &str, source: &str) -> ScriptSource {
+    ScriptSource {
+        node,
+        path: format!("Scripts/{name}.rhai"),
+        source: source.into(),
+        ..Default::default()
+    }
+}
+
+fn game_with(
+    scene: &Scene,
+    bodies: Vec<BodySpec>,
+    scripts: &[ScriptSource],
+    configure: impl Fn(&mut GameSetup<'_>) -> Result<()>,
+) -> Game {
+    Game::with_setup(scene, &Rules::physics_only(bodies), |setup| {
+        setup.set_behaviors(scripts)?;
+        configure(setup)
+    })
+    .unwrap()
+}
+
+fn game(places: &[Place], bodies: Vec<BodySpec>, scripts: &[ScriptSource]) -> Game {
+    game_with(&scene(places), bodies, scripts, |_| Ok(()))
+}
+
+fn steps(game: &mut Game, count: usize) {
+    for _ in 0..count {
+        game.step(Input::default()).unwrap();
+    }
+}
+
+fn state(game: &Game, node: u32, key: &str) -> Dynamic {
+    game.behaviors
+        .as_ref()
+        .unwrap()
+        .instances
+        .iter()
+        .find(|script| script.node == node && script.state.contains_key(key))
+        .map_or(Dynamic::UNIT, |script| script.state[key].clone())
+}
+
+fn text(game: &Game, node: u32, key: &str) -> String {
+    state(game, node, key).to_string()
+}
+
+fn at(game: &Game, node: u32) -> Vec3 {
+    game.node_world(node).unwrap().w_axis.truncate()
+}
+
+fn lines(game: &Game) -> Vec<String> {
+    game.drain_script_logs()
+        .into_iter()
+        .map(|line| line.text)
+        .collect()
+}
+
+#[test]
+fn ctx_need_not_be_returned_and_helpers_change_it() {
+    let mut game = game(
+        &[(1, "Hero", None, [0.0; 3])],
+        vec![],
+        &[script(
+            1,
+            "Hero",
+            "fn shift(ctx) { ctx.x += 1.0; ctx.temp = 5; }
+             fn update(ctx) { shift(ctx); ctx.z = ctx.x * 2; ctx.state.temp = ctx.temp; }
+             fn late_update(ctx) { ctx.state.gone = ctx.temp == (); ctx }",
+        )],
+    );
+    steps(&mut game, 2);
+    assert_eq!(at(&game, 1), Vec3::new(2.0, 0.0, 4.0));
+    assert_eq!(text(&game, 1, "temp"), "5");
+    assert_eq!(text(&game, 1, "gone"), "true", "lives for one call");
+}
+
+#[test]
+fn ids_are_objects_and_changes_are_seen_at_once() {
+    let mut game = game(
+        &[
+            (1, "Hero", None, [0.0; 3]),
+            (2, "Door", None, [5.0, 0.0, 0.0]),
+        ],
+        vec![],
+        &[
+            script(
+                1,
+                "Hero",
+                r##"fn update(ctx) {
+                    let door = ctx.find("Door");
+                    door.y += 1.0;
+                    door.position += vec3(0, 0, 2);
+                    door.name = "Gate";
+                    door.tag = "exit";
+                    door.color = color("#ff0000");
+                    ctx.state.y = door.y;
+                    ctx.state.found = ctx.find("Gate") == door && ctx.find_tag("exit") == door;
+                    ctx.state.far = ctx.distance_to(door);
+                    ctx.state.nobody = ctx.find("Door");
+                    door.name = "Door";
+                }"##,
+            ),
+            script(2, "Door", "fn update(ctx) { ctx.state.seen = ctx.y; }"),
+        ],
+    );
+    steps(&mut game, 1);
+    assert_eq!(at(&game, 2), Vec3::new(5.0, 1.0, 2.0));
+    assert_eq!(text(&game, 1, "y"), "1.0");
+    assert_eq!(text(&game, 1, "found"), "true");
+    assert_eq!(text(&game, 1, "nobody"), "-1");
+    // The other script runs later in the same phase and sees it.
+    assert_eq!(text(&game, 2, "seen"), "1.0");
+    let far = state(&game, 1, "far").as_float().unwrap();
+    assert!((far - 30.0_f32.sqrt()).abs() < 1e-4);
+    assert_eq!(game.look(2).unwrap().color, Some([1.0, 0.0, 0.0]));
+    game.reset().unwrap();
+    assert_eq!(at(&game, 2), Vec3::new(5.0, 0.0, 0.0));
+    assert!(game.look(2).is_none(), "reset restores looks");
+}
+
+#[test]
+fn wrong_ids_and_types_stop_with_the_place_in_the_script() {
+    let fails = |source: &str| {
+        let mut game = game(
+            &[(1, "Hero", None, [0.0; 3])],
+            vec![],
+            &[script(1, "Hero", source)],
+        );
+        game.step(Input::default()).unwrap_err().to_string()
+    };
+    let error = fails("fn update(ctx) {\n let e = ctx.find(\"Nobody\");\n e.x = 1.0;\n}");
+    assert!(error.contains("Scripts/Hero.rhai (node 1)"), "{error}");
+    assert!(error.contains("line 3") && error.contains("-1"), "{error}");
+    assert!(fails("fn update(ctx) { ctx.x = \"a\"; }").contains("finite number"));
+    assert!(fails("fn update(ctx) { ctx.time = 1.0; }").contains("only be read"));
+    assert!(fails("fn update(ctx) { ctx.vx = 1.0; }").contains("Rigidbody"));
+    assert!(fails("fn update(ctx) { ctx.y = 1.0e9; }").contains("world limit"));
+    assert!(fails("fn update(ctx) { loop { } }").contains("operations"));
+    assert!(fails("fn update(ctx) { ctx.instantiate(\"Bullet\", vec3()); }").contains("prefabs()"));
+    assert!(fails("fn update(ctx) { ctx.light_on = true; }").contains("no light"));
+}
+
+#[test]
+fn transforms_turn_scale_and_follow_the_hierarchy() {
+    let mut game = game(
+        &[
+            (1, "Arm", None, [1.0, 0.0, 0.0]),
+            (2, "Hand", Some(1), [0.0, 0.0, 2.0]),
+            (3, "Free", None, [0.0, 0.0, 10.0]),
+        ],
+        vec![],
+        &[script(
+            1,
+            "Arm",
+            r##"fn start(ctx) {
+                ctx.state.ahead = ctx.forward;
+                ctx.state.side = ctx.right;
+                ctx.rotate(vec3(0, 90, 0));
+                ctx.state.turned = ctx.forward;
+                ctx.state.yaw = ctx.yaw;
+                let hand = ctx.child("Hand");
+                ctx.state.hand = hand.position;
+                ctx.state.children = ctx.children.len();
+                ctx.state.top = hand.root == ctx.id;
+                hand.parent = ctx.find("Free");
+                ctx.state.kept = hand.position;
+                ctx.state.child = hand.is_child_of(ctx.find("Free"));
+                hand.parent = -1;
+                hand.local_position = vec3(7, 0, 0);
+                hand.scale = 2;
+                ctx.look_at(vec3(1, 0, -5));
+                ctx.state.look = ctx.forward;
+                ctx.state.inside = ctx.to_local(ctx.to_world(vec3(1, 2, 3)));
+            }"##,
+        )],
+    );
+    steps(&mut game, 1);
+    let near = |key: &str, to: Vec3| {
+        let value = state(&game, 1, key).cast::<Vec3>();
+        assert!(value.abs_diff_eq(to, 1e-4), "{key}: {value}");
+    };
+    near("ahead", Vec3::Z);
+    near("side", Vec3::NEG_X);
+    near("turned", Vec3::X);
+    near("hand", Vec3::new(3.0, 0.0, 0.0));
+    near("kept", Vec3::new(3.0, 0.0, 0.0));
+    near("look", Vec3::NEG_Z);
+    near("inside", Vec3::new(1.0, 2.0, 3.0));
+    assert!((state(&game, 1, "yaw").as_float().unwrap() - 90.0).abs() < 1e-3);
+    for key in ["top", "child"] {
+        assert_eq!(text(&game, 1, key), "true", "{key}");
+    }
+    assert_eq!(text(&game, 1, "children"), "1");
+    assert_eq!(at(&game, 2), Vec3::new(7.0, 0.0, 0.0));
+    let scale = game
+        .node_world(2)
+        .unwrap()
+        .to_scale_rotation_translation()
+        .0;
+    assert!(scale.abs_diff_eq(Vec3::splat(2.0), 1e-4));
+    game.reset().unwrap();
+    assert_eq!(at(&game, 2), Vec3::new(1.0, 0.0, 2.0), "back under the arm");
+}
+
+#[test]
+fn a_scripted_child_moves_with_its_parent() {
+    let mut game = game(
+        &[
+            (1, "Ship", None, [0.0; 3]),
+            (2, "Gun", Some(1), [0.0, 1.0, 0.0]),
+        ],
+        vec![],
+        &[
+            script(1, "Ship", "fn update(ctx) { ctx.x += 1.0; }"),
+            script(2, "Gun", "fn update(ctx) { ctx.yaw += 10.0; }"),
+        ],
+    );
+    steps(&mut game, 3);
+    assert_eq!(at(&game, 2), Vec3::new(3.0, 1.0, 0.0));
+}
+
+#[test]
+fn prefabs_spawn_awake_live_and_return_to_their_pool() {
+    let places: Vec<Place> = vec![
+        (1, "Gun", None, [0.0, 1.0, 0.0]),
+        (2, "Bullet", None, [0.0; 3]),
+        (3, "Trail", Some(2), [0.0, 0.5, 0.0]),
+        (4, "Bullet", None, [0.0; 3]),
+        (5, "Trail", Some(4), [0.0, 0.5, 0.0]),
+    ];
+    let bullet = r##"
+        fn fields() { #{ damage: 1 } }
+        fn awake(ctx) { ctx.state.born = ctx.time; print("awake " + ctx.fields.damage); }
+        fn on_enable(ctx) { print("enable"); }
+        fn start(ctx) { print("start " + ctx.state.power); }
+        fn update(ctx) { ctx.state.age = ctx.time - ctx.state.born; }
+        fn on_destroy(ctx) { print("destroy"); }"##;
+    let scripts = [
+        script(
+            1,
+            "Gun",
+            r##"fn start(ctx) {
+                ctx.state.left = ctx.prefabs_left("Prefabs/Bullet");
+                let b = ctx.instantiate("Prefabs/Bullet.aprefab", ctx.position + vec3(0, 0, 1), vec3(0, 90, 0));
+                let own = b.component("Bullet"); own.power = 7;
+                b.velocity = vec3(0, 0, 30);
+                b.name = "First";
+                b.destroy(0.1);
+                ctx.state.id = b;
+                let c = ctx.instantiate("Prefabs/Bullet", vec3(9, 0, 0));
+                ctx.state.other = c;
+                ctx.state.none = ctx.instantiate("Prefabs/Bullet");
+                c.destroy();
+            }"##,
+        ),
+        script(2, "Bullet", bullet),
+        script(4, "Bullet", bullet),
+    ];
+    let pools = vec![Pool {
+        path: "Prefabs/Bullet.aprefab".into(),
+        roots: vec![2, 4],
+    }];
+    let mut game = game_with(
+        &scene(&places),
+        vec![body(2, true), body(4, true)],
+        &scripts,
+        |setup| setup.set_pools(pools.clone()),
+    );
+    assert!(game.node_world(2).is_none(), "waits in the pool");
+    assert_eq!(game.render_objects().count(), 0);
+    for round in 0..2 {
+        steps(&mut game, 1);
+        assert_eq!(text(&game, 1, "left"), "2");
+        assert_eq!(text(&game, 1, "id"), "2");
+        assert_eq!(text(&game, 1, "none"), "-1");
+        let log = lines(&game);
+        assert_eq!(
+            log,
+            [
+                "awake 1",
+                "enable",
+                "awake 1",
+                "enable",
+                "instantiate: every prepared Prefabs/Bullet.aprefab is in the game; ask for more with \
+                 fn prefabs() { #{ \"Prefabs/Bullet.aprefab\": 200 } }",
+                "start 7",
+                "start ",
+                "destroy",
+            ],
+            "round {round}"
+        );
+        assert!(at(&game, 2).z > 1.4, "flies");
+        assert!(at(&game, 3).abs_diff_eq(at(&game, 2) + Vec3::Y * 0.5, 1e-4));
+        assert_eq!(game.incarnation(2), Some(game.stage.incarnations[1]));
+        assert!(game.node_world(4).is_none(), "returned");
+        steps(&mut game, 8);
+        assert!(game.node_world(2).is_none(), "destroyed after 0.1 s");
+        assert_eq!(game.stage.pool("Prefabs/Bullet.aprefab"), Some(2));
+        assert_eq!(lines(&game), ["destroy"]);
+        game.reset().unwrap();
+        lines(&game);
+    }
+}
+
+#[test]
+fn a_reused_object_is_as_the_prefab_has_it() {
+    let places: Vec<Place> = vec![
+        (1, "Maker", None, [0.0; 3]),
+        (2, "Coin", None, [0.0, 3.0, 0.0]),
+    ];
+    let scripts = [
+        script(
+            1,
+            "Maker",
+            r##"fn update(ctx) {
+                if ctx.state.coin != () { ctx.state.coin.destroy(); ctx.state.coin = (); return; }
+                let coin = ctx.instantiate("Coin");
+                ctx.state.coin = coin;
+                ctx.state.seen = [coin.name, coin.y, coin.color.r, coin.mass, coin.vy, coin.component("Coin").worth];
+                coin.name = "Used"; coin.y = 50.0; coin.color = [0, 0, 0]; coin.mass = 9.0; coin.vy = -4.0;
+                let own = coin.component("Coin");
+                own.worth = 100;
+                own.state.extra = 1;
+            }"##,
+        ),
+        script(2, "Coin", "fn fields() { #{ worth: 5 } }"),
+    ];
+    let mut game = game_with(&scene(&places), vec![body(2, true)], &scripts, |setup| {
+        setup.set_pools(vec![Pool {
+            path: "Coin.aprefab".into(),
+            roots: vec![2],
+        }])
+    });
+    for _ in 0..4 {
+        steps(&mut game, 1);
+        assert_eq!(text(&game, 1, "seen"), "[\"Coin\", 3.0, 1.0, 1.0, 0.0, 5]");
+        assert!(game.is_active(2));
+        steps(&mut game, 1);
+        assert!(!game.is_active(2));
+    }
+}
+
+#[test]
+fn switched_off_objects_leave_the_game_with_their_children() {
+    let mut game = game_with(
+        &scene(&[
+            (1, "Switch", None, [0.0; 3]),
+            (2, "Lamp", None, [3.0, 5.0, 0.0]),
+            (3, "Bulb", Some(2), [0.0; 3]),
+            (4, "Hidden", None, [8.0, 0.0, 0.0]),
+        ]),
+        vec![body(2, true), body(4, false)],
+        &[
+            script(
+                1,
+                "Switch",
+                r##"fn update(ctx) { let o3 = 3; let o4 = 4;
+                    let lamp = 2;
+                    if ctx.frame == 3 { lamp.active = false; ctx.state.off = lamp.active; }
+                    if ctx.frame == 6 { lamp.set_active(true); o4.active = true; }
+                    ctx.state.bulb = o3.in_game;
+                    ctx.state.own = o3.active;
+                }"##,
+            ),
+            script(
+                3,
+                "Bulb",
+                "fn awake(ctx) { print(\"awake\"); } fn on_enable(ctx) { print(\"on\"); }
+                 fn on_disable(ctx) { print(\"off\"); } fn update(ctx) { ctx.state.n = (ctx.state.n ?? 0) + 1; }",
+            ),
+        ],
+        |setup| setup.set_objects(BTreeSet::from([4]), BTreeMap::from([(2, "lamp".into())])),
+    );
+    assert!(!game.is_active(4));
+    steps(&mut game, 3);
+    let height = game.stage.objects[1].matrix.w_axis.y;
+    assert!(!game.is_active(2) && !game.is_active(3));
+    assert_eq!(text(&game, 1, "off"), "false");
+    assert_eq!(text(&game, 1, "bulb"), "false");
+    assert_eq!(text(&game, 1, "own"), "true", "its own switch stays on");
+    steps(&mut game, 2);
+    assert_eq!(text(&game, 3, "n"), "2", "no updates while off");
+    steps(&mut game, 1);
+    assert!(game.is_active(2) && game.is_active(3) && game.is_active(4));
+    assert!(at(&game, 2).y <= height && at(&game, 2).y > 4.8, "falls on");
+    assert_eq!(lines(&game), ["awake", "on", "off", "on"]);
+    game.reset().unwrap();
+    assert!(game.is_active(2) && !game.is_active(4));
+}
+
+#[test]
+fn destroying_takes_children_and_ids_go_stale() {
+    let mut game = game(
+        &[
+            (1, "Boss", None, [0.0; 3]),
+            (2, "Crate", None, [1.0, 0.0, 0.0]),
+            (3, "Lid", Some(2), [0.0, 1.0, 0.0]),
+        ],
+        vec![],
+        &[
+            script(
+                1,
+                "Boss",
+                "fn update(ctx) { let o2 = 2; if ctx.frame == 1 { o2.destroy(); } ctx.state.exists = ctx.exists(2); }",
+            ),
+            script(3, "Lid", "fn on_destroy(ctx) { print(\"lid gone\"); }"),
+        ],
+    );
+    steps(&mut game, 1);
+    assert_eq!(text(&game, 1, "exists"), "true", "until the phase ends");
+    steps(&mut game, 1);
+    assert_eq!(text(&game, 1, "exists"), "false");
+    assert!(!game.is_active(3));
+    assert_eq!(lines(&game), ["lid gone"]);
+}
+
+#[test]
+fn rays_and_spheres_find_objects_by_layer() {
+    let mut wall = body(2, false);
+    wall.collision.layers = 2;
+    let mut zone = body(3, false);
+    zone.physics.trigger = true;
+    let mut game = game(
+        &[
+            (1, "Eye", None, [0.0; 3]),
+            (2, "Wall", None, [5.0, 0.0, 0.0]),
+            (3, "Zone", None, [3.0, 0.0, 0.0]),
+            (4, "Prize", None, [9.0, 0.0, 0.0]),
+        ],
+        vec![body(1, false), wall, zone, body(4, false)],
+        &[script(
+            1,
+            "Eye",
+            r##"fn update(ctx) {
+                let right = vec3(1, 0, 0);
+                let hit = ctx.raycast(ctx.position, right, 100);
+                ctx.state.first = hit.id;
+                ctx.state.solid = ctx.raycast(ctx.id, right, 100, #{ triggers: false }).id;
+                let wall = ctx.raycast(ctx.position, right, 100, #{ layers: 2 });
+                ctx.state.wall = [wall.id, wall.distance, wall.point.x, wall.normal.x];
+                ctx.state.all = ctx.raycast_all(ctx.position, right, 100).map(|h| h.id);
+                ctx.state.miss = ctx.raycast(ctx.position, vec3(0, 1, 0), 100) == ();
+                ctx.state.near = ctx.overlap_sphere(vec3(4, 0, 0), 0.6);
+                ctx.state.ball = ctx.sphere_cast(ctx.position, 0.25, right, 100).distance;
+                ctx.state.sees = [ctx.can_see(2), ctx.can_see(4)];
+            }"##,
+        )],
+    );
+    steps(&mut game, 1);
+    assert_eq!(text(&game, 1, "first"), "3", "not its own collider");
+    assert_eq!(text(&game, 1, "solid"), "2");
+    assert_eq!(text(&game, 1, "wall"), "[2, 4.5, 4.5, -1.0]");
+    assert_eq!(text(&game, 1, "all"), "[3, 2, 4]");
+    assert_eq!(text(&game, 1, "miss"), "true");
+    assert_eq!(text(&game, 1, "near"), "[2, 3]");
+    assert_eq!(text(&game, 1, "ball"), "2.25");
+    assert_eq!(text(&game, 1, "sees"), "[true, false]");
+}
+
+#[test]
+fn bodies_are_pushed_and_reconfigured() {
+    let mut game = game(
+        &[
+            (1, "Pusher", None, [0.0; 3]),
+            (2, "Ball", None, [0.0, 50.0, 0.0]),
+            (3, "Heavy", None, [10.0, 50.0, 0.0]),
+        ],
+        vec![body(2, true), body(3, true)],
+        &[script(
+            1,
+            "Pusher",
+            r##"fn start(ctx) { let o2 = 2; let o3 = 3;
+                o2.gravity_scale = 0.0;
+                o2.add_impulse(vec3(3, 0, 0));
+                o3.mass = 10.0;
+                o3.gravity_scale = 0.0;
+                o3.add_force(vec3(0, 0, 5), "velocity");
+                o3.add_impulse(vec3(10, 0, 0));
+                ctx.state.speeds = [o2.vx, o3.vx, o3.vz];
+                o2.freeze_rotation = false;
+                o2.angular_velocity = vec3(0, 180, 0);
+            }
+            fn update(ctx) { let o3 = 3;
+                if ctx.frame == 30 { o3.kinematic = true; ctx.state.mass = o3.mass; ctx.state.z = o3.z; }
+                if ctx.frame == 40 { ctx.state.held = o3.z == ctx.state.z; o3.kinematic = false; ctx.state.back = o3.mass; }
+            }"##,
+        )],
+    );
+    steps(&mut game, 60);
+    assert_eq!(text(&game, 1, "speeds"), "[3.0, 1.0, 5.0]");
+    let ball = game.node_world(2).unwrap();
+    assert!((ball.w_axis.x - 3.0).abs() < 0.05 && (ball.w_axis.y - 50.0).abs() < 1e-3);
+    assert!(ball.z_axis.z < -0.9, "half a turn: {:?}", ball.z_axis);
+    assert_eq!(text(&game, 1, "mass"), "10.0");
+    assert_eq!(text(&game, 1, "held"), "true");
+    assert_eq!(text(&game, 1, "back"), "10.0");
+}
+
+#[test]
+fn contacts_tell_where_and_how_fast() {
+    let mut game = game(
+        &[
+            (1, "Box", None, [0.0, 2.0, 0.0]),
+            (2, "Floor", None, [0.0, 0.0, 0.0]),
+        ],
+        vec![body(1, true), body(2, false)],
+        &[script(
+            1,
+            "Box",
+            r##"fn on_collision_enter(ctx, other) {
+                let c = ctx.contact;
+                ctx.state.hit = [other, c.id, c.normal.y, c.point.y > 0.3 && c.point.y < 0.7];
+                other.color = [0, 1, 0];
+            }"##,
+        )],
+    );
+    steps(&mut game, 60);
+    assert_eq!(text(&game, 1, "hit"), "[2, 2, 1.0, true]");
+    assert_eq!(game.look(2).unwrap().color, Some([0.0, 1.0, 0.0]));
+}
+
+#[test]
+fn timers_and_routines_follow_game_time() {
+    let mut game = game(
+        &[(1, "Clock", None, [0.0; 3])],
+        vec![],
+        &[script(
+            1,
+            "Clock",
+            r##"fn start(ctx) {
+                ctx.after(0.5, "once", 42);
+                ctx.every(0.25, "tick");
+                ctx.run("blink");
+                ctx.after(0.9, "stop");
+            }
+            fn once(ctx, value) { ctx.state.once = [value, ctx.time]; }
+            fn tick(ctx) { ctx.state.ticks = (ctx.state.ticks ?? 0) + 1; }
+            fn stop(ctx) { ctx.cancel("tick"); ctx.state.waiting = [ctx.is_waiting("tick"), ctx.is_waiting("blink")]; }
+            fn blink(ctx, step) {
+                ctx.state.steps = step;
+                if step < 3 { return 0.1; }
+            }"##,
+        )],
+    );
+    steps(&mut game, 20);
+    assert_eq!(text(&game, 1, "steps"), "3");
+    steps(&mut game, 60);
+    let once = state(&game, 1, "once").cast::<rhai::Array>();
+    assert_eq!(once[0].as_int().unwrap(), 42);
+    assert!((once[1].as_float().unwrap() - 0.5).abs() < 0.03);
+    assert_eq!(text(&game, 1, "ticks"), "3");
+    assert_eq!(text(&game, 1, "waiting"), "[false, false]");
+    // A reset forgets them.
+    game.reset().unwrap();
+    steps(&mut game, 10);
+    assert_eq!(text(&game, 1, "ticks"), "");
+}
+
+#[test]
+fn time_scale_slows_pauses_and_speeds_the_game() {
+    let mut game = game(
+        &[
+            (1, "Time", None, [0.0; 3]),
+            (2, "Stone", None, [0.0, 90.0, 0.0]),
+        ],
+        vec![body(2, true)],
+        &[script(
+            1,
+            "Time",
+            r##"fn update(ctx) { let o2 = 2;
+                ctx.state.updates = (ctx.state.updates ?? 0) + 1;
+                ctx.x += 6.0 * ctx.dt;
+                if ctx.frame == 60 { ctx.time_scale = 0.5; }
+                if ctx.frame == 120 { ctx.time_scale = 0.0; }
+                if ctx.frame == 121 { ctx.state.y = o2.y; }
+                if ctx.frame == 180 { ctx.state.still = o2.y == ctx.state.y; ctx.time_scale = 4.0; }
+            }"##,
+        )],
+    );
+    steps(&mut game, 60);
+    assert!((game.time() - 1.0).abs() < 1e-6);
+    steps(&mut game, 60);
+    assert!((game.time() - 1.5).abs() < 1e-6, "{}", game.time());
+    steps(&mut game, 60);
+    assert!((game.time() - 1.5).abs() < 1e-6, "paused");
+    assert_eq!(text(&game, 1, "still"), "true");
+    steps(&mut game, 15);
+    assert!((game.time() - 2.5).abs() < 1e-6);
+    // Scripts ran on through the pause; speed × time stays right.
+    assert_eq!(text(&game, 1, "updates"), (180 + 60).to_string());
+    assert!((at(&game, 1).x - 15.0).abs() < 0.2, "{}", at(&game, 1).x);
+    game.reset().unwrap();
+    steps(&mut game, 30);
+    assert!((game.time() - 0.5).abs() < 1e-6, "normal speed again");
+}
+
+#[test]
+fn scripts_call_each_other_directly() {
+    let mut game = game(
+        &[
+            (1, "Sword", None, [0.0; 3]),
+            (2, "Enemy", None, [1.0, 0.0, 0.0]),
+        ],
+        vec![],
+        &[
+            script(
+                1,
+                "Sword",
+                r##"fn start(ctx) { let o2 = 2;
+                    ctx.state.left = o2.invoke("hit", 30);
+                    let health = o2.component("Health");
+                    health.hp -= 20;
+                    ctx.state.after = [health.hp, health.armor, health.invoke("alive")];
+                    ctx.state.none = o2.component("Mana") == ();
+                }"##,
+            ),
+            script(
+                2,
+                "Health",
+                "fn fields() { #{ armor: 5 } }
+                 fn awake(ctx) { ctx.state.hp = 100; }
+                 fn hit(ctx, damage) { ctx.state.hp -= damage - ctx.fields.armor; ctx.state.hp }
+                 fn alive(ctx) { ctx.state.hp > 0 }",
+            ),
+        ],
+    );
+    steps(&mut game, 1);
+    assert_eq!(text(&game, 1, "left"), "75");
+    assert_eq!(text(&game, 1, "after"), "[55, 5, true]");
+    assert_eq!(text(&game, 1, "none"), "true");
+    // Endless mutual calls end with an error, not a crash.
+    let ping = "fn update(ctx) { ctx.invoke(\"update\"); }";
+    let mut game = self::game(
+        &[(1, "A", None, [0.0; 3])],
+        vec![],
+        &[script(1, "Ping", ping)],
+    );
+    let error = game.step(Input::default()).unwrap_err().to_string();
+    assert!(error.contains("too deep"), "{error}");
+}
+
+#[test]
+fn keys_mouse_and_cursor_reach_scripts_once_per_press() {
+    use events::{PointerInput, ViewCamera};
+    let mut game = game(
+        &[
+            (1, "Player", None, [0.0; 3]),
+            (2, "Target", None, [0.0, 0.0, -5.0]),
+        ],
+        vec![body(2, false)],
+        &[script(
+            1,
+            "Player",
+            r##"fn awake(ctx) { ctx.state.downs = 0; ctx.state.clicks = 0; ctx.state.dx = 0.0; }
+            fn update(ctx) {
+                if ctx.key_down("W") { ctx.state.downs += 1; }
+                if ctx.key_up("w") { ctx.state.up = true; }
+                ctx.state.held = [ctx.key("KeyW"), ctx.key("Shift"), ctx.key("Up")];
+                if ctx.mouse_down(0) { ctx.state.clicks += 1; ctx.state.under = ctx.mouse_hit().id; }
+                ctx.state.dx += ctx.mouse_dx;
+                ctx.state.where = ctx.to_screen(2);
+                ctx.cursor_locked = true;
+                ctx.cursor_visible = false;
+            }"##,
+        )],
+    );
+    game.set_key("KeyW", true);
+    game.set_key("ShiftLeft", true);
+    let pointer = |x: f32, down: bool| PointerInput {
+        position: [x, 300.0],
+        size: [800.0, 600.0],
+        inside: true,
+        buttons: [down, false, false],
+        camera: Some(ViewCamera {
+            eye: [0.0; 3],
+            target: [0.0, 0.0, -1.0],
+            fov_degrees: 60.0,
+        }),
+        ..Default::default()
+    };
+    game.set_pointer(pointer(380.0, false));
+    game.set_pointer(pointer(400.0, true));
+    steps(&mut game, 3);
+    assert_eq!(text(&game, 1, "downs"), "1");
+    assert_eq!(text(&game, 1, "held"), "[true, true, false]");
+    assert_eq!(text(&game, 1, "clicks"), "1");
+    assert_eq!(text(&game, 1, "under"), "2");
+    assert_eq!(text(&game, 1, "dx"), "20.0");
+    let place = state(&game, 1, "where").cast::<Vec3>();
+    assert!(
+        place.abs_diff_eq(Vec3::new(400.0, 300.0, 5.0), 1e-2),
+        "{place}"
+    );
+    game.clear_keys();
+    steps(&mut game, 1);
+    assert_eq!(text(&game, 1, "up"), "true");
+    let cursor = game.cursor();
+    assert!(cursor.locked && !cursor.visible);
+}
+
+#[test]
+fn saves_globals_and_requests_reach_the_host() {
+    let places: &[Place] = &[(1, "Menu", None, [0.0; 3])];
+    let source = r##"fn start(ctx) {
+        ctx.state.best = ctx.load("best", 0);
+        ctx.state.spot = ctx.load("spot");
+        ctx.save("best", ctx.state.best + 10);
+        ctx.save("spot", vec3(1, 2.5, 3));
+        ctx.save("bag", #{ gold: 5, items: ["axe"] });
+        ctx.globals.level = (ctx.globals.level ?? 0) + 1;
+        ctx.load_scene("Scenes/Level2");
+        ctx.quit();
+        warn("careful");
+        error("broken");
+        ctx.draw_line(vec3(), vec3(0, 1, 0), color(1, 0, 0), 0.1);
+    }"##;
+    let mut first = game(places, vec![], &[script(1, "Menu", source)]);
+    steps(&mut first, 1);
+    assert_eq!(
+        first.drain_host_requests(),
+        [
+            HostRequest::LoadScene("Scenes/Level2".into()),
+            HostRequest::Quit
+        ]
+    );
+    let kinds: Vec<_> = first
+        .drain_script_logs()
+        .into_iter()
+        .map(|line| (line.kind, line.text, line.line))
+        .collect();
+    assert_eq!(kinds[0], (LogKind::Warning, "careful".into(), Some(10)));
+    assert_eq!(kinds[1].0, LogKind::Error);
+    assert_eq!(first.debug_lines().len(), 1);
+    steps(&mut first, 10);
+    assert!(first.debug_lines().is_empty());
+    let saves = first.take_changed_saves().unwrap();
+    assert!(first.take_changed_saves().is_none(), "told once");
+    // Another run reads them from the disk; another scene keeps both.
+    let saves = serde_json::from_str(&serde_json::to_string(&saves).unwrap()).unwrap();
+    let mut second = game(places, vec![], &[script(1, "Menu", source)]);
+    second.set_saves(saves);
+    steps(&mut second, 1);
+    assert_eq!(text(&second, 1, "best"), "10");
+    assert_eq!(
+        state(&second, 1, "spot").cast::<Vec3>(),
+        Vec3::new(1.0, 2.5, 3.0)
+    );
+    let mut third = game(places, vec![], &[script(1, "Menu", source)]);
+    third.restore_script_memory(second.script_memory());
+    steps(&mut third, 1);
+    assert_eq!(text(&third, 1, "best"), "20");
+    let memory = third.script_memory();
+    third.restore_script_memory(memory);
+    third.reset().unwrap();
+    steps(&mut third, 1);
+    assert_eq!(text(&third, 1, "best"), "30", "a restart keeps saves");
+}
+
+#[test]
+fn a_line_without_a_time_is_seen_until_the_next_tick() {
+    let source = "fn update(ctx) {
+        if ctx.frame % 2 == 1 { ctx.draw_line(vec3(), vec3(0, 1, 0)); }
+        ctx.time_scale = 0.0;
+    }";
+    let mut game = game(
+        &[(1, "Ruler", None, [0.0; 3])],
+        vec![],
+        &[script(1, "Ruler", source)],
+    );
+    let seen: Vec<usize> = (0..6)
+        .map(|_| {
+            steps(&mut game, 1);
+            game.debug_lines().len()
+        })
+        .collect();
+    // On a pause too, where time stands still.
+    assert!(
+        seen == [1, 0, 1, 0, 1, 0] || seen == [0, 1, 0, 1, 0, 1],
+        "{seen:?}"
+    );
+}
+
+#[test]
+fn random_numbers_repeat_from_a_seed() {
+    let places: &[Place] = &[(1, "Dice", None, [0.0; 3])];
+    let source = "fn start(ctx) { ctx.state.rolls = [random_int(1, 6), random(), random(5, 6), random_of([1, 2, 3])]; }";
+    let run = |seed: u64| {
+        let mut game = game(places, vec![], &[script(1, "Dice", source)]);
+        game.set_random_seed(seed);
+        steps(&mut game, 1);
+        text(&game, 1, "rolls")
+    };
+    assert_eq!(run(5), run(5));
+    assert_ne!(run(5), run(6));
+}
+
+#[test]
+fn lights_cameras_and_sounds_are_changed_by_scripts() {
+    let light = LightLook {
+        on: true,
+        color: [1.0; 3],
+        intensity: 2.0,
+        range: 10.0,
+        spot_angle: 30.0,
+    };
+    let looks = BTreeMap::from([
+        (
+            1,
+            Look {
+                light: Some(light),
+                ..Look::default()
+            },
+        ),
+        (
+            2,
+            Look {
+                camera: Some(CameraLook {
+                    fov: 60.0,
+                    background: None,
+                }),
+                audio: Some(AudioLook {
+                    volume: 1.0,
+                    pitch: 1.0,
+                }),
+                ..Look::default()
+            },
+        ),
+    ]);
+    let mut game = game_with(
+        &scene(&[
+            (1, "Lamp", None, [0.0; 3]),
+            (2, "Eye", None, [0.0, 0.0, 5.0]),
+        ]),
+        vec![],
+        &[script(
+            1,
+            "Lamp",
+            r##"fn update(ctx) { let o2 = 2;
+                ctx.light_intensity += 1;
+                ctx.light_color = color(1, 0, 0);
+                o2.fov = 40;
+                o2.background = "#0000ff";
+                o2.volume = 0.5;
+                o2.pitch = 2;
+                o2.look_at(ctx.id);
+                ctx.state.ahead = o2.forward;
+                ctx.visible = false;
+                ctx.play_one_shot(0.5);
+            }"##,
+        )],
+        |setup| setup.set_looks(looks.clone()),
+    );
+    steps(&mut game, 1);
+    let lamp = game.look(1).unwrap();
+    assert_eq!(lamp.light.unwrap().intensity, 3.0);
+    assert_eq!(lamp.light.unwrap().color, [1.0, 0.0, 0.0]);
+    assert!(lamp.hidden);
+    let eye = game.look(2).unwrap().clone();
+    assert_eq!(eye.camera.unwrap().fov, 40.0);
+    assert_eq!(eye.camera.unwrap().background, Some([0.0, 0.0, 1.0]));
+    assert_eq!(eye.audio.unwrap().volume, 0.5);
+    // A camera looks along −Z.
+    let ahead = state(&game, 1, "ahead").cast::<Vec3>();
+    assert!(ahead.abs_diff_eq(Vec3::NEG_Z, 1e-4), "{ahead}");
+    assert_eq!(
+        game.drain_one_shots(),
+        [OneShot {
+            node: 1,
+            volume: 0.5
+        }]
+    );
+    game.reset().unwrap();
+    assert_eq!(game.look(1).unwrap().light, Some(light));
+}
+
+#[test]
+fn spawnable_prefabs_are_read_from_the_source() {
+    use behaviors::script_prefabs;
+    let found = script_prefabs(
+        "fn prefabs() { #{ \"Prefabs/Bullet\": 200 } }
+         fn update(ctx) { ctx.instantiate(\"Fx/Boom.aprefab\", ctx.position); }",
+    )
+    .unwrap();
+    assert_eq!(found["Prefabs/Bullet.aprefab"], 200);
+    assert_eq!(found["Fx/Boom.aprefab"], 0);
+    assert_eq!(script_prefabs("fn prefabs() { [\"A\"] }").unwrap().len(), 1);
+    assert!(script_prefabs("fn prefabs() { 5 }").is_err());
+    assert!(script_prefabs("fn prefabs() { #{ a: 1000000 } }").is_err());
+}
+
+/// Not a check: `cargo test -p axiom-game --release --lib -- --ignored
+/// --nocapture script_speed` prints the time of a busy scene's tick.
+#[test]
+#[ignore]
+fn script_speed() {
+    let places: Vec<Place> = (1..=500)
+        .map(|id| (id, "Bee", None, [id as f32 * 3.0, 0.0, 0.0]))
+        .collect();
+    let scripts: Vec<ScriptSource> = (1..=500)
+        .map(|id| {
+            script(
+                id,
+                "Bee",
+                "fn fields() { #{ speed: 2.0 } }
+                 fn start(ctx) { ctx.state.t = random(0, 6); }
+                 fn update(ctx) {
+                     ctx.state.t += ctx.dt * ctx.fields.speed;
+                     ctx.y = ctx.state.t.sin();
+                     ctx.yaw += 90.0 * ctx.dt;
+                     if ctx.pressed.jump ?? false { ctx.play_sound(); }
+                 }",
+            )
+        })
+        .collect();
+    let mut game = game(&places, vec![], &scripts);
+    steps(&mut game, 1);
+    let started = std::time::Instant::now();
+    steps(&mut game, 60);
+    eprintln!(
+        "{:.3} ms per tick",
+        started.elapsed().as_secs_f64() * 1000.0 / 60.0
+    );
+}

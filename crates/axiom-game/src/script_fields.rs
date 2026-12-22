@@ -22,6 +22,7 @@
 //!
 //! Every object holding the script sets its own values in the Inspector;
 //! scripts read them as `ctx.fields.speed`.
+use crate::script_math::Color;
 use axiom_core::{Error, Result};
 use rhai::{Array, Dynamic, Engine, ImmutableString, Map, FLOAT, INT};
 use serde::Serialize;
@@ -106,27 +107,9 @@ fn float(value: &Dynamic) -> Option<FLOAT> {
         .filter(|v| v.is_finite())
 }
 
-fn floats(items: &[FLOAT]) -> Array {
-    items.iter().map(|v| Dynamic::from(*v)).collect()
-}
-
 /// The field declaration helpers (`vec3`, `color`, `object`, `asset`,
 /// `choice`, `slider`), harmless outside `fn fields()`.
 pub(crate) fn register(engine: &mut Engine) {
-    engine.register_fn("vec3", |x: FLOAT, y: FLOAT, z: FLOAT| {
-        let mut map = marked("vector");
-        map.insert("value".into(), Dynamic::from(floats(&[x, y, z])));
-        map
-    });
-    let color = |r: FLOAT, g: FLOAT, b: FLOAT, a: FLOAT| {
-        let mut map = marked("color");
-        map.insert("value".into(), Dynamic::from(floats(&[r, g, b, a])));
-        map
-    };
-    engine.register_fn("color", move |r: FLOAT, g: FLOAT, b: FLOAT| {
-        color(r, g, b, 1.0)
-    });
-    engine.register_fn("color", color);
     engine.register_fn("object", || marked("object"));
     engine.register_fn("data", |script: ImmutableString| {
         let mut map = marked("data");
@@ -190,6 +173,12 @@ fn spec(name: &str, value: &Dynamic) -> Result<FieldSpec> {
             return Err(bad("text longer than 1024 characters"));
         }
         spec.default = json!(text);
+    } else if let Some(vector) = value.clone().try_cast::<glam::Vec3>() {
+        spec.kind = FieldKind::Vector;
+        spec.default = json!(vector.to_array().map(wide));
+    } else if let Some(color) = value.clone().try_cast::<Color>() {
+        spec.kind = FieldKind::Color;
+        spec.default = json!(color.0.map(wide));
     } else if let Some(map) = value.clone().try_cast::<Map>() {
         let kind = map
             .get(MARK)
@@ -197,25 +186,7 @@ fn spec(name: &str, value: &Dynamic) -> Result<FieldSpec> {
             .ok_or_else(|| {
                 bad("use a number, true/false, text, vec3(), color(), object(), asset(), choice() or slider()")
             })?;
-        let numbers = |count: usize| -> Result<Value> {
-            let items = map
-                .get("value")
-                .and_then(|value| value.clone().try_cast::<Array>())
-                .filter(|items| items.len() == count)
-                .ok_or_else(|| bad("expected numbers"))?;
-            let numbers: Option<Vec<f64>> =
-                items.iter().map(|item| float(item).map(wide)).collect();
-            Ok(json!(numbers.ok_or_else(|| bad("expected numbers"))?))
-        };
         match kind.as_str() {
-            "vector" => {
-                spec.kind = FieldKind::Vector;
-                spec.default = numbers(3)?;
-            }
-            "color" => {
-                spec.kind = FieldKind::Color;
-                spec.default = numbers(4)?;
-            }
             "object" => spec.kind = FieldKind::Object,
             "data" => {
                 spec.kind = FieldKind::Data;
@@ -410,14 +381,15 @@ fn to_dynamic(spec: &FieldSpec, value: &Value) -> Dynamic {
         FieldKind::Text | FieldKind::Asset | FieldKind::Choice | FieldKind::Data => {
             Dynamic::from(ImmutableString::from(value.as_str().unwrap_or_default()))
         }
-        FieldKind::Vector | FieldKind::Color => Dynamic::from(
-            value
-                .as_array()
-                .into_iter()
-                .flatten()
-                .map(|item| Dynamic::from(item.as_f64().unwrap_or_default() as FLOAT))
-                .collect::<Array>(),
-        ),
+        FieldKind::Vector | FieldKind::Color => {
+            let part =
+                |at: usize| value.get(at).and_then(Value::as_f64).unwrap_or_default() as FLOAT;
+            if spec.kind == FieldKind::Vector {
+                Dynamic::from(glam::Vec3::new(part(0), part(1), part(2)))
+            } else {
+                Dynamic::from(Color([part(0), part(1), part(2), part(3)]))
+            }
+        }
         // An object id, −1 for none.
         FieldKind::Object => Dynamic::from(value.as_u64().map_or(-1, |id| id as INT)),
     }
@@ -525,6 +497,7 @@ mod tests {
 
     fn info(source: &str) -> Result<(Vec<FieldSpec>, i32)> {
         let mut engine = Engine::new();
+        crate::script_math::register(&mut engine);
         register(&mut engine);
         let ast = engine
             .compile(source)

@@ -87,14 +87,27 @@ impl SceneListener {
 /// Master gain of scene audio (headroom for several voices).
 pub const SCENE_MASTER: f32 = 0.8;
 
+/// A sounding voice.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Playing {
+    source: usize,
+    /// The time (host clock, seconds) it ends, infinity while looping.
+    end: f64,
+    /// The volume of a one-shot over the source's own sound.
+    shot: Option<f32>,
+    /// Volume and pitch it was last given.
+    look: [f32; 2],
+}
+
 pub struct SceneAudio {
-    /// The voice slot of a source is its index.
     sources: Vec<SceneSource>,
     /// Clip lengths in seconds, by mixer clip index.
     lengths: Vec<f64>,
-    /// Per slot: the time (host clock, seconds) a one-shot ends, or
-    /// infinity while looping; None when silent.
-    playing: [Option<f64>; MAX_VOICES],
+    /// What each voice slot plays; None when silent.
+    playing: [Option<Playing>; MAX_VOICES],
+    /// How often each source's object had entered the game when it was
+    /// last looked at (None: it was out of it).
+    seen: Vec<Option<u32>>,
     epoch: Option<u64>,
     paused: bool,
     listener: SceneListener,
@@ -111,11 +124,6 @@ impl SceneAudio {
     /// Bindings for a mixer prepared elsewhere (another thread or a
     /// device): `lengths` are the clip lengths in seconds by clip index.
     pub fn new(lengths: Vec<f64>, sources: Vec<SceneSource>) -> Result<Self> {
-        if sources.len() > MAX_VOICES {
-            return Err(Error(format!(
-                "a scene can play at most {MAX_VOICES} audio sources"
-            )));
-        }
         for source in &sources {
             if source.clip.is_some_and(|clip| clip >= lengths.len()) {
                 return Err(Error("audio source refers to an unknown clip".into()));
@@ -123,6 +131,7 @@ impl SceneAudio {
             Self::source(source, None).validate()?;
         }
         Ok(Self {
+            seen: vec![None; sources.len()],
             sources,
             lengths,
             playing: [None; MAX_VOICES],
@@ -178,13 +187,26 @@ impl SceneAudio {
 
     /// Commands for this frame. `now` is a host clock in seconds;
     /// `listener` is the camera, used unless an object has the Audio
-    /// Listener. Starts play-on-start sources when the game (re)starts,
-    /// applies script requests and moves 3D sources.
+    /// Listener. Starts play-on-start sources when their object enters the
+    /// game, applies script requests, follows 3D sources and the volume
+    /// and pitch scripts set.
     pub fn update(
         &mut self,
         game: &Game,
         listener: Listener,
         requests: &[SoundRequest],
+        now: f64,
+    ) -> Result<CommandBatch> {
+        self.update_with(game, listener, requests, &[], now)
+    }
+
+    /// [`SceneAudio::update`] with one-shots (`ctx.play_one_shot`).
+    pub fn update_with(
+        &mut self,
+        game: &Game,
+        listener: Listener,
+        requests: &[SoundRequest],
+        shots: &[crate::OneShot],
         now: f64,
     ) -> Result<CommandBatch> {
         let listener = self
@@ -194,39 +216,50 @@ impl SceneAudio {
             .unwrap_or(listener);
         listener.validate()?;
         let mut batch = CommandBatch::default();
-        let restart = self.epoch != Some(game.reset_epoch());
         let mut pending: [Option<Command>; MAX_VOICES] = [None; MAX_VOICES];
-        if restart {
+        if self.epoch != Some(game.reset_epoch()) {
             self.epoch = Some(game.reset_epoch());
             for (slot, playing) in self.playing.iter_mut().enumerate() {
                 if playing.take().is_some() {
                     pending[slot] = Some(Command::Stop { slot });
                 }
             }
+            self.seen.fill(None);
         }
         // One-shots that ended are silent in the mixer too.
         for playing in &mut self.playing {
-            if playing.is_some_and(|end| end <= now) {
+            if playing.is_some_and(|playing| playing.end <= now) {
                 *playing = None;
             }
         }
-        if restart {
-            for slot in 0..self.sources.len() {
-                if self.sources[slot].play_on_start {
-                    self.start(slot, game, now, &mut pending);
-                }
+        for source in 0..self.sources.len() {
+            let incarnation = game.incarnation(self.sources[source].node);
+            if incarnation == self.seen[source] {
+                continue;
+            }
+            self.seen[source] = incarnation;
+            self.stop(source, true, &mut pending);
+            if incarnation.is_some() && self.sources[source].play_on_start {
+                self.start(source, game, now, None, &mut pending);
             }
         }
         for request in requests {
-            for slot in 0..self.sources.len() {
-                if self.sources[slot].node != request.node {
+            for source in 0..self.sources.len() {
+                if self.sources[source].node != request.node || self.seen[source].is_none() {
                     continue;
                 }
                 if request.play {
-                    self.start(slot, game, now, &mut pending);
-                } else if self.playing[slot].take().is_some() || pending[slot].is_some() {
-                    pending[slot] = Some(Command::Stop { slot });
+                    self.start(source, game, now, None, &mut pending);
+                } else {
+                    self.stop(source, false, &mut pending);
                 }
+            }
+        }
+        for shot in shots {
+            let source = (0..self.sources.len())
+                .find(|&at| self.sources[at].node == shot.node && self.seen[at].is_some());
+            if let Some(source) = source {
+                self.start(source, game, now, Some(shot.volume), &mut pending);
             }
         }
         batch.push(Command::Listener(listener))?;
@@ -238,20 +271,31 @@ impl SceneAudio {
         } else {
             SCENE_MASTER
         }))?;
-        for (slot, source) in self.sources.iter().enumerate() {
-            if pending[slot].is_some() || !source.spatial || self.playing[slot].is_none() {
+        for (slot, command) in pending.iter_mut().enumerate() {
+            let Some(playing) = &mut self.playing[slot] else {
                 continue;
-            }
+            };
+            let source = &self.sources[playing.source];
+            let look = volume_and_pitch(game, source);
             // Keep a margin so a one-shot is never updated after it ended.
-            if self.playing[slot].is_some_and(|end| end - now < 0.1) {
+            if command.is_some()
+                || !(source.spatial || look != playing.look)
+                || playing.end - now < 0.1
+            {
                 continue;
             }
-            if let Some(position) = node_position(game, source.node) {
-                pending[slot] = Some(Command::Source {
-                    slot,
-                    source: Self::source(source, Some(position)),
-                });
+            let position = node_position(game, source.node);
+            if source.spatial && position.is_none() {
+                continue;
             }
+            if look[1] != playing.look[1] && playing.end.is_finite() {
+                playing.end = now + (playing.end - now) * f64::from(playing.look[1] / look[1]);
+            }
+            playing.look = look;
+            *command = Some(Command::Source {
+                slot,
+                source: sounding(source, position, look, playing.shot),
+            });
         }
         for command in pending.into_iter().flatten() {
             batch.push(command)?;
@@ -259,28 +303,73 @@ impl SceneAudio {
         Ok(batch)
     }
 
+    /// The slot for a new sound: the source's own one again, its index
+    /// when free, any free one, else the sound that ends first.
+    fn slot(&self, source: usize, shot: bool) -> usize {
+        let own = (!shot)
+            .then(|| {
+                self.playing.iter().position(|playing| {
+                    playing
+                        .is_some_and(|playing| playing.source == source && playing.shot.is_none())
+                })
+            })
+            .flatten();
+        own.or_else(|| {
+            (!shot && source < MAX_VOICES && self.playing[source].is_none()).then_some(source)
+        })
+        .or_else(|| self.playing.iter().rposition(Option::is_none))
+        .unwrap_or_else(|| {
+            (0..MAX_VOICES)
+                .min_by(|&a, &b| {
+                    let end = |slot: usize| self.playing[slot].map_or(0.0, |playing| playing.end);
+                    end(a).total_cmp(&end(b))
+                })
+                .unwrap_or(0)
+        })
+    }
+
     fn start(
         &mut self,
-        slot: usize,
+        index: usize,
         game: &Game,
         now: f64,
+        shot: Option<f32>,
         pending: &mut [Option<Command>; MAX_VOICES],
     ) {
-        let source = self.sources[slot];
+        let source = self.sources[index];
         let Some(clip) = source.clip else {
             return;
         };
-        let length = self.lengths[clip] / f64::from(source.pitch);
-        self.playing[slot] = Some(if source.looping {
-            f64::INFINITY
-        } else {
-            now + length
+        let slot = self.slot(index, shot.is_some());
+        let look = volume_and_pitch(game, &source);
+        let length = self.lengths[clip] / f64::from(look[1]);
+        self.playing[slot] = Some(Playing {
+            source: index,
+            end: if source.looping && shot.is_none() {
+                f64::INFINITY
+            } else {
+                now + length
+            },
+            shot,
+            look,
         });
         pending[slot] = Some(Command::Play {
             slot,
             clip,
-            source: Self::source(&source, node_position(game, source.node)),
+            source: sounding(&source, node_position(game, source.node), look, shot),
         });
+    }
+
+    /// Silence a source (`all`: its one-shots too).
+    fn stop(&mut self, source: usize, all: bool, pending: &mut [Option<Command>; MAX_VOICES]) {
+        for (slot, (playing, command)) in self.playing.iter_mut().zip(pending).enumerate() {
+            let mine = playing
+                .is_some_and(|playing| playing.source == source && (all || playing.shot.is_none()));
+            if mine {
+                *playing = None;
+                *command = Some(Command::Stop { slot });
+            }
+        }
     }
 
     /// Mute while the game is paused (voices keep their place).
@@ -303,8 +392,31 @@ impl SceneAudio {
     pub fn playing(&self, now: f64) -> usize {
         self.playing
             .iter()
-            .filter(|end| end.is_some_and(|end| end > now))
+            .filter(|playing| playing.is_some_and(|playing| playing.end > now))
             .count()
+    }
+}
+
+/// The volume and pitch of a source now: a script's or its own.
+fn volume_and_pitch(game: &Game, source: &SceneSource) -> [f32; 2] {
+    game.look(source.node)
+        .and_then(|look| look.audio)
+        .map_or([source.volume, source.pitch], |audio| {
+            [audio.volume, audio.pitch]
+        })
+}
+
+fn sounding(
+    source: &SceneSource,
+    position: Option<[f32; 3]>,
+    [volume, pitch]: [f32; 2],
+    shot: Option<f32>,
+) -> Source {
+    Source {
+        gain: (volume * shot.unwrap_or(1.0)).clamp(0.0, 1.0),
+        pitch,
+        looping: source.looping && shot.is_none(),
+        ..SceneAudio::source(source, position)
     }
 }
 
@@ -373,7 +485,10 @@ impl DeviceSceneAudio {
     pub fn update(&mut self, game: &Game, listener: Listener) -> Result<()> {
         let requests = game.drain_sound_requests();
         let now = self.clock.elapsed().as_secs_f64();
-        let batch = self.scene.update(game, listener, &requests, now)?;
+        let shots = game.drain_one_shots();
+        let batch = self
+            .scene
+            .update_with(game, listener, &requests, &shots, now)?;
         self.output.try_send_batch(&batch)?;
         Ok(())
     }

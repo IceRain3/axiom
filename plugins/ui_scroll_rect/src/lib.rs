@@ -394,7 +394,13 @@ fn top_rows(settings: &Value, id: u64, context: &Value) -> Vec<Ui> {
     let mut rows = status_rows(context);
     let settings = &view(settings);
     rows.push(object_row("Содержимое", "content", settings, id, context));
-    rows.push(object_row("Окно", "viewport", settings, id, context));
+    rows.push(object_row(
+        "Окно просмотра",
+        "viewport",
+        settings,
+        id,
+        context,
+    ));
     rows.push(object_row(
         "Горизонтальная полоса",
         "horizontal_scrollbar",

@@ -3906,6 +3906,10 @@ fn tree_rows(
         }
         let text_color = if selected {
             visuals.selection.stroke.color
+        } else if row.dim && row.accent {
+            ACCENT.gamma_multiply(0.55)
+        } else if row.dim {
+            visuals.weak_text_color()
         } else if row.accent {
             ACCENT
         } else {

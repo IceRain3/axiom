@@ -3785,17 +3785,67 @@ mod tests {
         );
     }
 
+    fn wiki_language() -> Language {
+        crate::i18n::language().unwrap_or_default()
+    }
+
+    /// The words of a generated wiki page in the language set now.
+    fn wiki_word<'a>(russian: &'a str, english: &'a str) -> &'a str {
+        match wiki_language() {
+            Language::Russian => russian,
+            Language::English => english,
+        }
+    }
+
+    /// The first lines of a generated page: who makes it and the switch to
+    /// the same page in the other language.
+    fn wiki_start(test: &str, russian: &str, english: &str) -> String {
+        match wiki_language() {
+            Language::Russian => format!(
+                "<!-- Создано из кода тестом {test}. Не правьте вручную. -->\n\
+                 **Русский** · [[English|{english}]]\n\n"
+            ),
+            Language::English => format!(
+                "<!-- Made from the code by the test {test}. Do not edit by hand. -->\n\
+                 [[Русский|{russian}]] · **English**\n\n"
+            ),
+        }
+    }
+
+    /// Where the page of a group of components is, in the language set now.
+    fn group_page(group: &str) -> String {
+        let name = t(group).replace(' ', "-");
+        format!("{}-{name}", wiki_word("Компоненты", "Components"))
+    }
+
     fn page_head(group: &str) -> String {
-        format!(
-            "<!-- Создано из плагинов тестом wiki_describes_every_component. Не правьте вручную. -->\n\
-             Компоненты из **Добавить компонент › {}**. Под названием — имя в Unity и в английском редакторе. Значения в таблицах — те, что стоят сразу после добавления.\n{}",
-            t(group),
-            if matches!(group, "UI" | "Макет") {
-                "\nДействуют только на объектах внутри холста: **Добавить объект › Интерфейс › Холст**.\n"
-            } else {
-                ""
-            }
-        )
+        let now = wiki_language();
+        crate::i18n::set_language(Language::Russian, None);
+        let russian = group_page(group);
+        crate::i18n::set_language(Language::English, None);
+        let english = group_page(group);
+        crate::i18n::set_language(now, None);
+        let start = wiki_start("wiki_describes_every_component", &russian, &english);
+        let name = t(group);
+        let inside = matches!(group, "UI" | "Макет");
+        match now {
+            Language::Russian => format!(
+                "{start}Компоненты из **Добавить компонент › {name}**. Под названием — имя в Unity и в английском редакторе. Значения в таблицах — те, что стоят сразу после добавления.\n{}",
+                if inside {
+                    "\nДействуют только на объектах внутри холста: **Добавить объект › Интерфейс › Холст**.\n"
+                } else {
+                    ""
+                }
+            ),
+            Language::English => format!(
+                "{start}Components from **Add Component › {name}**. The values in the tables are those a component has when it is added.\n{}",
+                if inside {
+                    "\nThey work only on objects inside a canvas: **Add Object › UI › Canvas**.\n"
+                } else {
+                    ""
+                }
+            ),
+        }
     }
 
     /// Text the wiki shows as it is: no links or HTML.
@@ -3846,18 +3896,25 @@ mod tests {
                 // A property of two and more controls is one field.
                 if rows.len() == before {
                     if let Some(Ui::Label { text: value }) = children.first() {
-                        rows.push([cell(text), "показывается".into(), cell(value)]);
+                        rows.push([
+                            cell(text),
+                            wiki_word("показывается", "shown").into(),
+                            cell(value),
+                        ]);
                     }
                 }
+            }
+            // Said once at the top of the page instead.
+            Ui::Hint { text } if text.starts_with("Объект не внутри холста") => {
             }
             Ui::Hint { text } => hints.push(plain(&t(text))),
             Ui::Checkbox { text, value, .. } => row(
                 text,
-                "галочка".into(),
+                wiki_word("галочка", "checkbox").into(),
                 if *value {
-                    "включена"
+                    wiki_word("включена", "on")
                 } else {
-                    "выключена"
+                    wiki_word("выключена", "off")
                 }
                 .into(),
             ),
@@ -3869,13 +3926,18 @@ mod tests {
                 ..
             } => row(
                 text,
-                format!("число от {} до {}", round(*min), round(*max)),
+                match wiki_language() {
+                    Language::Russian => format!("число от {} до {}", round(*min), round(*max)),
+                    Language::English => format!("number from {} to {}", round(*min), round(*max)),
+                },
                 round(*value),
             ),
-            Ui::Number { text, value, .. } => row(text, "число".into(), round(*value)),
+            Ui::Number { text, value, .. } => {
+                row(text, wiki_word("число", "number").into(), round(*value))
+            }
             Ui::Vector { values, .. } => row(
                 "",
-                format!("вектор из {}", values.len()),
+                format!("{} {}", wiki_word("вектор из", "vector of"), values.len()),
                 values
                     .iter()
                     .map(|v| round(*v))
@@ -3884,7 +3946,7 @@ mod tests {
             ),
             Ui::Color { text, value, .. } => row(
                 text,
-                "цвет".into(),
+                wiki_word("цвет", "colour").into(),
                 value
                     .iter()
                     .map(|v| round(f64::from(*v)))
@@ -3898,18 +3960,21 @@ mod tests {
                 ..
             } => {
                 // Long lists are the project's files and objects.
-                let kind = if options.len() <= 12 && options.len() > 1 {
+                let objects = options.iter().any(|option| {
+                    option.contains(" #") || option.ends_with("(1)") || option.ends_with("(2)")
+                });
+                let kind = if options.len() <= 12 && options.len() > 1 && !objects {
                     {
                         let options: Vec<_> = options.iter().map(|option| t(option)).collect();
-                        format!("выбор: {}", options.join(", "))
+                        format!("{}: {}", wiki_word("выбор", "choice"), options.join(", "))
                     }
                 } else {
-                    "выбор из списка".into()
+                    wiki_word("выбор из списка", "choice from a list").into()
                 };
                 row(text, kind, value.clone());
             }
             Ui::TextInput { text, value, .. } | Ui::TextArea { text, value, .. } => {
-                row(text, "текст".into(), value.clone())
+                row(text, wiki_word("текст", "text").into(), value.clone())
             }
             _ => {}
         }
@@ -4019,11 +4084,10 @@ mod tests {
                 json!({"command": command}),
             ));
         }
-        parts.sort_by_key(|part| (t(&part.0), t(&part.1)));
+        parts.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
         parts.dedup_by(|a, b| (&a.0, &a.1) == (&b.0, &b.1));
-        let mut pages: BTreeMap<&str, String> = BTreeMap::new();
-        let mut index = String::new();
-        let mut last_group = "";
+        // (group, name, what it was added to, its id, its section)
+        let mut shown: Vec<(&str, &str, &str, u32, Option<Ui>)> = Vec::new();
         let mut failures = Vec::new();
         for (group, label, namespace, action) in &parts {
             // On a mesh, else on an empty object, a Canvas or a camera.
@@ -4103,71 +4167,103 @@ mod tests {
             let Some((kind, id, tree)) = found else {
                 if label == "Skinned Mesh Renderer" {
                     // Needs a model with bones, which this test has not.
-                    if group != last_group {
-                        last_group = group;
-                        let name = t(group);
-                        index.push_str(&format!("\n### [[{name}|Компоненты {name}]]\n\n"));
-                    }
-                    index.push_str(&format!("- {} ({label})\n", t(label)));
-                    pages.entry(group.as_str()).or_insert_with(|| page_head(group)).push_str(
-                        "\n## Отображение меша с костями\n\n*Skinned Mesh Renderer*\n\nРисует меш, который гнут кости. Появляется сам, когда вы бросаете в сцену модель с костями (FBX, glTF); на обычный куб его добавить нельзя.\n",
-                    );
-                    continue;
+                    shown.push((group, label, "", 0, None));
+                } else {
+                    failures.push(format!("{group} / {label}: {reason}"));
                 }
-                failures.push(format!("{group} / {label}: {reason}"));
+                continue;
+            };
+            texts(&serde_json::to_value(&tree).unwrap(), &mut seen);
+            seen.extend([group.clone(), label.clone()]);
+            shown.push((group, label, kind, id, Some(tree)));
+        }
+        std::fs::remove_dir_all(&root).unwrap();
+        assert!(failures.is_empty(), "\n{}", failures.join("\n"));
+        check_languages(&seen);
+        for (language, folder) in [(Language::Russian, "ru"), (Language::English, "en")] {
+            crate::i18n::set_language(language, None);
+            write_component_pages(folder, &mut shown);
+        }
+        crate::i18n::set_language(Language::Russian, None);
+    }
+
+    /// The pages of all groups of components and their index, in the
+    /// language set now.
+    fn write_component_pages(folder: &str, shown: &mut [(&str, &str, &str, u32, Option<Ui>)]) {
+        shown.sort_by_key(|part| (t(part.0), t(part.1)));
+        let mut pages: BTreeMap<&str, String> = BTreeMap::new();
+        let mut index = String::new();
+        for (group, label, kind, id, tree) in shown.iter() {
+            let page = pages.entry(group).or_insert_with(|| {
+                index.push_str(&format!("\n### [[{}|{}]]\n\n", t(group), group_page(group)));
+                page_head(group)
+            });
+            let name = t(label);
+            if name == *label {
+                index.push_str(&format!("- {name}\n"));
+                page.push_str(&format!("\n## {name}\n\n"));
+            } else {
+                index.push_str(&format!("- {name} ({label})\n"));
+                page.push_str(&format!("\n## {name}\n\n*{label}*\n\n"));
+            }
+            let Some(tree) = tree else {
+                page.push_str(wiki_word(
+                    "Рисует меш, который гнут кости. Появляется сам, когда вы бросаете в сцену модель с костями (FBX, glTF); на обычный куб его добавить нельзя.\n",
+                    "Draws a mesh bent by bones. It comes by itself when you drop a model with bones (FBX, glTF) into the scene; it cannot be added to a plain cube.\n",
+                ));
                 continue;
             };
             let (mut rows, mut hints) = (Vec::new(), Vec::new());
-            describe_fields(&tree, "", &mut rows, &mut hints);
-            texts(&serde_json::to_value(&tree).unwrap(), &mut seen);
-            seen.extend([group.clone(), label.clone()]);
-            if group != last_group {
-                last_group = group;
-                let name = t(group);
-                index.push_str(&format!("\n### [[{name}|Компоненты {name}]]\n\n"));
-            }
-            index.push_str(&format!("- {} ({label})\n", t(label)));
-            let page = pages
-                .entry(group.as_str())
-                .or_insert_with(|| page_head(group));
-            page.push_str(&format!("\n## {}\n\n*{label}*\n\n", t(label)));
-            let elsewhere = "Объект не внутри холста";
-            for hint in hints.iter().filter(|hint| !hint.starts_with(elsewhere)) {
+            describe_fields(tree, "", &mut rows, &mut hints);
+            for hint in &hints {
                 page.push_str(&format!("{}\n\n", hint.replace(&format!("/{id}"), "")));
             }
-            if kind != "cube" {
-                let on = match kind {
-                    "empty" => "объект без меша",
-                    "canvas" => "объект «Холст»",
-                    "terrain" => "объект с компонентом «Ландшафт»",
-                    _ => "объект с камерой",
-                };
-                page.push_str(&format!("*Добавляется на {on}.*\n\n"));
+            let on = match *kind {
+                "cube" => None,
+                "empty" => Some(("объект без меша", "an object without a mesh")),
+                "canvas" => Some(("объект «Холст»", "a Canvas object")),
+                "terrain" => Some((
+                    "объект с компонентом «Ландшафт»",
+                    "an object with a Terrain",
+                )),
+                _ => Some(("объект с камерой", "an object with a camera")),
+            };
+            if let Some((russian, english)) = on {
+                page.push_str(&format!(
+                    "*{} {}.*\n\n",
+                    wiki_word("Добавляется на", "Goes on"),
+                    wiki_word(russian, english)
+                ));
             }
             if rows.is_empty() {
-                page.push_str("Полей для настройки нет.\n");
+                page.push_str(wiki_word(
+                    "Полей для настройки нет.\n",
+                    "It has no settings.\n",
+                ));
             } else {
-                page.push_str("| Поле | Что это | Сначала |\n| --- | --- | --- |\n");
+                page.push_str(wiki_word(
+                    "| Поле | Что это | Сначала |\n| --- | --- | --- |\n",
+                    "| Field | What it is | At first |\n| --- | --- | --- |\n",
+                ));
                 for [name, kind, value] in &rows {
                     page.push_str(&format!("| {name} | {kind} | {value} |\n"));
                 }
             }
         }
-        std::fs::remove_dir_all(&root).unwrap();
-        assert!(failures.is_empty(), "\n{}", failures.join("\n"));
-        check_languages(&seen);
         for (group, text) in pages {
-            wiki_page(
-                &format!("Компоненты-{}.md", t(group).replace(' ', "-")),
-                &text,
-            );
+            wiki_page(&format!("{folder}/{}.md", group_page(group)), &text);
         }
+        let start = wiki_start("wiki_describes_every_component", "Компоненты", "Components");
         wiki_page(
-            "Компоненты.md",
+            &format!("{folder}/{}.md", wiki_word("Компоненты", "Components")),
             &format!(
-                "<!-- Создано из плагинов тестом wiki_describes_every_component. Не правьте вручную. -->\n\
-                 Компонент даёт объекту одну способность: рисоваться, сталкиваться, звучать. Добавляются кнопкой **Добавить компонент** внизу инспектора. Каждый пункт здесь — отдельный плагин в папке `plugins/`.\n\n\
-                 Одинаковых компонентов на объекте может быть несколько (два коллайдера, три звука), кроме тех, что описывают объект целиком: «Физическое тело», «Камера», «Аниматор», «Холст», «Кнопка» и подобных. Скрипт обращается к первому.\n{index}"
+                "{start}{}\n{index}",
+                wiki_word(
+                    "Компонент даёт объекту одну способность: рисоваться, сталкиваться, звучать. Добавляются кнопкой **Добавить компонент** внизу инспектора. Каждый пункт здесь — отдельный плагин в папке `plugins/`.\n\n\
+                     Одинаковых компонентов на объекте может быть несколько (два коллайдера, три звука), кроме тех, что описывают объект целиком: «Физическое тело», «Камера», «Аниматор», «Холст», «Кнопка» и подобных. Скрипт обращается к первому.",
+                    "A component gives an object one ability: to be drawn, to collide, to sound. They are added with the **Add Component** button at the bottom of the Inspector. Each one here is a plugin of its own in the `plugins/` folder.\n\n\
+                     An object can have several components of one kind (two colliders, three sounds), except those that describe the whole object: Rigidbody, Camera, Animator, Canvas, Button and the like. A script works with the first one.",
+                )
             ),
         );
     }
@@ -4179,11 +4275,6 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         let app = crate::shell::build_with_wasm_plugins(&root, Vec::new(), Vec::new(), None, None)
             .unwrap();
-        let mut text = String::from(
-            "<!-- Создано из кода тестом wiki_lists_every_command. Не правьте вручную. -->\n\
-             Всё, что умеет редактор, — это команды. Ими пользуются окна редактора, плагины и внешние программы, поэтому любое действие мышью можно повторить командой. Как их вызывать, написано в [[Свой плагин|Свой-плагин]].\n\n\
-             **Чтение** ничего не меняет, **изменение** попадает в отмену (Ctrl+Z). Описания на английском, потому что их читают и программы.\n",
-        );
         let mut commands: Vec<_> = app
             .engine()
             .services()
@@ -4192,59 +4283,81 @@ mod tests {
             .filter(|command| command.name.starts_with("project_session."))
             .collect();
         commands.sort_by(|a, b| a.name.cmp(&b.name));
-        for command in commands {
-            let name = command.name.trim_start_matches("project_session.");
-            let access = match command.access {
-                axiom_core::CommandAccess::Read => "чтение",
-                axiom_core::CommandAccess::Write => "изменение",
-            };
-            text.push_str(&format!(
-                "\n### {name}\n\n*{access}* — {}\n",
-                plain(&command.description)
-            ));
-            let required: Vec<&str> = command.input_schema["required"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_str)
-                .collect();
-            let fields: Vec<String> = command.input_schema["properties"]
-                .as_object()
-                .into_iter()
-                .flatten()
-                .map(|(name, schema)| {
-                    let kind = match &schema["type"] {
-                        Value::String(kind) => kind.clone(),
-                        Value::Array(kinds) => kinds
-                            .iter()
-                            .filter_map(Value::as_str)
-                            .collect::<Vec<_>>()
-                            .join(" / "),
-                        _ => schema["enum"]
-                            .as_array()
-                            .map(|values| {
-                                values
-                                    .iter()
-                                    .map(|value| value.to_string())
-                                    .collect::<Vec<_>>()
-                                    .join(" / ")
-                            })
-                            .unwrap_or_else(|| "любое".into()),
-                    };
-                    let mark = if required.contains(&name.as_str()) {
-                        ""
-                    } else {
-                        ", можно не указывать"
-                    };
-                    format!("`{name}` ({kind}{mark})")
-                })
-                .collect();
-            if !fields.is_empty() {
-                text.push_str(&format!("\nВход: {}.\n", fields.join(", ")));
+        for (language, page) in [
+            (Language::Russian, "ru/Команды-редактора.md"),
+            (Language::English, "en/Editor-Commands.md"),
+        ] {
+            crate::i18n::set_language(language, None);
+            let mut text = wiki_start(
+                "wiki_lists_every_command",
+                "Команды-редактора",
+                "Editor-Commands",
+            );
+            text.push_str(wiki_word(
+            "Всё, что умеет редактор, — это команды. Ими пользуются окна редактора, плагины и внешние программы, поэтому любое действие мышью можно повторить командой. Как их вызывать, написано в [[Свой плагин|Свой-плагин]].\n\n\
+             **Чтение** ничего не меняет, **изменение** попадает в отмену (Ctrl+Z). Описания на английском, потому что их читают и программы.\n",
+            "Everything the editor can do is a command. The editor's windows, plugins and outside programs all use them, so any action of the mouse can be repeated by a command. How to call them is told in [[Your Own Plugin|Your-Own-Plugin]].\n\n\
+             **Read** changes nothing, **change** can be undone (Ctrl+Z).\n",
+        ));
+            for command in &commands {
+                let name = command.name.trim_start_matches("project_session.");
+                let access = match command.access {
+                    axiom_core::CommandAccess::Read => wiki_word("чтение", "read"),
+                    axiom_core::CommandAccess::Write => wiki_word("изменение", "change"),
+                };
+                text.push_str(&format!(
+                    "\n### {name}\n\n*{access}* — {}\n",
+                    plain(&command.description)
+                ));
+                let required: Vec<&str> = command.input_schema["required"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .collect();
+                let fields: Vec<String> = command.input_schema["properties"]
+                    .as_object()
+                    .into_iter()
+                    .flatten()
+                    .map(|(name, schema)| {
+                        let kind = match &schema["type"] {
+                            Value::String(kind) => kind.clone(),
+                            Value::Array(kinds) => kinds
+                                .iter()
+                                .filter_map(Value::as_str)
+                                .collect::<Vec<_>>()
+                                .join(" / "),
+                            _ => schema["enum"]
+                                .as_array()
+                                .map(|values| {
+                                    values
+                                        .iter()
+                                        .map(|value| value.to_string())
+                                        .collect::<Vec<_>>()
+                                        .join(" / ")
+                                })
+                                .unwrap_or_else(|| wiki_word("любое", "any").into()),
+                        };
+                        let mark = if required.contains(&name.as_str()) {
+                            ""
+                        } else {
+                            wiki_word(", можно не указывать", ", optional")
+                        };
+                        format!("`{name}` ({kind}{mark})")
+                    })
+                    .collect();
+                if !fields.is_empty() {
+                    text.push_str(&format!(
+                        "\n{}: {}.\n",
+                        wiki_word("Вход", "Input"),
+                        fields.join(", ")
+                    ));
+                }
             }
+            wiki_page(page, &text);
         }
+        crate::i18n::set_language(Language::Russian, None);
         std::fs::remove_dir_all(root).unwrap();
-        wiki_page("Команды-редактора.md", &text);
     }
 
     /// Every kind an object may repeat has a section for each component,

@@ -346,6 +346,12 @@ pub struct PlayerRuntime {
     previous: Vec<Vec<f32>>,
 }
 
+impl Default for PlayerRuntime {
+    fn default() -> Self {
+        Self::new(PlayerComponents::default())
+    }
+}
+
 impl PlayerRuntime {
     pub fn new(components: PlayerComponents) -> Self {
         let players = components

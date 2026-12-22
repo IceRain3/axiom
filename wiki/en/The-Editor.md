@@ -1,0 +1,69 @@
+[[Русский|Редактор]] · **English**
+
+## Windows
+
+| Window | Keys | What for |
+| --- | --- | --- |
+| Scene | Ctrl+1 | Placing objects |
+| Game | Ctrl+2 | Seeing the game through the main camera |
+| Inspector | Ctrl+3 | Changing the components of the selected object |
+| Hierarchy | Ctrl+4 | All objects of the scene and who is inside whom |
+| Project | Ctrl+5 | The project's files |
+| Console | Ctrl+Shift+C | Messages and errors of scripts |
+
+Any tab can be pulled out into a window of its own and put back.
+
+## The scene
+
+| Action | How |
+| --- | --- |
+| Hand, move, rotate, scale | **Q**, **W**, **E**, **R** |
+| Fly | hold the right mouse button + **WASD**, **Q**/**E** down and up, **Shift** faster |
+| Orbit | **Alt** + the left button |
+| Zoom | the wheel |
+| Fly to the selected object | **F** |
+| Select several | **Ctrl** + click |
+| Move in steps | **Snap** or hold **Ctrl** |
+| World or object axes | **X** |
+
+## Language
+
+**File › Settings › General › Language**: Russian or English. It changes at once and is remembered, like the theme and the zoom.
+
+In the English editor components are called as in Unity. In the Russian one the English name shows when the mouse is over a component's title, and the search in **Add Component** understands both. New objects get a name in the editor's language. Names of files and objects and words in scripts are not translated.
+
+## Work
+
+| Action | Keys |
+| --- | --- |
+| Play and stop | Ctrl+P |
+| Pause, one step | Ctrl+Shift+P, Ctrl+Alt+P |
+| Undo, redo | Ctrl+Z, Ctrl+Y |
+| Duplicate an object | Ctrl+D |
+| Copy, cut, paste | Ctrl+C, Ctrl+X, Ctrl+V |
+| Rename | F2 |
+| Save the scene | Ctrl+S |
+
+Number fields can calculate: `1,7`, `2*(3+1)`.
+
+## The head of an object
+
+At the top of the Inspector: a checkbox, whether the object is in the game from the start, its name and its **tag**. An object that is switched off is not drawn and is pale in the Hierarchy. A script switches it on: `other.active = true`. Scripts find objects by tag: `ctx.find_tag("enemy")`.
+
+## Scripts in the list of components
+
+**Add Component › Scripts** shows the starred ones first (the star at the right), then the last five, then all of them by folder or by how often they are used.
+
+## The project's files
+
+| File | What it is |
+| --- | --- |
+| `.ascene` | a scene |
+| `.aprefab` | a prefab: an object with its children and components |
+| `.rhai` | a script |
+| `.adata` | a data asset |
+| `.amat` | a material |
+| `.gltf`, `.glb`, `.fbx` | a model: drop it into the scene and the engine converts it |
+| `.wav`, `.ogg`, `.mp3`, `.flac` | a sound |
+| `.png`, `.jpg` | a picture |
+| `ProjectSettings.json` | input and build settings |

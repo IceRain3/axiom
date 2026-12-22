@@ -445,6 +445,8 @@ struct Viewport {
     /// Held state of each input slot this frame (project input settings).
     controls: Vec<bool>,
     reset: bool,
+    /// The mouse cursor is held for the game.
+    cursor_locked: bool,
     /// Focus the Game view on its next frame (after Play).
     focus_game: bool,
     frame_times: std::collections::VecDeque<f32>,
@@ -457,6 +459,8 @@ struct Viewport {
         axiom_project::LightingSettings,
         axiom_project::ResolvedLights,
     )>,
+    /// The running game's lights the renderer has instead.
+    live_lighting: Option<(axiom_render::lighting::LightRig, bool)>,
     hovered: Option<Handle>,
     /// The right button is held over the view: look and WASD fly.
     flying: bool,
@@ -534,11 +538,13 @@ impl Viewport {
             targets: (None, None),
             controls: Vec::new(),
             reset: false,
+            cursor_locked: false,
             focus_game: false,
             frame_times: std::collections::VecDeque::new(),
             drag: None,
             group: Vec::new(),
             lighting: None,
+            live_lighting: None,
             hovered: None,
             flying: false,
             rect: egui::Rect::NOTHING,
@@ -577,7 +583,7 @@ impl Viewport {
 
     /// Upload meshes and material variants, then build instances.
     fn refresh(&mut self, session: &ProjectSession) -> Result<()> {
-        let project = session.project();
+        let project = session.shown_project();
         let scene = project.validated_scene()?;
         self.clear_assets();
         self.lighting = None;
@@ -728,7 +734,7 @@ impl Viewport {
     /// show the frame at each player's time (the first one while
     /// stopped). Returns whether a video is playing.
     fn sync_media(&mut self, session: &mut ProjectSession) -> bool {
-        let project = session.project();
+        let project = session.shown_project();
         let root = session.root().to_path_buf();
         let mut errors = self
             .videos
@@ -754,7 +760,7 @@ impl Viewport {
             let written = self.renderer.update_base_texture(handle, frame);
             if let Ok(false) = written {
                 let Some(path) = session
-                    .project()
+                    .shown_project()
                     .scene
                     .nodes
                     .iter()
@@ -775,7 +781,7 @@ impl Viewport {
                             material: asset.material.clone(),
                         };
                         self.renderer.replace_asset(handle, &copy)?;
-                        match session.project().visual.materials.get(&path) {
+                        match session.shown_project().visual.materials.get(&path) {
                             Some(settings) => self.renderer.set_material(handle, *settings),
                             None => Ok(()),
                         }
@@ -797,7 +803,7 @@ impl Viewport {
     /// project with the uploaded assets. Transform edits (gizmo drags) take
     /// only this path; it fails when an asset is missing.
     fn rebuild(&mut self, session: &ProjectSession) -> Result<()> {
-        let project = session.project();
+        let project = session.shown_project();
         let scene = project.validated_scene()?;
         self.clear_instances();
         self.game_camera = project.game_camera().ok();
@@ -809,6 +815,7 @@ impl Viewport {
             .as_ref()
             .map(|edit| animated_worlds(&scene, &edit.animators))
             .unwrap_or_default();
+        let inactive = project.inactive_objects();
         // Constraints move their objects (and children) in Edit mode too.
         let constrained = constrained_worlds(project, &scene, &animated);
         for (node, authored) in scene.iter() {
@@ -819,6 +826,9 @@ impl Viewport {
                 .unwrap_or(*authored);
             let matrix = &world;
             self.worlds.insert(node.id, *matrix);
+            // Out of the game (switched off, prefabs scripts may create):
+            // the running game brings them in when they enter it.
+            let inactive = inactive.contains(&node.id);
             // Further components are picked with their object.
             let own = !project.extras.contains_key(&node.id);
             if let (Some(path), Some(_)) =
@@ -830,6 +840,9 @@ impl Viewport {
                     .get(key.as_ref())
                     .ok_or_else(|| Error("material variant not uploaded".into()))?;
                 self.node_surfaces.insert(node.id, variant);
+            }
+            if inactive {
+                continue;
             }
             if let Some(spec) = project.collider(node.id) {
                 let center = matrix.w_axis.truncate();
@@ -957,9 +970,9 @@ impl Viewport {
 
     fn begin_preview(&mut self, session: &ProjectSession) -> Result<()> {
         // Start from the current snapshot, not the last saved file.
-        let project = session.project();
+        let project = session.shown_project();
         let input = session.project_settings()?.compile_input()?;
-        let runtime = project.start_project_game(session.root(), &input)?;
+        let mut runtime = project.start_project_game(session.root(), &input)?;
         let camera = project.game_camera()?;
         let camera_node = project
             .cameras
@@ -973,6 +986,19 @@ impl Viewport {
             .iter()
             .map(|node| (node.id, node.transform))
             .collect();
+        runtime.set_random_seed(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(1, |time| time.as_nanos() as u64),
+        );
+        let saved = session
+            .saves_file()
+            .and_then(|path| std::fs::read(path).ok())
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok());
+        if let Some(saves) = saved {
+            runtime.set_saves(saves);
+        }
+        self.live_lighting = None;
         self.preview = Some(Preview {
             runtime,
             placed,
@@ -994,6 +1020,9 @@ impl Viewport {
 
     fn stop_preview(&mut self, session: &ProjectSession) {
         self.preview = None;
+        // The scene's own lights and background again.
+        self.lighting = None;
+        self.live_lighting = None;
         self.live_worlds.clear();
         self.particles.restart();
         self.effects.restart();
@@ -1036,14 +1065,79 @@ impl Viewport {
             return;
         };
         for line in preview.runtime.game().drain_script_logs() {
+            use axiom_game::behaviors::LogKind;
             session.log(
-                LogLevel::Info,
+                match line.kind {
+                    LogKind::Info => LogLevel::Info,
+                    LogKind::Warning => LogLevel::Warning,
+                    LogKind::Error => LogLevel::Error,
+                },
                 "script",
                 line.text,
                 Some(line.path),
                 line.line,
             );
         }
+    }
+
+    /// What scripts asked of the editor: keep saved values, end the game
+    /// or go on to another scene. True when this game is over.
+    fn serve_scripts(&mut self, session: &mut ProjectSession) -> Result<bool> {
+        use axiom_game::HostRequest;
+        let Some(preview) = &self.preview else {
+            return Ok(true);
+        };
+        let game = preview.runtime.game();
+        if let (Some(saves), Some(path)) = (game.take_changed_saves(), session.saves_file()) {
+            if let Err(error) = axiom_game::desktop::write_saves(&path, &saves) {
+                session.log(
+                    LogLevel::Warning,
+                    "play",
+                    format!("Сохранение не записано: {error}"),
+                    None,
+                    None,
+                );
+            }
+        }
+        let requests = game.drain_host_requests();
+        let memory = game.script_memory();
+        for request in requests {
+            match request {
+                HostRequest::Quit => {
+                    session.log(
+                        LogLevel::Info,
+                        "play",
+                        "Скрипт завершил игру (ctx.quit)",
+                        None,
+                        None,
+                    );
+                    self.stop_play(session);
+                    return Ok(true);
+                }
+                HostRequest::LoadScene(name) => {
+                    if let Err(error) = session.play_scene(&name) {
+                        session.log(
+                            LogLevel::Error,
+                            "play",
+                            format!("load_scene {name}: {error}"),
+                            None,
+                            None,
+                        );
+                        continue;
+                    }
+                    session.audio_mut().stop();
+                    self.preview = None;
+                    self.sync(session);
+                    self.begin_preview(session)?;
+                    if let Some(preview) = &mut self.preview {
+                        preview.runtime.restore_script_memory(memory);
+                    }
+                    session.start_audio();
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
     }
 
     fn advance_preview(&mut self, session: &mut ProjectSession) -> Result<()> {
@@ -1112,6 +1206,9 @@ impl Viewport {
             }
         }
         self.drain_logs(session);
+        if self.serve_scripts(session)? {
+            return Ok(());
+        }
         let Some(preview) = &mut self.preview else {
             return Ok(());
         };
@@ -1127,6 +1224,15 @@ impl Viewport {
                 .runtime
                 .game()
                 .follow_camera(node, &mut preview.camera);
+            if let Some(look) = preview
+                .runtime
+                .game()
+                .look(node)
+                .and_then(|look| look.camera)
+            {
+                preview.camera.fov_degrees = look.fov;
+                self.background = look.background;
+            }
         }
         // Sound follows the game camera (the listener).
         let listener =
@@ -1139,6 +1245,7 @@ impl Viewport {
         // Particles follow game time and restart with the game (R).
         let game = preview.runtime.game();
         self.particles.follow_epoch(game.reset_epoch());
+        self.particles.follow_objects(|id| game.incarnation(id));
         for request in game.drain_particle_requests() {
             self.particles.apply(request);
         }
@@ -1158,6 +1265,24 @@ impl Viewport {
         }
         // Trails and Visual Effects follow game time; every one runs.
         self.effects.follow_epoch(game.reset_epoch());
+        self.effects.follow_objects(|id| game.incarnation(id));
+        // Lights shine from where their objects are now.
+        let lights = session.shown_project().scene_lights();
+        if !lights.is_empty() {
+            let lit = axiom_game::lights::light_rig(
+                &game.live_lights(&lights),
+                Vec3::from_array(preview.camera.eye),
+            );
+            if self.live_lighting.as_ref() != Some(&lit) {
+                self.renderer.set_lighting(lit.0.directional)?;
+                self.renderer.set_local_lights(&lit.0.local)?;
+                self.renderer.set_shadows(ShadowSettings {
+                    enabled: lit.1,
+                    ..Default::default()
+                })?;
+                self.live_lighting = Some(lit);
+            }
+        }
         self.effect_worlds.clear();
         if !self.effects.is_empty() {
             self.effect_worlds
@@ -1176,7 +1301,7 @@ impl Viewport {
             if object.node != 0 {
                 moved.insert(object.node, object.matrix);
             }
-            if session.project().empty_nodes.contains(&object.node) {
+            if session.shown_project().empty_nodes.contains(&object.node) {
                 continue;
             }
             let (handle, tint) = if let Some(slot) = self.skins.get(&object.node) {
@@ -1200,7 +1325,7 @@ impl Viewport {
             let mut color: [f32; 4] = std::array::from_fn(|i| object.tint[i] * tint[i]);
             let draw = if object.asset.is_some() && object.node != 0 {
                 session
-                    .project()
+                    .shown_project()
                     .meshes
                     .draw(object.node, self.skins.contains_key(&object.node))
             } else {
@@ -1286,6 +1411,7 @@ impl Viewport {
             ..Default::default()
         })?;
         self.lighting = Some(settings);
+        self.live_lighting = None;
         Ok(())
     }
 
@@ -1298,7 +1424,7 @@ impl Viewport {
         self.revision = Some(session.revision());
         let content = (session.document_generation(), session.content_revision());
         let result = if self.content == Some(content) {
-            self.apply_lighting(session.project())
+            self.apply_lighting(session.shown_project())
                 .and_then(|()| self.rebuild(session))
                 .or_else(|_| self.refresh(session))
         } else {
@@ -1318,6 +1444,27 @@ impl Viewport {
 }
 
 impl Viewport {
+    /// Lines scripts draw while testing (`ctx.draw_line`).
+    fn draw_debug_lines(
+        &self,
+        painter: &egui::Painter,
+        screen: impl Fn(Vec3) -> Option<egui::Pos2>,
+    ) {
+        let Some(preview) = &self.preview else {
+            return;
+        };
+        for line in preview.runtime.game().debug_lines() {
+            let (from, to) = (Vec3::from_array(line.from), Vec3::from_array(line.to));
+            if let (Some(from), Some(to)) = (screen(from), screen(to)) {
+                let [r, g, b] = line.color.map(|part| (part.clamp(0.0, 1.0) * 255.0) as u8);
+                painter.line_segment(
+                    [from, to],
+                    egui::Stroke::new(1.5_f32, egui::Color32::from_rgb(r, g, b)),
+                );
+            }
+        }
+    }
+
     /// The baked floors' outline (blue), Off Mesh Links (green arcs) and,
     /// in Edit mode, agents' footprints, like Unity's navigation gizmos.
     fn draw_navigation(
@@ -1748,7 +1895,7 @@ impl Viewport {
     /// Keep the Canvas objects the Game view draws in step with the
     /// project.
     fn canvas_snapshot(&mut self, session: &ProjectSession) {
-        let project = session.project();
+        let project = session.shown_project();
         self.canvas.set_root(session.root());
         if project.ui.canvases.is_empty() {
             self.canvas_scene = None;
@@ -1766,13 +1913,83 @@ impl Viewport {
         });
     }
 
+    /// Keys for `ctx.key("W")` while the Game tab has the focus.
+    fn script_keys(&mut self, ui: &egui::Ui, active: bool) {
+        let Some(preview) = &mut self.preview else {
+            return;
+        };
+        if !active {
+            preview.runtime.release_keys();
+            return;
+        }
+        let typing = preview.runtime.game().typing();
+        let (events, modifiers) = ui.input(|input| {
+            let events: Vec<(egui::Key, bool)> = input
+                .events
+                .iter()
+                .filter_map(|event| match event {
+                    egui::Event::Key {
+                        key,
+                        pressed,
+                        repeat: false,
+                        ..
+                    } => Some((*key, *pressed)),
+                    _ => None,
+                })
+                .collect();
+            (events, input.modifiers)
+        });
+        for (key, pressed) in events {
+            // Letters typed into an Input Field are not the game's.
+            if !(typing && pressed) {
+                preview.runtime.set_key(&format!("{key:?}"), pressed);
+            }
+        }
+        for (name, down) in [
+            ("Shift", modifiers.shift),
+            ("Ctrl", modifiers.ctrl),
+            ("Alt", modifiers.alt),
+        ] {
+            preview.runtime.set_key(name, down);
+        }
+    }
+
+    /// Hide and hold the mouse cursor as scripts asked, while the Game tab
+    /// has the focus.
+    fn game_cursor(&mut self, ui: &egui::Ui, active: bool) {
+        let wanted = self
+            .preview
+            .as_ref()
+            .filter(|_| active)
+            .map(|preview| preview.runtime.game().cursor())
+            .unwrap_or_default();
+        if wanted.locked != self.cursor_locked {
+            self.cursor_locked = wanted.locked;
+            ui.ctx()
+                .send_viewport_cmd(egui::ViewportCommand::CursorGrab(if wanted.locked {
+                    egui::viewport::CursorGrab::Locked
+                } else {
+                    egui::viewport::CursorGrab::None
+                }));
+        }
+        if !wanted.visible || wanted.locked {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::None);
+        }
+    }
+
     fn game_frame(&mut self, ui: &egui::Ui, response: &egui::Response) {
         if std::mem::take(&mut self.focus_game) || response.clicked() {
             response.request_focus();
         }
-        if response.has_focus() && ui.input(|input| input.key_pressed(egui::Key::Escape)) {
-            response.surrender_focus();
-        }
+        // Escape goes to a game that reads it, unless the cursor is locked:
+        // then it gives the mouse back.
+        let escape_used = self
+            .preview
+            .as_ref()
+            .is_some_and(|preview| preview.runtime.game().uses_escape());
+        let escape = response.has_focus()
+            && ui.input(|input| input.key_pressed(egui::Key::Escape))
+            && (!escape_used || self.cursor_locked);
         // The mouse over the view, in its pixels, for the Event System.
         if let Some(preview) = &self.preview {
             let ppp = ui.ctx().pixels_per_point();
@@ -1798,6 +2015,12 @@ impl Viewport {
                     } else {
                         0.0
                     },
+                    motion: if self.cursor_locked {
+                        let moved = input.pointer.motion().unwrap_or_default();
+                        [moved.x, moved.y]
+                    } else {
+                        [0.0; 2]
+                    },
                     camera: Some(axiom_game::events::ViewCamera {
                         eye: camera.eye,
                         target: camera.target,
@@ -1807,6 +2030,11 @@ impl Viewport {
             });
         }
         let active = response.has_focus() && ui.input(|input| input.focused);
+        self.script_keys(ui, active);
+        self.game_cursor(ui, active && !escape);
+        if escape {
+            response.surrender_focus();
+        }
         // Typing into a UI Input Field.
         if let (true, Some(preview)) = (active, &mut self.preview) {
             if preview.runtime.game().typing() {
@@ -1858,6 +2086,14 @@ impl Viewport {
             }
         }
         let painter = ui.painter_at(response.rect);
+        {
+            let pointer = self.game_pointer;
+            let ppp = ui.ctx().pixels_per_point();
+            self.draw_debug_lines(&painter, |point| {
+                let at = pointer.project(point).filter(|at| at.z > 0.01)?;
+                Some(response.rect.min + egui::vec2(at.x, at.y) / ppp)
+            });
+        }
         let mut lines = Vec::new();
         if let Some(preview) = &self.preview {
             let game = preview.runtime.game();
@@ -2441,6 +2677,7 @@ impl SceneView for Viewport {
             }
         }
         self.draw_navigation(&painter, &view, session, playing);
+        self.draw_debug_lines(&painter, |point| view.screen(point));
         self.draw_misc_gizmos(&painter, &view, session);
         for &(id, camera) in &self.cameras {
             draw_camera_marker(&painter, rect, vp, camera, selection.contains(&id));
@@ -2583,8 +2820,17 @@ impl SceneView for Viewport {
     fn play(&mut self, session: &mut ProjectSession, command: PlayCommand) -> Result<()> {
         match (command, self.preview.is_some()) {
             (PlayCommand::Play, false) => {
+                session.prepare_play()?;
+                self.revision = None;
+                self.content = None;
                 self.sync(session);
-                self.begin_preview(session)?;
+                if let Err(error) = self.begin_preview(session) {
+                    session.abandon_play();
+                    self.revision = None;
+                    self.content = None;
+                    self.sync(session);
+                    return Err(error);
+                }
                 session.begin_play();
                 session.start_audio();
                 self.paused = false;
@@ -2609,6 +2855,7 @@ impl SceneView for Viewport {
         if self.preview.is_none() {
             return Ok(());
         }
+        session.follow_edits();
         self.sync(session);
         let Err(error) = self.advance_preview(session) else {
             return Ok(());
@@ -3058,14 +3305,14 @@ impl Viewport {
             .as_secs_f32()
             .min(0.25);
         self.effect_clock = now;
-        if let Err(error) = self.effects.sync(&session.project().effects) {
+        if let Err(error) = self.effects.sync(&session.shown_project().effects) {
             self.error = error.to_string();
             return false;
         }
-        if !session.project().effects.tilemaps.is_empty()
-            || !session.project().effects.sorting_groups.is_empty()
+        if !session.shown_project().effects.tilemaps.is_empty()
+            || !session.shown_project().effects.sorting_groups.is_empty()
         {
-            self.effects.set_parents(session.project().parents());
+            self.effects.set_parents(session.shown_project().parents());
         }
         for message in self.effect_textures.sync(
             &mut self.renderer,
@@ -3097,7 +3344,11 @@ impl Viewport {
         self.effects
             .restart_where(|id| project.effects.trails.contains_key(&id) && !trails.contains(&id));
         self.effect_worlds.clear();
+        let inactive = project.inactive_objects();
         for id in project.effects.objects() {
+            if inactive.contains(&id) {
+                continue;
+            }
             if let Some(&matrix) = self.worlds.get(&id) {
                 self.effect_worlds.insert(id, matrix);
             }
@@ -3711,7 +3962,7 @@ fn ui_outlines(
     session: &ProjectSession,
     playing: Option<&axiom_game::ui::UiLayout>,
 ) {
-    let project = session.project();
+    let project = session.shown_project();
     if project.ui.canvases.is_empty() {
         return;
     }

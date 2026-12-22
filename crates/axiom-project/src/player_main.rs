@@ -1,7 +1,70 @@
 //! Generic shipping player. No editor or authoring dependencies.
 use axiom_core::{Error, Result};
 use axiom_game::desktop::{DesktopGame, Presentation};
-use axiom_project::{Project, ProjectSettings};
+use axiom_game::runtime::GameRuntime;
+use axiom_project::{CompiledInput, Project, ProjectSettings};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+/// Everything a scene of the package is played with.
+#[derive(Clone)]
+struct Package {
+    root: PathBuf,
+    settings: ProjectSettings,
+    input: CompiledInput,
+}
+
+impl Package {
+    /// The scene with the prefabs its scripts create, started.
+    fn start(&self, project: &Project) -> Result<(Project, GameRuntime)> {
+        let playable = project.for_play(&self.root)?;
+        for warning in &playable.warnings {
+            eprintln!("AXIOM: {warning}");
+        }
+        let runtime = playable
+            .project
+            .start_project_game(&self.root, &self.input)?;
+        Ok((playable.project, runtime))
+    }
+
+    fn desktop(&self, project: &Project) -> Result<DesktopGame> {
+        let (project, mut runtime) = self.start(project)?;
+        let desktop = match project.project_desktop_settings(&self.settings, &self.input) {
+            Ok(desktop) => desktop,
+            Err(error) => {
+                runtime.shutdown()?;
+                return Err(error);
+            }
+        };
+        let game = DesktopGame::new(&self.root, runtime, desktop)?;
+        #[cfg(feature = "desktop-gamepad")]
+        let game = {
+            let (game, error) = game.with_gamepads(&self.input.slots);
+            if let Some(error) = error {
+                eprintln!("AXIOM: playing without gamepads: {error}");
+            }
+            game
+        };
+        #[cfg(feature = "desktop-audio")]
+        let game = {
+            let (game, error) = project.with_scene_audio(&self.root, game);
+            if let Some(error) = error {
+                eprintln!("AXIOM: playing without sound: {error}");
+            }
+            game
+        };
+        Ok(game)
+    }
+}
+
+fn first_scene(directory: &Path) -> Result<Project> {
+    let path = directory.join("project.ascene");
+    Project::load(&if path.exists() {
+        path
+    } else {
+        directory.join("project.axiom.json")
+    })
+}
 
 fn main() -> Result<()> {
     let exe = std::env::current_exe().map_err(|error| Error(error.to_string()))?;
@@ -9,68 +72,62 @@ fn main() -> Result<()> {
         .parent()
         .ok_or_else(|| Error("missing executable directory".into()))?;
     let root = directory.join("assets");
-    let path = directory.join("project.ascene");
-    let path = if path.exists() {
-        path
-    } else {
-        directory.join("project.axiom.json")
-    };
-    let project = Project::load(&path)?;
+    let project = first_scene(directory)?;
     // Input actions, title and window from ProjectSettings.json (defaults
     // when the package has none).
     let settings = ProjectSettings::load(&root)?;
     let input = settings.compile_input()?;
-    let mut runtime = project.start_project_game(&root, &input)?;
+    let saves = axiom_project::saves_file(&settings.product_name);
+    let package = Package {
+        root,
+        settings,
+        input,
+    };
     match std::env::args_os().skip(1).collect::<Vec<_>>().as_slice() {
         [] => {
-            let desktop = match project.project_desktop_settings(&settings, &input) {
-                Ok(desktop) => desktop,
-                Err(error) => {
-                    runtime.shutdown()?;
-                    return Err(error);
-                }
-            };
-            let game = DesktopGame::new(&root, runtime, desktop)?;
-            #[cfg(feature = "desktop-gamepad")]
-            let game = {
-                let (game, error) = game.with_gamepads(&input.slots);
-                if let Some(error) = error {
-                    eprintln!("AXIOM: playing without gamepads: {error}");
-                }
-                game
-            };
-            #[cfg(feature = "desktop-audio")]
-            let game = {
-                let (game, error) = project.with_scene_audio(&root, game);
-                if let Some(error) = error {
-                    eprintln!("AXIOM: playing without sound: {error}");
-                }
-                game
-            };
-            game.with_presentation(Presentation {
+            let mut game = package.desktop(&project)?;
+            if let Some(saves) = saves {
+                game = game.with_saves(saves);
+            }
+            let others = package.clone();
+            game.with_scene_loader(Arc::new(move |name| {
+                others.desktop(&Project::load_named_scene(&others.root, name)?)
+            }))
+            .with_presentation(Presentation {
                 camera: None,
                 title: Some(|game| {
                     if game.native_mode() {
-                        return format!("AXIOM Game | {} | R: reset | Space: pause | Esc: quit", game.behavior_status().unwrap_or_else(|| "Playing".into()));
+                        return format!(
+                            "AXIOM Game | {} | R: reset | Space: pause | Esc: quit",
+                            game.behavior_status().unwrap_or_else(|| "Playing".into())
+                        );
                     }
                     let status = if game.won() { "Victory" } else { "Playing" };
-                    format!("AXIOM Game | {status} | {}/{} | WASD | R: reset | Space: pause | Esc: quit", game.score(), game.target())
+                    format!(
+                        "AXIOM Game | {status} | {}/{} | WASD | R: reset | Space: pause | Esc: quit",
+                        game.score(),
+                        game.target()
+                    )
                 }),
             })
             .run()
         }
         [flag] if flag == "--verify" => {
-            runtime.advance(axiom_game::FIXED_DT)?;
+            // Every scene the game can reach starts and runs a tick.
+            let scenes = project.linked_scenes(&package.root)?;
+            for project in std::iter::once(&project).chain(scenes.values()) {
+                let (_, mut runtime) = package.start(project)?;
+                runtime.advance(axiom_game::FIXED_DT)?;
+                runtime.shutdown()?;
+            }
             println!(
-                "AXIOM package verified: {} scene nodes, {} assets",
+                "AXIOM package verified: {} scene nodes, {} assets, {} more scenes",
                 project.scene.nodes.len(),
-                project.visual.materials.len()
+                project.visual.materials.len(),
+                scenes.len()
             );
-            runtime.shutdown()
+            Ok(())
         }
-        _ => {
-            runtime.shutdown()?;
-            Err(Error("usage: axiom-player [--verify]".into()))
-        }
+        _ => Err(Error("usage: axiom-player [--verify]".into())),
     }
 }

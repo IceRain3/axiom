@@ -37,6 +37,8 @@ pub struct World {
     next_id: u32,
     tick: u64,
     components: Components,
+    /// Entities set aside with their components (see [`World::park`]).
+    parked: std::collections::BTreeMap<u32, state::Parked>,
     systems: Vec<state::System>,
     checkpoints: std::collections::BTreeMap<u32, state::Snapshot>,
     next_checkpoint: u32,
@@ -96,6 +98,42 @@ impl World {
         Ok(())
     }
 
+    /// Set an entity aside with all its components: until
+    /// [`World::unpark`] it is gone for every system, query and lookup, yet
+    /// keeps its ID and values (an inactive object).
+    pub fn park(&mut self, id: u32) -> Result<()> {
+        let index = self.index(id)?;
+        self.indices.remove(&id);
+        let entity = self.entities.swap_remove(index);
+        if let Some(moved) = self.entities.get(index) {
+            self.indices.insert(moved.id, index);
+        }
+        let components = self.components.park(id);
+        self.parked.insert(id, state::Parked { entity, components });
+        Ok(())
+    }
+
+    /// Bring a parked entity back as it was.
+    pub fn unpark(&mut self, id: u32) -> Result<()> {
+        let parked = self
+            .parked
+            .remove(&id)
+            .ok_or_else(|| Error(format!("entity {id} is not parked")))?;
+        self.indices.insert(id, self.entities.len());
+        self.entities.push(parked.entity);
+        self.components.unpark(parked.components);
+        Ok(())
+    }
+
+    pub fn is_parked(&self, id: u32) -> bool {
+        self.parked.contains_key(&id)
+    }
+
+    /// Forget a parked entity (destroying an inactive object).
+    pub fn discard_parked(&mut self, id: u32) -> bool {
+        self.parked.remove(&id).is_some()
+    }
+
     pub fn set_name(&mut self, id: u32, name: String) -> Result<()> {
         validate_name(&name)?;
         let index = self.index(id)?;
@@ -122,18 +160,28 @@ impl World {
         if !(1..=MAX_STEPS).contains(&steps) {
             return Err(Error(format!("steps must be in 1..={MAX_STEPS}")));
         }
+        for _ in 0..steps {
+            self.step_by(FIXED_DT)?;
+        }
+        Ok(())
+    }
+
+    /// One tick of `dt` seconds, at most the fixed step (slow motion runs
+    /// shorter ticks).
+    pub fn step_by(&mut self, dt: f64) -> Result<()> {
+        if !(dt > 0.0 && dt <= FIXED_DT) {
+            return Err(Error("a tick lasts at most the fixed step".into()));
+        }
         let tick = self
             .tick
-            .checked_add(u64::from(steps))
+            .checked_add(1)
             .ok_or_else(|| Error("tick overflow".into()))?;
-        for _ in 0..steps {
-            for entity in &mut self.entities {
-                entity.position[0] += entity.velocity[0] * FIXED_DT;
-                entity.position[1] += entity.velocity[1] * FIXED_DT;
-            }
-            for system in &self.systems {
-                (system.run)(&self.entities, &mut self.components, FIXED_DT);
-            }
+        for entity in &mut self.entities {
+            entity.position[0] += entity.velocity[0] * dt;
+            entity.position[1] += entity.velocity[1] * dt;
+        }
+        for system in &self.systems {
+            (system.run)(&self.entities, &mut self.components, dt);
         }
         self.tick = tick;
         Ok(())
@@ -215,6 +263,42 @@ mod tests {
         assert_eq!(world.get(b).unwrap().name, "b");
         let c = world.spawn("c".into(), [0.0; 2], [0.0; 2]).unwrap();
         assert!(c > b);
+    }
+
+    #[test]
+    fn parked_entities_are_gone_until_unparked_and_follow_checkpoints() {
+        let mut world = World::default();
+        world.register_kind("health", ComponentKind::I64).unwrap();
+        let ids: Vec<u32> = (0..3)
+            .map(|at| {
+                let id = world.spawn(format!("e{at}"), [0.0; 2], [1.0, 0.0]).unwrap();
+                world.insert_component(id, "health", i64::from(id)).unwrap();
+                id
+            })
+            .collect();
+        world.park(ids[0]).unwrap();
+        assert!(world.get(ids[0]).is_err() && world.park(ids[0]).is_err());
+        assert!(world.is_parked(ids[0]));
+        let checkpoint = world.checkpoint().unwrap();
+        world.step(60).unwrap();
+        world.unpark(ids[0]).unwrap();
+        // It did not move meanwhile and kept its components.
+        assert_eq!(world.get(ids[0]).unwrap().position, [0.0; 2]);
+        for id in &ids {
+            let column = world.components().column::<i64>("health").unwrap();
+            assert_eq!(column.get(*id), Some(&i64::from(*id)));
+        }
+        // Back into the checkpoint's parked state from any later one.
+        world.insert_component(ids[0], "health", 7_i64).unwrap();
+        world.repark(checkpoint, ids[0]).unwrap();
+        world.despawn(ids[1]).unwrap();
+        assert!(world.repark(checkpoint, ids[1]).is_err());
+        world.unpark(ids[0]).unwrap();
+        let health = world.components().column::<i64>("health").unwrap();
+        assert_eq!(health.get(ids[0]), Some(&i64::from(ids[0])));
+        world.rollback(checkpoint).unwrap();
+        assert!(world.is_parked(ids[0]) && world.get(ids[0]).is_err());
+        assert!(world.discard_parked(ids[0]) && world.unpark(ids[0]).is_err());
     }
 
     #[test]

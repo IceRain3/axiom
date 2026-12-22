@@ -17,7 +17,7 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 
 /// Agents, obstacles and links per scene (each).
-pub const MAX_NAV_COMPONENTS: usize = 256;
+pub const MAX_NAV_COMPONENTS: usize = 1024;
 /// Floors per grid cell.
 pub const MAX_LAYERS: usize = 4;
 /// Cells per side of the baked grid.
@@ -1199,6 +1199,21 @@ struct Agent {
 }
 
 impl Agent {
+    fn restart(&mut self) {
+        self.started = false;
+        self.on_navmesh = false;
+        self.velocity = Vec3::ZERO;
+        self.destination = None;
+        self.path.clear();
+        self.corner = 0;
+        self.crossing = None;
+        self.repath = false;
+        self.since_repath = 0.0;
+        self.target_at = None;
+    }
+}
+
+impl Agent {
     fn remaining(&self) -> f32 {
         if self.path.is_empty() || self.corner >= self.path.len() {
             return 0.0;
@@ -1320,16 +1335,7 @@ impl NavRuntime {
     /// Back to the start (game reset): agents start again at their objects.
     pub fn reset(&mut self) {
         for agent in &mut self.agents {
-            agent.started = false;
-            agent.on_navmesh = false;
-            agent.velocity = Vec3::ZERO;
-            agent.destination = None;
-            agent.path.clear();
-            agent.corner = 0;
-            agent.crossing = None;
-            agent.repath = false;
-            agent.since_repath = 0.0;
-            agent.target_at = None;
+            agent.restart();
         }
         for obstacle in &mut self.obstacles {
             obstacle.started = false;
@@ -1341,6 +1347,25 @@ impl NavRuntime {
             link.edge = None;
         }
         self.blocked.iter_mut().for_each(|blocked| *blocked = false);
+    }
+
+    /// The agent on `node` starts again where its object is now (it was
+    /// spawned, switched on or moved by a script).
+    pub fn restart_agent(&mut self, node: u32) {
+        for agent in &mut self.agents {
+            if agent.node == node {
+                agent.restart();
+            }
+        }
+    }
+
+    /// Move the agent on `node` to a new place at once; it forgets its
+    /// path there.
+    pub fn warp(&mut self, node: u32, world: Mat4) {
+        self.restart_agent(node);
+        if let Some(agent) = self.agents.iter_mut().find(|agent| agent.node == node) {
+            agent.yaw = yaw_of(world);
+        }
     }
 
     pub fn is_agent(&self, node: u32) -> bool {

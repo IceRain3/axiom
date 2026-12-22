@@ -46,6 +46,9 @@ impl World {
         for entity in &self.entities {
             validate_entity(entity, self.next_id)?;
         }
+        if !self.parked.is_empty() {
+            return Err(Error("a world with parked entities cannot be saved".into()));
+        }
         let state = WorldState {
             version: 1,
             next_id: self.next_id,
@@ -112,6 +115,7 @@ impl World {
             entities: state.entities,
             indices,
             components,
+            parked: Default::default(),
             tick: state.tick,
             next_id: self.next_id.max(state.next_id),
             systems: self.systems.clone(),

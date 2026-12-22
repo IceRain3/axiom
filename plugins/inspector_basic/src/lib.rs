@@ -34,6 +34,9 @@ const GROUPS: [&str; 16] = [
     "Видео",
 ];
 
+const ACTIVE_HINT: &str =
+    "Объект в игре. Выключенный ждёт со всеми детьми, пока скрипт не включит его: other.active = true";
+const TAG_HINT: &str = "По тегу объекты находят скрипты: ctx.find_tag(\"enemy\")";
 const LOCK_HINT: &str = "Сохранять пропорции: менять X, Y и Z вместе";
 
 fn number(value: &Value, pointer: &str) -> f64 {
@@ -124,6 +127,11 @@ fn object_panel(object: &Value, lock: bool) -> Vec<Ui> {
         Ui::property(
             "",
             [
+                Ui::checkbox(
+                    ACTIVE_HINT,
+                    object["active"].as_bool().unwrap_or(true),
+                    &format!("active/{id}"),
+                ),
                 Ui::icon(icon),
                 Ui::text_input("", name, &format!("rename/{id}")),
                 Ui::menu(
@@ -135,6 +143,15 @@ fn object_panel(object: &Value, lock: bool) -> Vec<Ui> {
                     )],
                 ),
             ],
+        ),
+        Ui::property(
+            "Тег",
+            [Ui::text_input(
+                "Без тега",
+                object["tag"].as_str().unwrap_or_default(),
+                &format!("tag/{id}"),
+            )
+            .with_hint(TAG_HINT)],
         ),
         Ui::component(
             &format!("transform/{id}"),
@@ -752,6 +769,24 @@ fn event(event: UiEvent, lock: bool) -> PluginResult<()> {
             host::call(
                 "project_session.rename",
                 json!({"id": parse_id(id)?, "name": name}),
+            )?;
+        }
+        ["active", id] => {
+            let active = value
+                .as_bool()
+                .ok_or_else(|| PluginError::invalid("expected true or false"))?;
+            host::call(
+                "project_session.set_active",
+                json!({"id": parse_id(id)?, "active": active}),
+            )?;
+        }
+        ["tag", id] => {
+            let tag = value
+                .as_str()
+                .ok_or_else(|| PluginError::invalid("expected a tag"))?;
+            host::call(
+                "project_session.set_tag",
+                json!({"id": parse_id(id)?, "tag": tag}),
             )?;
         }
         [field @ ("translation" | "rotation"), id] => {

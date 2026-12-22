@@ -265,9 +265,6 @@ impl Project {
             ));
         }
         for &id in self.scripts.keys() {
-            if self.cameras.components.contains_key(&id) {
-                return Err(Error("scripts cannot be attached to cameras yet".into()));
-            }
             let mut current = Some(id);
             let mut visited = 0;
             while let Some(node_id) = current {
@@ -365,6 +362,9 @@ impl Project {
     pub fn load_script_sources(&self, root: &Path) -> Result<Vec<ScriptSource>> {
         self.validate_script_bindings()?;
         let mut sources = Vec::new();
+        // Many objects share a script (prefab instances): read it once.
+        type Library = (String, String);
+        let mut read: BTreeMap<&str, (String, Vec<Library>)> = BTreeMap::new();
         for (&node, list) in &self.scripts {
             for (slot, component) in list.iter().enumerate() {
                 // Object references reach scripts as ids.
@@ -376,8 +376,12 @@ impl Project {
                         (name.clone(), value)
                     })
                     .collect();
-                let source = Self::read_script(root, &component.path)?;
-                let libraries = Self::read_libraries(root, &component.path, &source)?;
+                if !read.contains_key(component.path.as_str()) {
+                    let source = Self::read_script(root, &component.path)?;
+                    let libraries = Self::read_libraries(root, &component.path, &source)?;
+                    read.insert(&component.path, (source, libraries));
+                }
+                let (source, libraries) = read[component.path.as_str()].clone();
                 // Data assets the fields name, read once per load.
                 let mut data = BTreeMap::new();
                 for value in component.fields.values() {

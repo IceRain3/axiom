@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 
 pub const MAX_PARTICLES: u32 = 2000;
 /// Particle systems per scene.
-pub const MAX_SYSTEMS: usize = 64;
+pub const MAX_SYSTEMS: usize = 1024;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -332,6 +332,7 @@ pub struct SceneParticles {
     forces: ExternalForces,
     /// Game reset epoch the systems belong to.
     epoch: Option<u64>,
+    incarnations: BTreeMap<u32, u32>,
 }
 
 impl SceneParticles {
@@ -396,7 +397,30 @@ impl SceneParticles {
     /// Restart when the game's reset epoch changed (R in Play).
     pub fn follow_epoch(&mut self, epoch: u64) {
         if self.epoch.replace(epoch).is_some_and(|old| old != epoch) {
+            self.incarnations.clear();
             self.restart();
+        }
+    }
+
+    /// Start over the objects that entered the game again since the last
+    /// call (spawned or switched on): `incarnation` is
+    /// [`Game::incarnation`](crate::Game::incarnation).
+    pub fn follow_objects(&mut self, incarnation: impl Fn(u32) -> Option<u32>) {
+        let mut entered = std::collections::BTreeSet::new();
+        for id in self.systems.keys().copied().collect::<Vec<_>>() {
+            let Some(now) = incarnation(id) else {
+                continue;
+            };
+            if self
+                .incarnations
+                .insert(id, now)
+                .is_some_and(|old| old != now)
+            {
+                entered.insert(id);
+            }
+        }
+        if !entered.is_empty() {
+            self.restart_where(|id| entered.contains(&id));
         }
     }
 

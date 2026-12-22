@@ -135,11 +135,20 @@ impl MediaRuntime {
 
     /// Back to the start: play-on-awake players and directors run.
     pub fn reset(&mut self) {
-        for video in self.videos.values_mut() {
+        self.restart_where(|_| true);
+        self.hidden.clear();
+        self.calls.clear();
+        self.sounds.clear();
+        self.poses.clear();
+    }
+
+    /// Back to the start for the objects `filter` accepts.
+    pub fn restart_where(&mut self, filter: impl Fn(u32) -> bool) {
+        for (_, video) in self.videos.iter_mut().filter(|(id, _)| filter(**id)) {
             video.clock.time = 0.0;
             video.clock.playing = video.settings.play_on_awake && !video.settings.clip.is_empty();
         }
-        for director in self.directors.values_mut() {
+        for (_, director) in self.directors.iter_mut().filter(|(id, _)| filter(**id)) {
             director.clock.time = director.settings.initial_time;
             director.clock.playing = false;
             director.sounding.clear();
@@ -147,13 +156,9 @@ impl MediaRuntime {
                 director.play();
             }
         }
-        for document in self.documents.values_mut() {
+        for (_, document) in self.documents.iter_mut().filter(|(id, _)| filter(**id)) {
             *document = DocumentState::default();
         }
-        self.hidden.clear();
-        self.calls.clear();
-        self.sounds.clear();
-        self.poses.clear();
     }
 
     pub fn video(&self, id: u32) -> Option<Playback> {
@@ -264,8 +269,9 @@ impl MediaRuntime {
     }
 
     /// Advance the clocks by `dt` seconds and evaluate the timelines.
-    pub fn step(&mut self, dt: f32) {
-        for video in self.videos.values_mut() {
+    /// Only objects `alive` accepts play.
+    pub fn step(&mut self, dt: f32, alive: &dyn Fn(u32) -> bool) {
+        for (_, video) in self.videos.iter_mut().filter(|(id, _)| alive(**id)) {
             let clock = &mut video.clock;
             if !clock.playing {
                 continue;
@@ -283,7 +289,7 @@ impl MediaRuntime {
         self.hidden.clear();
         self.poses.clear();
         for (&id, director) in &mut self.directors {
-            if !director.clock.playing {
+            if !director.clock.playing || !alive(id) {
                 continue;
             }
             let length = director.clock.length;
@@ -501,7 +507,7 @@ mod tests {
         let mut media = MediaRuntime::new(&components(), &lengths);
         assert_eq!(media.director(1).unwrap().length, 3.0);
         let dt = 0.25;
-        media.step(dt);
+        media.step(dt, &|_| true);
         assert!(media.hidden().contains(&5));
         assert_eq!(names(&media.take_calls()), ["on_signal:begin"]);
         let mut sounds = Vec::new();
@@ -509,7 +515,7 @@ mod tests {
         let mut shown_at = None;
         let mut posed = None;
         for step in 2..=12 {
-            media.step(dt);
+            media.step(dt, &|_| true);
             sounds.extend(media.take_sounds());
             signals.extend(names(&media.take_calls()));
             if shown_at.is_none() && !media.hidden().contains(&5) {
@@ -539,7 +545,7 @@ mod tests {
         assert!(!media.director(1).unwrap().playing);
         assert!(media.hidden().is_empty());
         media.apply(1, MediaRequest::PlayTimeline);
-        media.step(dt);
+        media.step(dt, &|_| true);
         assert!(media.director(1).unwrap().playing);
         media.apply(1, MediaRequest::StopTimeline);
         assert_eq!(media.director(1).unwrap().time, 0.0);
@@ -551,14 +557,14 @@ mod tests {
         let mut media = MediaRuntime::new(&components(), &lengths);
         assert!(media.video(2).unwrap().playing);
         for _ in 0..3 {
-            media.step(0.25);
+            media.step(0.25, &|_| true);
         }
         assert_eq!(media.video(2).unwrap().time, 0.75);
         media.apply(2, MediaRequest::PauseVideo);
-        media.step(0.25);
+        media.step(0.25, &|_| true);
         assert_eq!(media.video(2).unwrap().time, 0.75);
         media.apply(2, MediaRequest::PlayVideo);
-        media.step(0.5);
+        media.step(0.5, &|_| true);
         let clock = media.video(2).unwrap();
         assert!(!clock.playing && clock.time == 1.0);
         media.apply(2, MediaRequest::PlayVideo);

@@ -43,7 +43,7 @@ impl Write for Bounded {
 impl Game {
     fn validate_session_world(&self, candidate: &World, removed: &BTreeSet<u32>) -> Result<()> {
         let bodies = candidate.components().column::<Body3d>(BODY_COMPONENT)?;
-        let allowed: BTreeSet<_> = self.entities.values().copied().collect();
+        let allowed: BTreeSet<_> = self.stage.entities.values().copied().collect();
         if self.native_mode {
             let visuals = candidate
                 .components()
@@ -71,7 +71,7 @@ impl Game {
         {
             return Err(Error("unknown saved game entity".into()));
         }
-        for object in &self.objects {
+        for object in &self.stage.objects {
             let exists = candidate.get(object.entity).is_ok();
             if if self.script.is_some() {
                 exists == removed.contains(&object.node)
@@ -104,18 +104,19 @@ impl Game {
             ));
         }
         let removed = if let Some(mut script) = self.script.clone() {
-            script.restore_events(self.events().to_vec(), self.world.tick())?
+            script.restore_events(self.events().to_vec(), self.stage.world.tick())?
         } else {
             BTreeSet::new()
         };
-        self.validate_session_world(&self.world, &removed)?;
+        self.validate_session_world(&self.stage.world, &removed)?;
         let session = Session {
             version: 1,
             definition: self.session_definition.clone(),
-            world: serde_json::from_slice(&self.world.encode_state()?)
+            world: serde_json::from_slice(&self.stage.world.encode_state()?)
                 .map_err(|error| Error(error.to_string()))?,
             events: self.events().to_vec(),
             animation_time: self
+                .stage
                 .animation
                 .as_ref()
                 .map(axiom_animation::RuntimePose::time),
@@ -148,8 +149,9 @@ impl Game {
         let world_bytes =
             serde_json::to_vec(&session.world).map_err(|error| Error(error.to_string()))?;
         let candidate = self
+            .stage
             .world
-            .restored_with_checkpoint(&world_bytes, self.checkpoint)?;
+            .restored_with_checkpoint(&world_bytes, self.stage.checkpoint)?;
         let mut script = self.script.clone();
         let removed = if let Some(script) = &mut script {
             script.restore_events(session.events, candidate.tick())?
@@ -160,7 +162,7 @@ impl Game {
             BTreeSet::new()
         };
         self.validate_session_world(&candidate, &removed)?;
-        let mut animation = self.animation.clone();
+        let mut animation = self.stage.animation.clone();
         match (&mut animation, session.animation_time) {
             (Some(pose), Some(time)) => pose.seek(time)?,
             (None, None) => {}
@@ -175,9 +177,9 @@ impl Game {
                 Ok(next)
             })
             .transpose()?;
-        self.world = candidate;
+        self.stage.world = candidate;
         self.script = script;
-        self.animation = animation;
+        self.stage.animation = animation;
         self.contacts = contacts;
         self.reset_epoch = next_epoch;
         self.event_baseline = self.events().len();

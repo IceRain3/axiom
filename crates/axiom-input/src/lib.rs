@@ -99,6 +99,7 @@ pub struct ActionValue {
 /// Raw controls and threshold transitions are staged independently of sampled
 /// actions. A host invokes sample once per simulation tick. Staging and sampling
 /// allocate no memory after map construction.
+#[derive(Clone)]
 pub struct InputState {
     map: ActionMap,
     controls: [f32; MAX_CONTROLS],

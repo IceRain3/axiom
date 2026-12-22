@@ -11,6 +11,7 @@ pub mod constraints;
 pub mod desktop;
 pub mod effects;
 pub mod events;
+pub mod lights;
 pub mod media;
 pub mod meshes;
 pub mod native;
@@ -22,10 +23,14 @@ pub mod players;
 pub mod probe;
 pub mod runtime;
 pub mod script;
+mod script_api;
 pub mod script_fields;
+mod script_host;
+mod script_math;
 mod session;
 #[cfg(feature = "render")]
 pub mod skinning;
+mod stage;
 pub mod ui;
 #[cfg(feature = "render")]
 pub mod ui_canvas;
@@ -50,7 +55,10 @@ use axiom_scene::Scene;
 use glam::{Mat4, Quat, Vec2, Vec3, Vec4};
 use native::{NativeLogic, NativeTick, RuntimeVisual, RUNTIME_VISUAL};
 pub use physics::{Axis, ColliderExtra};
+pub use script_host::{HostRequest, OneShot, CTX_KEYS, OBJECT_KEYS, REQUEST_KEYS};
 use serde::{Deserialize, Serialize};
+pub use stage::{AudioLook, CameraLook, Cursor, DebugLine, LightLook, Look, Pool};
+use stage::{Object, Stage};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 use std::path::Path;
@@ -65,7 +73,7 @@ pub fn create_renderer(
     pollster::block_on(axiom_render::gpu3d::Renderer3d::new(window))
 }
 
-const MAX_BODIES: usize = 256;
+const MAX_BODIES: usize = 8192;
 const MAX_RULE_BYTES: u64 = 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -236,39 +244,6 @@ impl Input {
     }
 }
 
-/// Remove a destroyed object's further components with it.
-fn despawn_extras(world: &mut World, objects: &[Object], owner: u32) -> Result<()> {
-    for object in objects
-        .iter()
-        .filter(|object| object.extra_of == Some(owner))
-    {
-        if world.get(object.entity).is_ok() {
-            world.despawn(object.entity)?;
-        }
-    }
-    Ok(())
-}
-
-struct Object {
-    node: u32,
-    name: String,
-    entity: u32,
-    asset: Option<String>,
-    matrix: Mat4,
-    /// Parent object index and the authored transform relative to it:
-    /// undriven children follow a moving (scripted, animated or simulated) parent.
-    parent: Option<usize>,
-    local: Mat4,
-    pickup: bool,
-    render_proxy: bool,
-    /// The object's offset and rotation in its body's frame: drawn at
-    /// body position − q·offset with rotation q·rotation.
-    body_offset: Vec3,
-    body_rotation: Quat,
-    /// The object this hidden node holds a further component of.
-    extra_of: Option<u32>,
-}
-
 pub struct RenderObject<'a> {
     /// Authored node ID, or zero for a runtime-spawned entity.
     pub node: u32,
@@ -308,6 +283,16 @@ pub struct GameSetup<'a> {
     extras: &'a mut BTreeMap<u32, u32>,
     physics: &'a mut Option<physics_runtime::PhysicsRuntime>,
     media: &'a mut Option<media::MediaRuntime>,
+    scene_setup: &'a mut SceneSetup,
+}
+
+/// Object settings installed after the setup.
+#[derive(Default)]
+struct SceneSetup {
+    pools: Vec<Pool>,
+    inactive: BTreeSet<u32>,
+    tags: BTreeMap<u32, String>,
+    looks: BTreeMap<u32, Look>,
 }
 
 /// Triangles of a Mesh or Terrain collider in world space.
@@ -320,6 +305,47 @@ pub struct ColliderMesh {
 }
 
 impl GameSetup<'_> {
+    /// Prefab instances in the scene kept out of the game until scripts
+    /// spawn them (`ctx.instantiate`).
+    pub fn set_pools(&mut self, pools: Vec<Pool>) -> Result<()> {
+        let mut roots = BTreeSet::new();
+        for root in pools.iter().flat_map(|pool| &pool.roots) {
+            if !self.entities.contains_key(root) || !roots.insert(*root) {
+                return Err(Error("invalid pooled object".into()));
+            }
+        }
+        self.scene_setup.pools = pools;
+        Ok(())
+    }
+
+    /// Objects switched off at the start (Unity's unchecked GameObject) and
+    /// the objects' tags.
+    pub fn set_objects(
+        &mut self,
+        inactive: BTreeSet<u32>,
+        tags: BTreeMap<u32, String>,
+    ) -> Result<()> {
+        if inactive
+            .iter()
+            .chain(tags.keys())
+            .any(|node| !self.entities.contains_key(node))
+        {
+            return Err(Error("unknown inactive or tagged object".into()));
+        }
+        self.scene_setup.inactive = inactive;
+        self.scene_setup.tags = tags;
+        Ok(())
+    }
+
+    /// The lights, cameras and sounds scripts may change, as authored.
+    pub fn set_looks(&mut self, looks: BTreeMap<u32, Look>) -> Result<()> {
+        if looks.keys().any(|node| !self.entities.contains_key(node)) {
+            return Err(Error("a look of an unknown object".into()));
+        }
+        self.scene_setup.looks = looks;
+        Ok(())
+    }
+
     /// Nodes that only hold a further component of another object (their
     /// parent): `node → object`. Call it before the other setters. Their
     /// colliders become parts of the object's body, contacts and hits are
@@ -502,7 +528,7 @@ impl GameSetup<'_> {
                 "scripts require an unused portable scene runtime".into(),
             ));
         }
-        *self.behaviors = Some(Behaviors::new(self.scene, sources, self.extras)?);
+        *self.behaviors = Some(Behaviors::new(self.scene, sources)?);
         Ok(())
     }
 
@@ -728,14 +754,11 @@ impl GameSetup<'_> {
 
 /// Play state is separate from the authoring scene. Reset restores a native checkpoint.
 pub struct Game {
-    world: World,
-    objects: Vec<Object>,
-    entities: BTreeMap<u32, u32>,
+    pub(crate) stage: Stage,
     player: u32,
     native_mode: bool,
     native_logic: Option<NativeLogic>,
     spawn_assets: BTreeSet<String>,
-    checkpoint: u32,
     reset_epoch: u64,
     event_baseline: usize,
     session_definition: serde_json::Value,
@@ -743,10 +766,6 @@ pub struct Game {
     pickup_count: usize,
     script: Option<Script>,
     behaviors: Option<Behaviors>,
-    animation: Option<RuntimePose>,
-    animators: animators::SceneAnimators,
-    /// Animated local matrix of each object (index-aligned with objects).
-    animated: Vec<Option<Mat4>>,
     contacts: Option<ContactTracker>,
     /// Event System, raycasters and Event Triggers (see [`events`]).
     events: Option<events::EventRuntime>,
@@ -756,27 +775,6 @@ pub struct Game {
     /// Sound and particle requests of Event Trigger entries.
     event_sounds: std::sync::Mutex<Vec<behaviors::SoundRequest>>,
     event_particles: std::sync::Mutex<Vec<behaviors::ParticleRequest>>,
-    /// Input devices, Player Inputs and the Player Input Manager.
-    players: players::PlayerRuntime,
-    /// Canvases and layout components, and their layout for the screen.
-    ui: Option<ui::UiComponents>,
-    ui_layout: ui::UiLayout,
-    /// Values and states of UI controls (Toggle, Slider, Input Field…).
-    widgets: ui_widgets::WidgetRuntime,
-    /// The game view's size in pixels (from the host's pointer).
-    screen: [f32; 2],
-    /// NavMesh Agents, Obstacles and Off Mesh Links over the baked floors.
-    navigation: Option<navigation::NavRuntime>,
-    /// Constraints applied to world matrices.
-    constraints: Option<constraints::ConstraintComponents>,
-    /// Local matrices set by physics (wheel suspension, steering, spin).
-    posed: Vec<Option<Mat4>>,
-    /// Joints, controllers, wheels, forces and cloth.
-    physics: Option<physics_runtime::PhysicsRuntime>,
-    /// Static bodies placed by the runtime (character capsules).
-    self_driven: BTreeSet<u32>,
-    /// Video Players, Playable Directors and UI Documents.
-    media: Option<media::MediaRuntime>,
 }
 
 impl Game {
@@ -911,6 +909,13 @@ impl Game {
                 body_offset: frame.0,
                 body_rotation: frame.1,
                 extra_of: None,
+                tag: String::new(),
+                children: Vec::new(),
+                active: true,
+                moved: false,
+                yaw: None,
+                mass: specs.get(&node.id).map_or(1.0, |spec| spec.physics.mass),
+                authored: Default::default(),
             });
         }
         let index: BTreeMap<u32, usize> = objects
@@ -947,6 +952,7 @@ impl Game {
         let mut extras = BTreeMap::new();
         let mut physics = None;
         let mut media = None;
+        let mut scene_setup = SceneSetup::default();
         configure(&mut GameSetup {
             world: &mut world,
             entities: &entities,
@@ -971,6 +977,7 @@ impl Game {
             extras: &mut extras,
             physics: &mut physics,
             media: &mut media,
+            scene_setup: &mut scene_setup,
         })?;
         // Mesh colliders whose triangles were not given (rule checks without
         // assets) stay without a body.
@@ -1031,18 +1038,47 @@ impl Game {
             .chain(&created_bodies)
             .map(|node| entities[node])
             .collect();
-        let checkpoint = world.checkpoint()?;
-        let animated = vec![None; objects.len()];
-        let objects_len = objects.len();
-        let mut game = Self {
+        for object in &mut objects {
+            object.active = !scene_setup.inactive.contains(&object.node);
+            if let Some(tag) = scene_setup.tags.remove(&object.node) {
+                object.tag = tag;
+            }
+        }
+        let count = objects.len();
+        let mut stage = Stage {
             world,
             objects,
             entities,
+            animation,
+            animators,
+            animated: vec![None; count],
+            posed: vec![None; count],
+            players: player_runtime,
+            widgets: ui_components
+                .as_ref()
+                .map(ui_widgets::WidgetRuntime::new)
+                .unwrap_or_default(),
+            ui: ui_components,
+            screen: [1280.0, 720.0],
+            navigation,
+            constraints: constraint_components,
+            physics,
+            self_driven,
+            media,
+            time_scale: 1.0,
+            dt: FIXED_DT as f32,
+            ..Stage::default()
+        };
+        stage.index_objects();
+        stage.set_looks(scene_setup.looks);
+        stage.set_pools(&scene_setup.pools)?;
+        stage.checkpoint = stage.world.checkpoint()?;
+        let mut game = Self {
+            stage,
             player,
             native_mode,
             native_logic,
             spawn_assets,
-            checkpoint,
             reset_epoch: 0,
             event_baseline: 0,
             session_definition,
@@ -1050,55 +1086,28 @@ impl Game {
             pickup_count: pickups.len(),
             script,
             behaviors,
-            animation,
-            animators,
-            animated,
             contacts,
             events,
             event_bounds,
             event_input_tick: None,
             event_sounds: Default::default(),
             event_particles: Default::default(),
-            players: player_runtime,
-            widgets: ui_components
-                .as_ref()
-                .map(ui_widgets::WidgetRuntime::new)
-                .unwrap_or_default(),
-            ui: ui_components,
-            ui_layout: ui::UiLayout::default(),
-            screen: [1280.0, 720.0],
-            navigation,
-            constraints: constraint_components,
-            posed: vec![None; objects_len],
-            physics,
-            self_driven,
-            media,
         };
-        game.refresh_animated();
+        game.stage.refresh_animated();
         Ok(game)
-    }
-
-    /// Copy the Animators' local matrices onto their objects.
-    fn refresh_animated(&mut self) {
-        if self.animators.is_empty() {
-            return;
-        }
-        for (slot, object) in self.animated.iter_mut().zip(&self.objects) {
-            *slot = self.animators.local(object.node);
-        }
     }
 
     /// Playback state of the Animator on `node`.
     pub fn animator_status(&self, node: u32) -> Option<animators::AnimatorStatus> {
-        self.animators.status(node)
+        self.stage.animators.status(node)
     }
 
     /// Authored objects as (id, parent, name), for binding skinned meshes.
     pub fn hierarchy(&self) -> impl Iterator<Item = (u32, Option<u32>, &str)> {
-        self.objects.iter().map(|object| {
+        self.stage.objects.iter().map(|object| {
             (
                 object.node,
-                object.parent.map(|parent| self.objects[parent].node),
+                object.parent.map(|parent| self.stage.objects[parent].node),
                 object.name.as_str(),
             )
         })
@@ -1106,7 +1115,8 @@ impl Game {
 
     /// All authored and declared spawn assets, including currently removed objects.
     pub fn asset_paths(&self) -> impl Iterator<Item = &str> {
-        self.objects
+        self.stage
+            .objects
             .iter()
             .filter(move |_| !self.native_mode)
             .filter_map(|object| object.asset.as_deref())
@@ -1114,11 +1124,11 @@ impl Game {
     }
 
     pub fn world(&self) -> &World {
-        &self.world
+        &self.stage.world
     }
 
     pub fn entity_for_node(&self, node: u32) -> Option<u32> {
-        self.entities.get(&node).copied()
+        self.stage.entities.get(&node).copied()
     }
 
     /// Number of successful resets and session replacements of this game instance.
@@ -1134,45 +1144,8 @@ impl Game {
     /// Current world-space position, including live physics and invisible
     /// scene nodes. Removed nodes return None.
     pub fn node_position(&self, node: u32) -> Option<[f32; 3]> {
-        let entity = self.entity_for_node(node)?;
-        self.world.get(entity).ok()?;
-        if self.constraints.is_some() {
-            let index = self.objects.iter().position(|object| object.node == node)?;
-            return Some(self.world_matrices()[index].w_axis.truncate().to_array());
-        }
-        if let Some(matrix) = self
-            .navigation
-            .as_ref()
-            .and_then(|navigation| navigation.agent_matrix(node))
-        {
-            return Some(matrix.w_axis.truncate().to_array());
-        }
-        let bodies = self
-            .world
-            .components()
-            .column::<Body3d>(BODY_COMPONENT)
-            .ok()?;
-        if let Some(body) = bodies.get(entity) {
-            return Some(body.position);
-        }
-        if let Some(matrix) = self
-            .behaviors
-            .as_ref()
-            .and_then(|scripts| scripts.matrix(node))
-        {
-            return Some(matrix.w_axis.truncate().to_array());
-        }
-        if let Some(matrix) = self
-            .animation
-            .as_ref()
-            .and_then(|pose| pose.world_matrix(node))
-        {
-            return Some(matrix.w_axis.truncate().to_array());
-        }
-        self.objects
-            .iter()
-            .find(|object| object.node == node)
-            .map(|object| object.matrix.w_axis.truncate().to_array())
+        let index = self.stage.live(node)?;
+        Some(self.stage.world_of(index).w_axis.truncate().to_array())
     }
 
     pub fn contacts(&self) -> Option<&ContactTracker> {
@@ -1180,7 +1153,7 @@ impl Game {
     }
 
     pub fn animation(&self) -> Option<&RuntimePose> {
-        self.animation.as_ref()
+        self.stage.animation.as_ref()
     }
 
     pub fn has_behaviors(&self) -> bool {
@@ -1223,14 +1196,116 @@ impl Game {
         requests
     }
 
+    /// `ctx.play_one_shot(volume)` requests since the last call.
+    pub fn drain_one_shots(&self) -> Vec<OneShot> {
+        self.behaviors
+            .as_ref()
+            .map(Behaviors::drain_one_shots)
+            .unwrap_or_default()
+    }
+
+    /// What scripts asked the host for: quit, load a scene.
+    pub fn drain_host_requests(&self) -> Vec<HostRequest> {
+        self.behaviors
+            .as_ref()
+            .map(Behaviors::drain_requests)
+            .unwrap_or_default()
+    }
+
+    /// Start `random()` elsewhere; without it every run gives the same
+    /// numbers.
+    pub fn set_random_seed(&mut self, seed: u64) {
+        if let Some(behaviors) = &self.behaviors {
+            behaviors.seed(seed);
+        }
+    }
+
+    /// `ctx.globals` and saved values, for the next scene.
+    pub fn script_memory(&self) -> behaviors::ScriptMemory {
+        self.behaviors
+            .as_ref()
+            .map(Behaviors::memory)
+            .unwrap_or_default()
+    }
+
+    pub fn restore_script_memory(&mut self, memory: behaviors::ScriptMemory) {
+        if let Some(behaviors) = &self.behaviors {
+            behaviors.remember(memory);
+        }
+    }
+
+    /// Values scripts saved in earlier runs (`ctx.load`).
+    pub fn set_saves(&mut self, saves: BTreeMap<String, serde_json::Value>) {
+        if let Some(behaviors) = &self.behaviors {
+            behaviors.set_saves(saves);
+        }
+    }
+
+    /// Every saved value when scripts changed one since the last call: the
+    /// host keeps them on disk.
+    pub fn take_changed_saves(&self) -> Option<BTreeMap<String, serde_json::Value>> {
+        self.behaviors.as_ref()?.changed_saves()
+    }
+
     /// The pointer over the game view this frame (Event System input).
     pub fn set_pointer(&mut self, pointer: events::PointerInput) {
         if pointer.size.iter().all(|v| v.is_finite() && *v >= 1.0) {
-            self.screen = pointer.size;
+            self.stage.screen = pointer.size;
         }
+        self.stage.devices.set_pointer(pointer);
         if let Some(events) = &mut self.events {
             events.set_pointer(pointer);
         }
+    }
+
+    /// A key of the keyboard went down or up (`ctx.key("W")`); names are
+    /// those of the input settings (`KeyW`, `Space`, `ArrowUp`…).
+    pub fn set_key(&mut self, name: &str, down: bool) {
+        self.stage.devices.set_key(name, down);
+    }
+
+    /// Whether scripts read the Escape key: then hosts leave it to them
+    /// instead of closing the game.
+    pub fn uses_escape(&self) -> bool {
+        self.stage.devices.escape_used
+    }
+
+    /// Release every key (the game lost the focus).
+    pub fn clear_keys(&mut self) {
+        self.stage.devices.clear_keys();
+    }
+
+    /// Looks scripts changed on an object: colour, light, camera, sound.
+    pub fn look(&self, node: u32) -> Option<&Look> {
+        self.stage.looks.get(&node)
+    }
+
+    /// How many times the object entered the game (spawned or switched
+    /// on), None while it is out of it. Hosts start its sounds, particles
+    /// and trails again when the number changes.
+    pub fn incarnation(&self, node: u32) -> Option<u32> {
+        let index = self.stage.live(node)?;
+        self.stage.incarnations.get(index).copied()
+    }
+
+    /// The object holding a hidden component node, itself otherwise.
+    pub fn is_active(&self, node: u32) -> bool {
+        self.stage.live(node).is_some()
+    }
+
+    /// The mouse cursor scripts asked for.
+    pub fn cursor(&self) -> Cursor {
+        self.stage.cursor
+    }
+
+    /// Lines scripts drew for debugging (`ctx.draw_line`).
+    pub fn debug_lines(&self) -> &[DebugLine] {
+        &self.stage.lines
+    }
+
+    /// Seconds of game time since the start.
+    pub fn time(&self) -> f64 {
+        self.stage.time
     }
 
     /// The object under the pointer and the selected object, when the
@@ -1260,7 +1335,8 @@ impl Game {
         if self.player == 0 {
             return [0.0; 3];
         }
-        self.world
+        self.stage
+            .world
             .components()
             .column::<Body3d>(BODY_COMPONENT)
             .expect("initialized physics")
@@ -1273,9 +1349,10 @@ impl Game {
         if let Some(script) = &self.script {
             return script.score();
         }
-        self.objects
+        self.stage
+            .objects
             .iter()
-            .filter(|object| object.pickup && self.world.get(object.entity).is_err())
+            .filter(|object| object.pickup && self.stage.world.get(object.entity).is_err())
             .count()
     }
 
@@ -1307,32 +1384,32 @@ impl Game {
             .reset_epoch
             .checked_add(1)
             .ok_or_else(|| Error("game reset epoch exhausted".into()))?;
-        if let Some(animation) = &mut self.animation {
+        if let Some(animation) = &mut self.stage.animation {
             animation.reset()?;
         }
-        self.animators.restart();
-        self.refresh_animated();
-        self.world.rollback(self.checkpoint)?;
+        self.stage.animators.restart();
+        self.stage.refresh_animated();
+        self.stage.world.rollback(self.stage.checkpoint)?;
+        self.stage.reset();
         if let Some(behaviors) = &mut self.behaviors {
             behaviors.reset();
         }
         if let Some(events) = &mut self.events {
             events.reset();
         }
-        self.players.reset();
-        if let Some(navigation) = &mut self.navigation {
+        self.stage.players.reset();
+        if let Some(navigation) = &mut self.stage.navigation {
             navigation.reset();
         }
-        if let Some(physics) = &mut self.physics {
+        if let Some(physics) = &mut self.stage.physics {
             physics.reset();
         }
-        if let Some(media) = &mut self.media {
+        if let Some(media) = &mut self.stage.media {
             media.reset();
         }
-        if let Some(components) = &self.ui {
-            self.widgets.reset(components);
+        if let Some(components) = &self.stage.ui {
+            self.stage.widgets.reset(components);
         }
-        self.posed.fill(None);
         self.reset_epoch = next_epoch;
         self.event_baseline = 0;
         if let Some(script) = &mut self.script {
@@ -1372,8 +1449,8 @@ impl Game {
         let logic = self.native_logic;
         if let Some(before) = logic.and_then(|logic| logic.before) {
             before(&mut NativeTick::new(
-                &mut self.world,
-                &self.entities,
+                &mut self.stage.world,
+                &self.stage.entities,
                 self.contacts.as_ref(),
                 &self.spawn_assets,
                 input,
@@ -1388,8 +1465,8 @@ impl Game {
         self.advance_world(direction, Some(input))?;
         if let Some(after) = logic.and_then(|logic| logic.after) {
             after(&mut NativeTick::new(
-                &mut self.world,
-                &self.entities,
+                &mut self.stage.world,
+                &self.stage.entities,
                 self.contacts.as_ref(),
                 &self.spawn_assets,
                 input,
@@ -1405,6 +1482,8 @@ impl Game {
         self.advance_world(direction, None)
     }
 
+    /// One host tick. Slow motion runs a shorter step, fast motion several
+    /// steps; at time scale 0 only UI, events and scripts run.
     fn advance_world(
         &mut self,
         direction: Vec2,
@@ -1413,16 +1492,51 @@ impl Game {
         if self.won() {
             return Ok(());
         }
-        if let Some(animation) = &mut self.animation {
-            animation.advance(FIXED_DT as f32)?;
+        self.stage.frame += 1;
+        // Lines without a time are for the frames between two ticks.
+        let time = self.stage.time;
+        self.stage.lines.retain(|line| line.until > time);
+        let scale = self.stage.time_scale;
+        let steps = scale.ceil().max(1.0) as u32;
+        for _ in 0..steps {
+            let dt = if scale == 1.0 {
+                FIXED_DT
+            } else {
+                FIXED_DT * f64::from(scale) / f64::from(steps)
+            };
+            self.tick(direction, input, dt)?;
+            self.stage.devices.consume();
         }
-        if !self.animators.is_empty() {
-            self.animators.advance(FIXED_DT as f32);
-            self.refresh_animated();
+        Ok(())
+    }
+
+    fn tick(
+        &mut self,
+        direction: Vec2,
+        input: Option<&axiom_input::InputState>,
+        dt: f64,
+    ) -> Result<()> {
+        let running = dt > 0.0;
+        self.stage.dt = dt as f32;
+        if running {
+            if let Some(animation) = &mut self.stage.animation {
+                animation.advance(dt as f32)?;
+            }
+            if !self.stage.animators.is_empty() {
+                let stage = &mut self.stage;
+                let (world, objects, index) = (&stage.world, &stage.objects, &stage.index);
+                stage.animators.advance_where(dt as f32, |node| {
+                    index
+                        .get(&node)
+                        .is_some_and(|&at| world.get(objects[at].entity).is_ok())
+                });
+                stage.refresh_animated();
+            }
         }
         if !self.native_mode {
             let direction = direction * 5.0;
             let body = self
+                .stage
                 .world
                 .components_mut()
                 .column_mut::<Body3d>(BODY_COMPONENT)?
@@ -1438,91 +1552,49 @@ impl Game {
             calls.extend(self.step_players(input)?);
         }
         let status = self.event_status().unwrap_or_default();
-        // Scripts on agents read where their agents are.
-        if let (Some(navigation), Some(behaviors)) = (&self.navigation, &mut self.behaviors) {
-            for object in &self.objects {
-                if let Some(matrix) = navigation.agent_matrix(object.node) {
-                    behaviors.sync_pose(object.node, matrix);
-                }
-            }
-        }
         if let Some(behaviors) = &mut self.behaviors {
-            behaviors.step(
-                &mut self.world,
-                &self.objects,
-                self.animation.as_ref(),
-                direction,
-                input,
-                behaviors::ScriptEvents {
-                    calls: &calls,
-                    status,
-                    players: Some(&self.players),
-                    ui: self.ui.as_ref().map(|_| &self.ui_layout),
-                    navigation: self.navigation.as_ref(),
-                    physics: self.physics.as_ref(),
-                    media: self.media.as_ref(),
-                    widgets: self.ui.as_ref().map(|ui| (ui, &self.widgets)),
-                },
-            )?;
-            if let Some(components) = &self.ui {
-                for (node, text, value) in behaviors.take_widget_edits() {
-                    if let Some(text) = text {
-                        if components.texts.contains_key(&node) && self.widgets.texts.len() < 4096 {
-                            self.widgets.texts.insert(node, text);
-                        }
-                    }
-                    if let Some(value) = value {
-                        self.widgets.set_value(components, node, &value);
-                    }
-                }
-            }
-            if let Some(media) = &mut self.media {
-                for (node, request) in behaviors.take_media() {
-                    media.apply(node, request);
-                }
-                for (node, edit) in behaviors.take_documents() {
-                    media.edit_document(node, edit);
-                }
-            }
+            behaviors.step(&mut self.stage, direction, input, &calls, status)?;
             for device in behaviors.take_joins() {
-                self.players.request_join(device);
+                self.stage.players.request_join(device);
             }
             if let (Some(request), Some(events)) = (behaviors.take_select(), &mut self.events) {
                 events.request_select(request);
             }
-            let requests = behaviors.drain_animations();
-            if !requests.is_empty() {
-                for request in &requests {
-                    self.animators.apply(request);
-                }
-                self.refresh_animated();
-            }
+        }
+        if !running {
+            return Ok(());
         }
         self.step_navigation()?;
-        self.carry_static_children()?;
+        self.stage.carry_static_children()?;
         self.step_physics_before()?;
-        self.world.step(1)?;
+        self.stage.world.step_by(dt)?;
         self.step_physics_after()?;
+        self.stage.time += dt;
         if let Some(script) = &mut self.script {
-            script.step(&mut self.world, &self.entities, self.animation.as_ref())?;
+            script.step(
+                &mut self.stage.world,
+                &self.stage.entities,
+                self.stage.animation.as_ref(),
+            )?;
         } else if !self.native_mode {
             let player = Vec3::from_array(self.player_position());
-            for (index, object) in self.objects.iter().enumerate() {
+            for (index, object) in self.stage.objects.iter().enumerate() {
                 let matrix = self
+                    .stage
                     .animation
                     .as_ref()
                     .and_then(|pose| pose.matrix_at(index))
                     .unwrap_or(object.matrix);
                 if object.pickup
-                    && self.world.get(object.entity).is_ok()
+                    && self.stage.world.get(object.entity).is_ok()
                     && player.distance_squared(matrix.w_axis.truncate()) <= 1.0
                 {
-                    self.world.despawn(object.entity)?;
+                    self.stage.world.despawn(object.entity)?;
                 }
             }
         }
         if let Some(contacts) = &mut self.contacts {
-            contacts.sample(&self.world)?;
+            contacts.sample(&self.stage.world)?;
         }
         Ok(())
     }
@@ -1530,13 +1602,18 @@ impl Game {
     /// Advance videos and timelines: Animation tracks pose their objects,
     /// Audio tracks queue sounds; returns signal and click calls.
     fn step_media(&mut self) -> Vec<behaviors::ScriptCall> {
-        let Some(media) = &mut self.media else {
+        let Some(media) = &mut self.stage.media else {
             return Vec::new();
         };
-        media.step(FIXED_DT as f32);
+        let (world, objects, index) = (&self.stage.world, &self.stage.objects, &self.stage.index);
+        media.step(self.stage.dt, &|node| {
+            index
+                .get(&node)
+                .is_some_and(|&at| world.get(objects[at].entity).is_ok())
+        });
         let mut posed = false;
         for (node, clip, time) in media.poses() {
-            posed |= self.animators.drive(*node, clip, *time);
+            posed |= self.stage.animators.drive(*node, clip, *time);
         }
         let sounds = media.take_sounds();
         if !sounds.is_empty() {
@@ -1546,62 +1623,62 @@ impl Game {
         }
         let calls = media.take_calls();
         if posed {
-            self.refresh_animated();
+            self.stage.refresh_animated();
         }
         calls
     }
 
     /// Playback of the Video Player on `node`.
     pub fn video_playback(&self, node: u32) -> Option<media::Playback> {
-        self.media.as_ref()?.video(node)
+        self.stage.media.as_ref()?.video(node)
     }
 
     /// Playback of the Playable Director on `node`.
     pub fn director_playback(&self, node: u32) -> Option<media::Playback> {
-        self.media.as_ref()?.director(node)
+        self.stage.media.as_ref()?.director(node)
     }
 
     /// Script changes to the UI Document on `node`.
     pub fn ui_document(&self, node: u32) -> Option<&media::DocumentState> {
-        self.media.as_ref()?.document(node)
+        self.stage.media.as_ref()?.document(node)
     }
 
     /// A click on an element of the UI Document on `node` (the host lays
     /// documents out and hit-tests): calls `on_click(ctx, name)`.
     pub fn click_ui_document(&mut self, node: u32, element: &str, toggle: Option<bool>) {
-        if let Some(media) = &mut self.media {
+        if let Some(media) = &mut self.stage.media {
             media.click(node, element, toggle);
         }
     }
 
     /// A video or timeline request from the host or an agent.
     pub fn media_request(&mut self, node: u32, request: media::MediaRequest) {
-        if let Some(media) = &mut self.media {
+        if let Some(media) = &mut self.stage.media {
             media.apply(node, request);
         }
     }
 
     /// Objects hidden now (by Activation tracks), with their children.
     fn timeline_hidden(&self) -> BTreeSet<usize> {
-        let Some(hidden) = self.media.as_ref().map(media::MediaRuntime::hidden) else {
+        let Some(hidden) = self.stage.media.as_ref().map(media::MediaRuntime::hidden) else {
             return BTreeSet::new();
         };
         if hidden.is_empty() {
             return BTreeSet::new();
         }
-        (0..self.objects.len())
+        (0..self.stage.objects.len())
             .filter(|&index| {
                 let mut current = Some(index);
                 let mut steps = 0;
                 while let Some(slot) = current {
-                    if hidden.contains(&self.objects[slot].node) {
+                    if hidden.contains(&self.stage.objects[slot].node) {
                         return true;
                     }
                     steps += 1;
                     if steps > 64 {
                         break;
                     }
-                    current = self.objects[slot].parent;
+                    current = self.stage.objects[slot].parent;
                 }
                 false
             })
@@ -1611,106 +1688,113 @@ impl Game {
     /// Script physics requests, Constant Forces, Wheel Colliders and
     /// Character Controllers, before the physics step.
     fn step_physics_before(&mut self) -> Result<()> {
-        let Some(mut physics) = self.physics.take() else {
+        let Some(mut physics) = self.stage.physics.take() else {
             return Ok(());
         };
-        if let Some(behaviors) = &mut self.behaviors {
-            for (node, request) in behaviors.take_physics() {
-                physics.request(node, request);
-            }
-        }
         // Wheels ray-cast from their unposed (suspension top) matrices.
-        let saved = std::mem::replace(&mut self.posed, vec![None; self.objects.len()]);
-        let worlds = self.world_matrices();
-        self.posed = saved;
+        let saved = std::mem::replace(&mut self.stage.posed, vec![None; self.stage.objects.len()]);
+        let worlds = self.stage.world_matrices();
+        self.stage.posed = saved;
         let index: BTreeMap<u32, usize> = self
+            .stage
             .objects
             .iter()
             .enumerate()
             .map(|(index, object)| (object.node, index))
             .collect();
-        let world_of = |node: u32| index.get(&node).map(|&slot| worlds[slot]);
-        let objects = &self.objects;
+        let alive: Vec<bool> = (0..worlds.len())
+            .map(|slot| self.stage.alive(slot))
+            .collect();
+        let world_of = |node: u32| {
+            let slot = *index.get(&node)?;
+            alive[slot].then(|| worlds[slot])
+        };
+        let objects = &self.stage.objects;
         let entity_of = |node: u32| index.get(&node).map(|&slot| objects[slot].entity);
-        let result = physics.before_step(&mut self.world, FIXED_DT as f32, &world_of, &entity_of);
-        self.physics = Some(physics);
+        let result =
+            physics.before_step(&mut self.stage.world, self.stage.dt, &world_of, &entity_of);
+        self.stage.physics = Some(physics);
         result
     }
 
     /// Cloth and wheel poses, after the physics step.
     fn step_physics_after(&mut self) -> Result<()> {
-        let Some(mut physics) = self.physics.take() else {
+        let Some(mut physics) = self.stage.physics.take() else {
             return Ok(());
         };
         for (node, pose) in physics.wheel_poses() {
-            if let Some(slot) = self.objects.iter().position(|object| object.node == node) {
-                self.posed[slot] = Some(pose);
+            if let Some(slot) = self
+                .stage
+                .objects
+                .iter()
+                .position(|object| object.node == node)
+            {
+                self.stage.posed[slot] = Some(pose);
             }
         }
-        let worlds = self.world_matrices();
+        let worlds = self.stage.world_matrices();
         let index: BTreeMap<u32, usize> = self
+            .stage
             .objects
             .iter()
             .enumerate()
             .map(|(index, object)| (object.node, index))
             .collect();
-        let world_of = |node: u32| index.get(&node).map(|&slot| worlds[slot]);
-        let time = self.world.tick() as f32 * FIXED_DT as f32;
-        let result = physics.after_step(&self.world, FIXED_DT as f32, time, &world_of);
-        self.physics = Some(physics);
+        let world_of = |node: u32| {
+            let slot = *index.get(&node)?;
+            self.stage.alive(slot).then(|| worlds[slot])
+        };
+        let time = self.stage.time as f32;
+        let result = physics.after_step(&self.stage.world, self.stage.dt, time, &world_of);
+        self.stage.physics = Some(physics);
         result
     }
 
     /// Joints, controllers, wheels, forces and cloth (None without them).
     pub fn physics(&self) -> Option<&physics_runtime::PhysicsRuntime> {
-        self.physics.as_ref()
+        self.stage.physics.as_ref()
     }
 
     /// The deformed vertices of an object's Cloth (object space) and a
     /// stamp that changes with them.
     pub fn cloth_vertices(&self, node: u32) -> Option<(&[cloth::Vertex], u64)> {
-        let cloth = self.physics.as_ref()?.cloth(node)?;
+        let cloth = self.stage.physics.as_ref()?.cloth(node)?;
         Some((cloth.vertices(), cloth.stamp))
     }
 
     /// Apply scripts' destinations, then move the agents; bodies of agents
     /// follow them.
     fn step_navigation(&mut self) -> Result<()> {
-        let Some(mut navigation) = self.navigation.take() else {
+        let Some(mut navigation) = self.stage.navigation.take() else {
             return Ok(());
         };
-        let worlds = self.world_matrices();
+        let worlds = self.stage.world_matrices();
         let index: BTreeMap<u32, usize> = self
+            .stage
             .objects
             .iter()
             .enumerate()
             .map(|(index, object)| (object.node, index))
             .collect();
-        let world_of = |node: u32| index.get(&node).map(|&slot| worlds[slot]);
-        if let Some(behaviors) = &mut self.behaviors {
-            for (node, request) in behaviors.take_destinations() {
-                let point = match request {
-                    behaviors::Destination::Point(point) => Some(point),
-                    behaviors::Destination::Object(target) => match world_of(target) {
-                        Some(matrix) => Some(matrix.w_axis.truncate()),
-                        None => continue,
-                    },
-                    behaviors::Destination::Stop => None,
-                };
-                navigation.set_destination(node, point);
-            }
-        }
-        let alive = |node: u32| {
-            index
-                .get(&node)
-                .is_some_and(|&slot| self.world.get(self.objects[slot].entity).is_ok())
+        let world_of = |node: u32| {
+            let slot = *index.get(&node)?;
+            self.stage.alive(slot).then(|| worlds[slot])
         };
-        navigation.step(FIXED_DT as f32, &world_of, &alive);
+        let alive = |node: u32| {
+            index.get(&node).is_some_and(|&slot| {
+                self.stage
+                    .world
+                    .get(self.stage.objects[slot].entity)
+                    .is_ok()
+            })
+        };
+        navigation.step(self.stage.dt, &world_of, &alive);
         let column = self
+            .stage
             .world
             .components_mut()
             .column_mut::<Body3d>(BODY_COMPONENT)?;
-        for object in &self.objects {
+        for object in &self.stage.objects {
             if let (Some(matrix), Some(body)) = (
                 navigation.agent_matrix(object.node),
                 column.get_mut(object.entity),
@@ -1719,63 +1803,70 @@ impl Game {
                 body.velocity = [0.0; 3];
             }
         }
-        self.navigation = Some(navigation);
+        self.stage.navigation = Some(navigation);
         Ok(())
     }
 
     /// The baked floors and agents (None without navigation components).
     pub fn navigation(&self) -> Option<&navigation::NavRuntime> {
-        self.navigation.as_ref()
+        self.stage.navigation.as_ref()
     }
 
     /// Lay out the canvases for the current screen size.
     fn step_ui(&mut self) {
-        let Some(components) = &self.ui else {
+        let Some(components) = &self.stage.ui else {
             return;
         };
         let nodes: Vec<ui::UiNode> = self
+            .stage
             .objects
             .iter()
             .filter(|object| object.extra_of.is_none())
             .map(|object| ui::UiNode {
                 node: object.node,
-                parent: object.parent.map(|parent| self.objects[parent].node),
-                alive: self.world.get(object.entity).is_ok(),
+                parent: object.parent.map(|parent| self.stage.objects[parent].node),
+                alive: self.stage.world.get(object.entity).is_ok(),
             })
             .collect();
         // Scroll Rects spring back and coast on the last layout.
-        self.widgets
-            .tick(components, &self.ui_layout, FIXED_DT as f32);
-        self.ui_layout = self.widgets.layout(components, nodes, self.screen);
+        self.stage
+            .widgets
+            .tick(components, &self.stage.ui_layout, FIXED_DT as f32);
+        self.stage.ui_layout = self
+            .stage
+            .widgets
+            .layout(components, nodes, self.stage.screen);
     }
 
     /// The UI controls' values and states.
     pub fn widgets(&self) -> &ui_widgets::WidgetRuntime {
-        &self.widgets
+        &self.stage.widgets
     }
 
     /// The scene's UI components (settings), if it has any.
     pub fn ui_components(&self) -> Option<&ui::UiComponents> {
-        self.ui.as_ref()
+        self.stage.ui.as_ref()
     }
 
     /// Text typed into the focused Input Field (characters, then
     /// `backspaces` deletions, then Enter when `submit`).
     pub fn type_text(&mut self, text: &str, backspaces: u32, submit: bool) {
-        if let Some(components) = &self.ui {
-            self.widgets.type_text(components, text, backspaces, submit);
+        if let Some(components) = &self.stage.ui {
+            self.stage
+                .widgets
+                .type_text(components, text, backspaces, submit);
         }
     }
 
     /// Whether an Input Field is being typed into (hosts then send keys
     /// there instead of to the game's input).
     pub fn typing(&self) -> bool {
-        self.widgets.focused.is_some()
+        self.stage.widgets.focused.is_some()
     }
 
     /// The UI layout of the last step (empty without canvases).
     pub fn ui_layout(&self) -> &ui::UiLayout {
-        &self.ui_layout
+        &self.stage.ui_layout
     }
 
     /// One step of the players: sample devices, join and leave, and the
@@ -1784,16 +1875,17 @@ impl Game {
         &mut self,
         input: &axiom_input::InputState,
     ) -> Result<Vec<behaviors::ScriptCall>> {
-        if self.players.components().is_empty() {
+        if self.stage.players.components().is_empty() {
             return Ok(Vec::new());
         }
         let index: BTreeMap<u32, usize> = self
+            .stage
             .objects
             .iter()
             .enumerate()
             .map(|(index, object)| (object.node, index))
             .collect();
-        let objects = &self.objects;
+        let objects = &self.stage.objects;
         let children = |node: u32| {
             let Some(&root) = index.get(&node) else {
                 return Vec::new();
@@ -1818,7 +1910,7 @@ impl Game {
                 .map(|object| object.node)
                 .collect()
         };
-        let messages = self.players.step(input.map(), input, children)?;
+        let messages = self.stage.players.step(input.map(), input, children)?;
         Ok(messages
             .into_iter()
             .map(|message| match message {
@@ -1853,17 +1945,17 @@ impl Game {
         updates: &[axiom_input::ControlValue],
         map: &axiom_input::ActionMap,
     ) -> Result<Vec<axiom_input::ControlValue>> {
-        self.players.set_device_controls(device, updates, map)
+        self.stage.players.set_device_controls(device, updates, map)
     }
 
     /// A gamepad (device 1–4) was connected or disconnected.
     pub fn set_device_connected(&mut self, device: usize, connected: bool) {
-        self.players.set_connected(device, connected);
+        self.stage.players.set_connected(device, connected);
     }
 
     /// The players: object, number and device.
     pub fn players(&self) -> &[players::PlayerView] {
-        self.players.players()
+        self.stage.players.players()
     }
 
     /// One step of the Event System: raycast, dispatch Event Trigger
@@ -1876,14 +1968,16 @@ impl Game {
         let Some(mut runtime) = self.events.take() else {
             return Ok(Vec::new());
         };
-        let worlds = self.world_matrices();
+        let worlds = self.stage.world_matrices();
         let index: BTreeMap<usize, u32> = self
+            .stage
             .objects
             .iter()
             .enumerate()
             .map(|(index, object)| (index, object.node))
             .collect();
         let objects: Vec<EventObject> = self
+            .stage
             .objects
             .iter()
             .zip(&worlds)
@@ -1895,15 +1989,16 @@ impl Game {
                     .asset
                     .as_ref()
                     .and_then(|path| self.event_bounds.get(path).copied()),
-                alive: self.world.get(object.entity).is_ok(),
+                alive: self.stage.world.get(object.entity).is_ok(),
             })
             .collect();
         let node_of: BTreeMap<u32, u32> = self
+            .stage
             .objects
             .iter()
             .map(|object| (object.entity, object.extra_of.unwrap_or(object.node)))
             .collect();
-        let world = &self.world;
+        let world = &self.stage.world;
         let raycast = |origin: Vec3, direction: Vec3, distance: f32, layers: u32| {
             let hit = axiom_physics::queries::raycast(
                 world,
@@ -1923,7 +2018,7 @@ impl Game {
         };
         let behaviors = self.behaviors.as_ref();
         let triggers = runtime.components().triggers.clone();
-        let ui_components = self.ui.as_ref();
+        let ui_components = self.stage.ui.as_ref();
         let handles = |node: u32, kind: events::EventKind| {
             behaviors.is_some_and(|behaviors| behaviors.has_handler(node, kind.hook()))
                 || ui_components
@@ -1934,7 +2029,7 @@ impl Game {
         };
         // Canvases with a Graphic Raycaster: the topmost UI object under the
         // pointer that (or whose parent) handles pointer events.
-        if let Some(components) = &self.ui {
+        if let Some(components) = &self.stage.ui {
             let canvases: BTreeSet<u32> = runtime
                 .components()
                 .graphic_raycasters
@@ -1944,12 +2039,13 @@ impl Game {
                 .collect();
             let pointer = *runtime.pointer();
             let parents: BTreeMap<u32, Option<u32>> = self
+                .stage
                 .objects
                 .iter()
                 .map(|object| {
                     (
                         object.node,
-                        object.parent.map(|parent| self.objects[parent].node),
+                        object.parent.map(|parent| self.stage.objects[parent].node),
                     )
                 })
                 .collect();
@@ -1979,6 +2075,7 @@ impl Game {
             let mut hit = None;
             if pointer.inside && !canvases.is_empty() {
                 hit = self
+                    .stage
                     .ui_layout
                     .hit_screen(
                         pointer.position,
@@ -1990,6 +2087,7 @@ impl Game {
                     if let Some((origin, direction)) = runtime.pointer_ray() {
                         for &canvas in &canvases {
                             let Some(world) = self
+                                .stage
                                 .objects
                                 .iter()
                                 .position(|object| object.node == canvas)
@@ -1998,6 +2096,7 @@ impl Game {
                                 continue;
                             };
                             if let Some(found) = self
+                                .stage
                                 .ui_layout
                                 .hit_world(canvas, world, origin, direction, candidate)
                             {
@@ -2021,16 +2120,18 @@ impl Game {
         // An open dropdown's list takes the next press.
         let pointer = *runtime.pointer();
         let mut swallowed = false;
-        if let Some(components) = &self.ui {
-            if pointer.pressed[0] && self.widgets.open_dropdown.is_some() {
-                swallowed =
-                    self.widgets
-                        .dropdown_click(components, &self.ui_layout, pointer.position);
+        if let Some(components) = &self.stage.ui {
+            if pointer.pressed[0] && self.stage.widgets.open_dropdown.is_some() {
+                swallowed = self.stage.widgets.dropdown_click(
+                    components,
+                    &self.stage.ui_layout,
+                    pointer.position,
+                );
             }
         }
         let dispatches = runtime.step(FIXED_DT as f32, &objects, raycast, handles, actions);
         let mut calls = Vec::new();
-        if let Some(components) = &self.ui {
+        if let Some(components) = &self.stage.ui {
             for dispatch in &dispatches {
                 let press = matches!(
                     dispatch.data.kind,
@@ -2039,20 +2140,24 @@ impl Game {
                 if swallowed && press {
                     continue;
                 }
-                self.widgets
-                    .event(components, &self.ui_layout, dispatch.node, &dispatch.data);
+                self.stage.widgets.event(
+                    components,
+                    &self.stage.ui_layout,
+                    dispatch.node,
+                    &dispatch.data,
+                );
             }
             // A press away from a focused field ends its editing.
             if pointer.pressed[0]
-                && self.widgets.focused.is_some()
+                && self.stage.widgets.focused.is_some()
                 && !dispatches.iter().any(|dispatch| {
-                    Some(dispatch.node) == self.widgets.focused
+                    Some(dispatch.node) == self.stage.widgets.focused
                         && dispatch.data.kind == events::EventKind::PointerDown
                 })
             {
-                self.widgets.end_edit(components);
+                self.stage.widgets.end_edit(components);
             }
-            for call in self.widgets.take_calls() {
+            for call in self.stage.widgets.take_calls() {
                 calls.push(behaviors::ScriptCall {
                     node: call.node,
                     function: call.function,
@@ -2114,17 +2219,18 @@ impl Game {
                         }
                     }
                     TriggerAction::PlayAnimation => {
-                        self.animators.apply(&animators::AnimationRequest {
+                        self.stage.animators.apply(&animators::AnimationRequest {
                             node: target,
                             action: animators::AnimationAction::Play(entry.argument.clone()),
                         });
                         animated = true;
                     }
                     TriggerAction::Destroy => {
-                        if let Some(&entity) = self.entities.get(&target) {
-                            if self.world.get(entity).is_ok() {
-                                self.world.despawn(entity)?;
-                                despawn_extras(&mut self.world, &self.objects, target)?;
+                        if let Some(index) = self.stage.live(target) {
+                            // Scripts hear about it in their own phase.
+                            match &self.behaviors {
+                                Some(behaviors) => behaviors.destroy_later(target),
+                                None => self.stage.destroy(index)?,
                             }
                         }
                     }
@@ -2134,182 +2240,24 @@ impl Game {
         }
         self.events = Some(runtime);
         if animated {
-            self.refresh_animated();
+            self.stage.refresh_animated();
         }
         Ok(calls)
     }
 
-    /// The world matrix of an object driven this frame by a script,
-    /// animation or physics body; `None` when it only follows its parent.
-    fn driven_matrix(&self, index: usize, body: Option<&Body3d>) -> Option<Mat4> {
-        let object = &self.objects[index];
-        // A NavMesh Agent places its object.
-        if let Some(matrix) = self
-            .navigation
-            .as_ref()
-            .and_then(|navigation| navigation.agent_matrix(object.node))
-        {
-            return Some(matrix);
-        }
-        let base = self
-            .behaviors
-            .as_ref()
-            .and_then(|scripts| scripts.matrix(object.node))
-            .or_else(|| {
-                self.animation
-                    .as_ref()
-                    .filter(|pose| pose.affects(object.node))
-                    .and_then(|pose| pose.matrix_at(index))
-            });
-        // A static body under a parent is carried by it (see
-        // carry_static_children), so it follows the parent's pose.
-        let Some(body) = body.filter(|body| {
-            !(body.inverse_mass == 0.0
-                && object.parent.is_some()
-                && !self.self_driven.contains(&object.entity))
-        }) else {
-            return base;
-        };
-        let mut matrix = base.unwrap_or(object.matrix);
-        let q = body.orientation();
-        let position = Vec3::from_array(body.position) - q * object.body_offset;
-        if body.angular.is_some() {
-            let scale = Vec3::new(
-                matrix.x_axis.truncate().length(),
-                matrix.y_axis.truncate().length(),
-                matrix.z_axis.truncate().length(),
-            );
-            matrix = Mat4::from_scale_rotation_translation(
-                scale,
-                (q * object.body_rotation).normalize(),
-                position,
-            );
-        } else {
-            matrix.w_axis = position.extend(1.0);
-        }
-        Some(matrix)
-    }
-
-    /// Current world matrices of all authored objects. Driven objects use
-    /// their simulated pose; the others keep their authored offset from the
-    /// parent, so children move with a moving parent.
-    fn world_matrices(&self) -> Vec<Mat4> {
-        let bodies = self
-            .world
-            .components()
-            .column::<Body3d>(BODY_COMPONENT)
-            .expect("initialized physics");
-        let mut worlds: Vec<Option<Mat4>> = vec![None; self.objects.len()];
-        for start in 0..self.objects.len() {
-            let mut chain = Vec::new();
-            let mut current = Some(start);
-            while let Some(index) = current {
-                if worlds[index].is_some() || chain.len() > self.objects.len() {
-                    break;
-                }
-                chain.push(index);
-                current = self.objects[index].parent;
-            }
-            for &index in chain.iter().rev() {
-                let object = &self.objects[index];
-                let matrix = self
-                    .driven_matrix(index, bodies.get(object.entity))
-                    .unwrap_or_else(|| {
-                        let local = self.animated[index].unwrap_or(object.local);
-                        let local = match self.posed[index] {
-                            Some(pose) => local * pose,
-                            None => local,
-                        };
-                        match object.parent.and_then(|parent| worlds[parent]) {
-                            Some(parent) => parent * local,
-                            None => match self.posed[index] {
-                                Some(pose) => object.matrix * pose,
-                                None => object.matrix,
-                            },
-                        }
-                    });
-                worlds[index] = Some(matrix);
-            }
-        }
-        let mut worlds: Vec<Mat4> = worlds
-            .into_iter()
-            .zip(&self.objects)
-            .map(|(world, object)| world.unwrap_or(object.matrix))
-            .collect();
-        if let Some(components) = &self.constraints {
-            let ids: Vec<u32> = self.objects.iter().map(|object| object.node).collect();
-            let parents: Vec<Option<usize>> =
-                self.objects.iter().map(|object| object.parent).collect();
-            let locals = |at: usize| self.animated[at].unwrap_or(self.objects[at].local);
-            let follows = |at: usize| {
-                self.driven_matrix(at, bodies.get(self.objects[at].entity))
-                    .is_none()
-            };
-            constraints::apply(components, &ids, &parents, &locals, &follows, &mut worlds);
-        }
-        worlds
-    }
-
-    /// Static bodies under a moving parent are carried with it (like a
-    /// kinematic child collider); dynamic bodies simulate on their own.
-    fn carry_static_children(&mut self) -> Result<()> {
-        if self.objects.iter().all(|object| object.parent.is_none()) {
-            return Ok(());
-        }
-        let worlds = self.world_matrices();
-        let bodies = self.world.components().column::<Body3d>(BODY_COMPONENT)?;
-        let moving = |entity: u32| {
-            bodies
-                .get(entity)
-                .is_some_and(|body| body.inverse_mass > 0.0)
-        };
-        let targets: Vec<(u32, Vec3)> = self
-            .objects
-            .iter()
-            .filter(|object| !self.self_driven.contains(&object.entity))
-            .filter_map(|object| {
-                let parent = object.parent?;
-                // Parts of a Rigidbody move with it inside the step.
-                if object.extra_of.is_some() && moving(self.objects[parent].entity) {
-                    return None;
-                }
-                let position =
-                    (worlds[parent] * object.local).w_axis.truncate() + object.body_offset;
-                Some((object.entity, position))
-            })
-            .collect();
-        let bodies = self
-            .world
-            .components_mut()
-            .column_mut::<Body3d>(BODY_COMPONENT)?;
-        for (entity, position) in targets {
-            if let Some(body) = bodies.get_mut(entity) {
-                if body.inverse_mass == 0.0 {
-                    body.position = position.to_array();
-                }
-            }
-        }
-        Ok(())
-    }
-
-    /// The current world matrix of an authored node (cameras follow their
-    /// parents through this).
     /// World matrices of the listed authored nodes, computed once (unknown
-    /// nodes are left out).
+    /// nodes and objects out of the game are left out).
     pub fn node_worlds(&self, nodes: impl IntoIterator<Item = u32>) -> Vec<(u32, Mat4)> {
-        let worlds = self.world_matrices();
+        let worlds = self.stage.world_matrices();
         nodes
             .into_iter()
-            .filter_map(|node| {
-                let index = self.objects.iter().position(|object| object.node == node)?;
-                Some((node, *worlds.get(index)?))
-            })
+            .filter_map(|node| Some((node, *worlds.get(self.stage.live(node)?)?)))
             .collect()
     }
 
+    /// The current world matrix of an object in the game.
     pub fn node_world(&self, node: u32) -> Option<Mat4> {
-        let index = self.objects.iter().position(|object| object.node == node)?;
-        self.world_matrices().get(index).copied()
+        Some(self.stage.world_of(self.stage.live(node)?))
     }
 
     /// Put `camera` where camera object `node` is now: it follows its
@@ -2338,57 +2286,44 @@ impl Game {
     /// their parent. Animation, NavMesh Agents and constraints that drive
     /// the object still override it, as in Unity.
     pub fn place_node(&mut self, node: u32, local: Mat4) -> Result<()> {
-        if !local.is_finite() || local.w_axis.truncate().abs().max_element() > 100_000.0 {
-            return Err(Error(
-                "object transform must be finite and within the world".into(),
-            ));
-        }
-        let index = self
-            .objects
-            .iter()
-            .position(|object| object.node == node)
+        stage::check_matrix(local)?;
+        let index = *self
+            .stage
+            .index
+            .get(&node)
             .ok_or_else(|| Error(format!("object {node} is not in the game")))?;
-        let worlds = self.world_matrices();
-        let object = &mut self.objects[index];
-        let world = match object.parent {
-            Some(parent) => {
-                object.local = local;
-                worlds[parent] * local
-            }
+        let world = match self.stage.objects[index].parent {
+            Some(parent) => self.stage.world_of(parent) * local,
             None => local,
         };
-        object.matrix = world;
-        let (entity, offset, rotation) = (object.entity, object.body_offset, object.body_rotation);
-        if let Some(behaviors) = &mut self.behaviors {
-            behaviors.sync_pose(node, world);
-        }
-        let column = self
-            .world
-            .components_mut()
-            .column_mut::<Body3d>(BODY_COMPONENT)?;
-        if let Some(body) = column.get_mut(entity) {
-            let (_, turn, position) = world.to_scale_rotation_translation();
-            if let Some(angular) = &mut body.angular {
-                angular.orientation = (turn * rotation.inverse()).normalize().to_array();
-            }
-            let q = body.orientation();
-            body.position = (position + q * offset).to_array();
-        }
+        self.stage.set_world(index, world)?;
+        // The scene was edited: a restart begins here too.
+        let object = &mut self.stage.objects[index];
+        object.authored.local = object.local;
+        object.authored.matrix = object.matrix;
         Ok(())
     }
 
     /// Resolve render transforms from live physics rather than rewriting the scene file.
     pub fn render_objects(&self) -> impl Iterator<Item = RenderObject<'_>> {
         let bodies = self
+            .stage
             .world
             .components()
             .column::<Body3d>(BODY_COMPONENT)
             .expect("initialized physics");
-        let worlds = self.world_matrices();
+        let worlds = self.stage.world_matrices();
         let hidden = self.timeline_hidden();
-        let authored = self.objects.iter().zip(worlds).enumerate().filter_map(
-            move |(index, (object, matrix))| {
-                if self.world.get(object.entity).is_err()
+        let authored = self
+            .stage
+            .objects
+            .iter()
+            .zip(worlds)
+            .enumerate()
+            .filter_map(move |(index, (object, matrix))| {
+                let look = self.stage.looks.get(&object.node);
+                if self.stage.world.get(object.entity).is_err()
+                    || look.is_some_and(|look| look.hidden)
                     || hidden.contains(&index)
                     || object.extra_of.is_some()
                 {
@@ -2416,7 +2351,7 @@ impl Game {
                     }
                     _ => matrix,
                 };
-                let tint = if self.native_mode {
+                let mut tint = if self.native_mode {
                     [1.0; 4]
                 } else if object.entity == self.player {
                     [0.08, 0.65, 0.9, 1.0]
@@ -2427,6 +2362,11 @@ impl Game {
                 } else {
                     [1.0; 4]
                 };
+                if let Some(color) = look.and_then(|look| look.color) {
+                    for (value, factor) in tint.iter_mut().zip(color) {
+                        *value *= factor;
+                    }
+                }
                 Some(RenderObject {
                     node: object.node,
                     entity: object.entity,
@@ -2434,9 +2374,9 @@ impl Game {
                     matrix,
                     tint,
                 })
-            },
-        );
+            });
         let spawned = self
+            .stage
             .world
             .components()
             .column::<RuntimeVisual>(RUNTIME_VISUAL)
@@ -2474,6 +2414,9 @@ impl Game {
         authored.chain(spawned)
     }
 }
+
+#[cfg(test)]
+mod script_tests;
 
 #[cfg(test)]
 mod tests {
@@ -2728,8 +2671,9 @@ mod tests {
             game.step(Input::default()).unwrap();
         }
         let position = |game: &Game, node: u32| {
-            let object = game.objects.iter().find(|o| o.node == node).unwrap();
-            game.world
+            let object = game.stage.objects.iter().find(|o| o.node == node).unwrap();
+            game.stage
+                .world
                 .components()
                 .column::<Body3d>(BODY_COMPONENT)
                 .unwrap()
@@ -3640,8 +3584,8 @@ mod tests {
         assert_eq!(boss["hp"].as_int().unwrap(), 18);
         let fields = &game.behaviors.as_ref().unwrap().instances[2].fields;
         assert_eq!(
-            fields["offset"].clone().into_typed_array::<f32>().unwrap(),
-            [0.0, 2.0, 0.0]
+            fields["offset"].clone().cast::<Vec3>(),
+            Vec3::new(0.0, 2.0, 0.0)
         );
         // A library that does not compile fails the script.
         let mut broken = source(3, "Scripts/Enemy.rhai", "fn uses() { [\"Lib/Bad\"] }");
@@ -3687,9 +3631,9 @@ mod tests {
         assert_eq!(
             requests,
             [
+                request(ParticleAction::Emit(40)),
                 request(ParticleAction::Stop),
                 request(ParticleAction::Play),
-                request(ParticleAction::Emit(40)),
             ]
         );
         assert!(run("fn update(ctx) { ctx.emit_particles = 5000; ctx }").is_err());

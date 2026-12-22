@@ -73,8 +73,13 @@ impl Project {
             .chain(self.navigation.obstacles.keys())
             .copied()
             .collect();
+        // Objects out of the game at the start are not part of the floors.
+        let inactive = self.inactive_objects();
         let mut solids = Vec::new();
         for (node, matrix) in scene.iter() {
+            if inactive.contains(&node.id) {
+                continue;
+            }
             let owner = self.owner_of(node.id);
             if skip.contains(&node.id) || skip.contains(&owner) || under_canvas(node.id) {
                 continue;

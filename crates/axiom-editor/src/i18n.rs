@@ -383,14 +383,14 @@ mod tests {
         english.add(Language::English.built_in()).unwrap();
         let mut missing = Vec::new();
         for file in files {
-            let source = std::fs::read_to_string(&file).unwrap();
+            // Git on Windows ends lines with \r\n.
+            let source = std::fs::read_to_string(&file)
+                .unwrap()
+                .replace("\r\n", "\n");
             for text in literals(&source) {
                 // Command descriptions for programs, the choice of the
                 // language, and words looked for in the status.
                 let other = text.starts_with("Компонент/")
-                    || text.starts_with("Star a script")
-                    || text.starts_with("Sort Add")
-                    || text.starts_with("Give empty")
                     || ["Русский", "Язык · Language", "ошибка", "нельзя"].contains(&text.as_str());
                 if !cyrillic(&text) || other {
                     continue;

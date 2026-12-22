@@ -90,9 +90,7 @@ impl LightSettings {
 
     /// Spot cone half-angles (inner, outer) accepted by the renderer.
     fn cone_degrees(&self) -> (f32, f32) {
-        let outer = (self.spot_angle / 2.0).clamp(2.0, 89.0);
-        let inner = (outer * 0.75).clamp(1.0, outer - 1.0);
-        (inner, outer)
+        axiom_game::lights::cone_degrees(self.spot_angle)
     }
 }
 
@@ -192,6 +190,28 @@ impl Lights {
 }
 
 impl Project {
+    /// The light objects in document order, for a running game (see
+    /// [`axiom_game::lights`]); empty for scenes with the legacy rig.
+    pub fn scene_lights(&self) -> Vec<axiom_game::lights::SceneLight> {
+        use axiom_game::lights::{SceneLight, SceneLightKind};
+        self.scene
+            .nodes
+            .iter()
+            .filter_map(|node| {
+                let light = self.lights.components.get(&node.id)?;
+                Some(SceneLight {
+                    node: node.id,
+                    kind: match light.kind {
+                        LightKind::Directional => SceneLightKind::Directional,
+                        LightKind::Point => SceneLightKind::Point,
+                        LightKind::Spot => SceneLightKind::Spot,
+                    },
+                    shadows: light.shadows,
+                })
+            })
+            .collect()
+    }
+
     /// Lights the renderer uses: light objects when the scene has any,
     /// otherwise the project's legacy light rig.
     pub fn resolved_lights(&self) -> Result<ResolvedLights> {
@@ -203,7 +223,20 @@ impl Project {
                 ignored: Vec::new(),
             });
         }
-        self.lights.resolve(&Scene::new(self.scene.clone())?)
+        let inactive = self.inactive_objects();
+        if inactive.is_empty() {
+            return self.lights.resolve(&Scene::new(self.scene.clone())?);
+        }
+        let shining = Lights {
+            components: self
+                .lights
+                .components
+                .iter()
+                .filter(|(id, _)| !inactive.contains(id))
+                .map(|(&id, light)| (id, *light))
+                .collect(),
+        };
+        shining.resolve(&Scene::new(self.scene.clone())?)
     }
 
     /// A copy with one light component edited (the node must have a light).

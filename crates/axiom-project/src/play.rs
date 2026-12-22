@@ -1,0 +1,531 @@
+//! The project as a game runs it: with instances of every prefab scripts
+//! may create (`ctx.instantiate`) waiting out of the game. They are part
+//! of the scene from the start, so every host has their meshes, lights,
+//! sounds and particles ready, and creating one costs nothing.
+use crate::clipboard::PasteTarget;
+use crate::{Prefab, Project, ScriptComponent};
+use axiom_core::{Error, Result};
+use axiom_game::behaviors::{script_prefabs, MAX_POOL};
+use axiom_game::{AudioLook, CameraLook, LightLook, Look, Pool};
+use axiom_scene::MAX_NODES;
+use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+
+/// A project ready to play and what the console should say about it.
+#[derive(Debug, Clone)]
+pub struct Playable {
+    pub project: Project,
+    pub warnings: Vec<String>,
+}
+
+/// Ids of prefab instances start here.
+pub const POOL_IDS: u32 = 1_000_000_000;
+
+/// How many instances of a prefab to prepare when its scripts do not say.
+fn default_count(objects: usize) -> usize {
+    match objects {
+        0..=2 => 64,
+        3..=8 => 32,
+        9..=32 => 16,
+        _ => 8,
+    }
+}
+
+fn prefab_paths(value: &Value, out: &mut BTreeMap<String, usize>) {
+    match value {
+        Value::String(text) if text.ends_with(".aprefab") => {
+            out.entry(text.clone()).or_default();
+        }
+        Value::Array(items) => items.iter().for_each(|item| prefab_paths(item, out)),
+        Value::Object(map) => map.values().for_each(|item| prefab_paths(item, out)),
+        _ => {}
+    }
+}
+
+/// Prefabs a script names in quotes without the extension, as in
+/// `ctx.instantiate("Prefabs/Bullet")`.
+fn quoted_prefabs(root: &Path, source: &str, out: &mut BTreeMap<String, usize>) {
+    for text in source.split('"') {
+        if text.is_empty() || text.len() > 256 || text.contains(['\n', '\\', '`']) {
+            continue;
+        }
+        let path = format!("{text}.aprefab");
+        if !out.contains_key(&path) && axiom_assets::resolve_file(root, Path::new(&path)).is_ok() {
+            out.insert(path, 0);
+        }
+    }
+}
+
+/// Prefabs the scripts name, with the counts they ask for.
+struct Needs<'a> {
+    root: &'a Path,
+    /// What each script file (with its libraries) names.
+    scripts: BTreeMap<String, BTreeMap<String, usize>>,
+}
+
+impl Needs<'_> {
+    fn of_script(&mut self, path: &str) -> Result<&BTreeMap<String, usize>> {
+        if !self.scripts.contains_key(path) {
+            let source = Project::read_script(self.root, path)?;
+            let mut found =
+                script_prefabs(&source).map_err(|error| Error(format!("{path}: {error}")))?;
+            quoted_prefabs(self.root, &source, &mut found);
+            for (library, text) in Project::read_libraries(self.root, path, &source)? {
+                let more =
+                    script_prefabs(&text).map_err(|error| Error(format!("{library}: {error}")))?;
+                quoted_prefabs(self.root, &text, &mut found);
+                for (prefab, count) in more {
+                    let slot = found.entry(prefab).or_default();
+                    *slot = (*slot).max(count);
+                }
+            }
+            self.scripts.insert(path.to_owned(), found);
+        }
+        Ok(&self.scripts[path])
+    }
+
+    fn of<'c>(
+        &mut self,
+        components: impl Iterator<Item = &'c ScriptComponent>,
+    ) -> Result<BTreeMap<String, usize>> {
+        let mut out = BTreeMap::new();
+        for component in components {
+            for (prefab, count) in self.of_script(&component.path)? {
+                let slot: &mut usize = out.entry(prefab.clone()).or_default();
+                *slot = (*slot).max(*count);
+            }
+            for value in component.fields.values() {
+                prefab_paths(value, &mut out);
+                if let Some(path) = value.as_str().filter(|path| path.ends_with(".adata")) {
+                    let (_, _, values) = Project::data_values(self.root, path)?;
+                    prefab_paths(&Value::Object(values), &mut out);
+                }
+            }
+        }
+        Ok(out)
+    }
+}
+
+impl Project {
+    /// The project with the prefabs its scripts create prepared as pools of
+    /// inactive instances. Hosts (the editor's Play and built games) run
+    /// this one.
+    pub fn for_play(&self, root: &Path) -> Result<Playable> {
+        let mut warnings = Vec::new();
+        if self.scripts.is_empty() {
+            return Ok(Playable {
+                project: self.clone(),
+                warnings,
+            });
+        }
+        let mut needs = Needs {
+            root,
+            scripts: BTreeMap::new(),
+        };
+        // Prefabs create prefabs: follow their scripts too.
+        let mut wanted: BTreeMap<String, (Prefab, usize)> = BTreeMap::new();
+        let mut found = needs.of(self.scripts.values().flatten())?;
+        while !found.is_empty() {
+            let mut next = BTreeMap::new();
+            for (path, count) in std::mem::take(&mut found) {
+                if let Some((_, known)) = wanted.get_mut(&path) {
+                    *known = (*known).max(count);
+                    continue;
+                }
+                match Prefab::load(root, &path) {
+                    Ok(prefab) => {
+                        let inner = needs.of(prefab
+                            .clip
+                            .objects
+                            .iter()
+                            .flat_map(|object| &object.scripts))?;
+                        for (path, count) in inner {
+                            let slot: &mut usize = next.entry(path).or_default();
+                            *slot = (*slot).max(count);
+                        }
+                        wanted.insert(path, (prefab, count));
+                    }
+                    Err(error) => warnings.push(format!("{path}: {error}")),
+                }
+            }
+            found = next;
+        }
+        if wanted.is_empty() {
+            return Ok(Playable {
+                project: self.clone(),
+                warnings,
+            });
+        }
+        let mut counts: BTreeMap<&str, usize> = wanted
+            .iter()
+            .map(|(path, (prefab, count))| {
+                let count = if *count == 0 {
+                    default_count(prefab.clip.objects.len())
+                } else {
+                    *count
+                };
+                (path.as_str(), count.clamp(1, MAX_POOL))
+            })
+            .collect();
+        let asked = counts.clone();
+        // What does not fit the scene's limits is prepared in smaller
+        // numbers.
+        loop {
+            let room = MAX_NODES.saturating_sub(self.scene.nodes.len());
+            let total: usize = counts
+                .iter()
+                .map(|(path, count)| count * wanted[*path].0.clip.objects.len())
+                .sum();
+            let built = if total > room {
+                Err(Error(format!("a scene holds at most {MAX_NODES} objects")))
+            } else {
+                self.with_pools(&wanted, &counts)
+            };
+            match built {
+                Ok(project) => {
+                    for (path, count) in &counts {
+                        if *count < asked[path] {
+                            warnings.push(format!(
+                                "{path}: {count} instances are prepared instead of {}",
+                                asked[path]
+                            ));
+                        }
+                    }
+                    return Ok(Playable { project, warnings });
+                }
+                Err(error) => {
+                    if counts.values().all(|count| *count == 1) {
+                        return Err(Error(format!("prefabs for instantiate: {error}")));
+                    }
+                    counts
+                        .values_mut()
+                        .for_each(|count| *count = (*count).div_ceil(2));
+                }
+            }
+        }
+    }
+
+    fn with_pools(
+        &self,
+        wanted: &BTreeMap<String, (Prefab, usize)>,
+        counts: &BTreeMap<&str, usize>,
+    ) -> Result<Project> {
+        let mut project = self.clone();
+        // Ids the scene does not reach: they stay the same while the scene
+        // is edited during Play.
+        project.high_id = project.high_id.max(POOL_IDS);
+        for (path, (prefab, _)) in wanted {
+            let mut roots = Vec::new();
+            for _ in 0..counts[path.as_str()] {
+                let pasted = project
+                    .paste_objects(&prefab.clip, PasteTarget::Under(None))
+                    .map_err(|error| Error(format!("{path}: {error}")))?;
+                let root = *pasted
+                    .first()
+                    .ok_or_else(|| Error(format!("{path}: empty prefab")))?;
+                project.prefabs.insert(root, path.clone());
+                roots.push(root);
+            }
+            project.pools.push(Pool {
+                path: path.clone(),
+                roots,
+            });
+        }
+        project.settle_extras();
+        project.validated_scene()?;
+        Ok(project)
+    }
+
+    /// Objects out of the game at the start, with their children: switched
+    /// off, or prefab instances waiting to be created.
+    pub fn inactive_objects(&self) -> BTreeSet<u32> {
+        self.with_children(
+            self.inactive
+                .iter()
+                .copied()
+                .chain(
+                    self.pools
+                        .iter()
+                        .flat_map(|pool| pool.roots.iter().copied()),
+                )
+                .collect(),
+        )
+    }
+
+    /// Every object of the prefab pools.
+    pub fn pooled_objects(&self) -> BTreeSet<u32> {
+        self.with_children(
+            self.pools
+                .iter()
+                .flat_map(|pool| pool.roots.iter().copied())
+                .collect(),
+        )
+    }
+
+    fn with_children(&self, mut out: BTreeSet<u32>) -> BTreeSet<u32> {
+        if out.is_empty() {
+            return out;
+        }
+        loop {
+            let before = out.len();
+            for node in &self.scene.nodes {
+                if node.parent.is_some_and(|parent| out.contains(&parent)) {
+                    out.insert(node.id);
+                }
+            }
+            if out.len() == before {
+                return out;
+            }
+        }
+    }
+
+    /// What scripts may change on lights, cameras and Audio Sources.
+    pub fn looks(&self) -> BTreeMap<u32, Look> {
+        let mut looks: BTreeMap<u32, Look> = BTreeMap::new();
+        for (&id, light) in &self.lights.components {
+            looks.entry(id).or_default().light = Some(LightLook {
+                on: true,
+                color: light.color,
+                intensity: light.intensity,
+                range: light.range,
+                spot_angle: light.spot_angle,
+            });
+        }
+        for (&id, camera) in &self.cameras.components {
+            looks.entry(id).or_default().camera = Some(CameraLook {
+                fov: camera.fov_degrees,
+                background: (camera.clear != crate::CameraClear::Skybox)
+                    .then_some(camera.background),
+            });
+        }
+        for (&id, audio) in &self.audio.components {
+            looks.entry(id).or_default().audio = Some(AudioLook {
+                volume: audio.volume,
+                pitch: audio.pitch,
+            });
+        }
+        looks
+    }
+
+    /// Switch an object on or off at the start (Unity's checkbox by the
+    /// object's name).
+    pub fn stage_active(&self, id: u32, active: bool) -> Result<Project> {
+        let mut candidate = self.clone();
+        if active {
+            candidate.inactive.remove(&id);
+        } else {
+            candidate.inactive.insert(id);
+        }
+        candidate.validated_scene()?;
+        Ok(candidate)
+    }
+
+    /// Give an object a tag, or take it away (empty).
+    pub fn stage_tag(&self, id: u32, tag: &str) -> Result<Project> {
+        let tag = tag.trim();
+        let mut candidate = self.clone();
+        if tag.is_empty() {
+            candidate.tags.remove(&id);
+        } else {
+            candidate.tags.insert(id, tag.to_owned());
+        }
+        candidate.validated_scene()?;
+        Ok(candidate)
+    }
+
+    pub(crate) fn validate_switches(&self) -> Result<()> {
+        if self.inactive.is_empty() && self.tags.is_empty() {
+            return Ok(());
+        }
+        let known: BTreeSet<u32> = self.scene.nodes.iter().map(|node| node.id).collect();
+        if !self.inactive.is_subset(&known) {
+            return Err(Error("an unknown object is switched off".into()));
+        }
+        for (id, tag) in &self.tags {
+            if !known.contains(id) || tag.trim().is_empty() || tag.chars().count() > 64 {
+                return Err(Error("a tag has 1…64 characters and an object".into()));
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axiom_scene::{Document, Node, Scene, Transform};
+    use serde_json::json;
+
+    fn node(id: u32, name: &str, parent: Option<u32>) -> Node {
+        Node {
+            id,
+            name: name.into(),
+            parent,
+            transform: Transform::default(),
+            asset: None,
+        }
+    }
+
+    fn folder(name: &str) -> std::path::PathBuf {
+        let folder = std::env::temp_dir().join(format!("axiom-play-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(folder.join("Scripts")).unwrap();
+        folder
+    }
+
+    /// A gun, and prefabs: a bullet with a lamp whose script makes sparks.
+    fn arsenal(root: &Path) -> Project {
+        let write = |path: &str, text: &str| std::fs::write(root.join(path), text).unwrap();
+        write(
+            "Scripts/Gun.rhai",
+            "fn fields() { #{ bullet: asset(\"prefab\") } }
+             fn update(ctx) {
+                 if ctx.frame == 2 { ctx.state.shot = ctx.instantiate(ctx.fields.bullet, vec3(0, 5, 0)); }
+             }",
+        );
+        write(
+            "Scripts/Bullet.rhai",
+            "fn fields() { #{ lamp: object() } }
+             fn prefabs() { #{ \"Spark\": 100 } }
+             fn start(ctx) {
+                 ctx.fields.lamp.light_intensity = 3.0;
+                 ctx.instantiate(\"Spark\", ctx.position);
+             }",
+        );
+        let scene = Scene::new(Document {
+            version: 1,
+            nodes: vec![
+                node(1, "Gun", None),
+                node(2, "Bullet", None),
+                node(3, "Lamp", Some(2)),
+                node(4, "Spark", None),
+            ],
+        })
+        .unwrap();
+        let mut project = Project::from_scene(root, &scene, None, None).unwrap();
+        project.empty_nodes.extend([1, 2, 3, 4]);
+        project
+            .lights
+            .components
+            .insert(3, crate::LightSettings::new(crate::LightKind::Point));
+        let mut bullet = ScriptComponent::new("Scripts/Bullet.rhai");
+        bullet.fields.insert("lamp".into(), json!({"id": 3}));
+        project.scripts.insert(2, vec![bullet]);
+        project.tags.insert(2, "ammo".into());
+        for (id, path) in [(2, "Bullet.aprefab"), (4, "Spark.aprefab")] {
+            project.export_prefab(id).unwrap().save(root, path).unwrap();
+            project = project.stage_delete(id).unwrap().0;
+        }
+        let mut gun = ScriptComponent::new("Scripts/Gun.rhai");
+        gun.fields.insert("bullet".into(), json!("Bullet.aprefab"));
+        project.scripts.insert(1, vec![gun]);
+        project.validated_scene().unwrap();
+        project
+    }
+
+    #[test]
+    fn prefabs_of_scripts_wait_and_come_alive() {
+        let root = folder("pools");
+        let project = arsenal(&root);
+        let playable = project.for_play(&root).unwrap();
+        assert!(playable.warnings.is_empty(), "{:?}", playable.warnings);
+        let play = &playable.project;
+        let sizes: Vec<_> = play
+            .pools
+            .iter()
+            .map(|pool| (pool.path.as_str(), pool.roots.len()))
+            .collect();
+        assert_eq!(sizes, [("Bullet.aprefab", 64), ("Spark.aprefab", 100)]);
+        assert_eq!(play.pooled_objects().len(), 64 * 2 + 100);
+        assert_eq!(play.inactive_objects(), play.pooled_objects());
+        // Pools are never saved.
+        assert!(!serde_json::to_string(play).unwrap().contains("pools"));
+        let mut game = play.start_portable_game(&root).unwrap();
+        let count = |game: &axiom_game::Game| {
+            play.scene
+                .nodes
+                .iter()
+                .filter(|node| game.is_active(node.id))
+                .count()
+        };
+        assert_eq!(count(game.game()), 1);
+        for _ in 0..4 {
+            game.advance(axiom_game::FIXED_DT).unwrap();
+        }
+        assert_eq!(count(game.game()), 4, "gun, bullet, lamp and spark");
+        // The bullet's field names its own copy of the lamp.
+        let lit: Vec<f32> = play
+            .lights
+            .components
+            .keys()
+            .filter(|id| game.game().is_active(**id))
+            .map(|id| game.game().look(*id).unwrap().light.unwrap().intensity)
+            .collect();
+        assert_eq!(lit, [3.0]);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn missing_prefabs_warn_and_huge_pools_shrink() {
+        let root = folder("limits");
+        let mut project = arsenal(&root);
+        std::fs::write(
+            root.join("Scripts/Many.rhai"),
+            "fn prefabs() { #{ \"Bullet\": 2000, \"Spark\": 2000, \"Lost\": 1 } }",
+        )
+        .unwrap();
+        project
+            .scripts
+            .insert(1, vec![ScriptComponent::new("Scripts/Many.rhai")]);
+        // Each audio source counts against its own limit.
+        let playable = project.for_play(&root).unwrap();
+        assert!(playable.warnings.iter().any(|text| text.contains("Lost")));
+        for pool in &playable.project.pools {
+            assert!(pool.roots.len() >= 1000, "{}", pool.roots.len());
+        }
+        // A name in quotes is enough, with or without the extension.
+        std::fs::write(
+            root.join("Scripts/Many.rhai"),
+            "fn update(ctx) { ctx.state.id = ctx.instantiate(\"Spark\"); }",
+        )
+        .unwrap();
+        let named = project.for_play(&root).unwrap();
+        assert_eq!(named.project.pools[0].path, "Spark.aprefab");
+        let mut game = named.project.start_portable_game(&root).unwrap();
+        game.advance(axiom_game::FIXED_DT).unwrap();
+        let made = named.project.pools[0].roots[0];
+        assert!(game.game().is_active(made));
+        // A scene without scripts plays as it is.
+        project.scripts.clear();
+        let plain = project.for_play(&root).unwrap();
+        assert!(plain.project.pools.is_empty() && plain.warnings.is_empty());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn switched_off_objects_and_tags_are_checked_copied_and_saved() {
+        let root = folder("switches");
+        let project = arsenal(&root);
+        let project = project.stage_active(1, false).unwrap();
+        let project = project.stage_tag(1, " weapon ").unwrap();
+        assert!(project.stage_active(99, false).is_err());
+        assert!(project.stage_tag(1, &"x".repeat(65)).is_err());
+        let text = serde_json::to_string(&project).unwrap();
+        let loaded: Project = serde_json::from_str(&text).unwrap();
+        assert_eq!(loaded.tags, project.tags);
+        assert_eq!(loaded.inactive, project.inactive);
+        let clip = project.export_objects(&[1]).unwrap();
+        let (copied, roots) = project
+            .stage_paste(&clip, PasteTarget::Under(None))
+            .unwrap();
+        assert!(copied.inactive.contains(&roots[0]));
+        assert_eq!(copied.tags[&roots[0]], "weapon");
+        let (deleted, _) = copied.stage_delete(roots[0]).unwrap();
+        assert!(!deleted.inactive.contains(&roots[0]));
+        let mut game = project.start_portable_game(&root).unwrap();
+        game.advance(axiom_game::FIXED_DT).unwrap();
+        assert!(!game.game().is_active(1));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+}

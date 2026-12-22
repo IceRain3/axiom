@@ -1287,6 +1287,25 @@ impl NativeUiWindow {
             ui(ctx, &mut canvas)
         });
         input.handle_platform_output(window, output.platform_output);
+        // The Game tab holds the cursor for scripts that lock it.
+        for command in output
+            .viewport_output
+            .get(&egui::ViewportId::ROOT)
+            .into_iter()
+            .flat_map(|viewport| &viewport.commands)
+        {
+            use winit::window::CursorGrabMode;
+            let egui::ViewportCommand::CursorGrab(grab) = command else {
+                continue;
+            };
+            let _ = if *grab == egui::viewport::CursorGrab::None {
+                window.set_cursor_grab(CursorGrabMode::None)
+            } else {
+                window
+                    .set_cursor_grab(CursorGrabMode::Locked)
+                    .or_else(|_| window.set_cursor_grab(CursorGrabMode::Confined))
+            };
+        }
         let repaint = output
             .viewport_output
             .get(&egui::ViewportId::ROOT)
@@ -2193,6 +2212,24 @@ impl Desktop<'_> {
 }
 
 impl ApplicationHandler<UiEvent> for Desktop<'_> {
+    fn device_event(
+        &mut self,
+        _: &ActiveEventLoop,
+        _: winit::event::DeviceId,
+        event: winit::event::DeviceEvent,
+    ) {
+        // Movement of a locked cursor (the Game tab of a playing game).
+        if let winit::event::DeviceEvent::MouseMotion { delta } = event {
+            for window in self
+                .main_window
+                .iter_mut()
+                .chain(self.tool_windows.values_mut())
+            {
+                window.input.on_mouse_motion(delta);
+            }
+        }
+    }
+
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UiEvent) {
         // Opening a scene or saving ends Play mode first.
         if matches!(event, UiEvent::OpenScene(_)) {

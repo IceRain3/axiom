@@ -11,7 +11,7 @@ use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Constraints per scene (each kind).
-pub const MAX_CONSTRAINTS: usize = 256;
+pub const MAX_CONSTRAINTS: usize = 1024;
 /// Sources per constraint.
 pub const MAX_SOURCES: usize = 16;
 

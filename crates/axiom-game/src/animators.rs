@@ -10,7 +10,7 @@ use glam::Mat4;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-pub const MAX_ANIMATORS: usize = 64;
+pub const MAX_ANIMATORS: usize = 512;
 pub const MAX_ANIMATOR_CLIPS: usize = 64;
 pub const MAX_ANIMATION_SPEED: f32 = 10.0;
 
@@ -293,6 +293,16 @@ impl SceneAnimators {
     pub fn restart(&mut self) {
         for animator in &mut self.animators {
             animator.restart();
+        }
+    }
+
+    /// Back to the start for the Animators `filter` accepts (their objects
+    /// were switched on or spawned).
+    pub fn restart_where(&mut self, filter: impl Fn(u32) -> bool) {
+        for animator in &mut self.animators {
+            if filter(animator.root) {
+                animator.restart();
+            }
         }
     }
 

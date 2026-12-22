@@ -505,7 +505,8 @@ mod tests {
             game.game().behavior_status().as_deref(),
             Some("floor 1 names 1")
         );
-        // Destroying the object takes its further components along.
+        // Destroying the object takes its further components and children
+        // along.
         step(&mut game, 60);
         let game = game.game();
         assert!(game.world().get(game.entity_for_node(2).unwrap()).is_err());
@@ -513,7 +514,7 @@ mod tests {
             .world()
             .get(game.entity_for_node(foot).unwrap())
             .is_err());
-        assert!(game.world().get(game.entity_for_node(3).unwrap()).is_ok());
+        assert!(!game.is_active(3));
         std::fs::remove_dir_all(folder).unwrap();
     }
 

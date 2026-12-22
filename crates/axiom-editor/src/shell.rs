@@ -72,6 +72,12 @@ pub struct ProjectSession {
     /// Project and revision when Play started; edits made while playing
     /// are reverted on Stop.
     play: Option<(Project, u64)>,
+    /// What the game runs: the project with the prefabs scripts create, at
+    /// a revision. Only while playing (see [`ProjectSession::shown_project`]).
+    shown: Option<(u64, Project)>,
+    /// Another scene is played (`ctx.load_scene`): how long the undo
+    /// history was before it.
+    other_scene: Option<usize>,
     /// While playing: where the running game has the selected objects
     /// (local transforms), shown by the Inspector like Unity's Play mode.
     live_transforms: std::collections::BTreeMap<u32, axiom_scene::Transform>,
@@ -326,6 +332,8 @@ impl ProjectSession {
             content_revision: 0,
             console: Console::default(),
             play: None,
+            shown: None,
+            other_scene: None,
             live_transforms: Default::default(),
             audio: Default::default(),
             prefab_cache: Default::default(),
@@ -427,7 +435,7 @@ impl ProjectSession {
 
     /// Start the scene's Audio Sources for Play mode.
     pub fn start_audio(&mut self) {
-        let project = &self.project;
+        let project = self.shown_project();
         let clips = project
             .audio
             .clips()
@@ -2192,6 +2200,24 @@ impl ProjectSession {
         Ok(())
     }
 
+    /// Switch an object on or off at the start.
+    pub fn set_active(&mut self, id: u32, active: bool) -> Result<()> {
+        if self.project.inactive.contains(&id) != active {
+            return Ok(());
+        }
+        let candidate = self.project.stage_active(id, active)?;
+        self.publish(candidate, false)
+    }
+
+    /// Give an object a tag, or take it away (empty).
+    pub fn set_tag(&mut self, id: u32, tag: &str) -> Result<()> {
+        if self.project.tags.get(&id).map_or("", String::as_str) == tag.trim() {
+            return Ok(());
+        }
+        let candidate = self.project.stage_tag(id, tag)?;
+        self.publish(candidate, false)
+    }
+
     /// Set several objects' local transforms as one change.
     pub fn edit_transforms(&mut self, items: Vec<(u32, Transform)>) -> Result<()> {
         if items.is_empty() || items.len() > 4096 {
@@ -2933,6 +2959,8 @@ impl ProjectSession {
             content_revision: self.content_revision.wrapping_add(1),
             console: std::mem::take(&mut self.console),
             play: None,
+            shown: None,
+            other_scene: None,
             live_transforms: Default::default(),
             prefab_cache: Default::default(),
             clip_cache: Default::default(),
@@ -2996,6 +3024,7 @@ impl ProjectSession {
             .path
             .clone()
             .ok_or_else(|| Error("the scene has no file yet; use Save As".into()))?;
+        self.refuse_other_scene()?;
         let assets = self.project.validate_assets(&self.root)?;
         self.project.save(&path, &assets)?;
         self.saved_revision = self.revision;
@@ -3005,6 +3034,7 @@ impl ProjectSession {
 
     /// Save to `path`, replacing it if it exists (the file dialog asked).
     pub fn save_as(&mut self, path: &Path) -> Result<()> {
+        self.refuse_other_scene()?;
         let parent = path
             .parent()
             .filter(|parent| !parent.as_os_str().is_empty())
@@ -3075,6 +3105,92 @@ impl ProjectSession {
         self.play.is_some()
     }
 
+    /// The project the views draw and the game runs: while playing it also
+    /// holds the prefab instances scripts may create.
+    pub fn shown_project(&self) -> &Project {
+        self.shown
+            .as_ref()
+            .map_or(&self.project, |(_, project)| project)
+    }
+
+    /// Prepare the project for a game: the prefabs its scripts create.
+    pub fn prepare_play(&mut self) -> Result<()> {
+        let playable = self.project.for_play(&self.root)?;
+        for warning in playable.warnings {
+            self.log(LogLevel::Warning, "play", warning, None, None);
+        }
+        self.shown = Some((self.revision, playable.project));
+        Ok(())
+    }
+
+    /// Keep the running game's project in step with edits made while
+    /// playing; a project that cannot be played keeps the last one.
+    pub fn follow_edits(&mut self) {
+        let Some((revision, _)) = &self.shown else {
+            return;
+        };
+        if *revision == self.revision {
+            return;
+        }
+        let project = match self.project.for_play(&self.root) {
+            Ok(playable) => playable.project,
+            Err(_) => return,
+        };
+        self.shown = Some((self.revision, project));
+    }
+
+    /// Forget the game's project when Play did not start.
+    pub fn abandon_play(&mut self) {
+        self.shown = None;
+    }
+
+    /// Play another scene of the project instead of the open one; Stop
+    /// brings the open one back.
+    pub fn play_scene(&mut self, name: &str) -> Result<()> {
+        if self.play.is_none() {
+            return Err(Error("the game is not running".into()));
+        }
+        let project = Project::load_named_scene(&self.root, name)?;
+        let playable = project.for_play(&self.root)?;
+        self.end_edit_group();
+        self.other_scene.get_or_insert(self.history.undo.len());
+        self.project = project;
+        self.revision = self.revision.wrapping_add(1);
+        self.content_revision = self.content_revision.wrapping_add(1);
+        self.selection.clear();
+        self.live_transforms.clear();
+        self.shown = Some((self.revision, playable.project));
+        for warning in playable.warnings {
+            self.log(LogLevel::Warning, "play", warning, None, None);
+        }
+        Ok(())
+    }
+
+    /// Where the values scripts save (`ctx.save`) are kept for this
+    /// project while testing in the editor.
+    pub fn saves_file(&self) -> Option<PathBuf> {
+        let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+        for byte in self.root.to_string_lossy().bytes() {
+            hash = (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
+        }
+        let config = crate::authoring::projects::config_path()?;
+        Some(
+            config
+                .parent()?
+                .join("saves")
+                .join(format!("{hash:016x}.json")),
+        )
+    }
+
+    fn refuse_other_scene(&self) -> Result<()> {
+        if self.other_scene.is_some() {
+            return Err(Error(
+                "the game is playing another scene; stop it before saving".into(),
+            ));
+        }
+        Ok(())
+    }
+
     /// Play started: remember the project so Stop can revert edits.
     pub fn begin_play(&mut self) {
         self.end_edit_group();
@@ -3113,9 +3229,26 @@ impl ProjectSession {
     /// step, so Ctrl+Z brings them back). Returns whether anything changed.
     pub fn end_play(&mut self) -> Result<bool> {
         self.live_transforms.clear();
+        self.shown = None;
         let Some((project, revision)) = self.play.take() else {
             return Ok(false);
         };
+        if let Some(length) = self.other_scene.take() {
+            // Edits of the scene the game went on to go with it.
+            self.end_edit_group();
+            self.history.undo.truncate(length);
+            self.history.redo.clear();
+            self.project = project;
+            // The same project as before Play: saved if it was then.
+            let saved = self.saved_revision == revision;
+            self.revision = self.revision.wrapping_add(1);
+            if saved {
+                self.saved_revision = self.revision;
+            }
+            self.content_revision = self.content_revision.wrapping_add(1);
+            self.selection.clear();
+            return Ok(false);
+        }
         if revision == self.revision {
             return Ok(false);
         }
@@ -3128,6 +3261,7 @@ impl ProjectSession {
     }
 
     pub fn save_new(&mut self, path: &Path) -> Result<()> {
+        self.refuse_other_scene()?;
         let parent = path
             .parent()
             .filter(|parent| !parent.as_os_str().is_empty())
@@ -4081,6 +4215,36 @@ mod tests {
         }
         assert_eq!(session.console().count(), MAX_CONSOLE);
         assert!(session.console().all(|entry| entry.text.len() <= 4096));
+    }
+
+    #[test]
+    fn a_game_that_goes_to_another_scene_leaves_the_open_one_as_it_was() {
+        let root = Temp::new();
+        let mut session = ProjectSession::new(&root.0).unwrap();
+        session.add_cube().unwrap();
+        session.add_cube().unwrap();
+        session.save_as(&root.0.join("Second.ascene")).unwrap();
+        session.undo().unwrap();
+        session.save_as(&root.0.join("First.ascene")).unwrap();
+        let first = serde_json::to_value(session.project()).unwrap();
+        assert!(session.play_scene("Second").is_err(), "not playing");
+        session.begin_play();
+        session.prepare_play().unwrap();
+        assert!(session.play_scene("Nowhere").is_err());
+        session.play_scene("Second").unwrap();
+        assert_eq!(session.project().scene.nodes.len(), 2);
+        assert!(session.save().is_err(), "it would replace First");
+        session.add_cube().unwrap();
+        session.end_play().unwrap();
+        assert_eq!(serde_json::to_value(session.project()).unwrap(), first);
+        assert!(!session.is_dirty(), "saved before Play, saved after it");
+        session.add_cube().unwrap();
+        session.begin_play();
+        session.play_scene("Second").unwrap();
+        session.end_play().unwrap();
+        assert!(session.is_dirty());
+        session.undo().unwrap();
+        assert_eq!(serde_json::to_value(session.project()).unwrap(), first);
     }
 
     #[test]

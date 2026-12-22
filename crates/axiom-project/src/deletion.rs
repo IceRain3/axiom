@@ -101,6 +101,8 @@ impl Project {
             .components
             .retain(|id, _| !removed.contains(id));
         candidate.prefabs.retain(|id, _| !removed.contains(id));
+        candidate.inactive.retain(|id| !removed.contains(id));
+        candidate.tags.retain(|id, _| !removed.contains(id));
         if candidate
             .cameras
             .main

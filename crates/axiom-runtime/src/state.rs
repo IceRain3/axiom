@@ -74,8 +74,16 @@ fn compile_systems(systems: &[System]) -> Result<Vec<System>> {
     Ok(ordered)
 }
 
+/// An entity set aside by [`World::park`].
+#[derive(Clone)]
+pub(crate) struct Parked {
+    pub(crate) entity: Entity,
+    pub(crate) components: crate::components::ParkedComponents,
+}
+
 #[derive(Clone)]
 pub(crate) struct Snapshot {
+    parked: std::collections::BTreeMap<u32, Parked>,
     entities: Vec<Entity>,
     indices: HashMap<u32, usize>,
     tick: u64,
@@ -248,6 +256,7 @@ impl World {
         self.checkpoints.insert(
             id,
             Snapshot {
+                parked: self.parked.clone(),
                 entities: self.entities.clone(),
                 indices: self.indices.clone(),
                 tick: self.tick,
@@ -266,11 +275,28 @@ impl World {
             .get(&id)
             .ok_or_else(|| Error(format!("unknown checkpoint: {id}")))?
             .clone();
+        self.parked = snapshot.parked;
         self.entities = snapshot.entities;
         self.indices = snapshot.indices;
         self.tick = snapshot.tick;
         self.components = snapshot.components;
         self.systems = snapshot.systems;
+        Ok(())
+    }
+
+    /// Put an entity that was parked at a checkpoint back into that state,
+    /// wherever it is now (a pooled object returning to its pool).
+    pub fn repark(&mut self, checkpoint: u32, id: u32) -> Result<()> {
+        let parked = self
+            .checkpoints
+            .get(&checkpoint)
+            .and_then(|snapshot| snapshot.parked.get(&id))
+            .ok_or_else(|| Error(format!("entity {id} was not parked at that checkpoint")))?
+            .clone();
+        if self.get(id).is_ok() {
+            self.despawn(id)?;
+        }
+        self.parked.insert(id, parked);
         Ok(())
     }
 

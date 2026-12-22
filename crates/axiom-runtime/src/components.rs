@@ -163,6 +163,11 @@ trait Storage: Send + Sync {
     fn as_any_mut(&mut self) -> &mut dyn Any;
     fn contains(&self, id: u32) -> bool;
     fn remove(&mut self, id: u32) -> bool;
+    /// Move one entity's value out into a column of its own.
+    fn take(&mut self, id: u32) -> Option<Box<dyn Storage>>;
+    /// Move every value of a column of the same type in.
+    fn absorb(&mut self, other: Box<dyn Storage>);
+    fn into_any(self: Box<Self>) -> Box<dyn Any>;
     fn set_json(&mut self, id: u32, value: Value) -> Result<()>;
     fn get_json(&self, id: u32) -> Result<Value>;
 }
@@ -212,6 +217,33 @@ impl<T: Component> Storage for Column<T> {
         Column::remove(self, id)
     }
 
+    fn take(&mut self, id: u32) -> Option<Box<dyn Storage>> {
+        let value = self.get(id)?.clone();
+        Column::remove(self, id);
+        let mut column = Self::new(self.validate);
+        column.indices.insert(id, 0);
+        column.ids.push(id);
+        column.values.push(value);
+        Some(Box::new(column))
+    }
+
+    fn absorb(&mut self, other: Box<dyn Storage>) {
+        let Ok(other) = other.into_any().downcast::<Self>() else {
+            return;
+        };
+        for (id, value) in other.ids.into_iter().zip(other.values) {
+            // The value was validated when it was first inserted.
+            Column::remove(self, id);
+            self.indices.insert(id, self.values.len());
+            self.ids.push(id);
+            self.values.push(value);
+        }
+    }
+
+    fn into_any(self: Box<Self>) -> Box<dyn Any> {
+        self
+    }
+
     fn set_json(&mut self, id: u32, value: Value) -> Result<()> {
         let value = serde_json::from_value(value).map_err(|error| Error(error.to_string()))?;
         self.insert(id, value)
@@ -236,6 +268,21 @@ impl Clone for Entry {
             schema: self.schema.clone(),
             storage: self.storage.clone_box(),
         }
+    }
+}
+
+/// The components of an entity set aside by [`crate::World::park`].
+#[derive(Default)]
+pub(crate) struct ParkedComponents(Vec<(String, Box<dyn Storage>)>);
+
+impl Clone for ParkedComponents {
+    fn clone(&self) -> Self {
+        Self(
+            self.0
+                .iter()
+                .map(|(name, storage)| (name.clone(), storage.clone_box()))
+                .collect(),
+        )
     }
 }
 
@@ -269,6 +316,23 @@ pub(crate) fn valid_name(name: &str) -> bool {
 }
 
 impl Components {
+    pub(crate) fn park(&mut self, id: u32) -> ParkedComponents {
+        ParkedComponents(
+            self.entries
+                .iter_mut()
+                .filter_map(|(name, entry)| Some((name.clone(), entry.storage.take(id)?)))
+                .collect(),
+        )
+    }
+
+    pub(crate) fn unpark(&mut self, parked: ParkedComponents) {
+        for (name, storage) in parked.0 {
+            if let Some(entry) = self.entries.get_mut(&name) {
+                entry.storage.absorb(storage);
+            }
+        }
+    }
+
     pub fn register<T: Component>(
         &mut self,
         name: &str,

@@ -1,0 +1,36 @@
+[[Русский|Ограничения]] · **English**
+
+What the engine cannot do yet. Look here before planning a game.
+
+## Scripts
+
+| Not possible | What to do now |
+| --- | --- |
+| Create a copy of any object | Make a prefab of it and create that |
+| Create more instances than were prepared | Say the number beforehand: `fn prefabs()`, up to 2000 |
+| Add or remove a component while the game runs | Keep it in the prefab; a script is switched off with `enabled` |
+| Change a mesh, a picture or a sound file | Keep several objects and switch on the one you need |
+| Change every field of every component | What can be changed is in the [reference](https://github.com/IceRain3/axiom/wiki/ctx-Reference) |
+| Load a second scene on top of the first | A prefab with a part of the level |
+
+Names work as in Unity, but this is not C#: a finished Unity script has to be rewritten.
+
+## Physics
+
+- Hundreds of moving bodies are fine, thousands are slow.
+- High stacks of crates and long chains wobble a little.
+- A Mesh Collider with a Rigidbody collides as a box around the mesh.
+- A Character Controller does not push things.
+
+## Graphics and interface
+
+- At most 8 point and spot lights at once: those nearest to the camera shine.
+- One built-in font, without bold and italic.
+- Buttons cannot be walked through with the keyboard or a gamepad.
+- Video: only `.avi` (Motion JPEG) and `.gif`, without the sound inside the video.
+
+## The whole game
+
+- Games are built for Windows, Linux and macOS. There are no phones and no browser.
+- Up to 16,384 objects in a scene, prepared prefab instances included.
+- Objects created while the game runs do not show in the editor's Hierarchy.

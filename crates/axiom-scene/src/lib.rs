@@ -12,7 +12,7 @@ use std::path::{Component, Path};
 
 pub use commands::{scale_schema, ScenePlugin};
 
-pub const MAX_NODES: usize = 4096;
+pub const MAX_NODES: usize = 16_384;
 const MAX_DEPTH: usize = 32;
 const MAX_BYTES: u64 = 4 * 1024 * 1024;
 
