@@ -333,13 +333,16 @@ impl Touching {
         for (push, &(point, deep)) in pushes.iter_mut().zip(points) {
             let (ra, rb) = (point - pa, point - pb);
             let speed = (surface_velocity(b, rb) - surface_velocity(a, ra)).dot(normal);
-            // Touches now or before the next tick.
-            let hits = deep - speed * dt >= 0.0;
-            let target = if hits && restitution > 0.0 && speed < -RESTITUTION_THRESHOLD {
-                -speed * restitution
-            } else {
-                // May close the gap, not more.
-                deep.min(0.0) / dt
+            let fast = speed < -RESTITUTION_THRESHOLD;
+            // Boxes just moved apart may be a rounding error away.
+            let target = match (deep >= -0.001, fast) {
+                (true, true) => -speed * restitution,
+                (true, false) => deep.min(0.0) / dt,
+                // A slow one may close the gap by the next tick, not more.
+                (false, false) => deep / dt,
+                // A fast one hits first: it is stopped when it touches, so
+                // that scripts hear of the collision and of its speed.
+                (false, true) => f32::MIN,
             };
             *push = Push {
                 ra,

@@ -962,3 +962,39 @@ fn script_speed() {
         started.elapsed().as_secs_f64() * 1000.0 / 60.0
     );
 }
+
+#[test]
+fn a_turning_box_tells_how_fast_it_landed() {
+    let crate_ = BodySpec {
+        physics: BodyPhysics {
+            rotate: true,
+            bounciness: 0.5,
+            ..Default::default()
+        },
+        ..body(1, true)
+    };
+    // Every height comes to the floor at another part of the tick.
+    for drop in 0..12 {
+        let height = 3.0 + drop as f32 * 0.013;
+        let mut game = game(
+            &[
+                (1, "Box", None, [0.0, height, 0.0]),
+                (2, "Floor", None, [0.0; 3]),
+            ],
+            vec![crate_.clone(), body(2, false)],
+            &[script(
+                1,
+                "Box",
+                r##"fn on_collision_enter(ctx, other) {
+                    if ctx.state.speed == () { ctx.state.speed = -ctx.contact.velocity.y; ctx.state.at = ctx.time; }
+                }"##,
+            )],
+        );
+        steps(&mut game, 60);
+        // 2 m of falling: 6.3 m/s after 0.64 s.
+        let speed = state(&game, 1, "speed").as_float().unwrap_or(0.0);
+        assert!((6.0..6.7).contains(&speed), "height {height}: {speed}");
+        let time = state(&game, 1, "at").as_float().unwrap();
+        assert!((0.6..0.7).contains(&time), "height {height}: {time}");
+    }
+}
