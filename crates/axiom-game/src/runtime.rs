@@ -297,6 +297,14 @@ impl GameRuntime {
         }
     }
 
+    /// Whether a failing script ends the game with its error or is switched
+    /// off alone (see [`Game::set_script_errors_stop`]).
+    pub fn set_script_errors_stop(&mut self, stop: bool) {
+        if let Some(game) = self.app.engine_mut().services_mut().get_mut::<Game>() {
+            game.set_script_errors_stop(stop);
+        }
+    }
+
     /// Another start for `random()` (see [`Game::set_random_seed`]).
     pub fn set_random_seed(&mut self, seed: u64) {
         if let Some(game) = self.app.engine_mut().services_mut().get_mut::<Game>() {

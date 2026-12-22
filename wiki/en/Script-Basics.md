@@ -115,7 +115,7 @@ Timers follow game time: they stand still while the game is paused. When the obj
 
 ## Errors
 
-An error in a script stops the game, and the **Console** shows the file and line. A double click opens the script. The usual ones:
+A script with an error is switched off until the game restarts, and the rest of the game goes on. The **Console** shows the file and line; a double click opens the script. If the text of a script itself is wrong, the game does not start. The usual ones:
 
 | Message | Cause |
 | --- | --- |

@@ -1113,6 +1113,16 @@ impl Game {
         })
     }
 
+    /// Every authored object with a mesh, also those out of the game now
+    /// (switched off, or prefab instances scripts may still create).
+    pub fn mesh_objects(&self) -> impl Iterator<Item = (u32, &str)> {
+        self.stage
+            .objects
+            .iter()
+            .filter(|object| object.extra_of.is_none())
+            .filter_map(|object| Some((object.node, object.asset.as_deref()?)))
+    }
+
     /// All authored and declared spawn assets, including currently removed objects.
     pub fn asset_paths(&self) -> impl Iterator<Item = &str> {
         self.stage
@@ -1210,6 +1220,15 @@ impl Game {
             .as_ref()
             .map(Behaviors::drain_requests)
             .unwrap_or_default()
+    }
+
+    /// When a script fails, switch that script off, log its error
+    /// ([`behaviors::LogKind::Fault`]) and go on, as players want it.
+    /// Otherwise the step returns the error, as checks want it.
+    pub fn set_script_errors_stop(&mut self, stop: bool) {
+        if let Some(behaviors) = &mut self.behaviors {
+            behaviors.set_forgiving(!stop);
+        }
     }
 
     /// Start `random()` elsewhere; without it every run gives the same
@@ -1789,18 +1808,9 @@ impl Game {
             })
         };
         navigation.step(self.stage.dt, &world_of, &alive);
-        let column = self
-            .stage
-            .world
-            .components_mut()
-            .column_mut::<Body3d>(BODY_COMPONENT)?;
-        for object in &self.stage.objects {
-            if let (Some(matrix), Some(body)) = (
-                navigation.agent_matrix(object.node),
-                column.get_mut(object.entity),
-            ) {
-                body.position = matrix.w_axis.truncate().to_array();
-                body.velocity = [0.0; 3];
+        for slot in 0..self.stage.objects.len() {
+            if let Some(matrix) = navigation.agent_matrix(self.stage.objects[slot].node) {
+                self.stage.drive_body(slot, matrix);
             }
         }
         self.stage.navigation = Some(navigation);
@@ -3039,6 +3049,95 @@ mod tests {
     }
 
     #[test]
+    fn agents_keep_the_centre_of_their_colliders() {
+        use navigation::{NavComponents, NavMeshAgentSettings, NavSolid};
+        let node = |id: u32, parent: Option<u32>, translation: [f32; 3]| Node {
+            id,
+            name: format!("N{id}"),
+            parent,
+            transform: Transform {
+                translation,
+                ..Transform::default()
+            },
+            asset: None,
+        };
+        // 1 stands alone, 3 is a child of 2: both have their pivot at the
+        // feet and a capsule one metre up and a little aside.
+        let scene = Scene::new(Document {
+            version: 1,
+            nodes: vec![
+                node(1, None, [-4.0, 0.0, 0.0]),
+                node(2, None, [0.0, 0.0, 2.0]),
+                node(3, Some(2), [-4.0, 0.0, 0.0]),
+            ],
+        })
+        .unwrap();
+        for (shape, half_extents) in [
+            (ColliderShape::Capsule, [0.4, 0.9, 0.4]),
+            (ColliderShape::Sphere, [0.4; 3]),
+        ] {
+            let body = |node| BodySpec {
+                node,
+                half_extents,
+                shape,
+                collider: ColliderExtra {
+                    center: [0.0, 1.0, 0.3],
+                    ..Default::default()
+                },
+                physics: Default::default(),
+                collision: CollisionFilter::default(),
+                dynamic: false,
+            };
+            let rules = Rules::physics_only(vec![body(1), body(3)]);
+            let mut components = NavComponents::default();
+            for id in [1, 3] {
+                components
+                    .agents
+                    .insert(id, NavMeshAgentSettings::default());
+            }
+            let ground = NavSolid::Box {
+                center: Vec3::new(0.0, -0.5, 0.0),
+                axes: [Vec3::X * 8.0, Vec3::Y * 0.5, Vec3::Z * 8.0],
+            };
+            let script = |node: u32, z: f32| ScriptSource {
+                node,
+                path: "Scripts/walker.rhai".into(),
+                source: format!("fn start(ctx) {{ ctx.destination = vec3(4.0, 0.0, {z:?}); }}"),
+                ..Default::default()
+            };
+            let scripts = [script(1, 0.0), script(3, 2.0)];
+            let mut game = Game::with_setup(&scene, &rules, |setup| {
+                setup.set_behaviors(&scripts)?;
+                setup.set_navigation(components.clone(), &[ground])
+            })
+            .unwrap();
+            for _ in 0..90 {
+                game.step(Input::default()).unwrap();
+            }
+            for id in [1, 3] {
+                let world = game.node_world(id).unwrap();
+                let at = world.w_axis.truncate();
+                assert!(at.x > -3.5 && at.y.abs() < 1e-3, "{id} walks: {at}");
+                let entity = game.entity_for_node(id).unwrap();
+                let body: &Body3d = game
+                    .world()
+                    .components()
+                    .column(BODY_COMPONENT)
+                    .unwrap()
+                    .get(entity)
+                    .unwrap();
+                // Turned to +X with the agent, not left at its feet.
+                let centre = world.transform_point3(Vec3::new(0.0, 1.0, 0.3));
+                assert!(
+                    Vec3::from_array(body.position).distance(centre) < 1e-3,
+                    "{shape:?} {id}: {:?}, not {centre}",
+                    body.position
+                );
+            }
+        }
+    }
+
+    #[test]
     fn canvas_buttons_are_laid_out_and_clicked_through_the_graphic_raycaster() {
         use events::{EventComponentKind, PointerInput};
         use ui::UiComponentKind;
@@ -3809,16 +3908,126 @@ mod tests {
             Some("Idle")
         );
         assert!(game.node_world(3).unwrap().w_axis.z.abs() < 1e-5);
-        let bad = ScriptSource {
-            source: "fn update(ctx) { ctx.play_animation = 5; ctx }".into(),
-            ..script
+        let with = |source: &str| {
+            let script = ScriptSource {
+                source: source.into(),
+                ..script.clone()
+            };
+            Game::with_setup(&scene, &Rules::physics_only(Vec::new()), |setup| {
+                setup.set_animators(&components, &clips)?;
+                setup.set_behaviors(std::slice::from_ref(&script))
+            })
+            .unwrap()
         };
-        let mut game = Game::with_setup(&scene, &Rules::physics_only(Vec::new()), |setup| {
-            setup.set_animators(&components, &clips)?;
-            setup.set_behaviors(std::slice::from_ref(&bad))
+        // Within half a second: the hips are behind the clip until then.
+        let mut game = with("fn update(ctx) { ctx.play_animation(\"Run\", 0.5); }");
+        for (steps, share) in [(15, 0.5), (45, 1.0)] {
+            for _ in 0..steps {
+                game.step(Input::default()).unwrap();
+            }
+            let time = game.animator_status(1).unwrap().time;
+            let hips = game.node_world(2).unwrap().w_axis.z;
+            assert!((hips - 2.0 * time * share).abs() < 0.1, "{hips} at {time}");
+        }
+        for wrong in [
+            "fn update(ctx) { ctx.play_animation = 5; }",
+            "fn update(ctx) { ctx.play_animation(\"Run\", -1); }",
+            "fn update(ctx) { ctx.play_animation(\"Run\", \"soon\"); }",
+        ] {
+            assert!(with(wrong).step(Input::default()).is_err(), "{wrong}");
+        }
+    }
+
+    #[test]
+    fn a_failing_script_is_switched_off_and_the_game_goes_on() {
+        use behaviors::LogKind;
+        let node = |id: u32| {
+            serde_json::json!({"id": id, "name": format!("N{id}"),
+                "transform": axiom_scene::Transform::default()})
+        };
+        let scene = serde_json::json!({"version": 1, "nodes": [node(1), node(2), node(3)]});
+        let scene = Scene::new(serde_json::from_value(scene).unwrap()).unwrap();
+        let script = |node: u32, name: &str, source: &str| ScriptSource {
+            node,
+            path: format!("Scripts/{name}.rhai"),
+            source: source.into(),
+            ..Default::default()
+        };
+        let play = |scripts: &[ScriptSource], ticks: usize| {
+            let rules = Rules::physics_only(Vec::new());
+            let mut game =
+                Game::with_setup(&scene, &rules, |setup| setup.set_behaviors(scripts)).unwrap();
+            game.set_script_errors_stop(false);
+            for _ in 0..ticks {
+                game.step(Input::default()).unwrap();
+            }
+            game
+        };
+        let x = |game: &Game, node: u32| game.node_world(node).unwrap().w_axis.x;
+        let faults = |game: &Game| {
+            let logs = game.drain_script_logs();
+            let faults: Vec<_> = logs
+                .into_iter()
+                .filter(|line| line.kind == LogKind::Fault)
+                .map(|line| (line.path, line.line, line.text))
+                .collect();
+            faults
+        };
+        let walker = script(2, "Walker", "fn update(ctx) { ctx.x += 1.0; }");
+        let broken = script(
+            1,
+            "Broken",
+            "fn start(ctx) { ctx.every(0.01, \"tick\"); }\nfn tick(ctx) { ctx.y += 1.0; }\n\
+             fn update(ctx) {\n ctx.x += 1.0;\n if ctx.x > 2.5 { missing(); }\n}",
+        );
+        let game = play(&[broken.clone(), walker.clone()], 10);
+        assert_eq!((x(&game, 1), x(&game, 2)), (3.0, 10.0));
+        let y = game.node_world(1).unwrap().w_axis.y;
+        assert!(y <= 3.0, "its timer stopped too: {y}");
+        let logged = faults(&game);
+        assert_eq!(logged.len(), 1, "{logged:?}");
+        assert_eq!(logged[0].0, "Scripts/Broken.rhai");
+        assert_eq!(logged[0].1, Some(5));
+        assert!(logged[0].2.starts_with("Function not found: missing"));
+        // Without it the step fails, for tests and the check of a build.
+        let rules = Rules::physics_only(Vec::new());
+        let mut strict = Game::with_setup(&scene, &rules, |setup| {
+            setup.set_behaviors(std::slice::from_ref(&broken))
         })
         .unwrap();
-        assert!(game.step(Input::default()).is_err());
+        let failed = (0..10).any(|_| strict.step(Input::default()).is_err());
+        assert!(failed);
+        // The script that has the mistake goes, not the one calling it;
+        // when it still calls, it goes next.
+        let gun = script(3, "Gun", "fn fire(ctx) { nothing(); }");
+        let hero = script(
+            1,
+            "Hero",
+            "fn update(ctx) { ctx.x += 1.0; if ctx.x > 1.5 { 3.invoke(\"fire\"); } }",
+        );
+        let game = play(&[hero, gun, walker.clone()], 10);
+        let logged = faults(&game);
+        let paths: Vec<&str> = logged.iter().map(|(path, _, _)| path.as_str()).collect();
+        assert_eq!(paths, ["Scripts/Gun.rhai", "Scripts/Hero.rhai"]);
+        assert_eq!((x(&game, 1), x(&game, 2)), (3.0, 10.0));
+        // A caught error is no failure, and an endless loop is one.
+        let careful = script(
+            1,
+            "Careful",
+            "fn update(ctx) { try { 3.invoke(\"fire\"); } catch { } ctx.x += 1.0; }",
+        );
+        let gun = script(
+            3,
+            "Gun",
+            "fn fire(ctx) { nothing(); }\nfn update(ctx) { loop { } }",
+        );
+        let mut game = play(&[careful, gun, walker], 10);
+        assert_eq!((x(&game, 1), x(&game, 2)), (10.0, 10.0));
+        assert_eq!(faults(&game).len(), 1);
+        // Started again, it gets another chance.
+        game.reset().unwrap();
+        game.step(Input::default()).unwrap();
+        assert_eq!(faults(&game).len(), 1);
     }
 
     #[test]

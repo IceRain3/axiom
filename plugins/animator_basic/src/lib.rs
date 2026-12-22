@@ -142,8 +142,8 @@ fn section(context: &Value) -> Ui {
             "Идёт игра: аниматоры играют сами."
         } else {
             "Клипы двигают дочерние объекты по именам (Armature/Hips/…). ▶ показывает клип в окне \
-             сцены; в игре играет клип «Старт». В скрипте: ctx.play_animation = \"Run\"; \
-             ctx.stop_animation = true."
+             сцены; в игре играет клип «Старт». В скрипте: ctx.play_animation(\"Run\", 0.2) — \
+             перейти к клипу за 0.2 с; ctx.stop_animation = true."
         }),
     ]);
     Ui::component(

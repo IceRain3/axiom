@@ -44,6 +44,8 @@ In the English editor components are called as in Unity. In the Russian one the 
 | Rename | F2 |
 | Save the scene | Ctrl+S |
 
+The last 128 steps can be undone. One drag is one step.
+
 Number fields can calculate: `1,7`, `2*(3+1)`.
 
 ## The head of an object

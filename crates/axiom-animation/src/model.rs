@@ -737,6 +737,11 @@ impl Pose {
                 }
             }
         }
+        self.place(rig);
+    }
+
+    /// Root-relative matrices of the local transforms.
+    fn place(&mut self, rig: &Rig) {
         // The root's own transform is the scene's; the rig is root-relative.
         self.matrices[0] = Mat4::IDENTITY;
         for (index, node) in rig.nodes.iter().enumerate().skip(1) {
@@ -748,6 +753,28 @@ impl Pose {
             let parent = self.matrices[node.parent.unwrap_or(0)];
             self.matrices[index] = parent * local;
         }
+    }
+
+    /// Take the transforms of another pose of the same rig.
+    pub fn copy_from(&mut self, other: &Self) {
+        self.translation.clone_from(&other.translation);
+        self.rotation.clone_from(&other.rotation);
+        self.scale.clone_from(&other.scale);
+        self.matrices.clone_from(&other.matrices);
+    }
+
+    /// Mix in another pose of the same rig: 0 leaves this one, 1 is `other`.
+    pub fn blend(&mut self, rig: &Rig, other: &Self, amount: f32) {
+        let amount = amount.clamp(0.0, 1.0);
+        for index in 0..rig.len() {
+            self.translation[index] =
+                self.translation[index].lerp(other.translation[index], amount);
+            self.rotation[index] = self.rotation[index]
+                .slerp(other.rotation[index], amount)
+                .normalize();
+            self.scale[index] = self.scale[index].lerp(other.scale[index], amount);
+        }
+        self.place(rig);
     }
 
     fn retarget(&mut self, rig: &Rig, clip: &BoundClip, retarget: &Retarget, time: f32) {
@@ -926,6 +953,9 @@ pub struct Deformer {
     vertices: Vec<axiom_assets::Vertex>,
     matrices: Vec<Mat4>,
     normals: Vec<Mat4>,
+    max_influences: usize,
+    /// `vertices` are the pose in `matrices`.
+    posed: bool,
 }
 
 #[cfg(feature = "skin")]
@@ -965,7 +995,15 @@ impl Deformer {
             influences,
             bind: bind.to_vec(),
             vertices: bind.to_vec(),
+            max_influences: 4,
+            posed: false,
         })
+    }
+
+    /// Forget the last pose: the next `deform` gives vertices even when no
+    /// bone moved (the mesh was uploaded anew).
+    pub fn reset(&mut self) {
+        self.posed = false;
     }
 
     pub fn joint_count(&self) -> usize {
@@ -976,6 +1014,11 @@ impl Deformer {
     /// renormalized (Unity's Skinned Mesh Renderer quality).
     pub fn set_max_influences(&mut self, count: usize) {
         let count = count.clamp(1, 4);
+        if count == self.max_influences {
+            return;
+        }
+        self.max_influences = count;
+        self.posed = false;
         for (target, source) in self.influences.iter_mut().zip(&self.imported) {
             let mut order = [0usize, 1, 2, 3];
             order.sort_by(|a, b| source.weights[*b].total_cmp(&source.weights[*a]));
@@ -1019,7 +1062,8 @@ impl Deformer {
     }
 
     /// Skin the bind vertices. `joint_worlds` has one matrix per skin joint.
-    /// Invalid input keeps the previous vertices and returns false.
+    /// Returns whether the vertices changed: invalid input keeps the
+    /// previous ones, and so does a pose equal to the last one.
     pub fn deform(&mut self, mesh_world: Mat4, joint_worlds: &[Mat4]) -> bool {
         if joint_worlds.len() != self.inverse_binds.len() {
             return false;
@@ -1028,10 +1072,18 @@ impl Deformer {
         if !to_mesh.is_finite() {
             return false;
         }
+        let mut moved = !std::mem::replace(&mut self.posed, false);
         for (index, world) in joint_worlds.iter().enumerate() {
             let matrix = to_mesh * *world * self.inverse_binds[index];
+            moved |= self.matrices[index] != matrix;
             self.matrices[index] = matrix;
-            self.normals[index] = matrix.inverse().transpose();
+        }
+        if !moved {
+            self.posed = true;
+            return false;
+        }
+        for (normal, matrix) in self.normals.iter_mut().zip(&self.matrices) {
+            *normal = matrix.inverse().transpose();
         }
         if self
             .matrices
@@ -1065,6 +1117,7 @@ impl Deformer {
                 target.normal = normal.to_array();
             }
         }
+        self.posed = true;
         true
     }
 }

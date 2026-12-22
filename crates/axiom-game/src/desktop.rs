@@ -42,6 +42,23 @@ struct Batch {
     skin_stamp: Option<(u64, u64)>,
 }
 
+impl Batch {
+    /// The same mesh and look for an object that needs vertices or a
+    /// texture of its own.
+    fn copy(&self) -> Self {
+        Self {
+            asset: self.asset.clone(),
+            settings: self.settings,
+            maps: self.maps.clone(),
+            shader: self.shader.clone(),
+            handle: 0,
+            instances: Vec::new(),
+            skin: None,
+            skin_stamp: None,
+        }
+    }
+}
+
 /// The render batch of an object whose material shows a video.
 fn video_key(node: u32) -> String {
     format!("#video/{node}")
@@ -432,6 +449,8 @@ fn frame_camera(
 impl DesktopGame {
     /// Decode assets and validate settings before opening any GPU or window.
     pub fn new(root: &Path, mut runtime: GameRuntime, settings: DesktopSettings) -> Result<Self> {
+        // A mistake in one script does not end a person's game.
+        runtime.set_script_errors_stop(false);
         let result = Self::prepare(root, &runtime, &settings);
         let mut particles = crate::particles::SceneParticles::default();
         let mut effects = crate::effects::SceneEffects::default();
@@ -570,16 +589,11 @@ impl DesktopGame {
         }
         settings.surfaces.validate_batches(
             batches.len().saturating_sub(1),
-            runtime
-                .game()
-                .render_objects()
-                .filter_map(|object| Some((object.node, object.asset?))),
+            runtime.game().mesh_objects(),
         )?;
-        for object in runtime.game().render_objects() {
-            if let (Some(path), Some(material)) =
-                (object.asset, settings.surfaces.for_node(object.node))
-            {
-                let key = settings.surfaces.key(path, object.node).into_owned();
+        for (node, path) in runtime.game().mesh_objects() {
+            if let Some(material) = settings.surfaces.for_node(node) {
+                let key = settings.surfaces.key(path, node).into_owned();
                 if batches.contains_key(&key) {
                     continue;
                 }
@@ -603,7 +617,8 @@ impl DesktopGame {
                 );
             }
         }
-        // Each skinned object draws its own deformed copy of the mesh.
+        // Each skinned object draws its own deformed copy of the mesh, with
+        // the material assigned to it.
         let game = runtime.game();
         let hierarchy: Vec<(u32, Option<u32>, String)> = game
             .hierarchy()
@@ -618,31 +633,21 @@ impl DesktopGame {
             })
             .collect();
         let mut skins = Vec::new();
-        for object in game.render_objects() {
-            let Some(path) = object.asset else {
+        let mut files = crate::skinning::SkinFiles::default();
+        for (node, path) in game.mesh_objects() {
+            let Some(batch) = batches.get(settings.surfaces.key(path, node).as_ref()) else {
                 continue;
             };
-            let Some(batch) = batches.get(path) else {
+            let Some(asset) = &batch.asset else {
                 continue;
             };
-            let Some(asset) = batch.asset.clone() else {
-                continue;
-            };
-            let Some(mesh) = crate::skinning::SkinnedMesh::bind(root, &nodes, object.node, &asset)?
+            let Some(mesh) =
+                crate::skinning::SkinnedMesh::bind(root, &nodes, node, asset, &mut files)?
             else {
                 continue;
             };
-            let key = format!("#skin/{}", object.node);
-            let skinned = Batch {
-                asset: Some(asset),
-                settings: batch.settings,
-                maps: [None, None],
-                shader: None,
-                handle: 0,
-                instances: Vec::new(),
-                skin: None,
-                skin_stamp: None,
-            };
+            let key = format!("#skin/{node}");
+            let skinned = batch.copy();
             batches.insert(key.clone(), skinned);
             skins.push((key, mesh));
         }
@@ -651,58 +656,40 @@ impl DesktopGame {
             .physics()
             .map(|physics| physics.cloths().map(|cloth| cloth.node).collect())
             .unwrap_or_default();
-        for object in game.render_objects() {
-            if !cloth_nodes.contains(&object.node) {
+        for (node, path) in game.mesh_objects() {
+            if !cloth_nodes.contains(&node) {
                 continue;
             }
-            let Some(batch) = object.asset.and_then(|path| batches.get(path)) else {
+            let Some(batch) = batches.get(settings.surfaces.key(path, node).as_ref()) else {
                 continue;
             };
-            let cloth = Batch {
-                asset: batch.asset.clone(),
-                settings: batch.settings,
-                maps: [None, None],
-                shader: None,
-                handle: 0,
-                instances: Vec::new(),
-                skin: None,
-                skin_stamp: None,
-            };
-            batches.insert(format!("#cloth/{}", object.node), cloth);
+            let cloth = batch.copy();
+            batches.insert(format!("#cloth/{node}"), cloth);
         }
         // A Video Player on an object's material draws a copy of its mesh
         // whose texture is the video.
-        for object in runtime.game().render_objects() {
+        for (node, path) in game.mesh_objects() {
             let material = settings
                 .effects
                 .video_players
-                .get(&object.node)
+                .get(&node)
                 .is_some_and(|video| {
                     video.render_mode == crate::effects::VideoRenderMode::MaterialOverride
                 });
             if !material {
                 continue;
             }
-            let key = settings
-                .surfaces
-                .key(object.asset.unwrap_or(""), object.node);
             let Some(batch) = batches
-                .get(key.as_ref())
+                .get(settings.surfaces.key(path, node).as_ref())
                 .filter(|batch| batch.asset.is_some())
             else {
                 continue;
             };
             let video = Batch {
-                asset: batch.asset.clone(),
-                settings: batch.settings,
-                maps: batch.maps.clone(),
                 shader: None,
-                handle: 0,
-                instances: Vec::new(),
-                skin: None,
-                skin_stamp: None,
+                ..batch.copy()
             };
-            batches.insert(video_key(object.node), video);
+            batches.insert(video_key(node), video);
         }
         Ok((batches, skins))
     }
@@ -874,6 +861,12 @@ impl DesktopGame {
         self.videos.unload(&mut renderer);
         self.ui.unload(&mut renderer);
         self.canvas.unload(&mut renderer);
+        // New copies of the deformed meshes start in their authored shape.
+        self.skin_stamp = None;
+        self.cloth_stamps.clear();
+        for (_, mesh) in &mut self.skins {
+            mesh.reset();
+        }
         for batch in self.batches.values_mut() {
             if let Some(asset) = &batch.asset {
                 batch.handle = renderer
@@ -914,6 +907,7 @@ impl DesktopGame {
                 LogKind::Info => "",
                 LogKind::Warning => "warning: ",
                 LogKind::Error => "error: ",
+                LogKind::Fault => "error, the script is switched off: ",
             };
             eprintln!("{}: {kind}{}", line.path, line.text);
         }
@@ -1679,6 +1673,87 @@ mod tests {
         assert_eq!(after.eye, runtime.game().player_position());
         assert_eq!(after.fov_degrees, settings.camera.fov_degrees);
         runtime.shutdown().unwrap();
+    }
+
+    /// An assigned material is drawn on objects with vertices of their own
+    /// (skinned), also on those that enter the game later.
+    #[test]
+    fn skinned_objects_are_prepared_with_their_assigned_material() {
+        use axiom_scene::{Document, Node, Transform};
+        let root = std::env::temp_dir().join(format!("axiom-skin-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(
+            root.join("mesh.obj"),
+            "v 0 0 0\nv 1 0 0\nv 0 1 0\nvn 0 0 1\nvt 0 0\nf 1/1/1 2/1/1 3/1/1\n",
+        )
+        .unwrap();
+        std::fs::write(root.join("white.ppm"), b"P6\n1 1\n255\n\xff\xff\xff").unwrap();
+        std::fs::write(
+            root.join("skin.askin"),
+            serde_json::json!({
+                "version": 1,
+                "joints": ["Bone"],
+                "inverse_binds": [glam::Mat4::IDENTITY.to_cols_array()],
+                "influences": vec![
+                    serde_json::json!({"joints": [0, 0, 0, 0], "weights": [1.0, 0.0, 0.0, 0.0]});
+                    3
+                ],
+            })
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("body.json"),
+            serde_json::json!({
+                "mesh": "mesh.obj", "texture": "white.ppm",
+                "tint": [1.0, 0.0, 0.0, 1.0], "skin": "skin.askin",
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let node = |id: u32, parent: Option<u32>, name: &str, asset: Option<&str>| Node {
+            id,
+            name: name.into(),
+            parent,
+            transform: Transform::default(),
+            asset: asset.map(Into::into),
+        };
+        // The same model three times: as imported, blue, and blue but
+        // switched off at the start.
+        let mut nodes = Vec::new();
+        for id in [10, 20, 30] {
+            nodes.push(node(id, None, "Model", None));
+            nodes.push(node(id + 1, Some(id), "Bone", None));
+            nodes.push(node(id + 2, Some(id), "Mesh", Some("body.json")));
+        }
+        let scene = Scene::new(Document { version: 1, nodes }).unwrap();
+        let mut runtime = GameRuntime::with_setup(
+            &scene,
+            &Rules::physics_only(Vec::new()),
+            movement_map(),
+            |setup| setup.set_objects(BTreeSet::from([30]), BTreeMap::new()),
+        )
+        .unwrap();
+        let blue = axiom_assets::surfaces::SurfaceMaterial {
+            tint: [0.0, 0.0, 1.0, 1.0],
+            ..Default::default()
+        };
+        let mut settings = DesktopSettings::default();
+        settings
+            .surfaces
+            .materials
+            .insert("blue".into(), blue.clone());
+        for id in [22, 32] {
+            settings.surfaces.assignments.insert(id, "blue".into());
+        }
+        let (batches, skins) = DesktopGame::prepare(&root, &runtime, &settings).unwrap();
+        assert_eq!(skins.len(), 3);
+        assert_eq!(batches["#skin/12"].settings.tint, [1.0, 0.0, 0.0, 1.0]);
+        assert_eq!(batches["#skin/22"].settings, blue.settings());
+        assert_eq!(batches["#skin/32"].settings, blue.settings());
+        runtime.shutdown().unwrap();
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

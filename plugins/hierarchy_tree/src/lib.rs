@@ -388,16 +388,16 @@ impl Plugin for Hierarchy {
         Description::new().panel(PANEL, "Иерархия (WASM)")
     }
 
-    fn invoke(&mut self, name: &str, input: Value) -> PluginResult {
+    fn invoke(&mut self, name: &str, mut input: Value) -> PluginResult {
         match name {
             "ui_panel" => {
                 let panel = input.get("panel").and_then(Value::as_str).unwrap_or(PANEL);
                 if panel != PANEL {
                     return Err(PluginError::invalid(format!("no panel {panel}")));
                 }
-                let snapshot = match input.get("context") {
+                let snapshot = match input.get_mut("context").map(Value::take) {
                     None | Some(Value::Null) => None,
-                    Some(context) => Some(parse::<Snapshot>(context.clone())?),
+                    Some(context) => Some(parse::<Snapshot>(context)?),
                 };
                 serde_json::to_value(self.panel(snapshot))
                     .map_err(|error| PluginError::invalid(error.to_string()))

@@ -17,6 +17,8 @@ pub(crate) mod gizmo;
 #[cfg(feature = "desktop")]
 pub mod i18n;
 #[cfg(feature = "desktop")]
+pub(crate) mod nav_floors;
+#[cfg(feature = "desktop")]
 pub mod object_catalog;
 #[cfg(feature = "desktop")]
 pub mod plugins;
@@ -36,6 +38,8 @@ pub mod system_builder;
 pub mod system_scene;
 #[cfg(feature = "desktop")]
 pub mod system_ui;
+#[cfg(feature = "desktop")]
+pub(crate) mod uploads;
 #[cfg(feature = "desktop")]
 pub(crate) mod wasm_panels;
 #[cfg(feature = "desktop")]

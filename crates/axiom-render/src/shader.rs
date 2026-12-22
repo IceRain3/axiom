@@ -22,6 +22,7 @@ fn fs_custom_hdr(in: VertexOut) -> @location(0) vec4<f32> {
 /// A host-supplied WGSL function plus optional helpers, validated on the CPU.
 /// The built-in vertex transform, resource declarations and entry points are
 /// retained. Device pipeline validation is still required before activation.
+#[derive(Clone)]
 pub struct CustomShader {
     source: String,
 }

@@ -19,7 +19,7 @@ Input: `ids` (array, optional).
 
 ### add_animator
 
-*change* — Add an Animator to an object (undoable), with the .aanim clips of the model under it. Imported glTF models get one on their root automatically. Scripts on the object (or a child) switch clips with ctx.play_animation = "Name" and stop with ctx.stop_animation = true.
+*change* — Add an Animator to an object (undoable), with the .aanim clips of the model under it. Imported glTF models get one on their root automatically. Scripts on the object (or a child) switch clips with ctx.play_animation = "Name" or, over some seconds, ctx.play_animation("Name", 0.2), and stop with ctx.stop_animation = true.
 
 Input: `id` (integer).
 
@@ -609,6 +609,12 @@ Input: `id` (integer).
 
 Input: `id` (integer), `name` (string).
 
+### new_project
+
+*change* — Create a project in a folder (File › New Project) and open it: path is absolute, the folder is missing or empty. Fails when the open scene has unsaved changes, unless discard_changes is true. Returns {root, scene}. Control channel only.
+
+Input: `discard_changes` (boolean, optional), `path` (string).
+
 ### nodes
 
 *read* — Scene objects in document order with parent, name, camera flag and asset, plus the selection and the generation/revision guards.
@@ -688,6 +694,10 @@ Input: `clip` (object), `parent` (integer / null, optional).
 *read* — Event component section context: {id, kind, settings (or null without the component), selection, objects [{id, name}], actions (input action names), functions {object id: [script functions taking (ctx, event)]} (Event Trigger only), has_camera, event_system {id, name, module} or null, playing}. See set_event_component for the settings.
 
 Input: `id` (integer).
+
+### play
+
+*change* — Start the game in the Game tab (the ▶ button); a game that runs goes on. Returns {playing} or the error that kept it from starting. Errors of scripts appear in console. Control channel only.
 
 ### playable_director
 
@@ -1226,6 +1236,10 @@ Input: `id` (integer).
 *read* — Event component section context: {id, kind, settings (or null without the component), selection, objects [{id, name}], actions (input action names), functions {object id: [script functions taking (ctx, event)]} (Event Trigger only), has_camera, event_system {id, name, module} or null, playing}. See set_event_component for the settings.
 
 Input: `id` (integer).
+
+### stop
+
+*change* — Stop the game; its changes to the scene are undone, as with the ▶ button. Returns {playing}. Control channel only.
 
 ### streaming_controller
 

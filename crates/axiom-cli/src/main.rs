@@ -215,8 +215,9 @@ fn run(args: &[String]) -> CliResult<()> {
                     println!("{}", json!({"saved": true}));
                     return Ok(());
                 }
+                ("check", [folder, rest @ ..]) => return check(Path::new(folder), rest),
                 _ => return Err(
-                    "usage: axiom project validate <asset-root> <path> | axiom project roundtrip <asset-root> <source> <new-target>"
+                    "usage: axiom project check <project-folder> [scene] [--seconds N] | axiom project validate <asset-root> <path> | axiom project roundtrip <asset-root> <source> <new-target>"
                         .into(),
                 ),
             }
@@ -272,6 +273,57 @@ fn run(args: &[String]) -> CliResult<()> {
     Ok(())
 }
 
+/// `axiom project check`: play the scenes of a project without a window and
+/// print what their scripts complain about, a JSON line for each scene.
+#[cfg(feature = "project")]
+fn check(folder: &std::path::Path, options: &[String]) -> CliResult<()> {
+    use axiom_project::{scene_file, scene_files, Project};
+    let (mut scene, mut seconds) = (None, 5.0);
+    let mut options = options.iter();
+    while let Some(option) = options.next() {
+        match option.as_str() {
+            "--seconds" => seconds = options.next().ok_or("--seconds needs a number")?.parse()?,
+            name if scene.is_none() && !name.starts_with('-') => scene = Some(name),
+            other => return Err(format!("unknown option {other}").into()),
+        }
+    }
+    let assets = folder.join("assets");
+    let root = if assets.is_dir() {
+        assets
+    } else {
+        folder.to_path_buf()
+    };
+    let mut scenes = scene_files(&root)?;
+    if scenes.is_empty() {
+        return Err(format!("no .ascene files in {}", root.display()).into());
+    }
+    if let Some(name) = scene {
+        // By its path, or by its name alone.
+        let path = scene_file(name);
+        scenes.retain(|scene| {
+            scene.as_path() == std::path::Path::new(&path)
+                || scene.file_stem().is_some_and(|stem| stem == name)
+        });
+        if scenes.is_empty() {
+            return Err(format!("no scene {name} in {}", root.display()).into());
+        }
+    }
+    let mut errors = 0;
+    for scene in scenes {
+        let mut report = match Project::load(&root.join(&scene)) {
+            Ok(project) => serde_json::to_value(project.check_play(&root, seconds)?)?,
+            Err(error) => json!({"seconds": 0.0, "errors": [{"text": error.to_string()}]}),
+        };
+        errors += report["errors"].as_array().map_or(0, Vec::len);
+        report["scene"] = json!(scene.to_string_lossy().replace('\\', "/"));
+        println!("{report}");
+    }
+    match errors {
+        0 => Ok(()),
+        count => Err(format!("errors: {count}").into()),
+    }
+}
+
 fn main() -> ExitCode {
     let args: Vec<_> = std::env::args().skip(1).collect();
     match run(&args) {
@@ -323,6 +375,27 @@ mod tests {
                 CommandAccess::Write
             );
         }
+    }
+
+    #[cfg(feature = "project")]
+    #[test]
+    fn project_check_plays_the_scenes_of_a_folder() {
+        let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/../../testdata/orb-run").to_owned();
+        let check = |rest: &[&str]| {
+            let mut args = vec!["project".to_owned(), "check".into(), folder.clone()];
+            args.extend(rest.iter().map(|arg| arg.to_string()));
+            run(&args).map_err(|error| error.to_string())
+        };
+        assert_eq!(check(&["--seconds", "0.5"]), Ok(()));
+        assert_eq!(check(&["orb-run-scripted", "--seconds", "0.1"]), Ok(()));
+        assert_eq!(
+            check(&["Scenes/orb-run-scripted", "--seconds", "0.1"]),
+            Ok(())
+        );
+        assert!(check(&["Nowhere"]).unwrap_err().contains("Nowhere"));
+        assert!(check(&["--seconds"]).is_err());
+        assert!(check(&["--minutes"]).is_err());
+        assert!(check(&["--seconds", "-1"]).is_err());
     }
 
     #[test]

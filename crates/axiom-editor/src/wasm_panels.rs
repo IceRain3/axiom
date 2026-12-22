@@ -2059,6 +2059,21 @@ struct CachedTree {
 /// How often a panel follows a scene that changes every frame (a drag).
 const TREE_INTERVAL: std::time::Duration = std::time::Duration::from_millis(80);
 
+/// The scene as the Hierarchy tab gets it: without what most objects lack
+/// (null and false) and without the revision, which changes with edits the
+/// tab does not show. A large scene is then a third of the text, and a
+/// moved object leaves the tab as it is.
+fn compact_nodes(context: &mut Value) {
+    let Some(context) = context.as_object_mut() else {
+        return;
+    };
+    context.remove("revision");
+    let nodes = context.get_mut("nodes").and_then(Value::as_array_mut);
+    for node in nodes.into_iter().flatten().filter_map(Value::as_object_mut) {
+        node.retain(|_, value| !value.is_null() && *value != false);
+    }
+}
+
 /// Renders trees within one refresh.
 struct Renderer<'a> {
     engine: &'a Engine,
@@ -2301,7 +2316,10 @@ impl WasmPanels {
             let tree = if absent {
                 Ok(Ui::column([]))
             } else {
-                let context = engine.observe(tool.context, input).unwrap_or(Value::Null);
+                let mut context = engine.observe(tool.context, input).unwrap_or(Value::Null);
+                if tool.role == HIERARCHY_TOOL {
+                    compact_nodes(&mut context);
+                }
                 renderer.tree((tool.role, tool.panel, subject), version, context)
             };
             for node in repeats

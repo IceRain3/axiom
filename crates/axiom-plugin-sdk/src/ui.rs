@@ -957,12 +957,12 @@ pub struct TreeRow {
     #[serde(default)]
     pub depth: u32,
     /// Shows an expand arrow.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub expandable: bool,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub expanded: bool,
     /// Whether the row can be dragged onto another row or the root zone.
-    #[serde(default = "yes")]
+    #[serde(default = "yes", skip_serializing_if = "Clone::clone")]
     pub draggable: bool,
     /// Icon kind drawn before the label (see [`AssetItem::icon`]; also
     /// camera and object).

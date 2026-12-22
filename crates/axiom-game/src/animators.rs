@@ -13,6 +13,8 @@ use std::collections::BTreeMap;
 pub const MAX_ANIMATORS: usize = 512;
 pub const MAX_ANIMATOR_CLIPS: usize = 64;
 pub const MAX_ANIMATION_SPEED: f32 = 10.0;
+/// The longest change from one clip to another, in seconds.
+pub const MAX_ANIMATION_FADE: f32 = 10.0;
 
 fn yes() -> bool {
     true
@@ -93,11 +95,14 @@ impl AnimatorSettings {
     }
 }
 
-/// What a script asked its Animator to do: `ctx.play_animation = "Walk"`
-/// or `ctx.stop_animation = true`.
+/// What a script asked its Animator to do: `ctx.play_animation = "Walk"`,
+/// `ctx.play_animation("Walk", 0.2)` or `ctx.stop_animation = true`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum AnimationAction {
     Play(String),
+    /// Go over to a clip within some seconds (Unity's
+    /// `CrossFadeInFixedTime`).
+    CrossFade(String, f32),
     Stop,
 }
 
@@ -120,6 +125,15 @@ pub struct AnimatorStatus {
     pub retargeted: bool,
 }
 
+/// A change from one clip to another under way.
+struct Fade {
+    /// The clip being left, which goes on meanwhile. None: from the pose
+    /// the Animator had.
+    from: Option<(usize, Clock)>,
+    elapsed: f32,
+    seconds: f32,
+}
+
 struct Animator {
     root: u32,
     rig: Rig,
@@ -130,10 +144,14 @@ struct Animator {
     current: Option<usize>,
     clock: Clock,
     pose: Pose,
+    fade: Option<Fade>,
+    /// The pose being left while `fade` is set.
+    left: Pose,
 }
 
 impl Animator {
     fn restart(&mut self) {
+        self.fade = None;
         self.current = (self.settings.play_on_start && !self.clips.is_empty())
             .then_some(self.settings.clip.min(self.clips.len().saturating_sub(1)));
         self.clock = Clock {
@@ -149,11 +167,56 @@ impl Animator {
     fn evaluate(&mut self) {
         let clip = self.current.and_then(|index| self.clips.get(index));
         self.pose.evaluate(&self.rig, clip, self.clock.time);
+        if let Some(fade) = &self.fade {
+            if let Some((clip, clock)) = &fade.from {
+                self.left
+                    .evaluate(&self.rig, self.clips.get(*clip), clock.time);
+            }
+            let left = 1.0 - fade.elapsed / fade.seconds;
+            self.pose.blend(&self.rig, &self.left, left);
+        }
     }
 
-    fn play(&mut self, index: usize, restart: bool) {
+    fn advance(&mut self, seconds: f32) {
+        let Some(clip) = self.current else {
+            return;
+        };
+        if !self.clock.playing && self.fade.is_none() {
+            return;
+        }
+        self.clock.advance(seconds, self.clips[clip].duration());
+        if let Some(fade) = &mut self.fade {
+            fade.elapsed += seconds;
+            if let Some((clip, clock)) = &mut fade.from {
+                clock.advance(seconds, self.clips[*clip].duration());
+            }
+            if fade.elapsed >= fade.seconds {
+                self.fade = None;
+            }
+        }
+        self.evaluate();
+    }
+
+    /// Play a clip from its start, going over to it within `fade` seconds.
+    fn play(&mut self, index: usize, restart: bool, fade: f32) {
         if !restart && self.current == Some(index) && self.clock.playing {
             return;
+        }
+        let was = self.fade.take();
+        if fade > 0.0 {
+            // A change interrupted by another goes on from where it was.
+            let from = (was.is_none() && self.clock.playing)
+                .then_some(self.current)
+                .flatten()
+                .map(|clip| (clip, self.clock));
+            if from.is_none() {
+                self.left.copy_from(&self.pose);
+            }
+            self.fade = Some(Fade {
+                from,
+                elapsed: 0.0,
+                seconds: fade,
+            });
         }
         self.current = Some(index);
         self.clock.time = if self.clock.speed < 0.0 {
@@ -163,6 +226,14 @@ impl Animator {
         };
         self.clock.playing = true;
         self.evaluate();
+    }
+
+    fn play_named(&mut self, name: &str, fade: f32) -> bool {
+        let index = self.clips.iter().position(|clip| clip.name() == name);
+        if let Some(index) = index {
+            self.play(index, false, fade.clamp(0.0, MAX_ANIMATION_FADE));
+        }
+        index.is_some()
     }
 
     fn status(&self) -> AnimatorStatus {
@@ -255,6 +326,7 @@ impl SceneAnimators {
                 })
                 .collect::<Result<Vec<_>>>()?;
             let pose = Pose::new(&rig);
+            let left = pose.clone();
             let number = result.animators.len();
             for (rig_index, &node) in nodes.iter().enumerate().skip(1) {
                 result.lookup.insert(node, (number, rig_index));
@@ -274,6 +346,8 @@ impl SceneAnimators {
                     wrap: Default::default(),
                 },
                 pose,
+                fade: None,
+                left,
             };
             animator.restart();
             result.animators.push(animator);
@@ -309,15 +383,9 @@ impl SceneAnimators {
     /// Advance the Animators `filter` accepts by `seconds`.
     pub fn advance_where(&mut self, seconds: f32, filter: impl Fn(u32) -> bool) {
         for animator in &mut self.animators {
-            let Some(clip) = animator.current else {
-                continue;
-            };
-            if !animator.clock.playing || !filter(animator.root) {
-                continue;
+            if filter(animator.root) {
+                animator.advance(seconds);
             }
-            let duration = animator.clips[clip].duration();
-            animator.clock.advance(seconds, duration);
-            animator.evaluate();
         }
     }
 
@@ -340,17 +408,12 @@ impl SceneAnimators {
         };
         let animator = &mut self.animators[owner];
         match &request.action {
-            AnimationAction::Play(name) => {
-                match animator.clips.iter().position(|clip| clip.name() == name) {
-                    Some(index) => {
-                        animator.play(index, false);
-                        true
-                    }
-                    None => false,
-                }
-            }
+            AnimationAction::Play(name) => animator.play_named(name, 0.0),
+            AnimationAction::CrossFade(name, seconds) => animator.play_named(name, *seconds),
             AnimationAction::Stop => {
+                // It keeps the pose it has, between two clips too.
                 animator.clock.playing = false;
+                animator.fade = None;
                 true
             }
         }
@@ -365,7 +428,7 @@ impl SceneAnimators {
             .find(|animator| animator.root == root)
             .ok_or_else(|| Error("the object has no Animator".into()))?;
         match clip {
-            Some(index) if index < animator.clips.len() => animator.play(index, true),
+            Some(index) if index < animator.clips.len() => animator.play(index, true, 0.0),
             Some(_) => return Err(Error("unknown animation clip".into())),
             None => animator.restart(),
         }
@@ -385,6 +448,7 @@ impl SceneAnimators {
         };
         let duration = animator.clips[index].duration();
         animator.current = Some(index);
+        animator.fade = None;
         animator.clock.playing = false;
         animator.clock.time = if time.is_finite() {
             time.clamp(0.0, duration)
@@ -402,6 +466,7 @@ impl SceneAnimators {
             .iter_mut()
             .find(|animator| animator.root == root)
         {
+            animator.fade = None;
             let duration = animator
                 .current
                 .and_then(|index| animator.clips.get(index))
@@ -556,6 +621,66 @@ mod tests {
             ("Hero/anim-0.aanim".to_owned(), clip("Wave", 1.0)),
             ("Hero/anim-1.aanim".to_owned(), clip("Run", -1.0)),
         ])
+    }
+
+    #[test]
+    fn clips_change_smoothly_when_asked_to() {
+        let settings = AnimatorSettings {
+            clips: vec!["Hero/anim-0.aanim".into(), "Hero/anim-1.aanim".into()],
+            looping: false,
+            ..AnimatorSettings::default()
+        };
+        let components = BTreeMap::from([(1, settings)]);
+        let mut animators = SceneAnimators::new(&document(), &components, &clips()).unwrap();
+        // The turn of the hips: Wave goes to 1 radian in a second, Run to -1.
+        let turn = |animators: &SceneAnimators| {
+            let (_, rotation, _) = animators.local(3).unwrap().to_scale_rotation_translation();
+            rotation.to_scaled_axis().z
+        };
+        let near = |value: f32, wanted: f32| {
+            assert!((value - wanted).abs() < 0.01, "{value} instead of {wanted}");
+        };
+        let ask = |animators: &mut SceneAnimators, action| {
+            assert!(animators.apply(&AnimationRequest { node: 1, action }));
+        };
+        let fade = |name: &str, seconds| AnimationAction::CrossFade(name.into(), seconds);
+        animators.advance(0.5);
+        ask(&mut animators, fade("Run", 0.2));
+        near(turn(&animators), 0.5);
+        animators.advance(0.1);
+        // Half of Wave, which went on to 0.6, and half of Run at -0.1.
+        near(turn(&animators), 0.25);
+        // Asked every frame, as scripts do, it does not start over.
+        ask(&mut animators, fade("Run", 0.2));
+        near(turn(&animators), 0.25);
+        // Turned back half way: from the pose of that moment.
+        ask(&mut animators, fade("Wave", 0.2));
+        near(turn(&animators), 0.25);
+        animators.advance(0.1);
+        near(turn(&animators), 0.175);
+        animators.advance(0.1);
+        near(turn(&animators), 0.2);
+        // Stopping keeps the pose, and a change may start from it.
+        ask(&mut animators, fade("Run", 0.4));
+        animators.advance(0.2);
+        let stopped = turn(&animators);
+        ask(&mut animators, AnimationAction::Stop);
+        animators.advance(0.2);
+        near(turn(&animators), stopped);
+        ask(&mut animators, fade("Run", 0.2));
+        near(turn(&animators), stopped);
+        // A clip that ends before the change does not hold it up.
+        ask(&mut animators, AnimationAction::Play("Wave".into()));
+        near(turn(&animators), 0.0);
+        ask(&mut animators, fade("Run", 2.0));
+        for _ in 0..25 {
+            animators.advance(0.1);
+        }
+        near(turn(&animators), -1.0);
+        assert!(!animators.apply(&AnimationRequest {
+            node: 1,
+            action: fade("Fly", 0.2),
+        }));
     }
 
     #[test]

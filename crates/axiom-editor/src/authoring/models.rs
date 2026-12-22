@@ -397,9 +397,15 @@ mod tests {
                 name: &node.name,
             })
             .collect();
-        let mut skinned = axiom_game::skinning::SkinnedMesh::bind(&root, &nodes, mesh.id, &asset)
-            .unwrap()
-            .unwrap();
+        let mut skinned = axiom_game::skinning::SkinnedMesh::bind(
+            &root,
+            &nodes,
+            mesh.id,
+            &asset,
+            &mut Default::default(),
+        )
+        .unwrap()
+        .unwrap();
         assert_eq!(skinned.joints, vec![bone_root.id, joint.id]);
         // Play: the Animator turns the joint and the mesh follows it.
         let mut runtime = project.start_game(&root).unwrap();
@@ -409,6 +415,10 @@ mod tests {
             game.node_worlds(inputs.clone()).into_iter().collect()
         };
         let first = worlds(runtime.game());
+        assert!(skinned.deform(|id| first.get(&id).copied()));
+        // Nothing moved: nothing to upload, until the copy is a new one.
+        assert!(!skinned.deform(|id| first.get(&id).copied()));
+        skinned.reset();
         assert!(skinned.deform(|id| first.get(&id).copied()));
         let bind: Vec<[f32; 3]> = skinned.vertices().iter().map(|v| v.position).collect();
         runtime.advance(0.5).unwrap();

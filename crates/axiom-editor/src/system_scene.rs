@@ -3,7 +3,9 @@ use crate::authoring::colliders::{wireframe, Wireframe};
 use crate::gizmo::{self, Drag, Gizmo, Handle, Space, Tool};
 use crate::i18n::t;
 use crate::shell::{LogLevel, ProjectSession, PROJECT_REVISION, PROJECT_ROLE};
+use crate::uploads::{Look, Uploads};
 use crate::viewport::{project, Bounds, Ray};
+use axiom_assets::cache::AssetCache;
 use axiom_assets::AssetStore;
 use axiom_core::{Error, Plugin, PluginContext, Provider, Requirement, Result};
 use axiom_game::runtime::GameRuntime;
@@ -15,6 +17,7 @@ use axiom_render::{
 use glam::{Mat4, Vec2, Vec3};
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Instant;
 
 pub const SCENE_ROLE: &str = "scene_view";
@@ -318,8 +321,17 @@ impl Drop for Preview {
 }
 
 /// A skinned object: its deformation and its own GPU copy of the mesh.
+fn cloth_slot(id: u32) -> String {
+    format!("#cloth/{id}")
+}
+
+fn video_slot(id: u32) -> String {
+    format!("#video/{id}")
+}
+
 struct SkinSlot {
     mesh: axiom_game::skinning::SkinnedMesh,
+    asset: Arc<axiom_assets::Asset>,
     handle: u32,
     tint: [f32; 4],
     bounds: Bounds,
@@ -344,8 +356,8 @@ struct Viewport {
     show_all_colliders: bool,
     /// Collider wireframes; the flag marks triggers (drawn in amber).
     collider_lines: Vec<(u32, Wireframe, bool)>,
-    /// Outline of the baked navigation floors, for a project revision.
-    nav_edges: Option<(u64, Vec<[Vec3; 2]>)>,
+    /// Outline of the baked navigation floors, and the floors.
+    nav_edges: Option<(Arc<axiom_project::NavMesh>, Vec<[Vec3; 2]>)>,
     /// The project's post-processing before Volumes.
     base_post: axiom_render::postprocess::PostSettings,
     /// Seconds of Edit-mode particle simulation (wind gusts).
@@ -410,7 +422,10 @@ struct Viewport {
     game_camera: Option<Camera3d>,
     camera_view: bool,
     context_target: Option<u32>,
-    handles: Vec<u32>,
+    /// Decoded meshes and skins, and what of them is on the graphics card.
+    assets: AssetCache,
+    skin_files: axiom_game::skinning::SkinFiles,
+    uploads: Uploads,
     /// Uploaded meshes by asset path: (handle, tint, local bounds).
     meshes: BTreeMap<String, (u32, [f32; 4], Bounds)>,
     /// Skinned objects by node.
@@ -516,7 +531,9 @@ impl Viewport {
             game_camera: None,
             camera_view: false,
             context_target: None,
-            handles: Vec::new(),
+            assets: AssetCache::default(),
+            skin_files: Default::default(),
+            uploads: Uploads::default(),
             meshes: BTreeMap::new(),
             skins: BTreeMap::new(),
             cloths: BTreeMap::new(),
@@ -576,31 +593,46 @@ impl Viewport {
         self.skin_stamp = None;
         self.variants.clear();
         self.content = None;
-        for handle in self.handles.drain(..) {
-            let _ = self.renderer.unload_asset(handle);
-        }
+        self.uploads.clear(&mut self.renderer);
     }
 
-    /// Upload meshes and material variants, then build instances.
+    /// Upload the meshes and materials that are new or changed, drop those
+    /// no longer shown, then build instances.
     fn refresh(&mut self, session: &ProjectSession) -> Result<()> {
         let project = session.shown_project();
         let scene = project.validated_scene()?;
-        self.clear_assets();
+        self.clear_instances();
+        self.skin_stamp = None;
         self.lighting = None;
         self.apply_lighting(project)?;
         self.renderer.set_culling(project.view.culling);
-        let mut assets = AssetStore::default();
+        self.assets.begin();
+        self.skin_files.begin();
+        self.uploads.begin();
+        let mut skins = std::mem::take(&mut self.skins);
+        // Vertices and pictures the game or a video wrote are not the
+        // asset's any more.
+        for (&id, _) in self.cloths.iter().filter(|(_, cloth)| cloth.2.is_some()) {
+            self.uploads.forget(&mut self.renderer, &cloth_slot(id));
+        }
+        for &id in self.video_meshes.keys() {
+            self.uploads.forget(&mut self.renderer, &video_slot(id));
+        }
+        self.cloths.clear();
+        self.video_meshes.clear();
+        self.meshes.clear();
+        self.variants.clear();
+        let root = session.root();
         for (path, settings) in &project.visual.materials {
-            let id = assets.load(session.root(), Path::new(path))?;
-            let asset = assets.get(id)?;
-            let handle = self.renderer.upload_asset(&asset)?;
-            self.handles.push(handle);
-            self.renderer.set_material(handle, *settings)?;
-            let bounds =
-                Bounds::from_positions(asset.mesh.vertices.iter().map(|vertex| vertex.position))
-                    .ok_or_else(|| Error("invalid scene mesh bounds".into()))?;
-            self.meshes
-                .insert(path.clone(), (handle, settings.tint, bounds));
+            let asset = self.assets.asset(root, path)?;
+            let (mesh, _) = self.uploads.get(
+                &mut self.renderer,
+                root,
+                path,
+                &asset,
+                Look::Own(Some(*settings)),
+            )?;
+            self.meshes.insert(path.clone(), mesh);
         }
         for (node, _) in scene.iter() {
             let (Some(path), Some(material)) =
@@ -612,22 +644,22 @@ impl Viewport {
             if self.variants.contains_key(&key) {
                 continue;
             }
-            let id = assets.load(session.root(), Path::new(path))?;
-            let base = assets.get(id)?;
-            let surface = material.resolve(session.root(), &base)?;
-            let handle = self.renderer.upload_surface(&surface)?;
-            self.handles.push(handle);
-            self.renderer.set_material(handle, material.settings())?;
-            if let Some(shader) = axiom_render::shader::surface_shader(session.root(), material)? {
-                pollster::block_on(self.renderer.set_surface_shader(handle, &shader))?;
-            }
-            let bounds = self
-                .meshes
-                .get(path)
-                .ok_or_else(|| Error("missing surface mesh".into()))?
-                .2;
-            self.variants.insert(key, (handle, material.tint, bounds));
+            let asset = self.assets.asset(root, path)?;
+            let (mesh, _) = self.uploads.get(
+                &mut self.renderer,
+                root,
+                &key,
+                &asset,
+                Look::Material(material),
+            )?;
+            self.variants.insert(key, mesh);
         }
+        // An object with a mesh copy of its own wears the material assigned
+        // to it, or the mesh's.
+        let look = |id: u32, path: &str| match project.surfaces.for_node(id) {
+            Some(material) => Look::Material(material),
+            None => Look::Own(project.visual.materials.get(path).copied()),
+        };
         // Skinned objects get their own deformable copy of the mesh.
         self.notice.clear();
         let nodes: Vec<axiom_game::skinning::SkinNode<'_>> = project
@@ -644,57 +676,79 @@ impl Viewport {
             let Some(path) = node.asset.as_deref() else {
                 continue;
             };
-            let id = assets.load(session.root(), Path::new(path))?;
-            let asset = assets.get(id)?;
+            let asset = self.assets.asset(root, path)?;
             if asset.material.skin.is_none() || project.empty_nodes.contains(&node.id) {
                 continue;
             }
-            let Some(&(_, tint, bounds)) = self.meshes.get(path) else {
-                continue;
-            };
-            match axiom_game::skinning::SkinnedMesh::bind(session.root(), &nodes, node.id, &asset) {
-                Ok(Some(mut mesh)) => {
-                    mesh.set_max_influences(project.meshes.skin(node.id).quality.bones());
-                    let handle = self.renderer.upload_asset(&asset)?;
-                    self.handles.push(handle);
-                    if let Some(settings) = project.visual.materials.get(path) {
-                        self.renderer.set_material(handle, *settings)?;
+            // The same mesh on the same bones stays as it is.
+            let kept = skins
+                .remove(&node.id)
+                .filter(|slot| Arc::ptr_eq(&slot.asset, &asset));
+            let kept = kept.and_then(|mut slot| {
+                slot.mesh
+                    .rebind(root, &nodes, &asset, &mut self.skin_files)
+                    .then_some(slot.mesh)
+            });
+            let mut mesh = match kept {
+                Some(mesh) => mesh,
+                None => match axiom_game::skinning::SkinnedMesh::bind(
+                    root,
+                    &nodes,
+                    node.id,
+                    &asset,
+                    &mut self.skin_files,
+                ) {
+                    Ok(Some(mesh)) => mesh,
+                    Ok(None) => continue,
+                    Err(error) => {
+                        self.notice = format!("{}: {error}", node.name);
+                        continue;
                     }
-                    self.skins.insert(
-                        node.id,
-                        SkinSlot {
-                            mesh,
-                            handle,
-                            tint,
-                            bounds,
-                        },
-                    );
-                }
-                Ok(None) => {}
-                Err(error) => self.notice = format!("{}: {error}", node.name),
+                },
+            };
+            mesh.set_max_influences(project.meshes.skin(node.id).quality.bones());
+            let ((handle, tint, bounds), new) = self.uploads.get(
+                &mut self.renderer,
+                root,
+                &format!("#skin/{}", node.id),
+                &asset,
+                look(node.id, path),
+            )?;
+            if new {
+                mesh.reset();
             }
+            self.skins.insert(
+                node.id,
+                SkinSlot {
+                    mesh,
+                    asset,
+                    handle,
+                    tint,
+                    bounds,
+                },
+            );
         }
-        // Cloth objects get their own copy too (deformed while playing).
-        for &id in project.physics.cloths.keys() {
-            let Some(path) = project
+        let asset_of = |id: u32| {
+            project
                 .scene
                 .nodes
                 .iter()
                 .find(|node| node.id == id)
                 .and_then(|node| node.asset.as_deref())
-            else {
+        };
+        // Cloth objects get their own copy too (deformed while playing).
+        for &id in project.physics.cloths.keys() {
+            let Some(path) = asset_of(id) else {
                 continue;
             };
-            let Some(&(_, tint, _)) = self.meshes.get(path) else {
-                continue;
-            };
-            let loaded = assets.load(session.root(), Path::new(path))?;
-            let asset = assets.get(loaded)?;
-            let handle = self.renderer.upload_asset(&asset)?;
-            self.handles.push(handle);
-            if let Some(settings) = project.visual.materials.get(path) {
-                self.renderer.set_material(handle, *settings)?;
-            }
+            let asset = self.assets.asset(root, path)?;
+            let ((handle, tint, _), _) = self.uploads.get(
+                &mut self.renderer,
+                root,
+                &cloth_slot(id),
+                &asset,
+                look(id, path),
+            )?;
             self.cloths.insert(id, (handle, tint, None));
         }
         // A Video Player on an object's material: the object's own copy.
@@ -704,27 +758,23 @@ impl Viewport {
             {
                 continue;
             }
-            let Some(path) = project
-                .scene
-                .nodes
-                .iter()
-                .find(|node| node.id == id)
-                .and_then(|node| node.asset.as_deref())
-            else {
+            let Some(path) = asset_of(id) else {
                 continue;
             };
-            let Some(&(_, tint, bounds)) = self.meshes.get(path) else {
-                continue;
-            };
-            let loaded = assets.load(session.root(), Path::new(path))?;
-            let asset = assets.get(loaded)?;
-            let handle = self.renderer.upload_asset(&asset)?;
-            self.handles.push(handle);
-            if let Some(settings) = project.visual.materials.get(path) {
-                self.renderer.set_material(handle, *settings)?;
-            }
-            self.video_meshes.insert(id, (handle, tint, bounds));
+            let asset = self.assets.asset(root, path)?;
+            let settings = project.visual.materials.get(path).copied();
+            let (mesh, _) = self.uploads.get(
+                &mut self.renderer,
+                root,
+                &video_slot(id),
+                &asset,
+                Look::Own(settings),
+            )?;
+            self.video_meshes.insert(id, mesh);
         }
+        self.uploads.finish(&mut self.renderer);
+        self.skin_files.finish();
+        self.assets.finish();
         // New meshes show their video's current frame again.
         self.videos = Default::default();
         self.rebuild(session)
@@ -973,6 +1023,7 @@ impl Viewport {
         let project = session.shown_project();
         let input = session.project_settings()?.compile_input()?;
         let mut runtime = project.start_project_game(session.root(), &input)?;
+        runtime.set_script_errors_stop(false);
         let camera = project.game_camera()?;
         let camera_node = project
             .cameras
@@ -1070,10 +1121,19 @@ impl Viewport {
                 match line.kind {
                     LogKind::Info => LogLevel::Info,
                     LogKind::Warning => LogLevel::Warning,
-                    LogKind::Error => LogLevel::Error,
+                    LogKind::Error | LogKind::Fault => LogLevel::Error,
                 },
                 "script",
-                line.text,
+                match line.kind {
+                    LogKind::Fault => {
+                        format!(
+                            "{} — {}",
+                            line.text,
+                            t("скрипт выключен до перезапуска игры")
+                        )
+                    }
+                    _ => line.text,
+                },
                 Some(line.path),
                 line.line,
             );
@@ -1479,17 +1539,15 @@ impl Viewport {
             self.nav_edges = None;
             return;
         }
-        if self
-            .nav_edges
-            .as_ref()
-            .is_none_or(|(revision, _)| *revision != session.revision())
-        {
-            let edges = session
-                .nav_mesh()
-                .map(|mesh| mesh.edges(30_000))
-                .unwrap_or_default();
-            self.nav_edges = Some((session.revision(), edges));
-        }
+        let mesh = session.nav_mesh();
+        let known = self.nav_edges.take();
+        self.nav_edges = mesh.map(|mesh| match known {
+            Some((of, edges)) if Arc::ptr_eq(&of, &mesh) => (of, edges),
+            _ => {
+                let edges = mesh.edges(30_000);
+                (mesh, edges)
+            }
+        });
         let selection = session.selection_parts();
         let floor = egui::Stroke::new(1.2_f32, egui::Color32::from_rgb(80, 150, 255));
         if let Some((_, edges)) = &self.nav_edges {

@@ -61,3 +61,16 @@ Request 3 returns an error without spawning. Native Engine::describe and Engine:
 cargo run -p axiom-cli --all-features -- describe physics.raycast
 cargo run -p axiom-cli --all-features -- observe world.status '{}'
 ```
+
+## Drive the running editor
+
+`axiom-editor --control-stdio` speaks this protocol on the editor's own engine; the commands are listed in the wiki page Editor-Commands. Three of them belong to the window and are refused elsewhere (WASM plugins, the built-in agent):
+
+```json
+{"id":1,"method":"call","command":"project_session.new_project","input":{"path":"D:/Games/Demo"}}
+{"id":2,"method":"call","command":"project_session.play","input":{}}
+{"id":3,"method":"observe","command":"project_session.console","input":{}}
+{"id":4,"method":"call","command":"project_session.stop","input":{}}
+```
+
+`new_project` takes an absolute path to a missing or empty folder and fails while the open scene has unsaved changes, unless `discard_changes` is true. `play` replies once the game started, or with the error that prevented it; what scripts print and their errors are then in `console`.

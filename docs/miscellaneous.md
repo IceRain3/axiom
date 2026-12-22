@@ -17,7 +17,7 @@ Unity's **Add Component › Miscellaneous** (here **Разное**). Each compon
 
 ## Animation
 
-The legacy **Animation** player (`animators.legacy`): clips of an imported model, a default clip, play automatically, speed and a wrap mode (`default`, `once`, `loop`, `ping_pong`, `clamp_forever`). It shares the Animator runtime, so scripts use the same `ctx.play_animation = "Name"` and `ctx.stop_animation = true`. An object has either an Animator or an Animation, not both.
+The legacy **Animation** player (`animators.legacy`): clips of an imported model, a default clip, play automatically, speed and a wrap mode (`default`, `once`, `loop`, `ping_pong`, `clamp_forever`). It shares the Animator runtime, so scripts use the same `ctx.play_animation = "Name"`, `ctx.play_animation("Name", seconds)` and `ctx.stop_animation = true`. An object has either an Animator or an Animation, not both.
 
 ## Rendering helpers
 

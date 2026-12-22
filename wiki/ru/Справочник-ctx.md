@@ -61,7 +61,7 @@
 | `ctx.play_sound`, `ctx.stop_sound` | источник звука |
 | `play_one_shot()`, `play_one_shot(громкость)` | тот же звук ещё раз, поверх играющего |
 | `ctx.play_particles`, `ctx.stop_particles`, `ctx.emit_particles` | частицы; последней — сколько, до 2000 |
-| `ctx.play_animation`, `ctx.stop_animation` | клип аниматора: `play_animation("Run")` |
+| `ctx.play_animation`, `ctx.stop_animation` | клип аниматора: `play_animation("Run")`; плавно, за 0.2 секунды: `play_animation("Run", 0.2)` |
 | `ctx.play_video`, `ctx.pause_video`, `ctx.stop_video` | видеоплеер |
 | `ctx.play_timeline`, `ctx.pause_timeline`, `ctx.stop_timeline` | таймлайн |
 

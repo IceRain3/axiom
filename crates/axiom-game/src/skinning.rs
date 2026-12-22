@@ -2,11 +2,16 @@
 //! (`.askin`) is deformed on the CPU from its bones' world matrices each
 //! time they change. Hosts draw each skinned object with its own GPU mesh.
 use axiom_animation::model::{Deformer, ModelSkin};
+use axiom_assets::cache::FileCache;
 use axiom_assets::Asset;
 use axiom_core::{Error, Result};
 use glam::Mat4;
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::Arc;
+
+/// Skin files kept parsed: copies of a model share them.
+pub type SkinFiles = FileCache<ModelSkin>;
 
 /// One scene node as the skin binder sees it.
 #[derive(Debug, Clone, Copy)]
@@ -20,6 +25,7 @@ pub struct SkinnedMesh {
     pub node: u32,
     /// Bone node of each skin joint.
     pub joints: Vec<u32>,
+    skin: Arc<ModelSkin>,
     deformer: Deformer,
     worlds: Vec<Mat4>,
 }
@@ -32,12 +38,12 @@ impl SkinnedMesh {
         nodes: &[SkinNode<'_>],
         node: u32,
         asset: &Asset,
+        files: &mut SkinFiles,
     ) -> Result<Option<Self>> {
         let Some(path) = &asset.material.skin else {
             return Ok(None);
         };
-        let file = axiom_assets::resolve_file(root, Path::new(path))?;
-        let skin = ModelSkin::load(&file).map_err(|error| Error(format!("{path}: {}", error.0)))?;
+        let skin = Self::file(root, path, files)?;
         let joints = resolve_joints(nodes, node, &skin.joints)
             .ok_or_else(|| Error(format!("{path}: the model's bones were not found")))?;
         let deformer = Deformer::new(&skin, &asset.mesh.vertices)
@@ -46,12 +52,56 @@ impl SkinnedMesh {
             node,
             worlds: vec![Mat4::IDENTITY; joints.len()],
             joints,
+            skin,
             deformer,
         }))
     }
 
-    /// Deform from current world matrices. Returns false (and keeps the
-    /// previous vertices) when a bone or the mesh has no valid matrix.
+    fn file(root: &Path, path: &str, files: &mut SkinFiles) -> Result<Arc<ModelSkin>> {
+        let file = || axiom_assets::resolve_file(root, Path::new(path));
+        files.get(
+            root,
+            path,
+            || Ok(vec![file()?]),
+            || {
+                ModelSkin::load(&file()?)
+                    .map(Arc::new)
+                    .map_err(|error| Error(format!("{path}: {}", error.0)))
+            },
+        )
+    }
+
+    /// Look the bones up again after the hierarchy changed. False when this
+    /// mesh cannot be kept: another skin file, or the bones are gone.
+    pub fn rebind(
+        &mut self,
+        root: &Path,
+        nodes: &[SkinNode<'_>],
+        asset: &Asset,
+        files: &mut SkinFiles,
+    ) -> bool {
+        let same = asset.material.skin.as_ref().is_some_and(|path| {
+            Self::file(root, path, files).is_ok_and(|skin| Arc::ptr_eq(&skin, &self.skin))
+        });
+        if !same {
+            return false;
+        }
+        let Some(joints) = resolve_joints(nodes, self.node, &self.skin.joints) else {
+            return false;
+        };
+        self.joints = joints;
+        true
+    }
+
+    /// The mesh was uploaded anew: the next `deform` gives its vertices
+    /// even when no bone moved.
+    pub fn reset(&mut self) {
+        self.deformer.reset();
+    }
+
+    /// Deform from current world matrices. Returns whether the vertices
+    /// changed: not when nothing moved since the last time, nor when a bone
+    /// or the mesh has no valid matrix.
     pub fn deform(&mut self, world: impl Fn(u32) -> Option<Mat4>) -> bool {
         let Some(mesh) = world(self.node) else {
             return false;

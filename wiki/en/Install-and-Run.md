@@ -41,4 +41,4 @@ The editor starts in Russian. To change it: **Файл › Настройки �
 | A tab names a plugin that is missing | Build the plugins with the first command |
 | The plugin is built, but the editor has the old one | **File › Settings › Plugins › Reload Changed** |
 | `can't find crate for std` while building plugins | Run `rustup target add wasm32-unknown-unknown` |
-| The game stopped by itself | An error in a script: the file and line are in the **Console** tab |
+| A part of the game stopped working | An error in a script: the file and line are in the **Console** tab |

@@ -37,7 +37,7 @@ Plays the clips of a model without an Animator (like Animation in Unity). The ma
 
 No clips. Add .aanim files from the model's folder (importing glTF creates them).
 
-Clips move child objects by name (Armature/Hips/…). ▶ shows a clip in the Scene window; the game plays the “Start” clip. In a script: ctx.play_animation = "Run"; ctx.stop_animation = true.
+Clips move child objects by name (Armature/Hips/…). ▶ shows a clip in the Scene window; the game plays the “Start” clip. In a script: ctx.play_animation("Run", 0.2) goes over to a clip in 0.2 s; ctx.stop_animation = true.
 
 | Field | What it is | At first |
 | --- | --- | --- |

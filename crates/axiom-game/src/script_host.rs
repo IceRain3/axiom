@@ -106,6 +106,10 @@ pub(crate) struct Host {
     pub requests: Vec<HostRequest>,
     /// Script calls inside script calls now.
     pub depth: usize,
+    /// The script the error on its way up started in.
+    pub failed: Option<usize>,
+    /// A script that fails is switched off and the game goes on.
+    pub forgiving: bool,
     pub log: LogSink,
 }
 
@@ -1027,9 +1031,27 @@ impl Host {
         Ok(())
     }
 
+    fn animate(&mut self, node: u32, action: crate::animators::AnimationAction) {
+        let request = crate::animators::AnimationRequest { node, action };
+        self.stage.animators.apply(&request);
+        self.stage.refresh_animated();
+    }
+
+    /// `ctx.play_animation("Run", 0.2)`: over to a clip within some seconds.
+    pub fn cross_fade(&mut self, index: usize, clip: &str, seconds: &Dynamic) -> Outcome<()> {
+        use crate::animators::{AnimationAction, MAX_ANIMATION_FADE};
+        let fade = number(seconds).filter(|fade| (0.0..=MAX_ANIMATION_FADE).contains(fade));
+        let fade = want("play_animation", "a time of 0..10 seconds", seconds, fade)?;
+        self.animate(
+            self.node(index),
+            AnimationAction::CrossFade(clip.to_owned(), fade),
+        );
+        Ok(())
+    }
+
     /// `ctx.play_sound = true` and the like (`false` asks for nothing).
     pub fn request(&mut self, index: usize, key: &str, value: &Dynamic) -> Outcome<()> {
-        use crate::animators::{AnimationAction, AnimationRequest};
+        use crate::animators::AnimationAction;
         use crate::media::MediaRequest;
         let node = self.node(index);
         match key {
@@ -1052,11 +1074,7 @@ impl Host {
                     .filter(|name| name.chars().count() <= 128);
                 let name = want(key, "a clip name (text)", value, name)?;
                 if !name.is_empty() {
-                    self.stage.animators.apply(&AnimationRequest {
-                        node,
-                        action: AnimationAction::Play(name),
-                    });
-                    self.stage.refresh_animated();
+                    self.animate(node, AnimationAction::Play(name));
                 }
                 return Ok(());
             }
@@ -1079,12 +1097,7 @@ impl Host {
             "stop_timeline" => media(MediaRequest::StopTimeline),
             "play_particles" => self.particle(node, ParticleAction::Play),
             "stop_particles" => self.particle(node, ParticleAction::Stop),
-            "stop_animation" => {
-                self.stage.animators.apply(&AnimationRequest {
-                    node,
-                    action: AnimationAction::Stop,
-                });
-            }
+            "stop_animation" => self.animate(node, AnimationAction::Stop),
             _ => {
                 if self.sounds.len() >= MAX_SOUND_REQUESTS {
                     self.sounds.pop_front();

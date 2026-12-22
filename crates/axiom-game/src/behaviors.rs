@@ -106,6 +106,8 @@ pub enum LogKind {
     Info,
     Warning,
     Error,
+    /// A failure that switched the script off for the rest of the game.
+    Fault,
 }
 
 /// A line a script wrote: `print`, `debug`, `warn` or `error`.
@@ -559,6 +561,8 @@ pub(crate) struct Instance {
     pub active: bool,
     started: bool,
     pub destroyed: bool,
+    /// Switched off by an error until its object starts again.
+    faulted: bool,
     authored_fields: Map,
     pub fields: Map,
     pub state: Map,
@@ -571,6 +575,7 @@ impl Instance {
         self.active = false;
         self.started = false;
         self.destroyed = false;
+        self.faulted = false;
         self.enabled = self.authored_enabled;
         self.fields = self.authored_fields.clone();
         self.state.clear();
@@ -692,6 +697,7 @@ impl Behaviors {
                 active: false,
                 started: false,
                 destroyed: false,
+                faulted: false,
                 authored_fields: fields.clone(),
                 fields,
                 state: Map::new(),
@@ -810,6 +816,7 @@ impl Behaviors {
             random: host.random,
             saves: std::mem::take(&mut host.saves),
             saves_changed: host.saves_changed,
+            forgiving: host.forgiving,
             ..Host::default()
         };
         for instance in &mut self.instances {
@@ -871,8 +878,15 @@ impl Behaviors {
         if result.is_err() {
             host.depth = 0;
             host.owed.clear();
+            host.failed = None;
         }
         result.map_err(|error| Error(error_text(&error)))
+    }
+
+    /// Whether a script that fails is switched off alone, its error going to
+    /// the log, instead of ending the tick with it.
+    pub(crate) fn set_forgiving(&mut self, forgiving: bool) {
+        lock(&self.cell).forgiving = forgiving;
     }
 
     /// This tick's contacts by object (a further collider's contacts
@@ -957,18 +971,55 @@ fn run_phases(engine: &Engine, cell: &Cell, events: &[ScriptCall], running: bool
                 {
                     break;
                 }
-                let _ = invoke(
-                    engine,
-                    cell,
-                    index,
-                    &function,
-                    value.into_iter().collect(),
-                    other,
-                )?;
+                let value = value.into_iter().collect();
+                if let Err(error) = invoke(engine, cell, index, &function, value, other) {
+                    fault(cell, index, error)?;
+                }
+                if lock(cell).scripts[index].faulted {
+                    break;
+                }
             }
         }
         finish_destroyed(engine, cell)?;
     }
+    Ok(())
+}
+
+/// A call of script `index` failed. In a forgiving game the script the error
+/// started in is switched off and the error logged; else it is returned.
+pub(crate) fn fault(cell: &Cell, index: usize, error: Box<rhai::EvalAltResult>) -> Outcome<()> {
+    let mut host = lock(cell);
+    if !host.forgiving {
+        return Err(error);
+    }
+    // One that is off already failed again when `index` called it: then the
+    // caller goes too, or the error would come back every tick.
+    let started = host.failed.take().unwrap_or(index);
+    let script = if host.scripts[started].faulted {
+        index
+    } else {
+        started
+    };
+    let instance = &mut host.scripts[script];
+    instance.faulted = true;
+    instance.enabled = false;
+    instance.active = false;
+    let place = format!("{} (node {}): ", instance.path, instance.node);
+    let path = instance.path.clone();
+    host.timers.retain(|timer| timer.script != script);
+    let text = error_text(&error);
+    let own = text.strip_prefix(&place);
+    let line = own.and_then(|text| {
+        let (_, after) = text.rsplit_once("(line ")?;
+        after
+            .split(|c: char| !c.is_ascii_digit())
+            .next()?
+            .parse()
+            .ok()
+    });
+    let before = host.log.set_current(&path);
+    host.log.push_as(LogKind::Fault, line, own.unwrap_or(&text));
+    host.log.set_current(&before);
     Ok(())
 }
 
@@ -989,7 +1040,7 @@ fn phase_calls(
     } = host;
     let script = &mut scripts[index];
     let mut calls: Vec<PhaseCall> = Vec::new();
-    if script.destroyed || stage.live(script.node).is_none() {
+    if script.destroyed || script.faulted || stage.live(script.node).is_none() {
         return calls;
     }
     let hooks = script.hooks;
@@ -1100,7 +1151,8 @@ fn run_timers(engine: &Engine, cell: &Cell) -> Outcome<()> {
     for timer in due {
         {
             let mut host = lock(cell);
-            if host.scripts[timer.script].destroyed {
+            let script = &host.scripts[timer.script];
+            if script.destroyed || script.faulted {
                 continue;
             }
             if let Some(every) = timer.every {
@@ -1116,7 +1168,13 @@ fn run_timers(engine: &Engine, cell: &Cell) -> Outcome<()> {
             None if timer.value.is_unit() => Vec::new(),
             None => vec![timer.value.clone()],
         };
-        let result = invoke(engine, cell, timer.script, &timer.function, value, None)?;
+        let result = match invoke(engine, cell, timer.script, &timer.function, value, None) {
+            Ok(result) => result,
+            Err(error) => {
+                fault(cell, timer.script, error)?;
+                continue;
+            }
+        };
         let (Some(step), Some(wait)) = (timer.step, number(&result)) else {
             continue;
         };
@@ -1233,30 +1291,37 @@ pub(crate) fn invoke(
             function,
             arguments,
         )
-        .map_err(|error| {
+        .and_then(|result| {
+            lock(cell).flush(script, &ctx.take_locals())?;
+            Ok(result)
+        });
+    let (owed, result) = {
+        let mut host = lock(cell);
+        host.depth = host.depth.saturating_sub(1);
+        let result = result.map_err(|error| {
             let text = error_text(&error);
             // A failure inside a called script already says where it was.
-            if text.contains(".rhai (node ") {
+            if host.failed.is_some() && text.contains(".rhai (node ") {
                 text.into()
             } else {
+                host.failed = Some(script);
                 format!("{path} (node {node}): {text}").into()
             }
         });
-    let owed = {
-        let mut host = lock(cell);
-        host.depth = host.depth.saturating_sub(1);
-        let owed = std::mem::take(&mut host.owed);
         if result.is_ok() {
-            if let Err(error) = host.flush(script, &ctx.take_locals()) {
-                return fail(format!("{path} (node {node}): {}", error_text(&error)));
-            }
+            // What it caught is not a failure.
+            host.failed = None;
         }
-        owed
+        (std::mem::take(&mut host.owed), result)
     };
-    if result.is_ok() {
+    // Objects it switched go through theirs, also when it failed after.
+    let failed = lock(cell).failed.take();
+    if result.is_ok() || lock(cell).forgiving {
         crate::script_api::run_owed(engine, cell, owed)?;
     }
-    lock(cell).log.set_current(&previous);
+    let mut host = lock(cell);
+    host.failed = host.failed.or(failed);
+    host.log.set_current(&previous);
     result
 }
 

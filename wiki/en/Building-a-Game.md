@@ -21,6 +21,16 @@ Send the whole folder. The other computer needs no editor, plugins or Rust.
 4. It compiles `axiom-player`, a small program that can only play.
 5. It runs the finished game with the `--verify` key. Only then does the build count as done.
 
+## Checking without a build
+
+This command plays every scene without a window and prints the errors of scripts:
+
+```
+cargo run -p axiom-cli --features project --release -- project check D:/Games/MyGame --seconds 10
+```
+
+One scene can be named after the folder: `Villa`. Without `--seconds` 5 seconds of the game pass, in less time than that. Nobody is at the controls: what happens on a button or a key is not seen by this check.
+
 ## Good to know
 
 - The computer that builds needs the engine's sources and Rust.

@@ -61,7 +61,7 @@ A request can be a function, `other.play_sound()`, or a property, `ctx.play_soun
 | `ctx.play_sound`, `ctx.stop_sound` | the Audio Source |
 | `play_one_shot()`, `play_one_shot(volume)` | the same sound once more, over the one playing |
 | `ctx.play_particles`, `ctx.stop_particles`, `ctx.emit_particles` | particles; the last takes how many, up to 2000 |
-| `ctx.play_animation`, `ctx.stop_animation` | an Animator's clip: `play_animation("Run")` |
+| `ctx.play_animation`, `ctx.stop_animation` | an Animator's clip: `play_animation("Run")`; smoothly, within 0.2 seconds: `play_animation("Run", 0.2)` |
 | `ctx.play_video`, `ctx.pause_video`, `ctx.stop_video` | the Video Player |
 | `ctx.play_timeline`, `ctx.pause_timeline`, `ctx.stop_timeline` | the timeline |
 

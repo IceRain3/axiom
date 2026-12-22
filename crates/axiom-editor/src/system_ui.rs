@@ -4,7 +4,8 @@ use crate::object_catalog::ObjectCatalog;
 use crate::plugins::PluginSettings;
 use crate::preferences::Preferences;
 use crate::shell::{
-    PreparedDeletion, ProjectSession, UiDriver, PROJECT_ROLE, UI_REQUIREMENTS, UI_REVISION, UI_ROLE,
+    PreparedDeletion, ProjectSession, UiDriver, WindowRequest, PROJECT_ROLE, UI_REQUIREMENTS,
+    UI_REVISION, UI_ROLE,
 };
 use crate::system_builder::BUILDER_ROLE;
 use crate::system_scene::{
@@ -644,9 +645,19 @@ impl Menu {
         panels: &mut Panels,
         command: PlayCommand,
     ) {
-        let Some(view) = canvas.view.as_deref_mut() else {
-            return;
-        };
+        if let Some(view) = canvas.view.as_deref_mut() {
+            // A failure is in the status bar and the console.
+            let _ = self.play_in(view, session, panels, command);
+        }
+    }
+
+    fn play_in(
+        &mut self,
+        view: &mut dyn SceneView,
+        session: &mut ProjectSession,
+        panels: &mut Panels,
+        command: PlayCommand,
+    ) -> Result<()> {
         let was = view.play_state();
         if let Err(error) = view.play(session, command) {
             self.status = format!("Ошибка запуска игры: {error}");
@@ -658,7 +669,7 @@ impl Menu {
                 None,
             );
             panels.workspace.focus(EditorTab::Console);
-            return;
+            return Err(error);
         }
         match (was, view.play_state()) {
             (PlayState::Stopped, PlayState::Playing) => {
@@ -671,6 +682,7 @@ impl Menu {
             }
             _ => {}
         }
+        Ok(())
     }
 
     /// Ctrl+S, Ctrl+Shift+S, Ctrl+O and Ctrl+P (play), Ctrl+Shift+P
@@ -1729,6 +1741,59 @@ impl Desktop<'_> {
         }
     }
 
+    /// Run a request of the control channel.
+    fn answer(&mut self, request: crate::control::Request) -> serde_json::Value {
+        let (reply, asked) = crate::control::dispatch_to_window(self.app.engine_mut(), request);
+        match asked {
+            Some(asked) => crate::control::reply_with(&reply, self.window_request(asked)),
+            None => reply,
+        }
+    }
+
+    /// Do what a command of the control channel asked of the window.
+    fn window_request(&mut self, request: WindowRequest) -> Result<serde_json::Value> {
+        let command = match request {
+            WindowRequest::NewProject(path) => return self.control_new_project(path),
+            WindowRequest::Play => PlayCommand::Play,
+            WindowRequest::Stop => PlayCommand::Stop,
+        };
+        let session = self
+            .app
+            .engine_mut()
+            .services_mut()
+            .get_mut::<ProjectSession>();
+        let (Some(view), Some(session)) = (&mut self.scene, session) else {
+            return Err(Error("the Scene window is not ready".into()));
+        };
+        let playing = view.play_state() != PlayState::Stopped;
+        // Play on a running game would stop it, as the button does.
+        if playing != (command == PlayCommand::Play) {
+            self.ui
+                .play_in(view.as_mut(), session, &mut self.panels, command)?;
+        }
+        Ok(serde_json::json!({ "playing": command == PlayCommand::Play }))
+    }
+
+    fn control_new_project(&mut self, path: PathBuf) -> Result<serde_json::Value> {
+        if self.dialog.is_some() {
+            return Err(Error("a system dialog is open in the editor".into()));
+        }
+        self.finish_project(FileMode::NewProject, path);
+        if let Some(error) = self.ui.failure.take() {
+            return Err(Error(error));
+        }
+        let session = self.app.engine().services().get::<ProjectSession>();
+        // Without Windows' prefix of canonical paths.
+        let plain = |path: &Path| {
+            let path = path.to_string_lossy();
+            path.strip_prefix(r"\\?\").unwrap_or(&path).to_owned()
+        };
+        Ok(serde_json::json!({
+            "root": session.map(|session| plain(session.root())),
+            "scene": session.and_then(ProjectSession::path).map(plain),
+        }))
+    }
+
     /// The main window's GPU device, shared by all other windows.
     fn gpu(&self) -> Option<GpuContext> {
         self.main_window
@@ -2237,10 +2302,11 @@ impl ApplicationHandler<UiEvent> for Desktop<'_> {
         }
         match event {
             UiEvent::Control => {
-                if let Some(control) = &self.control {
-                    if control.service(self.app.engine_mut()) {
+                if let Some(control) = self.control.take() {
+                    if control.service(|request| self.answer(request)) {
                         self.redraw_authoring();
                     }
+                    self.control = Some(control);
                 }
             }
             UiEvent::ProjectDialog(mode) => self.project_dialog(event_loop, mode),

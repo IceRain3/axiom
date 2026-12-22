@@ -1873,7 +1873,67 @@ fn register_console(context: &mut PluginContext) -> Result<()> {
             session_mut(services)?.save()?;
             Ok(Value::Null)
         },
+    )?;
+    register_window(context)
+}
+
+/// Commands the editor's window carries out after the handler: its reply
+/// tells how it went.
+fn register_window(context: &mut PluginContext) -> Result<()> {
+    use crate::shell::WindowRequest;
+    let empty = json!({"type":"object","additionalProperties":false});
+    let state = json!({"type":"object","properties":{"playing":{"type":"boolean"}}});
+    context.command(
+        "play",
+        "Start the game in the Game tab (the ▶ button); a game that runs goes on. Returns {playing} or the error that kept it from starting. Errors of scripts appear in console. Control channel only.",
+        empty.clone(),
+        state.clone(),
+        |services, _| {
+            session_mut(services)?.ask_window(WindowRequest::Play)?;
+            Ok(Value::Null)
+        },
+    )?;
+    context.command(
+        "stop",
+        "Stop the game; its changes to the scene are undone, as with the ▶ button. Returns {playing}. Control channel only.",
+        empty,
+        state,
+        |services, _| {
+            session_mut(services)?.ask_window(WindowRequest::Stop)?;
+            Ok(Value::Null)
+        },
+    )?;
+    context.command(
+        "new_project",
+        "Create a project in a folder (File › New Project) and open it: path is absolute, the folder is missing or empty. Fails when the open scene has unsaved changes, unless discard_changes is true. Returns {root, scene}. Control channel only.",
+        json!({"type":"object","properties":{"path":{"type":"string"},"discard_changes":{"type":"boolean"}},"required":["path"],"additionalProperties":false}),
+        json!({"type":"object","properties":{"root":{"type":"string"},"scene":{"type":"string"}}}),
+        |services, input| {
+            let NewProject {
+                path,
+                discard_changes,
+            } = parse(input)?;
+            if !path.is_absolute() {
+                return Err(Error(format!("{} is not an absolute path", path.display())));
+            }
+            let session = session_mut(services)?;
+            if session.is_dirty() && !discard_changes {
+                return Err(Error(
+                    "the open scene has unsaved changes: save it or pass discard_changes".into(),
+                ));
+            }
+            session.ask_window(WindowRequest::NewProject(path))?;
+            Ok(Value::Null)
+        },
     )
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NewProject {
+    path: std::path::PathBuf,
+    #[serde(default)]
+    discard_changes: bool,
 }
 
 fn register_files(context: &mut PluginContext) -> Result<()> {
@@ -2505,7 +2565,7 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
     )?;
     context.command(
         "add_animator",
-        "Add an Animator to an object (undoable), with the .aanim clips of the model under it. Imported glTF models get one on their root automatically. Scripts on the object (or a child) switch clips with ctx.play_animation = \"Name\" and stop with ctx.stop_animation = true.",
+        "Add an Animator to an object (undoable), with the .aanim clips of the model under it. Imported glTF models get one on their root automatically. Scripts on the object (or a child) switch clips with ctx.play_animation = \"Name\" or, over some seconds, ctx.play_animation(\"Name\", 0.2), and stop with ctx.stop_animation = true.",
         json!({"type":"object","properties":{"id":{"type":"integer"}},"required":["id"],"additionalProperties":false}),
         json!({"type":"null"}),
         |services, input| {

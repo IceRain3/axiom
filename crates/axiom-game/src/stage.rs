@@ -920,6 +920,38 @@ impl Stage {
         body.position = (position + q * offset).to_array();
     }
 
+    /// The body of an object that navigation places: at the collider's
+    /// centre, turned with the object and still.
+    pub fn drive_body(&mut self, index: usize, world: Mat4) {
+        self.sync_body(index, world);
+        let object = &self.objects[index];
+        let (_, turn, position) = world.to_scale_rotation_translation();
+        // Shapes that do not turn (spheres) still go round with their centre.
+        let centre =
+            position + (turn * object.body_rotation.inverse()).normalize() * object.body_offset;
+        let entity = object.entity;
+        if let Ok(column) = self
+            .world
+            .components_mut()
+            .column_mut::<Body3d>(BODY_COMPONENT)
+        {
+            if let Some(body) = column.get_mut(entity) {
+                body.position = centre.to_array();
+                body.velocity = [0.0; 3];
+                if let Some(angular) = &mut body.angular {
+                    angular.velocity = [0.0; 3];
+                }
+            }
+        }
+    }
+
+    /// Whether a NavMesh Agent places the object now.
+    fn walks(&self, node: u32) -> bool {
+        self.navigation
+            .as_ref()
+            .is_some_and(|navigation| navigation.agent_matrix(node).is_some())
+    }
+
     /// Static bodies under a moving parent are carried with it (like a
     /// kinematic child collider); dynamic bodies simulate on their own.
     pub fn carry_static_children(&mut self) -> Result<()> {
@@ -937,7 +969,9 @@ impl Stage {
             .objects
             .iter()
             .enumerate()
-            .filter(|(_, object)| !self.self_driven.contains(&object.entity))
+            .filter(|(_, object)| {
+                !self.self_driven.contains(&object.entity) && !self.walks(object.node)
+            })
             .filter_map(|(index, object)| {
                 let parent = object.parent?;
                 let body = bodies.get(object.entity)?;

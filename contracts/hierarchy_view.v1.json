@@ -1,7 +1,7 @@
 {
   "role": "hierarchy_view",
   "revision": 1,
-  "description": "Editor Hierarchy tab. ui_panel receives {panel: \"hierarchy\", context: <project_session.nodes result or null>} and returns a UI tree; ui_event applies actions, normally through project_session.* commands. An active provider replaces the built-in native hierarchy.",
+  "description": "Editor Hierarchy tab. ui_panel receives {panel: \"hierarchy\", context: <project_session.nodes result or null>} (without revision, and nodes without their null and false fields) and returns a UI tree; ui_event applies actions, normally through project_session.* commands. An active provider replaces the built-in native hierarchy.",
   "commands": [
     { "name": "ui_panel", "access": "read" },
     { "name": "ui_event", "access": "write" }

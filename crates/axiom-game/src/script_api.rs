@@ -134,7 +134,9 @@ pub(crate) fn run_owed(
     calls: Vec<(usize, &'static str)>,
 ) -> Outcome<()> {
     for (script, function) in calls {
-        let _ = invoke(engine, cell, script, function, Vec::new(), None)?;
+        if let Err(error) = invoke(engine, cell, script, function, Vec::new(), None) {
+            crate::behaviors::fault(cell, script, error)?;
+        }
     }
     Ok(())
 }
@@ -416,6 +418,15 @@ fn object_methods<T: Target>(engine: &mut Engine, cell: &Cell) {
             host.request(at, key, &value)
         });
     }
+    method!(
+        engine,
+        cell,
+        T,
+        "play_animation",
+        |host, at, clip: ImmutableString, seconds: Dynamic| -> Outcome<()> {
+            host.cross_fade(at, &clip, &seconds)
+        }
+    );
     let one_shot = |host: &mut Host, node: INT, volume: f32| {
         if host.one_shots.len() < 64 {
             host.one_shots.push_back(OneShot {

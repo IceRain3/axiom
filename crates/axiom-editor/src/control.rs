@@ -5,6 +5,7 @@
 //! (project commands, WASM tools, `wasm.*`). stdout carries only replies;
 //! diagnostics go to stderr. It is a trusted local channel, not a network
 //! service.
+use crate::shell::{ProjectSession, WindowRequest};
 use axiom_core::{Engine, Error, Result};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -16,7 +17,7 @@ pub(crate) const FLAG: &str = "--control-stdio";
 
 #[derive(Deserialize)]
 #[serde(tag = "method", rename_all = "snake_case", deny_unknown_fields)]
-enum Request {
+pub(crate) enum Request {
     Inspect {
         id: Value,
     },
@@ -65,6 +66,32 @@ fn dispatch(engine: &mut Engine, request: Request) -> Value {
         Request::Observe { id, command, input } => (id, engine.observe(&command, input)),
         Request::Call { id, command, input } => (id, engine.invoke(&command, input)),
     };
+    match result {
+        Ok(value) => json!({"id": id, "result": value}),
+        Err(e) => error(id, e),
+    }
+}
+
+/// Like [`dispatch`], with what the command asks of the editor's window: its
+/// result then replaces the reply ([`reply_with`]).
+pub(crate) fn dispatch_to_window(
+    engine: &mut Engine,
+    request: Request,
+) -> (Value, Option<WindowRequest>) {
+    if let Some(session) = engine.services_mut().get_mut::<ProjectSession>() {
+        session.receive_window_request();
+    }
+    let reply = dispatch(engine, request);
+    let asked = engine
+        .services_mut()
+        .get_mut::<ProjectSession>()
+        .and_then(ProjectSession::take_window_request);
+    (reply, asked)
+}
+
+/// The reply to the same request with another result.
+pub(crate) fn reply_with(reply: &Value, result: Result<Value>) -> Value {
+    let id = reply["id"].clone();
     match result {
         Ok(value) => json!({"id": id, "result": value}),
         Err(e) => error(id, e),
@@ -145,11 +172,12 @@ impl Control {
         Ok(Self { incoming })
     }
 
-    /// Answer pending requests; true if any ran (the UI should redraw).
-    pub(crate) fn service(&self, engine: &mut Engine) -> bool {
+    /// Answer pending requests with `answer`; true if any ran (the UI
+    /// should redraw).
+    pub(crate) fn service(&self, mut answer: impl FnMut(Request) -> Value) -> bool {
         let mut ran = false;
         while let Ok(envelope) = self.incoming.try_recv() {
-            let _ = envelope.reply.send(dispatch(engine, envelope.request));
+            let _ = envelope.reply.send(answer(envelope.request));
             ran = true;
         }
         ran
@@ -205,6 +233,50 @@ mod tests {
             .contains("write access"));
         assert_eq!(replies[3]["result"], "pong");
         assert_eq!(replies[4]["result"]["access"], "read");
+    }
+
+    #[test]
+    fn only_the_control_channel_reaches_the_window() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/orb-run");
+        let mut app =
+            crate::shell::build_with_wasm_plugins(&root, Vec::new(), Vec::new(), None, None)
+                .unwrap();
+        let engine = app.engine_mut();
+        let ask = |engine: &mut Engine, command: &str, input: Value| {
+            let request = Request::Call {
+                id: json!(7),
+                command: format!("project_session.{command}"),
+                input,
+            };
+            dispatch_to_window(engine, request)
+        };
+        let (reply, asked) = ask(engine, "play", json!({}));
+        assert_eq!(asked, Some(WindowRequest::Play));
+        let done = reply_with(&reply, Ok(json!({"playing": true})));
+        assert_eq!(done, json!({"id": 7, "result": {"playing": true}}));
+        let failed = reply_with(&reply, Err(Error("no camera".into())));
+        assert_eq!(failed["error"]["message"], "no camera");
+        assert_eq!(ask(engine, "stop", json!({})).1, Some(WindowRequest::Stop));
+        // An ordinary command asks for nothing.
+        assert_eq!(ask(engine, "undo", json!({})).1, None);
+        // Plugins and the built-in agent call commands without the window.
+        let refused = engine.invoke("project_session.play", json!({}));
+        assert!(refused.unwrap_err().0.contains("--control-stdio"));
+        // A new project: an absolute path, and no unsaved changes lost.
+        let (reply, asked) = ask(engine, "new_project", json!({"path": "Game"}));
+        assert!(asked.is_none() && reply["error"].is_object());
+        let folder = std::env::temp_dir().join("axiom-control-project");
+        let input = json!({"path": folder});
+        let wanted = Some(WindowRequest::NewProject(folder));
+        assert_eq!(ask(engine, "new_project", input.clone()).1, wanted);
+        engine
+            .invoke("project_session.add_object", json!({"type": "empty"}))
+            .unwrap();
+        let (reply, asked) = ask(engine, "new_project", input.clone());
+        assert!(asked.is_none() && reply["error"].is_object());
+        let mut input = input;
+        input["discard_changes"] = json!(true);
+        assert_eq!(ask(engine, "new_project", input).1, wanted);
     }
 
     #[test]

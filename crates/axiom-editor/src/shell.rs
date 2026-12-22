@@ -42,6 +42,22 @@ pub struct BuildOutcome {
     pub launched: bool,
 }
 
+/// What the control channel can ask of the editor's window.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum WindowRequest {
+    Play,
+    Stop,
+    NewProject(PathBuf),
+}
+
+#[derive(Debug, Default, PartialEq)]
+enum WindowDesk {
+    #[default]
+    Closed,
+    Open,
+    Asked(WindowRequest),
+}
+
 pub struct ProjectSession {
     project: Project,
     root: PathBuf,
@@ -59,6 +75,8 @@ pub struct ProjectSession {
     saved_revision: u64,
     /// Scene file the user asked to open (Project browser), absolute.
     open_request: Option<PathBuf>,
+    /// What a command of the control channel asks of the editor's window.
+    window: WindowDesk,
     /// Resource the user asked to delete, relative to the asset root.
     file_delete_request: Option<String>,
     /// Cached resource listing for `project_session.files`.
@@ -97,8 +115,8 @@ pub struct ProjectSession {
     settings_cache: std::sync::Mutex<Option<CachedSettings>>,
     /// Whether an asset manifest names a skin, by path.
     skin_cache: std::sync::Mutex<std::collections::HashMap<String, bool>>,
-    /// The baked navigation floors for a project revision.
-    nav_cache: std::sync::Mutex<Option<(u64, std::sync::Arc<axiom_project::NavMesh>)>>,
+    /// The baked navigation floors.
+    nav_floors: std::sync::Mutex<crate::nav_floors::NavFloors>,
     /// The Scene view's tile brush (Tilemap painting).
     tile_brush: Option<TileBrush>,
     /// Starred and recent scripts of Add Component › Скрипты.
@@ -326,6 +344,7 @@ impl ProjectSession {
             delete_request: None,
             saved_revision: 0,
             open_request: None,
+            window: Default::default(),
             file_delete_request: None,
             files: Default::default(),
             history: History::default(),
@@ -342,7 +361,7 @@ impl ProjectSession {
             animator_preview: None,
             settings_cache: Default::default(),
             skin_cache: Default::default(),
-            nav_cache: Default::default(),
+            nav_floors: Default::default(),
             tile_brush: None,
             script_menu: Default::default(),
             particle_restarts: 0,
@@ -1166,46 +1185,10 @@ impl ProjectSession {
     /// The floors agents walk on, baked for the current revision (None
     /// without navigation components).
     pub fn nav_mesh(&self) -> Option<std::sync::Arc<axiom_project::NavMesh>> {
-        if self.project.navigation.is_empty() {
-            return None;
-        }
-        let mut cache = self.nav_cache.lock().ok()?;
-        if let Some((revision, mesh)) = cache.as_ref() {
-            if *revision == self.revision {
-                return Some(mesh.clone());
-            }
-        }
-        let bounds = self.project.clone();
-        let mut store = axiom_assets::AssetStore::default();
-        let mut boxes = std::collections::BTreeMap::new();
-        for node in &bounds.scene.nodes {
-            let Some(path) = &node.asset else { continue };
-            if boxes.contains_key(path) {
-                continue;
-            }
-            let Ok(loaded) = store.load(&self.root, Path::new(path)) else {
-                continue;
-            };
-            let Ok(asset) = store.get(loaded) else {
-                continue;
-            };
-            let mut min = glam::Vec3::splat(f32::INFINITY);
-            let mut max = glam::Vec3::splat(f32::NEG_INFINITY);
-            for vertex in &asset.mesh.vertices {
-                min = min.min(glam::Vec3::from_array(vertex.position));
-                max = max.max(glam::Vec3::from_array(vertex.position));
-            }
-            if min.is_finite() && max.is_finite() {
-                boxes.insert(path.clone(), (min, max));
-            }
-        }
-        let mesh = std::sync::Arc::new(
-            self.project
-                .nav_mesh_in(&self.root, |path| boxes.get(path).copied())
-                .ok()?,
-        );
-        *cache = Some((self.revision, mesh.clone()));
-        Some(mesh)
+        self.nav_floors
+            .lock()
+            .ok()?
+            .mesh(&self.root, &self.project, self.revision)
     }
 
     /// Replace a Player Input's or the Player Input Manager's settings.
@@ -2028,6 +2011,32 @@ impl ProjectSession {
         Ok(())
     }
 
+    /// Let the next command ask the window for something
+    /// ([`Self::ask_window`]). The control channel does so for each request
+    /// and then takes what was asked.
+    pub(crate) fn receive_window_request(&mut self) {
+        self.window = WindowDesk::Open;
+    }
+
+    pub(crate) fn take_window_request(&mut self) -> Option<WindowRequest> {
+        match std::mem::take(&mut self.window) {
+            WindowDesk::Asked(request) => Some(request),
+            _ => None,
+        }
+    }
+
+    /// Ask the editor's window for something only it can do. Refused for
+    /// callers other than the control channel (plugins, the agent).
+    pub(crate) fn ask_window(&mut self, request: WindowRequest) -> Result<()> {
+        if self.window != WindowDesk::Open {
+            return Err(Error(
+                "only the editor's control channel (--control-stdio) can do this".into(),
+            ));
+        }
+        self.window = WindowDesk::Asked(request);
+        Ok(())
+    }
+
     pub fn take_open_request(&mut self) -> Option<PathBuf> {
         self.open_request.take()
     }
@@ -2414,7 +2423,8 @@ impl ProjectSession {
             }
             _ => {}
         }
-        candidate.validate_assets(&self.root)?;
+        // It names no file of the project, so none has to be read.
+        candidate.validated_scene()?;
         self.publish(candidate, true)?;
         self.selection = vec![id];
         self.selected_file = None;
@@ -2953,6 +2963,7 @@ impl ProjectSession {
             delete_request: None,
             saved_revision: revision,
             open_request: None,
+            window: Default::default(),
             file_delete_request: None,
             files: Default::default(),
             history: History::default(),
@@ -2968,7 +2979,7 @@ impl ProjectSession {
             animator_preview: None,
             settings_cache: Default::default(),
             skin_cache: Default::default(),
-            nav_cache: Default::default(),
+            nav_floors: Default::default(),
             tile_brush: None,
             script_menu: std::mem::take(&mut self.script_menu),
             particle_restarts: self.particle_restarts,

@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 pub mod builtin;
+pub mod cache;
 pub mod catalog;
 mod import;
 pub mod surfaces;

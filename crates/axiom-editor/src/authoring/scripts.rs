@@ -37,8 +37,6 @@ pub(crate) fn add_reason(session: &ProjectSession, id: u32) -> Option<&'static s
         Some("The object holds the most scripts it can.")
     } else if project.has_legacy_gameplay() {
         Some("Convert legacy Game Rules first.")
-    } else if project.cameras.components.contains_key(&id) {
-        Some("Scripts cannot be attached to cameras yet.")
     } else {
         None
     }
@@ -205,6 +203,37 @@ mod tests {
         session.set_script(id, None).unwrap();
         assert!(session.project().scripts_of(id).is_empty());
         assert!(add_reason(&session, id).is_none());
+    }
+
+    #[test]
+    fn a_script_on_the_camera_moves_what_play_shows() {
+        let root = std::env::temp_dir().join(format!("axiom-eye-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("Scripts")).unwrap();
+        std::fs::write(
+            root.join("Scripts/Orbit.rhai"),
+            "fn update(ctx) { ctx.x += 6.0 * ctx.dt; ctx.fov = 40.0; }",
+        )
+        .unwrap();
+        let mut session = ProjectSession::new(&root).unwrap();
+        let request = crate::object_catalog::AddRequest {
+            parent: None,
+            generation: session.document_generation(),
+        };
+        let eye = session
+            .add_object(request, crate::object_catalog::ObjectType::Camera)
+            .unwrap();
+        attach(&mut session, eye, "Scripts/Orbit.rhai".into()).unwrap();
+        let mut runtime = session.project().start_portable_game(&root).unwrap();
+        let before = runtime.game().node_position(eye).unwrap()[0];
+        for _ in 0..60 {
+            runtime.advance(1.0 / 60.0).unwrap();
+        }
+        let game = runtime.game();
+        let after = game.node_position(eye).unwrap()[0];
+        assert!((after - before - 6.0).abs() < 0.3, "{before} → {after}");
+        assert_eq!(game.look(eye).unwrap().camera.unwrap().fov, 40.0);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
