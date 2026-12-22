@@ -1037,6 +1037,26 @@ pub struct MenuItem {
     /// as its value (Unity's New Script).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt: Option<String>,
+    /// Place on its component menu page: lower first, then by section and
+    /// name.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub order: u32,
+    /// Where the item comes from: shown on hover and, in search results,
+    /// at the right of the item.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub hint: String,
+    /// A star at the right of the item: whether it is lit and the action
+    /// of clicking it, whose value is the new state. The menu stays open.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub star: Option<(bool, String)>,
+    /// A setting of the menu itself: choosing it keeps the menu open, and
+    /// search does not list it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub option: bool,
+}
+
+fn is_zero(value: &u32) -> bool {
+    *value == 0
 }
 
 impl MenuItem {
@@ -1051,6 +1071,10 @@ impl MenuItem {
             note: String::new(),
             disabled: false,
             prompt: None,
+            order: 0,
+            hint: String::new(),
+            star: None,
+            option: false,
         }
     }
 
@@ -1076,6 +1100,30 @@ impl MenuItem {
     /// with it as the value.
     pub fn prompt(mut self, text: &str) -> Self {
         self.prompt = Some(text.into());
+        self
+    }
+
+    /// Place on its component menu page (lower first).
+    pub fn order(mut self, order: u32) -> Self {
+        self.order = order;
+        self
+    }
+
+    /// Where the item comes from (hover text, search results).
+    pub fn hint(mut self, hint: impl Into<String>) -> Self {
+        self.hint = hint.into();
+        self
+    }
+
+    /// A star toggled by `action` (value: the new state).
+    pub fn star(mut self, lit: bool, action: impl Into<String>) -> Self {
+        self.star = Some((lit, action.into()));
+        self
+    }
+
+    /// A setting of the menu itself, which stays open.
+    pub fn option(mut self) -> Self {
+        self.option = true;
         self
     }
 

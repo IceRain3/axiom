@@ -83,8 +83,9 @@ fn selection_of(session: &ProjectSession, id: u32) -> Vec<u32> {
     }
 }
 
-/// The project's scripts for Add Component › Скрипты: path, folder and
-/// how many objects use each (at most 500).
+/// The project's scripts for Add Component › Скрипты: path, how many
+/// objects use each, whether it is starred and its place among the last
+/// ones added (at most 500).
 fn script_files(session: &ProjectSession) -> Vec<Value> {
     let project = session.project();
     let mut users: std::collections::BTreeMap<&str, usize> = Default::default();
@@ -100,6 +101,8 @@ fn script_files(session: &ProjectSession) -> Vec<Value> {
     {
         *listing = Some(scan(session.root()));
     }
+    let menu = session.script_menu();
+    let (recent, favorites) = (menu.recent(session.root()), menu.favorites(session.root()));
     listing
         .as_ref()
         .map(|listing| {
@@ -110,7 +113,14 @@ fn script_files(session: &ProjectSession) -> Vec<Value> {
                 .filter_map(|entry| entry["path"].as_str())
                 .filter(|path| path.ends_with(".rhai"))
                 .take(500)
-                .map(|path| json!({"path": path, "users": users.get(path).copied().unwrap_or(0)}))
+                .map(|path| {
+                    json!({
+                        "path": path,
+                        "users": users.get(path).copied().unwrap_or(0),
+                        "favorite": favorites.iter().any(|known| known == path),
+                        "recent": recent.iter().position(|known| known == path),
+                    })
+                })
                 .collect()
         })
         .unwrap_or_default()
@@ -152,6 +162,7 @@ pub fn object(session: &ProjectSession, id: u32) -> Result<Value> {
         "script": project.scripts_of(id).first().map(|script| &script.path),
         "script_count": project.scripts_of(id).len(),
         "script_files": script_files(session),
+        "script_sort": session.script_menu().sort(session.root()),
         "script_add_blocked": crate::authoring::scripts::add_reason(session, id),
         "material": material.map(|name| json!({
             "name": name,
@@ -1660,6 +1671,19 @@ struct EditMaterial {
 struct CreateScript {
     id: u32,
     name: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ScriptFavorite {
+    path: String,
+    favorite: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ScriptSort {
+    sort: crate::authoring::script_menu::Sort,
 }
 
 #[derive(Deserialize)]
@@ -3631,6 +3655,28 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
         |services, input| {
             let AttachScript { id, path } = parse(input)?;
             crate::authoring::scripts::attach(session_mut(services)?, id, path)?;
+            Ok(Value::Null)
+        },
+    )?;
+    context.command(
+        "set_script_favorite",
+        "Star a script (relative .rhai path) or remove its star: starred scripts come first in Add Component › Скрипты. A preference of this user, not project data.",
+        json!({"type":"object","properties":{"path":{"type":"string"},"favorite":{"type":"boolean"}},"required":["path","favorite"],"additionalProperties":false}),
+        json!({"type":"null"}),
+        |services, input| {
+            let ScriptFavorite { path, favorite } = parse(input)?;
+            session_mut(services)?.set_script_favorite(&path, favorite)?;
+            Ok(Value::Null)
+        },
+    )?;
+    context.command(
+        "set_script_sort",
+        "Sort Add Component › Скрипты by folder or by usage (the most used in the scene first). A preference of this user, not project data.",
+        json!({"type":"object","properties":{"sort":{"enum":["folder","usage"]}},"required":["sort"],"additionalProperties":false}),
+        json!({"type":"null"}),
+        |services, input| {
+            let ScriptSort { sort } = parse(input)?;
+            session_mut(services)?.set_script_sort(sort)?;
             Ok(Value::Null)
         },
     )?;

@@ -95,6 +95,8 @@ pub struct ProjectSession {
     nav_cache: std::sync::Mutex<Option<(u64, std::sync::Arc<axiom_project::NavMesh>)>>,
     /// The Scene view's tile brush (Tilemap painting).
     tile_brush: Option<TileBrush>,
+    /// Starred and recent scripts of Add Component › Скрипты.
+    script_menu: crate::authoring::script_menu::ScriptMenu,
 }
 
 /// Move a Light Anchor's object to its orbit around the target.
@@ -334,6 +336,7 @@ impl ProjectSession {
             skin_cache: Default::default(),
             nav_cache: Default::default(),
             tile_brush: None,
+            script_menu: Default::default(),
             particle_restarts: 0,
             profiler: Default::default(),
             build: BuildState::default(),
@@ -2017,8 +2020,48 @@ impl ProjectSession {
                 file.relative_path = to.join(rest);
             }
         }
+        if let Err(error) = self.script_menu.moved(&self.root, from, to) {
+            self.log_script_menu(error);
+        }
         self.files_changed();
         Ok(())
+    }
+
+    /// Starred and recent scripts of this project (Add Component).
+    pub(crate) fn script_menu(&self) -> &crate::authoring::script_menu::ScriptMenu {
+        &self.script_menu
+    }
+
+    pub(crate) fn set_script_favorite(&mut self, path: &str, favorite: bool) -> Result<()> {
+        if favorite {
+            Project::script_asset_path(&self.root, path)?;
+        }
+        self.script_menu.set_favorite(&self.root, path, favorite)
+    }
+
+    pub(crate) fn set_script_sort(
+        &mut self,
+        sort: crate::authoring::script_menu::Sort,
+    ) -> Result<()> {
+        self.script_menu.set_sort(&self.root, sort)
+    }
+
+    /// A script was added from Add Component: list it under Недавние.
+    pub(crate) fn script_used(&mut self, path: &str) {
+        if let Err(error) = self.script_menu.used(&self.root, path) {
+            self.log_script_menu(error);
+        }
+    }
+
+    /// The lists are a convenience: failing to keep them stops nothing.
+    fn log_script_menu(&mut self, error: Error) {
+        self.log(
+            LogLevel::Warning,
+            "editor",
+            format!("Списки скриптов не сохранены: {error}"),
+            None,
+            None,
+        );
     }
 
     /// A resource (relative path) was deleted.
@@ -2847,6 +2890,7 @@ impl ProjectSession {
             skin_cache: Default::default(),
             nav_cache: Default::default(),
             tile_brush: None,
+            script_menu: std::mem::take(&mut self.script_menu),
             particle_restarts: self.particle_restarts,
             profiler: std::mem::take(&mut self.profiler),
             // A running build finishes and reports for the new scene.
@@ -3261,6 +3305,13 @@ pub fn run_project(
 ) -> Result<()> {
     let mut app =
         build_with_wasm_plugins(&root, Vec::new(), optional, Some(preferences), Some(wasm))?;
+    if let (Some(config), Some(session)) = (
+        crate::authoring::projects::config_path(),
+        app.engine_mut().services_mut().get_mut::<ProjectSession>(),
+    ) {
+        session.script_menu =
+            crate::authoring::script_menu::ScriptMenu::load(config.with_file_name("scripts.json"));
+    }
     if let (Some(scene), Some(session)) = (
         scene,
         app.engine_mut().services_mut().get_mut::<ProjectSession>(),

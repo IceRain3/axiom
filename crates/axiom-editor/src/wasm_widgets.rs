@@ -2587,7 +2587,12 @@ fn menu_row(
             egui::Align2::RIGHT_CENTER,
             note,
             egui::FontId::proportional(11.5),
-            visuals.weak_text_color(),
+            // The weak color is lost on the highlight.
+            if response.hovered() {
+                visuals.text_color()
+            } else {
+                visuals.weak_text_color()
+            },
         );
     }
     response
@@ -2624,7 +2629,7 @@ pub(crate) fn component_menu(
     let entries = crate::wasm_panels::component_entries();
     let mut rows: Vec<ComponentRow<'_>> = items
         .iter()
-        .take(600)
+        .take(1200)
         .map(|item| ComponentRow {
             choice: Choice::Item(item),
             label: &item.label,
@@ -2632,6 +2637,9 @@ pub(crate) fn component_menu(
             icon: &item.icon,
             section: &item.section,
             note: &item.note,
+            order: item.order,
+            hint: &item.hint,
+            star: item.star.as_ref(),
             disabled: item.disabled,
         })
         .collect();
@@ -2645,11 +2653,22 @@ pub(crate) fn component_menu(
                 icon: entry.icon.as_deref().unwrap_or_default(),
                 section: "",
                 note: "",
+                order: 0,
+                hint: "",
+                star: None,
                 disabled: false,
             }),
     );
     // Pages list their sections in order, each sorted by name.
-    rows.sort_by_key(|row| (row.section.to_lowercase(), row.label.to_lowercase()));
+    rows.sort_by_key(|row| {
+        (
+            row.order,
+            row.section.to_lowercase(),
+            row.label.to_lowercase(),
+        )
+    });
+    // Stars and options clicked: the menu stays open.
+    let mut kept: Vec<(String, Value)> = Vec::new();
     let mut chosen: Option<(&Choice<'_>, Value)> = None;
     // Like Unity's popup: a fixed-height list (about 18 rows), opened on
     // the side of the button with more room so it is never squeezed.
@@ -2755,7 +2774,7 @@ pub(crate) fn component_menu(
                                 continue;
                             }
                             if let Some(item) = row.choice.item() {
-                                if !seen.insert(item.action.as_str()) {
+                                if item.option || !seen.insert(item.action.as_str()) {
                                     continue;
                                 }
                             }
@@ -2763,12 +2782,14 @@ pub(crate) fn component_menu(
                             let enter = shown == 1
                                 && !row.disabled
                                 && ui.input(|input| input.key_pressed(egui::Key::Enter));
-                            let note = if row.section.is_empty() {
+                            let note = if !row.hint.is_empty() {
+                                row.hint
+                            } else if row.section.is_empty() {
                                 row.group
                             } else {
                                 row.section
                             };
-                            if component_row(ui, row, note).clicked() || enter {
+                            if component_row(ui, row, note, &mut kept).clicked() || enter {
                                 match prompt_of(items, row) {
                                     Some(index) => open_prompt = Some(index),
                                     None => chosen = Some((&row.choice, Value::Null)),
@@ -2792,7 +2813,7 @@ pub(crate) fn component_menu(
                             }
                             section = Some(row.section);
                             shown += 1;
-                            if component_row(ui, row, row.note).clicked() {
+                            if component_row(ui, row, row.note, &mut kept).clicked() {
                                 match prompt_of(items, row) {
                                     Some(index) => open_prompt = Some(index),
                                     None => chosen = Some((&row.choice, Value::Null)),
@@ -2815,7 +2836,7 @@ pub(crate) fn component_menu(
                             .iter()
                             .filter(|row| !groups.iter().any(|known| known == row.group))
                         {
-                            if component_row(ui, row, row.note).clicked() {
+                            if component_row(ui, row, row.note, &mut kept).clicked() {
                                 match prompt_of(items, row) {
                                     Some(index) => open_prompt = Some(index),
                                     None => chosen = Some((&row.choice, Value::Null)),
@@ -2832,8 +2853,15 @@ pub(crate) fn component_menu(
             ui.data_mut(|data| data.insert_temp(state_id, state));
         },
     );
+    for (action, value) in kept {
+        push(events, key, action, value);
+    }
     if let Some((choice, value)) = chosen {
         match choice {
+            Choice::Item(item) if item.option => {
+                push(events, key, item.action.clone(), value);
+                return;
+            }
             Choice::Item(item) => push(events, key, item.action.clone(), value),
             Choice::Entry(namespace, entry) => {
                 crate::wasm_panels::run_component_entry(namespace, entry)
@@ -2862,6 +2890,9 @@ struct ComponentRow<'a> {
     icon: &'a str,
     section: &'a str,
     note: &'a str,
+    order: u32,
+    hint: &'a str,
+    star: Option<&'a (bool, String)>,
     disabled: bool,
 }
 
@@ -2884,8 +2915,17 @@ fn prompt_of(items: &[MenuItem], row: &ComponentRow<'_>) -> Option<usize> {
     }
 }
 
-/// A component row; a disabled one is dimmed and not clickable.
-fn component_row(ui: &mut egui::Ui, row: &ComponentRow<'_>, note: &str) -> egui::Response {
+/// Width of the star at the right of a component row.
+const STAR_WIDTH: f32 = 22.0;
+
+/// A component row; a disabled one is dimmed and not clickable. Clicking
+/// its star goes to `kept` and does not choose the row.
+fn component_row(
+    ui: &mut egui::Ui,
+    row: &ComponentRow<'_>,
+    note: &str,
+    kept: &mut Vec<(String, Value)>,
+) -> egui::Response {
     if row.disabled {
         let response = ui
             .add_enabled_ui(false, |ui| {
@@ -2894,7 +2934,90 @@ fn component_row(ui: &mut egui::Ui, row: &ComponentRow<'_>, note: &str) -> egui:
             .inner;
         return response.on_disabled_hover_text(row.note);
     }
-    menu_row(ui, Some(row.icon), row.label, note, false)
+    let Some((lit, action)) = row.star else {
+        return hinted(menu_row(ui, Some(row.icon), row.label, note, false), row);
+    };
+    // The star's column stays free of the note on every row that has one.
+    let response = ui
+        .horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            let width = (ui.available_width() - STAR_WIDTH).max(40.0);
+            let response = ui
+                .allocate_ui(Vec2::new(width, 22.0), |ui| {
+                    menu_row(ui, Some(row.icon), row.label, note, false)
+                })
+                .inner;
+            let (rect, star) = ui.allocate_exact_size(Vec2::new(STAR_WIDTH, 22.0), Sense::click());
+            let visuals = ui.visuals();
+            // An unlit star shows on the row under the pointer only.
+            if *lit || star.hovered() || response.hovered() {
+                let color = if *lit {
+                    Color32::from_rgb(232, 184, 72)
+                } else if star.hovered() {
+                    visuals.strong_text_color()
+                } else {
+                    visuals.weak_text_color()
+                };
+                paint_star(ui.painter(), rect.center(), 6.5, *lit, color);
+            }
+            if star
+                .on_hover_text(if *lit {
+                    "Убрать из избранного"
+                } else {
+                    "В избранное"
+                })
+                .clicked()
+            {
+                kept.push((action.clone(), Value::Bool(!lit)));
+            }
+            response
+        })
+        .inner;
+    hinted(response, row)
+}
+
+fn hinted(response: egui::Response, row: &ComponentRow<'_>) -> egui::Response {
+    if row.hint.is_empty() {
+        response
+    } else {
+        response.on_hover_text(row.hint)
+    }
+}
+
+/// A five-pointed star: filled, or its outline.
+fn paint_star(painter: &egui::Painter, center: Pos2, radius: f32, filled: bool, color: Color32) {
+    let point = |index: usize, radius: f32| {
+        let angle = std::f32::consts::PI * (index as f32 / 5.0 - 0.5);
+        center + Vec2::new(angle.cos(), angle.sin()) * radius
+    };
+    let outline: Vec<Pos2> = (0..10)
+        .map(|index| {
+            point(
+                index,
+                if index % 2 == 0 {
+                    radius
+                } else {
+                    radius * 0.45
+                },
+            )
+        })
+        .collect();
+    if filled {
+        // A star is not convex: fill it as a fan of triangles.
+        let mut mesh = egui::Mesh::default();
+        mesh.colored_vertex(center, color);
+        for point in &outline {
+            mesh.colored_vertex(*point, color);
+        }
+        for index in 0..10u32 {
+            mesh.add_triangle(0, 1 + index, 1 + (index + 1) % 10);
+        }
+        painter.add(mesh);
+    }
+    painter.add(egui::Shape::closed_line(
+        outline,
+        Stroke::new(1.0_f32, color),
+    ));
 }
 
 // ----------------------------------------------------------- inspector

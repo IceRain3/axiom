@@ -243,8 +243,9 @@ fn add_items(object: &Value) -> Vec<MenuItem> {
 
 /// Add Component's scripts: **Новый скрипт…** (asks for a name, like
 /// Unity's New Script; also at the end of the category list) and the
-/// project's scripts on the Скрипты page, under their folders, with how
-/// many objects use each. An object may hold any number of scripts (the
+/// project's scripts on the Скрипты page: the starred ones, the last ones
+/// added, then all of them under their folders or by how many objects use
+/// each. An object may hold any number of scripts (the
 /// same one several times too), like MonoBehaviours.
 fn script_items(object: &Value) -> Vec<MenuItem> {
     let id = object["id"].as_u64().unwrap_or(0);
@@ -264,34 +265,89 @@ fn script_items(object: &Value) -> Vec<MenuItem> {
                 .prompt(&suggested)
         })
         .collect();
-    for file in object["script_files"]
+    let mut files: Vec<&Value> = object["script_files"]
         .as_array()
         .into_iter()
         .flatten()
-        .take(500)
-    {
-        let Some(path) = file["path"].as_str() else {
-            continue;
-        };
-        let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
-        let users = file["users"].as_u64().unwrap_or(0);
+        .filter(|file| file["path"].is_string())
+        .take(MAX_LISTED_SCRIPTS)
+        .collect();
+    let by_usage = object["script_sort"] == "usage";
+    if files.len() > 1 {
         items.push(
             MenuItem::new(
-                name.strip_suffix(".rhai").unwrap_or(name),
-                &format!("attach/{id}/{path}"),
+                "Сортировка",
+                &format!("script_sort/{}", if by_usage { "folder" } else { "usage" }),
                 false,
             )
             .group("Скрипты")
-            .section(if folder.is_empty() { "Assets" } else { folder })
-            .icon("script")
-            .note(if users > 0 {
-                format!("×{users}")
+            .order(1)
+            .note(if by_usage {
+                "по использованию"
             } else {
-                String::new()
-            }),
+                "по папкам"
+            })
+            .option(),
         );
     }
+    // Starred scripts by name, then the last ones added, newest first
+    // (a script is not listed in both).
+    for file in &files {
+        if file["favorite"] == true {
+            items.push(script_item(id, file).section("Избранное").order(2));
+        } else if let Some(place) = file["recent"].as_u64() {
+            let order = 3 + place.min(90) as u32;
+            items.push(script_item(id, file).section("Недавние").order(order));
+        }
+    }
+    if by_usage {
+        files.sort_by_key(|file| std::cmp::Reverse(file["users"].as_u64().unwrap_or(0)));
+        let mut order = LIST_ORDER;
+        for (index, file) in files.iter().enumerate() {
+            // Equal counts share a place, so the menu sorts them by name.
+            if index > 0 && files[index - 1]["users"] != file["users"] {
+                order += 1;
+            }
+            items.push(
+                script_item(id, file)
+                    .section("По использованию")
+                    .order(order),
+            );
+        }
+    } else {
+        for file in files {
+            let item = script_item(id, file);
+            let folder = item.hint.clone();
+            items.push(item.section(&folder).order(LIST_ORDER));
+        }
+    }
     items
+}
+
+/// Scripts Add Component lists (a starred or recent one is listed twice).
+const MAX_LISTED_SCRIPTS: usize = 500;
+/// Where the list of all scripts starts, after the blocks above it.
+const LIST_ORDER: u32 = 100;
+
+/// One script of the menu: its name, folder (hint), use count and star.
+fn script_item(id: u64, file: &Value) -> MenuItem {
+    let path = file["path"].as_str().unwrap_or_default();
+    let (folder, name) = path.rsplit_once('/').unwrap_or(("Assets", path));
+    let users = file["users"].as_u64().unwrap_or(0);
+    MenuItem::new(
+        name.strip_suffix(".rhai").unwrap_or(name),
+        &format!("attach/{id}/{path}"),
+        false,
+    )
+    .group("Скрипты")
+    .icon("script")
+    .hint(folder)
+    .star(file["favorite"] == true, format!("script_favorite/{path}"))
+    .note(if users > 0 {
+        format!("×{users}")
+    } else {
+        String::new()
+    })
 }
 
 /// Why a script cannot be added, in the Inspector's language.
@@ -741,6 +797,15 @@ fn event(event: UiEvent, lock: bool) -> PluginResult<()> {
             host::call(
                 "project_session.create_script",
                 json!({"id": id, "name": name}),
+            )?;
+        }
+        ["script_sort", sort] => {
+            host::call("project_session.set_script_sort", json!({ "sort": sort }))?;
+        }
+        ["script_favorite", path @ ..] if !path.is_empty() => {
+            host::call(
+                "project_session.set_script_favorite",
+                json!({"path": path.join("/"), "favorite": value.as_bool().unwrap_or(true)}),
             )?;
         }
         ["attach", id, path @ ..] if !path.is_empty() => {
@@ -1195,7 +1260,7 @@ mod tests {
         // The page says why nothing can be added.
         let mut taken = object.clone();
         taken["script"] = json!("Scripts/Move.rhai");
-        assert_eq!(script_items(&taken).len(), 4, "more scripts can be added");
+        assert_eq!(script_items(&taken).len(), 5, "more scripts can be added");
         taken["script_add_blocked"] = json!("The object holds the most scripts it can.");
         let items = script_items(&taken);
         assert_eq!(items.len(), 1);
@@ -1221,6 +1286,13 @@ mod tests {
         };
         send(&mut plugin, "new_script/5", json!(" Jump ")).unwrap();
         send(&mut plugin, "attach/5/Scripts/AI/Patrol.rhai", Value::Null).unwrap();
+        send(&mut plugin, "script_sort/usage", Value::Null).unwrap();
+        send(
+            &mut plugin,
+            "script_favorite/Scripts/AI/Patrol.rhai",
+            json!(true),
+        )
+        .unwrap();
         assert!(
             send(&mut plugin, "new_script/5", json!("move")).is_err(),
             "exists"
@@ -1233,10 +1305,64 @@ mod tests {
             .iter()
             .filter(|(name, _)| name != "project_session.object")
             .collect();
-        assert_eq!(writes.len(), 2);
+        assert_eq!(writes.len(), 4);
         assert_eq!(writes[0].0, "project_session.create_script");
         assert_eq!(writes[0].1, json!({"id": 5, "name": "Jump"}));
         assert_eq!(writes[1].0, "project_session.attach_script");
         assert_eq!(writes[1].1["path"], "Scripts/AI/Patrol.rhai");
+        assert_eq!(writes[2].0, "project_session.set_script_sort");
+        assert_eq!(writes[2].1, json!({"sort": "usage"}));
+        assert_eq!(writes[3].0, "project_session.set_script_favorite");
+        assert_eq!(
+            writes[3].1,
+            json!({"path": "Scripts/AI/Patrol.rhai", "favorite": true})
+        );
+    }
+
+    #[test]
+    fn starred_and_recent_scripts_come_first_and_usage_sorts_the_rest() {
+        let mut object = json!({"id": 5, "name": "P", "script_sort": "folder", "script_files": [
+            {"path": "Scripts/A.rhai", "users": 0, "favorite": false, "recent": 1},
+            {"path": "Scripts/B.rhai", "users": 4, "favorite": true, "recent": 0},
+            {"path": "Scripts/C.rhai", "users": 4, "favorite": false, "recent": 0},
+            {"path": "D.rhai", "users": 1, "favorite": false, "recent": null}]});
+        // As the menu lists them: order, then section, then name.
+        let page = |object: &Value| {
+            let mut items = script_items(object);
+            items.retain(|item| item.group == "Скрипты" && item.prompt.is_none());
+            items.sort_by_key(|item| (item.order, item.section.clone(), item.label.clone()));
+            items
+                .iter()
+                .map(|item| format!("{}/{}", item.section, item.label))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            page(&object),
+            [
+                "/Сортировка",
+                "Избранное/B",
+                "Недавние/C",
+                "Недавние/A",
+                "Assets/D",
+                "Scripts/A",
+                "Scripts/B",
+                "Scripts/C"
+            ]
+        );
+        let star = script_items(&object)
+            .into_iter()
+            .find(|item| item.label == "B")
+            .and_then(|item| item.star);
+        assert_eq!(star, Some((true, "script_favorite/Scripts/B.rhai".into())));
+        object["script_sort"] = json!("usage");
+        assert_eq!(
+            page(&object)[4..],
+            [
+                "По использованию/B",
+                "По использованию/C",
+                "По использованию/D",
+                "По использованию/A"
+            ]
+        );
     }
 }

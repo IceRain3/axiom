@@ -7,6 +7,7 @@ pub mod files;
 pub mod models;
 pub mod prefabs;
 pub mod projects;
+pub mod script_menu;
 pub mod scripts;
 pub mod terrain;
 

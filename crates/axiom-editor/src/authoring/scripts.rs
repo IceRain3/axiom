@@ -32,7 +32,9 @@ pub(crate) fn attach(session: &mut ProjectSession, id: u32, path: String) -> Res
     if let Some(reason) = add_reason(session, id) {
         return Err(Error(reason.into()));
     }
-    session.add_script(id, path)
+    session.add_script(id, path.clone())?;
+    session.script_used(&path);
+    Ok(())
 }
 
 fn script_name(input: &str) -> Result<String> {
@@ -84,9 +86,11 @@ pub(crate) fn create(session: &mut ProjectSession, id: u32, name: &str) -> Resul
         .map_err(io)?;
     let written = file.write_all(TEMPLATE.as_bytes()).map_err(io);
     drop(file);
-    let result = written.and_then(|_| session.add_script(id, relative));
+    let result = written.and_then(|_| session.add_script(id, relative.clone()));
     if result.is_err() {
         let _ = std::fs::remove_file(path);
+    } else {
+        session.script_used(&relative);
     }
     result
 }

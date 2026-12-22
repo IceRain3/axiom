@@ -252,7 +252,7 @@ pub struct Recent {
     pub projects: Vec<RecentProject>,
 }
 
-fn config_path() -> Option<PathBuf> {
+pub(crate) fn config_path() -> Option<PathBuf> {
     if let Some(path) = std::env::var_os("AXIOM_EDITOR_CONFIG") {
         return Some(PathBuf::from(path));
     }
