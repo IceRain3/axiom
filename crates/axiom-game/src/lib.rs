@@ -2312,6 +2312,25 @@ impl Game {
         self.world_matrices().get(index).copied()
     }
 
+    /// Put `camera` where camera object `node` is now: it follows its
+    /// object and the object's parents. Unchanged when the object is gone.
+    #[cfg(feature = "render")]
+    pub fn follow_camera(&self, node: u32, camera: &mut axiom_render::scene3d::Camera3d) {
+        let Some(matrix) = self.node_world(node) else {
+            return;
+        };
+        let eye = matrix.w_axis.truncate();
+        let direction = -matrix.z_axis.truncate().normalize_or_zero();
+        let followed = axiom_render::scene3d::Camera3d {
+            eye: eye.to_array(),
+            target: (eye + direction).to_array(),
+            ..*camera
+        };
+        if direction != Vec3::ZERO && followed.view_projection(1.0).is_ok() {
+            *camera = followed;
+        }
+    }
+
     /// Move an authored object while the game runs, like editing its
     /// Transform in Unity's Play mode: `local` is its new transform relative
     /// to its parent (the scene's local transform). A script's pose and a

@@ -3,6 +3,7 @@
 //! the finished image. Hosts keep one [`UiDocuments`] per view.
 use crate::effects::{EffectComponents, PanelScale, UiDocumentSettings};
 use crate::media::DocumentState;
+use crate::ui_document::beside;
 use crate::ui_document::{UiDraw, UiFrame, UiTree};
 use ab_glyph::{Font, FontRef, PxScale, ScaleFont};
 use axiom_assets::Texture;
@@ -291,26 +292,6 @@ fn read(root: &Path, path: &str) -> Result<String> {
         return Err(Error(format!("{path}: the file is too large")));
     }
     String::from_utf8(bytes).map_err(|_| Error(format!("{path}: not UTF-8 text")))
-}
-
-/// A path next to `document` (or under the root when absolute-style).
-fn beside(document: &str, path: &str) -> String {
-    let path = path.trim_start_matches('/');
-    if path.starts_with("Assets/") || !document.contains('/') {
-        return path.to_owned();
-    }
-    let folder = &document[..document.rfind('/').unwrap_or(0)];
-    let mut parts: Vec<&str> = folder.split('/').collect();
-    for part in path.split('/') {
-        match part {
-            ".." => {
-                parts.pop();
-            }
-            "." | "" => {}
-            part => parts.push(part),
-        }
-    }
-    parts.join("/")
 }
 
 impl UiDocuments {

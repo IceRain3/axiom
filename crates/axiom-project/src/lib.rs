@@ -20,6 +20,7 @@ mod parenting;
 mod particles;
 mod physics;
 mod prefab;
+mod resources;
 mod scripts;
 mod settings;
 pub use animators::{load_clip, AnimatorSettings, Animators, MAX_ANIMATORS};

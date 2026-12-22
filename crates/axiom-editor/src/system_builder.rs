@@ -104,6 +104,12 @@ fn stage(project: &Project, root: &Path, directory: &Path) -> Result<()> {
     for clip in project.audio.clips() {
         paths.insert(PathBuf::from(clip));
     }
+    paths.extend(
+        project
+            .resource_files(&root)?
+            .into_iter()
+            .map(PathBuf::from),
+    );
     for path in paths {
         if path.as_os_str().is_empty()
             || path
@@ -311,6 +317,96 @@ mod tests {
         assert!(directory.join("assets/textures/checker.ppm").is_file());
         std::fs::remove_dir_all(directory).unwrap();
         result.unwrap();
+    }
+
+    /// Script libraries, data assets and the files of components and UI
+    /// documents reach the game; files nothing names do not.
+    #[test]
+    fn package_includes_what_scripts_and_components_name() {
+        use crate::object_catalog::ObjectType;
+        use axiom_project::{ScriptComponent, UiComponentKind};
+        use serde_json::json;
+        let base =
+            std::env::temp_dir().join(format!("axiom-resources-package-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let (root, package) = (base.join("assets"), base.join("package"));
+        std::fs::create_dir_all(&package).unwrap();
+        let write = |path: &str, text: &str| {
+            let file = root.join(path);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, text).unwrap();
+        };
+        write("Scripts/Unit.rhai", "fn uses() { [\"Lib/Hits\"] } fn fields() { #{ stats: data(\"Stats\") } } fn start(ctx) { ctx.state.left = left(ctx.fields.stats.hp); ctx }");
+        write("Lib/Hits.rhai", "fn left(hp) { hp - 1 }");
+        write(
+            "Scripts/Stats.rhai",
+            "fn fields() { #{ hp: 5, cry: asset(\"sound\") } }",
+        );
+        write("Data/Orc.adata", "{\"script\": \"Scripts/Stats.rhai\", \"fields\": {\"hp\": 9, \"cry\": \"Audio/cry.wav\"}}");
+        write("Audio/cry.wav", "not opened by the packager");
+        write(
+            "UI/Menu.uxml",
+            "<UXML><Style src=\"Menu.uss\"/><Image src=\"logo.png\"/></UXML>",
+        );
+        write(
+            "UI/Menu.uss",
+            "Label { background-image: url(\"../Textures/back.png\"); }",
+        );
+        write("UI/logo.png", "");
+        write("Textures/back.png", "");
+        write("Textures/icon.png", "");
+        write("Textures/unused.png", "");
+        let mut session = ProjectSession::new(&root).unwrap();
+        let mut add = |kind| {
+            session.request_add_object(None);
+            let request = session.take_add_request().unwrap();
+            session.add_object(request, kind).unwrap();
+            session.selected().unwrap()
+        };
+        let (unit, menu) = (
+            add(ObjectType::Mesh(Primitive::Cube)),
+            add(ObjectType::Empty),
+        );
+        let icon = add(ObjectType::Empty);
+        let mut component = ScriptComponent::new("Scripts/Unit.rhai");
+        component
+            .fields
+            .insert("stats".into(), json!("Data/Orc.adata"));
+        let project = session
+            .project()
+            .stage_script(unit, Some("Scripts/Unit.rhai".into()))
+            .and_then(|p| p.stage_script_slot(unit, 0, Some(component)))
+            .and_then(|p| {
+                p.stage_effect(
+                    menu,
+                    axiom_project::EffectKind::UiDocument,
+                    Some(Some(json!({"source": "UI/Menu.uxml"}))),
+                )
+            })
+            .and_then(|p| {
+                p.stage_ui(
+                    icon,
+                    UiComponentKind::Image,
+                    Some(Some(json!({"sprite": "Textures/icon.png"}))),
+                )
+            })
+            .unwrap();
+        stage(&project, &root, &package).unwrap();
+        for path in [
+            "Lib/Hits.rhai",
+            "Data/Orc.adata",
+            "Scripts/Stats.rhai",
+            "Audio/cry.wav",
+            "UI/Menu.uxml",
+            "UI/Menu.uss",
+            "UI/logo.png",
+            "Textures/back.png",
+            "Textures/icon.png",
+        ] {
+            assert!(package.join("assets").join(path).is_file(), "{path}");
+        }
+        assert!(!package.join("assets/Textures/unused.png").exists());
+        std::fs::remove_dir_all(base).unwrap();
     }
 
     #[test]

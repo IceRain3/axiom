@@ -392,6 +392,23 @@ pub struct DesktopGame {
     scene_audio: Option<crate::audio::DeviceSceneAudio>,
 }
 
+/// The camera of this frame: the main camera object where the game has it
+/// now, then the host's own changes.
+fn frame_camera(
+    settings: &DesktopSettings,
+    presentation: &Presentation,
+    game: &crate::Game,
+) -> Result<Camera3d> {
+    let mut camera = settings.camera;
+    if let Some(node) = settings.view_camera {
+        game.follow_camera(node, &mut camera);
+    }
+    if let Some(update) = presentation.camera {
+        update(game, &mut camera)?;
+    }
+    Ok(camera)
+}
+
 impl DesktopGame {
     /// Decode assets and validate settings before opening any GPU or window.
     pub fn new(root: &Path, mut runtime: GameRuntime, settings: DesktopSettings) -> Result<Self> {
@@ -1008,10 +1025,7 @@ impl DesktopGame {
                 color: tint,
             });
         }
-        let mut camera = self.settings.camera;
-        if let Some(update) = self.presentation.camera {
-            update(game, &mut camera)?;
-        }
+        let camera = frame_camera(&self.settings, &self.presentation, game)?;
         self.last_camera = Some(camera);
         // Particles follow game time (still while paused) and restart
         // with the game.
@@ -1451,6 +1465,31 @@ mod tests {
             );
         }
         assert!(DesktopControls::from_slots(&["Escape".to_string()]).is_err());
+    }
+
+    /// A camera on (or under) a moving object goes with it.
+    #[test]
+    fn the_camera_follows_its_object() {
+        let scene = Scene::from_json(include_bytes!("../../../testdata/scenes/gate.json")).unwrap();
+        let rules =
+            serde_json::from_str::<Rules>(include_str!("../../../testdata/games/gate.json"))
+                .unwrap();
+        let mut runtime = GameRuntime::new(&scene, &rules, movement_map()).unwrap();
+        let mut settings = DesktopSettings::default();
+        let presentation = Presentation::default();
+        let still = frame_camera(&settings, &presentation, runtime.game()).unwrap();
+        assert_eq!(still.eye, settings.camera.eye);
+        settings.view_camera = Some(rules.player);
+        let before = frame_camera(&settings, &presentation, runtime.game()).unwrap();
+        runtime.set_control(3, 1.0).unwrap();
+        for _ in 0..30 {
+            runtime.advance(crate::FIXED_DT).unwrap();
+        }
+        let after = frame_camera(&settings, &presentation, runtime.game()).unwrap();
+        assert_ne!(after.eye, before.eye);
+        assert_eq!(after.eye, runtime.game().player_position());
+        assert_eq!(after.fov_degrees, settings.camera.fov_degrees);
+        runtime.shutdown().unwrap();
     }
 
     #[test]

@@ -1121,18 +1121,11 @@ impl Viewport {
         }
         // The game camera follows its node (and the node's parents).
         if let Some((node, fov_degrees)) = preview.camera_node {
-            if let Some(matrix) = preview.runtime.game().node_world(node) {
-                let eye = matrix.w_axis.truncate();
-                let direction = -matrix.z_axis.truncate().normalize_or_zero();
-                let camera = Camera3d {
-                    eye: eye.to_array(),
-                    target: (eye + direction).to_array(),
-                    fov_degrees,
-                };
-                if direction != Vec3::ZERO && camera.view_projection(1.0).is_ok() {
-                    preview.camera = camera;
-                }
-            }
+            preview.camera.fov_degrees = fov_degrees;
+            preview
+                .runtime
+                .game()
+                .follow_camera(node, &mut preview.camera);
         }
         // Sound follows the game camera (the listener).
         let listener =

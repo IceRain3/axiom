@@ -777,6 +777,26 @@ fn align(value: &str) -> Option<Align> {
     })
 }
 
+/// A path next to `document` (or under the root when absolute-style).
+pub fn beside(document: &str, path: &str) -> String {
+    let path = path.trim_start_matches('/');
+    if path.starts_with("Assets/") || !document.contains('/') {
+        return path.to_owned();
+    }
+    let folder = &document[..document.rfind('/').unwrap_or(0)];
+    let mut parts: Vec<&str> = folder.split('/').collect();
+    for part in path.split('/') {
+        match part {
+            ".." => {
+                parts.pop();
+            }
+            "." | "" => {}
+            part => parts.push(part),
+        }
+    }
+    parts.join("/")
+}
+
 fn url(value: &str) -> Option<String> {
     let inner = value
         .strip_prefix("url(")
