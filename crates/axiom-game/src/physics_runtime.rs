@@ -186,6 +186,7 @@ impl PhysicsRuntime {
             } else {
                 1.0 / settings.mass
             };
+            body.kinematic = body.inverse_mass == 0.0;
             body.velocity = [0.0; 3];
             body.gravity_scale = if settings.use_gravity { 1.0 } else { 0.0 };
             body.damping = settings.linear_damping;
@@ -208,6 +209,7 @@ impl PhysicsRuntime {
                 settings.half_extents(),
             );
             capsule.shape = ColliderShape::Capsule;
+            capsule.kinematic = true;
             put(scene.world, entity, capsule)?;
             created.push(node);
             runtime.controllers.push(Controller {

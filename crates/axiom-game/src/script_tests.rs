@@ -998,3 +998,118 @@ fn a_turning_box_tells_how_fast_it_landed() {
         assert!((0.6..0.7).contains(&time), "height {height}: {time}");
     }
 }
+
+/// Counts what its object is told about triggers and collisions.
+const COUNTER: &str = r##"fn told(ctx, what, other) {
+    ctx.state.log = (ctx.state.log ?? "") + what + other + " ";
+}
+fn on_trigger_enter(ctx, other) { told(ctx, "+", other); }
+fn on_trigger_stay(ctx, other) { ctx.state.stayed = (ctx.state.stayed ?? 0) + 1; }
+fn on_trigger_exit(ctx, other) { told(ctx, "-", other); }
+fn on_collision_enter(ctx, other) { told(ctx, "hit", other); }
+"##;
+
+fn mover(source: &str) -> String {
+    format!("{COUNTER}{source}")
+}
+
+fn kinematic(node: u32) -> BodySpec {
+    BodySpec {
+        physics: BodyPhysics {
+            kinematic: true,
+            ..Default::default()
+        },
+        ..body(node, true)
+    }
+}
+
+fn trigger(node: u32) -> BodySpec {
+    BodySpec {
+        physics: BodyPhysics {
+            trigger: true,
+            ..Default::default()
+        },
+        ..body(node, false)
+    }
+}
+
+#[test]
+fn a_kinematic_body_passes_a_trigger_and_both_hear_of_it() {
+    let mut game = game(
+        &[
+            (1, "Lift", None, [-3.0, 0.0, 0.0]),
+            (2, "Zone", None, [0.0; 3]),
+            (3, "Wall", None, [0.0; 3]),
+            (4, "Other lift", None, [0.0, 0.0, 0.5]),
+        ],
+        vec![kinematic(1), trigger(2), body(3, false), kinematic(4)],
+        &[
+            script(1, "Lift", &mover("fn update(ctx) { ctx.x += 0.1; }")),
+            script(2, "Zone", COUNTER),
+            script(3, "Wall", COUNTER),
+            script(4, "Other", COUNTER),
+        ],
+    );
+    steps(&mut game, 60);
+    // Two kinematic bodies, or one and a wall, never collide.
+    assert_eq!(text(&game, 1, "log"), "+2 -2 ");
+    let stayed = state(&game, 1, "stayed").as_int().unwrap();
+    assert!((15..25).contains(&stayed), "{stayed}");
+    // The other one stood in the zone from the start.
+    assert_eq!(text(&game, 2, "log"), "+4 +1 -1 ");
+    assert_eq!(text(&game, 4, "log"), "+2 ");
+    // Fixed colliders do not see each other, triggers or not.
+    assert_eq!(text(&game, 3, "log"), "");
+}
+
+#[test]
+fn a_body_made_kinematic_by_a_script_still_meets_triggers() {
+    let mut game = game(
+        &[
+            (1, "Crate", None, [-2.0, 0.0, 0.0]),
+            (2, "Zone", None, [0.0; 3]),
+        ],
+        vec![body(1, true), trigger(2)],
+        &[
+            script(
+                1,
+                "Crate",
+                &mover("fn start(ctx) { ctx.kinematic = true; } fn update(ctx) { ctx.x += 0.1; }"),
+            ),
+            script(2, "Zone", COUNTER),
+        ],
+    );
+    steps(&mut game, 60);
+    assert_eq!(text(&game, 1, "log"), "+2 -2 ");
+    assert_eq!(text(&game, 2, "log"), "+1 -1 ");
+}
+
+#[test]
+fn a_character_passes_a_trigger_but_not_its_own() {
+    let mut components = crate::physics::PhysicsComponents::default();
+    components
+        .character_controllers
+        .insert(1, Default::default());
+    let mut game = game_with(
+        &scene(&[
+            (1, "Hero", None, [-3.0, 0.0, 0.0]),
+            (2, "Zone", None, [0.0; 3]),
+            (3, "Reach", Some(1), [0.0, 0.0, 0.3]),
+        ]),
+        vec![trigger(2), trigger(3)],
+        &[
+            script(
+                1,
+                "Hero",
+                &mover("fn update(ctx) { ctx.move = [0.1, 0.0, 0.0]; }"),
+            ),
+            script(2, "Zone", COUNTER),
+            script(3, "Reach", COUNTER),
+        ],
+        |setup| setup.set_physics(&components, &BTreeMap::new(), Vec::new()),
+    );
+    steps(&mut game, 70);
+    assert_eq!(text(&game, 1, "log"), "+2 -2 ");
+    assert_eq!(text(&game, 2, "log"), "+1 -1 ");
+    assert_eq!(text(&game, 3, "log"), "");
+}

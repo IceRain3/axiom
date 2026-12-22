@@ -904,6 +904,15 @@ impl Behaviors {
             let trigger = [a, b]
                 .iter()
                 .any(|entity| bodies.get(*entity).is_some_and(|body| body.trigger));
+            // A zone carried by a lift or a character does not report it.
+            let still = |entity| {
+                bodies
+                    .get(entity)
+                    .is_none_or(|body| body.inverse_mass == 0.0)
+            };
+            if trigger && still(a) && still(b) && stage.related(a, b) {
+                continue;
+            }
             for (own, other) in [(a, b), (b, a)] {
                 let (Some(own), Some(other)) = (stage.owner_of(own), stage.owner_of(other)) else {
                     continue;

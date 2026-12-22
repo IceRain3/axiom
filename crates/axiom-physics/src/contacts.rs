@@ -149,7 +149,8 @@ impl ContactTracker {
     }
 
     /// Collect touching pairs from the current body column and diff against
-    /// the previous successful sample. Static/static pairs are excluded.
+    /// the previous successful sample. Pairs without a dynamic body are
+    /// excluded, except a trigger with a kinematic body.
     /// Capacity failure retains the previous published pairs, tick and events.
     pub fn sample(&mut self, world: &World) -> Result<()> {
         let tick = world.tick();
@@ -180,9 +181,12 @@ impl ContactTracker {
                     break;
                 }
                 let right = bodies.get(b).expect("current body column");
-                if !owners.dynamic(a, left, bodies) && !owners.dynamic(b, right, bodies)
-                    || owners.owner(a) == owners.owner(b)
-                {
+                let moved = owners.dynamic(a, left, bodies)
+                    || owners.dynamic(b, right, bodies)
+                    || ((left.trigger || right.trigger)
+                        && (owners.kinematic(a, left, bodies)
+                            || owners.kinematic(b, right, bodies)));
+                if !moved || owners.owner(a) == owners.owner(b) {
                     continue;
                 }
                 if !self.config.include_nonresponding && !left.collision.allows(right.collision) {
@@ -320,6 +324,34 @@ mod tests {
         tracker.clear();
         assert_eq!(tracker.tick(), None);
         assert!(tracker.events().is_empty());
+    }
+
+    #[test]
+    fn triggers_report_kinematic_bodies_and_nothing_else_without_mass() {
+        let mut world = World::default();
+        initialize(&mut world).unwrap();
+        let fixed = Body3d::fixed([0.0; 3], [0.5; 3]);
+        let zone = Body3d {
+            trigger: true,
+            ..fixed
+        };
+        let lift = Body3d {
+            kinematic: true,
+            ..fixed
+        };
+        let zone_id = add(&mut world, zone);
+        add(&mut world, zone);
+        add(&mut world, fixed);
+        let mut tracker = ContactTracker::new(ContactConfig::default()).unwrap();
+        tracker.sample(&world).unwrap();
+        assert!(tracker.pairs().is_empty(), "fixed ones do not meet");
+        let first = add(&mut world, lift);
+        let second = add(&mut world, lift);
+        tracker.sample(&world).unwrap();
+        // Each lift with each zone, not with the wall or the other lift.
+        assert_eq!(tracker.pairs().len(), 4);
+        assert!(tracker.pairs().contains(&ContactPair::new(zone_id, first)));
+        assert!(!tracker.pairs().contains(&ContactPair::new(first, second)));
     }
 
     #[test]

@@ -1059,6 +1059,25 @@ impl Stage {
         Ok(())
     }
 
+    /// Whether one of the objects of two entities is under the other.
+    pub fn related(&self, a: u32, b: u32) -> bool {
+        let index = |entity: u32| self.by_entity.get(&entity).copied();
+        let (Some(a), Some(b)) = (index(a), index(b)) else {
+            return false;
+        };
+        let above = |mut at: usize, wanted: usize| {
+            for _ in 0..MAX_DEPTH {
+                match self.objects[at].parent {
+                    Some(parent) if parent == wanted => return true,
+                    Some(parent) => at = parent,
+                    None => return false,
+                }
+            }
+            false
+        };
+        above(a, b) || above(b, a)
+    }
+
     /// The object holding an entity (its further colliders count as it).
     pub fn owner_of(&self, entity: u32) -> Option<u32> {
         let object = &self.objects[*self.by_entity.get(&entity)?];

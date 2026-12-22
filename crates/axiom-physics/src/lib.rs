@@ -148,6 +148,11 @@ pub struct Body3d {
     /// Overlaps are reported but never pushed apart (a trigger zone).
     #[serde(default, skip_serializing_if = "is_false")]
     pub trigger: bool,
+    /// A body without mass that something other than physics moves (a
+    /// kinematic Rigidbody, a character): it meets triggers, unlike the
+    /// fixed colliders of the scene.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub kinematic: bool,
     /// Entity holding the triangles of a Mesh or Terrain shape.
     #[serde(default, skip_serializing_if = "is_zero_u32")]
     pub mesh: u32,
@@ -206,6 +211,7 @@ impl Body3d {
             gravity_scale: 1.0,
             damping: 0.0,
             trigger: false,
+            kinematic: false,
             mesh: 0,
             locks: 0,
             angular_damping: 0.0,
@@ -459,6 +465,7 @@ impl Body3d {
                 "gravity_scale": {"type": "number", "minimum": -10, "maximum": 10, "default": 1},
                 "damping": {"type": "number", "minimum": 0, "maximum": 100, "default": 0},
                 "trigger": {"type": "boolean", "default": false, "description": "Report overlaps without pushing bodies apart."},
+                "kinematic": {"type": "boolean", "default": false, "description": "A body without mass that is moved from outside: triggers report it."},
                 "mesh": {"type": "integer", "minimum": 0, "maximum": u32::MAX, "default": 0, "description": "Entity holding collider_mesh triangles (mesh and terrain shapes)."},
                 "locks": {"type": "integer", "minimum": 0, "maximum": 63, "default": 0, "description": "Frozen axes: bits 0-2 position X/Y/Z, 3-5 rotation X/Y/Z."},
                 "angular_damping": {"type": "number", "minimum": 0, "maximum": 100, "default": 0}

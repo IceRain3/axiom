@@ -99,6 +99,12 @@ impl<'a> Owners<'a> {
             .map_or(entity, |part| part.owner)
     }
 
+    /// Whether the collider, or the body it belongs to, is kinematic.
+    pub(crate) fn kinematic(&self, entity: u32, body: &Body3d, bodies: &Column<Body3d>) -> bool {
+        let owner = self.owner(entity);
+        body.kinematic || (owner != entity && bodies.get(owner).is_some_and(|body| body.kinematic))
+    }
+
     /// Whether the collider moves with a dynamic body (its own or its
     /// owner's).
     pub(crate) fn dynamic(&self, entity: u32, body: &Body3d, bodies: &Column<Body3d>) -> bool {

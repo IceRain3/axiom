@@ -74,7 +74,7 @@
 | `ctx.has_body`, `ctx.dynamic` | Ч | есть ли коллайдер; есть ли «Физическое тело» |
 | `ctx.vx`, `ctx.vy`, `ctx.vz`, `ctx.velocity` | ЧМ | скорость, м/с |
 | `ctx.angular_velocity` | ЧМ | вращение, градусов в секунду |
-| `ctx.kinematic`, `ctx.trigger`, `ctx.freeze_rotation` | ЧМ | заморожено; триггер; не вращается |
+| `ctx.kinematic`, `ctx.trigger`, `ctx.freeze_rotation` | ЧМ | двигает скрипт, а не физика («Кинематик»); триггер; не вращается |
 | `ctx.mass`, `ctx.gravity_scale`, `ctx.damping`, `ctx.angular_damping` | ЧМ | масса, гравитация, торможение |
 | `ctx.friction`, `ctx.bounciness` | ЧМ | трение и упругость, 0…1 |
 | `ctx.layers` | ЧМ | слои коллайдера, число-маска |

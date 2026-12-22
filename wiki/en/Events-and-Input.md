@@ -58,7 +58,15 @@ fn start(ctx) {
 
 ## Contacts
 
-Both objects need colliders, and at least one a Rigidbody.
+Both objects need colliders, and at least one a Rigidbody. Who notices whom:
+
+| | Trigger | Plain collider | Rigidbody with “Kinematic”, Character Controller |
+| --- | --- | --- | --- |
+| Plain Rigidbody | `on_trigger_*` | `on_collision_*` | `on_collision_*` |
+| Rigidbody with “Kinematic”, Character Controller | `on_trigger_*` | nothing | nothing |
+| Collider without a Rigidbody | nothing | nothing | nothing |
+
+As in Unity, two kinematic bodies, or a kinematic body and a wall, pass through each other silently: a script moves them, not physics. To hear of the meeting make one of the colliders a trigger. A trigger zone inside a character or a kinematic body does not report the body itself.
 
 ```rust
 fn on_enter(ctx, other) { print("touched " + other); }

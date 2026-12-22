@@ -74,7 +74,7 @@ Read only: `ctx.video_time`, `ctx.video_length`, `ctx.video_playing`, `ctx.timel
 | `ctx.has_body`, `ctx.dynamic` | R | whether it has a collider; a Rigidbody |
 | `ctx.vx`, `ctx.vy`, `ctx.vz`, `ctx.velocity` | RW | velocity, m/s |
 | `ctx.angular_velocity` | RW | spin, degrees a second |
-| `ctx.kinematic`, `ctx.trigger`, `ctx.freeze_rotation` | RW | frozen; a trigger; does not turn |
+| `ctx.kinematic`, `ctx.trigger`, `ctx.freeze_rotation` | RW | moved by the script, not by physics (“Kinematic”); a trigger; does not turn |
 | `ctx.mass`, `ctx.gravity_scale`, `ctx.damping`, `ctx.angular_damping` | RW | mass, gravity, drag |
 | `ctx.friction`, `ctx.bounciness` | RW | friction and bounce, 0…1 |
 | `ctx.layers` | RW | the collider's layers, a mask number |

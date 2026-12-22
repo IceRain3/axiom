@@ -417,6 +417,7 @@ impl GameSetup<'_> {
             } else {
                 Body3d::fixed(center.to_array(), half.to_array())
             };
+            body.kinematic = spec.dynamic && spec.physics.kinematic;
             body.collision = spec.collision;
             spec.physics.validate()?;
             spec.physics.apply(&mut body);
@@ -881,6 +882,7 @@ impl Game {
                     } else {
                         Body3d::fixed(position, spec.half_extents)
                     };
+                    body.kinematic = spec.dynamic && spec.physics.kinematic;
                     body.shape = spec.shape;
                     body.collision = spec.collision;
                     spec.physics.validate()?;
