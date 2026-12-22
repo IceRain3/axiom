@@ -98,18 +98,35 @@ fn write(path: &Path, bytes: &[u8]) -> Result<()> {
 mod platform {
     use super::*;
 
-    /// The paths come through the environment, never as script text.
-    const SCRIPT: &str = "$ErrorActionPreference = 'Stop'; \
-        $link = (New-Object -ComObject WScript.Shell).CreateShortcut($env:AXIOM_LINK); \
-        $link.TargetPath = $env:AXIOM_EXE; \
+    /// An empty shortcut file, filled in by the script: `[MS-SHLLINK]`'s
+    /// header alone (size, class id, no parts, a normal window).
+    fn empty_link() -> Vec<u8> {
+        let mut link = vec![0u8; 0x4c + 4];
+        link[0] = 0x4c;
+        link[4..20].copy_from_slice(&[
+            0x01, 0x14, 0x02, 0, 0, 0, 0, 0, 0xc0, 0, 0, 0, 0, 0, 0, 0x46,
+        ]);
+        link[60] = 1;
+        link
+    }
+
+    /// Opens a shortcut through the shell's Unicode interface
+    /// (`WScript.Shell` fails on characters outside the system code page).
+    /// Paths come through the environment, never as script text.
+    pub const OPEN: &str = "$ErrorActionPreference = 'Stop'; \
+        [Console]::OutputEncoding = New-Object Text.UTF8Encoding $false; \
+        $folder = (New-Object -ComObject Shell.Application).NameSpace(\
+            [string][IO.Path]::GetDirectoryName($env:AXIOM_LINK)); \
+        $link = $folder.ParseName([IO.Path]::GetFileName($env:AXIOM_LINK)).GetLink; ";
+    const FILL: &str = "$link.Path = $env:AXIOM_EXE; \
         $link.WorkingDirectory = $env:AXIOM_FOLDER; \
-        $link.IconLocation = $env:AXIOM_EXE + ',0'; \
+        $link.SetIconLocation($env:AXIOM_EXE, 0); \
         $link.Description = 'AXIOM Engine'; \
         $link.Save()";
-    const FOLDERS: &str = "[Console]::OutputEncoding = [Text.Encoding]::UTF8; \
+    const FOLDERS: &str = "[Console]::OutputEncoding = New-Object Text.UTF8Encoding $false; \
         [Environment]::GetFolderPath('Desktop'); [Environment]::GetFolderPath('Programs')";
 
-    fn powershell(script: &str) -> std::process::Command {
+    pub fn powershell(script: &str) -> std::process::Command {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         let mut command = std::process::Command::new("powershell.exe");
@@ -153,12 +170,17 @@ mod platform {
             .iter()
             .map(|place| {
                 let link = place.join("AXIOM Engine.lnk");
-                let mut command = powershell(SCRIPT);
+                std::fs::write(&link, empty_link())
+                    .map_err(|error| Error(format!("{}: {error}", link.display())))?;
+                let mut command = powershell(&format!("{OPEN}{FILL}"));
                 command
                     .env("AXIOM_LINK", plain(&link)?)
                     .env("AXIOM_EXE", plain(&target.executable)?)
                     .env("AXIOM_FOLDER", plain(&target.folder)?);
-                run(command)?;
+                run(command).inspect_err(|_| {
+                    // Not an empty shortcut that starts nothing.
+                    let _ = std::fs::remove_file(&link);
+                })?;
                 Ok(link)
             })
             .collect()
@@ -337,14 +359,9 @@ mod tests {
         assert_eq!(created.len(), 1);
         #[cfg(target_os = "windows")]
         {
-            let output = std::process::Command::new("powershell.exe")
-                .args([
-                    "-NoProfile",
-                    "-Command",
-                    "[Console]::OutputEncoding = [Text.Encoding]::UTF8; \
-                     $l = (New-Object -ComObject WScript.Shell).CreateShortcut($env:AXIOM_LINK); \
-                     $l.TargetPath; $l.WorkingDirectory; $l.IconLocation",
-                ])
+            let show = "$link.Path; $link.WorkingDirectory; \
+                $icon = ''; [void]$link.GetIconLocation([ref]$icon); $icon";
+            let output = platform::powershell(&format!("{}{show}", platform::OPEN))
                 .env("AXIOM_LINK", &created[0])
                 .output()
                 .unwrap();
@@ -354,7 +371,7 @@ mod tests {
             let executable = target.executable.to_str().unwrap();
             assert_eq!(name(lines[0]), name(executable), "{text}");
             assert_eq!(name(lines[1]), name(root.to_str().unwrap()), "{text}");
-            assert!(lines[2].ends_with(",0"), "{text}");
+            assert_eq!(name(lines[2]), name(executable), "{text}");
         }
         #[cfg(target_os = "macos")]
         {
