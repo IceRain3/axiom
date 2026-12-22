@@ -72,9 +72,16 @@ pub fn envelope(result: PluginResult) -> i64 {
 }
 
 /// 0 on success, otherwise a packed error envelope.
+/// A hook's answer that the plugin does not implement it: the host stops
+/// calling it. Hosts before it was added never saw it from their plugins.
+pub const HOOK_UNUSED: i64 = -1;
+
+pub(crate) const UNUSED: &str = "hook_unused";
+
 pub fn status(result: PluginResult<()>) -> i64 {
     match result {
         Ok(()) => 0,
+        Err(error) if error.code == UNUSED => HOOK_UNUSED,
         Err(error) => envelope(Err(error)),
     }
 }

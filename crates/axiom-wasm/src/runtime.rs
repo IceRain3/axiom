@@ -390,6 +390,17 @@ pub(crate) struct Loaded {
     save_state: Option<TypedFunc<(), i64>>,
     load_state: Option<TypedFunc<(i32, i32), i64>>,
     fuel: u64,
+    /// Changes whenever the plugin's own state may have (never repeats, not
+    /// even after a reload), so results of its read commands can be kept.
+    pub version: u64,
+}
+
+/// Status of a lifecycle hook the plugin does not implement.
+const HOOK_UNUSED: i64 = -1;
+
+fn next_version() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 fn optional<P: wasmi::WasmParams, R: wasmi::WasmResults>(
@@ -468,7 +479,13 @@ impl Loaded {
             memory,
             store,
             fuel,
+            version: next_version(),
         })
+    }
+
+    /// The plugin's state may have changed.
+    pub fn changed(&mut self) {
+        self.version = next_version();
     }
 
     /// Refill fuel before each top-level entry call.
@@ -557,6 +574,7 @@ impl Loaded {
     pub fn start(&mut self) -> CallResult<()> {
         match self.hooks.start {
             Some(hook) => {
+                self.changed();
                 let packed = hook.call(&mut self.store, ())?;
                 self.status(packed)
             }
@@ -568,6 +586,11 @@ impl Loaded {
         match self.hooks.fixed {
             Some(hook) => {
                 let packed = hook.call(&mut self.store, tick as i64)?;
+                if packed == HOOK_UNUSED {
+                    self.hooks.fixed = None;
+                    return Ok(());
+                }
+                self.changed();
                 self.status(packed)
             }
             None => Ok(()),
@@ -578,6 +601,11 @@ impl Loaded {
         match self.hooks.frame {
             Some(hook) => {
                 let packed = hook.call(&mut self.store, (frame as i64, delta))?;
+                if packed == HOOK_UNUSED {
+                    self.hooks.frame = None;
+                    return Ok(());
+                }
+                self.changed();
                 self.status(packed)
             }
             None => Ok(()),
@@ -587,6 +615,7 @@ impl Loaded {
     pub fn stop(&mut self) -> CallResult<()> {
         match self.hooks.stop {
             Some(hook) => {
+                self.changed();
                 let packed = hook.call(&mut self.store, ())?;
                 self.status(packed)
             }
@@ -611,6 +640,7 @@ impl Loaded {
     }
 
     pub fn load_state(&mut self, bytes: &[u8]) -> CallResult<()> {
+        self.changed();
         let hook = self
             .load_state
             .ok_or_else(|| CallError::Guest(Error("no axiom_load_state".into())))?;

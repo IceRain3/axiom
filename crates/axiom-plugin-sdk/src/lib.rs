@@ -324,12 +324,14 @@ pub trait Plugin: Default + 'static {
         Ok(())
     }
 
+    /// Every fixed step, when implemented (the host stops calling the default).
     fn on_fixed(&mut self, _tick: u64) -> PluginResult<()> {
-        Ok(())
+        Err(PluginError::new(abi::UNUSED, ""))
     }
 
+    /// Every frame, when implemented (the host stops calling the default).
     fn on_frame(&mut self, _frame: u64, _delta_seconds: f64) -> PluginResult<()> {
-        Ok(())
+        Err(PluginError::new(abi::UNUSED, ""))
     }
 
     fn on_stop(&mut self) -> PluginResult<()> {

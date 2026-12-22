@@ -1603,6 +1603,12 @@ const SECTIONS: [&str; 106] = [
     ASSET_TOOL,
 ];
 
+/// Whether a section is about one component, so that an object without it
+/// has nothing to show there (the others decide for themselves).
+fn section_by_component(role: &str) -> bool {
+    ![PREFAB_TOOL, ASSET_TOOL].contains(&role)
+}
+
 /// Whether every selected object has the component a section edits.
 fn section_shared(session: &ProjectSession, role: &str, ids: &[u32]) -> bool {
     let project = session.project();
@@ -2024,13 +2030,118 @@ pub(crate) struct WasmPanels {
     config_error: String,
     /// Message for the editor status bar.
     pub status: Option<String>,
+    /// Trees as last rendered, by namespace, panel and subject.
+    trees: BTreeMap<TreeKey, CachedTree>,
+    /// Namespaces whose events ran since the last refresh: rendered at once,
+    /// so a dragged slider does not jump back to an old value.
+    urgent: std::collections::BTreeSet<String>,
+    /// Refreshes so far (the age of cached trees).
+    round: u64,
+}
+
+/// Namespace, panel and subject (the object of a section).
+type TreeKey = (String, String, Option<u32>);
+
+/// A plugin's tree and what it was made from. Plugins render panels as read
+/// commands, without access to the engine: the same context and the same
+/// plugin state give the same tree.
+struct CachedTree {
+    version: u64,
+    context: Value,
+    tree: std::result::Result<Ui, String>,
+    at: std::time::Instant,
+    /// Refresh it was rendered in, and last used in.
+    rendered: u64,
+    used: u64,
+}
+
+/// How often a panel follows a scene that changes every frame (a drag).
+const TREE_INTERVAL: std::time::Duration = std::time::Duration::from_millis(80);
+
+/// Renders trees within one refresh.
+struct Renderer<'a> {
+    engine: &'a Engine,
+    trees: &'a mut BTreeMap<TreeKey, CachedTree>,
+    urgent: &'a std::collections::BTreeSet<String>,
+    round: u64,
+    start: std::time::Instant,
+    budget: Option<std::time::Duration>,
+    /// Trees left as they were for the next refresh.
+    stale: bool,
+}
+
+impl Renderer<'_> {
+    /// The tree of a panel for `context`, or for a moment the one before.
+    fn tree(
+        &mut self,
+        (namespace, panel, subject): (&str, &str, Option<u32>),
+        version: u64,
+        context: Value,
+    ) -> std::result::Result<Ui, String> {
+        let key = (namespace.to_owned(), panel.to_owned(), subject);
+        if let Some(cached) = self.trees.get_mut(&key) {
+            cached.used = self.round;
+            if cached.version == version && cached.context == context {
+                return cached.tree.clone();
+            }
+            // Out of time, or just rendered: a tree a few frames old will
+            // do, unless the person is working in this very panel.
+            let late = self.budget.is_some_and(|budget| {
+                self.start.elapsed() > budget || cached.at.elapsed() < TREE_INTERVAL
+            });
+            if late && !self.urgent.contains(namespace) {
+                self.stale = true;
+                return cached.tree.clone();
+            }
+        }
+        let input = json!({"panel": panel, "context": context});
+        let tree = self
+            .engine
+            .observe(&format!("{namespace}.ui_panel"), input)
+            .map_err(|error| error.0)
+            .and_then(|value| {
+                serde_json::from_value::<Ui>(value)
+                    .map_err(|error| format!("invalid UI tree: {error}"))
+            });
+        self.trees.insert(
+            key,
+            CachedTree {
+                version,
+                context,
+                tree: tree.clone(),
+                at: std::time::Instant::now(),
+                rendered: self.round,
+                used: self.round,
+            },
+        );
+        tree
+    }
+
+    /// When a panel was last rendered (0: never).
+    fn age(&self, namespace: &str) -> u64 {
+        self.trees
+            .range((namespace.to_owned(), String::new(), None)..)
+            .take_while(|(key, _)| key.0 == namespace)
+            .map(|(_, cached)| cached.rendered)
+            .min()
+            .unwrap_or(0)
+    }
 }
 
 impl WasmPanels {
+    /// [`Self::refresh_within`] without a time limit.
+    #[cfg(test)]
+    pub fn refresh(&mut self, engine: &Engine) {
+        self.refresh_within(engine, None);
+    }
+
     /// Read plugin status and render trees of open panels and active tool
     /// providers. Read commands cannot change engine state, so this is safe
-    /// before every frame.
-    pub fn refresh(&mut self, engine: &Engine) {
+    /// before every frame. About `budget` is spent on trees whose context
+    /// changed (a scene edited every frame changes most of them);
+    /// the others keep their last tree. Returns whether any did: refresh
+    /// again soon.
+    pub fn refresh_within(&mut self, engine: &Engine, budget: Option<std::time::Duration>) -> bool {
         let shared = tools();
         let mut state = shared.borrow_mut();
         state.active.clear();
@@ -2041,7 +2152,8 @@ impl WasmPanels {
             self.available.clear();
             state.windows.clear();
             self.panel_contexts.clear();
-            return;
+            self.trees.clear();
+            return false;
         };
         if self.dir.is_none() {
             self.dir = Some(host.dir().to_path_buf());
@@ -2121,13 +2233,35 @@ impl WasmPanels {
             .filter(|_| selected.is_none())
             .and_then(ProjectSession::selected_file)
             .map(|file| file.relative_path.to_string_lossy().replace('\\', "/"));
-        for tool in &TOOL_ROLES {
-            let Some(provider) = self.plugins.iter().find(|plugin| {
-                plugin.state == State::Active && plugin.role.as_deref() == Some(tool.role)
-            }) else {
+        self.round += 1;
+        let urgent = std::mem::take(&mut self.urgent);
+        let mut renderer = Renderer {
+            engine,
+            trees: &mut self.trees,
+            urgent: &urgent,
+            round: self.round,
+            start: std::time::Instant::now(),
+            budget,
+            stale: false,
+        };
+        let providers: BTreeMap<&str, &PluginStatus> = self
+            .plugins
+            .iter()
+            .filter(|plugin| plugin.state == State::Active)
+            .filter_map(|plugin| Some((plugin.role.as_deref()?, plugin)))
+            .collect();
+        // The trees rendered longest ago get this frame's time first.
+        let mut roles: Vec<(u64, &ToolRole)> = TOOL_ROLES
+            .iter()
+            .map(|tool| (renderer.age(tool.role), tool))
+            .collect();
+        roles.sort_by_key(|(age, _)| *age);
+        for (_, tool) in roles {
+            let Some(provider) = providers.get(tool.role) else {
                 continue;
             };
             state.providers.insert(tool.role, provider.id.clone());
+            let mut absent = false;
             let (subject, input) = match tool.kind {
                 ToolKind::Tab => (None, json!({})),
                 ToolKind::Section => match selected {
@@ -2141,7 +2275,14 @@ impl WasmPanels {
                     {
                         continue
                     }
-                    Some(id) => (Some(id), json!({ "id": id })),
+                    Some(id) => {
+                        // Most sections edit a component this object does
+                        // not have: nothing to ask their plugins.
+                        absent = section_by_component(tool.role)
+                            && session
+                                .is_some_and(|session| !section_shared(session, tool.role, &[id]));
+                        (Some(id), json!({ "id": id }))
+                    }
                     None => continue,
                 },
                 ToolKind::FileSection => match &selected_file {
@@ -2155,27 +2296,23 @@ impl WasmPanels {
                 }
                 ToolKind::Catalog => continue,
             };
-            let section = |input: Value| {
+            let version = provider.state_version;
+            let tree = if absent {
+                Ok(Ui::column([]))
+            } else {
                 let context = engine.observe(tool.context, input).unwrap_or(Value::Null);
-                engine
-                    .observe(
-                        &format!("{}.ui_panel", tool.role),
-                        json!({"panel": tool.panel, "context": context}),
-                    )
-                    .map_err(|error| error.0)
-                    .and_then(|value| {
-                        serde_json::from_value::<Ui>(value)
-                            .map_err(|error| format!("invalid UI tree: {error}"))
-                    })
+                renderer.tree((tool.role, tool.panel, subject), version, context)
             };
-            let tree = section(input);
             for node in repeats
                 .iter()
                 .filter(|(_, component)| repeated_in(*component, tool.role))
                 .map(|(node, _)| *node)
                 .filter(|_| tool.kind == ToolKind::Section)
             {
-                let mut tree = section(json!({ "id": node }));
+                let context = engine
+                    .observe(tool.context, json!({ "id": node }))
+                    .unwrap_or(Value::Null);
+                let mut tree = renderer.tree((tool.role, tool.panel, Some(node)), version, context);
                 if let Ok(tree) = &mut tree {
                     number_components(tree, node);
                 }
@@ -2215,20 +2352,27 @@ impl WasmPanels {
                 .iter()
                 .find(|(known, _)| *known == key)
                 .map(|(_, command)| engine.observe(command, json!({})).unwrap_or(Value::Null));
+            let version = self
+                .plugins
+                .iter()
+                .find(|plugin| plugin.namespace == key.namespace)
+                .map_or(0, |plugin| plugin.state_version);
             let tree = match context {
-                Some(context) => engine.observe(
-                    &format!("{}.ui_panel", key.namespace),
-                    json!({"panel": key.id, "context": context}),
-                ),
-                None => axiom_wasm::panel(engine, &key.namespace, &key.id),
-            }
-            .map_err(|error| error.0)
-            .and_then(|value| {
-                serde_json::from_value::<Ui>(value)
-                    .map_err(|error| format!("invalid UI tree: {error}"))
-            });
+                Some(context) => renderer.tree((&key.namespace, &key.id, None), version, context),
+                None => axiom_wasm::panel(engine, &key.namespace, &key.id)
+                    .map_err(|error| error.0)
+                    .and_then(|value| {
+                        serde_json::from_value::<Ui>(value)
+                            .map_err(|error| format!("invalid UI tree: {error}"))
+                    }),
+            };
             state.panel_trees.insert(id, tree);
         }
+        let stale = renderer.stale;
+        // Trees of objects and panels no longer shown.
+        let round = self.round;
+        self.trees.retain(|_, cached| cached.used == round);
+        stale
     }
 
     /// Extension panel tabs present in the editor (docked or in a window).
@@ -2465,6 +2609,7 @@ impl WasmPanels {
         }
         for (key, action, value) in events {
             ran = true;
+            self.urgent.insert(key.namespace.clone());
             // Everything one event changes (an edit applied to several
             // selected objects) undoes as one step.
             let single = !self.grouping;
@@ -3407,6 +3552,208 @@ mod tests {
         // Two frames: layout, then a frame with no input.
         assert!(run(&tree, egui::RawInput::default()).is_empty());
         assert!(run(&tree, egui::RawInput::default()).is_empty());
+    }
+
+    /// The shortcuts of a frame show what asking every plugin every time
+    /// would: sections left out are empty, kept trees are current, and
+    /// panels cut short by the time limit catch up.
+    #[test]
+    fn saved_work_changes_nothing_on_screen() {
+        let Some(source) = std::env::var_os("AXIOM_TEST_PLUGINS") else {
+            eprintln!("skipped: AXIOM_TEST_PLUGINS not set");
+            return;
+        };
+        let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+        let mut app = crate::shell::build_with_wasm_plugins(
+            &assets,
+            Vec::new(),
+            Vec::new(),
+            None,
+            Some(std::path::Path::new(&source)),
+        )
+        .unwrap();
+        let engine = app.engine_mut();
+        let session = engine.services_mut().get_mut::<ProjectSession>().unwrap();
+        session
+            .open(&assets.join("Templates/orb-run-scripted.ascene"), &assets)
+            .unwrap();
+        // Beside meshes, bodies, sounds and scripts: a camera, a light, a
+        // canvas with its event system and an empty object.
+        for kind in ["camera", "point_light", "canvas", "empty"] {
+            engine
+                .invoke("project_session.add_object", json!({ "type": kind }))
+                .unwrap();
+        }
+        let ids: Vec<u32> = {
+            let session = engine.services().get::<ProjectSession>().unwrap();
+            let nodes = &session.project().scene.nodes;
+            (nodes[..12].iter().chain(&nodes[nodes.len() - 5..]))
+                .map(|node| node.id)
+                .collect()
+        };
+        let mut panels = WasmPanels::default();
+        for id in ids {
+            engine
+                .invoke("project_session.select", json!({ "id": id }))
+                .unwrap();
+            panels.refresh(engine);
+            for tool in TOOL_ROLES
+                .iter()
+                .filter(|tool| tool.kind == ToolKind::Section)
+            {
+                let context = engine
+                    .observe(tool.context, json!({ "id": id }))
+                    .unwrap_or(Value::Null);
+                let asked = engine
+                    .observe(
+                        &format!("{}.ui_panel", tool.role),
+                        json!({"panel": tool.panel, "context": context}),
+                    )
+                    .unwrap();
+                let state = tools();
+                let state = state.borrow();
+                assert_eq!(
+                    serde_json::to_value(state.active[tool.role].tree.as_ref().unwrap()).unwrap(),
+                    serde_json::to_value(serde_json::from_value::<Ui>(asked).unwrap()).unwrap(),
+                    "{} of object {id}",
+                    tool.role
+                );
+            }
+        }
+        // Without time every changed tree waits; with it they catch up.
+        engine
+            .invoke("project_session.select", json!({"id": 1}))
+            .unwrap();
+        panels.refresh(engine);
+        let shown = || {
+            let state = tools();
+            let state = state.borrow();
+            serde_json::to_string(state.active[INSPECTOR_TOOL].tree.as_ref().unwrap()).unwrap()
+        };
+        let before = shown();
+        let nothing = Some(std::time::Duration::ZERO);
+        assert!(!panels.refresh_within(engine, nothing), "all current");
+        engine
+            .invoke(
+                "project_session.set_transform",
+                json!({"id": 1, "transform": {"translation": [7.25, 0.5, 0.0],
+                    "rotation": [0.0, 0.0, 0.0], "scale": [1.0, 1.0, 1.0]}}),
+            )
+            .unwrap();
+        assert!(panels.refresh_within(engine, nothing));
+        assert_eq!(shown(), before);
+        // An edit made in the Inspector shows at once.
+        tool_event(
+            INSPECTOR_TOOL,
+            "inspector",
+            "lock_scale".into(),
+            json!(true),
+        );
+        assert!(panels.apply(engine));
+        panels.refresh_within(engine, nothing);
+        assert!(shown().contains("7.25"));
+        assert!(!panels.refresh_within(engine, None));
+        assert!(!panels.refresh_within(engine, nothing), "all current");
+    }
+
+    /// What a frame of the editor costs beside drawing. Run it in release:
+    /// `AXIOM_TEST_PLUGINS=$PWD/plugins cargo test --release -p axiom-editor
+    /// --features desktop --lib frame_cost -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "a measurement"]
+    fn frame_cost() {
+        let source = std::path::PathBuf::from(std::env::var_os("AXIOM_TEST_PLUGINS").unwrap());
+        let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+        let mut app = crate::shell::build_with_wasm_plugins(
+            &assets,
+            Vec::new(),
+            Vec::new(),
+            None,
+            Some(&source),
+        )
+        .unwrap();
+        let engine = app.engine_mut();
+        let session = engine.services_mut().get_mut::<ProjectSession>().unwrap();
+        session
+            .open(&assets.join("Templates/orb-run-scripted.ascene"), &assets)
+            .unwrap();
+        let time = |label: &str, times: u32, run: &mut dyn FnMut()| {
+            run();
+            let start = std::time::Instant::now();
+            for _ in 0..times {
+                run();
+            }
+            let each = start.elapsed().as_secs_f64() * 1000.0 / f64::from(times);
+            eprintln!("{label:<44} {each:8.3} ms");
+        };
+        let mut panels = WasmPanels::default();
+        time("panels, nothing selected", 20, &mut || {
+            panels.refresh(engine)
+        });
+        engine
+            .invoke("project_session.select", json!({"id": 1}))
+            .unwrap();
+        time("panels, one object selected", 20, &mut || {
+            panels.refresh(engine)
+        });
+        time("panels, all rendered again", 20, &mut || {
+            panels.trees.clear();
+            panels.refresh(engine);
+        });
+        let mut x = 0.0;
+        time("a drag step (set_transform)", 20, &mut || {
+            x += 0.01;
+            let session = engine.services_mut().get_mut::<ProjectSession>().unwrap();
+            let node = session.project().scene.nodes[0].clone();
+            let mut transform = node.transform;
+            transform.translation[0] = x;
+            session.edit_node(node.id, node.name, transform).unwrap();
+        });
+        let mut worst = 0.0_f64;
+        time("panels while dragging (3 ms budget)", 300, &mut || {
+            x += 0.01;
+            let session = engine.services_mut().get_mut::<ProjectSession>().unwrap();
+            let node = session.project().scene.nodes[0].clone();
+            let mut transform = node.transform;
+            transform.translation[0] = x;
+            session.edit_node(node.id, node.name, transform).unwrap();
+            let frame = std::time::Instant::now();
+            panels.refresh_within(engine, Some(std::time::Duration::from_millis(3)));
+            worst = worst.max(frame.elapsed().as_secs_f64() * 1000.0);
+        });
+        eprintln!("{:<44} {worst:8.3} ms", "  the slowest of them");
+        // Parts: contexts (native) and trees (plugins).
+        let mut rows = Vec::new();
+        for tool in &TOOL_ROLES {
+            let input = match tool.kind {
+                ToolKind::Section => json!({"id": 1}),
+                ToolKind::Tab => json!({}),
+                _ => continue,
+            };
+            let start = std::time::Instant::now();
+            for _ in 0..5 {
+                let _ = engine.observe(tool.context, input.clone());
+            }
+            let context_ms = start.elapsed().as_secs_f64() * 200.0;
+            let context = engine.observe(tool.context, input).unwrap_or(Value::Null);
+            let size = context.to_string().len();
+            let start = std::time::Instant::now();
+            for _ in 0..5 {
+                let _ = engine.observe(
+                    &format!("{}.ui_panel", tool.role),
+                    json!({"panel": tool.panel, "context": context}),
+                );
+            }
+            let tree_ms = start.elapsed().as_secs_f64() * 200.0;
+            rows.push((tree_ms + context_ms, tool.role, context_ms, tree_ms, size));
+        }
+        rows.sort_by(|a, b| b.0.total_cmp(&a.0));
+        let context: f64 = rows.iter().map(|row| row.2).sum();
+        let tree: f64 = rows.iter().map(|row| row.3).sum();
+        eprintln!("contexts {context:.2} ms, trees {tree:.2} ms");
+        for (_, role, context, tree, size) in rows.iter().take(14) {
+            eprintln!("  {role:<36} {context:7.3} {tree:7.3} ms  {size} bytes");
+        }
     }
 
     /// Every kind an object may repeat has a section for each component,

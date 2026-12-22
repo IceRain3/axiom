@@ -458,3 +458,14 @@ A Unity-style Project window: folder tree and an asset grid or list side by side
 - wasmi is an interpreter: correct and portable, slower than a JIT. A wasmtime backend can sit behind the same ABI if measurements require it.
 - Fuel bounds work per call, not wall time. The host does not limit total CPU per frame.
 - Native role providers in hosts built with `Engine::add` are not replaceable by WASM; replacement applies to namespaces nobody native provides.
+
+## How often panels are drawn
+
+Plugins run in an interpreter, so the editor asks them only when the answer can differ:
+
+- a panel's tree is kept while its context and the plugin's own state are the same. `ui_panel` is a read command without engine access: build the tree from the context and the plugin's fields only, and change those fields in `ui_event`, commands or hooks, not while drawing;
+- an Inspector section is not asked about an object that lacks its component;
+- while the scene changes every frame (a gizmo drag, a running game) a panel is redrawn at most every 80 ms, and all of them share about 3 ms of a frame. The panel whose event just ran is redrawn at once;
+- `on_frame` and `on_fixed` cost nothing unless a plugin implements them (its default answer tells the host not to call again). Plugins built before this keep being called: rebuild them with `axiom plugin build-all plugins`.
+
+`frame_cost`, an ignored test in `axiom-editor`, prints what a frame spends on panels.

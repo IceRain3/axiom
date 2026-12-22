@@ -1674,7 +1674,16 @@ impl Desktop<'_> {
         }
         let tabs = self.panels.workspace.panel_tabs();
         self.panels.wasm.set_open_tabs(tabs);
-        self.panels.wasm.refresh(self.app.engine());
+        // Panels whose content changed get a few milliseconds of the frame;
+        // the rest follow in the next ones.
+        let budget = Duration::from_millis(3);
+        if self
+            .panels
+            .wasm
+            .refresh_within(self.app.engine(), Some(budget))
+        {
+            self.redraw_authoring();
+        }
     }
 
     /// Keep a running game's views moving and bring raised tabs forward.

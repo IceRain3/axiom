@@ -68,6 +68,13 @@ pub(crate) fn enter<R>(
     }
 }
 
+/// Whether a running plugin has nothing to call: most plugins take no part
+/// in frames, and entering each of them every time would add up.
+fn unused(slot: &SlotRef, none: impl FnOnce(&Loaded) -> bool) -> bool {
+    slot.try_lock()
+        .is_ok_and(|slot| slot.faulted.is_none() && none(&slot.loaded))
+}
+
 pub(crate) struct WasmPlugin {
     pub namespace: &'static str,
     pub dependencies: &'static [&'static str],
@@ -105,7 +112,10 @@ impl Plugin for WasmPlugin {
                     command.input_schema,
                     command.output_schema,
                     move |services, input| {
-                        enter(&slot, Some(services), |loaded| loaded.invoke(&name, &input))
+                        enter(&slot, Some(services), |loaded| {
+                            loaded.changed();
+                            loaded.invoke(&name, &input)
+                        })
                     },
                 )?,
                 CommandAccess::Read => context.read_command(
@@ -123,10 +133,16 @@ impl Plugin for WasmPlugin {
         })?;
         let slot = self.slot.clone();
         context.on_phase(Phase::Fixed, move |services, context| {
+            if unused(&slot, |loaded| loaded.hooks.fixed.is_none()) {
+                return Ok(());
+            }
             enter(&slot, Some(services), |loaded| loaded.fixed(context.tick))
         })?;
         let slot = self.slot.clone();
         context.on_phase(Phase::Frame, move |services, context| {
+            if unused(&slot, |loaded| loaded.hooks.frame.is_none()) {
+                return Ok(());
+            }
             enter(&slot, Some(services), |loaded| {
                 loaded.frame(context.frame, context.delta_seconds)
             })

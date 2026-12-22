@@ -140,6 +140,10 @@ pub struct PluginStatus {
     pub menus: Vec<MenuEntry>,
     pub capabilities: Vec<String>,
     pub reloads: u32,
+    /// Changes whenever the plugin's own state may have: while it is the
+    /// same, its read commands (panels) answer the same input alike.
+    #[serde(skip)]
+    pub state_version: u64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -187,6 +191,7 @@ fn skipped(dir: &Path, manifest: Option<&Manifest>, reason: String) -> PluginSta
         menus: Vec::new(),
         capabilities: manifest.map_or(Vec::new(), |manifest| manifest.capabilities.clone()),
         reloads: 0,
+        state_version: 0,
     }
 }
 
@@ -213,6 +218,7 @@ fn slot_status(slot: &Slot) -> PluginStatus {
         menus: slot.description.menus.clone(),
         capabilities: slot.manifest.capabilities.clone(),
         reloads: slot.reloads,
+        state_version: slot.loaded.version,
     }
 }
 
