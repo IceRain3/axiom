@@ -338,6 +338,8 @@ struct Viewport {
     renderer: Renderer3d,
     orbit: Orbit,
     grid: bool,
+    /// Show the sky behind the scene (else a plain dark background).
+    sky: bool,
     show_all_colliders: bool,
     /// Collider wireframes; the flag marks triggers (drawn in amber).
     collider_lines: Vec<(u32, Wireframe, bool)>,
@@ -347,7 +349,6 @@ struct Viewport {
     base_post: axiom_render::postprocess::PostSettings,
     /// Seconds of Edit-mode particle simulation (wind gusts).
     edit_time: f32,
-    grid_instances: Vec<Instance3d>,
     batches: BTreeMap<u32, Vec<Instance3d>>,
     /// The object of each instance in `batches` (LOD Groups hide some).
     batch_nodes: BTreeMap<u32, Vec<u32>>,
@@ -462,42 +463,6 @@ struct Viewport {
     error: String,
 }
 
-fn instance(position: Vec3, scale: Vec3, color: [f32; 4]) -> Instance3d {
-    Instance3d {
-        model: Mat4::from_scale_rotation_translation(scale, glam::Quat::IDENTITY, position)
-            .to_cols_array_2d(),
-        color,
-    }
-}
-
-fn grid_instances() -> Vec<Instance3d> {
-    let mut grid = Vec::new();
-    for i in -20..=20 {
-        let value = i as f32;
-        let width = if i % 5 == 0 { 0.025 } else { 0.012 };
-        let gray = if i % 5 == 0 {
-            [0.35, 0.37, 0.40, 1.0]
-        } else {
-            [0.19, 0.21, 0.24, 1.0]
-        };
-        grid.push(instance(
-            Vec3::new(value, -0.02, 0.0),
-            Vec3::new(width, 0.012, 40.0),
-            if i == 0 {
-                [0.12, 0.35, 0.95, 1.0]
-            } else {
-                gray
-            },
-        ));
-        grid.push(instance(
-            Vec3::new(0.0, -0.02, value),
-            Vec3::new(40.0, 0.012, width),
-            if i == 0 { [0.9, 0.15, 0.12, 1.0] } else { gray },
-        ));
-    }
-    grid
-}
-
 impl Viewport {
     fn new(context: &GpuContext, format: wgpu::TextureFormat) -> Result<Self> {
         let renderer = pollster::block_on(Renderer3d::offscreen(context, format))?;
@@ -505,12 +470,12 @@ impl Viewport {
             renderer,
             orbit: Orbit::default(),
             grid: true,
+            sky: true,
             show_all_colliders: false,
             collider_lines: Vec::new(),
             nav_edges: None,
             base_post: Default::default(),
             edit_time: 0.0,
-            grid_instances: grid_instances(),
             batches: BTreeMap::new(),
             batch_nodes: BTreeMap::new(),
             main_camera_node: None,
@@ -1772,6 +1737,7 @@ impl Viewport {
                 ));
             ui.separator();
             ui.checkbox(&mut self.grid, "Сетка");
+            ui.checkbox(&mut self.sky, "Небо");
             ui.checkbox(&mut self.show_all_colliders, "Коллайдеры");
             if self.main_camera.is_none() {
                 self.camera_view = false;
@@ -2335,13 +2301,19 @@ impl Viewport {
                 ui.ctx().request_repaint();
             }
         }
-        painter.text(
-            origin + egui::vec2(0.0, 48.0),
-            egui::Align2::CENTER_CENTER,
-            "Persp",
-            egui::FontId::proportional(11.0),
-            egui::Color32::from_gray(170),
-        );
+        // Readable over a bright sky and a dark background.
+        for (offset, color) in [
+            (1.0, egui::Color32::from_black_alpha(170)),
+            (0.0, egui::Color32::from_gray(235)),
+        ] {
+            painter.text(
+                origin + egui::vec2(offset, 48.0 + offset),
+                egui::Align2::CENTER_CENTER,
+                "Persp",
+                egui::FontId::proportional(11.0),
+                color,
+            );
+        }
     }
 }
 
@@ -2709,10 +2681,9 @@ impl SceneView for Viewport {
                 )
             })
             .collect();
-        if kind == ViewKind::Scene && self.grid && !(self.camera_view && self.main_camera.is_some())
-        {
-            batches.push((0, self.grid_instances.as_slice()));
-        }
+        // The Scene view through the editor's own camera.
+        let authoring =
+            kind == ViewKind::Scene && !(self.camera_view && self.main_camera.is_some());
         let target = match kind {
             ViewKind::Scene => &mut self.targets.0,
             ViewKind::Game => &mut self.targets.1,
@@ -2735,9 +2706,24 @@ impl SceneView for Viewport {
             (&self.effects, &self.effect_worlds, &self.effect_textures);
         let frame = self.renderer.effects_mut();
         frame.clear();
-        // Behind the scene: the main camera's sky or colour (the Scene
-        // view too, like Unity's).
-        match self.background {
+        if authoring && self.grid {
+            let mut grid = axiom_render::effects::GridDraw::default();
+            if !self.sky {
+                // Light lines stand out much more on the dark background.
+                grid.minor[3] = 0.035;
+                grid.major[3] = 0.11;
+            }
+            frame.grid = Some(grid);
+        }
+        // Behind the scene: the main camera's sky or colour. The Scene view
+        // shows the sky whatever the camera clears to, like Unity's, unless
+        // it is switched off.
+        let background = match (authoring, self.sky) {
+            (true, true) => None,
+            (true, false) => Some(axiom_render::scene3d::DEFAULT_BACKGROUND),
+            (false, _) => self.background,
+        };
+        match background {
             Some(color) => self.renderer.set_background(color)?,
             None => {
                 let sky = effects.sky(self.main_camera_node, |path| textures.get(path));
@@ -3863,13 +3849,12 @@ mod tests {
         assert_eq!(egui_key("W"), Some(egui::Key::W));
     }
     #[test]
-    fn orbit_and_grid_are_bounded_and_valid() {
+    fn orbit_is_bounded_and_valid() {
         let mut orbit = Orbit::default();
         orbit.rotate(1e5, 1e5);
         orbit.zoom(1e5);
         orbit.pan(500.0, 100.0, 400.0);
         assert!(orbit.camera().view_projection(1.7).is_ok());
-        assert_eq!(grid_instances().len(), 82);
         assert_eq!(provider().unwrap().info().role, SCENE_ROLE);
     }
 

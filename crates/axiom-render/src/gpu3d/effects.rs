@@ -111,6 +111,7 @@ struct Pipelines {
     /// Multiply, additive, alpha.
     projector: [wgpu::RenderPipeline; 3],
     sky: wgpu::RenderPipeline,
+    grid: wgpu::RenderPipeline,
 }
 
 struct GpuVisualEffect {
@@ -278,8 +279,8 @@ impl EffectRenderer {
         });
         let projectors = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Axiom projectors"),
-            // The last slot holds the sky.
-            size: PROJECTOR_STRIDE * (MAX_PROJECTORS as u64 + 1),
+            // The last slots hold the sky and the grid.
+            size: PROJECTOR_STRIDE * (MAX_PROJECTORS as u64 + 2),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -620,6 +621,16 @@ impl EffectRenderer {
                 wgpu::BlendState::REPLACE,
                 None,
             ),
+            grid: pipeline(
+                "Axiom grid",
+                &projector_layout,
+                &effects,
+                "vs_fullscreen",
+                &[],
+                "fs_grid",
+                alpha_blend,
+                None,
+            ),
             projector: [multiply_blend, projector_additive, alpha_blend].map(|blend| {
                 pipeline(
                     "Axiom projector",
@@ -759,6 +770,7 @@ impl EffectRenderer {
     /// Whether `frame` draws anything (and the opaque depth must be kept).
     pub(super) fn active(&self, frame: &EffectFrame) -> bool {
         frame.sky.is_some()
+            || frame.grid.is_some()
             || !frame.alpha.is_empty()
             || !frame.additive.is_empty()
             || !frame.sprites.is_empty()
@@ -881,6 +893,20 @@ impl EffectRenderer {
                 bytemuck::bytes_of(&uniform),
             );
         }
+        if let Some(grid) = &frame.grid {
+            let uniform = ProjectorUniform {
+                view_projection: [grid.minor, grid.major, grid.x_axis, grid.z_axis],
+                color: [0.0; 4],
+                params: [grid.cell, 0.0, 0.0, 0.0],
+                range: [0.0; 4],
+                uv: [0.0; 4],
+            };
+            queue.write_buffer(
+                &self.projectors,
+                (MAX_PROJECTORS as u64 + 1) * PROJECTOR_STRIDE,
+                bytemuck::bytes_of(&uniform),
+            );
+        }
         let aspect = width as f32 / height.max(1) as f32;
         self.flare_upload.clear();
         for flare in &frame.flares {
@@ -931,6 +957,26 @@ impl EffectRenderer {
                 .and_then(|handle| self.textures.get(&handle))
                 .map_or(&self.white, |texture| &texture.group);
             pass.set_bind_group(2, texture, &[]);
+            pass.draw(0..3, 0..1);
+            draws += 1;
+        }
+        if frame.grid.is_some() {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("Axiom grid"),
+                color_attachments: &[Some(color(wgpu::LoadOp::Load))],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+            viewport_of(&mut pass);
+            pass.set_bind_group(0, &depth_group, &[]);
+            pass.set_pipeline(&pipelines.grid);
+            pass.set_bind_group(
+                1,
+                &self.projector_group,
+                &[((MAX_PROJECTORS as u64 + 1) * PROJECTOR_STRIDE) as u32],
+            );
+            pass.set_bind_group(2, &self.white, &[]);
             pass.draw(0..3, 0..1);
             draws += 1;
         }

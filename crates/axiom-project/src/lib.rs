@@ -634,17 +634,16 @@ impl Project {
             .collect()
     }
 
-    /// The colour behind the scene seen through the main camera (None:
-    /// its sky; scenes without a main camera keep the dark default).
+    /// The colour behind the scene seen through the main camera (None: its
+    /// sky; the default sky in scenes without a main camera).
     pub fn background(&self) -> Option<[f32; 3]> {
         match self
             .cameras
             .main
             .and_then(|id| self.cameras.components.get(&id))
         {
-            Some(camera) if camera.clear == CameraClear::Skybox => None,
-            Some(camera) => Some(camera.background),
-            None => Some(axiom_render::scene3d::DEFAULT_BACKGROUND),
+            Some(camera) if camera.clear != CameraClear::Skybox => Some(camera.background),
+            _ => None,
         }
     }
 

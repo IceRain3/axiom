@@ -84,6 +84,33 @@ pub struct SkyDraw {
     pub texture: Option<u32>,
 }
 
+/// An endless grid on the plane y = 0, for editor views: hairlines that
+/// keep their width on screen and reach the horizon, cells growing tenfold
+/// with distance, and coloured X and Z axes. Hidden behind (and on)
+/// opaque surfaces; nothing is lit or shadowed by it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GridDraw {
+    /// The smallest cell, in metres.
+    pub cell: f32,
+    /// Lines between the main (every tenth) ones, and those.
+    pub minor: [f32; 4],
+    pub major: [f32; 4],
+    pub x_axis: [f32; 4],
+    pub z_axis: [f32; 4],
+}
+
+impl Default for GridDraw {
+    fn default() -> Self {
+        Self {
+            cell: 1.0,
+            minor: [0.8, 0.82, 0.85, 0.22],
+            major: [0.85, 0.87, 0.9, 0.45],
+            x_axis: [0.9, 0.1, 0.08, 0.95],
+            z_axis: [0.08, 0.3, 0.95, 0.95],
+        }
+    }
+}
+
 /// Most screen-space vertices in a frame.
 pub const MAX_SCREEN_VERTICES: usize = 262_144;
 
@@ -283,6 +310,8 @@ pub struct EffectFrame {
     pub screen: Vec<ScreenBatch>,
     /// The sky, drawn behind everything.
     pub sky: Option<SkyDraw>,
+    /// The editor's ground grid, over the sky and under the effects.
+    pub grid: Option<GridDraw>,
 }
 
 impl EffectFrame {
@@ -296,10 +325,12 @@ impl EffectFrame {
         self.masks.clear();
         self.screen.clear();
         self.sky = None;
+        self.grid = None;
     }
 
     pub fn is_empty(&self) -> bool {
         self.sky.is_none()
+            && self.grid.is_none()
             && self.alpha.is_empty()
             && self.additive.is_empty()
             && self.flares.is_empty()
@@ -327,6 +358,15 @@ impl EffectFrame {
                 .chain([&sky.exposure, &sky.rotation]);
             if !values.into_iter().all(|v| v.is_finite() && v.abs() <= 1e4) {
                 return Err(Error("invalid sky".into()));
+            }
+        }
+        if let Some(grid) = &self.grid {
+            let mut colors = [grid.minor, grid.major, grid.x_axis, grid.z_axis]
+                .into_iter()
+                .flatten();
+            if !(0.001..=1000.0).contains(&grid.cell) || !colors.all(|v| (0.0..=100.0).contains(&v))
+            {
+                return Err(Error("invalid grid".into()));
             }
         }
         let screen: usize = self.screen.iter().map(|batch| batch.vertices.len()).sum();

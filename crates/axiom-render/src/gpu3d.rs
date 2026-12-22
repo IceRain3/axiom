@@ -1775,6 +1775,63 @@ mod tests {
     }
 
     #[test]
+    fn the_ground_grid_reaches_the_horizon_behind_objects() {
+        let Ok(context) = pollster::block_on(GpuContext::headless()) else {
+            eprintln!("no GPU adapter; skipped");
+            return;
+        };
+        let mut renderer = pollster::block_on(Renderer3d::offscreen(
+            &context,
+            wgpu::TextureFormat::Rgba8Unorm,
+        ))
+        .unwrap();
+        renderer.set_background([0.0; 3]).unwrap();
+        // Looking along the Z axis, level: the horizon is row 100.
+        let camera = Camera3d {
+            eye: [0.0, 2.0, 0.0],
+            target: [0.0, 2.0, -1.0],
+            fov_degrees: 60.0,
+        };
+        let cube = [Instance3d {
+            model: Mat4::from_translation(Vec3::new(0.0, 0.5, -10.0)).to_cols_array_2d(),
+            color: [1.0, 0.0, 0.0, 1.0],
+        }];
+        let mut target = None;
+        let mut draw = |renderer: &mut Renderer3d, cubes: &[Instance3d]| {
+            renderer
+                .render_to(&mut target, [201, 200], &[(0, cubes)], &camera)
+                .unwrap();
+            let target = target.as_ref().unwrap();
+            let pixel = |x, y| read_pixel(&context, target, [x, y]);
+            (0..200)
+                .map(|y| (pixel(100, y), pixel(30, y)))
+                .collect::<Vec<_>>()
+        };
+        let plain = draw(&mut renderer, &cube);
+        renderer.effects_mut().grid = Some(crate::effects::GridDraw::default());
+        let grid = draw(&mut renderer, &cube);
+        // The blue Z axis runs from the bottom to 80 m away, two pixels
+        // under the horizon (nearer than the old grid's edge of 20 m is
+        // row 117), and nothing is drawn above it.
+        for row in [103, 105, 110, 190] {
+            let [r, _, b, _] = grid[row].0;
+            assert!(b > 60 && b > 2 * r, "row {row}: {:?}", grid[row].0);
+        }
+        assert_eq!(plain[..99], grid[..99]);
+        // The cube covers it.
+        let covered = (0..200).find(|&y| plain[y].0[0] > 60).expect("the cube");
+        assert_eq!(plain[covered + 2].0, grid[covered + 2].0);
+        // Beside the axis there are lines and gaps, not a solid colour.
+        let side: Vec<u8> = (120..200).map(|y| grid[y].1[1]).collect();
+        assert!(side.iter().any(|&v| v > 40) && side.iter().any(|&v| v < 5));
+        renderer.effects_mut().grid = Some(crate::effects::GridDraw {
+            cell: 0.0,
+            ..Default::default()
+        });
+        assert!(renderer.render_to(&mut None, [8, 8], &[], &camera).is_err());
+    }
+
+    #[test]
     fn offscreen_targets_render_independent_views_and_resize() {
         let Ok(context) = pollster::block_on(GpuContext::headless()) else {
             eprintln!("no GPU adapter; skipped");

@@ -152,5 +152,80 @@ fn fs_sky(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     } else {
         rgb = mix(sky[1].rgb, sky[2].rgb, pow(-d.y, 0.4));
     }
-    return vec4<f32>(rgb * projector.color.rgb * sky[0].w, 1.0);
+    // Less than a display step of noise, so the gradient has no bands.
+    let noise = fract(52.9829189 * fract(dot(floor(frag.xy), vec2<f32>(0.06711056, 0.00583715)))) - 0.5;
+    return vec4<f32>(max(rgb * projector.color.rgb * sky[0].w + vec3<f32>(noise / 200.0), vec3<f32>(0.0)), 1.0);
+}
+
+// Coverage of grid lines `cell` apart at ground point `p`; `w` is how far
+// `p` moves per pixel. Lines are about a pixel wide; where a cell shrinks
+// to a few pixels they fade out instead of turning into noise.
+fn grid_lines(p: vec2<f32>, w: vec2<f32>, cell: f32) -> f32 {
+    let step = max(w / cell, vec2<f32>(1e-6));
+    let nearest = abs(fract(p / cell - 0.5) - 0.5) / step;
+    let line = 1.0 - smoothstep(vec2<f32>(0.4), vec2<f32>(1.2), nearest);
+    let fade = 1.0 - smoothstep(vec2<f32>(0.07), vec2<f32>(0.22), step);
+    return max(line.x * fade.x, line.y * fade.y);
+}
+
+// The endless ground grid (see GridDraw). The projector uniform carries
+// it: view_projection columns are the minor, major, X and Z axis colours;
+// params.x is the cell.
+@fragment
+fn fs_grid(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
+    let local = (frag.xy - camera.viewport.xy) / camera.viewport.zw;
+    let ndc = vec2<f32>(local.x * 2.0 - 1.0, 1.0 - local.y * 2.0);
+    let far = camera.inverse_view_projection * vec4<f32>(ndc, 1.0, 1.0);
+    let d = normalize(far.xyz / far.w - camera.eye.xyz);
+    // Derivatives of the view ray are smooth across the horizon; those of
+    // the ground point follow from them.
+    let dx = dpdx(d);
+    let dy = dpdy(d);
+    let depth = textureLoad(scene_depth, vec2<i32>(frag.xy), 0).x;
+    let height = camera.eye.y;
+    let t = -height / d.y;
+    if abs(d.y) < 1e-5 || t <= 0.0 {
+        discard;
+    }
+    if depth < 1.0 {
+        // On a surface at the same height the surface wins.
+        let point = camera.inverse_view_projection * vec4<f32>(ndc, depth, 1.0);
+        if distance(point.xyz / point.w, camera.eye.xyz) < t * 1.001 + 0.02 {
+            discard;
+        }
+    }
+    let p = camera.eye.xz + d.xz * t;
+    let scale = abs(height) / (d.y * d.y);
+    let px = abs(dx.xz * d.y - d.xz * dx.y) * scale;
+    let py = abs(dy.xz * d.y - d.xz * dy.y) * scale;
+    let w = sqrt(px * px + py * py);
+    // Cells of at least ten pixels across the view: 1, 10, 100… metres,
+    // each level fading into the next.
+    let pixel = t * max(length(dx), length(dy));
+    let level = max(log2(pixel * 10.0 / projector.params.x) / log2(10.0), 0.0);
+    let blend = fract(level);
+    let cell = projector.params.x * pow(10.0, floor(level));
+    let minor = projector.view_projection[0];
+    let major = projector.view_projection[1];
+    let middle = mix(major, minor, blend);
+    var color = vec4<f32>(minor.rgb, minor.a * (1.0 - blend) * grid_lines(p, w, cell));
+    let second = middle.a * grid_lines(p, w, cell * 10.0);
+    if second > color.a {
+        color = vec4<f32>(middle.rgb, second);
+    }
+    let third = major.a * grid_lines(p, w, cell * 100.0);
+    if third > color.a {
+        color = vec4<f32>(major.rgb, third);
+    }
+    let axis = 1.0 - smoothstep(vec2<f32>(0.8), vec2<f32>(1.6), abs(p) / max(w, vec2<f32>(1e-6)));
+    let x_axis = projector.view_projection[2];
+    let z_axis = projector.view_projection[3];
+    color = mix(color, x_axis, axis.y);
+    color = mix(color, z_axis, axis.x);
+    // The last fraction of a degree melts into the horizon.
+    color.a *= smoothstep(0.0, 0.012, abs(d.y));
+    if color.a <= 0.003 {
+        discard;
+    }
+    return color;
 }
