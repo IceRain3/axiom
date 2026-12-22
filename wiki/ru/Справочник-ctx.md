@@ -89,7 +89,7 @@
 | Поле | | Что это |
 | --- | --- | --- |
 | `ctx.destination` | ЧМ | куда идти: точка, номер объекта или `()` |
-| `ctx.remaining_distance`, `ctx.has_path` | Ч | сколько осталось; идёт ли |
+| `ctx.remaining_distance`, `ctx.has_path` | Ч | сколько осталось; идёт ли (пока путь ищется — по прямой и да) |
 | `ctx.on_navmesh`, `ctx.on_link`, `ctx.agent_speed` | Ч | на полу ли; на переходе ли; скорость |
 
 Функции: `go_to(куда)`, `stop()`.

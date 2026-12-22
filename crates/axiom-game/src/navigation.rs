@@ -24,6 +24,9 @@ pub const MAX_LAYERS: usize = 4;
 pub const MAX_GRID: usize = 400;
 /// Nodes A* may expand for one path.
 const MAX_EXPANSIONS: usize = 200_000;
+/// Nodes after which the searches of one step stop; the other agents get
+/// their paths in the next steps.
+const STEP_EXPANSIONS: usize = 10_000;
 
 fn check(ok: bool, what: &str) -> Result<()> {
     if ok {
@@ -805,26 +808,56 @@ impl NavMesh {
         dz: i32,
         open: &dyn Fn(usize) -> bool,
     ) -> Option<usize> {
-        let cell = self.cells[node] as usize;
-        let (i, j) = ((cell % self.size[0]) as i32, (cell / self.size[0]) as i32);
-        let step = |dx: i32, dz: i32| -> Option<usize> {
-            let (ni, nj) = (i + dx, j + dz);
-            if ni < 0 || nj < 0 || ni as usize >= self.size[0] || nj as usize >= self.size[1] {
-                return None;
-            }
-            let height = self.heights[node];
-            self.nodes_of(ni as usize, nj as usize)
-                .filter(|&other| open(other) && (self.heights[other] - height).abs() <= self.step)
-                .min_by(|a, b| {
-                    (self.heights[*a] - height)
-                        .abs()
-                        .total_cmp(&(self.heights[*b] - height).abs())
-                })
-        };
+        let step = |dx: i32, dz: i32| self.beside(node, dx, dz, open);
         if dx != 0 && dz != 0 && (step(dx, 0).is_none() || step(0, dz).is_none()) {
             return None;
         }
         step(dx, dz)
+    }
+
+    /// The floor of the neighbouring cell `(dx, dz)` within the step height.
+    fn beside(
+        &self,
+        node: usize,
+        dx: i32,
+        dz: i32,
+        open: &(impl Fn(usize) -> bool + ?Sized),
+    ) -> Option<usize> {
+        let cell = self.cells[node] as usize;
+        let (i, j) = ((cell % self.size[0]) as i32, (cell / self.size[0]) as i32);
+        let (ni, nj) = (i + dx, j + dz);
+        if ni < 0 || nj < 0 || ni as usize >= self.size[0] || nj as usize >= self.size[1] {
+            return None;
+        }
+        let height = self.heights[node];
+        self.nodes_of(ni as usize, nj as usize)
+            .filter(|&other| open(other) && (self.heights[other] - height).abs() <= self.step)
+            .min_by(|a, b| {
+                (self.heights[*a] - height)
+                    .abs()
+                    .total_cmp(&(self.heights[*b] - height).abs())
+            })
+    }
+
+    /// Every neighbour of `node`, in the order of [`DIRECTIONS`].
+    fn neighbours(
+        &self,
+        node: usize,
+        open: &(impl Fn(usize) -> bool + ?Sized),
+    ) -> [Option<usize>; 8] {
+        let mut out = [None; 8];
+        for (slot, &(dx, dz)) in out.iter_mut().zip(&DIRECTIONS[..4]) {
+            *slot = self.beside(node, dx, dz, open);
+        }
+        for index in 4..8 {
+            let (dx, dz) = DIRECTIONS[index];
+            // The straight neighbours on both sides of the diagonal.
+            let sides = [usize::from(dx < 0), 2 + usize::from(dz < 0)];
+            if sides.iter().all(|side| out[*side].is_some()) {
+                out[index] = self.beside(node, dx, dz, open);
+            }
+        }
+        out
     }
 
     /// Remove nodes closer than `radius` to an edge or a wall.
@@ -996,11 +1029,74 @@ impl Ord for Open {
     }
 }
 
+/// What a path search remembers about every floor node, kept between
+/// searches: a mark tells which entries belong to the current one.
+#[derive(Default)]
+struct Search {
+    mark: u32,
+    nodes: Vec<Reached>,
+    heap: BinaryHeap<Open>,
+    /// Nodes searched in this step.
+    expanded: usize,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Reached {
+    mark: u32,
+    cost: f32,
+    /// The node before, and the link crossed from it; `NONE` for neither.
+    from: u32,
+    link: u32,
+}
+
+const NONE: u32 = u32::MAX;
+
+impl Search {
+    fn begin(&mut self, count: usize) {
+        self.heap.clear();
+        if self.nodes.len() != count || self.mark == u32::MAX {
+            self.nodes.clear();
+            self.nodes.resize(count, Reached::default());
+            self.mark = 0;
+        }
+        self.mark += 1;
+    }
+
+    fn cost(&self, node: usize) -> f32 {
+        let reached = &self.nodes[node];
+        if reached.mark == self.mark {
+            reached.cost
+        } else {
+            f32::INFINITY
+        }
+    }
+
+    fn reach(&mut self, node: usize, cost: f32, came: Option<(usize, Option<usize>)>) {
+        self.nodes[node] = Reached {
+            mark: self.mark,
+            cost,
+            from: came.map_or(NONE, |(from, _)| from as u32),
+            link: came
+                .and_then(|(_, link)| link)
+                .map_or(NONE, |link| link as u32),
+        };
+    }
+
+    fn came(&self, node: usize) -> Option<(usize, Option<usize>)> {
+        let reached = &self.nodes[node];
+        (reached.mark == self.mark && reached.from != NONE).then(|| {
+            let link = (reached.link != NONE).then_some(reached.link as usize);
+            (reached.from as usize, link)
+        })
+    }
+}
+
 impl NavMesh {
     /// A* from `start` to `goal` over walkable, unblocked floors and the
     /// links; without a full path, the path to the node nearest the goal.
     fn find_path(
         &self,
+        search: &mut Search,
         start: usize,
         goal: usize,
         links: &[LinkEdge],
@@ -1013,38 +1109,39 @@ impl NavMesh {
         }
         let target = self.position(goal);
         let heuristic = |node: usize| self.position(node).distance(target);
-        let mut cost = BTreeMap::from([(start, 0.0_f32)]);
-        let mut came: BTreeMap<usize, (usize, Option<usize>)> = BTreeMap::new();
-        let mut heap = BinaryHeap::from([Open(heuristic(start), start)]);
+        search.begin(self.heights.len());
+        search.reach(start, 0.0, None);
+        search.heap.push(Open(heuristic(start), start));
         let mut best = (heuristic(start), start);
         let mut expanded = 0;
-        while let Some(Open(_, node)) = heap.pop() {
+        while let Some(Open(estimate, node)) = search.heap.pop() {
             if node == goal {
                 best = (0.0, goal);
                 break;
+            }
+            let here = search.cost(node);
+            // A shorter way here was found and searched on already.
+            if estimate > here + heuristic(node) {
+                continue;
             }
             expanded += 1;
             if expanded > MAX_EXPANSIONS {
                 break;
             }
-            let here = cost[&node];
             let mut push = |next: usize, step: f32, link: Option<usize>| {
                 let candidate = here + step;
-                if cost.get(&next).is_none_or(|known| candidate < *known) {
-                    cost.insert(next, candidate);
-                    came.insert(next, (node, link));
+                if candidate < search.cost(next) {
+                    search.reach(next, candidate, Some((node, link)));
                     let h = heuristic(next);
                     if h < best.0 {
                         best = (h, next);
                     }
-                    heap.push(Open(candidate + h, next));
+                    search.heap.push(Open(candidate + h, next));
                 }
             };
             let position = self.position(node);
-            for &(dx, dz) in &DIRECTIONS {
-                if let Some(next) = self.neighbour(node, dx, dz, &open_node) {
-                    push(next, position.distance(self.position(next)), None);
-                }
+            for next in self.neighbours(node, &open_node).into_iter().flatten() {
+                push(next, position.distance(self.position(next)), None);
             }
             for (index, link) in links.iter().enumerate() {
                 if link.from == node && open_node(link.to) {
@@ -1054,34 +1151,28 @@ impl NavMesh {
                 }
             }
         }
-        let mut path = vec![(best.1, None::<usize>)];
+        search.expanded += expanded;
+        // Back from the end; each entry's link is the one crossed to reach it.
+        let mut path = Vec::new();
         let mut current = best.1;
-        while let Some(&(previous, _)) = came.get(&current) {
-            path.push((previous, None));
-            current = previous;
-            if path.len() > self.heights.len() + 1 {
-                return None;
+        loop {
+            let came = search.came(current);
+            path.push((current, came.and_then(|(_, link)| link)));
+            match came {
+                Some((previous, _)) if path.len() <= self.heights.len() => current = previous,
+                Some(_) => return None,
+                None => break,
             }
         }
         path.reverse();
-        // Each entry's link is the one crossed to reach it.
-        let mut out: Vec<(usize, Option<usize>)> = Vec::with_capacity(path.len());
-        for (index, (node, _)) in path.iter().enumerate() {
-            let link = if index == 0 {
-                None
-            } else {
-                // The link recorded on the predecessor step.
-                came.get(node).and_then(|(_, link)| *link)
-            };
-            out.push((*node, link));
-        }
-        Some(out)
+        Some(path)
     }
 
     /// Path points from `from` to `to` (positions on the floors), smoothed;
     /// `None` when there is no floor near either end.
     fn path(
         &self,
+        search: &mut Search,
         from: Vec3,
         to: Vec3,
         links: &[LinkEdge],
@@ -1089,7 +1180,7 @@ impl NavMesh {
     ) -> Option<Vec<PathPoint>> {
         let start = self.nearest(from, 1.0 + self.cell, blocked)?;
         let goal = self.nearest(to, 3.0, blocked)?;
-        let nodes = self.find_path(start, goal, links, blocked)?;
+        let nodes = self.find_path(search, start, goal, links, blocked)?;
         let mut points: Vec<PathPoint> = Vec::with_capacity(nodes.len() + 1);
         points.push(PathPoint {
             position: Vec3::new(from.x, self.heights[start], from.z),
@@ -1214,6 +1305,11 @@ impl Agent {
 }
 
 impl Agent {
+    /// Whether its path is not searched yet (Unity's pathPending).
+    fn waits_for_path(&self) -> bool {
+        self.on_navmesh && self.repath && self.destination.is_some()
+    }
+
     fn remaining(&self) -> f32 {
         if self.path.is_empty() || self.corner >= self.path.len() {
             return 0.0;
@@ -1256,6 +1352,9 @@ pub struct NavRuntime {
     obstacles: Vec<Obstacle>,
     links: Vec<Link>,
     blocked: Vec<bool>,
+    search: Search,
+    /// The agent whose path is searched first in the next step.
+    next_planned: usize,
 }
 
 fn yaw_of(matrix: Mat4) -> f32 {
@@ -1278,6 +1377,8 @@ impl NavRuntime {
         Self {
             blocked: vec![false; mesh.heights.len()],
             mesh,
+            search: Search::default(),
+            next_planned: 0,
             radius: settings.radius,
             agents: components
                 .agents
@@ -1334,6 +1435,7 @@ impl NavRuntime {
 
     /// Back to the start (game reset): agents start again at their objects.
     pub fn reset(&mut self) {
+        self.next_planned = 0;
         for agent in &mut self.agents {
             agent.restart();
         }
@@ -1406,8 +1508,12 @@ impl NavRuntime {
         let agent = self.agents.iter().find(|agent| agent.node == node)?;
         Some(AgentStatus {
             destination: agent.destination,
-            remaining_distance: agent.remaining(),
-            has_path: !agent.path.is_empty() && agent.corner < agent.path.len(),
+            // Until the new path is known, the straight way.
+            remaining_distance: match agent.destination {
+                Some(to) if agent.waits_for_path() => agent.position.distance(to),
+                _ => agent.remaining(),
+            },
+            has_path: agent.waits_for_path() || agent.corner < agent.path.len(),
             on_link: agent.crossing.is_some(),
             on_navmesh: agent.on_navmesh,
             velocity: agent.velocity,
@@ -1509,23 +1615,7 @@ impl NavRuntime {
                 }
             }
         }
-        // Plan.
-        for index in 0..self.agents.len() {
-            let agent = &self.agents[index];
-            if !agent.on_navmesh || !agent.repath || agent.crossing.is_some() || !alive(agent.node)
-            {
-                continue;
-            }
-            let links = self.link_edges(agent.settings.auto_traverse_off_mesh_link);
-            let path = agent
-                .destination
-                .and_then(|to| self.mesh.path(agent.position, to, &links, &self.blocked));
-            let agent = &mut self.agents[index];
-            agent.repath = false;
-            agent.since_repath = 0.0;
-            agent.corner = 1.min(path.as_ref().map_or(0, Vec::len));
-            agent.path = path.unwrap_or_default();
-        }
+        self.plan(alive);
         // Move.
         let snapshot: Vec<(Vec3, Vec3, f32, u32, bool)> = self
             .agents
@@ -1545,6 +1635,37 @@ impl NavRuntime {
                 continue;
             }
             self.move_agent(index, dt, &snapshot);
+        }
+    }
+
+    /// Search the paths agents wait for, in turn. Many long searches are
+    /// spread over several steps, so that they do not hold up a frame.
+    fn plan(&mut self, alive: &dyn Fn(u32) -> bool) {
+        let count = self.agents.len();
+        let first = self.next_planned;
+        self.search.expanded = 0;
+        for turn in 0..count {
+            let index = (first + turn) % count;
+            let agent = &self.agents[index];
+            if !agent.on_navmesh || !agent.repath || agent.crossing.is_some() || !alive(agent.node)
+            {
+                continue;
+            }
+            let links = self.link_edges(agent.settings.auto_traverse_off_mesh_link);
+            let path = agent.destination.and_then(|to| {
+                let from = agent.position;
+                self.mesh
+                    .path(&mut self.search, from, to, &links, &self.blocked)
+            });
+            let agent = &mut self.agents[index];
+            agent.repath = false;
+            agent.since_repath = 0.0;
+            agent.corner = 1.min(path.as_ref().map_or(0, Vec::len));
+            agent.path = path.unwrap_or_default();
+            self.next_planned = (index + 1) % count;
+            if self.search.expanded >= STEP_EXPANSIONS {
+                break;
+            }
         }
     }
 
@@ -1971,6 +2092,7 @@ mod tests {
         let mesh = NavMesh::bake(&[ground.clone(), wall], BakeSettings::default());
         let path = mesh
             .path(
+                &mut Search::default(),
                 Vec3::new(-3.0, 0.0, -3.0),
                 Vec3::new(3.0, 0.0, -3.0),
                 &[],
@@ -1988,7 +2110,15 @@ mod tests {
         let platform = floor(Vec3::new(10.0, 2.5, 0.0), Vec3::new(2.0, 0.5, 2.0));
         let mesh = NavMesh::bake(&[ground, platform], BakeSettings::default());
         let to = Vec3::new(10.0, 3.0, 0.0);
-        let no_link = mesh.path(Vec3::new(-3.0, 0.0, 0.0), to, &[], &[]).unwrap();
+        let no_link = mesh
+            .path(
+                &mut Search::default(),
+                Vec3::new(-3.0, 0.0, 0.0),
+                to,
+                &[],
+                &[],
+            )
+            .unwrap();
         assert!(no_link.last().unwrap().position.y < 1.0, "partial path");
         let from = mesh.nearest(Vec3::new(5.0, 0.0, 0.0), 1.0, &[]).unwrap();
         let onto = mesh.nearest(Vec3::new(9.0, 3.0, 0.0), 1.0, &[]).unwrap();
@@ -2001,7 +2131,13 @@ mod tests {
             bidirectional: false,
         }];
         let linked = mesh
-            .path(Vec3::new(-3.0, 0.0, 0.0), to, &links, &[])
+            .path(
+                &mut Search::default(),
+                Vec3::new(-3.0, 0.0, 0.0),
+                to,
+                &links,
+                &[],
+            )
             .unwrap();
         assert!(
             (linked.last().unwrap().position.y - 3.0).abs() < 1e-3,
@@ -2009,7 +2145,13 @@ mod tests {
         );
         assert!(linked.iter().any(|point| point.link == Some(0)));
         let back = mesh
-            .path(to, Vec3::new(-3.0, 0.0, 0.0), &links, &[])
+            .path(
+                &mut Search::default(),
+                to,
+                Vec3::new(-3.0, 0.0, 0.0),
+                &links,
+                &[],
+            )
             .unwrap();
         assert!(back.last().unwrap().position.y > 2.0, "one-way link");
     }
@@ -2137,6 +2279,50 @@ mod tests {
         runtime.step(1.0 / 60.0, &world, &|_| true);
         let path = &runtime.agents[0].path;
         assert!(path.iter().any(|point| point.position.z > 3.0), "{path:?}");
+    }
+
+    #[test]
+    fn many_agents_get_their_paths_in_turn() {
+        let ground = floor(Vec3::new(0.0, -0.5, 0.0), Vec3::new(30.0, 0.5, 30.0));
+        // A wall across the floor: every search visits most of it.
+        let wall = floor(Vec3::new(0.0, 1.0, -2.0), Vec3::new(0.5, 1.0, 28.0));
+        let mut components = NavComponents::default();
+        let mut places = BTreeMap::new();
+        for id in 1..=10 {
+            components
+                .agents
+                .insert(id, NavMeshAgentSettings::default());
+            places.insert(id, Vec3::new(-20.0, 0.0, -27.0 + id as f32 * 2.0));
+        }
+        let mut runtime = NavRuntime::new(&components, &[ground, wall]);
+        let world = world_of(places);
+        let step = |runtime: &mut NavRuntime| runtime.step(1.0 / 60.0, &world, &|_| true);
+        step(&mut runtime);
+        for id in 1..=10 {
+            runtime.set_destination(id, Some(Vec3::new(20.0, 0.0, -20.0)));
+        }
+        let planned = |runtime: &NavRuntime| {
+            let agents = runtime.agents.iter();
+            agents.filter(|agent| !agent.path.is_empty()).count()
+        };
+        let mut steps = 0;
+        while planned(&runtime) < 10 {
+            let before = planned(&runtime);
+            step(&mut runtime);
+            steps += 1;
+            assert!(planned(&runtime) > before, "every step finds a path");
+            // Those that wait are under way for scripts too.
+            for id in 1..=10 {
+                let status = runtime.status(id).unwrap();
+                assert!(status.has_path && status.remaining_distance > 30.0);
+            }
+        }
+        assert!((2..=10).contains(&steps), "{steps}");
+        // An agent stopped while it waits does not go anywhere.
+        runtime.set_destination(1, Some(Vec3::new(20.0, 0.0, 20.0)));
+        runtime.set_destination(1, None);
+        step(&mut runtime);
+        assert!(!runtime.status(1).unwrap().has_path);
     }
 
     #[test]

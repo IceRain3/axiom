@@ -99,6 +99,7 @@
  "{}, корень {}": "{}, root {}",
  "{}: недоступна агенту": "{}: not available to the agent",
  "{}: нет плагина роли {}": "{t}: no plugin for the role {}",
+ "{}: тяжёлая модель с костями, вершин: {}. Их двигает процессор, и несколько таких персонажей замедлят игру. Упростите модель до {} вершин или меньше и переимпортируйте.": "{}: a heavy model with bones, vertices: {}. The processor moves them, and several such characters will slow the game down. Simplify the model to {} vertices or fewer and reimport it.",
  "{}x{} при {}x{}": "{}x{} at {}x{}",
  "{}×{} = {}×{} м": "{}×{} = {}×{} m",
  "{}×{} · {} шт. · {} с": "{}×{} · {} frames · {} s",

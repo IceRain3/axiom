@@ -79,6 +79,7 @@ struct Builder<'a> {
     /// influences).
     skins: Vec<PendingSkin>,
     meshes: usize,
+    skinned_vertices: usize,
     warnings: BTreeSet<String>,
     triangles: usize,
     output_bytes: usize,
@@ -557,6 +558,7 @@ impl Builder<'_> {
     fn write_skins(&mut self, paths: &BTreeMap<u32, String>) -> Result<usize> {
         let pending = std::mem::take(&mut self.skins);
         let count = pending.len();
+        self.skinned_vertices = pending.iter().map(|(_, _, _, skin)| skin.len()).sum();
         for (file, bones, binds, influences) in pending {
             let mut joints: Vec<Option<String>> = bones
                 .iter()
@@ -806,6 +808,7 @@ pub fn convert(source: &Path) -> Result<Package> {
         imported: BTreeMap::new(),
         textures: BTreeMap::new(),
         skins: Vec::new(),
+        skinned_vertices: 0,
         meshes: 0,
         warnings: BTreeSet::new(),
         triangles: 0,
@@ -842,6 +845,7 @@ pub fn convert(source: &Path) -> Result<Package> {
         report: ImportReport {
             nodes,
             skins,
+            skinned_vertices: builder.skinned_vertices,
             animations,
             asset_bundles: builder.meshes,
             triangles: builder.triangles,

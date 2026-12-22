@@ -12,28 +12,96 @@ pub struct GpuContext {
     pub(crate) queue: wgpu::Queue,
 }
 
+/// The graphics APIs to try, best first. Vulkan windows on Windows show
+/// their frames in bursts (three at once, then a pause of 40 ms), and those
+/// of Direct3D 12 evenly, so Vulkan is only the reserve there. The variable
+/// `WGPU_BACKEND` (`dx12`, `vulkan`, `gl`, `metal`) names one instead.
+fn backend_order(named: Option<wgpu::Backends>, windows: bool) -> Vec<wgpu::Backends> {
+    match named {
+        Some(named) => vec![named],
+        None if windows => vec![wgpu::Backends::DX12, wgpu::Backends::all()],
+        None => vec![wgpu::Backends::all()],
+    }
+}
+
+/// Wait for the screen: every device has this mode.
+const VSYNC: wgpu::PresentMode = wgpu::PresentMode::Fifo;
+
+/// Present without waiting, when the surface can.
+fn fast_present(modes: &[wgpu::PresentMode]) -> Option<wgpu::PresentMode> {
+    [wgpu::PresentMode::Immediate, wgpu::PresentMode::Mailbox]
+        .into_iter()
+        .find(|mode| modes.contains(mode))
+}
+
 impl GpuContext {
     /// A device without any window, for offscreen rendering and tests.
     pub async fn headless() -> Result<Self> {
-        let instance = wgpu::Instance::default();
+        Ok(Self::open(None).await?.0)
+    }
+
+    /// A device of the first graphics API that works, with a surface for
+    /// `window`. A processor drawing in place of a video card is taken only
+    /// when no API has a real one.
+    async fn open(window: Option<&Arc<Window>>) -> Result<(Self, Option<wgpu::Surface<'static>>)> {
+        let mut software = None;
+        let mut failure = Error("no compatible GPU adapter".into());
+        for backends in backend_order(wgpu::Backends::from_env(), cfg!(windows)) {
+            match Self::open_with(backends, window).await {
+                Ok(opened) if opened.0.is_software() => {
+                    software.get_or_insert(opened);
+                }
+                Ok(opened) => return Ok(opened),
+                Err(error) => failure = error,
+            }
+        }
+        software.ok_or(failure)
+    }
+
+    async fn open_with(
+        backends: wgpu::Backends,
+        window: Option<&Arc<Window>>,
+    ) -> Result<(Self, Option<wgpu::Surface<'static>>)> {
+        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
+            backends,
+            ..Default::default()
+        });
+        let surface = window
+            .map(|window| instance.create_surface(window.clone()))
+            .transpose()
+            .map_err(|error| Error(error.to_string()))?;
         let adapter = instance
             .request_adapter(&wgpu::RequestAdapterOptions {
                 power_preference: wgpu::PowerPreference::HighPerformance,
-                compatible_surface: None,
+                compatible_surface: surface.as_ref(),
                 force_fallback_adapter: false,
             })
             .await
-            .ok_or_else(|| Error("no GPU adapter".into()))?;
+            .ok_or_else(|| Error("no compatible GPU adapter".into()))?;
+        // Timings of the GPU, when a window's device has them.
+        let required_features = match window {
+            Some(_) => adapter.features() & wgpu::Features::TIMESTAMP_QUERY,
+            None => wgpu::Features::empty(),
+        };
+        let descriptor = wgpu::DeviceDescriptor {
+            required_features,
+            ..Default::default()
+        };
         let (device, queue) = adapter
-            .request_device(&wgpu::DeviceDescriptor::default(), None)
+            .request_device(&descriptor, None)
             .await
             .map_err(|error| Error(error.to_string()))?;
-        Ok(Self {
+        let context = Self {
             instance,
             adapter,
             device,
             queue,
-        })
+        };
+        Ok((context, surface))
+    }
+
+    fn is_software(&self) -> bool {
+        self.adapter.get_info().device_type == wgpu::DeviceType::Cpu
     }
 
     pub fn device(&self) -> &wgpu::Device {
@@ -59,39 +127,13 @@ pub(crate) struct GpuSurface {
     pub(crate) config: wgpu::SurfaceConfiguration,
     pub(crate) suspended: bool,
     pub(crate) adapter_name: String,
-    default_present: wgpu::PresentMode,
     fast_present: Option<wgpu::PresentMode>,
 }
 
 impl GpuSurface {
     pub(crate) async fn new(window: Arc<Window>) -> Result<Self> {
-        let instance = wgpu::Instance::default();
-        let surface = instance
-            .create_surface(window.clone())
-            .map_err(|error| Error(error.to_string()))?;
-        let adapter = instance
-            .request_adapter(&wgpu::RequestAdapterOptions {
-                power_preference: wgpu::PowerPreference::HighPerformance,
-                compatible_surface: Some(&surface),
-                force_fallback_adapter: false,
-            })
-            .await
-            .ok_or_else(|| Error("no compatible GPU adapter".into()))?;
-        let required_features = adapter.features() & wgpu::Features::TIMESTAMP_QUERY;
-        let descriptor = wgpu::DeviceDescriptor {
-            required_features,
-            ..Default::default()
-        };
-        let (device, queue) = adapter
-            .request_device(&descriptor, None)
-            .await
-            .map_err(|error| Error(error.to_string()))?;
-        let context = GpuContext {
-            instance,
-            adapter,
-            device,
-            queue,
-        };
+        let (context, surface) = GpuContext::open(Some(&window)).await?;
+        let surface = surface.ok_or_else(|| Error("no surface for the window".into()))?;
         Self::with_surface(&context, surface, window)
     }
 
@@ -110,14 +152,13 @@ impl GpuSurface {
         window: Arc<Window>,
     ) -> Result<Self> {
         let size = window.inner_size();
-        let config = surface
+        let mut config = surface
             .get_default_config(&context.adapter, size.width.max(1), size.height.max(1))
             .ok_or_else(|| Error("surface has no compatible configuration".into()))?;
-        let default_present = config.present_mode;
+        // The first mode a device names may draw frames nobody sees.
+        config.present_mode = VSYNC;
         let capabilities = surface.get_capabilities(&context.adapter);
-        let fast_present = [wgpu::PresentMode::Immediate, wgpu::PresentMode::Mailbox]
-            .into_iter()
-            .find(|mode| capabilities.present_modes.contains(mode));
+        let fast_present = fast_present(&capabilities.present_modes);
         surface.configure(&context.device, &config);
         Ok(Self {
             context: context.clone(),
@@ -127,7 +168,6 @@ impl GpuSurface {
             config,
             suspended: size.width == 0 || size.height == 0,
             adapter_name: context.adapter_name(),
-            default_present,
             fast_present,
         })
     }
@@ -144,23 +184,22 @@ impl GpuSurface {
                 format,
                 width: 1,
                 height: 1,
-                present_mode: wgpu::PresentMode::Fifo,
+                present_mode: VSYNC,
                 desired_maximum_frame_latency: 2,
                 alpha_mode: wgpu::CompositeAlphaMode::Auto,
                 view_formats: Vec::new(),
             },
             suspended: false,
             adapter_name: context.adapter_name(),
-            default_present: wgpu::PresentMode::Fifo,
             fast_present: None,
         }
     }
 
     pub(crate) fn set_vsync(&mut self, enabled: bool) {
         let mode = if enabled {
-            self.default_present
+            VSYNC
         } else {
-            self.fast_present.unwrap_or(self.default_present)
+            self.fast_present.unwrap_or(VSYNC)
         };
         if mode != self.config.present_mode {
             self.config.present_mode = mode;
@@ -197,5 +236,34 @@ impl GpuSurface {
             Err(wgpu::SurfaceError::Timeout) => Ok(None),
             Err(error) => Err(Error(error.to_string())),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wgpu::{Backends, PresentMode};
+
+    #[test]
+    fn windows_shows_frames_through_direct3d_and_keeps_a_reserve() {
+        let order = backend_order(None, true);
+        assert_eq!(order[0], Backends::DX12);
+        assert!(order[1].contains(Backends::VULKAN));
+        assert_eq!(backend_order(None, false), [Backends::all()]);
+        // A named API is the only one.
+        assert_eq!(
+            backend_order(Some(Backends::VULKAN), true),
+            [Backends::VULKAN]
+        );
+    }
+
+    #[test]
+    fn frames_wait_for_the_screen_unless_asked_not_to() {
+        assert_eq!(VSYNC, PresentMode::Fifo);
+        let direct3d = [PresentMode::Mailbox, PresentMode::Fifo];
+        assert_eq!(fast_present(&direct3d), Some(PresentMode::Mailbox));
+        let tearing = [PresentMode::Mailbox, PresentMode::Immediate];
+        assert_eq!(fast_present(&tearing), Some(PresentMode::Immediate));
+        assert_eq!(fast_present(&[PresentMode::Fifo]), None);
     }
 }

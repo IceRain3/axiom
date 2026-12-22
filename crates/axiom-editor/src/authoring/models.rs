@@ -95,11 +95,13 @@ pub fn import(session: &mut ProjectSession, path: &str) -> Result<Value> {
     session.files_changed();
     let (nodes, meshes) = result?;
     // What the static import left out goes to the Console.
-    for warning in &package.report.warnings {
+    let left_out = package.report.warnings.iter();
+    let left_out = left_out.map(|warning| format!("{path}: {warning}"));
+    for warning in left_out.chain(heavy_skin(path, package.report.skinned_vertices)) {
         session.log(
             crate::shell::LogLevel::Warning,
             "import",
-            format!("{path}: {warning}"),
+            warning,
             Some(path.to_owned()),
             None,
         );
@@ -111,9 +113,22 @@ pub fn import(session: &mut ProjectSession, path: &str) -> Result<Value> {
         "meshes": meshes,
         "triangles": package.report.triangles,
         "skins": package.report.skins,
+        "skinned_vertices": package.report.skinned_vertices,
         "animations": package.report.animations,
         "warnings": package.report.warnings,
     }))
+}
+
+/// Vertices of a character ten of which move in about 7 ms.
+const HEAVY_SKIN: usize = 20_000;
+
+/// Advice for a model whose bones move too many vertices.
+fn heavy_skin(path: &str, vertices: usize) -> Option<String> {
+    (vertices > HEAVY_SKIN).then(|| {
+        format!(
+            "{path}: тяжёлая модель с костями, вершин: {vertices}. Их двигает процессор, и несколько таких персонажей замедлят игру. Упростите модель до {HEAVY_SKIN} вершин или меньше и переимпортируйте."
+        )
+    })
 }
 
 /// Point the package at its folder and save the prefab.
@@ -230,6 +245,14 @@ pub fn prefab_for(session: &mut ProjectSession, path: &str) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn heavy_characters_are_reported() {
+        assert_eq!(heavy_skin("a.fbx", 0), None);
+        assert_eq!(heavy_skin("a.fbx", HEAVY_SKIN), None);
+        let text = heavy_skin("a.fbx", 69_000).unwrap();
+        assert!(text.starts_with("a.fbx: ") && text.contains("69000"));
+    }
 
     #[test]
     fn imports_a_gltf_as_a_prefab_once_and_places_it() {

@@ -1360,13 +1360,17 @@ impl DesktopGame {
     }
 
     fn key(&mut self, key: KeyCode, pressed: bool, repeat: bool) -> Result<()> {
-        // Bound keys go to the game; Space (pause) and R (restart) only
-        // when the game does not use them.
+        // Bound keys go to the game. Games run without a build have Space
+        // (pause) and R (restart) for the keys they do not use.
         if let Some(slot) = self.settings.controls.key(key) {
             return self.runtime.set_control(slot, f32::from(u8::from(pressed)));
         }
+        // A shipped game (it has a title) leaves every key to its scripts.
+        if self.settings.window.title.is_some() || !pressed || repeat {
+            return Ok(());
+        }
         match key {
-            KeyCode::Space if pressed && !repeat => {
+            KeyCode::Space => {
                 if self.runtime.state() == ApplicationState::Paused {
                     self.runtime.resume()?;
                 } else {
@@ -1374,7 +1378,7 @@ impl DesktopGame {
                 }
                 self.last = Instant::now();
             }
-            KeyCode::KeyR if pressed && !repeat => {
+            KeyCode::KeyR => {
                 self.runtime.reset()?;
                 self.last = Instant::now();
             }
@@ -1673,6 +1677,34 @@ mod tests {
         assert_eq!(after.eye, runtime.game().player_position());
         assert_eq!(after.fov_degrees, settings.camera.fov_degrees);
         runtime.shutdown().unwrap();
+    }
+
+    /// R and Space restart and pause only games run without a build.
+    #[test]
+    fn shipped_games_keep_space_and_r_for_their_scripts() {
+        let play = |title: Option<&str>| {
+            let scene =
+                Scene::from_json(include_bytes!("../../../testdata/scenes/gate.json")).unwrap();
+            let rules =
+                serde_json::from_str::<Rules>(include_str!("../../../testdata/games/gate.json"))
+                    .unwrap();
+            let runtime = GameRuntime::new(&scene, &rules, movement_map()).unwrap();
+            let mut settings = DesktopSettings::default();
+            settings.window.title = title.map(Into::into);
+            let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata");
+            let mut game = DesktopGame::new(&root, runtime, settings).unwrap();
+            game.runtime.advance(crate::FIXED_DT).unwrap();
+            game.key(KeyCode::Space, true, false).unwrap();
+            let paused = game.runtime.state() == ApplicationState::Paused;
+            game.key(KeyCode::Space, true, false).unwrap();
+            assert_eq!(game.runtime.state(), ApplicationState::Running);
+            game.key(KeyCode::KeyR, true, false).unwrap();
+            let restarted = game.runtime.game().world().tick() == 0;
+            game.runtime.shutdown().unwrap();
+            (paused, restarted)
+        };
+        assert_eq!(play(None), (true, true));
+        assert_eq!(play(Some("My Game")), (false, false));
     }
 
     /// An assigned material is drawn on objects with vertices of their own

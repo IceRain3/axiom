@@ -28,6 +28,9 @@ pub struct ImportReport {
     pub nodes: usize,
     /// Skinned meshes (`skin-*.askin`) and animation clips (`anim-*.aanim`).
     pub skins: usize,
+    /// Vertices of the skinned meshes: the processor moves each of them in
+    /// every frame, for every object with the model.
+    pub skinned_vertices: usize,
     pub animations: usize,
     pub asset_bundles: usize,
     pub triangles: usize,
@@ -411,6 +414,7 @@ struct Builder<'a> {
     names: BTreeMap<Option<u32>, BTreeSet<String>>,
     /// Skins waiting for node paths: (file, glTF skin, influences).
     skins: Vec<PendingSkin>,
+    skinned_vertices: usize,
     warnings: BTreeSet<String>,
     triangles: usize,
     output_bytes: usize,
@@ -1040,6 +1044,7 @@ fn write_skins(
 ) -> Result<usize> {
     let pending = std::mem::take(&mut builder.skins);
     let count = pending.len();
+    builder.skinned_vertices = pending.iter().map(|(_, _, skin)| skin.len()).sum();
     for (file, index, influences) in pending {
         let skin = gltf
             .skins()
@@ -1307,6 +1312,7 @@ pub fn convert(source: &Path) -> Result<Package> {
         imported: BTreeMap::new(),
         names: BTreeMap::new(),
         skins: Vec::new(),
+        skinned_vertices: 0,
         warnings,
         triangles: 0,
         output_bytes: 0,
@@ -1337,6 +1343,7 @@ pub fn convert(source: &Path) -> Result<Package> {
         report: ImportReport {
             nodes,
             skins,
+            skinned_vertices: builder.skinned_vertices,
             animations,
             asset_bundles: builder.primitives.values().flatten().count(),
             triangles: builder.triangles,
@@ -1472,6 +1479,12 @@ mod tests {
         // Bones and the clip are imported: a skin file with one influence
         // per native vertex and a clip addressed by node path.
         assert_eq!((skinned.report.skins, skinned.report.animations), (1, 1));
+        let skin: serde_json::Value =
+            serde_json::from_slice(&skinned.files["skin-0.askin"]).unwrap();
+        assert_eq!(
+            skinned.report.skinned_vertices,
+            skin["influences"].as_array().unwrap().len()
+        );
         let manifest: Manifest = serde_json::from_slice(&skinned.files["material-0.json"]).unwrap();
         assert_eq!(manifest.skin.as_deref(), Some("skin-0.askin"));
         let mesh = decode_mesh(&skinned.files["mesh-0.obj"]).unwrap();

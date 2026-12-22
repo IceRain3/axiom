@@ -25,6 +25,7 @@ Names work as in Unity, but this is not C#: a finished Unity script has to be re
 ## Graphics and interface
 
 - At most 8 point and spot lights at once: those nearest to the camera shine.
+- The processor moves meshes with bones. 3–10 thousand vertices are enough for a character. Above 20 thousand the import warns in the **Console**: ten such characters slow the game down noticeably. A model can be simplified in Blender (the Decimate modifier).
 - One built-in font, without bold and italic.
 - Buttons cannot be walked through with the keyboard or a gamepad.
 - Video: only `.avi` (Motion JPEG) and `.gif`, without the sound inside the video.

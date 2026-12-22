@@ -34,7 +34,7 @@ fn update(ctx) {
 }
 ```
 
-Names: letters and digits, `Space`, `Enter`, `Tab`, `Escape`, `Shift`, `Ctrl`, `Alt`, `Up`, `Down`, `Left`, `Right`, `F1`… If scripts ask for `Escape`, this key no longer closes the game.
+Names: letters and digits, `Space`, `Enter`, `Tab`, `Escape`, `Shift`, `Ctrl`, `Alt`, `Up`, `Down`, `Left`, `Right`, `F1`… If scripts ask for `Escape`, this key no longer closes the game. A built game takes no other keys for itself.
 
 ### The mouse directly
 

@@ -89,7 +89,7 @@ Functions: `add_force(v)`, `add_force(v, mode)`, `add_impulse(v)`, `add_impulse_
 | Property | | What it is |
 | --- | --- | --- |
 | `ctx.destination` | RW | where to go: a point, an object's id or `()` |
-| `ctx.remaining_distance`, `ctx.has_path` | R | how far is left; whether it is going |
+| `ctx.remaining_distance`, `ctx.has_path` | R | how far is left; whether it is going (while the path is searched: the straight way, and yes) |
 | `ctx.on_navmesh`, `ctx.on_link`, `ctx.agent_speed` | R | on the floor; on a link; its speed |
 
 Functions: `go_to(where)`, `stop()`.

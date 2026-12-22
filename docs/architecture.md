@@ -50,6 +50,8 @@ It is meant for hundreds of moving bodies. There is one contact point for a pair
 
 wgpu, forward shading: metallic/roughness, legacy and unlit materials or a WGSL extension of up to 64 KiB, one directional light with a shadow map, up to 8 point and spot lights, HDR with bloom, a sky and image-based lighting. The frame graph orders the passes and is rebuilt only when switches change. The renderer reads the simulation and never writes to it. Invalid meshes, textures and shaders are refused before anything reaches the graphics card.
 
+Windows present with vertical sync (`Fifo`) and at most two frames in flight. On Windows the graphics API is Direct3D 12, with Vulkan and OpenGL as the reserve: frames of Vulkan windows appear there in bursts (three at once, then 40 ms of nothing). `WGPU_BACKEND` (`dx12`, `vulkan`, `gl`, `metal`) chooses one for a trial.
+
 Limits: 250,000 vertices and 750,000 indices in a mesh, 2048 pixels on a texture side.
 
 ## Sound

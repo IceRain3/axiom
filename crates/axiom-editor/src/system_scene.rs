@@ -456,10 +456,9 @@ struct Viewport {
     step: bool,
     /// Scene and Game textures.
     targets: (Option<RenderTarget>, Option<RenderTarget>),
-    /// Game input captured by a focused Game tab: A D W S, reset (R).
+    /// Game input captured by a focused Game tab, by slot.
     /// Held state of each input slot this frame (project input settings).
     controls: Vec<bool>,
-    reset: bool,
     /// The mouse cursor is held for the game.
     cursor_locked: bool,
     /// Focus the Game view on its next frame (after Play).
@@ -554,7 +553,6 @@ impl Viewport {
             step: false,
             targets: (None, None),
             controls: Vec::new(),
-            reset: false,
             cursor_locked: false,
             focus_game: false,
             frame_times: std::collections::VecDeque::new(),
@@ -1215,9 +1213,6 @@ impl Viewport {
                 0.0
             };
         }
-        if std::mem::take(&mut self.reset) {
-            preview.runtime.reset()?;
-        }
         // Transforms edited while playing move the running objects.
         if preview.placed_revision != session.revision() {
             preview.placed_revision = session.revision();
@@ -1302,7 +1297,7 @@ impl Viewport {
             .update(preview.runtime.game(), listener, self.paused);
         session.report_audio();
         let preview = &*preview;
-        // Particles follow game time and restart with the game (R).
+        // Particles follow game time and restart with the game.
         let game = preview.runtime.game();
         self.particles.follow_epoch(game.reset_epoch());
         self.particles.follow_objects(|id| game.incarnation(id));
@@ -2138,10 +2133,6 @@ impl Viewport {
                     *held |= key_held(input, name, over);
                 }
             });
-            // R restarts unless the game uses it.
-            if !slots.iter().any(|slot| slot == "R") {
-                self.reset |= ui.input(|input| input.key_pressed(egui::Key::R));
-            }
         }
         let painter = ui.painter_at(response.rect);
         {
