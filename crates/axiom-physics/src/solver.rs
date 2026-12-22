@@ -6,7 +6,7 @@ use crate::shapes::{self, Shapes};
 use crate::{
     ccd, joint3d, Body3d, ColliderShape, GRAVITY, MAX_ANGULAR_SPEED, MAX_POSITION, MAX_SPEED,
 };
-use glam::{Quat, Vec3};
+use glam::{Quat, Vec2, Vec3};
 
 const ITERATIONS: usize = 4;
 /// Joint passes per iteration: joints converge slower than contacts.
@@ -361,13 +361,60 @@ impl Touching {
         }
     }
 
-    /// Begin with the same push at every point where the bodies touch.
-    fn start(&mut self, a: &mut Body3d, b: &mut Body3d, push: f32) {
-        for point in &mut self.pushes[..self.count] {
-            point.normal = push;
-            apply_change(a, point.ra, -self.normal * push, self.wa);
-            apply_change(b, point.rb, self.normal * push, self.wb);
+    /// How a weight at `centre` (X and Z) is shared by the points, so that it
+    /// turns nothing: 1 in all, nothing below 0. `origin` is the place of
+    /// the first body.
+    fn shares(&self, origin: Vec3, centre: Vec3) -> [f32; geometry::MAX_POINTS] {
+        let points = &self.pushes[..self.count];
+        let even = 1.0 / self.count as f32;
+        let flat = |push: &Push| {
+            let point = origin + push.ra;
+            Vec2::new(point.x, point.z)
+        };
+        let middle = points.iter().map(flat).sum::<Vec2>() * even;
+        let (mut xx, mut xz, mut zz) = (0.0, 0.0, 0.0);
+        for push in points {
+            let away = flat(push) - middle;
+            xx += away.x * away.x;
+            xz += away.x * away.y;
+            zz += away.y * away.y;
         }
+        let mut shares = [0.0; geometry::MAX_POINTS];
+        let area = xx * zz - xz * xz;
+        let off = Vec2::new(centre.x, centre.z) - middle;
+        let slope = if area > 1e-4 * (xx + zz).powi(2) {
+            Vec2::new(zz * off.x - xz * off.y, xx * off.y - xz * off.x) / area
+        } else {
+            Vec2::ZERO
+        };
+        let mut sum = 0.0;
+        for (share, push) in shares.iter_mut().zip(points) {
+            *share = (even + slope.dot(flat(push) - middle)).max(0.0);
+            sum += *share;
+        }
+        shares.map(|share| share / sum.max(1e-6))
+    }
+
+    /// Begin with `push` (momentum) shared between the points; returns it by
+    /// place, as `share_weight` counts it.
+    fn start(
+        &mut self,
+        a: &mut Body3d,
+        b: &mut Body3d,
+        shares: &[f32; geometry::MAX_POINTS],
+        push: f32,
+        mass: f32,
+    ) -> Vec3 {
+        let origin = Vec3::from_array(a.position);
+        let mut sum = Vec3::ZERO;
+        for (point, share) in self.pushes[..self.count].iter_mut().zip(shares) {
+            point.normal = push * share * mass;
+            apply_change(a, point.ra, -self.normal * point.normal, self.wa);
+            apply_change(b, point.rb, self.normal * point.normal, self.wb);
+            let place = origin + point.ra;
+            sum += Vec3::new(place.x, 1.0, place.z) * (push * share);
+        }
+        sum
     }
 
     /// Correct the push at every point once; returns the largest change.
@@ -433,14 +480,16 @@ fn share_weight(bodies: &mut [Body3d], piles: &mut [(f32, usize, usize, Touching
             supports[upper] += 1;
         }
     }
-    // Momentum down that is to be stopped, by body.
-    let mut load: Vec<f32> = bodies
+    // Momentum down that is to be stopped, by body, and that times where it
+    // is (X and Z).
+    let mut load: Vec<Vec3> = bodies
         .iter()
         .map(|body| match body.inverse_mass {
-            0.0 => 0.0,
+            0.0 => Vec3::ZERO,
             inverse => {
                 let pull = -GRAVITY * body.gravity_scale.max(0.0) * dt;
-                (-body.velocity[1]).clamp(0.0, pull) / inverse
+                let down = (-body.velocity[1]).clamp(0.0, pull) / inverse;
+                Vec3::new(body.position[0], 1.0, body.position[2]) * down
             }
         })
         .collect();
@@ -449,11 +498,13 @@ fn share_weight(bodies: &mut [Body3d], piles: &mut [(f32, usize, usize, Touching
             continue;
         };
         let part = load[upper] / supports[upper] as f32;
-        load[lower] += part;
-        let mass = bodies[*first].inverse_mass + bodies[*second].inverse_mass;
-        let push = part * mass / touching.count as f32;
+        if part.y <= 0.0 {
+            continue;
+        }
         let (mut a, mut b) = (bodies[*first], bodies[*second]);
-        touching.start(&mut a, &mut b, push);
+        let shares = touching.shares(Vec3::from_array(a.position), part / part.y);
+        let mass = a.inverse_mass + b.inverse_mass;
+        load[lower] += touching.start(&mut a, &mut b, &shares, part.y, mass);
         (bodies[*first], bodies[*second]) = (a, b);
     }
 }
@@ -461,7 +512,7 @@ fn share_weight(bodies: &mut [Body3d], piles: &mut [(f32, usize, usize, Touching
 /// A lying box slower than this (m/s, and radians a second) rests. What is
 /// left of its speed then is an error of the passes, and would let stacks
 /// creep apart in a minute.
-const REST_SPEED: f32 = 0.01;
+const REST_SPEED: f32 = 0.02;
 
 /// Most passes over the contacts of turning boxes in a step.
 const SETTLE_PASSES: usize = 40;

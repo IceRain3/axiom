@@ -1110,6 +1110,37 @@ mod tests {
     }
 
     #[test]
+    fn a_tumbling_pair_with_plain_joints_falls_for_a_minute() {
+        for (kind, mut joint) in kinds() {
+            let mut world = World::default();
+            crate::initialize(&mut world).unwrap();
+            initialize(&mut world).unwrap();
+            let mut add = |body: Body3d| {
+                let id = world.spawn("box".into(), [0.0; 2], [0.0; 2]).unwrap();
+                world.insert_component(id, BODY_COMPONENT, body).unwrap();
+                id
+            };
+            joint.a = add(Body3d::rotating_box([0.0; 3], [0.25; 3]));
+            let mut other = Body3d::rotating_box([0.7, 0.2, 0.0], [0.25; 3]);
+            other.velocity = [1.0, 4.0, 2.0];
+            other.angular.as_mut().unwrap().velocity = [3.0, 2.0, 9.0];
+            joint.b = add(other);
+            joint.anchor_a = [0.0; 3];
+            joint.anchor_b = [-0.7, -0.2, 0.0];
+            let owner = world.spawn("joint".into(), [0.0; 2], [0.0; 2]).unwrap();
+            attach(&mut world, owner, joint).unwrap();
+            for _ in 0..60 * 60 {
+                world.step(1).unwrap();
+                let bodies = world.components().column::<Body3d>(BODY_COMPONENT);
+                for (_, body) in bodies.unwrap().iter() {
+                    let valid = body.validate();
+                    assert!(valid.is_ok(), "{kind}: {valid:?} {body:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn a_joint_torn_far_apart_keeps_speeds_in_range() {
         for (kind, joint) in kinds() {
             let mut bodies = [

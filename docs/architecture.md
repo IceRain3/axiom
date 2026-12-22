@@ -44,7 +44,7 @@ Hosts play `Project::for_play(root)`, which adds the prefab instances scripts ma
 
 The engine's own solver: boxes, spheres and capsules, static triangle meshes and terrains, joints with limits, drives and break forces, and a capsule character. A sweep along X finds pairs, then a few iterations solve contacts and joints in order. Two bodies collide when each one's mask has the other's layer; queries have a mask of their own.
 
-It is meant for hundreds of moving bodies. There is one contact point for a pair of rotated boxes, no sleeping and no continuous collision except for spheres against static bodies.
+It is meant for hundreds of moving bodies. Turning boxes touch at up to eight points, where the face of one is cut by the face of the other; the speeds at all these points in the scene are solved together before the bodies move, and lying boxes slower than 2 cm/s stand still. There is no sleeping and no continuous collision except for spheres against static bodies.
 
 ## Rendering
 
