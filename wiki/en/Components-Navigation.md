@@ -43,7 +43,7 @@ An obstacle for agents, in the object's space (it moves with it). Without “Car
 
 Choose objects at both ends of the link.
 
-Joins two places of the grid with no way to walk between them (a jump, a ladder, a gap). Its ends are scene objects near the floor (up to 1.5 m from the grid); the link is a green arc in the Scene window. The agent crosses it in a straight line at its speed, and its script sees ctx.on_link. Cost: the price of the way over the link (below zero: its length). Both ways: it can be crossed from the end to the start. Follow: the ends move with their objects.
+Joins two places of the grid with no way to walk between them (a jump, a ladder, a gap). Its ends are scene objects near the floor (up to 1.5 m from the grid); the link is a green arc in the Scene window. The agent crosses it in a straight line at its speed, and its script sees ctx.on_link. Cost: the price of the way over the link (below zero: its length). Both ways: it can be crossed from the end to the start. Follow: the ends move with their objects. While an end or the object of the link itself is switched off, the link is closed.
 
 | Field | What it is | At first |
 | --- | --- | --- |

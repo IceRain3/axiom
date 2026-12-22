@@ -1339,6 +1339,7 @@ struct Obstacle {
 
 #[derive(Debug, Clone)]
 struct Link {
+    node: u32,
     settings: OffMeshLinkSettings,
     edge: Option<LinkEdge>,
     started: bool,
@@ -1419,8 +1420,9 @@ impl NavRuntime {
                 .collect(),
             links: components
                 .links
-                .values()
-                .map(|settings| Link {
+                .iter()
+                .map(|(&node, settings)| Link {
+                    node,
                     settings: *settings,
                     edge: None,
                     started: false,
@@ -1557,8 +1559,8 @@ impl NavRuntime {
         if !(dt > 0.0 && dt.is_finite()) {
             return;
         }
-        self.update_links(world);
-        if self.update_obstacles(dt, world) {
+        let links = self.update_links(world, alive);
+        if self.update_obstacles(dt, world) || links {
             for agent in &mut self.agents {
                 agent.repath = agent.destination.is_some();
             }
@@ -1669,19 +1671,29 @@ impl NavRuntime {
         }
     }
 
-    fn update_links(&mut self, world: &dyn Fn(u32) -> Option<Mat4>) {
+    /// Links work while they and both their ends are in the game; returns
+    /// whether one began or ceased to join its floors.
+    fn update_links(
+        &mut self,
+        world: &dyn Fn(u32) -> Option<Mat4>,
+        alive: &dyn Fn(u32) -> bool,
+    ) -> bool {
+        let mut changed = false;
         for link in &mut self.links {
+            let position = |id: Option<u32>| id.and_then(world).map(|m| m.w_axis.truncate());
+            let ends = alive(link.node)
+                .then(|| position(link.settings.start).zip(position(link.settings.end)))
+                .flatten();
+            let Some((start, end)) = ends else {
+                changed |= link.edge.take().is_some();
+                link.started = false;
+                continue;
+            };
             if link.started && !link.settings.auto_update_positions {
                 continue;
             }
-            let position = |id: Option<u32>| id.and_then(world).map(|m| m.w_axis.truncate());
-            let (Some(start), Some(end)) =
-                (position(link.settings.start), position(link.settings.end))
-            else {
-                link.started = true;
-                continue;
-            };
             link.started = true;
+            let joined = link.edge.map(|edge| (edge.from, edge.to));
             let from = self.mesh.nearest(start, 1.5, &[]);
             let to = self.mesh.nearest(end, 1.5, &[]);
             link.edge = match (from, to) {
@@ -1699,7 +1711,9 @@ impl NavRuntime {
                 }),
                 _ => None,
             };
+            changed |= joined != link.edge.map(|edge| (edge.from, edge.to));
         }
+        changed
     }
 
     /// Place obstacles; returns whether the carved floors changed.
@@ -2248,6 +2262,57 @@ mod tests {
         assert!(closest > 0.7, "{closest}");
         let a = runtime.agent_matrix(1).unwrap().w_axis.truncate();
         assert!(a.x > 3.0, "{a}");
+    }
+
+    #[test]
+    fn links_work_while_their_ends_are_in_the_game() {
+        let ground = floor(Vec3::new(0.0, -0.5, 0.0), Vec3::new(6.0, 0.5, 6.0));
+        let platform = floor(Vec3::new(10.0, 2.5, 0.0), Vec3::new(2.0, 0.5, 2.0));
+        let mut components = NavComponents::default();
+        components.agents.insert(1, NavMeshAgentSettings::default());
+        components.links.insert(
+            5,
+            OffMeshLinkSettings {
+                start: Some(6),
+                end: Some(7),
+                ..Default::default()
+            },
+        );
+        let mut runtime = NavRuntime::new(&components, &[ground, platform]);
+        let agent = (1, Vec3::new(-3.0, 0.0, 0.0));
+        let start = (6, Vec3::new(5.0, 0.0, 0.0));
+        let end = (7, Vec3::new(9.0, 3.0, 0.0));
+        let off = world_of(BTreeMap::from([agent, start]));
+        let on = world_of(BTreeMap::from([agent, start, end]));
+        let up = Vec3::new(10.0, 3.0, 0.0);
+        let walk = |runtime: &mut NavRuntime,
+                    world: &dyn Fn(u32) -> Option<Mat4>,
+                    alive: &dyn Fn(u32) -> bool| {
+            let mut crossed = false;
+            for _ in 0..600 {
+                runtime.step(1.0 / 60.0, world, alive);
+                crossed |= runtime.status(1).unwrap().on_link;
+            }
+            let at = runtime.agent_matrix(1).unwrap().w_axis.truncate();
+            (crossed, at.y > 2.5)
+        };
+        // One end is off at the start: the agent waits below.
+        runtime.step(1.0 / 60.0, &off, &|_| true);
+        runtime.set_destination(1, Some(up));
+        assert_eq!(walk(&mut runtime, &off, &|_| true), (false, false));
+        // It comes in: the agent goes on by itself.
+        assert_eq!(walk(&mut runtime, &on, &|_| true), (true, true));
+        let at = runtime.agent_matrix(1).unwrap().w_axis.truncate();
+        assert!(at.distance(up) < 0.2, "{at}");
+        // Off again: the way back is closed, until the end returns.
+        let down = Vec3::new(-3.0, 0.0, 0.0);
+        runtime.set_destination(1, Some(down));
+        assert_eq!(walk(&mut runtime, &off, &|_| true), (false, true));
+        // The object of the link itself is off: closed as well.
+        assert_eq!(walk(&mut runtime, &on, &|id| id != 5), (false, true));
+        assert_eq!(walk(&mut runtime, &on, &|_| true), (true, false));
+        let at = runtime.agent_matrix(1).unwrap().w_axis.truncate();
+        assert!(at.distance(down) < 0.2, "{at}");
     }
 
     #[test]
