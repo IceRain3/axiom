@@ -1348,40 +1348,75 @@ fn error_text(error: &rhai::EvalAltResult) -> String {
     }
 }
 
+/// Longest name in `ctx.state`, `ctx.fields`, `ctx.globals` and the maps in
+/// them, in letters of any alphabet.
+pub const MAX_STATE_NAME: usize = 64;
+
+/// Why a value may not be kept between ticks.
+enum Unfit {
+    /// A name with more letters than `MAX_STATE_NAME`.
+    Name(String),
+    /// Too much, too deep or of a kind that cannot be kept.
+    Value,
+}
+
+fn fits(ok: bool) -> std::result::Result<(), Unfit> {
+    if ok {
+        Ok(())
+    } else {
+        Err(Unfit::Value)
+    }
+}
+
+/// Every entry of a map: its name and its value.
+fn bounded_map(map: &Map, depth: usize, budget: &mut usize) -> std::result::Result<(), Unfit> {
+    for (name, item) in map {
+        // Bytes first: they are never fewer than the letters.
+        if name.len() > MAX_STATE_NAME && name.chars().count() > MAX_STATE_NAME {
+            return Err(Unfit::Name(name.to_string()));
+        }
+        bounded(item, depth, budget)?;
+    }
+    Ok(())
+}
+
 /// Whether a value may be kept between ticks: true/false, numbers, text,
 /// vectors, rotations, colours, function pointers, and arrays and maps of
 /// those nested up to 8 deep.
-fn bounded(value: &Dynamic, depth: usize, budget: &mut usize) -> bool {
+fn bounded(value: &Dynamic, depth: usize, budget: &mut usize) -> std::result::Result<(), Unfit> {
     if *budget == 0 {
-        return false;
+        return Err(Unfit::Value);
     }
     *budget -= 1;
     // Looked at in place: a copy of a list at every level would cost more
     // than the scripts themselves.
     if let Some(number) = value.read_lock::<FLOAT>() {
-        return number.is_finite();
+        return fits(number.is_finite());
     }
     if let Some(vector) = value.read_lock::<Vec3>() {
-        return vector.is_finite();
+        return fits(vector.is_finite());
     }
     if let Some(text) = value.read_lock::<ImmutableString>() {
-        return text.len() <= 16 * 1024;
+        return fits(text.len() <= 16 * 1024);
     }
     if let Some(items) = value.read_lock::<Array>() {
-        return depth < 8 && items.iter().all(|item| bounded(item, depth + 1, budget));
+        fits(depth < 8)?;
+        return items
+            .iter()
+            .try_for_each(|item| bounded(item, depth + 1, budget));
     }
     if let Some(map) = value.read_lock::<Map>() {
-        return depth < 8
-            && map
-                .iter()
-                .all(|(key, item)| key.len() <= 64 && bounded(item, depth + 1, budget));
+        fits(depth < 8)?;
+        return bounded_map(&map, depth + 1, budget);
     }
-    value.is_unit()
-        || value.is::<bool>()
-        || value.is::<INT>()
-        || value.is::<rhai::FnPtr>()
-        || value.is::<Color>()
-        || value.is::<Quat>()
+    fits(
+        value.is_unit()
+            || value.is::<bool>()
+            || value.is::<INT>()
+            || value.is::<rhai::FnPtr>()
+            || value.is::<Color>()
+            || value.is::<Quat>(),
+    )
 }
 
 /// A new `ctx.state`, `ctx.fields` or `ctx.globals`.
@@ -1390,16 +1425,21 @@ pub(crate) fn state_map(key: &str, value: Dynamic) -> Outcome<Map> {
         return fail(format!("{key} must be a map"));
     };
     let mut budget = MAX_STATE_VALUES;
-    if map.len() > MAX_STATE_ENTRIES
-        || map
-            .iter()
-            .any(|(name, value)| name.len() > 64 || !bounded(value, 0, &mut budget))
-    {
-        return fail(format!(
+    let checked =
+        fits(map.len() <= MAX_STATE_ENTRIES).and_then(|()| bounded_map(&map, 0, &mut budget));
+    match checked {
+        Ok(()) => Ok(map),
+        Err(Unfit::Name(name)) => {
+            let letters = name.chars().count();
+            let start: String = name.chars().take(MAX_STATE_NAME + 16).collect();
+            fail(format!(
+                "a name in ctx.{key} has at most {MAX_STATE_NAME} letters, this one has {letters}: \"{start}\""
+            ))
+        }
+        Err(Unfit::Value) => fail(format!(
             "{key} holds at most {MAX_STATE_ENTRIES} entries and {MAX_STATE_VALUES} values: numbers, true/false, text, vec3, color, function pointers, and arrays and maps of them up to 8 deep"
-        ));
+        )),
     }
-    Ok(map)
 }
 
 #[cfg(test)]

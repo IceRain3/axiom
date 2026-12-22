@@ -1148,3 +1148,29 @@ fn state_is_kept_by_value_and_checked_to_its_depth() {
     assert_eq!(text(&game, 1, "refused"), "3");
     assert_eq!(text(&game, 1, "bad_kept"), "false");
 }
+
+#[test]
+fn names_in_state_are_counted_in_letters_and_a_long_one_is_named() {
+    let russian = "я".repeat(64);
+    let long = "дверь".repeat(13);
+    let places: &[Place] = &[(1, "Bag", None, [0.0; 3])];
+    let run = |source: String| {
+        let mut game = game(places, vec![], &[script(1, "Bag", &source)]);
+        game.step(Input::default()).map(|()| text(&game, 1, "ok"))
+    };
+    for map in ["state", "globals"] {
+        let kept = run(format!(
+            "fn update(ctx) {{ ctx.{map}[\"{russian}\"] = 1; ctx.{map}.deep = #{{ \"{russian}\": 2 }}; ctx.state.ok = 1; }}"
+        ));
+        assert_eq!(kept.unwrap(), "1");
+        for value in [
+            format!("ctx.{map}[\"{long}\"] = 1;"),
+            format!("ctx.{map}.deep = [#{{ \"{long}\": 1 }}];"),
+        ] {
+            let error = run(format!("fn update(ctx) {{ {value} }}")).unwrap_err().0;
+            for part in [&long, "64", "65", map] {
+                assert!(error.contains(part), "{part}: {error}");
+            }
+        }
+    }
+}

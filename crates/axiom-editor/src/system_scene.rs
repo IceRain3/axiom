@@ -2834,14 +2834,7 @@ impl SceneView for Viewport {
             ui.ctx().request_repaint();
         }
         self.canvas_snapshot(session);
-        ui_outlines(
-            ui,
-            rect,
-            session,
-            self.preview
-                .as_ref()
-                .map(|preview| preview.runtime.game().ui_layout()),
-        );
+        ui_outlines(ui, rect, session, self.preview.is_some());
         if self.preview.is_some() {
             self.game_frame(ui, &response);
             return;
@@ -4012,27 +4005,15 @@ fn draw_selection(
     }
 }
 
-/// Outlines of the screen-space UI rectangles over the game view (the
-/// UI itself is not drawn yet); the selected ones highlighted.
-fn ui_outlines(
-    ui: &egui::Ui,
-    rect: egui::Rect,
-    session: &ProjectSession,
-    playing: Option<&axiom_game::ui::UiLayout>,
-) {
+/// Outlines of the screen-space UI rectangles over the game view while it
+/// is edited, the selected ones highlighted. A running game shows none.
+fn ui_outlines(ui: &egui::Ui, rect: egui::Rect, session: &ProjectSession, playing: bool) {
     let project = session.shown_project();
-    if project.ui.canvases.is_empty() {
+    if playing || project.ui.canvases.is_empty() {
         return;
     }
     let ppp = ui.ctx().pixels_per_point();
-    let edited;
-    let layout = match playing {
-        Some(layout) => layout,
-        None => {
-            edited = project.ui_layout([rect.width() * ppp, rect.height() * ppp]);
-            &edited
-        }
-    };
+    let layout = project.ui_layout([rect.width() * ppp, rect.height() * ppp]);
     let painter = ui.painter_at(rect);
     let selection = session.selection();
     let to_view = |corner: [f32; 2]| rect.min + egui::vec2(corner[0], corner[1]) / ppp;
@@ -4193,6 +4174,42 @@ mod tests {
             )),
             egui::pos2(748.0, 56.0)
         );
+    }
+
+    #[test]
+    fn a_running_game_has_no_outlines_over_its_interface() {
+        use crate::object_catalog::ObjectType;
+        let root = std::env::temp_dir().join(format!("axiom-outlines-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let mut session = ProjectSession::new(&root).unwrap();
+        let request = crate::object_catalog::AddRequest {
+            parent: None,
+            generation: session.document_generation(),
+        };
+        session.add_object(request, ObjectType::Canvas).unwrap();
+        let shapes = |playing: bool| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(800.0, 600.0),
+                )),
+                ..Default::default()
+            };
+            let context = egui::Context::default();
+            let output = context.run(input, |ctx| {
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::NONE)
+                    .show(ctx, |ui| ui_outlines(ui, ui.max_rect(), &session, playing));
+            });
+            let lines = output.shapes.iter();
+            lines
+                .filter(|shape| matches!(shape.shape, egui::Shape::Path(_)))
+                .count()
+        };
+        assert!(shapes(false) > 0, "while editing");
+        assert_eq!(shapes(true), 0);
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     /// A scene with more images than a renderer keeps goes on, and there is

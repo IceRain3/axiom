@@ -235,6 +235,7 @@
  "a Terrain makes its own mesh: add it to an empty object": "«Ландшафт» сам создаёт меш: добавьте его на пустой объект",
  "a build is already running": "сборка уже идёт",
  "a folder cannot be moved into itself": "папку нельзя переместить в неё саму",
+ "a name in ctx.{} has at most {} letters, this one has {}: \"{}\"": "в ctx.{} имя длиннее {} букв, здесь их {}: «{}»",
  "a scene has one Audio Listener: select one object": "в сцене один «Слушатель звука»: выберите один объект",
  "a scene has one Event System": "в сцене может быть только одна «Система событий»",
  "a skinned mesh is held by its Skinned Mesh Renderer": "меш с костями хранится в компоненте «Отображение меша с костями»",

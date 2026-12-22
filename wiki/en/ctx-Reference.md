@@ -189,6 +189,7 @@ Lists: `len`, `push`, `pop`, `remove`, `contains`, `sort`, `map`, `filter`. Maps
 | Operations in one call of a function | 200,000 |
 | Functions in one file | 256 |
 | Entries in `ctx.state` / values in them | 256 / 16,384 |
+| A name in `ctx.state`, `ctx.fields`, `ctx.globals` and in the maps inside them | 64 letters of any alphabet |
 | Timers / messages waiting | 4096 / 4096 |
 | Instances of one prefab | 2000 |
 | Saved values / size of one | 1024 / 64 KB |
