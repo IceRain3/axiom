@@ -396,6 +396,18 @@ impl Menu {
                         }
                         ui.close_menu();
                     }
+                    ui.separator();
+                    if ui
+                        .button("Создать ярлык")
+                        .on_hover_text(crate::branding::SHORTCUT_HINT)
+                        .clicked()
+                    {
+                        self.status = match crate::branding::create_shortcut() {
+                            Ok(paths) => format!("Ярлык создан: {}", paths.join(", ")),
+                            Err(error) => format!("Ярлык не создан: {error}"),
+                        };
+                        ui.close_menu();
+                    }
                 });
                 self.play_toolbar(ui, session, canvas, panels);
             });
@@ -1084,7 +1096,7 @@ impl NativeUiWindow {
     ) -> Result<Self> {
         let window = Arc::new(
             event_loop
-                .create_window(attributes)
+                .create_window(crate::branding::window(attributes))
                 .map_err(|error| Error(error.to_string()))?,
         );
         // Every window shares one device so the Scene and Game textures can
@@ -2189,6 +2201,7 @@ impl ApplicationHandler<UiEvent> for Desktop<'_> {
             None,
         ) {
             Ok(window) => {
+                crate::branding::dock();
                 // The Scene/Game provider renders on the main window's device.
                 if let Some(driver) = self.app.engine().services().get::<SceneDriver>().copied() {
                     match (driver.create)(window.surface.context(), window.surface.format()) {

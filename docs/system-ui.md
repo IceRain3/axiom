@@ -183,3 +183,15 @@ One per object, as in Unity (`DisallowMultipleComponent`) or because there is on
 A command or a script that addresses the object (`ctx.play_sound`, `ctx.play_particles`, `set_audio {id}`) means its first component, like `GetComponent`. When the first is removed, the next takes its place. With several objects selected the Inspector shows only their first components.
 
 In scene files each further component sits on its own hidden node: an empty child at the object's place, listed in `extras` (`{"57": {"owner": 3, "component": "collider"}}`). Hierarchy, object lists and `ctx.find` leave these nodes out; copies, prefabs and deletion include them. `project_session.object` gives them as `components`, so agents can address one by its id with the usual commands.
+
+## Logo and shortcuts
+
+`Logo.png` at the repository root is the only source: `crates/axiom-editor/build.rs` makes every icon from it at build time (any size, PNG, WebP or JPEG content), so replacing the file and rebuilding changes them all.
+
+| | Windows | Linux | macOS |
+|---|---|---|---|
+| Window | title bar and taskbar | window icon (X11); on Wayland the shortcut's icon | Dock (macOS windows have no icon) |
+| Program file | icon inside `axiom-editor.exe` | none (ELF files have none) | in the created `.app` |
+| **Помощь › Создать ярлык** | `AXIOM Engine.lnk` on the desktop and in the Start menu | entry of the applications menu (`~/.local/share/applications`) | `~/Applications/AXIOM Engine.app` |
+
+The shortcut starts the current executable in the current folder, where the editor looks for `assets/` and `plugins/`; create it again after moving either. Games made with **Build** do not get the logo.

@@ -9,6 +9,8 @@ pub mod audio;
 #[cfg(feature = "desktop")]
 pub mod authoring;
 #[cfg(feature = "desktop")]
+pub mod branding;
+#[cfg(feature = "desktop")]
 pub(crate) mod control;
 #[cfg(feature = "desktop")]
 pub(crate) mod gizmo;

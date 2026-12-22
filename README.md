@@ -43,6 +43,8 @@ cargo run -p axiom-cli -- plugin build-all plugins
 cargo run -p axiom-editor --features desktop --release
 ```
 
+**Помощь › Создать ярлык** in the editor adds a shortcut with the logo (desktop and Start menu, applications menu or `~/Applications`).
+
 The editor starts in the last opened project (first time: `./assets`); **Файл → Новый проект / Открыть проект / Сохранить проект как** manage projects. Double-click `Templates/orb-run-scripted.ascene` in Project to open the demo scene. **Файл → Настройки → Плагины** lists system plugins, which plugin provides each editor tool, and every WASM plugin with its state, rights and hot reload. First-party plugin rights are pre-approved in `plugins/axiom-plugins.json`.
 
 ## Writing a plugin

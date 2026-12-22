@@ -10,6 +10,7 @@ members = [
     "crates/axiom-assets",
     "crates/axiom-scene",
     "crates/axiom-editor",
+    "crates/axiom-dock-icon",
     "crates/axiom-game",
     "crates/axiom-audio",
     "crates/axiom-animation",
@@ -41,6 +42,7 @@ axiom-audio = { path = "crates/axiom-audio" }
 axiom-animation = { path = "crates/axiom-animation" }
 axiom-input = { path = "crates/axiom-input" }
 axiom-project = { path = "crates/axiom-project" }
+axiom-dock-icon = { path = "crates/axiom-dock-icon" }
 axiom-wasm = { path = "crates/axiom-wasm" }
 axiom-plugin-sdk = { path = "crates/axiom-plugin-sdk" }
 serde = { version = "1", features = ["derive"] }
