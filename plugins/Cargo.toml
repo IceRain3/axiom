@@ -104,6 +104,7 @@ members = [
     "streaming_controller",
     "decal_projector",
     "canvas_renderer",
+    "text_mesh",
     "ui_image",
     "ui_raw_image",
     "ui_text",

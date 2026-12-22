@@ -201,6 +201,7 @@
  "Terrain": "Ландшафт",
  "Terrain Collider": "Коллайдер ландшафта",
  "Text": "Текст",
+ "Text Mesh": "Текст в мире",
  "The object already has a collider.": "У объекта уже есть коллайдер.",
  "The object already has a collider: a Terrain Collider goes first.": "У объекта уже есть коллайдер: «Коллайдер ландшафта» должен быть первым.",
  "The object holds the most scripts it can.": "На объекте уже наибольшее число скриптов.",

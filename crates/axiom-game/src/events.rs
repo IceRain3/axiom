@@ -638,11 +638,24 @@ impl EventComponents {
                 "a Standalone Input Module needs the Event System on its object".into(),
             ));
         }
-        if self.physics_raycasters.len() > MAX_RAYCASTERS
-            || self.graphic_raycasters.len() > MAX_RAYCASTERS
-            || self.triggers.len() > MAX_TRIGGERS
-        {
-            return Err(Error("too many raycasters or event triggers".into()));
+        for (count, limit, what) in [
+            (
+                self.graphic_raycasters.len(),
+                MAX_RAYCASTERS,
+                "Graphic Raycasters (every Canvas comes with one; a Text Mesh is a text in the world without a Canvas)",
+            ),
+            (
+                self.physics_raycasters.len(),
+                MAX_RAYCASTERS,
+                "Physics Raycasters",
+            ),
+            (self.triggers.len(), MAX_TRIGGERS, "Event Triggers"),
+        ] {
+            if count > limit {
+                return Err(Error(format!(
+                    "a scene can have at most {limit} {what}, this one has {count}"
+                )));
+            }
         }
         if self.physics_raycasters.keys().any(|&id| !camera(id)) {
             return Err(Error(

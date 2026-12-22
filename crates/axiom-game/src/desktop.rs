@@ -391,6 +391,7 @@ pub struct DesktopGame {
     ui: crate::ui_render::UiDocuments,
     /// Canvas (uGUI) objects drawn over (or in) the game.
     canvas: crate::ui_canvas::CanvasPainter,
+    texts: crate::text_mesh::TextMeshPainter,
     /// Project folder (projector images are loaded from it).
     root: std::path::PathBuf,
     /// The mouse over the window and the camera of the last frame, for
@@ -492,6 +493,7 @@ impl DesktopGame {
             videos,
             ui,
             canvas,
+            texts: Default::default(),
             runtime,
             settings,
             presentation: Presentation::default(),
@@ -861,6 +863,7 @@ impl DesktopGame {
         self.videos.unload(&mut renderer);
         self.ui.unload(&mut renderer);
         self.canvas.unload(&mut renderer);
+        self.texts.unload(&mut renderer);
         // New copies of the deformed meshes start in their authored shape.
         self.skin_stamp = None;
         self.cloth_stamps.clear();
@@ -1178,8 +1181,14 @@ impl DesktopGame {
         self.last_camera = Some(camera);
         // Lights shine from where their objects are now.
         if !self.settings.lights.is_empty() {
+            let size = renderer.size();
+            let view_aspect = size[0].max(1) as f32 / size[1].max(1) as f32;
             let live = game.live_lights(&self.settings.lights);
-            let lit = crate::lights::light_rig(&live, glam::Vec3::from_array(camera.eye));
+            let lit = crate::lights::view_light_rig(
+                &live,
+                glam::Vec3::from_array(camera.eye),
+                camera.view_projection(view_aspect).ok(),
+            );
             if self.lit.as_ref() != Some(&lit) {
                 renderer.set_lighting(lit.0.directional)?;
                 renderer.set_local_lights(&lit.0.local)?;
@@ -1256,6 +1265,9 @@ impl DesktopGame {
                 find,
                 |path| textures.get(path),
             );
+            let texts = &self.effects.components().text_meshes;
+            self.texts
+                .draw(renderer, texts, find, |id| game.text_mesh(id))?;
         }
         // Video Players on the camera's planes; UI Documents on top.
         let size = renderer.size();
@@ -1283,14 +1295,13 @@ impl DesktopGame {
             )?;
         }
         if !self.ui.is_empty() {
-            let hidden: BTreeSet<u32> = self.settings.hidden_nodes.clone();
             let pointer = self.pointer.inside.then_some(self.pointer.position);
             self.ui.draw(
                 renderer,
                 size,
                 pointer,
                 |id| game.ui_document(id),
-                |id| !hidden.contains(&id) && game.node_world(id).is_some(),
+                |id| game.shows_ui_document(id),
             )?;
         }
         let mut batches: Vec<_> = self

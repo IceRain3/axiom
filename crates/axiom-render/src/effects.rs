@@ -17,8 +17,10 @@ pub const MAX_PROJECTORS: usize = 32;
 pub const MAX_VISUAL_EFFECTS: usize = 16;
 /// Most particles of one Visual Effect.
 pub const MAX_VISUAL_EFFECT_CAPACITY: u32 = 131_072;
-/// Most effect textures (projector images) loaded in one renderer.
-pub const MAX_EFFECT_TEXTURES: usize = 128;
+/// Most effect textures loaded in one renderer: the images of a scene's
+/// effects and UI, video frames and font atlases. Each of them has a lower
+/// limit of its own, so that many images never leave a text without its font.
+pub const MAX_EFFECT_TEXTURES: usize = 640;
 
 /// Fragment shape of an [`EffectVertex`] (its `shape` field).
 pub mod shape {

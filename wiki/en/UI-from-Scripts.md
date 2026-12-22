@@ -22,6 +22,16 @@ fn on_score(ctx, points) {
 }
 ```
 
+## A text in the world
+
+A sign on a door or a name above a character needs no canvas. Add the **Rendering › Text Mesh** component to an object. A script changes it the same way, with `ctx.text`:
+
+```rust
+fn update(ctx) {
+    ctx.text = "Left: " + (ctx.globals.enemies ?? 0);
+}
+```
+
 ## A button
 
 In the button's **On Click** list press **+ Call**, choose an object and a function of its script. Any function with two parameters will do:

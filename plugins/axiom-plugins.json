@@ -573,6 +573,12 @@
       "call:project_session.set_collider",
       "call:project_session.remove_collider"
     ],
+    "text_mesh": [
+      "call:project_session.text_mesh",
+      "call:project_session.set_effect",
+      "call:project_session.add_effect",
+      "call:project_session.remove_effect"
+    ],
     "tilemap": [
       "call:project_session.tilemap",
       "call:project_session.set_effect",

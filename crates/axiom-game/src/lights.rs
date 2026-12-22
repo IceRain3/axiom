@@ -1,7 +1,11 @@
 //! Lights of a running game: where their objects are now, with the colour
 //! and strength scripts gave them, while the objects are in the game.
 use crate::Game;
+#[cfg(feature = "render")]
+use glam::Mat4;
 use glam::Vec3;
+#[cfg(feature = "render")]
+use std::cmp::Reverse;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SceneLightKind {
@@ -65,10 +69,56 @@ impl Game {
     }
 }
 
-/// The renderer's lights: the first sun and the local lights nearest to
-/// `eye`; whether the sun casts shadows.
+/// A brightness that sorts.
+#[cfg(feature = "render")]
+#[derive(PartialEq)]
+struct Brightness(f32);
+
+#[cfg(feature = "render")]
+impl Eq for Brightness {}
+
+#[cfg(feature = "render")]
+impl Ord for Brightness {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.0.total_cmp(&other.0)
+    }
+}
+
+#[cfg(feature = "render")]
+impl PartialOrd for Brightness {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+/// Whether a ball can be seen through a camera (true when in doubt).
+#[cfg(feature = "render")]
+fn sphere_in_view(view_projection: Mat4, centre: Vec3, radius: f32) -> bool {
+    let [x, y, z, w] = [0, 1, 2, 3].map(|row| view_projection.row(row));
+    [w + x, w - x, w + y, w - y, z, w - z]
+        .into_iter()
+        .all(|plane| {
+            let distance = plane.dot(centre.extend(1.0));
+            // A broken matrix hides nothing.
+            distance.is_nan() || distance >= -radius * plane.truncate().length()
+        })
+}
+
+/// The renderer's lights: the first sun and the local lights that shine
+/// brightest at `eye`; whether the sun casts shadows.
 #[cfg(feature = "render")]
 pub fn light_rig(lights: &[LiveLight], eye: Vec3) -> (axiom_render::lighting::LightRig, bool) {
+    view_light_rig(lights, eye, None)
+}
+
+/// Like [`light_rig`], for a camera: lights that reach nothing in its view
+/// give way to the ones that do.
+#[cfg(feature = "render")]
+pub fn view_light_rig(
+    lights: &[LiveLight],
+    eye: Vec3,
+    view_projection: Option<Mat4>,
+) -> (axiom_render::lighting::LightRig, bool) {
     use axiom_render::lighting::{LightRig, Lighting, LocalLight, SpotCone, MAX_LOCAL_LIGHTS};
     let sun = lights
         .iter()
@@ -78,9 +128,17 @@ pub fn light_rig(lights: &[LiveLight], eye: Vec3) -> (axiom_render::lighting::Li
         .filter(|light| light.kind != SceneLightKind::Directional && light.intensity > 0.0)
         .collect();
     if local.len() > MAX_LOCAL_LIGHTS {
-        local.sort_by(|a, b| {
-            let distance = |light: &LiveLight| light.position.distance(eye) - light.range;
-            distance(a).total_cmp(&distance(b))
+        // In view first, then by brightness seen from the camera. The range
+        // does not count: a wide lamp far away is not worth a near small one.
+        local.sort_by_cached_key(|light| {
+            let hidden = view_projection
+                .is_some_and(|view| !sphere_in_view(view, light.position, light.range));
+            let color = light.color.into_iter().fold(0.0, f32::max);
+            let distance = light.position.distance_squared(eye).max(0.25);
+            (
+                hidden,
+                Reverse(Brightness(light.intensity * color / distance)),
+            )
         });
         local.truncate(MAX_LOCAL_LIGHTS);
     }
@@ -115,4 +173,64 @@ pub fn light_rig(lights: &[LiveLight], eye: Vec3) -> (axiom_render::lighting::Li
             .collect(),
     };
     (rig, sun.is_some_and(|sun| sun.shadows))
+}
+
+#[cfg(all(test, feature = "render"))]
+mod tests {
+    use super::*;
+
+    fn lamp(position: [f32; 3], range: f32, intensity: f32) -> LiveLight {
+        LiveLight {
+            kind: SceneLightKind::Point,
+            shadows: false,
+            position: Vec3::from_array(position),
+            back: Vec3::Z,
+            color: [1.0; 3],
+            intensity,
+            range,
+            spot_angle: 60.0,
+        }
+    }
+
+    fn places(rig: axiom_render::lighting::LightRig) -> Vec<[f32; 3]> {
+        rig.local.iter().map(|light| light.position).collect()
+    }
+
+    #[test]
+    fn near_and_bright_lamps_shine_before_far_wide_ones() {
+        // Lamps of the next rooms with a wide range, and small ones here.
+        let far = (0..8).map(|n| lamp([12.0 + n as f32, 2.0, 0.0], 12.0, 2.0));
+        let near = (0..4).map(|n| lamp([n as f32 - 2.0, 2.0, -4.0], 3.5, 2.0));
+        let lights: Vec<_> = far.chain(near).collect();
+        let chosen = places(light_rig(&lights, Vec3::ZERO).0);
+        assert_eq!(chosen.len(), 8);
+        assert!(chosen[..4].iter().all(|place| place[2] == -4.0));
+        // A strong lamp counts from farther away.
+        let mut lights = lights;
+        lights.push(lamp([0.0, 0.0, -30.0], 60.0, 5000.0));
+        assert_eq!(
+            places(light_rig(&lights, Vec3::ZERO).0)[0],
+            [0.0, 0.0, -30.0]
+        );
+    }
+
+    #[test]
+    fn lamps_out_of_view_give_way() {
+        let camera = axiom_render::scene3d::Camera3d {
+            eye: [0.0; 3],
+            target: [0.0, 0.0, -1.0],
+            ..Default::default()
+        };
+        let view = camera.view_projection(1.5).ok();
+        let behind = (0..8).map(|n| lamp([n as f32 - 4.0, 0.0, 5.0], 3.0, 9.0));
+        let ahead = (0..3).map(|n| lamp([n as f32, 0.0, -20.0], 3.0, 1.0));
+        let mut lights: Vec<_> = behind.chain(ahead).collect();
+        let chosen = places(view_light_rig(&lights, Vec3::ZERO, view).0);
+        assert!(chosen[..3].iter().all(|place| place[2] == -20.0));
+        assert_eq!(chosen.len(), 8, "the others keep the free places");
+        // Behind the camera, but its light reaches into the view.
+        lights.push(lamp([0.0, 0.0, 2.0], 8.0, 1.0));
+        let chosen = places(view_light_rig(&lights, Vec3::ZERO, view).0);
+        assert_eq!(chosen[0], [0.0, 0.0, 2.0]);
+    }
 }

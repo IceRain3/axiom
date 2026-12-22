@@ -24,6 +24,7 @@ components (on empty objects only); the others are effect components
 | Sprite Renderer | `sprite_renderer` | An unlit image on a quad in the object's XY plane: colour, flip, simple or tiled, size (0 × 0: pixels / pixels per unit), pivot, order in layer, Sprite Mask interaction. |
 | Streaming Controller | `streaming_controller` | Mip bias and preload of a camera. **Stored only**: textures load whole, without streaming. |
 | URP Decal Projector | `decal_projector` | An image (or plain colour) projected onto surfaces inside a box: colour, size (width, height, depth), pivot, tiling, offset, opacity, draw distance. The box reaches along the object's **−Z** (the engine's convention for lights, cameras and projectors; URP uses +Z). |
+| Text Mesh | `text_mesh` | A text in the world on the object's XY plane, unlit, without a Canvas: text, line height in metres, colour, the point of the text at the object, line spacing. Scripts read and change it as `ctx.text`. Drawn over Sprite Renderers behind it; at most 1024 in a scene. |
 | Canvas Renderer | `canvas_renderer` | Cull transparent mesh. **Stored only** until Canvas UI is drawn. |
 
 Limits: Camera and Light need an object without a mesh; cameras have no

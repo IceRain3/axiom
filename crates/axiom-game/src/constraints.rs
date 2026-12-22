@@ -8,7 +8,7 @@ use axiom_core::{Error, Result};
 use glam::{EulerRot, Mat3, Mat4, Quat, Vec3};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// Constraints per scene (each kind).
 pub const MAX_CONSTRAINTS: usize = 1024;
@@ -281,6 +281,20 @@ impl ConstraintComponents {
             .into_iter()
             .filter(|kind| self.has(id, *kind))
             .collect()
+    }
+
+    /// The constraints of an object in the order they are applied.
+    fn of(&self, id: u32) -> impl Iterator<Item = (ConstraintKind, &ConstraintSettings)> {
+        let own = ConstraintKind::ALL
+            .into_iter()
+            .filter_map(move |kind| Some((kind, self.map(kind).get(&id)?)));
+        let more = self.more.get(&id).into_iter().flatten();
+        own.chain(more.map(|(kind, settings)| (*kind, settings)))
+    }
+
+    /// Whether anything constrains the object itself.
+    fn constrains(&self, id: u32) -> bool {
+        self.of(id).next().is_some()
     }
 
     pub fn get(&self, id: u32, kind: ConstraintKind) -> Value {
@@ -692,16 +706,7 @@ pub fn apply(
                 dirty[at] = true;
             }
         }
-        let own = ConstraintKind::ALL
-            .into_iter()
-            .filter_map(|kind| Some((kind, components.map(kind).get(&ids[at])?)));
-        let more = components
-            .more
-            .get(&ids[at])
-            .into_iter()
-            .flatten()
-            .map(|(kind, settings)| (*kind, settings));
-        for (kind, settings) in own.chain(more) {
+        for (kind, settings) in components.of(ids[at]) {
             let solved = {
                 let snapshot: &[Mat4] = worlds;
                 let world = |id: u32| index.get(&id).map(|&slot| snapshot[slot]);
@@ -713,6 +718,89 @@ pub fn apply(
             }
         }
     }
+}
+
+/// The objects of a scene as [`apply_to`] looks at them: one at a time.
+pub trait Placement {
+    fn count(&self) -> usize;
+    fn id(&self, at: usize) -> u32;
+    fn index(&self, id: u32) -> Option<usize>;
+    fn parent(&self, at: usize) -> Option<usize>;
+    /// Whether the object goes where its parent goes.
+    fn follows(&self, at: usize) -> bool;
+    /// The matrix relative to the parent.
+    fn local(&self, at: usize) -> Mat4;
+    /// The world matrix before any constraint.
+    fn unconstrained(&self, at: usize) -> Mat4;
+}
+
+/// The world matrix of one object, the same as [`apply`] gives it, from
+/// only the objects it depends on: its parents and what they follow.
+pub fn apply_to(components: &ConstraintComponents, scene: &impl Placement, target: usize) -> Mat4 {
+    let limit = scene.count();
+    // An object goes where its parent goes until something drives it.
+    let up = |at: usize| scene.parent(at).filter(|_| scene.follows(at));
+    let mut current = Some(target);
+    let mut steps = 0;
+    while let Some(at) = current.filter(|&at| !components.constrains(scene.id(at))) {
+        steps += 1;
+        current = up(at).filter(|_| steps <= limit);
+    }
+    if current.is_none() {
+        return scene.unconstrained(target);
+    }
+    // Parents before children, then by index: the order of `apply`, where a
+    // source later in it counts as it was before its own constraints.
+    let rank = |at: usize| {
+        let (mut depth, mut current) = (0, at);
+        while let Some(parent) = scene.parent(current).filter(|_| depth <= limit) {
+            depth += 1;
+            current = parent;
+        }
+        (depth, at)
+    };
+    let mut needed = BTreeSet::new();
+    let mut open = vec![rank(target)];
+    while let Some(place) = open.pop() {
+        if !needed.insert(place) {
+            continue;
+        }
+        let at = place.1;
+        open.extend(up(at).map(rank));
+        for (_, settings) in components.of(scene.id(at)) {
+            let sources = settings.sources.iter().filter_map(|source| source.object);
+            let earlier = sources
+                .chain(settings.world_up_object)
+                .filter_map(|id| Some(rank(scene.index(id)?)))
+                .filter(|&other| other < place);
+            open.extend(earlier);
+        }
+    }
+    // Matrix, and whether a constraint moved the object or a parent.
+    let mut done: HashMap<usize, (Mat4, bool)> = HashMap::with_capacity(needed.len());
+    for (_, at) in needed {
+        let moved = up(at).and_then(|parent| done.get(&parent).filter(|(_, moved)| *moved));
+        let (mut matrix, mut dirty) = match moved {
+            Some((parent, _)) => (*parent * scene.local(at), true),
+            None => (scene.unconstrained(at), false),
+        };
+        for (kind, settings) in components.of(scene.id(at)) {
+            let world = |id: u32| {
+                let source = scene.index(id)?;
+                Some(match done.get(&source) {
+                    _ if source == at => matrix,
+                    Some((settled, _)) => *settled,
+                    None => scene.unconstrained(source),
+                })
+            };
+            if let Some(solved) = solve(kind, settings, matrix, &world) {
+                matrix = solved;
+                dirty = true;
+            }
+        }
+        done.insert(at, (matrix, dirty));
+    }
+    done[&target].0
 }
 
 #[cfg(test)]
@@ -901,5 +989,139 @@ mod tests {
         assert_eq!(copied.position[&10].sources[0].object, Some(2));
         components.retain(|id| id != 2);
         assert_eq!(components.position[&1].sources[0].object, None);
+    }
+
+    /// A made-up scene for comparing `apply_to` with `apply`.
+    struct Scattered {
+        parents: Vec<Option<usize>>,
+        locals: Vec<Mat4>,
+        /// Objects placed by something else (physics, agents).
+        driven: Vec<Option<Mat4>>,
+    }
+
+    impl Placement for Scattered {
+        fn count(&self) -> usize {
+            self.parents.len()
+        }
+        fn id(&self, at: usize) -> u32 {
+            at as u32 + 1
+        }
+        fn index(&self, id: u32) -> Option<usize> {
+            let at = (id as usize).checked_sub(1)?;
+            (at < self.count()).then_some(at)
+        }
+        fn parent(&self, at: usize) -> Option<usize> {
+            self.parents[at]
+        }
+        fn follows(&self, at: usize) -> bool {
+            self.driven[at].is_none()
+        }
+        fn local(&self, at: usize) -> Mat4 {
+            self.locals[at]
+        }
+        fn unconstrained(&self, at: usize) -> Mat4 {
+            match (self.driven[at], self.parents[at]) {
+                (Some(matrix), _) => matrix,
+                (None, Some(parent)) => self.unconstrained(parent) * self.locals[at],
+                (None, None) => self.locals[at],
+            }
+        }
+    }
+
+    #[test]
+    fn one_object_is_placed_as_with_all_of_them() {
+        let mut seed = 7_u32;
+        let mut roll = |sides: u32| {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed % sides
+        };
+        for round in 0..200 {
+            let count = 24;
+            let mut scene = Scattered {
+                parents: Vec::new(),
+                locals: Vec::new(),
+                driven: Vec::new(),
+            };
+            for at in 0..count {
+                let parent = (at >= 4 && roll(3) > 0).then(|| roll(at as u32) as usize);
+                scene.parents.push(parent);
+                let mut place = || {
+                    Mat4::from_rotation_translation(
+                        Quat::from_rotation_y(roll(60) as f32 * 0.1),
+                        Vec3::new(roll(9) as f32, roll(9) as f32, roll(9) as f32),
+                    )
+                };
+                let (local, driven) = (place(), place());
+                scene.locals.push(local);
+                scene.driven.push((roll(6) == 0).then_some(driven));
+            }
+            if round % 2 == 0 {
+                // Children before their parents.
+                scene.parents.reverse();
+                for parent in scene.parents.iter_mut().flatten() {
+                    *parent = count - 1 - *parent;
+                }
+            }
+            let mut components = ConstraintComponents::default();
+            for _ in 0..roll(8) {
+                let owner = roll(count as u32) + 1;
+                let kind = ConstraintKind::ALL[roll(6) as usize];
+                let mut settings = ConstraintSettings::new(kind);
+                for _ in 0..=roll(2) {
+                    settings.sources.push(ConstraintSource {
+                        // Sometimes an object that is not there.
+                        object: Some(roll(count as u32 + 1) + 1).filter(|id| *id != owner),
+                        weight: 1.0,
+                        ..Default::default()
+                    });
+                }
+                if roll(3) == 0 {
+                    components
+                        .more
+                        .entry(owner)
+                        .or_default()
+                        .push((kind, settings));
+                } else {
+                    components.map_mut(kind).insert(owner, settings);
+                }
+            }
+            let mut worlds: Vec<Mat4> = (0..count).map(|at| scene.unconstrained(at)).collect();
+            let ids: Vec<u32> = (0..count).map(|at| scene.id(at)).collect();
+            apply(
+                &components,
+                &ids,
+                &scene.parents,
+                &|at| scene.locals[at],
+                &|at| scene.follows(at),
+                &mut worlds,
+            );
+            for (at, world) in worlds.iter().enumerate() {
+                let alone = apply_to(&components, &scene, at);
+                assert!(
+                    alone.abs_diff_eq(*world, 1e-3),
+                    "round {round}, object {at}: {alone} instead of {world}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn long_chains_of_constraints_are_followed() {
+        let count = 1000;
+        let scene = Scattered {
+            parents: vec![None; count],
+            locals: (0..count).map(|x| at(x as f32, 0.0, 0.0)).collect(),
+            driven: vec![None; count],
+        };
+        let mut components = ConstraintComponents::default();
+        for id in 2..=count as u32 {
+            // Two sources each: a tree of all ways would never end.
+            let sources = [(id - 1, 1.0), ((id - 2).max(1), 1.0)];
+            components.position.insert(id, with(&sources));
+        }
+        let place = apply_to(&components, &scene, count - 1);
+        assert!(place.w_axis.truncate().length() < 1e-3, "{place}");
     }
 }

@@ -598,6 +598,7 @@ impl Host {
                     .as_ref()
                     .filter(|ui| ui.texts.contains_key(&node))
                     .and_then(|ui| stage.widgets.text_of(ui, node))
+                    .or_else(|| stage.texts.get(&node).cloned())
                     .map(|text| Dynamic::from(ImmutableString::from(text))),
             ),
             "value" => {
@@ -996,18 +997,26 @@ impl Host {
 
     fn set_widget(&mut self, node: u32, key: &str, value: &Dynamic) -> Outcome<()> {
         use crate::ui_widgets::WidgetValue;
+        let words = || {
+            value
+                .clone()
+                .into_string()
+                .unwrap_or_else(|_| value.to_string())
+        };
+        let in_canvas = |ui: &crate::ui::UiComponents| ui.texts.contains_key(&node);
+        if key == "text" && !self.stage.ui.as_ref().is_some_and(in_canvas) {
+            // A Text Mesh.
+            if let Some(text) = self.stage.texts.get_mut(&node) {
+                *text = words();
+                text.truncate(text.floor_char_boundary(crate::effects::MAX_TEXT_MESH_LENGTH));
+            }
+            return Ok(());
+        }
         let Some(ui) = &self.stage.ui else {
             return Ok(());
         };
         if key == "text" {
-            if !ui.texts.contains_key(&node) {
-                return Ok(());
-            }
-            let text = value
-                .clone()
-                .into_string()
-                .unwrap_or_else(|_| value.to_string());
-            let text: String = text.chars().take(16_384).collect();
+            let text: String = words().chars().take(16_384).collect();
             if self.stage.widgets.text_of(ui, node).as_ref() != Some(&text) {
                 self.stage.widgets.texts.insert(node, text);
             }

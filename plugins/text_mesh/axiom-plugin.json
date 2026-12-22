@@ -1,0 +1,18 @@
+{
+  "abi": 1,
+  "id": "text_mesh",
+  "name": "Text Mesh (WASM)",
+  "version": "0.1.0",
+  "description": "Unity's Text Mesh: a text in the world on the object's XY plane, unlit, without a Canvas (text, line height in metres, colour, alignment, line spacing). Adds it from Add Component › Рендеринг.",
+  "module": "plugin.wasm",
+  "role": {
+    "name": "text_mesh_section",
+    "revision": 1
+  },
+  "capabilities": [
+    "call:project_session.text_mesh",
+    "call:project_session.set_effect",
+    "call:project_session.add_effect",
+    "call:project_session.remove_effect"
+  ]
+}

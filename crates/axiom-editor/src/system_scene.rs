@@ -402,6 +402,8 @@ struct Viewport {
     ui_pointer: Option<[f32; 2]>,
     /// Canvas (uGUI) drawing in the Game view.
     canvas: axiom_game::ui_canvas::CanvasPainter,
+    /// Text Meshes in both views.
+    texts: axiom_game::text_mesh::TextMeshPainter,
     /// The project's Canvas objects while stopped, and object parents.
     canvas_scene: Option<CanvasSnapshot>,
     /// Video Player clips and frames; objects whose material shows a
@@ -518,6 +520,7 @@ impl Viewport {
             game_pointer: Default::default(),
             ui_pointer: None,
             canvas: Default::default(),
+            texts: Default::default(),
             canvas_scene: None,
             videos: Default::default(),
             video_meshes: BTreeMap::new(),
@@ -1324,9 +1327,11 @@ impl Viewport {
         // Lights shine from where their objects are now.
         let lights = session.shown_project().scene_lights();
         if !lights.is_empty() {
-            let lit = axiom_game::lights::light_rig(
+            let lit = axiom_game::lights::view_light_rig(
                 &game.live_lights(&lights),
                 Vec3::from_array(preview.camera.eye),
+                // As wide as game windows usually are.
+                preview.camera.view_projection(16.0 / 9.0).ok(),
             );
             if self.live_lighting.as_ref() != Some(&lit) {
                 self.renderer.set_lighting(lit.0.directional)?;
@@ -3032,6 +3037,13 @@ impl SceneView for Viewport {
             |id| worlds.get(&id).copied(),
             |path| textures.get(path),
         );
+        let game = self.preview.as_ref().map(|preview| preview.runtime.game());
+        self.texts.draw(
+            &mut self.renderer,
+            &effects.components().text_meshes,
+            |id| worlds.get(&id).copied(),
+            |id| game.and_then(|game| game.text_mesh(id)),
+        )?;
         // The Game view: Video Players on the camera's planes, UI
         // Documents over everything.
         if kind == ViewKind::Game {
@@ -3090,7 +3102,7 @@ impl SceneView for Viewport {
                     self.ui_pointer,
                     |id| game.and_then(|game| game.ui_document(id)),
                     |id| match game {
-                        Some(game) => game.node_world(id).is_some(),
+                        Some(game) => game.shows_ui_document(id),
                         None => worlds.contains_key(&id),
                     },
                 )?;
@@ -3572,6 +3584,7 @@ fn effect_icon(kind: axiom_project::EffectKind) -> &'static str {
         EffectKind::StreamingController => "streaming",
         EffectKind::DecalProjector => "projector",
         EffectKind::CanvasRenderer => "canvas",
+        EffectKind::TextMesh => "ui_text",
     }
 }
 
@@ -4184,5 +4197,56 @@ mod tests {
             )),
             egui::pos2(748.0, 56.0)
         );
+    }
+
+    /// A scene with more images than a renderer keeps goes on, and there is
+    /// still room for the fonts of its texts.
+    #[test]
+    fn images_over_the_limit_are_left_out_with_one_warning() {
+        use axiom_game::effects::{
+            EffectComponents, EffectTextures, SpriteRendererSettings, MAX_EFFECT_IMAGES,
+        };
+        let Ok(context) = pollster::block_on(GpuContext::headless()) else {
+            eprintln!("no GPU adapter; skipped");
+            return;
+        };
+        let mut renderer = pollster::block_on(Renderer3d::offscreen(
+            &context,
+            wgpu::TextureFormat::Rgba8Unorm,
+        ))
+        .unwrap();
+        let root = std::env::temp_dir().join(format!("axiom-images-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let mut components = EffectComponents::default();
+        for id in 1..=MAX_EFFECT_IMAGES as u32 + 20 {
+            let image = format!("{id}.ppm");
+            std::fs::write(root.join(&image), "P3 1 1 255 255 0 0").unwrap();
+            let sprite = SpriteRendererSettings {
+                image,
+                ..Default::default()
+            };
+            components.sprite_renderers.insert(id, sprite);
+        }
+        components.text_meshes.insert(1, Default::default());
+        let mut textures = EffectTextures::default();
+        let messages = textures.sync(&mut renderer, &root, &components);
+        assert_eq!(messages.len(), 1, "{messages:?}");
+        assert!(messages[0].starts_with("20 images"), "{messages:?}");
+        assert!(textures.sync(&mut renderer, &root, &components).is_empty());
+        let mut texts = axiom_game::text_mesh::TextMeshPainter::default();
+        let world = |_| Some(Mat4::IDENTITY);
+        texts
+            .draw(&mut renderer, &components.text_meshes, world, |_| None)
+            .unwrap();
+        assert_eq!(renderer.effects_mut().sprites.len(), 1);
+        renderer
+            .render_to(&mut None, [16, 16], &[], &Camera3d::default())
+            .unwrap();
+        // With fewer images the ones left out come back.
+        components.sprite_renderers.retain(|id, _| *id > 20);
+        assert!(textures.sync(&mut renderer, &root, &components).is_empty());
+        assert_eq!(textures.sizes().len(), MAX_EFFECT_IMAGES);
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }

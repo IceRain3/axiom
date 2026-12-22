@@ -1,0 +1,78 @@
+{
+  "role": "text_mesh_section",
+  "revision": 1,
+  "description": "Inspector section for the Text Mesh component of the selected object (Add Component › Рендеринг). ui_panel receives {panel: \"section\", context: <project_session.text_mesh result or null>}: {id, kind, settings (null without the component), selection, images, playing, and the kind's extras (see project_session.<kind>)}. ui_event changes settings with project_session.set_effect and removes the component with remove_effect; the provider adds the component with a menu entry in \"Компонент/Рендеринг\" (project_session.add_effect). Objects without the component render nothing.",
+  "commands": [
+    {
+      "name": "ui_panel",
+      "access": "read"
+    },
+    {
+      "name": "ui_event",
+      "access": "write"
+    }
+  ],
+  "tests": [
+    {
+      "name": "renders a sample context",
+      "steps": [
+        {
+          "command": "ui_panel",
+          "input": {
+            "panel": "section",
+            "context": {
+              "generation": 1,
+              "revision": 2,
+              "id": 2,
+              "kind": "text_mesh",
+              "settings": {
+                "text": "New Text",
+                "size": 0.5,
+                "color": [
+                  1.0,
+                  1.0,
+                  1.0,
+                  1.0
+                ],
+                "alignment": "middle_center",
+                "line_spacing": 1.0
+              },
+              "selection": [
+                2
+              ],
+              "playing": false,
+              "images": []
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "renders without context",
+      "steps": [
+        {
+          "command": "ui_panel",
+          "input": {
+            "panel": "section",
+            "context": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "rejects unknown panels",
+      "steps": [
+        {
+          "command": "ui_panel",
+          "input": {
+            "panel": "missing",
+            "context": null
+          },
+          "expect": {
+            "ok": false
+          }
+        }
+      ]
+    }
+  ]
+}

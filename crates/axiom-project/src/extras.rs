@@ -68,6 +68,7 @@ impl Repeatable {
                 | K::ReflectionProbe
                 | K::SpriteRenderer
                 | K::DecalProjector
+                | K::TextMesh
         )
         .then_some(Self::Effect(kind))
     }

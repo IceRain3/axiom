@@ -31,6 +31,8 @@ mod session;
 #[cfg(feature = "render")]
 pub mod skinning;
 mod stage;
+#[cfg(feature = "render")]
+pub mod text_mesh;
 pub mod ui;
 #[cfg(feature = "render")]
 pub mod ui_canvas;
@@ -293,6 +295,8 @@ struct SceneSetup {
     inactive: BTreeSet<u32>,
     tags: BTreeMap<u32, String>,
     looks: BTreeMap<u32, Look>,
+    /// Text Meshes' texts.
+    texts: BTreeMap<u32, String>,
 }
 
 /// Triangles of a Mesh or Terrain collider in world space.
@@ -454,6 +458,11 @@ impl GameSetup<'_> {
         lengths: &BTreeMap<String, f32>,
     ) -> Result<()> {
         components.validate(|id| self.entities.contains_key(&id))?;
+        self.scene_setup.texts = components
+            .text_meshes
+            .iter()
+            .map(|(&id, text)| (id, text.text.clone()))
+            .collect();
         let media = media::MediaRuntime::new(components, lengths);
         *self.media = (!media.is_empty()).then_some(media);
         Ok(())
@@ -1071,6 +1080,7 @@ impl Game {
         };
         stage.index_objects();
         stage.set_looks(scene_setup.looks);
+        stage.set_texts(scene_setup.texts);
         stage.set_pools(&scene_setup.pools)?;
         stage.checkpoint = stage.world.checkpoint()?;
         let mut game = Self {
@@ -1660,6 +1670,19 @@ impl Game {
     /// Script changes to the UI Document on `node`.
     pub fn ui_document(&self, node: u32) -> Option<&media::DocumentState> {
         self.stage.media.as_ref()?.document(node)
+    }
+
+    /// What the Text Mesh on `node` says now.
+    pub fn text_mesh(&self, node: u32) -> Option<&str> {
+        self.stage.texts.get(&node).map(String::as_str)
+    }
+
+    /// Whether the UI Document on `node` is on the screen: its object is in
+    /// the game (it needs no mesh) and no Activation track hides it.
+    pub fn shows_ui_document(&self, node: u32) -> bool {
+        self.stage
+            .live(node)
+            .is_some_and(|index| !self.timeline_hidden().contains(&index))
     }
 
     /// A click on an element of the UI Document on `node` (the host lays
@@ -2973,6 +2996,60 @@ mod tests {
             Some([6.0, 2.0, 0.0]),
             "the child follows"
         );
+        for (index, world) in game.stage.world_matrices().into_iter().enumerate() {
+            assert_eq!(game.stage.world_of(index), world);
+        }
+    }
+
+    #[test]
+    fn text_meshes_and_ui_documents_live_with_their_objects() {
+        let node = |id: u32| Node {
+            id,
+            name: format!("N{id}"),
+            parent: None,
+            transform: Transform::default(),
+            asset: None,
+        };
+        let scene = Scene::new(Document {
+            version: 1,
+            nodes: vec![node(1), node(2), node(3)],
+        })
+        .unwrap();
+        let mut components = effects::EffectComponents::default();
+        let mut set = |id, kind, value| components.set(id, kind, Some(Some(value))).unwrap();
+        set(
+            1,
+            effects::EffectKind::TextMesh,
+            serde_json::json!({"text": "Door"}),
+        );
+        set(
+            2,
+            effects::EffectKind::UiDocument,
+            serde_json::json!({"source": "UI/Menu.uxml"}),
+        );
+        let script = ScriptSource {
+            node: 1,
+            path: "Scripts/Sign.rhai".into(),
+            source: "fn update(ctx) { ctx.text = ctx.text + 1; \
+                     if ctx.text == \"Door11\" { let menu = ctx.find(\"N2\"); menu.active = false; } }"
+                .into(),
+            ..Default::default()
+        };
+        let mut game = Game::with_setup(&scene, &Rules::physics_only(Vec::new()), |setup| {
+            setup.set_media(&components, &BTreeMap::new())?;
+            setup.set_behaviors(std::slice::from_ref(&script))
+        })
+        .unwrap();
+        assert_eq!((game.text_mesh(1), game.text_mesh(2)), (Some("Door"), None));
+        // An object without a mesh shows its document.
+        assert!(game.shows_ui_document(2) && !game.shows_ui_document(9));
+        game.step(Input::default()).unwrap();
+        assert_eq!(game.text_mesh(1), Some("Door1"));
+        game.step(Input::default()).unwrap();
+        assert!(!game.shows_ui_document(2));
+        game.reset().unwrap();
+        assert_eq!(game.text_mesh(1), Some("Door"));
+        assert!(game.shows_ui_document(2));
     }
 
     #[test]

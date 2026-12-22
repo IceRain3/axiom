@@ -121,6 +121,7 @@ An object can have several components of one kind (two colliders, three sounds),
 - Sorting Group
 - Sprite Renderer
 - Streaming Controller
+- Text Mesh
 - URP Decal Projector
 
 ### [[Tilemap|Components-Tilemap]]

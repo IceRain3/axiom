@@ -201,6 +201,18 @@ Hints for streaming textures for this camera: the mip bias and loading in advanc
 | Mip bias | number | 0 |
 | Load in advance | checkbox | off |
 
+## Text Mesh
+
+A text right in the world: signs, names, pointers. It needs no Canvas. It stands in the object's XY plane, without lighting, and reads from the +Z side. Size is the height of a line in meters, Pivot is the point of the text at the object's origin. Lines break only where you press Enter. A script on this object reads and changes ctx.text.
+
+| Field | What it is | At first |
+| --- | --- | --- |
+| Text | text | New Text |
+| Size | number | 0.5 |
+| Color | colour | 1, 1, 1, 1 |
+| Pivot | choice: Upper left, Upper center, Upper right, Left, Center, Right, Lower left, Lower center, Lower right | Center |
+| Spacing | number | 1 |
+
 ## URP Decal Projector
 
 A decal: an image (or a plain color without one) is projected onto surfaces inside the box. Size is the box's width, height and depth; it reaches along the object's −Z (the way lights and cameras look in this engine; in Unity it is +Z), Pivot moves the box. Farther than Range from the camera it is not drawn.

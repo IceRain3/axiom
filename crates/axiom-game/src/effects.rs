@@ -1248,10 +1248,11 @@ pub enum EffectKind {
     StreamingController,
     DecalProjector,
     CanvasRenderer,
+    TextMesh,
 }
 
 impl EffectKind {
-    pub const ALL: [EffectKind; 33] = [
+    pub const ALL: [EffectKind; 34] = [
         EffectKind::Halo,
         EffectKind::LensFlare,
         EffectKind::Line,
@@ -1285,6 +1286,7 @@ impl EffectKind {
         EffectKind::StreamingController,
         EffectKind::DecalProjector,
         EffectKind::CanvasRenderer,
+        EffectKind::TextMesh,
     ];
 
     pub fn name(self) -> &'static str {
@@ -1322,6 +1324,7 @@ impl EffectKind {
             EffectKind::StreamingController => "streaming_controller",
             EffectKind::DecalProjector => "decal_projector",
             EffectKind::CanvasRenderer => "canvas_renderer",
+            EffectKind::TextMesh => "text_mesh",
         }
     }
 
@@ -1361,6 +1364,7 @@ impl EffectKind {
             EffectKind::StreamingController => "Streaming Controller",
             EffectKind::DecalProjector => "URP Decal Projector",
             EffectKind::CanvasRenderer => "Canvas Renderer",
+            EffectKind::TextMesh => "Text Mesh",
         }
     }
 
@@ -1403,10 +1407,14 @@ impl EffectKind {
             EffectKind::StreamingController => MAX_STREAMING_CONTROLLERS,
             EffectKind::DecalProjector => MAX_DECAL_PROJECTORS,
             EffectKind::CanvasRenderer => MAX_CANVAS_RENDERERS,
+            EffectKind::TextMesh => MAX_TEXT_MESHES,
         }
     }
 }
 
+/// Different images of a scene's sprites, tiles, decals, projectors,
+/// billboards, sprite shapes and skies.
+pub const MAX_EFFECT_IMAGES: usize = 256;
 pub const MAX_TILEMAPS: usize = 64;
 pub const MAX_TILES: usize = 65_536;
 pub const MAX_PALETTE: usize = 256;
@@ -1427,6 +1435,9 @@ pub const MAX_SPRITE_RENDERERS: usize = 4096;
 pub const MAX_STREAMING_CONTROLLERS: usize = 64;
 pub const MAX_DECAL_PROJECTORS: usize = 256;
 pub const MAX_CANVAS_RENDERERS: usize = 4096;
+pub const MAX_TEXT_MESHES: usize = 1024;
+/// Longest text of a Text Mesh, in bytes.
+pub const MAX_TEXT_MESH_LENGTH: usize = 4096;
 pub const MAX_TRACKS: usize = 32;
 pub const MAX_TRACK_CLIPS: usize = 64;
 
@@ -2388,6 +2399,44 @@ impl CanvasRendererSettings {
     }
 }
 
+/// Unity's Text Mesh: a text in the scene on the object's XY plane, unlit,
+/// without a Canvas. Lines break at line feeds only.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TextMeshSettings {
+    pub text: String,
+    /// Height of a line in the object's units.
+    pub size: f32,
+    pub color: [f32; 4],
+    /// The point of the text that is at the object.
+    pub alignment: crate::ui_widgets::TextAnchor,
+    pub line_spacing: f32,
+}
+
+impl Default for TextMeshSettings {
+    fn default() -> Self {
+        Self {
+            text: "New Text".into(),
+            size: 0.5,
+            color: [1.0; 4],
+            alignment: crate::ui_widgets::TextAnchor::MiddleCenter,
+            line_spacing: 1.0,
+        }
+    }
+}
+
+impl TextMeshSettings {
+    pub fn validate(&self) -> Result<()> {
+        check(
+            self.text.len() <= MAX_TEXT_MESH_LENGTH
+                && (0.01..=1000.0).contains(&self.size)
+                && color_ok(&self.color)
+                && (0.1..=10.0).contains(&self.line_spacing),
+            "Text Mesh",
+        )
+    }
+}
+
 /// Is a path a video clip the Video Player reads?
 pub fn is_video(path: &str) -> bool {
     let lower = path.to_ascii_lowercase();
@@ -2464,6 +2513,8 @@ pub struct EffectComponents {
     pub decal_projectors: BTreeMap<u32, DecalProjectorSettings>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub canvas_renderers: BTreeMap<u32, CanvasRendererSettings>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub text_meshes: BTreeMap<u32, TextMeshSettings>,
 }
 
 macro_rules! each_kind {
@@ -2600,6 +2651,10 @@ macro_rules! each_kind {
             let $map = &$self.canvas_renderers;
             $body
         }
+        {
+            let $map = &$self.text_meshes;
+            $body
+        }
     }};
 }
 
@@ -2652,6 +2707,7 @@ impl EffectComponents {
             EffectKind::StreamingController => self.streaming_controllers.len(),
             EffectKind::DecalProjector => self.decal_projectors.len(),
             EffectKind::CanvasRenderer => self.canvas_renderers.len(),
+            EffectKind::TextMesh => self.text_meshes.len(),
         }
     }
 
@@ -2690,6 +2746,7 @@ impl EffectComponents {
             EffectKind::StreamingController => self.streaming_controllers.contains_key(&id),
             EffectKind::DecalProjector => self.decal_projectors.contains_key(&id),
             EffectKind::CanvasRenderer => self.canvas_renderers.contains_key(&id),
+            EffectKind::TextMesh => self.text_meshes.contains_key(&id),
         }
     }
 
@@ -2740,6 +2797,7 @@ impl EffectComponents {
             EffectKind::StreamingController => json(self.streaming_controllers.get(&id)),
             EffectKind::DecalProjector => json(self.decal_projectors.get(&id)),
             EffectKind::CanvasRenderer => json(self.canvas_renderers.get(&id)),
+            EffectKind::TextMesh => json(self.text_meshes.get(&id)),
         }
     }
 
@@ -2796,6 +2854,7 @@ impl EffectComponents {
                 EffectKind::StreamingController => self.streaming_controllers.remove(&id).is_some(),
                 EffectKind::DecalProjector => self.decal_projectors.remove(&id).is_some(),
                 EffectKind::CanvasRenderer => self.canvas_renderers.remove(&id).is_some(),
+                EffectKind::TextMesh => self.text_meshes.remove(&id).is_some(),
             };
             return check(
                 removed,
@@ -2968,6 +3027,11 @@ impl EffectComponents {
                 settings.validate()?;
                 self.canvas_renderers.insert(id, settings);
             }
+            EffectKind::TextMesh => {
+                let settings: TextMeshSettings = parse(value)?;
+                settings.validate()?;
+                self.text_meshes.insert(id, settings);
+            }
         }
         Ok(())
     }
@@ -3007,6 +3071,7 @@ impl EffectComponents {
         self.streaming_controllers.remove(&id);
         self.decal_projectors.remove(&id);
         self.canvas_renderers.remove(&id);
+        self.text_meshes.remove(&id);
     }
 
     /// Keep only the objects `keep` accepts.
@@ -3044,6 +3109,7 @@ impl EffectComponents {
         self.streaming_controllers.retain(|id, _| keep(*id));
         self.decal_projectors.retain(|id, _| keep(*id));
         self.canvas_renderers.retain(|id, _| keep(*id));
+        self.text_meshes.retain(|id, _| keep(*id));
     }
 
     /// The components of `from` copied onto `to` (replacing `to`'s).
@@ -3088,6 +3154,7 @@ impl EffectComponents {
         copy!(streaming_controllers);
         copy!(decal_projectors);
         copy!(canvas_renderers);
+        copy!(text_meshes);
     }
 
     /// Re-key every component through `map` (prefab instancing); entries
@@ -3144,6 +3211,7 @@ impl EffectComponents {
             streaming_controllers: rekey!(streaming_controllers),
             decal_projectors: rekey!(decal_projectors),
             canvas_renderers: rekey!(canvas_renderers),
+            text_meshes: rekey!(text_meshes),
             // References to other objects follow them (unmapped ones stay).
             lod_groups: self
                 .lod_groups
@@ -3171,6 +3239,45 @@ impl EffectComponents {
     }
 
     /// Limits and settings; `known` says whether an object id exists.
+    /// The images the effects draw (project paths).
+    pub fn images(&self) -> std::collections::BTreeSet<&str> {
+        self.projectors
+            .values()
+            .filter(|projector| projector.shape == ProjectorShape::Texture)
+            .map(|projector| projector.texture.as_str())
+            .chain(self.billboards.values().map(|b| b.texture.as_str()))
+            .chain(self.sprite_shapes.values().map(|s| s.fill_texture.as_str()))
+            .chain(
+                self.tilemaps
+                    .values()
+                    .flat_map(|map| map.palette.iter().map(|tile| tile.image.as_str())),
+            )
+            .chain(self.sprite_renderers.values().map(|s| s.image.as_str()))
+            .chain(self.decal_projectors.values().map(|d| d.image.as_str()))
+            .chain(
+                self.skyboxes
+                    .values()
+                    .filter(|sky| sky.mode == SkyMode::Panorama)
+                    .map(|sky| sky.image.as_str()),
+            )
+            .filter(|path| !path.is_empty())
+            .collect()
+    }
+
+    /// Whether a game can show every image (it leaves out the ones over the
+    /// limit, so builds and checks refuse them).
+    pub fn validate_images(&self) -> Result<()> {
+        let count = self.images().len();
+        if count > MAX_EFFECT_IMAGES {
+            return Err(Error(format!(
+                "sprites, tiles, decals and other effects use {count} different images; \
+                 a scene can have at most {MAX_EFFECT_IMAGES}: put several pictures into \
+                 one image"
+            )));
+        }
+        Ok(())
+    }
+
     pub fn validate(&self, known: impl Fn(u32) -> bool) -> Result<()> {
         for kind in EffectKind::ALL {
             if self.count(kind) > kind.limit() {
@@ -3275,6 +3382,9 @@ impl EffectComponents {
         self.canvas_renderers
             .values()
             .try_for_each(CanvasRendererSettings::validate)?;
+        self.text_meshes
+            .values()
+            .try_for_each(TextMeshSettings::validate)?;
         Ok(())
     }
 }
@@ -4479,6 +4589,8 @@ pub struct EffectTextures {
     /// Images that did not load, with the file's modification time then
     /// (they are tried again when the file changes or appears).
     failed: BTreeMap<String, Option<std::time::SystemTime>>,
+    /// Images left out as of the last message about them.
+    left_out: usize,
 }
 
 /// Modification time of a project file (None when it is missing).
@@ -4503,45 +4615,7 @@ impl EffectTextures {
         root: &std::path::Path,
         components: &EffectComponents,
     ) -> Vec<String> {
-        let wanted: std::collections::BTreeSet<&str> = components
-            .projectors
-            .values()
-            .filter(|projector| projector.shape == ProjectorShape::Texture)
-            .map(|projector| projector.texture.as_str())
-            .chain(components.billboards.values().map(|b| b.texture.as_str()))
-            .chain(
-                components
-                    .sprite_shapes
-                    .values()
-                    .map(|s| s.fill_texture.as_str()),
-            )
-            .chain(
-                components
-                    .tilemaps
-                    .values()
-                    .flat_map(|map| map.palette.iter().map(|tile| tile.image.as_str())),
-            )
-            .chain(
-                components
-                    .sprite_renderers
-                    .values()
-                    .map(|s| s.image.as_str()),
-            )
-            .chain(
-                components
-                    .decal_projectors
-                    .values()
-                    .map(|d| d.image.as_str()),
-            )
-            .chain(
-                components
-                    .skyboxes
-                    .values()
-                    .filter(|sky| sky.mode == SkyMode::Panorama)
-                    .map(|sky| sky.image.as_str()),
-            )
-            .filter(|path| !path.is_empty())
-            .collect();
+        let wanted = components.images();
         let stale: Vec<String> = self
             .loaded
             .keys()
@@ -4558,8 +4632,13 @@ impl EffectTextures {
             wanted.contains(path.as_str()) && file_stamp(root, path) == *stamp
         });
         let mut errors = Vec::new();
+        let mut left_out = 0;
         for path in wanted {
             if self.loaded.contains_key(path) || self.failed.contains_key(path) {
+                continue;
+            }
+            if self.loaded.len() >= MAX_EFFECT_IMAGES {
+                left_out += 1;
                 continue;
             }
             let loaded = axiom_assets::surfaces::resource_path(root, path)
@@ -4584,6 +4663,12 @@ impl EffectTextures {
                 }
             }
         }
+        if left_out > 0 && left_out != self.left_out {
+            errors.push(format!(
+                "{left_out} images are not shown: sprites and other effects of a scene use at most {MAX_EFFECT_IMAGES} different ones"
+            ));
+        }
+        self.left_out = left_out;
         errors
     }
 
@@ -4596,6 +4681,24 @@ impl EffectTextures {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn too_many_different_images_are_refused_by_checks() {
+        let mut components = EffectComponents::default();
+        for id in 0..MAX_EFFECT_IMAGES as u32 + 1 {
+            let image = format!("Pictures/{id}.png");
+            let sprite = Some(Some(json!({ "image": image })));
+            components
+                .set(id + 1, EffectKind::SpriteRenderer, sprite)
+                .unwrap();
+        }
+        components.validate(|_| true).unwrap();
+        let error = components.validate_images().unwrap_err().to_string();
+        assert!(error.contains("257") && error.contains("256"), "{error}");
+        // The same picture on many sprites counts once.
+        components.sprite_renderers.get_mut(&1).unwrap().image = "Pictures/9.png".into();
+        components.validate_images().unwrap();
+    }
 
     #[test]
     fn components_are_set_validated_and_removed_by_kind() {

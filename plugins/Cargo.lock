@@ -760,6 +760,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "text_mesh"
+version = "0.1.0"
+dependencies = [
+ "axiom-plugin-sdk",
+]
+
+[[package]]
 name = "tilemap"
 version = "0.1.0"
 dependencies = [

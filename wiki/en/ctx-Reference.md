@@ -98,7 +98,7 @@ Functions: `go_to(where)`, `stop()`.
 
 | Property | | What it is |
 | --- | --- | --- |
-| `ctx.text` | RW | the text of a Text component |
+| `ctx.text` | RW | the text of a Text or Text Mesh component |
 | `ctx.value` | RW | the value of a toggle, slider, scrollbar, dropdown or input field |
 | `ctx.ui_text`, `ctx.ui_show`, `ctx.ui_value` | W | a UI Document: `#{score: "10"}`, `#{menu: false}`, `#{health: 50}` |
 

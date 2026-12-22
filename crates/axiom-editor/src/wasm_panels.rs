@@ -140,6 +140,7 @@ const SPRITE_RENDERER_TOOL: &str = "sprite_renderer_section";
 const STREAMING_CONTROLLER_TOOL: &str = "streaming_controller_section";
 const DECAL_PROJECTOR_TOOL: &str = "decal_projector_section";
 const CANVAS_RENDERER_TOOL: &str = "canvas_renderer_section";
+const TEXT_MESH_TOOL: &str = "text_mesh_section";
 const TILEMAP_TOOL: &str = "tilemap_section";
 const TILEMAP_RENDERER_TOOL: &str = "tilemap_renderer_section";
 const VIDEO_PLAYER_TOOL: &str = "video_player_section";
@@ -177,7 +178,7 @@ const ASSET_TOOL: &str = "asset_section";
 const CONSOLE_TOOL: &str = "console_view";
 const CATALOG_TOOL: &str = "object_catalog_view";
 
-pub(crate) const TOOL_ROLES: [ToolRole; 111] = [
+pub(crate) const TOOL_ROLES: [ToolRole; 112] = [
     ToolRole {
         role: HIERARCHY_TOOL,
         title: "Иерархия",
@@ -757,6 +758,13 @@ pub(crate) const TOOL_ROLES: [ToolRole; 111] = [
         title: "Инспектор · Canvas Renderer",
         panel: "section",
         context: "project_session.canvas_renderer",
+        kind: ToolKind::Section,
+    },
+    ToolRole {
+        role: TEXT_MESH_TOOL,
+        title: "Инспектор · Text Mesh",
+        panel: "section",
+        context: "project_session.text_mesh",
         kind: ToolKind::Section,
     },
     ToolRole {
@@ -1495,7 +1503,7 @@ fn number_components(tree: &mut Ui, node: u32) {
     }
 }
 
-const SECTIONS: [&str; 106] = [
+const SECTIONS: [&str; 107] = [
     MESH_FILTER_TOOL,
     MESH_RENDERER_TOOL,
     SKINNED_RENDERER_TOOL,
@@ -1578,6 +1586,7 @@ const SECTIONS: [&str; 106] = [
     STREAMING_CONTROLLER_TOOL,
     DECAL_PROJECTOR_TOOL,
     CANVAS_RENDERER_TOOL,
+    TEXT_MESH_TOOL,
     TILEMAP_TOOL,
     TILEMAP_RENDERER_TOOL,
     VIDEO_PLAYER_TOOL,
@@ -1878,6 +1887,7 @@ fn section_shared(session: &ProjectSession, role: &str, ids: &[u32]) -> bool {
                 .effects
                 .has(id, axiom_project::EffectKind::CanvasRenderer)
         }),
+        TEXT_MESH_TOOL => all(&|id| project.effects.has(id, axiom_project::EffectKind::TextMesh)),
         SPRITE_SHAPE_TOOL => all(&|id| {
             project
                 .effects
@@ -4439,6 +4449,7 @@ mod tests {
             ("sprite_shape_renderer", effect("sprite_shape_renderer")),
             ("sprite_mask", effect("sprite_mask")),
             ("sprite_renderer", effect("sprite_renderer")),
+            ("text_mesh", effect("text_mesh")),
             (
                 "particle_system_force_field",
                 effect("particle_system_force_field"),
@@ -7884,6 +7895,7 @@ mod tests {
                 "Canvas Renderer",
                 EffectKind::CanvasRenderer,
             ),
+            ("text_mesh", "Text Mesh", EffectKind::TextMesh),
         ];
         for id in kinds.iter().map(|(id, _, _)| *id).chain([
             "camera_basic",

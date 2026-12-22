@@ -147,10 +147,9 @@ fn stage(project: &Project, root: &Path, directory: &Path) -> Result<()> {
     // The validated settings, rewritten (not copied) into the package.
     settings.save(&dest)?;
     for scene in std::iter::once(project).chain(scenes.values()) {
-        let mut packaged = scene
-            .for_play(&dest)?
-            .project
-            .start_project_game(&dest, &input)?;
+        let playable = scene.for_play(&dest)?.project;
+        playable.effects.validate_images()?;
+        let mut packaged = playable.start_project_game(&dest, &input)?;
         packaged.advance(axiom_game::FIXED_DT)?;
         packaged.shutdown()?;
     }

@@ -293,6 +293,9 @@ pub(crate) struct Stage {
     pub incarnations: Vec<u32>,
     pub looks: BTreeMap<u32, Look>,
     pub authored_looks: BTreeMap<u32, Look>,
+    /// What the Text Meshes say, and said at the start.
+    pub texts: BTreeMap<u32, String>,
+    pub authored_texts: BTreeMap<u32, String>,
     pub devices: Devices,
     /// Seconds of game time, and of this tick.
     pub time: f64,
@@ -302,6 +305,36 @@ pub(crate) struct Stage {
     pub frame: u64,
     pub cursor: Cursor,
     pub lines: Vec<DebugLine>,
+}
+
+impl constraints::Placement for Stage {
+    fn count(&self) -> usize {
+        self.objects.len()
+    }
+
+    fn id(&self, at: usize) -> u32 {
+        self.objects[at].node
+    }
+
+    fn index(&self, id: u32) -> Option<usize> {
+        self.index.get(&id).copied()
+    }
+
+    fn parent(&self, at: usize) -> Option<usize> {
+        self.objects[at].parent
+    }
+
+    fn follows(&self, at: usize) -> bool {
+        self.driven_matrix(at, self.body(at)).is_none()
+    }
+
+    fn local(&self, at: usize) -> Mat4 {
+        self.constrained_local(at)
+    }
+
+    fn unconstrained(&self, at: usize) -> Mat4 {
+        Stage::unconstrained(self, at)
+    }
 }
 
 impl Stage {
@@ -394,6 +427,11 @@ impl Stage {
     pub fn set_looks(&mut self, looks: BTreeMap<u32, Look>) {
         self.authored_looks = looks.clone();
         self.looks = looks;
+    }
+
+    pub fn set_texts(&mut self, texts: BTreeMap<u32, String>) {
+        self.authored_texts = texts.clone();
+        self.texts = texts;
     }
 
     /// Install prefab pools, their instances out of the game, and park the
@@ -605,6 +643,9 @@ impl Stage {
             Some(look) => self.looks.insert(node, look.clone()),
             None => self.looks.remove(&node),
         };
+        if let Some(text) = self.authored_texts.get(&node) {
+            self.texts.insert(node, text.clone());
+        }
     }
 
     /// Change only the hierarchy link.
@@ -782,9 +823,14 @@ impl Stage {
 
     /// The current world matrix of one object.
     pub fn world_of(&self, index: usize) -> Mat4 {
-        if self.constraints.is_some() {
-            return self.world_matrices()[index];
+        match &self.constraints {
+            Some(components) => constraints::apply_to(components, self, index),
+            None => self.unconstrained(index),
         }
+    }
+
+    /// The world matrix of an object before its and its parents' constraints.
+    fn unconstrained(&self, index: usize) -> Mat4 {
         // Up to the first driven object, then back down.
         let mut chain = Vec::new();
         let mut current = Some(index);
@@ -804,6 +850,14 @@ impl Stage {
             matrix *= self.local_of(at);
         }
         matrix
+    }
+
+    /// The transform an object keeps under a parent moved by a constraint.
+    fn constrained_local(&self, index: usize) -> Mat4 {
+        match self.animated[index] {
+            Some(animated) if !self.objects[index].moved => animated,
+            _ => self.objects[index].local,
+        }
     }
 
     /// Current world matrices of all objects. Driven objects use their
@@ -850,10 +904,7 @@ impl Stage {
             let ids: Vec<u32> = self.objects.iter().map(|object| object.node).collect();
             let parents: Vec<Option<usize>> =
                 self.objects.iter().map(|object| object.parent).collect();
-            let locals = |at: usize| match self.animated[at] {
-                Some(animated) if !self.objects[at].moved => animated,
-                _ => self.objects[at].local,
-            };
+            let locals = |at: usize| self.constrained_local(at);
             let follows = |at: usize| {
                 self.driven_matrix(at, bodies.get(self.objects[at].entity))
                     .is_none()
