@@ -1717,6 +1717,18 @@ impl Game {
         self.stage.media.as_ref()?.video(node)
     }
 
+    /// Whether the video on `node` has a frame to show on the camera: from
+    /// play to stop, on pause and at its end too, while the object is in
+    /// the game and no Activation track hides it.
+    pub fn shows_video(&self, node: u32) -> bool {
+        let shown = |media: &media::MediaRuntime| media.video_shown(node);
+        self.stage.media.as_ref().is_some_and(shown)
+            && self
+                .stage
+                .live(node)
+                .is_some_and(|index| !self.timeline_hidden().contains(&index))
+    }
+
     /// Playback of the Playable Director on `node`.
     pub fn director_playback(&self, node: u32) -> Option<media::Playback> {
         self.stage.media.as_ref()?.director(node)
@@ -3093,6 +3105,61 @@ mod tests {
         for (index, world) in game.stage.world_matrices().into_iter().enumerate() {
             assert_eq!(game.stage.world_of(index), world);
         }
+    }
+
+    #[test]
+    fn camera_videos_show_from_play_to_stop_while_their_object_is_on() {
+        let node = |id: u32| Node {
+            id,
+            name: format!("N{id}"),
+            parent: None,
+            transform: Transform::default(),
+            asset: None,
+        };
+        let scene = Scene::new(Document {
+            version: 1,
+            nodes: vec![node(1), node(2)],
+        })
+        .unwrap();
+        let mut components = effects::EffectComponents::default();
+        for (id, awake) in [(1, false), (2, true)] {
+            let settings = serde_json::json!({"clip": "Video/a.gif", "play_on_awake": awake,
+                "looping": false, "render_mode": "camera_near_plane"});
+            components
+                .set(id, effects::EffectKind::Video, Some(Some(settings)))
+                .unwrap();
+        }
+        let script = ScriptSource {
+            node: 1,
+            path: "Scripts/Film.rhai".into(),
+            source: "fn update(ctx) {
+                if ctx.frame == 3 { ctx.play_video = true; }
+                if ctx.frame == 6 { ctx.pause_video = true; }
+                if ctx.frame == 9 { ctx.stop_video = true; }
+                if ctx.frame == 12 { ctx.play_video = true; }
+                if ctx.frame == 15 { ctx.active = false; }
+            }"
+            .into(),
+            ..Default::default()
+        };
+        let lengths = BTreeMap::from([("Video/a.gif".to_owned(), 0.1)]);
+        let mut game = Game::with_setup(&scene, &Rules::physics_only(Vec::new()), |setup| {
+            setup.set_media(&components, &lengths)?;
+            setup.set_behaviors(std::slice::from_ref(&script))
+        })
+        .unwrap();
+        assert!(!game.shows_video(1) && !game.shows_video(9));
+        let mut shown = String::new();
+        for _ in 1..=18 {
+            game.step(Input::default()).unwrap();
+            shown.push(if game.shows_video(1) { '+' } else { '.' });
+            // Played at the start: its last frame stays at the end.
+            assert!(game.shows_video(2));
+        }
+        // Not before play, on pause too, not after stop, not when off.
+        assert_eq!(shown, "..++++++...+++....");
+        game.reset().unwrap();
+        assert!(!game.shows_video(1) && game.shows_video(2));
     }
 
     #[test]

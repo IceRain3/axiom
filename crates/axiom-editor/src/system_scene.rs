@@ -3042,11 +3042,14 @@ impl SceneView for Viewport {
             let aspect = size[0].max(1) as f32 / size[1].max(1) as f32;
             if let Ok(view_projection) = camera.view_projection(aspect) {
                 let videos = &self.videos;
+                // Like in a built game; nothing is shown before Play.
+                let game = self.preview.as_ref().map(|preview| preview.runtime.game());
+                let shown = |id| game.is_some_and(|game| game.shows_video(id));
                 self.effects.fill_video_planes(
                     self.renderer.effects_mut(),
                     view_projection.inverse(),
                     aspect,
-                    |id| videos.plane(id),
+                    |id| videos.plane(id).filter(|_| shown(id)),
                 );
             }
             if let Some(snapshot) = &self.canvas_scene {

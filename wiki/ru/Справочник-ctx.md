@@ -62,7 +62,7 @@
 | `play_one_shot()`, `play_one_shot(громкость)` | тот же звук ещё раз, поверх играющего |
 | `ctx.play_particles`, `ctx.stop_particles`, `ctx.emit_particles` | частицы; последней — сколько, до 2000 |
 | `ctx.play_animation`, `ctx.stop_animation` | клип аниматора: `play_animation("Run")`; плавно, за 0.2 секунды: `play_animation("Run", 0.2)` |
-| `ctx.play_video`, `ctx.pause_video`, `ctx.stop_video` | видеоплеер |
+| `ctx.play_video`, `ctx.pause_video`, `ctx.stop_video` | видеоплеер. Видео на плоскости камеры видно от запуска до `stop_video`, на паузе и в конце стоит последний кадр; у выключенного объекта его нет |
 | `ctx.play_timeline`, `ctx.pause_timeline`, `ctx.stop_timeline` | таймлайн |
 
 Только читаются: `ctx.video_time`, `ctx.video_length`, `ctx.video_playing`, `ctx.timeline_time`, `ctx.timeline_length`, `ctx.timeline_playing`. Метка на дорожке «Сигнал» вызывает `on_signal(ctx, name)`.

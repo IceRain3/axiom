@@ -31,6 +31,8 @@ pub struct Playback {
 struct Video {
     settings: VideoSettings,
     clock: Playback,
+    /// Played and not stopped since: there is a frame to show.
+    shown: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -96,6 +98,7 @@ impl MediaRuntime {
                                 length: lengths.get(&settings.clip).copied().unwrap_or(0.0),
                                 ..Playback::default()
                             },
+                            shown: false,
                         },
                     )
                 })
@@ -147,6 +150,7 @@ impl MediaRuntime {
         for (_, video) in self.videos.iter_mut().filter(|(id, _)| filter(**id)) {
             video.clock.time = 0.0;
             video.clock.playing = video.settings.play_on_awake && !video.settings.clip.is_empty();
+            video.shown = video.clock.playing;
         }
         for (_, director) in self.directors.iter_mut().filter(|(id, _)| filter(**id)) {
             director.clock.time = director.settings.initial_time;
@@ -163,6 +167,11 @@ impl MediaRuntime {
 
     pub fn video(&self, id: u32) -> Option<Playback> {
         self.videos.get(&id).map(|video| video.clock)
+    }
+
+    /// Whether a video plays, is paused or at its end (not stopped).
+    pub fn video_shown(&self, id: u32) -> bool {
+        self.videos.get(&id).is_some_and(|video| video.shown)
     }
 
     pub fn director(&self, id: u32) -> Option<Playback> {
@@ -190,11 +199,13 @@ impl MediaRuntime {
                             video.clock.time = 0.0;
                         }
                         video.clock.playing = !video.settings.clip.is_empty();
+                        video.shown = video.clock.playing;
                     }
                     MediaRequest::PauseVideo => video.clock.playing = false,
                     _ => {
                         video.clock.playing = false;
                         video.clock.time = 0.0;
+                        video.shown = false;
                     }
                 }
             }

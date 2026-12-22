@@ -46,7 +46,9 @@ outside and opacity) and **Только API** (time only, not drawn). Play on
 awake, loop and speed (0–10) control the clock; scripts use
 `ctx.play_video`, `ctx.pause_video`, `ctx.stop_video` and read
 `ctx.video_time`, `ctx.video_length`, `ctx.video_playing`. In Edit mode
-the first frame is shown.
+a mesh shows the first frame. A camera plane shows the video from play to
+stop only: on pause and at the end the last frame stays, and with the
+object switched off (or in Edit mode) there is none.
 
 ## Playable Director (Timeline)
 

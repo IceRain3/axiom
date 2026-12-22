@@ -1283,7 +1283,7 @@ impl DesktopGame {
                 renderer.effects_mut(),
                 camera.view_projection(aspect)?.inverse(),
                 aspect,
-                |id| videos.plane(id),
+                |id| videos.plane(id).filter(|_| game.shows_video(id)),
             );
         }
         if let Some(components) = game.ui_components() {
