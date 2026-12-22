@@ -1,10 +1,8 @@
 # Model import: glTF / GLB / FBX
 
-## Try the original bundled fixture
+Drop a file into the Project window or the Scene; the result is a prefab with native meshes, materials and clips.
 
-The output root must not exist; choose a different name for repeat conversions. It contains scene.json, generated OBJ meshes, material manifests and decoded/re-encoded PNG textures. The fixture has one group and three cube nodes, two distinct bundles (one textured blue, one copper), and one shared mesh reference. The report counts unique geometry triangles, not instanced triangles. The viewer can open the same output using scene3d with the output root and scene path. Conversion does not overwrite the source or an existing output directory. A failed disk write can leave a partial new output directory.
-
-## Blender
+## What is read
 
 The importer uses the default or first glTF scene, preserves parent-child order, converts quaternion/matrix transforms to native XYZ Euler and positive per-axis scale, and shares repeated mesh primitives. Multiple material primitives become separate children. Geometry is static indexed or non-indexed triangles; normals are required, UV0 can be omitted for untextured primitives. Source glTF UV V is converted for the native OBJ loader. No axis swizzle. The material uses base color factor and PNG/JPEG texture, scalar metallic/roughness/emissive factors and optional normal texture/scale. Roughness is clamped to native minimum 0.045. Texture sampler options use Axiom's repeat/linear defaults.
 

@@ -245,7 +245,7 @@ With several objects selected (Ctrl/Shift+click in the Hierarchy or the Scene), 
 
 ### Player Input (`player_input`)
 
-**Файл → Настройки Player Input** opens a window with the input actions stored in `ProjectSettings.json` in the asset root (defaults when the file is absent): input actions — an axis has − and + keys (−1…1), a button has its keys (0/1); up to eight keys or mouse buttons per action, Escape is reserved. Scripts read `ctx.input.<name>`, `ctx.pressed.<name>` and `ctx.released.<name>`; `move_x`/`move_z` also feed `ctx.input_x`/`ctx.input_z`. Play in the editor and built games use the same actions: the Game view maps them to keys while focused (R restarts and Space pauses in the player only when the game does not bind them). Settings cannot change during Play and are not part of scene undo. Agents use `project_session.project_settings` and `set_project_settings`.
+**Файл → Настройки ввода** opens a window with the input actions stored in `ProjectSettings.json` in the asset root (defaults when the file is absent): input actions — an axis has − and + keys (−1…1), a button has its keys (0/1); up to eight keys or mouse buttons per action, Escape is reserved. Scripts read `ctx.input.<name>`, `ctx.pressed.<name>` and `ctx.released.<name>`; `move_x`/`move_z` also feed `ctx.input_x`/`ctx.input_z`. Play in the editor and built games use the same actions: the Game view maps them to keys while focused (R restarts and Space pauses in the player only when the game does not bind them). Settings cannot change during Play and are not part of scene undo. Agents use `project_session.project_settings` and `set_project_settings`.
 
 ### Build Settings (`build_settings`)
 

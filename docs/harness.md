@@ -10,11 +10,7 @@ Axiom's optional `axiom-harness` crate is a model-independent orchestration laye
 - `Check`: host-defined command, input, JSON Pointer and expected JSON value. Checks execute when the model asks to finish.
 - `ChatCompletions`: optional HTTP adapter for compatible chat-completions endpoints. Other providers can implement the same Model trait.
 
-The host owns the engine and must only call the harness at safe boundaries. This initial implementation runs synchronously on a headless engine; never run it on a live frame thread. Later transport and scheduling work will decouple model requests from interactive simulation.
-
-## Reproducible offline demonstration
-
-The example is a scripted agent, not a live LLM. The last line should contain a report with status verified, four turns and two passing checks.
+The host owns the engine and must only call the harness at safe boundaries. It runs synchronously on a headless engine; never run it on a live frame thread.
 
 ## External agents
 
@@ -45,6 +41,6 @@ The HTTP client uses a 60-second timeout, rejects redirects, disables system pro
 
 See [protocol.md](protocol.md) for engine-level commands.
 
-## v0.29 verification
+## Verification
 
-Finish checks must refer to an allowed command registered through PluginContext::read_command. Session construction rejects write checks even when allowed for ordinary model calls. Checks execute via Engine::observe with shared service access. Existing external plugins must explicitly migrate observation handlers; legacy command registration defaults to write. This protects the ordinary service mutation path, not arbitrary trusted native plugin side effects.
+Finish checks must refer to an allowed command registered through PluginContext::read_command. Session construction rejects write checks even when allowed for ordinary model calls. Checks execute via Engine::observe with shared service access. A command registered without `read_command` counts as write. This protects the ordinary service mutation path, not arbitrary trusted native plugin side effects.

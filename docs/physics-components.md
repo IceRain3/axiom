@@ -1,6 +1,6 @@
 # Physics components
 
-Unity's **Add Component › Physics** (here **Физика**). Each component has its own WASM Inspector plugin (see [wasm-plugins.md](wasm-plugins.md)). The simulation is the engine's own native solver ([physics.md](physics.md)) extended with capsules, triangle meshes, general joints, a character mover and cloth; it runs in fixed steps without JSON or model calls. It is an iterative game solver, not a production physics backend: see the limits below.
+Unity's **Add Component › Physics** (here **Физика**). Each component has its own WASM Inspector plugin (see [wasm-plugins.md](wasm-plugins.md)). The simulation is the engine's own native solver ([architecture](architecture.md#physics)) extended with capsules, triangle meshes, general joints, a character mover and cloth; it runs in fixed steps without JSON or model calls. It is an iterative game solver, not a production physics backend: see the limits below.
 
 ## Colliders and Rigidbody
 

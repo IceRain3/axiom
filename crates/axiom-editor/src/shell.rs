@@ -3636,11 +3636,11 @@ mod tests {
     }
 
     #[test]
-    fn the_template_opens_with_the_default_asset_root() {
-        let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+    fn the_test_game_opens() {
+        let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/orb-run");
         let mut session = ProjectSession::new(&assets).unwrap();
         session
-            .open(&assets.join("Templates/orb-run-scripted.ascene"), &assets)
+            .open(&assets.join("Scenes/orb-run-scripted.ascene"), &assets)
             .unwrap();
         let project = session.project();
         assert!(!project.scene.nodes.is_empty());
@@ -4695,7 +4695,7 @@ mod tests {
         std::fs::create_dir_all(root.0.join("Audio")).unwrap();
         let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         std::fs::copy(
-            repo.join("assets/Audio/chime.ogg"),
+            repo.join("testdata/orb-run/Audio/chime.ogg"),
             root.0.join("Audio/chime.ogg"),
         )
         .unwrap();

@@ -466,3 +466,36 @@ fn links_lead_to_pages_in_both_languages() {
         "the same pages in both languages"
     );
 }
+
+/// README, the notes for contributors and docs/ name files that exist.
+#[test]
+fn documents_lead_to_files() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut files = vec![root.join("README.md"), root.join("AGENTS.md")];
+    for entry in std::fs::read_dir(root.join("docs")).unwrap() {
+        files.push(entry.unwrap().path());
+    }
+    assert!(files.len() > 5);
+    for file in files {
+        let text = std::fs::read_to_string(&file).unwrap();
+        for part in text.split("](").skip(1) {
+            let target = part.split(')').next().unwrap();
+            let target = target.split('#').next().unwrap();
+            if target.is_empty() || target.contains("://") {
+                continue;
+            }
+            assert!(
+                file.parent().unwrap().join(target).exists(),
+                "{} leads to {target}",
+                file.display()
+            );
+        }
+    }
+    // The wiki pages README leads to.
+    let known: Vec<String> = pages().into_iter().map(|(name, _)| name).collect();
+    let readme = std::fs::read_to_string(root.join("README.md")).unwrap();
+    for part in readme.split("axiom/wiki/").skip(1) {
+        let page = part.split(')').next().unwrap();
+        assert!(known.iter().any(|name| name == page), "README: {page}");
+    }
+}

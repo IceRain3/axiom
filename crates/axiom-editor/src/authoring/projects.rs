@@ -237,6 +237,47 @@ pub fn save_project_as(session: &mut ProjectSession, folder: &Path) -> Result<()
     session.open(&target, &root)
 }
 
+/// Folder of the project made on the very first start.
+const FIRST_PROJECT: &str = "game";
+
+/// What the editor opens when it starts in `folder`: the last project that
+/// still exists, else `assets/` there, else a new project in `game/`.
+/// Returns the asset root and the scene.
+pub fn startup(folder: &Path, recent: &Recent) -> Result<(PathBuf, Option<PathBuf>)> {
+    // The editor's own folder is a project only while it has `assets/`.
+    let same = |other: &Path| match (other.canonicalize(), folder.canonicalize()) {
+        (Ok(other), Ok(folder)) => other == folder,
+        _ => false,
+    };
+    let last = recent.projects.iter().find(|project| {
+        project.folder.is_dir()
+            && (project.folder.join("assets").is_dir() || !same(&project.folder))
+    });
+    if let Some(project) = last {
+        let root = asset_root(&project.folder);
+        let scene = find_scene(&root, project.scene.as_deref());
+        return Ok((root, scene));
+    }
+    let first = folder.join(FIRST_PROJECT);
+    for known in [folder, first.as_path()] {
+        let root = known.join("assets");
+        if root.is_dir() {
+            let scene = find_scene(&root, None);
+            return Ok((root, scene));
+        }
+    }
+    // The starting objects are named in the person's language.
+    let language = crate::preferences::file()
+        .map(|file| crate::preferences::Preferences::load(&file).language)
+        .unwrap_or_default();
+    crate::i18n::set_language(language, None);
+    let mut session = ProjectSession::new(folder)?;
+    new_project(&mut session, &first)?;
+    let root = session.root().to_path_buf();
+    let scene = find_scene(&root, None);
+    Ok((root, scene))
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct RecentProject {
     pub folder: PathBuf,
@@ -307,18 +348,6 @@ impl Recent {
             .iter()
             .find(|project| project.folder == folder)
             .and_then(|project| project.scene.as_deref())
-    }
-
-    /// The project to reopen on start: (asset root, scene), when its
-    /// folder still exists.
-    pub fn last(&self) -> Option<(PathBuf, Option<PathBuf>)> {
-        let project = self.projects.first()?;
-        if !project.folder.is_dir() {
-            return None;
-        }
-        let root = asset_root(&project.folder);
-        let scene = find_scene(&root, project.scene.as_deref());
-        Some((root, scene))
     }
 }
 
@@ -417,6 +446,39 @@ mod tests {
     }
 
     #[test]
+    fn the_first_start_makes_a_project_and_later_ones_open_it() {
+        let engine = temp("first");
+        std::fs::create_dir_all(engine.join("plugins")).unwrap();
+        let mut recent = Recent::default();
+        let (root, scene) = startup(&engine, &recent).unwrap();
+        assert!(root.ends_with("game/assets"), "{}", root.display());
+        assert_eq!(scene, Some(root.join(MAIN_SCENE)));
+        assert!(root.join("Scripts").is_dir());
+        // Not made again over the first one.
+        std::fs::write(root.join("Scripts/Mine.rhai"), b"").unwrap();
+        startup(&engine, &recent).unwrap();
+        assert!(root.join("Scripts/Mine.rhai").is_file());
+        // The editor's own folder without assets/ is no project, nor is a
+        // deleted one; the next in the list opens.
+        let other = temp("other");
+        std::fs::create_dir_all(other.join("assets")).unwrap();
+        for folder in [&engine, &temp("deleted"), &other] {
+            recent.projects.push(RecentProject {
+                folder: folder.clone(),
+                scene: None,
+            });
+        }
+        let (opened, scene) = startup(&engine, &recent).unwrap();
+        assert_eq!((opened, scene), (other.join("assets"), None));
+        // With assets/ in the editor's folder it is one again.
+        std::fs::create_dir_all(engine.join("assets")).unwrap();
+        let (opened, _) = startup(&engine, &recent).unwrap();
+        assert_eq!(opened, engine.join("assets"));
+        std::fs::remove_dir_all(engine).unwrap();
+        std::fs::remove_dir_all(other).unwrap();
+    }
+
+    #[test]
     fn recent_projects_keep_the_last_scene() {
         let mut recent = Recent::default();
         let folder = temp("recent");
@@ -434,10 +496,15 @@ mod tests {
             recent.scene_of(&project_folder(&root)),
             Some("Scenes/A.ascene")
         );
-        let (last_root, scene) = recent.last().unwrap();
+        let (last_root, scene) = startup(&folder, &recent).unwrap();
         assert_eq!(last_root, root);
         assert_eq!(scene, Some(root.join("Scenes/A.ascene")));
         std::fs::remove_dir_all(folder).unwrap();
-        assert!(recent.last().is_none(), "a deleted project is not reopened");
+        // A deleted project is not reopened.
+        let folder = temp("after");
+        std::fs::create_dir_all(&folder).unwrap();
+        let (opened, _) = startup(&folder, &recent).unwrap();
+        assert!(opened.ends_with("game/assets"));
+        std::fs::remove_dir_all(folder).unwrap();
     }
 }

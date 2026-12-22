@@ -3574,7 +3574,8 @@ mod tests {
             eprintln!("skipped: AXIOM_TEST_PLUGINS not set");
             return;
         };
-        let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+        let assets =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/orb-run");
         let mut app = crate::shell::build_with_wasm_plugins(
             &assets,
             Vec::new(),
@@ -3586,7 +3587,7 @@ mod tests {
         let engine = app.engine_mut();
         let session = engine.services_mut().get_mut::<ProjectSession>().unwrap();
         session
-            .open(&assets.join("Templates/orb-run-scripted.ascene"), &assets)
+            .open(&assets.join("Scenes/orb-run-scripted.ascene"), &assets)
             .unwrap();
         // Beside meshes, bodies, sounds and scripts: a camera, a light, a
         // canvas with its event system and an empty object.
@@ -3674,7 +3675,8 @@ mod tests {
     #[ignore = "a measurement"]
     fn frame_cost() {
         let source = std::path::PathBuf::from(std::env::var_os("AXIOM_TEST_PLUGINS").unwrap());
-        let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+        let assets =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/orb-run");
         let mut app = crate::shell::build_with_wasm_plugins(
             &assets,
             Vec::new(),
@@ -3686,7 +3688,7 @@ mod tests {
         let engine = app.engine_mut();
         let session = engine.services_mut().get_mut::<ProjectSession>().unwrap();
         session
-            .open(&assets.join("Templates/orb-run-scripted.ascene"), &assets)
+            .open(&assets.join("Scenes/orb-run-scripted.ascene"), &assets)
             .unwrap();
         let time = |label: &str, times: u32, run: &mut dyn FnMut()| {
             run();
@@ -5128,7 +5130,7 @@ mod tests {
         // Audio Source; its Inspector section edits it.
         std::fs::create_dir_all(root.join("Audio")).unwrap();
         std::fs::copy(
-            repo.join("assets/Audio/chime.ogg"),
+            repo.join("testdata/orb-run/Audio/chime.ogg"),
             root.join("Audio/chime.ogg"),
         )
         .unwrap();
@@ -5730,8 +5732,11 @@ mod tests {
             }
         };
         copy(&repo.join("contracts"), &root.join("contracts"));
-        copy(&repo.join("assets/Scripts"), &root.join("Scripts"));
-        copy(&repo.join("assets/Templates"), &root.join("Scenes"));
+        copy(
+            &repo.join("testdata/orb-run/Scripts"),
+            &root.join("Scripts"),
+        );
+        copy(&repo.join("testdata/orb-run/Scenes"), &root.join("Scenes"));
         copy(&repo.join("testdata/models"), &root.join("Models"));
         copy(&repo.join("testdata/textures"), &root.join("Textures"));
         copy(&repo.join("testdata/shaders"), &root.join("Shaders"));

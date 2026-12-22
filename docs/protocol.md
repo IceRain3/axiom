@@ -43,12 +43,11 @@ The following example assumes a new session:
 {"id":8,"method":"call","command":"world.query","input":{"all":["health"],"offset":0,"limit":100}}
 ```
 
-Request 7 returns 100 and request 8 returns one matching ID. Checkpoint IDs have their own namespace. Built-in get/list output remains unchanged; read custom values through get_component. Discover all registered definitions through world.components. A declaration accepts kind bool, i64, f64, string or vec2 and starts empty. Setting a custom component attaches or replaces it. world.remove_component detaches it; world.query matches all requested fields. world.systems lists the native execution order. world.drop_checkpoint releases a snapshot. All definitions and snapshots are session-local. Rollback restores the world and component registry, not external services, and does not recycle IDs allocated after a checkpoint. Only trusted native Rust code can register executable systems.
+Request 7 returns 100 and request 8 returns one matching ID. Checkpoint IDs have their own namespace. Read custom values through get_component. Discover all registered definitions through world.components. A declaration accepts kind bool, i64, f64, string or vec2 and starts empty. Setting a custom component attaches or replaces it. world.remove_component detaches it; world.query matches all requested fields. world.systems lists the native execution order. world.drop_checkpoint releases a snapshot. All definitions and snapshots are session-local. Rollback restores the world and component registry, not external services, and does not recycle IDs allocated after a checkpoint. Only trusted native Rust code can register executable systems.
 
+## Reflection and observation
 
-## v0.29 reflection and observation
-
-Protocol version remains 1 with additive fields and methods. Every command descriptor includes plugin and access (read/write). inspect adds plugin_details with name, dependencies and sorted command names; the original plugins array remains. describe returns one descriptor. observe invokes only registered read handlers and rejects write commands before dispatch. Ordinary call remains backward compatible and can invoke either. Example:
+Every command descriptor includes plugin and access (read/write). inspect adds plugin_details with name, dependencies and sorted command names. describe returns one descriptor. observe invokes only registered read handlers and rejects write commands before dispatch. An ordinary call can invoke either. Example:
 
 ```json
 {"id":1,"method":"describe","command":"world.spawn"}
@@ -56,7 +55,7 @@ Protocol version remains 1 with additive fields and methods. Every command descr
 {"id":3,"method":"observe","command":"world.spawn","input":{"name":"denied"}}
 ```
 
-Request 3 returns an error without spawning. Native Engine::describe and Engine::observe provide the same operations. PluginContext::read_command takes a closure over &Services; command retains &mut Services and is conservatively classified write. Built-in observers migrated, including world status/query/get, scene export, physics queries, render inspection and headless audio status. Read commands cannot call get_mut through their service argument. Trusted Rust plugins can still use interior mutability, captured state, or external I/O, so this is not a security sandbox or an automatic purity proof. Host allowlists still apply. The live desktop renderer/editor and device stream are separate hosts and are not exposed through these headless commands. No new dependencies.
+Request 3 returns an error without spawning. Native Engine::describe and Engine::observe provide the same operations. PluginContext::read_command takes a closure over &Services; command retains &mut Services and is conservatively classified write. Read commands cannot call get_mut through their service argument. Trusted Rust plugins can still use interior mutability, captured state, or external I/O, so this is not a security sandbox or an automatic purity proof. Host allowlists still apply. The running editor is another host: `axiom-editor --control-stdio` speaks the same protocol on its own engine.
 
 ```sh
 cargo run -p axiom-cli --all-features -- describe physics.raycast
