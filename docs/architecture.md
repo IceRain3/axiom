@@ -36,7 +36,9 @@ Hosts play `Project::for_play(root)`, which adds the prefab instances scripts ma
 
 ## Simulation
 
-- 60 fixed ticks a second. A host may advance several in a frame and drops what it cannot catch up with.
+- 60 fixed ticks a second. A host may advance up to 6 in a frame. In a window (`set_real_time`) a frame stops catching up once its ticks took longer than the time they simulate, and drops the rest: a scene too heavy for the computer runs slower instead of dragging the frame rate down with it.
+- Between two ticks the world matrices of all objects are worked out once (`Stage::hold`); what may move an object outside a tick has to hold again. Debug builds check that.
+- `cargo test --release -p axiom-game --test tick_cost -- --ignored --nocapture` measures a tick of a big scene. The sums it prints change only when the simulation does.
 - `World` keeps entities densely and each component type in its own column. Ids are never reused. Systems run one after another in a compiled order; there is no parallel scheduler.
 - A checkpoint copies the world. Reset restores the one taken at the start. A session can be written to a file and read back into the same scene, except for games with scripts.
 

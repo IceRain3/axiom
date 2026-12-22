@@ -683,21 +683,25 @@ pub fn apply(
     if components.is_empty() || ids.len() != worlds.len() || parents.len() != ids.len() {
         return;
     }
-    let index: BTreeMap<u32, usize> = ids.iter().enumerate().map(|(i, id)| (*id, i)).collect();
-    // Parents before children.
-    let depth = |mut at: usize| {
-        let mut depth = 0;
-        while let Some(parent) = parents[at] {
-            depth += 1;
-            at = parent;
-            if depth > ids.len() {
-                break;
-            }
+    let index: HashMap<u32, usize> = ids.iter().enumerate().map(|(i, id)| (*id, i)).collect();
+    // Parents before children, by index at the same depth.
+    let mut depths = vec![usize::MAX; ids.len()];
+    let mut chain = Vec::new();
+    for start in 0..ids.len() {
+        let mut at = Some(start);
+        while let Some(here) = at.filter(|&at| depths[at] == usize::MAX && chain.len() <= ids.len())
+        {
+            chain.push(here);
+            at = parents[here];
         }
-        depth
-    };
+        let mut depth = at.map_or(0, |known| depths[known].saturating_add(1));
+        while let Some(here) = chain.pop() {
+            depths[here] = depth;
+            depth += 1;
+        }
+    }
     let mut order: Vec<usize> = (0..ids.len()).collect();
-    order.sort_by_key(|&at| depth(at));
+    order.sort_by_key(|&at| depths[at]);
     let mut dirty = vec![false; ids.len()];
     for at in order {
         if let Some(parent) = parents[at] {

@@ -1113,3 +1113,38 @@ fn a_character_passes_a_trigger_but_not_its_own() {
     assert_eq!(text(&game, 2, "log"), "+1 -1 ");
     assert_eq!(text(&game, 3, "log"), "");
 }
+
+#[test]
+fn state_is_kept_by_value_and_checked_to_its_depth() {
+    let mut game = game(
+        &[(1, "Bag", None, [0.0; 3])],
+        vec![],
+        &[script(
+            1,
+            "Bag",
+            r##"fn update(ctx) {
+                ctx.state.items = [#{ hp: 1 }, vec3(1, 2, 3), "text"];
+                let copy = ctx.state;
+                copy.items[0].hp = 9;                 // only the copy
+                ctx.state.kept = ctx.state.items[0].hp;
+                ctx.state.items[0].hp = 5;
+                ctx.state.changed = ctx.state.items[0].hp;
+                ctx.globals.list = [1, [2, [3]]];
+                ctx.state.deep = ctx.globals.list[1][1][0];
+                ctx.state.refused = 0;
+                try { ctx.state.bad = [1, [2, 0.0 / 0.0]]; } catch { ctx.state.refused += 1; }
+                try { ctx.state.bad = [ctx]; } catch { ctx.state.refused += 1; }
+                let deep = 0;
+                for i in 0..9 { deep = [deep]; }
+                try { ctx.state.bad = deep; } catch { ctx.state.refused += 1; }
+                ctx.state.bad_kept = "bad" in ctx.state;
+            }"##,
+        )],
+    );
+    steps(&mut game, 1);
+    assert_eq!(text(&game, 1, "kept"), "1");
+    assert_eq!(text(&game, 1, "changed"), "5");
+    assert_eq!(text(&game, 1, "deep"), "3");
+    assert_eq!(text(&game, 1, "refused"), "3");
+    assert_eq!(text(&game, 1, "bad_kept"), "false");
+}

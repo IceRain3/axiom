@@ -180,6 +180,7 @@ impl Game {
         self.stage.world = candidate;
         self.script = script;
         self.stage.animation = animation;
+        self.stage.hold(None);
         self.contacts = contacts;
         self.reset_epoch = next_epoch;
         self.event_baseline = self.events().len();

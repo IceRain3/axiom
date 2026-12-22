@@ -1453,6 +1453,7 @@ impl Game {
         if let Some(components) = &self.stage.ui {
             self.stage.widgets.reset(components);
         }
+        self.stage.hold(None);
         self.guard = Default::default();
         self.broken_bodies.clear();
         self.reset_epoch = next_epoch;
@@ -1508,6 +1509,9 @@ impl Game {
             Vec2::ZERO
         };
         self.advance_world(direction, Some(input))?;
+        if logic.is_some() {
+            self.stage.hold(None);
+        }
         if let Some(after) = logic.and_then(|logic| logic.after) {
             after(&mut NativeTick::new(
                 &mut self.stage.world,
@@ -1564,6 +1568,9 @@ impl Game {
         let running = dt > 0.0;
         self.stage.dt = dt as f32;
         if running {
+            if self.stage.animation.is_some() {
+                self.stage.release();
+            }
             if let Some(animation) = &mut self.stage.animation {
                 animation.advance(dt as f32)?;
             }
@@ -1579,6 +1586,7 @@ impl Game {
             }
         }
         if !self.native_mode {
+            self.stage.release();
             let direction = direction * 5.0;
             let body = self
                 .stage
@@ -1593,6 +1601,7 @@ impl Game {
         self.step_ui();
         let mut calls = self.step_media();
         calls.extend(self.step_events(input)?);
+        self.stage.release();
         if let Some(input) = input {
             calls.extend(self.step_players(input)?);
         }
@@ -1607,14 +1616,15 @@ impl Game {
             }
         }
         if !running {
+            self.stage.hold(None);
             return Ok(());
         }
         self.step_navigation()?;
-        self.stage.carry_static_children()?;
-        self.step_physics_before()?;
+        let worlds = self.stage.carry_static_children()?;
+        self.step_physics_before(worlds)?;
         self.stage.world.step_by(dt)?;
         self.mend_bodies()?;
-        self.step_physics_after()?;
+        let worlds = self.step_physics_after()?;
         self.stage.time += dt;
         if let Some(script) = &mut self.script {
             script.step(
@@ -1642,6 +1652,8 @@ impl Game {
         if let Some(contacts) = &mut self.contacts {
             contacts.sample(&self.stage.world)?;
         }
+        // Rules of the old kind may have moved bodies since.
+        self.stage.hold(worlds.filter(|_| self.script.is_none()));
         Ok(())
     }
 
@@ -1772,21 +1784,24 @@ impl Game {
 
     /// Script physics requests, Constant Forces, Wheel Colliders and
     /// Character Controllers, before the physics step.
-    fn step_physics_before(&mut self) -> Result<()> {
+    /// `worlds` are the world matrices when they are known.
+    fn step_physics_before(&mut self, worlds: Option<stage::Matrices>) -> Result<()> {
         let Some(mut physics) = self.stage.physics.take() else {
             return Ok(());
         };
         // Wheels ray-cast from their unposed (suspension top) matrices.
-        let saved = std::mem::replace(&mut self.stage.posed, vec![None; self.stage.objects.len()]);
-        let worlds = self.stage.world_matrices();
-        self.stage.posed = saved;
-        let index: BTreeMap<u32, usize> = self
-            .stage
-            .objects
-            .iter()
-            .enumerate()
-            .map(|(index, object)| (object.node, index))
-            .collect();
+        let posed = self.stage.posed.iter().any(Option::is_some);
+        let worlds = match worlds.filter(|_| !posed) {
+            Some(worlds) => worlds,
+            None => {
+                let unposed = vec![None; self.stage.objects.len()];
+                let saved = std::mem::replace(&mut self.stage.posed, unposed);
+                let worlds = self.stage.matrices();
+                self.stage.posed = saved;
+                worlds
+            }
+        };
+        let index = &self.stage.index;
         let alive: Vec<bool> = (0..worlds.len())
             .map(|slot| self.stage.alive(slot))
             .collect();
@@ -1803,9 +1818,10 @@ impl Game {
     }
 
     /// Cloth and wheel poses, after the physics step.
-    fn step_physics_after(&mut self) -> Result<()> {
+    /// Returns the world matrices of the new state when it needed them.
+    fn step_physics_after(&mut self) -> Result<Option<stage::Matrices>> {
         let Some(mut physics) = self.stage.physics.take() else {
-            return Ok(());
+            return Ok(None);
         };
         for (node, pose) in physics.wheel_poses() {
             if let Some(slot) = self
@@ -1817,14 +1833,8 @@ impl Game {
                 self.stage.posed[slot] = Some(pose);
             }
         }
-        let worlds = self.stage.world_matrices();
-        let index: BTreeMap<u32, usize> = self
-            .stage
-            .objects
-            .iter()
-            .enumerate()
-            .map(|(index, object)| (object.node, index))
-            .collect();
+        let worlds = self.stage.matrices();
+        let index = &self.stage.index;
         let world_of = |node: u32| {
             let slot = *index.get(&node)?;
             self.stage.alive(slot).then(|| worlds[slot])
@@ -1832,7 +1842,7 @@ impl Game {
         let time = self.stage.time as f32;
         let result = physics.after_step(&self.stage.world, self.stage.dt, time, &world_of);
         self.stage.physics = Some(physics);
-        result
+        result.map(|()| Some(worlds))
     }
 
     /// Joints, controllers, wheels, forces and cloth (None without them).
@@ -1853,14 +1863,8 @@ impl Game {
         let Some(mut navigation) = self.stage.navigation.take() else {
             return Ok(());
         };
-        let worlds = self.stage.world_matrices();
-        let index: BTreeMap<u32, usize> = self
-            .stage
-            .objects
-            .iter()
-            .enumerate()
-            .map(|(index, object)| (object.node, index))
-            .collect();
+        let worlds = self.stage.matrices();
+        let index = &self.stage.index;
         let world_of = |node: u32| {
             let slot = *index.get(&node)?;
             self.stage.alive(slot).then(|| worlds[slot])
@@ -1954,13 +1958,7 @@ impl Game {
         if self.stage.players.components().is_empty() {
             return Ok(Vec::new());
         }
-        let index: BTreeMap<u32, usize> = self
-            .stage
-            .objects
-            .iter()
-            .enumerate()
-            .map(|(index, object)| (object.node, index))
-            .collect();
+        let index = &self.stage.index;
         let objects = &self.stage.objects;
         let children = |node: u32| {
             let Some(&root) = index.get(&node) else {
@@ -2044,7 +2042,7 @@ impl Game {
         let Some(mut runtime) = self.events.take() else {
             return Ok(Vec::new());
         };
-        let worlds = self.stage.world_matrices();
+        let worlds = self.stage.matrices();
         let index: BTreeMap<usize, u32> = self
             .stage
             .objects
@@ -2056,7 +2054,7 @@ impl Game {
             .stage
             .objects
             .iter()
-            .zip(&worlds)
+            .zip(worlds.iter())
             .map(|(object, matrix)| EventObject {
                 node: object.node,
                 parent: object.parent.and_then(|parent| index.get(&parent).copied()),
@@ -2324,7 +2322,7 @@ impl Game {
     /// World matrices of the listed authored nodes, computed once (unknown
     /// nodes and objects out of the game are left out).
     pub fn node_worlds(&self, nodes: impl IntoIterator<Item = u32>) -> Vec<(u32, Mat4)> {
-        let worlds = self.stage.world_matrices();
+        let worlds = self.stage.matrices();
         nodes
             .into_iter()
             .filter_map(|node| Some((node, *worlds.get(self.stage.live(node)?)?)))
@@ -2377,6 +2375,7 @@ impl Game {
         let object = &mut self.stage.objects[index];
         object.authored.local = object.local;
         object.authored.matrix = object.matrix;
+        self.stage.hold(None);
         Ok(())
     }
 
@@ -2388,13 +2387,13 @@ impl Game {
             .components()
             .column::<Body3d>(BODY_COMPONENT)
             .expect("initialized physics");
-        let worlds = self.stage.world_matrices();
+        let worlds = self.stage.matrices();
         let hidden = self.timeline_hidden();
         let authored = self
             .stage
             .objects
             .iter()
-            .zip(worlds)
+            .zip(worlds.iter().copied().collect::<Vec<_>>())
             .enumerate()
             .filter_map(move |(index, (object, matrix))| {
                 let look = self.stage.looks.get(&object.node);

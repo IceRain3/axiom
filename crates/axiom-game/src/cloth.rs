@@ -7,7 +7,7 @@ use crate::effects::WindZoneSettings;
 use crate::physics::{ClothPin, ClothSettings};
 use axiom_core::{Error, Result};
 use axiom_physics::{Body3d, ColliderShape};
-use glam::{Mat4, Vec3};
+use glam::{Mat4, Quat, Vec3};
 use std::collections::BTreeMap;
 
 pub const MAX_CLOTH_VERTICES: usize = 4096;
@@ -27,6 +27,54 @@ pub struct Mesh {
     pub indices: Vec<u32>,
 }
 
+/// Two particles kept `rest` apart. `a` and `b` take these shares of a
+/// correction: none for a pinned one, half each for two free ones.
+#[derive(Debug, Clone, Copy)]
+struct Link {
+    a: u32,
+    b: u32,
+    rest: f32,
+    shares: [f32; 2],
+}
+
+/// A collider with what every particle asks of it worked out.
+#[derive(Debug, Clone, PartialEq)]
+struct Solid {
+    shape: ColliderShape,
+    center: Vec3,
+    turn: Quat,
+    back: Quat,
+    /// Half size of a box with the margin.
+    extents: Vec3,
+    /// Ends of the axis and radius with the margin of a round one.
+    axis: (Vec3, Vec3),
+    radius: f32,
+}
+
+/// A cloth sleeps after `REST_TICKS` ticks in which no particle moved more
+/// than `REST_MOTION` metres a substep (about half a millimetre a second).
+const REST_MOTION: f32 = 5e-6;
+const REST_TICKS: u32 = 30;
+
+/// Distance kept from colliders.
+const MARGIN: f32 = 0.01;
+
+impl Solid {
+    fn new(body: &Body3d) -> Self {
+        let turn = body.orientation();
+        let (a, b, radius) = axiom_physics::shapes::round(body);
+        Self {
+            shape: body.shape,
+            center: Vec3::from_array(body.position),
+            turn,
+            back: turn.conjugate(),
+            extents: Vec3::from_array(body.half_extents) + Vec3::splat(MARGIN),
+            axis: (a, b),
+            radius: radius + MARGIN,
+        }
+    }
+}
+
 pub struct ClothSim {
     pub node: u32,
     settings: ClothSettings,
@@ -37,13 +85,17 @@ pub struct ClothSim {
     pinned: Vec<bool>,
     /// Vertex → particle.
     map: Vec<u32>,
-    stretch: Vec<(u32, u32, f32)>,
-    bend: Vec<(u32, u32, f32)>,
+    stretch: Vec<Link>,
+    bend: Vec<Link>,
     triangles: Vec<[u32; 3]>,
     /// Deformed vertices in the object's space (for drawing).
     vertices: Vec<Vertex>,
     seed: u32,
-    /// Bumped after every simulated tick.
+    /// Ticks in a row without visible motion.
+    resting: u32,
+    /// The object's pose and the colliders near it in the last tick.
+    around: (Mat4, Vec<Solid>),
+    /// Bumped after every simulated tick; not while the cloth sleeps.
     pub stamp: u64,
 }
 
@@ -98,13 +150,24 @@ impl ClothSim {
         // Rest lengths in the world (the object may be scaled).
         let position: Vec<Vec3> = rest.iter().map(|p| world.transform_point3(*p)).collect();
         let length = |a: u32, b: u32| position[a as usize].distance(position[b as usize]);
-        let stretch = edges.keys().map(|&(a, b)| (a, b, length(a, b))).collect();
+        let pinned = pins(&rest, settings.pin);
+        // Links between two pinned particles never do anything.
+        let link = |a: u32, b: u32| {
+            let free = |at: u32| if pinned[at as usize] { 0.0f32 } else { 1.0 };
+            let (wa, wb) = (free(a), free(b));
+            (wa + wb > 0.0).then(|| Link {
+                a,
+                b,
+                rest: length(a, b),
+                shares: [wa / (wa + wb), wb / (wa + wb)],
+            })
+        };
+        let stretch = edges.keys().filter_map(|&(a, b)| link(a, b)).collect();
         let bend = edges
             .values()
             .filter(|opposite| opposite.len() == 2 && opposite[0] != opposite[1])
-            .map(|opposite| (opposite[0], opposite[1], length(opposite[0], opposite[1])))
+            .filter_map(|opposite| link(opposite[0], opposite[1]))
             .collect();
-        let pinned = pins(&rest, settings.pin);
         Ok(Self {
             node,
             settings,
@@ -118,6 +181,8 @@ impl ClothSim {
             triangles,
             vertices: mesh.vertices.clone(),
             seed: 0x9e37_79b9 ^ node,
+            resting: 0,
+            around: (world, Vec::new()),
             stamp: 0,
         })
     }
@@ -133,6 +198,7 @@ impl ClothSim {
             self.position[index] = p;
             self.previous[index] = p;
         }
+        self.resting = 0;
         self.stamp = self.stamp.wrapping_add(1);
     }
 
@@ -167,7 +233,7 @@ impl ClothSim {
             lo = lo.min(*p);
             hi = hi.max(*p);
         }
-        let near: Vec<&Body3d> = if settings.collide {
+        let near: Vec<Solid> = if settings.collide {
             colliders
                 .iter()
                 .filter(|body| {
@@ -182,10 +248,21 @@ impl ClothSim {
                             c.cmpge(lo - Vec3::splat(e)).all() && c.cmple(hi + Vec3::splat(e)).all()
                         }
                 })
+                .map(Solid::new)
                 .collect()
         } else {
             Vec::new()
         };
+        // Nothing new around a cloth that hangs still: it goes on so.
+        let blown = random != Vec3::ZERO || (settings.wind && !winds.is_empty());
+        if blown || self.around.0 != world || self.around.1 != near {
+            self.resting = 0;
+            self.around = (world, near);
+        }
+        if self.resting >= REST_TICKS {
+            return;
+        }
+        let near = std::mem::take(&mut self.around.1);
         let keep = 1.0 - settings.damping.clamp(0.0, 1.0) * 0.5;
         for _ in 0..substeps {
             let gust = if random != Vec3::ZERO {
@@ -215,97 +292,84 @@ impl ClothSim {
                 self.position[index] = next;
             }
             for _ in 0..4 {
-                self.relax(&self.stretch.clone(), settings.stretching_stiffness);
-                self.relax(&self.bend.clone(), settings.bending_stiffness * 0.5);
+                relax(
+                    &mut self.position,
+                    &self.stretch,
+                    settings.stretching_stiffness,
+                );
+                relax(
+                    &mut self.position,
+                    &self.bend,
+                    settings.bending_stiffness * 0.5,
+                );
             }
-            for index in 0..self.position.len() {
-                if self.pinned[index] {
-                    continue;
-                }
-                for body in &near {
-                    self.collide(index, body, settings.friction);
+            if !near.is_empty() {
+                for index in 0..self.position.len() {
+                    if self.pinned[index] {
+                        continue;
+                    }
+                    for solid in &near {
+                        self.collide(index, solid, settings.friction);
+                    }
                 }
             }
         }
+        self.around.1 = near;
+        let still = self
+            .position
+            .iter()
+            .zip(&self.previous)
+            .all(|(now, before)| now.distance_squared(*before) < REST_MOTION * REST_MOTION);
+        self.resting = if still { self.resting + 1 } else { 0 };
         self.write_vertices(world);
         self.stamp = self.stamp.wrapping_add(1);
     }
 
-    fn relax(&mut self, constraints: &[(u32, u32, f32)], stiffness: f32) {
-        if stiffness <= 0.0 {
-            return;
-        }
-        for &(a, b, rest) in constraints {
-            let (a, b) = (a as usize, b as usize);
-            let wa = if self.pinned[a] { 0.0 } else { 1.0 };
-            let wb = if self.pinned[b] { 0.0 } else { 1.0 };
-            if wa + wb == 0.0 {
-                continue;
-            }
-            let delta = self.position[b] - self.position[a];
-            let length = delta.length();
-            if length < 1e-7 {
-                continue;
-            }
-            let correction = delta * ((length - rest) / length) * stiffness / (wa + wb);
-            self.position[a] += correction * wa;
-            self.position[b] -= correction * wb;
-        }
-    }
-
-    fn collide(&mut self, index: usize, body: &Body3d, friction: f32) {
+    fn collide(&mut self, index: usize, solid: &Solid, friction: f32) {
         let p = self.position[index];
-        let margin = 0.01;
-        let center = Vec3::from_array(body.position);
-        let (closest, normal, inside) = match body.shape {
+        let (closest, normal) = match solid.shape {
             ColliderShape::Box => {
-                let q = body.orientation();
-                let e = Vec3::from_array(body.half_extents) + Vec3::splat(margin);
-                let local = q.conjugate() * (p - center);
-                if local.abs().cmple(e).all() {
-                    // Out through the nearest face.
-                    let gap = e - local.abs();
-                    let axis = if gap.x <= gap.y && gap.x <= gap.z {
-                        0
-                    } else if gap.y <= gap.z {
-                        1
-                    } else {
-                        2
-                    };
-                    let mut out = local;
-                    out[axis] = e[axis] * local[axis].signum();
-                    let mut n = Vec3::ZERO;
-                    n[axis] = local[axis].signum();
-                    (center + q * out, q * n, true)
-                } else {
-                    (p, Vec3::ZERO, false)
+                let e = solid.extents;
+                let local = solid.back * (p - solid.center);
+                if !local.abs().cmple(e).all() {
+                    return;
                 }
+                // Out through the nearest face.
+                let gap = e - local.abs();
+                let axis = if gap.x <= gap.y && gap.x <= gap.z {
+                    0
+                } else if gap.y <= gap.z {
+                    1
+                } else {
+                    2
+                };
+                let mut out = local;
+                out[axis] = e[axis] * local[axis].signum();
+                let mut n = Vec3::ZERO;
+                n[axis] = local[axis].signum();
+                (solid.center + solid.turn * out, solid.turn * n)
             }
             _ => {
-                let (a, b, r) = axiom_physics::shapes::round(body);
+                let (a, b) = solid.axis;
                 let on_axis = axiom_physics::shapes::closest_on_segment(a, b, p);
                 let delta = p - on_axis;
                 let distance = delta.length();
-                let r = r + margin;
-                if distance < r {
-                    let n = if distance > 1e-6 {
-                        delta / distance
-                    } else {
-                        Vec3::Y
-                    };
-                    (on_axis + n * r, n, true)
-                } else {
-                    (p, Vec3::ZERO, false)
+                if distance >= solid.radius {
+                    return;
                 }
+                let n = if distance > 1e-6 {
+                    delta / distance
+                } else {
+                    Vec3::Y
+                };
+                (on_axis + n * solid.radius, n)
             }
         };
-        if inside {
-            self.position[index] = closest;
-            // Friction: lose some of the motion along the surface.
-            let motion = closest - self.previous[index];
-            let along = motion - normal * motion.dot(normal);
-            self.previous[index] += along * friction;
-        }
+        self.position[index] = closest;
+        // Friction: lose some of the motion along the surface.
+        let motion = closest - self.previous[index];
+        let along = motion - normal * motion.dot(normal);
+        self.previous[index] += along * friction;
     }
 
     fn write_vertices(&mut self, world: Mat4) {
@@ -345,6 +409,24 @@ impl ClothSim {
     /// World positions of the particles.
     pub fn particles(&self) -> &[Vec3] {
         &self.position
+    }
+}
+
+/// Bring linked particles toward their distance, one link after another.
+fn relax(position: &mut [Vec3], links: &[Link], stiffness: f32) {
+    if stiffness <= 0.0 {
+        return;
+    }
+    for link in links {
+        let (a, b) = (link.a as usize, link.b as usize);
+        let delta = position[b] - position[a];
+        let length = delta.length();
+        if length < 1e-7 {
+            continue;
+        }
+        let correction = delta * ((length - link.rest) / length) * stiffness;
+        position[a] += correction * link.shares[0];
+        position[b] -= correction * link.shares[1];
     }
 }
 
@@ -475,5 +557,50 @@ mod tests {
             .map(|p| p.y)
             .fold(f32::INFINITY, f32::min);
         assert!(lowest > 2.4 && lowest < 2.6, "hangs 0.5 m: {lowest}");
+    }
+
+    #[test]
+    fn a_cloth_at_rest_sleeps_until_something_changes() {
+        let mut mesh = sheet(8);
+        for vertex in &mut mesh.vertices {
+            vertex.position.swap(1, 2);
+        }
+        let settings = ClothSettings {
+            damping: 0.3,
+            ..Default::default()
+        };
+        let mut cloth = ClothSim::new(1, &mesh, settings, Mat4::IDENTITY).unwrap();
+        let mut world = Mat4::IDENTITY;
+        let mut ball = Body3d::dynamic_sphere([0.0, 0.0, 30.0], 0.3);
+        let tick = |cloth: &mut ClothSim, world: Mat4, ball: &Body3d, count: usize| {
+            let before = cloth.stamp;
+            for _ in 0..count {
+                cloth.step(1.0 / 60.0, 0.0, world, &[*ball], &[]);
+            }
+            cloth.stamp - before
+        };
+        tick(&mut cloth, world, &ball, 1800);
+        let hanging = cloth.particles().to_vec();
+        assert_eq!(tick(&mut cloth, world, &ball, 60), 0, "asleep");
+        assert_eq!(cloth.particles(), hanging);
+        // A ball comes: the cloth gives way to it.
+        ball.position = [0.0, 0.0, 0.1];
+        assert_eq!(tick(&mut cloth, world, &ball, 10), 10);
+        let moved = |cloth: &ClothSim| {
+            let pairs = cloth.particles().iter().zip(&hanging);
+            pairs.map(|(a, b)| a.distance(*b)).fold(0.0, f32::max)
+        };
+        assert!(moved(&cloth) > 0.1);
+        ball.position = [0.0, 0.0, 30.0];
+        tick(&mut cloth, world, &ball, 1800);
+        assert_eq!(tick(&mut cloth, world, &ball, 1), 0, "asleep again");
+        // Its object moves: it comes along.
+        world = Mat4::from_translation(Vec3::X * 2.0);
+        assert_eq!(tick(&mut cloth, world, &ball, 1), 1);
+        tick(&mut cloth, world, &ball, 600);
+        let pairs = cloth.particles().iter().zip(&hanging);
+        let shift = pairs.map(|(a, b)| a.x - b.x).sum::<f32>() / hanging.len() as f32;
+        // It is still swinging after the jump.
+        assert!((1.5..2.5).contains(&shift), "{shift}");
     }
 }

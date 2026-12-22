@@ -297,6 +297,12 @@ impl GameRuntime {
         }
     }
 
+    /// Do not catch up with ticks slower than real time (see
+    /// [`Application::set_real_time`]): for windows, not for checks.
+    pub fn set_real_time(&mut self, real_time: bool) {
+        self.app.set_real_time(real_time);
+    }
+
     /// Whether a failing script ends the game with its error or is switched
     /// off alone (see [`Game::set_script_errors_stop`]).
     pub fn set_script_errors_stop(&mut self, stop: bool) {

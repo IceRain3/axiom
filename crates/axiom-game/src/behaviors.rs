@@ -1356,41 +1356,37 @@ fn bounded(value: &Dynamic, depth: usize, budget: &mut usize) -> bool {
         return false;
     }
     *budget -= 1;
-    if value.is::<bool>()
+    // Looked at in place: a copy of a list at every level would cost more
+    // than the scripts themselves.
+    if let Some(number) = value.read_lock::<FLOAT>() {
+        return number.is_finite();
+    }
+    if let Some(vector) = value.read_lock::<Vec3>() {
+        return vector.is_finite();
+    }
+    if let Some(text) = value.read_lock::<ImmutableString>() {
+        return text.len() <= 16 * 1024;
+    }
+    if let Some(items) = value.read_lock::<Array>() {
+        return depth < 8 && items.iter().all(|item| bounded(item, depth + 1, budget));
+    }
+    if let Some(map) = value.read_lock::<Map>() {
+        return depth < 8
+            && map
+                .iter()
+                .all(|(key, item)| key.len() <= 64 && bounded(item, depth + 1, budget));
+    }
+    value.is_unit()
+        || value.is::<bool>()
         || value.is::<INT>()
         || value.is::<rhai::FnPtr>()
         || value.is::<Color>()
         || value.is::<Quat>()
-        || value.is_unit()
-    {
-        return true;
-    }
-    if let Some(vector) = value.clone().try_cast::<Vec3>() {
-        return vector.is_finite();
-    }
-    if let Some(number) = value.clone().try_cast::<FLOAT>() {
-        return number.is_finite();
-    }
-    if let Some(text) = value.clone().try_cast::<ImmutableString>() {
-        return text.len() <= 16 * 1024;
-    }
-    if depth >= 8 {
-        return false;
-    }
-    if let Some(items) = value.clone().try_cast::<Array>() {
-        return items.iter().all(|item| bounded(item, depth + 1, budget));
-    }
-    if let Some(map) = value.clone().try_cast::<Map>() {
-        return map
-            .iter()
-            .all(|(key, item)| key.len() <= 64 && bounded(item, depth + 1, budget));
-    }
-    false
 }
 
 /// A new `ctx.state`, `ctx.fields` or `ctx.globals`.
-pub(crate) fn state_map(key: &str, value: &Dynamic) -> Outcome<Map> {
-    let Some(map) = value.clone().try_cast::<Map>() else {
+pub(crate) fn state_map(key: &str, value: Dynamic) -> Outcome<Map> {
+    let Some(map) = value.try_cast::<Map>() else {
         return fail(format!("{key} must be a map"));
     };
     let mut budget = MAX_STATE_VALUES;

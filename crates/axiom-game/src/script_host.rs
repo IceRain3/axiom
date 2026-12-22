@@ -1599,13 +1599,28 @@ impl Host {
         })
     }
 
+    /// Keep a new `ctx.state`, `ctx.fields` or `ctx.globals`; gives other
+    /// values back.
+    pub fn keep_map(
+        &mut self,
+        script: usize,
+        key: &str,
+        value: Dynamic,
+    ) -> Outcome<Option<Dynamic>> {
+        let map = |value| crate::behaviors::state_map(key, value);
+        match key {
+            "state" => self.scripts[script].state = map(value)?,
+            "fields" => self.scripts[script].fields = map(value)?,
+            "globals" => self.globals = map(value)?,
+            _ => return Ok(Some(value)),
+        }
+        Ok(None)
+    }
+
     /// Write a script-level property; false for an unknown name.
     pub fn ctx_set(&mut self, script: usize, key: &str, value: &Dynamic) -> Outcome<bool> {
         let node = self.scripts[script].node;
         match key {
-            "state" => self.scripts[script].state = crate::behaviors::state_map(key, value)?,
-            "fields" => self.scripts[script].fields = crate::behaviors::state_map(key, value)?,
-            "globals" => self.globals = crate::behaviors::state_map(key, value)?,
             "enabled" => self.scripts[script].enabled = want_flag(key, value)?,
             "time_scale" => {
                 self.stage.time_scale = want_number(key, value)?.clamp(0.0, 16.0);

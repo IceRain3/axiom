@@ -451,6 +451,7 @@ impl DesktopGame {
     pub fn new(root: &Path, mut runtime: GameRuntime, settings: DesktopSettings) -> Result<Self> {
         // A mistake in one script does not end a person's game.
         runtime.set_script_errors_stop(false);
+        runtime.set_real_time(true);
         let result = Self::prepare(root, &runtime, &settings);
         let mut particles = crate::particles::SceneParticles::default();
         let mut effects = crate::effects::SceneEffects::default();

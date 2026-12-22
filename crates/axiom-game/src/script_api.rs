@@ -96,6 +96,9 @@ fn write_ctx(cell: &Cell, ctx: &Ctx, key: &str, value: Dynamic) -> Outcome<()> {
         return ctx.set_local(key, value);
     }
     let mut host = lock(cell);
+    let Some(value) = host.keep_map(ctx.script, key, value)? else {
+        return Ok(());
+    };
     if host.ctx_set(ctx.script, key, &value)? {
         return Ok(());
     }
@@ -614,7 +617,10 @@ fn script_references(engine: &mut Engine, cell: &Cell) {
         }
     }
     fn write(host: &mut Host, script: usize, key: &str, value: Dynamic) -> Outcome<()> {
-        if matches!(key, "fields" | "state" | "enabled") {
+        if matches!(key, "fields" | "state") {
+            return host.keep_map(script, key, value).map(|_| ());
+        }
+        if key == "enabled" {
             return host.ctx_set(script, key, &value).map(|_| ());
         }
         if matches!(key, "slot" | "id" | "script") {
@@ -632,7 +638,7 @@ fn script_references(engine: &mut Engine, cell: &Cell) {
             instance.state.clone()
         };
         map.insert(key.into(), value);
-        host.ctx_set(script, part, &Dynamic::from(map)).map(|_| ())
+        host.keep_map(script, part, Dynamic::from(map)).map(|_| ())
     }
     for key in ["fields", "state", "enabled", "slot", "id", "script"] {
         let shared = cell.clone();

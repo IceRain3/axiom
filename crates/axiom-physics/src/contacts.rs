@@ -89,6 +89,8 @@ pub fn contact_point(world: &World, a: u32, b: u32) -> Option<ContactPoint> {
 pub struct ContactTracker {
     config: ContactConfig,
     order: Vec<(u32, f64, f64)>,
+    /// Half sizes of the boxes around the bodies of `order`.
+    extents: std::collections::HashMap<u32, Vec3>,
     previous: Vec<ContactPair>,
     candidate: Vec<ContactPair>,
     events: Vec<ContactEvent>,
@@ -105,6 +107,7 @@ impl ContactTracker {
         Ok(Self {
             config,
             order: Vec::new(),
+            extents: Default::default(),
             previous: Vec::with_capacity(config.max_pairs),
             candidate: Vec::with_capacity(config.max_pairs),
             events: Vec::with_capacity(config.max_pairs * 2),
@@ -162,6 +165,7 @@ impl ContactTracker {
         let owners = crate::parts::Owners::of(world.components());
         let tolerance = f64::from(self.config.tolerance);
         self.order.clear();
+        self.extents.clear();
         self.candidate.clear();
         for (id, body) in bodies.iter() {
             if body.collision.layers & self.config.layers == 0 {
@@ -169,18 +173,27 @@ impl ContactTracker {
             }
             body.validate()?;
             let x = f64::from(body.position[0]);
-            let extent = f64::from(crate::geometry::world_extents(body).x);
+            let extents = crate::geometry::world_extents(body);
+            self.extents.insert(id, extents);
+            let extent = f64::from(extents.x);
             self.order.push((id, x - extent, x + extent));
         }
         self.order
             .sort_unstable_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
         for (index, &(a, _, max_x)) in self.order.iter().enumerate() {
             let left = bodies.get(a).expect("current body column");
+            let around = self.extents[&a] + Vec3::splat(self.config.tolerance + 1e-3);
             for &(b, min_x, _) in &self.order[index + 1..] {
                 if min_x > max_x + tolerance {
                     break;
                 }
                 let right = bodies.get(b).expect("current body column");
+                // Far apart up or sideways: most pairs end here.
+                let away = Vec3::from_array(left.position) - Vec3::from_array(right.position);
+                let reach = around + self.extents[&b];
+                if away.y.abs() > reach.y || away.z.abs() > reach.z {
+                    continue;
+                }
                 let moved = owners.dynamic(a, left, bodies)
                     || owners.dynamic(b, right, bodies)
                     || ((left.trigger || right.trigger)

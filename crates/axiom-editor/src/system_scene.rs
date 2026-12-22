@@ -1022,6 +1022,7 @@ impl Viewport {
         let input = session.project_settings()?.compile_input()?;
         let mut runtime = project.start_project_game(session.root(), &input)?;
         runtime.set_script_errors_stop(false);
+        runtime.set_real_time(true);
         let camera = project.game_camera()?;
         let camera_node = project
             .cameras

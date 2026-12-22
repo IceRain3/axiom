@@ -12,6 +12,7 @@ use axiom_physics::{Body3d, BODY_COMPONENT};
 use axiom_runtime::World;
 use glam::{Mat4, Quat, Vec3};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::{Arc, OnceLock};
 
 /// Farthest coordinate of an object.
 pub(crate) const MAX_COORDINATE: f32 = 100_000.0;
@@ -279,6 +280,8 @@ pub(crate) struct Stage {
     pub screen: [f32; 2],
     /// NavMesh Agents, Obstacles and Off Mesh Links over the baked floors.
     pub navigation: Option<navigation::NavRuntime>,
+    /// World matrices while nothing moves (see [`Stage::hold`]).
+    pub(crate) held: Option<OnceLock<Matrices>>,
     /// Constraints applied to world matrices.
     pub constraints: Option<constraints::ConstraintComponents>,
     /// Joints, controllers, wheels, forces and cloth.
@@ -306,6 +309,9 @@ pub(crate) struct Stage {
     pub cursor: Cursor,
     pub lines: Vec<DebugLine>,
 }
+
+/// World matrices of all objects, by index.
+pub(crate) type Matrices = Arc<Vec<Mat4>>;
 
 impl constraints::Placement for Stage {
     fn count(&self) -> usize {
@@ -756,6 +762,7 @@ impl Stage {
         if self.animators.is_empty() {
             return;
         }
+        self.release();
         for (slot, object) in self.animated.iter_mut().zip(&self.objects) {
             *slot = self.animators.local(object.node);
         }
@@ -821,8 +828,36 @@ impl Stage {
         Some(matrix)
     }
 
+    /// From here on nothing moves until [`Stage::release`]: the matrices are
+    /// worked out once, when asked for (`known`: they are already). Hosts
+    /// read them many times between two ticks. Everything that may move an
+    /// object outside a tick holds again, which forgets the old ones.
+    pub fn hold(&mut self, known: Option<Matrices>) {
+        self.held = Some(known.map_or_else(OnceLock::new, OnceLock::from));
+    }
+
+    pub fn release(&mut self) {
+        self.held = None;
+    }
+
+    /// Current world matrices of all objects.
+    pub fn matrices(&self) -> Matrices {
+        match &self.held {
+            Some(held) => {
+                let known = held.get_or_init(|| Arc::new(self.world_matrices()));
+                // Something moved an object without holding again.
+                debug_assert_eq!(**known, self.world_matrices(), "stale world matrices");
+                known.clone()
+            }
+            None => Arc::new(self.world_matrices()),
+        }
+    }
+
     /// The current world matrix of one object.
     pub fn world_of(&self, index: usize) -> Mat4 {
+        if let Some(known) = self.held.as_ref().and_then(OnceLock::get) {
+            return known[index];
+        }
         match &self.constraints {
             Some(components) => constraints::apply_to(components, self, index),
             None => self.unconstrained(index),
@@ -860,7 +895,7 @@ impl Stage {
         }
     }
 
-    /// Current world matrices of all objects. Driven objects use their
+    /// Work out the world matrices of all objects. Driven objects use their
     /// simulated pose; the others keep their offset from the parent, so
     /// children move with a moving parent.
     pub fn world_matrices(&self) -> Vec<Mat4> {
@@ -1005,12 +1040,20 @@ impl Stage {
 
     /// Static bodies under a moving parent are carried with it (like a
     /// kinematic child collider); dynamic bodies simulate on their own.
-    pub fn carry_static_children(&mut self) -> Result<()> {
-        if self.objects.iter().all(|object| object.parent.is_none()) {
-            return Ok(());
-        }
-        let worlds = self.world_matrices();
+    /// Returns the world matrices, which this does not change, when it needed
+    /// them.
+    pub fn carry_static_children(&mut self) -> Result<Option<Matrices>> {
         let bodies = self.world.components().column::<Body3d>(BODY_COMPONENT)?;
+        let carried = |object: &Object| {
+            object.parent.is_some()
+                && bodies
+                    .get(object.entity)
+                    .is_some_and(|body| body.inverse_mass == 0.0)
+        };
+        if !self.objects.iter().any(carried) {
+            return Ok(None);
+        }
+        let worlds = self.matrices();
         let moving = |entity: u32| {
             bodies
                 .get(entity)
@@ -1056,7 +1099,7 @@ impl Stage {
                 }
             }
         }
-        Ok(())
+        Ok(Some(worlds))
     }
 
     /// Whether one of the objects of two entities is under the other.

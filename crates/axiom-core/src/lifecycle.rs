@@ -69,6 +69,7 @@ pub struct Application {
     frame: u64,
     tick: u64,
     accumulator: f64,
+    real_time: bool,
 }
 
 impl Application {
@@ -81,7 +82,17 @@ impl Application {
             frame: 0,
             tick: 0,
             accumulator: 0.0,
+            real_time: false,
         }
+    }
+
+    /// For hosts that show the simulation while it runs: ticks that take
+    /// longer than the time they simulate are not caught up with. Without
+    /// it a slow frame would make the next one run more ticks and be slower
+    /// still; with it a heavy scene runs slower instead. Off by default, so
+    /// that checks and tests do not depend on the speed of the computer.
+    pub fn set_real_time(&mut self, real_time: bool) {
+        self.real_time = real_time;
     }
 
     pub fn state(&self) -> ApplicationState {
@@ -194,6 +205,7 @@ impl Application {
             elapsed_seconds - delta_seconds
         };
         let mut fixed_steps = 0;
+        let started = std::time::Instant::now();
         if !paused {
             self.accumulator += delta_seconds;
             while self.accumulator + EPSILON >= FIXED_STEP_SECONDS && fixed_steps < MAX_FIXED_STEPS
@@ -213,6 +225,10 @@ impl Application {
                 self.tick = tick;
                 self.accumulator = (self.accumulator - FIXED_STEP_SECONDS).max(0.0);
                 fixed_steps += 1;
+                let simulated = f64::from(fixed_steps) * FIXED_STEP_SECONDS;
+                if self.real_time && started.elapsed().as_secs_f64() > simulated {
+                    break;
+                }
             }
             // Only a fractional remainder survives. This also handles the
             // rounding boundary if the step budget has been exhausted.
@@ -377,6 +393,33 @@ mod tests {
         assert_eq!(report.tick, 7);
         assert!((report.discarded_seconds - 0.9).abs() < 1e-9);
         assert!(report.alpha < 1e-9);
+    }
+
+    #[test]
+    fn slow_ticks_are_not_caught_up_with_in_real_time() {
+        struct Slow;
+        impl Plugin for Slow {
+            fn name(&self) -> &'static str {
+                "slow"
+            }
+            fn build(&self, context: &mut PluginContext) -> Result<()> {
+                context.on_phase(Phase::Fixed, |_, _| {
+                    std::thread::sleep(std::time::Duration::from_millis(25));
+                    Ok(())
+                })
+            }
+        }
+        let mut engine = Engine::new();
+        engine.add(Slow).unwrap();
+        let mut app = Application::new(engine);
+        app.start().unwrap();
+        assert_eq!(app.advance(0.1).unwrap().fixed_steps, 6);
+        app.set_real_time(true);
+        let report = app.advance(0.1).unwrap();
+        assert_eq!(report.fixed_steps, 1);
+        assert!(report.discarded_seconds > 0.08 - 1e-6, "{report:?}");
+        // The debt is gone: the next frame does not begin with it.
+        assert_eq!(app.advance(0.0).unwrap().fixed_steps, 0);
     }
 
     #[test]

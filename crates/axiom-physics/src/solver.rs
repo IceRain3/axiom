@@ -84,14 +84,15 @@ pub(crate) fn step_full(
     }
     let mut order = Vec::with_capacity(bodies.len());
     let mut scratch = Vec::new();
+    let mut extents = Vec::with_capacity(bodies.len());
     if bodies
         .iter()
         .any(|body| body.inverse_mass > 0.0 && body.oriented_box())
     {
-        sweep_order(bodies, &mut order);
+        sweep_order(bodies, &mut order, &mut extents);
         settle(
             bodies,
-            &order,
+            (&order, &extents),
             &links,
             (&ignored, &jointed),
             shapes,
@@ -127,7 +128,7 @@ pub(crate) fn step_full(
             }
         }
         links.pose(bodies);
-        sweep_order(bodies, &mut order);
+        sweep_order(bodies, &mut order, &mut extents);
         for (i, &(a, _, max_x)) in order.iter().enumerate() {
             for &(b, min_x, _) in &order[i + 1..] {
                 if min_x > max_x {
@@ -144,6 +145,9 @@ pub(crate) fn step_full(
                 }
                 if owners != (left, right) {
                     links.resolve(bodies, (left, right), shapes, &mut scratch);
+                    continue;
+                }
+                if !close(bodies, &extents, left, right, 0.0) {
                     continue;
                 }
                 let (before, after) = bodies.split_at_mut(right);
@@ -169,11 +173,23 @@ pub(crate) fn step_full(
     links.pose(bodies);
 }
 
-/// Bodies by the left end of their range along X: (index, from, to).
-fn sweep_order(bodies: &[Body3d], order: &mut Vec<(usize, f32, f32)>) {
+/// Whether the boxes around two bodies (half sizes `extents`) are at most
+/// `gap` apart: cheap, and tells most pairs that never touch.
+fn close(bodies: &[Body3d], extents: &[Vec3], a: usize, b: usize, gap: f32) -> bool {
+    let away = Vec3::from_array(bodies[a].position) - Vec3::from_array(bodies[b].position);
+    // The rest is for rounding.
+    let reach = extents[a] + extents[b] + Vec3::splat(gap + 1e-3);
+    away.y.abs() <= reach.y && away.z.abs() <= reach.z
+}
+
+/// Bodies by the left end of their range along X: (index, from, to), and
+/// the half sizes of the boxes around all of them.
+fn sweep_order(bodies: &[Body3d], order: &mut Vec<(usize, f32, f32)>, extents: &mut Vec<Vec3>) {
+    extents.clear();
+    extents.extend(bodies.iter().map(geometry::world_extents));
     order.clear();
     order.extend(bodies.iter().enumerate().map(|(i, body)| {
-        let extent = geometry::world_extents(body).x;
+        let extent = extents[i].x;
         (i, body.position[0] - extent, body.position[0] + extent)
     }));
     // A body that broke down touches nobody, or it would break them too.
@@ -529,7 +545,7 @@ const SETTLE_PASSES: usize = 40;
 /// carry the upper ones.
 fn settle(
     bodies: &mut [Body3d],
-    order: &[(usize, f32, f32)],
+    (order, extents): (&[(usize, f32, f32)], &[Vec3]),
     links: &Links,
     (ignored, jointed): (&[(usize, usize)], &[bool]),
     shapes: &Shapes,
@@ -541,6 +557,9 @@ fn settle(
         for &(b, min_x, _) in &order[i + 1..] {
             if min_x > max_x + CONTACT_GAP {
                 break;
+            }
+            if !close(bodies, extents, a, b, CONTACT_GAP) {
+                continue;
             }
             let (left, right) = (a.min(b), a.max(b));
             let (first, second) = (links.owner(left), links.owner(right));
