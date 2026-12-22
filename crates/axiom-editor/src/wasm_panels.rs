@@ -3756,6 +3756,415 @@ mod tests {
         }
     }
 
+    /// Write `text` to a page of the wiki, or check that it is there.
+    fn wiki_page(name: &str, text: &str) {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../wiki")
+            .join(name);
+        if std::env::var_os("AXIOM_WRITE_WIKI").is_some() {
+            std::fs::write(&path, text).unwrap();
+            return;
+        }
+        let known = std::fs::read_to_string(&path)
+            .unwrap_or_default()
+            .replace("\r\n", "\n");
+        assert!(
+            known == text,
+            "wiki/{name} is out of date: run the tests with AXIOM_WRITE_WIKI=1"
+        );
+    }
+
+    fn page_head(group: &str) -> String {
+        format!(
+            "<!-- Создано из плагинов тестом wiki_describes_every_component. Не правьте вручную. -->\n\
+             Компоненты из **Добавить компонент › {group}**. Значения в таблицах — те, что стоят сразу после добавления.\n{}",
+            if matches!(group, "UI" | "Макет") {
+                "\nДействуют только на объектах внутри Canvas: **Добавить объект › UI › Canvas**.\n"
+            } else {
+                ""
+            }
+        )
+    }
+
+    /// Text the wiki shows as it is: no links or HTML.
+    fn plain(text: &str) -> String {
+        text.replace("[[", "[ [")
+            .replace("]]", "] ]")
+            .replace('<', "&lt;")
+    }
+
+    /// One row per field of a section: (name, control, value when added).
+    fn describe_fields(
+        tree: &Ui,
+        label: &str,
+        rows: &mut Vec<[String; 3]>,
+        hints: &mut Vec<String>,
+    ) {
+        let cell = |text: &str| plain(text).replace('|', "\\|").replace('\n', " ");
+        let round = |v: f64| {
+            let text = format!("{v:.3}");
+            text.trim_end_matches('0').trim_end_matches('.').to_owned()
+        };
+        let mut row = |own: &str, kind: String, value: String| {
+            let name = match (label.is_empty(), own.is_empty()) {
+                (false, false) => format!("{label}: {own}"),
+                (true, _) => own.to_owned(),
+                (false, true) => label.to_owned(),
+            };
+            if !name.is_empty() {
+                rows.push([cell(&name), cell(&kind), cell(&value)]);
+            }
+        };
+        match tree {
+            Ui::Column { children } | Ui::Row { children } => {
+                for child in children {
+                    describe_fields(child, label, rows, hints);
+                }
+            }
+            Ui::Component { children, .. } => {
+                for child in children {
+                    describe_fields(child, "", rows, hints);
+                }
+            }
+            Ui::Property { text, children } => {
+                let before = rows.len();
+                for child in children {
+                    describe_fields(child, text, rows, hints);
+                }
+                // A property of two and more controls is one field.
+                if rows.len() == before {
+                    if let Some(Ui::Label { text: value }) = children.first() {
+                        rows.push([cell(text), "показывается".into(), cell(value)]);
+                    }
+                }
+            }
+            Ui::Hint { text } => hints.push(plain(text)),
+            Ui::Checkbox { text, value, .. } => row(
+                text,
+                "галочка".into(),
+                if *value {
+                    "включена"
+                } else {
+                    "выключена"
+                }
+                .into(),
+            ),
+            Ui::Slider {
+                text,
+                value,
+                min,
+                max,
+                ..
+            } => row(
+                text,
+                format!("число от {} до {}", round(*min), round(*max)),
+                round(*value),
+            ),
+            Ui::Number { text, value, .. } => row(text, "число".into(), round(*value)),
+            Ui::Vector { values, .. } => row(
+                "",
+                format!("вектор из {}", values.len()),
+                values
+                    .iter()
+                    .map(|v| round(*v))
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            ),
+            Ui::Color { text, value, .. } => row(
+                text,
+                "цвет".into(),
+                value
+                    .iter()
+                    .map(|v| round(f64::from(*v)))
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            ),
+            Ui::Select {
+                text,
+                value,
+                options,
+                ..
+            } => {
+                // Long lists are the project's files and objects.
+                let kind = if options.len() <= 12 && options.len() > 1 {
+                    format!("выбор: {}", options.join(", "))
+                } else {
+                    "выбор из списка".into()
+                };
+                row(text, kind, value.clone());
+            }
+            Ui::TextInput { text, value, .. } | Ui::TextArea { text, value, .. } => {
+                row(text, "текст".into(), value.clone())
+            }
+            _ => {}
+        }
+    }
+
+    /// The wiki's component pages come from the plugins themselves: what
+    /// each Inspector section shows for a component just added.
+    #[test]
+    fn wiki_describes_every_component() {
+        let Some(source) = std::env::var_os("AXIOM_TEST_PLUGINS") else {
+            eprintln!("skipped: AXIOM_TEST_PLUGINS not set");
+            return;
+        };
+        let root = std::env::temp_dir().join(format!("axiom-wiki-parts-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let mut app = crate::shell::build_with_wasm_plugins(
+            &root,
+            Vec::new(),
+            Vec::new(),
+            None,
+            Some(std::path::Path::new(&source)),
+        )
+        .unwrap();
+        let engine = app.engine_mut();
+        let mut panels = WasmPanels::default();
+        panels.refresh(engine);
+        let mut parts: Vec<(String, String, String, Value)> = component_entries()
+            .into_iter()
+            .map(|(namespace, entry, group)| {
+                (group, entry.label.clone(), namespace, json!(entry.action))
+            })
+            .collect();
+        for (group, label, role, command) in [
+            ("Аудио", "Audio Source", AUDIO_TOOL, "add_audio"),
+            (
+                "Эффекты",
+                "Particle System",
+                PARTICLES_TOOL,
+                "add_particles",
+            ),
+            ("Разное", "Animator", ANIMATOR_TOOL, "add_animator"),
+        ] {
+            parts.push((
+                group.into(),
+                label.into(),
+                role.into(),
+                json!({"command": command}),
+            ));
+        }
+        parts.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
+        parts.dedup_by(|a, b| (&a.0, &a.1) == (&b.0, &b.1));
+        let mut pages: BTreeMap<&str, String> = BTreeMap::new();
+        let mut index = String::new();
+        let mut last_group = "";
+        let mut failures = Vec::new();
+        for (group, label, namespace, action) in &parts {
+            // On a mesh, else on an empty object, a Canvas or a camera.
+            let mut found = None;
+            let mut reason = String::new();
+            for kind in ["cube", "empty", "canvas", "camera", "terrain"] {
+                while engine
+                    .invoke("project_session.undo", json!({}))
+                    .is_ok_and(|report| report["changed"] == true)
+                {}
+                engine
+                    .invoke(
+                        "project_session.add_object",
+                        json!({ "type": if kind == "terrain" { "empty" } else { kind } }),
+                    )
+                    .unwrap();
+                let id = engine
+                    .services()
+                    .get::<ProjectSession>()
+                    .and_then(ProjectSession::selected)
+                    .unwrap();
+                if kind == "terrain" {
+                    engine
+                        .invoke("terrain_section.menu", json!({ "action": "add" }))
+                        .unwrap();
+                }
+                let added = match action["command"].as_str() {
+                    Some(command) => {
+                        engine.invoke(&format!("project_session.{command}"), json!({ "id": id }))
+                    }
+                    None => {
+                        engine.invoke(&format!("{namespace}.menu"), json!({ "action": action }))
+                    }
+                };
+                if let Err(error) = added {
+                    reason = error.0;
+                    continue;
+                }
+                // The section that shows it: named like the component.
+                let trees: Vec<(&str, Ui)> = TOOL_ROLES
+                    .iter()
+                    .filter(|tool| tool.kind == ToolKind::Section)
+                    .filter(|tool| {
+                        section_shared(
+                            engine.services().get::<ProjectSession>().unwrap(),
+                            tool.role,
+                            &[id],
+                        )
+                    })
+                    .filter_map(|tool| {
+                        let context = engine.observe(tool.context, json!({ "id": id })).ok()?;
+                        let tree = engine
+                            .observe(
+                                &format!("{}.ui_panel", tool.role),
+                                json!({"panel": tool.panel, "context": context}),
+                            )
+                            .ok()?;
+                        Some((tool.role, serde_json::from_value(tree).ok()?))
+                    })
+                    .collect();
+                found = trees
+                    .iter()
+                    .find(|(role, _)| role == namespace)
+                    .or_else(|| {
+                        trees.iter().find(|(_, tree)| {
+                            serde_json::to_string(tree)
+                                .unwrap()
+                                .contains(&format!("\"title\":\"{label}"))
+                        })
+                    })
+                    .map(|(_, tree)| (kind, id, tree.clone()));
+                if found.is_some() {
+                    break;
+                }
+                reason = "no section shows it".into();
+            }
+            let Some((kind, id, tree)) = found else {
+                if label == "Skinned Mesh Renderer" {
+                    // Needs a model with bones, which this test has not.
+                    if group != last_group {
+                        last_group = group;
+                        index.push_str(&format!("\n### [[{group}|Компоненты {group}]]\n\n"));
+                    }
+                    index.push_str(&format!("- {label}\n"));
+                    pages.entry(group.as_str()).or_insert_with(|| page_head(group)).push_str(
+                        "\n## Skinned Mesh Renderer\n\nРисует меш, который гнут кости. Появляется сам, когда вы бросаете в сцену модель с костями (FBX, glTF); на обычный куб его добавить нельзя.\n",
+                    );
+                    continue;
+                }
+                failures.push(format!("{group} / {label}: {reason}"));
+                continue;
+            };
+            let (mut rows, mut hints) = (Vec::new(), Vec::new());
+            describe_fields(&tree, "", &mut rows, &mut hints);
+            if group != last_group {
+                last_group = group;
+                index.push_str(&format!("\n### [[{group}|Компоненты {group}]]\n\n"));
+            }
+            index.push_str(&format!("- {label}\n"));
+            let page = pages
+                .entry(group.as_str())
+                .or_insert_with(|| page_head(group));
+            page.push_str(&format!("\n## {label}\n\n"));
+            let elsewhere = "Объект не внутри Canvas";
+            for hint in hints.iter().filter(|hint| !hint.starts_with(elsewhere)) {
+                page.push_str(&format!("{}\n\n", hint.replace(&format!("/{id}"), "")));
+            }
+            if kind != "cube" {
+                let on = match kind {
+                    "empty" => "объект без меша",
+                    "canvas" => "объект Canvas",
+                    "terrain" => "объект с компонентом Terrain",
+                    _ => "объект с камерой",
+                };
+                page.push_str(&format!("*Добавляется на {on}.*\n\n"));
+            }
+            if rows.is_empty() {
+                page.push_str("Полей для настройки нет.\n");
+            } else {
+                page.push_str("| Поле | Что это | Сначала |\n| --- | --- | --- |\n");
+                for [name, kind, value] in &rows {
+                    page.push_str(&format!("| {name} | {kind} | {value} |\n"));
+                }
+            }
+        }
+        std::fs::remove_dir_all(&root).unwrap();
+        assert!(failures.is_empty(), "\n{}", failures.join("\n"));
+        for (group, text) in pages {
+            wiki_page(&format!("Компоненты-{}.md", group.replace(' ', "-")), &text);
+        }
+        wiki_page(
+            "Компоненты.md",
+            &format!(
+                "<!-- Создано из плагинов тестом wiki_describes_every_component. Не правьте вручную. -->\n\
+                 Компонент даёт объекту одну способность: рисоваться, сталкиваться, звучать. Добавляются кнопкой **Добавить компонент** внизу инспектора. Каждый пункт здесь — отдельный плагин в папке `plugins/`.\n\n\
+                 Одинаковых компонентов на объекте может быть несколько (два коллайдера, три звука), кроме тех, что описывают объект целиком: Rigidbody, Camera, Animator, Canvas, Button и подобных. Скрипт обращается к первому.\n{index}"
+            ),
+        );
+    }
+
+    /// The wiki's list of commands is the editor's.
+    #[test]
+    fn wiki_lists_every_command() {
+        let root = std::env::temp_dir().join(format!("axiom-wiki-calls-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let app = crate::shell::build_with_wasm_plugins(&root, Vec::new(), Vec::new(), None, None)
+            .unwrap();
+        let mut text = String::from(
+            "<!-- Создано из кода тестом wiki_lists_every_command. Не правьте вручную. -->\n\
+             Всё, что умеет редактор, — это команды. Ими пользуются окна редактора, плагины и внешние программы, поэтому любое действие мышью можно повторить командой. Как их вызывать, написано в [[Свой плагин|Свой-плагин]].\n\n\
+             **Чтение** ничего не меняет, **изменение** попадает в отмену (Ctrl+Z). Описания на английском, потому что их читают и программы.\n",
+        );
+        let mut commands: Vec<_> = app
+            .engine()
+            .services()
+            .commands()
+            .into_iter()
+            .filter(|command| command.name.starts_with("project_session."))
+            .collect();
+        commands.sort_by(|a, b| a.name.cmp(&b.name));
+        for command in commands {
+            let name = command.name.trim_start_matches("project_session.");
+            let access = match command.access {
+                axiom_core::CommandAccess::Read => "чтение",
+                axiom_core::CommandAccess::Write => "изменение",
+            };
+            text.push_str(&format!(
+                "\n### {name}\n\n*{access}* — {}\n",
+                plain(&command.description)
+            ));
+            let required: Vec<&str> = command.input_schema["required"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .collect();
+            let fields: Vec<String> = command.input_schema["properties"]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .map(|(name, schema)| {
+                    let kind = match &schema["type"] {
+                        Value::String(kind) => kind.clone(),
+                        Value::Array(kinds) => kinds
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .collect::<Vec<_>>()
+                            .join(" / "),
+                        _ => schema["enum"]
+                            .as_array()
+                            .map(|values| {
+                                values
+                                    .iter()
+                                    .map(|value| value.to_string())
+                                    .collect::<Vec<_>>()
+                                    .join(" / ")
+                            })
+                            .unwrap_or_else(|| "любое".into()),
+                    };
+                    let mark = if required.contains(&name.as_str()) {
+                        ""
+                    } else {
+                        ", можно не указывать"
+                    };
+                    format!("`{name}` ({kind}{mark})")
+                })
+                .collect();
+            if !fields.is_empty() {
+                text.push_str(&format!("\nВход: {}.\n", fields.join(", ")));
+            }
+        }
+        std::fs::remove_dir_all(root).unwrap();
+        wiki_page("Команды-редактора.md", &text);
+    }
+
     /// Every kind an object may repeat has a section for each component,
     /// with the plugins that already edit one of them.
     #[test]

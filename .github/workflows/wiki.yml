@@ -1,0 +1,49 @@
+# Copies wiki/ to the repository's GitHub Wiki. Pages are edited here, not on
+# the site: whatever the site has is replaced.
+name: Wiki
+on:
+  push:
+    branches: [main]
+    paths: ["wiki/**", ".github/workflows/wiki.yml"]
+  # The first page made by hand creates the wiki: fill it at once.
+  gollum:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: wiki
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          persist-credentials: false
+      - name: Publish wiki/
+        env:
+          TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
+          url="https://github.com/$REPOSITORY.wiki.git"
+          if ! git -c "http.extraheader=$auth" clone --depth 1 "$url" "$RUNNER_TEMP/site"; then
+            echo "::warning::No wiki yet. Open https://github.com/$REPOSITORY/wiki and press Create the first page."
+            exit 0
+          fi
+          rsync -a --delete --exclude .git wiki/ "$RUNNER_TEMP/site/"
+          cd "$RUNNER_TEMP/site"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "The wiki is up to date."
+            exit 0
+          fi
+          git -c user.name="github-actions[bot]" \
+            -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -m "Update from ${GITHUB_SHA::7}"
+          git -c "http.extraheader=$auth" push

@@ -46,7 +46,7 @@ jobs:
             | ./target/debug/axiom --plugins plugins serve > "$RUNNER_TEMP/plugins.jsonl"
           cat "$RUNNER_TEMP/plugins.jsonl"
           grep -q '"id":1,"result":"s1"' "$RUNNER_TEMP/plugins.jsonl"
-          AXIOM_TEST_PLUGINS="$PWD/plugins" cargo test --locked -p axiom-editor --features desktop wasm_tools
+          AXIOM_TEST_PLUGINS="$PWD/plugins" cargo test --locked -p axiom-editor --features desktop --lib -- wasm_tools wiki_
       - name: Audit standalone game dependencies
         shell: pwsh
         run: |
