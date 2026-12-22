@@ -508,6 +508,28 @@ fn angular_kick(body: &mut Body3d, n: Vec3, impulse: f32, r: Vec3, coupled: bool
     body.enforce_locks();
 }
 
+/// Keep the speeds of joined bodies within what a body may have. What one
+/// of them has too much both lose: cutting only its speed would push the
+/// pair the other way, and a fast falling one would stop in the air.
+fn limit_speeds(a: &mut Body3d, b: Option<&mut Body3d>) {
+    if let Some(b) = b.filter(|b| a.inverse_mass > 0.0 && b.inverse_mass > 0.0) {
+        let limit = Vec3::splat(crate::MAX_SPEED);
+        let excess = |body: &Body3d| {
+            let velocity = Vec3::from_array(body.velocity);
+            velocity - velocity.clamp(-limit, limit)
+        };
+        let shared = excess(a) + excess(b);
+        if shared != Vec3::ZERO {
+            for body in [&mut *a, &mut *b] {
+                body.velocity = (Vec3::from_array(body.velocity) - shared).to_array();
+                body.enforce_locks();
+            }
+        }
+        b.limit_speed();
+    }
+    a.limit_speed();
+}
+
 /// Relative rotation of b's joint frame in a's joint frame, split into a
 /// twist around X and a swing vector in the YZ plane (scaled axis).
 fn twist_swing(relative: Quat) -> (f32, Vec3) {
@@ -681,9 +703,9 @@ impl Compiled {
             }
             // Impulse on b along +n, on a along -n.
             if let Some(b) = &mut b {
-                b.apply_impulse_at(n * lambda, wb);
+                b.push_at(n * lambda, wb);
             }
-            a.apply_impulse_at(-n * lambda, wa);
+            a.push_at(-n * lambda, wa);
             self.linear += lambda.abs() * dt;
         }
         for (n, lambda) in angular_impulses {
@@ -700,6 +722,7 @@ impl Compiled {
         if let Some(b) = &mut b {
             b.enforce_locks();
         }
+        limit_speeds(a, b);
     }
 
     /// Locked and limited axes, at the position level (in the iterations).
@@ -798,6 +821,7 @@ impl Compiled {
                 self.linear += k;
             }
         }
+        limit_speeds(a, b);
     }
 }
 
@@ -969,5 +993,143 @@ mod tests {
         assert!((spin[2].abs() - 2.0).abs() < 0.2, "{spin:?}");
         let p = Vec3::from_array(bodies[0].position);
         assert!((p.length() - 2.0).abs() < 0.05, "{p}");
+    }
+
+    /// Every kind of joint, as the components set them up.
+    fn kinds() -> Vec<(&'static str, Joint3d)> {
+        let base = Joint3d {
+            anchor_a: [0.5, 0.0, 0.0],
+            anchor_b: [-0.5, 0.0, 0.0],
+            ..Default::default()
+        };
+        let free = [Motion::Free; 3];
+        let limited = [Motion::Limited; 3];
+        let spring = Drive {
+            spring: 500.0,
+            damper: 5.0,
+            max_force: 1e12,
+        };
+        vec![
+            ("fixed", base),
+            (
+                "hinge",
+                Joint3d {
+                    angular: [Motion::Free, Motion::Locked, Motion::Locked],
+                    ..base
+                },
+            ),
+            (
+                "spring",
+                Joint3d {
+                    linear: free,
+                    angular: free,
+                    distance: Some(DistanceRange {
+                        spring: 200.0,
+                        damper: 1.0,
+                        ..Default::default()
+                    }),
+                    ..base
+                },
+            ),
+            (
+                // A Spring Joint without a spring holds its range like a rope.
+                "rope",
+                Joint3d {
+                    linear: free,
+                    angular: free,
+                    distance: Some(DistanceRange {
+                        max: 0.5,
+                        spring: 0.0,
+                        damper: 0.0,
+                        ..Default::default()
+                    }),
+                    ..base
+                },
+            ),
+            (
+                "character",
+                Joint3d {
+                    angular: limited,
+                    twist_low: -0.3,
+                    twist_high: 0.3,
+                    swing_y: 0.4,
+                    swing_z: 0.4,
+                    ..base
+                },
+            ),
+            (
+                "configurable",
+                Joint3d {
+                    linear: limited,
+                    angular: limited,
+                    linear_limit: 0.1,
+                    swing_y: 0.2,
+                    swing_z: 0.2,
+                    linear_drive: spring,
+                    angular_drive: spring,
+                    limit_spring: spring,
+                    ..base
+                },
+            ),
+        ]
+    }
+
+    #[test]
+    fn joined_bodies_fall_for_a_minute_within_the_speed_limits() {
+        for (kind, mut joint) in kinds() {
+            let mut world = World::default();
+            crate::initialize(&mut world).unwrap();
+            initialize(&mut world).unwrap();
+            let mut add = |x: f32, spin: [f32; 3]| {
+                let id = world.spawn("box".into(), [0.0; 2], [0.0; 2]).unwrap();
+                let mut body = Body3d::rotating_box([x, 5.0, 0.0], [0.4, 0.2, 0.3]);
+                body.angular.as_mut().unwrap().velocity = spin;
+                world.insert_component(id, BODY_COMPONENT, body).unwrap();
+                id
+            };
+            joint.a = add(0.0, [3.0, 9.0, 1.0]);
+            joint.b = add(1.0, [0.0, -5.0, 7.0]);
+            let owner = world.spawn("joint".into(), [0.0; 2], [0.0; 2]).unwrap();
+            attach(&mut world, owner, joint).unwrap();
+            for tick in 0..60 * 60 {
+                world.step(1).unwrap();
+                let bodies = world.components().column::<Body3d>(BODY_COMPONENT).unwrap();
+                for id in [joint.a, joint.b] {
+                    let body = bodies.get(id).unwrap();
+                    if let Err(error) = body.validate() {
+                        panic!("{kind}, second {}: {error}: {body:?}", tick / 60);
+                    }
+                }
+            }
+            let bodies = world.components().column::<Body3d>(BODY_COMPONENT).unwrap();
+            let [a, b] =
+                [joint.a, joint.b].map(|id| Vec3::from_array(bodies.get(id).unwrap().position));
+            assert!(a.y < -8000.0, "{kind}: still falling, {a}");
+            assert!(a.distance(b) < 3.0, "{kind}: still joined, {a} {b}");
+        }
+    }
+
+    #[test]
+    fn a_joint_torn_far_apart_keeps_speeds_in_range() {
+        for (kind, joint) in kinds() {
+            let mut bodies = [
+                Body3d::rotating_box([0.0; 3], [0.4; 3]),
+                Body3d::rotating_box([900.0, 40.0, -300.0], [0.4; 3]),
+            ];
+            let mut compiled = Compiled {
+                owner: 1,
+                a: 0,
+                b: Some(1),
+                joint,
+                linear: 0.0,
+                angular: 0.0,
+            };
+            compiled.drive(&mut bodies, 1.0 / 60.0);
+            compiled.solve(&mut bodies, 1.0 / 60.0);
+            for body in &bodies {
+                body.validate()
+                    .unwrap_or_else(|error| panic!("{kind}: {error}: {body:?}"));
+            }
+        }
     }
 }

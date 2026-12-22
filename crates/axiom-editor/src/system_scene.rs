@@ -1135,7 +1135,7 @@ impl Viewport {
                     }
                     _ => line.text,
                 },
-                Some(line.path),
+                Some(line.path).filter(|path| !path.is_empty()),
                 line.line,
             );
         }

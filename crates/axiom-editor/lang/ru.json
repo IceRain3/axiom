@@ -316,6 +316,7 @@
  "the object is not part of a prefab instance": "объект не относится к префабу",
  "the object's mesh is skinned: add a Skinned Mesh Renderer": "у меша есть кости: добавьте «Отображение меша с костями»",
  "the object's mesh is skinned: its Skinned Mesh Renderer holds it": "у меша есть кости: он хранится в компоненте «Отображение меша с костями»",
+ "the physics of \"{}\" broke down (speed or place out of range): the object was stopped": "физика объекта «{}» сломалась (скорость или место вышли за пределы): объект остановлен",
  "the project changed; confirm collider removal again": "проект изменился: подтвердите удаление коллайдера ещё раз",
  "the project changed; drag the object again": "проект изменился: перетащите объект ещё раз",
  "the project changed; reopen Add Object": "проект изменился: откройте окно добавления ещё раз",

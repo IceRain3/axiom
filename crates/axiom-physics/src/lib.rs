@@ -5,6 +5,7 @@ mod ccd;
 pub mod character;
 pub mod contacts;
 mod geometry;
+pub mod guard;
 pub mod joint3d;
 pub mod joints;
 pub mod parts;
@@ -287,24 +288,33 @@ impl Body3d {
         }
     }
 
+    /// Keep the speeds within what a body may have. Joints pull harder than
+    /// any speed limit when they are far out of place.
+    pub(crate) fn limit_speed(&mut self) {
+        let limit = |value: f32| value.clamp(-MAX_SPEED, MAX_SPEED);
+        self.velocity = self.velocity.map(limit);
+        if let Some(angular) = &mut self.angular {
+            let limit = |value: f32| value.clamp(-MAX_ANGULAR_SPEED, MAX_ANGULAR_SPEED);
+            angular.velocity = angular.velocity.map(limit);
+        }
+    }
+
     /// Apply an impulse at a world point: linear and (with rotation) angular.
     pub fn apply_impulse_at(&mut self, impulse: Vec3, point: Vec3) {
+        self.push_at(impulse, point);
+        self.limit_speed();
+    }
+
+    /// [`Self::apply_impulse_at`] without the speed limits.
+    pub(crate) fn push_at(&mut self, impulse: Vec3, point: Vec3) {
         if self.inverse_mass == 0.0 || !impulse.is_finite() {
             return;
         }
-        let limit = Vec3::splat(MAX_SPEED);
-        self.velocity = (Vec3::from_array(self.velocity) + impulse * self.inverse_mass)
-            .clamp(-limit, limit)
-            .to_array();
+        self.velocity = (Vec3::from_array(self.velocity) + impulse * self.inverse_mass).to_array();
         let offset = point - Vec3::from_array(self.position);
         let change = self.angular_response(offset.cross(impulse), self.inverse_mass);
         if let Some(angular) = &mut self.angular {
-            angular.velocity = (Vec3::from_array(angular.velocity) + change)
-                .clamp(
-                    Vec3::splat(-MAX_ANGULAR_SPEED),
-                    Vec3::splat(MAX_ANGULAR_SPEED),
-                )
-                .to_array();
+            angular.velocity = (Vec3::from_array(angular.velocity) + change).to_array();
         }
         self.enforce_locks();
     }

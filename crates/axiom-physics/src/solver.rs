@@ -117,6 +117,10 @@ pub(crate) fn step_full(
             let extent = geometry::world_extents(body).x;
             (i, body.position[0] - extent, body.position[0] + extent)
         }));
+        // A body that broke down touches nobody, or it would break them too.
+        order.retain(|&(i, min_x, _)| {
+            min_x.is_finite() && Vec3::from_array(bodies[i].position).is_finite()
+        });
         order.sort_unstable_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
         for (i, &(a, _, max_x)) in order.iter().enumerate() {
             for &(b, min_x, _) in &order[i + 1..] {
@@ -151,6 +155,7 @@ pub(crate) fn step_full(
             continue;
         }
         keep_in_bounds(body);
+        body.limit_speed();
         if body.shape == ColliderShape::Sphere && !jointed.get(index).copied().unwrap_or(false) {
             integrate_rotation(body, dt);
         }

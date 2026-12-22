@@ -912,7 +912,11 @@ impl DesktopGame {
                 LogKind::Error => "error: ",
                 LogKind::Fault => "error, the script is switched off: ",
             };
-            eprintln!("{}: {kind}{}", line.path, line.text);
+            let path = match line.path.as_str() {
+                "" => String::new(),
+                path => format!("{path}: "),
+            };
+            eprintln!("{path}{kind}{}", line.text);
         }
         if let (Some(path), Some(saves)) = (&self.saves, self.runtime.game().take_changed_saves()) {
             if let Err(error) = write_saves(path, &saves) {

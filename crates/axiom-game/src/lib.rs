@@ -783,6 +783,10 @@ pub struct Game {
     event_input_tick: Option<u64>,
     /// Sound and particle requests of Event Trigger entries.
     event_sounds: std::sync::Mutex<Vec<behaviors::SoundRequest>>,
+    guard: axiom_physics::guard::BodyGuard,
+    /// Objects whose physics broke since the start, and what is to be told.
+    broken_bodies: BTreeSet<Option<u32>>,
+    faults: std::sync::Mutex<Vec<behaviors::ScriptLog>>,
     event_particles: std::sync::Mutex<Vec<behaviors::ParticleRequest>>,
 }
 
@@ -1101,6 +1105,9 @@ impl Game {
             event_bounds,
             event_input_tick: None,
             event_sounds: Default::default(),
+            guard: Default::default(),
+            broken_bodies: BTreeSet::new(),
+            faults: Default::default(),
             event_particles: Default::default(),
         };
         game.stage.refresh_animated();
@@ -1182,10 +1189,15 @@ impl Game {
 
     /// `print`/`debug` output of behavior scripts since the last call.
     pub fn drain_script_logs(&self) -> Vec<behaviors::ScriptLog> {
-        self.behaviors
+        let mut logs = self
+            .behaviors
             .as_ref()
             .map(Behaviors::drain_logs)
-            .unwrap_or_default()
+            .unwrap_or_default();
+        if let Ok(mut faults) = self.faults.lock() {
+            logs.append(&mut faults);
+        }
+        logs
     }
 
     /// `ctx.play_particles` / `stop_particles` / `emit_particles` requests
@@ -1439,6 +1451,8 @@ impl Game {
         if let Some(components) = &self.stage.ui {
             self.stage.widgets.reset(components);
         }
+        self.guard = Default::default();
+        self.broken_bodies.clear();
         self.reset_epoch = next_epoch;
         self.event_baseline = 0;
         if let Some(script) = &mut self.script {
@@ -1597,6 +1611,7 @@ impl Game {
         self.stage.carry_static_children()?;
         self.step_physics_before()?;
         self.stage.world.step_by(dt)?;
+        self.mend_bodies()?;
         self.step_physics_after()?;
         self.stage.time += dt;
         if let Some(script) = &mut self.script {
@@ -1624,6 +1639,32 @@ impl Game {
         }
         if let Some(contacts) = &mut self.contacts {
             contacts.sample(&self.stage.world)?;
+        }
+        Ok(())
+    }
+
+    /// One broken body does not end the game: it stops, and the console
+    /// tells whose it is (once until the game starts again).
+    fn mend_bodies(&mut self) -> Result<()> {
+        for entity in self.guard.mend(&mut self.stage.world)? {
+            let node = self.stage.owner_of(entity);
+            if !self.broken_bodies.insert(node) {
+                continue;
+            }
+            let name = node
+                .and_then(|node| self.stage.index.get(&node))
+                .map_or("?", |&index| self.stage.objects[index].name.as_str());
+            let fault = behaviors::ScriptLog {
+                kind: behaviors::LogKind::Error,
+                path: String::new(),
+                line: None,
+                text: format!(
+                    "the physics of \"{name}\" broke down (speed or place out of range): the object was stopped"
+                ),
+            };
+            if let Ok(mut faults) = self.faults.lock() {
+                faults.push(fault);
+            }
         }
         Ok(())
     }
@@ -2951,6 +2992,58 @@ mod tests {
         // The keyboard's press that joined player 1 also reached its script.
         assert!(state(2).contains_key("jumps"));
         assert_eq!(game.players().len(), 2);
+    }
+
+    #[test]
+    fn a_broken_body_is_stopped_and_named_and_the_game_goes_on() {
+        let node = |id: u32, name: &str| Node {
+            id,
+            name: name.into(),
+            parent: None,
+            transform: Transform {
+                translation: [id as f32 * 4.0, 5.0, 0.0],
+                ..Transform::default()
+            },
+            asset: None,
+        };
+        let scene = Scene::new(Document {
+            version: 1,
+            nodes: vec![node(1, "Bad crate"), node(2, "Good crate")],
+        })
+        .unwrap();
+        let falling = |node: u32| BodySpec {
+            node,
+            half_extents: [0.5; 3],
+            shape: ColliderShape::Box,
+            collision: CollisionFilter::default(),
+            dynamic: true,
+            physics: Default::default(),
+            collider: Default::default(),
+        };
+        let bodies = vec![falling(1), falling(2)];
+        let mut game = Game::new(&scene, &Rules::native(bodies)).unwrap();
+        let speed = |game: &Game, node: u32| {
+            let entity = game.stage.entities[&node];
+            let bodies = game.world().components().column::<Body3d>(BODY_COMPONENT);
+            bodies.unwrap().get(entity).unwrap().velocity[1]
+        };
+        for _ in 0..3 {
+            let entity = game.stage.entities[&1];
+            let bodies = game
+                .stage
+                .world
+                .components_mut()
+                .column_mut::<Body3d>(BODY_COMPONENT);
+            bodies.unwrap().get_mut(entity).unwrap().position[0] = f32::NAN;
+            game.advance_world(Vec2::ZERO, None).unwrap();
+        }
+        assert_eq!(speed(&game, 1), 0.0);
+        assert!(speed(&game, 2) < -0.4);
+        let logs = game.drain_script_logs();
+        assert_eq!(logs.len(), 1, "told once: {logs:?}");
+        assert_eq!(logs[0].kind, behaviors::LogKind::Error);
+        assert!(logs[0].text.contains("Bad crate"), "{logs:?}");
+        assert!(game.drain_script_logs().is_empty());
     }
 
     #[test]

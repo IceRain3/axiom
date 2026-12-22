@@ -57,7 +57,8 @@ impl SceneCheck {
             LogKind::Warning => &mut self.warnings,
             LogKind::Error | LogKind::Fault => &mut self.errors,
         };
-        add(list, Some(log.path), log.line, log.text);
+        let path = Some(log.path).filter(|path| !path.is_empty());
+        add(list, path, log.line, log.text);
     }
 
     fn play(&mut self, project: &Project, root: &Path, seconds: f64) -> Result<()> {
