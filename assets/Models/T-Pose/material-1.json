@@ -1,0 +1,20 @@
+{
+  "mesh": "Models/T-Pose/mesh-1.obj",
+  "texture": "Models/T-Pose/white.ppm",
+  "tint": [
+    0.26666668,
+    0.09962311,
+    0.08081179,
+    1.0
+  ],
+  "pbr": {
+    "metallic": 0.0,
+    "roughness": 0.8585786,
+    "emissive": [
+      0.0,
+      0.0,
+      0.0
+    ]
+  },
+  "skin": "Models/T-Pose/skin-1.askin"
+}

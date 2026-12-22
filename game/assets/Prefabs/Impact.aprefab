@@ -1,0 +1,66 @@
+{
+  "version": 1,
+  "clip": {
+    "version": 1,
+    "objects": [
+      {
+        "key": 173,
+        "parent": null,
+        "source_parent": null,
+        "name": "Impact",
+        "transform": {
+          "translation": [
+            0.0,
+            1.0,
+            0.0
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "scale": [
+            0.07,
+            0.07,
+            0.07
+          ]
+        },
+        "world": null,
+        "asset": "__axiom_builtin__/sphere.json",
+        "empty": false,
+        "camera": null,
+        "light": null,
+        "audio": null,
+        "collider": null,
+        "material": "Materials/flash.amat"
+      }
+    ],
+    "materials": {
+      "Materials/flash.amat": {
+        "shader": "standard",
+        "custom_shader": null,
+        "albedo": null,
+        "normal": null,
+        "metallic_map": null,
+        "roughness_map": null,
+        "tint": [
+          1.0,
+          0.7,
+          0.3,
+          1.0
+        ],
+        "pbr": {
+          "metallic": 0.0,
+          "roughness": 0.5,
+          "emissive": [
+            8.0,
+            5.0,
+            2.0
+          ]
+        },
+        "normal_strength": 1.0,
+        "normal_flip_y": false
+      }
+    }
+  }
+}

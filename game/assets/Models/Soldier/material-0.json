@@ -1,0 +1,20 @@
+{
+  "mesh": "Models/Soldier/mesh-0.obj",
+  "texture": "Models/Soldier/white.ppm",
+  "tint": [
+    0.6696,
+    0.24184643,
+    0.21092401,
+    1.0
+  ],
+  "pbr": {
+    "metallic": 0.0,
+    "roughness": 0.80829155,
+    "emissive": [
+      0.0,
+      0.0,
+      0.0
+    ]
+  },
+  "skin": "Models/Soldier/skin-0.askin"
+}

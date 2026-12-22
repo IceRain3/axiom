@@ -1,0 +1,20 @@
+{
+  "mesh": "Models/Arms/mesh-0.obj",
+  "texture": "Models/Arms/white.ppm",
+  "tint": [
+    0.6696,
+    0.24184643,
+    0.21092401,
+    1
+  ],
+  "pbr": {
+    "metallic": 0,
+    "roughness": 0.80829155,
+    "emissive": [
+      0,
+      0,
+      0
+    ]
+  },
+  "skin": "Models/Arms/skin-0.askin"
+}

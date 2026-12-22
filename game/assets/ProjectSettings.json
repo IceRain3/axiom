@@ -1,0 +1,56 @@
+{
+  "version": 1,
+  "product_name": "Quiet Shore",
+  "window": {
+    "width": 1280,
+    "height": 720,
+    "fullscreen": false
+  },
+  "input": [
+    {
+      "name": "move_x",
+      "negative": [
+        "A",
+        "Left"
+      ],
+      "positive": [
+        "D",
+        "Right",
+        "PadLeftX"
+      ]
+    },
+    {
+      "name": "move_z",
+      "negative": [
+        "W",
+        "Up",
+        "PadLeftY"
+      ],
+      "positive": [
+        "S",
+        "Down"
+      ]
+    },
+    {
+      "name": "jump",
+      "positive": [
+        "Space",
+        "PadSouth"
+      ]
+    },
+    {
+      "name": "fire",
+      "positive": [
+        "MouseLeft",
+        "PadRB"
+      ]
+    },
+    {
+      "name": "reload",
+      "positive": [
+        "R",
+        "PadWest"
+      ]
+    }
+  ]
+}

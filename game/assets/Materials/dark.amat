@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "material": {
+    "shader": "standard",
+    "custom_shader": null,
+    "albedo": null,
+    "normal": null,
+    "metallic_map": null,
+    "roughness_map": null,
+    "tint": [
+      0.03,
+      0.035,
+      0.04,
+      1.0
+    ],
+    "pbr": {
+      "metallic": 0.5,
+      "roughness": 0.4,
+      "emissive": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    "normal_strength": 1.0,
+    "normal_flip_y": false
+  }
+}

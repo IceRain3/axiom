@@ -1,0 +1,2125 @@
+{
+  "version": 1,
+  "clip": {
+    "version": 1,
+    "objects": [
+      {
+        "key": 68,
+        "parent": null,
+        "source_parent": null,
+        "name": "Soldier",
+        "transform": {
+          "translation": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            1.0
+          ]
+        },
+        "world": null,
+        "asset": null,
+        "empty": true,
+        "camera": null,
+        "light": null,
+        "audio": null,
+        "animator": {
+          "clips": [
+            "Models/Soldier/anim-1.aanim"
+          ],
+          "clip": 0,
+          "play_on_start": true,
+          "looping": true,
+          "speed": 1.0
+        },
+        "collider": null,
+        "material": null
+      },
+      {
+        "key": 1,
+        "parent": 68,
+        "source_parent": null,
+        "name": "mixamorig:Hips",
+        "transform": {
+          "translation": [
+            -7.727291e-8,
+            1.0427487,
+            0.015543158
+          ],
+          "rotation": [
+            0.012917184,
+            0.0,
+            -0.0
+          ],
+          "scale": [
+            1.0,
+            0.99999994,
+            0.99999994
+          ]
+        },
+        "world": null,
+        "asset": null,
+        "empty": true,
+        "camera": null,
+        "light": null,
+        "audio": null,
+        "collider": null,
+        "material": null
+      },
+      {
+        "key": 66,
+        "parent": 68,
+        "source_parent": null,
+        "name": "Beta_Surface",
+        "transform": {
+          "translation": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "rotation": [
+            -0.0,
+            0.0,
+            -0.0
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            1.0
+          ]
+        },
+        "world": null,
+        "asset": "Models/Soldier/material-0.json",
+        "empty": false,
+        "camera": null,
+        "light": null,
+        "audio": null,
+        "collider": null,
+        "material": null
+      },
+      {
+        "key": 67,
+        "parent": 68,
+        "source_parent": null,
+        "name": "Beta_Joints",
+        "transform": {
+          "translation": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "rotation": [
+            -0.0,
+            0.0,
+            -0.0
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            1.0
+          ]
+        },
+        "world": null,
+        "asset": "Models/Soldier/material-1.json",
+        "empty": false,
+        "camera": null,
+        "light": null,
+        "audio": null,
+        "collider": null,
+        "material": null
+      },
+      {
+        "key": 2,
+        "parent": 1,
+        "source_parent": null,
+        "name": "mixamorig:Spine",
+        "transform": {
+          "translation": [
+            -4.2558305e-12,
+            0.101824366,
+            -3.9690472e-17
+          ],
+          "rotation": [
+            -0.16048363,
+            3.9768157e-8,
+            -4.9453985e-7
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            1.0
+          ]
+        },
+        "world": null,
+        "asset": null,
+        "empty": true,
+        "camera": null,
+        "light": null,
+        "audio": null,
+        "collider": null,
+        "material": null
+      },
+      {
+        "key": 56,
+        "parent": 1,
+        "source_parent": null,
+        "name": "mixamorig:RightUpLeg",
+        "transform": {
+          "translation": [
+            -0.0820779,
+            -0.06771764,
+            -0.015122187
+          ],
+          "rotation": [
+            -0.020713324,
+            1.0818492e-8,
+            3.141592
+          ],
+          "scale": [
+            1.0000002,
+            1.0000001,
+            1.0
+          ]
+        },
+        "world": null,
+        "asset": null,
+        "empty": true,
+        "camera": null,
+        "light": null,
+        "audio": null,
+        "collider": null,
+        "material": null
+      },
+      {
+        "key": 61,
+        "parent": 1,
+        "source_parent": null,
+        "name": "mixamorig:LeftUpLeg",
+        "transform": {
+          "translation": [
+            0.08207788,
+            -0.06771803,
+            -0.015122138
+          ],
+          "rotation": [
+            -0.02073629,
+            1.127599e-8,
+            3.141592
+          ],
+          "scale": [
+            1.0000002,
+            1.0000001,
+            1.0
+          ]
+        },
+        "world": null,
+        "asset": null,
+        "empty": true,
+        "camera": null,
+        "light": null,
+        "audio": null,
+        "collider": null,
+        "material": null
+      },
+      {
+        "key": 3,
+        "parent": 2,
+        "source_parent": null,
+        "name": "mixamorig:Spine1",
+        "transform": {
+          "translation": [
+            -9.328541e-23,
+            0.10002675,
+            5.83388e-18
+          ],
+          "rotation": [
+            -0.0,
+            0.0,
+            -0.0
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            1.0
+          ]
+        },
+        "world": null,
+        "asset": null,
+        "empty": true,
+        "camera": null,
+        "light": null,
+        "audio": null,
+        "collider": null,
+        "material": null
+      },
+      {
+        "key": 57,
+        "parent": 56,
+        "source_parent": null,
+        "name": "mixamorig:RightLeg",
+        "transform": {
+          "translation": [
+            6.197276e-11,
+            0.44371462,
+            -1.6627695e-15
+          ],
+          "rotation": [
+            -0.07620118,
+            -3.2628908e-9,
+            4.273651e-8
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            1.0
+          ]
+        },
+        "world": null,
+        "asset": null,
+        "empty": true,
+        "camera": null,
+        "light": null,
+        "audio": null,
+        "collider": null,
+        "material": null
+      },
+      {
+        "key": 62,
+        "parent": 61,
+        "source_parent": null,
+        "name": "mixamorig:LeftLeg",
+        "transform": {
+          "translation": [
+            6.468267e-11,
+            0.4437139,
+            3.7506209e-16
+          ],
+          "rotation": [
+            -0.07624337,
+            -3.266666e-9,
+            4.2762192e-8
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            1.0
+          ]
+        },
+        "world": null,
+        "asset": null,
+        "empty": true,
+        "camera": null,
+        "light": null,
+        "audio": null,
+        "collider": null,
+        "material": null
+      },
+      {
+        "key": 4,
+        "parent": 3,
+        "source_parent": null,
+        "name": "mixamorig:Spine2",
+        "transform": {
+          "translation": [
+            1.1375431e-16,
+            0.093220904,
+            2.823681e-9
+          ],
+          "rotation": [
+            0.025771955,
+            -1.9083113e-9,
+            -7.402966e-8
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            1.0
+          ]
+        },
+        "world": null,
+        "asset": null,
+        "empty": true,
+        "camera": null,
+        "light": null,
+        "audio": null,
+        "collider": null,
+        "material": null
+      },
+      {
+        "key": 58,
+        "parent": 57,
+        "source_parent": null,
+        "name": "mixamorig:RightFoot",
+        "transform": {
+          "translation": [
+            -5.538293e-11,
+            0.44527814,
+            1.8670634e-16
+          ],
+          "rotation": [
+            0.9554049,
+            -1.1431755e-7,
+            -2.2082065e-7
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            1.0
+          ]
+        },
+        "world": null,
+        "asset": null,
+        "empty": true,
+        "camera": null,
+        "light": null,
+        "audio": null,
+        "collider": null,
+        "material": null
+      },
+      {
+        "key": 63,
+        "parent": 62,
+        "source_parent": null,
+        "name": "mixamorig:LeftFoot",
+        "transform": {
+          "translation": [
+            -5.5477796e-11,
+            0.44527847,
+            -2.2030602e-16
+          ],
+          "rotation": [
+            0.95542413,
+            -1.072917e-7,
+            -2.0724433e-7
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            1.0
+          ]
+        },
+        "world": null,
+        "asset": null,
+        "empty": true,
+        "camera": null,
+        "light": null,
+        "audio": null,
+        "collider": null,
+        "material": null
+      },
+      {
+        "key": 5,
+        "parent": 4,
+        "source_parent": null,
+        "name": "mixamorig:Neck",
+        "transform": {
+          "translation": [
+            4.1474883e-12,
+            0.16865322,
+            5.7686385e-16
+          ],
+          "rotation": [
+            -0.0,
+            0.0,
+            -0.0
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            1.0
+          ]
+        },
+        "world": null,
+        "asset": null,
+        "empty": true,
+        "camera": null,
+        "light": null,
+        "audio": null,
+        "collider": null,
+        "material": null
+      },
+      {
+        "key": 8,
+        "parent": 4,
+        "source_parent": null,
+        "name": "mixamorig:RightShoulder",
+        "transform": {
+          "translation": [
+            -0.0456997,
+            0.111958444,
+            -0.008066319
+          ],
+          "rotation": [
+            1.6925912,
+            0.04950363,
+            1.7782285
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            0.99999994
+          ]
+        },
+        "world": null,
+        "asset": null,
+        "empty": true,
+        "camera": null,
+        "light": null,
+        "audio": null,
+        "collider": null,
+        "material": null
+      },
+      {
+        "key": 32,
+        "parent": 4,
+        "source_parent": null,
+        "name": "mixamorig:LeftShoulder",
+        "transform": {
+          "translation": [
+            0.04570446,
+            0.11195645,
+            -0.008066272
+          ],
+          "rotation": [
+            1.6925912,
+            -0.04948478,
+            -1.7782396
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            1.0
+          ]
+        },
+        "world": null,
+        "asset": null,
+        "empty": true,
+        "camera": null,
+        "light": null,
+        "audio": null,
+        "collider": null,
+        "material": null
+      },
+      {
+        "key": 59,
+        "parent": 58,
+        "source_parent": null,
+        "name": "mixamorig:RightToeBase",
+        "transform": {
+          "translation": [
+            -1.2271308e-17,
+            0.13816866,
+            4.8857846e-17
+          ],
+          "rotation": [
+            0.68372315,
+            -7.4625355e-8,
+            -2.0972028e-7
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            1.0
+          ]
+        },
+        "world": null,
+        "asset": null,
+        "empty": true,
+        "camera": null,
+        "light": null,
+        "audio": null,
+        "collider": null,
+        "material": null
+      },
+      {
+        "key": 64,
+        "parent": 63,
+        "source_parent": null,
+        "name": "mixamorig:LeftToeBase",
+        "transform": {
+          "translation": [
+            2.379746e-17,
+            0.13816865,
+            -3.4315254e-17
+          ],
+          "rotation": [
+            0.6837231,
+            -7.678424e-8,
+            -2.1578745e-7
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            1.0
+          ]
+        },
+        "world": null,
+        "asset": null,
+        "empty": true,
+        "camera": null,
+        "light": null,
+        "audio": null,
+        "collider": null,
+        "material": null
+      },
+      {
+        "key": 6,
+        "parent": 5,
+        "source_parent": null,
+        "name": "mixamorig:Head",
+        "transform": {
+          "translation": [
+            -1.0756748e-9,
+            0.09341923,
+            0.028410409
+          ],
+          "rotation": [
+            -0.0,
+            0.0,
+            -0.0
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            1.0
+          ]
+        },
+        "world": null,
+        "asset": null,
+        "empty": true,
+        "camera": null,
+        "light": null,
+        "audio": null,
+        "collider": null,
+        "material": null
+      },
+      {
+        "key": 9,
+        "parent": 8,
+        "source_parent": null,
+        "name": "mixamorig:RightArm",
+        "transform": {
+          "translation": [
+            3.1510082e-17,
+            0.108381756,
+            -9.694985e-18
+          ],
+          "rotation": [
+            -0.048444,
+            0.010191144,
+            -0.20718503
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            0.99999994
+          ]
+        },
+        "world": null,
+        "asset": null,
+        "empty": true,
+        "camera": null,
+        "light": null,
+        "audio": null,
+        "collider": null,
+        "material": null
+      },
+      {
+        "key": 33,
+        "parent": 32,
+        "source_parent": null,
+        "name": "mixamorig:LeftArm",
+        "transform": {
+          "translation": [
+            -2.6006848e-17,
+            0.108377054,
+            -9.237507e-18
+          ],
+          "rotation": [
+            -0.04842446,
+            -0.010187615,
+            0.2071975
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            1.0
+          ]
+        },
+        "world": null,
+        "asset": null,
+        "empty": true,
+        "camera": null,
+        "light": null,
+        "audio": null,
+        "collider": null,
+        "material": null
+      },
+      {
+        "key": 60,
+        "parent": 59,
+        "source_parent": null,
+        "name": "mixamorig:RightToe_End",
+        "transform": {
+          "translation": [
+            -3.3725423e-18,
+            0.09278121,
+            4.2890198e-17
+          ],
+          "rotation": [
+            -0.0,
+            0.023216657,
+            -0.0
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            1.0
+          ]
+        },
+        "world": null,
+        "asset": null,
+        "empty": true,
+        "camera": null,
+        "light": null,
+        "audio": null,
+        "collider": null,
+        "material": null
+      },
+      {
+        "key": 65,
+        "parent": 64,
+        "source_parent": null,
+        "name": "mixamorig:LeftToe_End",
+        "transform": {
+          "translation": [
+            -4.3545176e-19,
+            0.092781365,
+            -1.3126546e-17
+          ],
+          "rotation": [
+            0.0,
+            -0.023738889,
+            0.0
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            1.0
+          ]
+        },
+        "world": null,
+        "asset": null,
+        "empty": true,
+        "camera": null,
+        "light": null,
+        "audio": null,
+        "collider": null,
+        "material": null
+      },
+      {
+        "key": 7,
+        "parent": 6,
+        "source_parent": null,
+        "name": "mixamorig:HeadTop_End",
+        "transform": {
+          "translation": [
+            9.856975e-9,
+            0.20962782,
+            0.101229355
+          ],
+          "rotation": [
+            1.9428903e-16,
+            0.0,
+            -0.0
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            1.0
+          ]
+        },
+        "world": null,
+        "asset": null,
+        "empty": true,
+        "camera": null,
+        "light": null,
+        "audio": null,
+        "collider": null,
+        "material": null
+      },
+      {
+        "key": 10,
+        "parent": 9,
+        "source_parent": null,
+        "name": "mixamorig:RightForeArm",
+        "transform": {
+          "translation": [
+            -9.9640636e-11,
+            0.27841517,
+            3.5581795e-16
+          ],
+          "rotation": [
+            -0.0,
+            0.0,
+            -0.0
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            1.0
+          ]
+        },
+        "world": null,
+        "asset": null,
+        "empty": true,
+        "camera": null,
+        "light": null,
+        "audio": null,
+        "collider": null,
+        "material": null
+      },
+      {
+        "key": 34,
+        "parent": 33,
+        "source_parent": null,
+        "name": "mixamorig:LeftForeArm",
+        "transform": {
+          "translation": [
+            9.038046e-17,
+            0.2784152,
+            -4.3119337e-17
+          ],
+          "rotation": [
+            -0.0,
+            0.0,
+            -0.0
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            1.0
+          ]
+        },
+        "world": null,
+        "asset": null,
+        "empty": true,
+        "camera": null,
+        "light": null,
+        "audio": null,
+        "collider": null,
+        "material": null
+      },
+      {
+        "key": 11,
+        "parent": 10,
+        "source_parent": null,
+        "name": "mixamorig:RightHand",
+        "transform": {
+          "translation": [
+            2.2858599e-7,
+            0.2832884,
+            4.472539e-8
+          ],
+          "rotation": [
+            -0.0,
+            0.0,
+            -0.0
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            1.0
+          ]
+        },
+        "world": null,
+        "asset": null,
+        "empty": true,
+        "camera": null,
+        "light": null,
+        "audio": null,
+        "collider": null,
+        "material": null
+      },
+      {
+        "key": 35,
+        "parent": 34,
+        "source_parent": null,
+        "name": "mixamorig:LeftHand",
+        "transform": {
+          "translation": [
+            5.438735e-8,
+            0.28328836,
+            -5.564249e-9
+          ],
+          "rotation": [
+            -0.0,
+            0.0,
+            -0.0
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            1.0
+          ]
+        },
+        "world": null,
+        "asset": null,
+        "empty": true,
+        "camera": null,
+        "light": null,
+        "audio": null,
+        "collider": null,
+        "material": null
+      },
+      {
+        "key": 12,
+        "parent": 11,
+        "source_parent": null,
+        "name": "mixamorig:RightHandThumb1",
+        "transform": {
+          "translation": [
+            0.02681852,
+            0.02464805,
+            0.01573984
+          ],
+          "rotation": [
+            0.52743626,
+            -5.9604645e-8,
+            -0.47728255
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            1.0
+          ]
+        },
+        "world": null,
+        "asset": null,
+        "empty": true,
+        "camera": null,
+        "light": null,
+        "audio": null,
+        "collider": null,
+        "material": null
+      },
+      {
+        "key": 16,
+        "parent": 11,
+        "source_parent": null,
+        "name": "mixamorig:RightHandIndex1",
+        "transform": {
+          "translation": [
+            0.02259835,
+            0.09108283,
+            0.005178621
+          ],
+          "rotation": [
+            -0.0000012118682,
+            3.981412e-10,
+            -0.00032853507
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            1.0
+          ]
+        },
+        "world": null,
+        "asset": null,
+        "empty": true,
+        "camera": null,
+        "light": null,
+        "audio": null,
+        "collider": null,
+        "material": null
+      },
+      {
+        "key": 20,
+        "parent": 11,
+        "source_parent": null,
+        "name": "mixamorig:RightHandMiddle1",
+        "transform": {
+          "translation": [
+            -2.3687323e-7,
+            0.095325015,
+            3.9855692e-7
+          ],
+          "rotation": [
+            -0.0000019563474,
+            1.963414e-9,
+            -0.0010036118
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            1.0
+          ]
+        },
+        "world": null,
+        "asset": null,
+        "empty": true,
+        "camera": null,
+        "light": null,
+        "audio": null,
+        "collider": null,
+        "material": null
+      },
+      {
+        "key": 24,
+        "parent": 11,
+        "source_parent": null,
+        "name": "mixamorig:RightHandRing1",
+        "transform": {
+          "translation": [
+            -0.018651333,
+            0.091035925,
+            0.0004306965
+          ],
+          "rotation": [
+            1.3926332e-7,
+            4.340261e-11,
+            0.0003116586
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            1.0
+          ]
+        },
+        "world": null,
+        "asset": null,
+        "empty": true,
+        "camera": null,
+        "light": null,
+        "audio": null,
+        "collider": null,
+        "material": null
+      },
+      {
+        "key": 28,
+        "parent": 11,
+        "source_parent": null,
+        "name": "mixamorig:RightHandPinky1",
+        "transform": {
+          "translation": [
+            -0.038062774,
+            0.08076676,
+            0.004867037
+          ],
+          "rotation": [
+            0.000009341435,
+            9.721878e-9,
+            0.0010407261
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            1.0
+          ]
+        },
+        "world": null,
+        "asset": null,
+        "empty": true,
+        "camera": null,
+        "light": null,
+        "audio": null,
+        "collider": null,
+        "material": null
+      },
+      {
+        "key": 36,
+        "parent": 35,
+        "source_parent": null,
+        "name": "mixamorig:LeftHandThumb1",
+        "transform": {
+          "translation": [
+            -0.026817314,
+            0.024661448,
+            0.015761929
+          ],
+          "rotation": [
+            0.5269134,
+            -4.3213367e-7,
+            0.4754204
+          ],
+          "scale": [
+            0.99999994,
+            1.0,
+            1.0
+          ]
+        },
+        "world": null,
+        "asset": null,
+        "empty": true,
+        "camera": null,
+        "light": null,
+        "audio": null,
+        "collider": null,
+        "material": null
+      },
+      {
+        "key": 40,
+        "parent": 35,
+        "source_parent": null,
+        "name": "mixamorig:LeftHandIndex1",
+        "transform": {
+          "translation": [
+            -0.02259863,
+            0.091093086,
+            0.005180343
+          ],
+          "rotation": [
+            0.000001333152,
+            -1.175214e-10,
+            -0.000088153036
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            1.0
+          ]
+        },
+        "world": null,
+        "asset": null,
+        "empty": true,
+        "camera": null,
+        "light": null,
+        "audio": null,
+        "collider": null,
+        "material": null
+      },
+      {
+        "key": 44,
+        "parent": 35,
+        "source_parent": null,
+        "name": "mixamorig:LeftHandMiddle1",
+        "transform": {
+          "translation": [
+            -3.660436e-7,
+            0.095334016,
+            -3.2540473e-7
+          ],
+          "rotation": [
+            8.169472e-7,
+            -5.1706885e-11,
+            -0.00006329281
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            1.0
+          ]
+        },
+        "world": null,
+        "asset": null,
+        "empty": true,
+        "camera": null,
+        "light": null,
+        "audio": null,
+        "collider": null,
+        "material": null
+      },
+      {
+        "key": 48,
+        "parent": 35,
+        "source_parent": null,
+        "name": "mixamorig:LeftHandRing1",
+        "transform": {
+          "translation": [
+            0.018650811,
+            0.09104529,
+            0.00043028235
+          ],
+          "rotation": [
+            0.0000012497992,
+            1.5780658e-11,
+            0.000012626555
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            1.0
+          ]
+        },
+        "world": null,
+        "asset": null,
+        "empty": true,
+        "camera": null,
+        "light": null,
+        "audio": null,
+        "collider": null,
+        "material": null
+      },
+      {
+        "key": 52,
+        "parent": 35,
+        "source_parent": null,
+        "name": "mixamorig:LeftHandPinky1",
+        "transform": {
+          "translation": [
+            0.038062632,
+            0.08077779,
+            0.00486877
+          ],
+          "rotation": [
+            -0.000009951098,
+            8.1712415e-12,
+            0.004089608
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            1.0
+          ]
+        },
+        "world": null,
+        "asset": null,
+        "empty": true,
+        "camera": null,
+        "light": null,
+        "audio": null,
+        "collider": null,
+        "material": null
+      },
+      {
+        "key": 13,
+        "parent": 12,
+        "source_parent": null,
+        "name": "mixamorig:RightHandThumb2",
+        "transform": {
+          "translation": [
+            -1.5692586e-16,
+            0.041889854,
+            -9.679277e-17
+          ],
+          "rotation": [
+            -0.0046095415,
+            -0.0023838647,
+            0.018595058
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            0.99999994
+          ]
+        },
+        "world": null,
+        "asset": null,
+        "empty": true,
+        "camera": null,
+        "light": null,
+        "audio": null,
+        "collider": null,
+        "material": null
+      },
+      {
+        "key": 17,
+        "parent": 16,
+        "source_parent": null,
+        "name": "mixamorig:RightHandIndex2",
+        "transform": {
+          "translation": [
+            -8.5640616e-17,
+            0.037,
+            -9.364994e-17
+          ],
+          "rotation": [
+            -0.0,
+            0.0,
+            0.0005112886
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            1.0
+          ]
+        },
+        "world": null,
+        "asset": null,
+        "empty": true,
+        "camera": null,
+        "light": null,
+        "audio": null,
+        "collider": null,
+        "material": null
+      },
+      {
+        "key": 21,
+        "parent": 20,
+        "source_parent": null,
+        "name": "mixamorig:RightHandMiddle2",
+        "transform": {
+          "translation": [
+            -1.0026189e-16,
+            0.037,
+            -2.8084325e-16
+          ],
+          "rotation": [
+            -0.0,
+            0.0,
+            0.0016997431
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            1.0
+          ]
+        },
+        "world": null,
+        "asset": null,
+        "empty": true,
+        "camera": null,
+        "light": null,
+        "audio": null,
+        "collider": null,
+        "material": null
+      },
+      {
+        "key": 25,
+        "parent": 24,
+        "source_parent": null,
+        "name": "mixamorig:RightHandRing2",
+        "transform": {
+          "translation": [
+            -5.1494657e-17,
+            0.03379273,
+            -2.837085e-16
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            -0.00044303027
+          ],
+          "scale": [
+            0.99999994,
+            0.99999994,
+            1.0
+          ]
+        },
+        "world": null,
+        "asset": null,
+        "empty": true,
+        "camera": null,
+        "light": null,
+        "audio": null,
+        "collider": null,
+        "material": null
+      },
+      {
+        "key": 29,
+        "parent": 28,
+        "source_parent": null,
+        "name": "mixamorig:RightHandPinky2",
+        "transform": {
+          "translation": [
+            -1.0715117e-16,
+            0.036,
+            -3.087779e-16
+          ],
+          "rotation": [
+            -0.0,
+            0.0,
+            0.0016924635
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            1.0
+          ]
+        },
+        "world": null,
+        "asset": null,
+        "empty": true,
+        "camera": null,
+        "light": null,
+        "audio": null,
+        "collider": null,
+        "material": null
+      },
+      {
+        "key": 37,
+        "parent": 36,
+        "source_parent": null,
+        "name": "mixamorig:LeftHandThumb2",
+        "transform": {
+          "translation": [
+            -8.9200656e-17,
+            0.041870944,
+            1.1859406e-16
+          ],
+          "rotation": [
+            -0.004116807,
+            0.0021193426,
+            -0.016422687
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            0.99999994
+          ]
+        },
+        "world": null,
+        "asset": null,
+        "empty": true,
+        "camera": null,
+        "light": null,
+        "audio": null,
+        "collider": null,
+        "material": null
+      },
+      {
+        "key": 41,
+        "parent": 40,
+        "source_parent": null,
+        "name": "mixamorig:LeftHandIndex2",
+        "transform": {
+          "translation": [
+            -6.429326e-17,
+            0.037,
+            -7.240398e-17
+          ],
+          "rotation": [
+            6.814427e-7,
+            1.4323678e-10,
+            0.00021019636
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            1.0
+          ]
+        },
+        "world": null,
+        "asset": null,
+        "empty": true,
+        "camera": null,
+        "light": null,
+        "audio": null,
+        "collider": null,
+        "material": null
+      },
+      {
+        "key": 45,
+        "parent": 44,
+        "source_parent": null,
+        "name": "mixamorig:LeftHandMiddle2",
+        "transform": {
+          "translation": [
+            -1.8484329e-17,
+            0.037,
+            -4.1078256e-17
+          ],
+          "rotation": [
+            -3.271677e-7,
+            -1.3869385e-11,
+            0.000042392283
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            1.0
+          ]
+        },
+        "world": null,
+        "asset": null,
+        "empty": true,
+        "camera": null,
+        "light": null,
+        "audio": null,
+        "collider": null,
+        "material": null
+      },
+      {
+        "key": 49,
+        "parent": 48,
+        "source_parent": null,
+        "name": "mixamorig:LeftHandRing2",
+        "transform": {
+          "translation": [
+            -3.8807006e-17,
+            0.0315,
+            -1.2637012e-16
+          ],
+          "rotation": [
+            -0.0,
+            0.0,
+            -0.0
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            1.0
+          ]
+        },
+        "world": null,
+        "asset": null,
+        "empty": true,
+        "camera": null,
+        "light": null,
+        "audio": null,
+        "collider": null,
+        "material": null
+      },
+      {
+        "key": 53,
+        "parent": 52,
+        "source_parent": null,
+        "name": "mixamorig:LeftHandPinky2",
+        "transform": {
+          "translation": [
+            -3.8940705e-17,
+            0.036,
+            2.5409893e-16
+          ],
+          "rotation": [
+            0.0000012570933,
+            -5.2963856e-10,
+            -0.00042132
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            1.0
+          ]
+        },
+        "world": null,
+        "asset": null,
+        "empty": true,
+        "camera": null,
+        "light": null,
+        "audio": null,
+        "collider": null,
+        "material": null
+      },
+      {
+        "key": 14,
+        "parent": 13,
+        "source_parent": null,
+        "name": "mixamorig:RightHandThumb3",
+        "transform": {
+          "translation": [
+            -1.8376711e-16,
+            0.03416271,
+            1.9955813e-16
+          ],
+          "rotation": [
+            -0.0033182222,
+            -0.0016385608,
+            0.013836913
+          ],
+          "scale": [
+            0.99999994,
+            0.99999994,
+            1.0
+          ]
+        },
+        "world": null,
+        "asset": null,
+        "empty": true,
+        "camera": null,
+        "light": null,
+        "audio": null,
+        "collider": null,
+        "material": null
+      },
+      {
+        "key": 18,
+        "parent": 17,
+        "source_parent": null,
+        "name": "mixamorig:RightHandIndex3",
+        "transform": {
+          "translation": [
+            -3.4287108e-15,
+            0.0285,
+            -8.893045e-12
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            -0.00017584395
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            1.0
+          ]
+        },
+        "world": null,
+        "asset": null,
+        "empty": true,
+        "camera": null,
+        "light": null,
+        "audio": null,
+        "collider": null,
+        "material": null
+      },
+      {
+        "key": 22,
+        "parent": 21,
+        "source_parent": null,
+        "name": "mixamorig:RightHandMiddle3",
+        "transform": {
+          "translation": [
+            -2.5163898e-15,
+            0.0295,
+            -1.5411337e-10
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            -0.000643684
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            1.0
+          ]
+        },
+        "world": null,
+        "asset": null,
+        "empty": true,
+        "camera": null,
+        "light": null,
+        "audio": null,
+        "collider": null,
+        "material": null
+      },
+      {
+        "key": 26,
+        "parent": 25,
+        "source_parent": null,
+        "name": "mixamorig:RightHandRing3",
+        "transform": {
+          "translation": [
+            2.6225074e-15,
+            0.028896846,
+            8.202333e-12
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            -0.0002256102
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            1.0
+          ]
+        },
+        "world": null,
+        "asset": null,
+        "empty": true,
+        "camera": null,
+        "light": null,
+        "audio": null,
+        "collider": null,
+        "material": null
+      },
+      {
+        "key": 30,
+        "parent": 29,
+        "source_parent": null,
+        "name": "mixamorig:RightHandPinky3",
+        "transform": {
+          "translation": [
+            -5.2800265e-16,
+            0.021,
+            -2.1163896e-10
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            -0.0009935556
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            1.0
+          ]
+        },
+        "world": null,
+        "asset": null,
+        "empty": true,
+        "camera": null,
+        "light": null,
+        "audio": null,
+        "collider": null,
+        "material": null
+      },
+      {
+        "key": 38,
+        "parent": 37,
+        "source_parent": null,
+        "name": "mixamorig:LeftHandThumb3",
+        "transform": {
+          "translation": [
+            -1.28233484e-17,
+            0.034183882,
+            5.503636e-16
+          ],
+          "rotation": [
+            -0.0030536137,
+            0.0015090819,
+            -0.012144029
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            1.0
+          ]
+        },
+        "world": null,
+        "asset": null,
+        "empty": true,
+        "camera": null,
+        "light": null,
+        "audio": null,
+        "collider": null,
+        "material": null
+      },
+      {
+        "key": 42,
+        "parent": 41,
+        "source_parent": null,
+        "name": "mixamorig:LeftHandIndex3",
+        "transform": {
+          "translation": [
+            -7.177584e-15,
+            0.0285,
+            3.210011e-16
+          ],
+          "rotation": [
+            6.695011e-7,
+            -8.87077e-11,
+            -0.00013249821
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            1.0
+          ]
+        },
+        "world": null,
+        "asset": null,
+        "empty": true,
+        "camera": null,
+        "light": null,
+        "audio": null,
+        "collider": null,
+        "material": null
+      },
+      {
+        "key": 46,
+        "parent": 45,
+        "source_parent": null,
+        "name": "mixamorig:LeftHandMiddle3",
+        "transform": {
+          "translation": [
+            -2.870735e-14,
+            0.0295,
+            -1.8927175e-16
+          ],
+          "rotation": [
+            -8.5517985e-7,
+            -3.5386492e-11,
+            0.000041379004
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            1.0
+          ]
+        },
+        "world": null,
+        "asset": null,
+        "empty": true,
+        "camera": null,
+        "light": null,
+        "audio": null,
+        "collider": null,
+        "material": null
+      },
+      {
+        "key": 50,
+        "parent": 49,
+        "source_parent": null,
+        "name": "mixamorig:LeftHandRing3",
+        "transform": {
+          "translation": [
+            2.6432891e-8,
+            0.0295,
+            5.209859e-9
+          ],
+          "rotation": [
+            -0.0,
+            0.0,
+            -0.0
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            1.0
+          ]
+        },
+        "world": null,
+        "asset": null,
+        "empty": true,
+        "camera": null,
+        "light": null,
+        "audio": null,
+        "collider": null,
+        "material": null
+      },
+      {
+        "key": 54,
+        "parent": 53,
+        "source_parent": null,
+        "name": "mixamorig:LeftHandPinky3",
+        "transform": {
+          "translation": [
+            2.4071785e-15,
+            0.021,
+            3.3381643e-16
+          ],
+          "rotation": [
+            2.1121083e-7,
+            -2.8336937e-11,
+            -0.00013416422
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            1.0
+          ]
+        },
+        "world": null,
+        "asset": null,
+        "empty": true,
+        "camera": null,
+        "light": null,
+        "audio": null,
+        "collider": null,
+        "material": null
+      },
+      {
+        "key": 15,
+        "parent": 14,
+        "source_parent": null,
+        "name": "mixamorig:RightHandThumb4",
+        "transform": {
+          "translation": [
+            -1.4209324e-16,
+            0.025749775,
+            -2.6613214e-16
+          ],
+          "rotation": [
+            9.578389e-10,
+            -0.2358483,
+            -0.09820867
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            1.0
+          ]
+        },
+        "world": null,
+        "asset": null,
+        "empty": true,
+        "camera": null,
+        "light": null,
+        "audio": null,
+        "collider": null,
+        "material": null
+      },
+      {
+        "key": 19,
+        "parent": 18,
+        "source_parent": null,
+        "name": "mixamorig:RightHandIndex4",
+        "transform": {
+          "translation": [
+            7.906754e-15,
+            0.027721906,
+            5.1144713e-12
+          ],
+          "rotation": [
+            -1.3883038e-9,
+            0.0020053848,
+            0.00017411674
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            0.99999994
+          ]
+        },
+        "world": null,
+        "asset": null,
+        "empty": true,
+        "camera": null,
+        "light": null,
+        "audio": null,
+        "collider": null,
+        "material": null
+      },
+      {
+        "key": 23,
+        "parent": 22,
+        "source_parent": null,
+        "name": "mixamorig:RightHandMiddle4",
+        "transform": {
+          "translation": [
+            1.1329194e-15,
+            0.029466288,
+            7.2058734e-11
+          ],
+          "rotation": [
+            8.6609625e-10,
+            0.0018576287,
+            0.00033278912
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            1.0
+          ]
+        },
+        "world": null,
+        "asset": null,
+        "empty": true,
+        "camera": null,
+        "light": null,
+        "audio": null,
+        "collider": null,
+        "material": null
+      },
+      {
+        "key": 27,
+        "parent": 26,
+        "source_parent": null,
+        "name": "mixamorig:RightHandRing4",
+        "transform": {
+          "translation": [
+            4.719501e-15,
+            0.026388157,
+            5.6822966e-12
+          ],
+          "rotation": [
+            -3.4417443e-8,
+            0.0002921502,
+            -0.0015985728
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            0.99999994
+          ]
+        },
+        "world": null,
+        "asset": null,
+        "empty": true,
+        "camera": null,
+        "light": null,
+        "audio": null,
+        "collider": null,
+        "material": null
+      },
+      {
+        "key": 31,
+        "parent": 30,
+        "source_parent": null,
+        "name": "mixamorig:RightHandPinky4",
+        "transform": {
+          "translation": [
+            1.2959057e-15,
+            0.02115781,
+            1.4407352e-10
+          ],
+          "rotation": [
+            1.1799616e-9,
+            0.0031389645,
+            -0.00008257068
+          ],
+          "scale": [
+            0.99999994,
+            1.0,
+            0.99999994
+          ]
+        },
+        "world": null,
+        "asset": null,
+        "empty": true,
+        "camera": null,
+        "light": null,
+        "audio": null,
+        "collider": null,
+        "material": null
+      },
+      {
+        "key": 39,
+        "parent": 38,
+        "source_parent": null,
+        "name": "mixamorig:LeftHandThumb4",
+        "transform": {
+          "translation": [
+            1.6462283e-16,
+            0.025805814,
+            2.600447e-17
+          ],
+          "rotation": [
+            -4.8974282e-8,
+            0.24620329,
+            0.08396294
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            1.0
+          ]
+        },
+        "world": null,
+        "asset": null,
+        "empty": true,
+        "camera": null,
+        "light": null,
+        "audio": null,
+        "collider": null,
+        "material": null
+      },
+      {
+        "key": 43,
+        "parent": 42,
+        "source_parent": null,
+        "name": "mixamorig:LeftHandIndex4",
+        "transform": {
+          "translation": [
+            8.589727e-15,
+            0.027748656,
+            3.9775513e-16
+          ],
+          "rotation": [
+            1.1320056e-8,
+            -0.00075512665,
+            -0.000026139078
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            1.0
+          ]
+        },
+        "world": null,
+        "asset": null,
+        "empty": true,
+        "camera": null,
+        "light": null,
+        "audio": null,
+        "collider": null,
+        "material": null
+      },
+      {
+        "key": 47,
+        "parent": 46,
+        "source_parent": null,
+        "name": "mixamorig:LeftHandMiddle4",
+        "transform": {
+          "translation": [
+            -8.712009e-14,
+            0.029528635,
+            -1.3157035e-15
+          ],
+          "rotation": [
+            3.801845e-9,
+            -0.002048282,
+            0.000055969555
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            1.0
+          ]
+        },
+        "world": null,
+        "asset": null,
+        "empty": true,
+        "camera": null,
+        "light": null,
+        "audio": null,
+        "collider": null,
+        "material": null
+      },
+      {
+        "key": 51,
+        "parent": 50,
+        "source_parent": null,
+        "name": "mixamorig:LeftHandRing4",
+        "transform": {
+          "translation": [
+            -2.327433e-7,
+            0.026443165,
+            -1.4607576e-8
+          ],
+          "rotation": [
+            -5.6217533e-7,
+            0.0009868747,
+            0.000032094325
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            1.0
+          ]
+        },
+        "world": null,
+        "asset": null,
+        "empty": true,
+        "camera": null,
+        "light": null,
+        "audio": null,
+        "collider": null,
+        "material": null
+      },
+      {
+        "key": 55,
+        "parent": 54,
+        "source_parent": null,
+        "name": "mixamorig:LeftHandPinky4",
+        "transform": {
+          "translation": [
+            1.10373645e-14,
+            0.021255312,
+            -4.7608096e-17
+          ],
+          "rotation": [
+            -2.2115643e-8,
+            -0.0015667984,
+            -0.00059077155
+          ],
+          "scale": [
+            0.99999994,
+            1.0,
+            0.99999994
+          ]
+        },
+        "world": null,
+        "asset": null,
+        "empty": true,
+        "camera": null,
+        "light": null,
+        "audio": null,
+        "collider": null,
+        "material": null
+      }
+    ]
+  }
+}

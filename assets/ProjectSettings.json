@@ -1,0 +1,51 @@
+{
+  "version": 1,
+  "product_name": "Game",
+  "window": {
+    "width": 1920,
+    "height": 1080,
+    "fullscreen": false
+  },
+  "input": [
+    {
+      "name": "move_x",
+      "negative": [
+        "A",
+        "Left"
+      ],
+      "positive": [
+        "D",
+        "Right"
+      ]
+    },
+    {
+      "name": "move_z",
+      "negative": [
+        "W",
+        "Up"
+      ],
+      "positive": [
+        "S",
+        "Down"
+      ]
+    },
+    {
+      "name": "jump",
+      "positive": [
+        "Space"
+      ]
+    },
+    {
+      "name": "fire",
+      "positive": [
+        "MouseLeft"
+      ]
+    },
+    {
+      "name": "action_1",
+      "positive": [
+        "E"
+      ]
+    }
+  ]
+}
