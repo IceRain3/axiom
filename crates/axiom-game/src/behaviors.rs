@@ -4,6 +4,7 @@
 use crate::script_api::Ctx;
 use crate::script_host::{lock, Cell, Frame, Host, HostRequest, ObjectContacts, OneShot, Timer};
 use crate::script_math::{fail, number, Color, Outcome};
+use crate::stage::own_id;
 use crate::stage::Stage;
 use axiom_core::{Error, Result};
 use axiom_physics::contacts::{ContactConfig, ContactPhase, ContactTracker};
@@ -266,20 +267,20 @@ pub enum CallArgument {
     Id(u32),
 }
 
-fn argument(argument: &CallArgument) -> Dynamic {
+fn argument(stage: &Stage, argument: &CallArgument) -> Dynamic {
     match argument {
-        CallArgument::Event(event) => Dynamic::from(event_map(event)),
+        CallArgument::Event(event) => Dynamic::from(event_map(stage, event)),
         CallArgument::Value(value) => Dynamic::from(*value),
         CallArgument::Text(text) => Dynamic::from(ImmutableString::from(text.as_str())),
         CallArgument::Flag(on) => Dynamic::from(*on),
-        CallArgument::Id(id) => Dynamic::from(*id as INT),
+        CallArgument::Id(id) => Dynamic::from(stage.id_of(*id)),
         CallArgument::Player(player) => {
             let mut map = Map::new();
             map.insert(
                 "index".into(),
                 Dynamic::from(player.index.map_or(-1, |index| index as INT)),
             );
-            map.insert("id".into(), Dynamic::from(player.node as INT));
+            map.insert("id".into(), Dynamic::from(stage.id_of(player.node)));
             map.insert(
                 "device".into(),
                 Dynamic::from(ImmutableString::from(player.device_name())),
@@ -317,9 +318,9 @@ pub struct EventStatus {
     pub selected: Option<u32>,
 }
 
-fn event_map(event: &crate::events::EventData) -> Map {
+fn event_map(stage: &Stage, event: &crate::events::EventData) -> Map {
     let mut map = Map::new();
-    let id = |node: Option<u32>| Dynamic::from(node.map_or(-1, |node| node as INT));
+    let id = |node: Option<u32>| Dynamic::from(node.map_or(-1, |node| stage.id_of(node)));
     map.insert(
         "kind".into(),
         Dynamic::from(ImmutableString::from(event.kind.name())),
@@ -563,14 +564,52 @@ pub(crate) struct Instance {
     pub destroyed: bool,
     /// Switched off by an error until its object starts again.
     faulted: bool,
+    /// What others know it by: places in the list change.
+    pub serial: u64,
+    /// A script added it; it goes with its object or the scene's restart.
+    pub added: bool,
     authored_fields: Map,
     pub fields: Map,
     pub state: Map,
 }
 
+fn next_serial() -> u64 {
+    static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    LAST.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 impl Instance {
+    /// Where it runs among the others.
+    pub fn rank(&self) -> (i32, u32, usize) {
+        (self.order, self.node, self.slot)
+    }
+
+    /// Whole numbers in the fields that name objects of a new instance get
+    /// the ids of this use of it.
+    pub fn own_references(&mut self, ids: &BTreeMap<INT, INT>) {
+        fn own(value: &mut Dynamic, ids: &BTreeMap<INT, INT>) {
+            if let Ok(id) = value.as_int() {
+                if let Some(id) = ids.get(&id) {
+                    *value = Dynamic::from(*id);
+                }
+            } else if let Some(mut list) = value.write_lock::<rhai::Array>() {
+                list.iter_mut().for_each(|value| own(value, ids));
+            } else if let Some(mut map) = value.write_lock::<Map>() {
+                map.values_mut().for_each(|value| own(value, ids));
+            }
+        }
+        for value in self.fields.values_mut() {
+            own(value, ids);
+        }
+    }
+
     /// As when the scene starts.
     pub fn restart(&mut self) {
+        if self.added && self.destroyed {
+            return;
+        }
+        // What knew it before knew another object.
+        self.serial = next_serial();
         self.awake = false;
         self.active = false;
         self.started = false;
@@ -698,6 +737,8 @@ impl Behaviors {
                 started: false,
                 destroyed: false,
                 faulted: false,
+                serial: next_serial(),
+                added: false,
                 authored_fields: fields.clone(),
                 fields,
                 state: Map::new(),
@@ -787,11 +828,47 @@ impl Behaviors {
 
     /// Wait for the background calls of modules.
     pub(crate) fn settle(&self) {
+        let host = lock(&self.cell);
         #[cfg(feature = "modules")]
-        lock(&self.cell)
-            .jobs
-            .iter()
-            .for_each(crate::modules::Waiting::settle);
+        host.jobs.iter().for_each(crate::modules::Waiting::settle);
+        host.growing.iter().for_each(|build| build.job.settle());
+    }
+
+    pub(crate) fn set_supplier(&self, supplier: Arc<dyn crate::growth::Supplier>) {
+        lock(&self.cell).supplier = Some(supplier);
+    }
+
+    pub(crate) fn set_preparer(&self, preparer: crate::growth::Preparer) {
+        lock(&self.cell).preparer = Some(preparer);
+    }
+
+    /// Objects have their first components again: hosts are told.
+    pub(crate) fn reverted(&self, nodes: &BTreeSet<u32>) {
+        let mut host = lock(&self.cell);
+        for &node in nodes {
+            host.told_restored(node);
+        }
+    }
+
+    pub(crate) fn drain_growth(&self) -> Vec<crate::growth::Growth> {
+        std::mem::take(&mut lock(&self.cell).growth)
+    }
+
+    pub(crate) fn take_rest(&self) -> Vec<crate::growth::Rest> {
+        std::mem::take(&mut lock(&self.cell).rest)
+    }
+
+    pub(crate) fn is_growing(&self) -> bool {
+        !lock(&self.cell).growing.is_empty()
+    }
+
+    /// The scripts and modules of a part go to the running game.
+    pub(crate) fn move_into(self, host: &mut Host) {
+        host.scripts.extend(self.instances);
+        #[cfg(feature = "modules")]
+        for (path, module) in std::mem::take(&mut lock(&self.cell).modules) {
+            host.modules.entry(path).or_insert(module);
+        }
     }
 
     /// Bytes the lists and meshes of the scripts take.
@@ -857,6 +934,12 @@ impl Behaviors {
             memory: host.memory.clone(),
             #[cfg(feature = "modules")]
             modules: std::mem::take(&mut host.modules),
+            supplier: host.supplier.clone(),
+            preparer: host.preparer.clone(),
+            next_node: host.next_node,
+            growing: std::mem::take(&mut host.growing),
+            rest: std::mem::take(&mut host.rest),
+            growth: std::mem::take(&mut host.growth),
             ..Host::default()
         };
         #[cfg(feature = "modules")]
@@ -919,7 +1002,8 @@ impl Behaviors {
         #[cfg(feature = "modules")]
         crate::script_modules::finish_jobs(&self.cell);
         crate::nav_build::finish_builds(&self.cell);
-        let result = run_phases(&self.engine, &self.cell, calls, running);
+        let result = crate::script_growth::finish_builds(&self.engine, &self.cell)
+            .and_then(|()| run_phases(&self.engine, &self.cell, calls, running));
         let mut host = lock(&self.cell);
         std::mem::swap(&mut host.stage, stage);
         std::mem::swap(&mut host.scripts, &mut self.instances);
@@ -965,7 +1049,7 @@ impl Behaviors {
                 let (Some(own), Some(other)) = (stage.owner_of(own), stage.owner_of(other)) else {
                     continue;
                 };
-                let other = INT::from(other);
+                let other = stage.id_of(other);
                 let lists = contacts.entry(own).or_default();
                 match event.phase {
                     ContactPhase::Begin => {
@@ -1016,9 +1100,9 @@ fn run_phases(engine: &Engine, cell: &Cell, events: &[ScriptCall], running: bool
             } else {
                 Vec::new()
             };
-            (host.scripts.len(), delivering)
+            (host.running_order(), delivering)
         };
-        for index in 0..count {
+        for &index in count.iter() {
             let calls = phase_calls(&mut lock(cell), index, phase, events, &delivering);
             for (function, value, other) in calls {
                 // An earlier call may have switched the object off.
@@ -1178,7 +1262,7 @@ fn phase_calls(
                 if script.handlers.contains(&event.function) {
                     calls.push((
                         event.function.clone(),
-                        Some(argument(&event.argument)),
+                        Some(argument(stage, &event.argument)),
                         None,
                     ));
                 }
@@ -1260,7 +1344,7 @@ fn finish_destroyed(engine: &Engine, cell: &Cell) -> Outcome<()> {
         for node in nodes {
             let (root, calls) = {
                 let mut host = lock(cell);
-                let Ok(root) = host.at(INT::from(node)) else {
+                let Ok(root) = host.at(own_id(node)) else {
                     continue;
                 };
                 let gone: BTreeSet<u32> = host
@@ -1467,6 +1551,7 @@ fn bounded(value: &Dynamic, depth: usize, budget: &mut usize) -> std::result::Re
             || value.is::<crate::dynamic_mesh::MeshRef>()
             || module_value(value)
             || value.is::<crate::nav_build::NavBuild>()
+            || value.is::<crate::script_growth::SceneRef>()
             || value.is::<Quat>(),
     )
 }

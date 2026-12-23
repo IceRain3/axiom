@@ -1,5 +1,6 @@
 {
  "the material {} of a mesh: {}": "материал {} у меша: {}",
+    "the model {}: {}": "модель {}: {}",
  "the collider of \"{}\" was not built: {}": "коллайдер объекта «{}» не построен: {}",
  "in the background: {}": "в фоне: {}",
  "+ {}": "+ {t}",

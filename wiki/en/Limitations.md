@@ -6,12 +6,9 @@ What the engine cannot do yet. Look here before planning a game.
 
 | Not possible | What to do now |
 | --- | --- |
-| Create a copy of any object | Make a prefab of it and create that |
-| Create more instances than were prepared | Say the number beforehand: `fn prefabs()`, up to 2000 |
-| Add or remove a component while the game runs | Keep it in the prefab; a script is switched off with `enabled` |
-| Change a mesh, a picture or a sound file | Keep several objects and switch on the one you need |
-| Change every field of every component | What can be changed is in the [reference](https://github.com/IceRain3/axiom/wiki/ctx-Reference) |
-| Load a second scene on top of the first | A prefab with a part of the level |
+| More than 16,384 objects in the game, the stock among them | Destroy what is not needed; cut levels into scenes: `ctx.add_scene` |
+| Add the listener and filters of sound from code | Keep them in the scene |
+| Put the name of a file together of pieces and expect it in a build | Name the file in full somewhere in a script |
 
 Names work as in Unity, but this is not C#: a finished Unity script has to be rewritten.
 

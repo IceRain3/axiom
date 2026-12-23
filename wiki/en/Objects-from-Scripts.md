@@ -40,6 +40,7 @@ fn update(ctx) {
 | Call | What it does |
 | --- | --- |
 | `ctx.instantiate(prefab)` | at the place saved in the prefab |
+| `ctx.instantiate(id)` | a copy of any object |
 | `ctx.instantiate(prefab, point)` | at a `vec3`, or where the object with that id is |
 | `ctx.instantiate(prefab, point, rotation)` | the rotation is `vec3` angles or a `quat` |
 | `ctx.instantiate(prefab, point, rotation, parent)` | and inside another object |
@@ -48,23 +49,93 @@ The new object's `awake` and `on_enable` run right inside `instantiate`, `start`
 
 A prefab is chosen with an `asset("prefab")` field or named by its path: `"Prefabs/Bullet"`.
 
+In place of the prefab there may be the id of any object: you get a copy of it. It has everything that is on it now: children, also those a script put inside, components, scripts with their fields, the material, the speed. The `ctx.state` of scripts begins anew. Without a point the copy stands where the original is.
+
+### An empty object
+
+`ctx.create_object("Name")` creates an object with nothing on it. A point and a parent may follow: `ctx.create_object("Name", point, parent)`.
+
 ### How many can be created
 
-To make creating free, the engine prepares instances when the game starts: 64 of a simple prefab, 32, 16 or 8 of larger ones. A destroyed object goes back to the stock. If you need more, say so:
+Nothing has to be counted beforehand. The engine prepares some instances before the start and the others in the background when the stock runs low. A destroyed object goes back to the stock. A game holds up to 16,384 objects, the stock among them; when they are used up, `instantiate` returns `-1`.
+
+The first instance of a prefab that is named neither in a field, nor in quotes, nor in `fn prefabs()` is read from the disk in that very tick. With a large prefab that is a hitch. A hint prepares instances in the background:
 
 ```rust
-fn prefabs() { #{ "Prefabs/Bullet": 300 } }
-
-fn update(ctx) {
-    if ctx.prefabs_left("Prefabs/Bullet") > 0 {
-        ctx.instantiate("Prefabs/Bullet", ctx.position);
-    }
+fn start(ctx) {
+    ctx.prepare_prefab("Prefabs/Bullet", 300);
 }
 ```
 
-When the stock is empty, `instantiate` returns `-1` and warns in the Console once. 2000 instances of one prefab is the most.
+`fn prefabs() { #{ "Prefabs/Bullet": 300 } }` prepares them before the start. For a build of the game the name has to stand in a script in full somewhere: the file gets into the build by it.
 
-The prefab's name must be known before the start: a field, a text in quotes or `fn prefabs()`. It cannot be put together from pieces while the game runs.
+### A reference to a destroyed object
+
+The id of a destroyed object never becomes that of a new one. Using it gives the error `object … is not in the game: it was destroyed`. `ctx.exists(id)` tells beforehand.
+
+## Components
+
+Every component of the **Add Component** menu is added, changed and removed in the same way:
+
+```rust
+fn start(ctx) {
+    let lamp = ctx.create_object("Lamp", vec3(0, 3, 0));
+    lamp.model = "Sphere";
+    lamp.add_component("Light", #{ intensity: 20.0, range: 8.0 });
+    lamp.set_component("Light", #{ range: 12.0 });
+    print(lamp.component_settings("Light").intensity);
+    lamp.enable_component("Light", false);
+    lamp.remove_component("Light");
+}
+```
+
+| Call | What it does |
+| --- | --- |
+| `add_component(name, #{ fields })` | add it; the fields may be left out |
+| `set_component(name, #{ fields })` | change the fields that are named, the others stay |
+| `component_settings(name)` | all fields as they are now; `()`: there is no such component |
+| `enable_component(name, yes/no)`, `component_enabled(name)` | switch it off and on; it keeps its settings |
+| `remove_component(name)`, `has_component(name)` | remove it; whether it is there |
+
+The name is that of the menu: `"Rigidbody"`, `"Box Collider"`, `"Audio Source"`, `"NavMesh Agent"`, `"Image"`. Spaces and capitals do not matter. A script goes by its path: `"Scripts/Door.rhai"`, and its fields are `ctx.fields`. Fields are named as in the scene file; `print(id.component_settings("Light"))` shows them. Colliders have `size` or `radius`, `height`, `center`, `friction`, `bounciness`, `trigger`, `layers`, `mask`.
+
+A joint or a constant force adds a Rigidbody by itself. Collider and body are one: without the collider the body goes. Not to be added from code: the listener and filters of sound, materials of the parts of a mesh. A component that is switched off does not get into a copy of the object.
+
+A restart of the scene brings everything back as it was at the start.
+
+## Model, material, sound
+
+| Field | What it takes |
+| --- | --- |
+| `id.model` | the file of a model or a simple shape: `"Cube"`, `"Sphere"`, `"Cylinder"`, `"Capsule"`, `"Plane"`, `"Quad"`, `"Circle"` |
+| `id.material` | an `.amat` file or a picture: `"Images/wall.png"` |
+| `id.clip` | a sound file; it is heard from the next `play_sound()` |
+
+`()` brings the object's own back. The file is read in the background, and until then the object looks as before. The material works on a mesh of a script and on a model with bones too. The collider does not change with the model.
+
+## A second scene on top of the first
+
+```rust
+fn start(ctx) {
+    ctx.state.cave = ctx.add_scene("Scenes/Cave", vec3(100, 0, 0), "entered");
+}
+
+fn update(ctx) {
+    let cave = ctx.state.cave;
+    if !cave.ready && cave.error == () { ctx.globals.status = `${cave.progress * 100.0}%`; }
+}
+
+fn entered(ctx, root) {
+    print(root.name + ": " + root.children.len());
+    ctx.after(60.0, "leave");
+}
+
+fn leave(ctx) { ctx.state.cave.unload(); }
+```
+
+All objects of the scene stand under a new one: `root`. It can be moved. The scripts of that scene run, `ctx.globals` is shared. `unload()` takes it away and gives the memory back. One scene can be loaded several times. The main camera and the sky stay those of the first scene. Navigation agents need a new mesh after loading: `ctx.build_nav_mesh()`.
+
+Finished examples: [[Object Examples|Object-Examples]].
 
 ## Destroying and switching off
 

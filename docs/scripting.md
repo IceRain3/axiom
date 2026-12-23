@@ -37,9 +37,11 @@ fn update(ctx) {
 
 ## Prefabs and new objects
 
-`instantiate` never loads anything. `Project::for_play(root)` reads which prefabs the scripts may create (`asset("prefab")` fields, names in quotes such as `"Prefabs/Bullet"` and `fn prefabs() { #{ "Prefabs/Bullet": 300 } }`) and returns a `Playable { project, warnings }` holding switched-off instances of them. Hosts run that project, as the editor, the build and the player do. Their nodes have ids from `POOL_IDS` (1 000 000 000) up and are never saved.
+`Project::for_play(root)` reads which prefabs the scripts name (`asset("prefab")` fields, names in quotes such as `"Prefabs/Bullet"` and `fn prefabs() { #{ "Prefabs/Bullet": 300 } }`) and returns a `Playable { project, warnings }` holding switched-off instances of them: 64 of a small prefab, 32, 16 or 8 of larger ones, or as many as `fn prefabs()` says. Hosts run that project, as the editor, the build and the player do. Their nodes have ids from `POOL_IDS` (1 000 000 000) up and are never saved.
 
-The default is 64 instances of a small prefab, 32, 16 or 8 of larger ones, 2000 at most, fewer when a limit of the engine would be passed (a warning says so). An empty pool makes `instantiate` return `-1` and warn once. A destroyed instance is reset and goes back; its id may be used again.
+More are made while the game runs (`axiom_game::growth`). A `Supplier` (`axiom_project::supply`) pastes instances, a copy of an object or a whole scene into an empty project and starts that as a `Game` of its own with the code that starts every game, usually on a thread of `jobs`; the running game then takes its objects in between two ticks as instances that wait, ids from 2 000 000 000 up. Hosts hear of it by `Game::drain_growth` and may read what they need on the same thread (`Game::set_preparer`). A destroyed instance is reset and goes back. `Stage::id_of` puts the use of an instance above its node in the ids scripts get, so an old id is an error and never another object.
+
+A changed component goes the same way: the supplier makes a game of the object with the change and what it is tied to, and `Stage::graft` moves the components of that kind over; what the object had at the start is kept for a reset.
 
 An inactive object (`ctx.active = false`, or the checkbox in the Inspector) is parked: `World::park` sets its components aside, so no system visits it, and `unpark` brings them back.
 

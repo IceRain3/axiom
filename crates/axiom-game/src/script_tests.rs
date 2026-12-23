@@ -336,7 +336,7 @@ fn prefabs_spawn_awake_live_and_return_to_their_pool() {
         assert!(game.node_world(4).is_none(), "returned");
         steps(&mut game, 8);
         assert!(game.node_world(2).is_none(), "destroyed after 0.1 s");
-        assert_eq!(game.stage.pool("Prefabs/Bullet.aprefab"), Some(2));
+        assert_eq!(game.stage.pool_size("Prefabs/Bullet.aprefab").0, 2);
         assert_eq!(lines(&game), ["destroy"]);
         game.reset().unwrap();
         lines(&game);
@@ -894,6 +894,7 @@ fn lights_cameras_and_sounds_are_changed_by_scripts() {
                 audio: Some(AudioLook {
                     volume: 1.0,
                     pitch: 1.0,
+                    clip: None,
                 }),
                 ..Look::default()
             },

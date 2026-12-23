@@ -29,6 +29,12 @@ enum Material {
     Broken,
 }
 
+enum Model {
+    Loading(Job<Arc<Asset>>),
+    Ready(Look),
+    Broken,
+}
+
 struct Drawn {
     watch: MeshWatch,
     stamp: u64,
@@ -41,6 +47,10 @@ struct Drawn {
 pub struct MeshPainter {
     meshes: HashMap<u64, Drawn>,
     materials: HashMap<String, Material>,
+    /// Assets scripts gave to objects.
+    models: HashMap<String, Model>,
+    /// Uploaded meshes in the material of another, by both handles.
+    dressed: HashMap<(u32, u32), u32>,
     errors: Vec<String>,
     /// What the last mesh is drawn with.
     looks: Vec<Look>,
@@ -48,8 +58,16 @@ pub struct MeshPainter {
 }
 
 fn load(root: &Path, library: &MaterialLibrary, name: &str) -> Result<Loaded> {
+    let picture = [".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tga"];
+    let lower = name.to_ascii_lowercase();
     let material = if is_material_file(name) {
         MaterialFile::load(root, name)?
+    } else if picture.iter().any(|kind| lower.ends_with(kind)) {
+        // A picture alone is a material of it.
+        axiom_assets::surfaces::SurfaceMaterial {
+            albedo: Some(name.to_owned()),
+            ..Default::default()
+        }
     } else {
         let found = library.materials.get(name);
         found
@@ -114,6 +132,88 @@ impl MeshPainter {
             self.looks.push((handle, look.1));
         }
         Ok(&self.looks)
+    }
+
+    /// The look of an object whose asset or material a script replaced;
+    /// `own` until the files are read.
+    pub fn worn(
+        &mut self,
+        renderer: &mut Renderer3d,
+        root: &Path,
+        library: &Arc<MaterialLibrary>,
+        (model, material): (Option<&str>, Option<&str>),
+        own: Look,
+    ) -> Result<Look> {
+        let shown = match model {
+            Some(path) => self.model(renderer, root, path).unwrap_or(own),
+            None => own,
+        };
+        let Some(look) = material.and_then(|name| self.material(renderer, root, library, name))
+        else {
+            return Ok(shown);
+        };
+        let key = (shown.0, look.0);
+        let handle = match self.dressed.get(&key) {
+            Some(handle) => *handle,
+            None => {
+                let handle = renderer.create_dressed_mesh(shown.0, look.0)?;
+                self.dressed.insert(key, handle);
+                handle
+            }
+        };
+        renderer.follow_mesh(handle, shown.0);
+        Ok((handle, look.1))
+    }
+
+    fn model(&mut self, renderer: &mut Renderer3d, root: &Path, path: &str) -> Option<Look> {
+        let job = match self.models.get(path) {
+            Some(Model::Ready(look)) => return Some(*look),
+            Some(Model::Broken) => return None,
+            Some(Model::Loading(job)) => job,
+            None => {
+                let (root, name) = (root.to_owned(), path.to_owned());
+                let job = Job::start(move || {
+                    // A simple shape goes by its name: "Sphere".
+                    let mut shapes = axiom_assets::builtin::Primitive::ALL.into_iter();
+                    if let Some(shape) = shapes.find(|shape| shape.name() == name) {
+                        return shape.asset().map(Arc::new);
+                    }
+                    let mut store = axiom_assets::AssetStore::default();
+                    let id = store.load(&root, Path::new(&name))?;
+                    store.get(id)
+                });
+                self.models.insert(path.to_owned(), Model::Loading(job));
+                return None;
+            }
+        };
+        let ready = job.take()?.and_then(|asset| {
+            let settings = MaterialSettings::from_manifest(&asset.material);
+            let handle = renderer.upload_asset_maps(&asset, [None, None])?;
+            renderer.set_material(handle, settings)?;
+            Ok((handle, settings.tint))
+        });
+        let (model, look) = match ready {
+            Ok(look) => (Model::Ready(look), Some(look)),
+            Err(error) => {
+                self.errors.push(format!("the model {path}: {error}"));
+                (Model::Broken, None)
+            }
+        };
+        self.models.insert(path.to_owned(), model);
+        look
+    }
+
+    /// A mesh of the host is unloaded: nothing shows it any more.
+    pub fn forget(&mut self, renderer: &mut Renderer3d, mesh: u32) -> Result<()> {
+        let mut result = Ok(());
+        self.dressed.retain(|&(shown, look), &mut handle| {
+            let gone = shown == mesh || look == mesh;
+            if gone {
+                result = renderer.remove_mesh_part(handle);
+            }
+            !gone
+        });
+        result
     }
 
     fn upload(&mut self, renderer: &mut Renderer3d, mesh: &MeshRef) -> Result<()> {
@@ -255,6 +355,14 @@ impl MeshPainter {
         for (_, drawn) in self.meshes.drain() {
             drawn.unload(renderer)?;
         }
+        for (_, handle) in self.dressed.drain() {
+            renderer.remove_mesh_part(handle)?;
+        }
+        for (_, model) in self.models.drain() {
+            if let Model::Ready((handle, _)) = model {
+                renderer.unload_asset(handle)?;
+            }
+        }
         for (_, material) in self.materials.drain() {
             if let Material::Ready((handle, _)) = material {
                 renderer.unload_asset(handle)?;
@@ -268,6 +376,10 @@ impl MeshPainter {
         self.materials
             .values()
             .any(|material| matches!(material, Material::Loading(_)))
+            || self
+                .models
+                .values()
+                .any(|model| matches!(model, Model::Loading(_)))
     }
 }
 
@@ -411,6 +523,31 @@ mod tests {
         );
         let [left, right] = draw(&mut painter, &mut renderer, &mesh);
         assert_eq!(left, right);
+        // An asset given by a script, in a material given by a script.
+        let mut look = (0, [1.0; 4]);
+        for wanted in [
+            (Some("Sphere"), Some("Red.amat")),
+            (Some("None.json"), None),
+        ] {
+            loop {
+                let own = (0, [1.0; 4]);
+                look = painter
+                    .worn(&mut renderer, &root, &library, wanted, own)
+                    .unwrap();
+                if !painter.loading() {
+                    break;
+                }
+                assert!(Instant::now() < end);
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            if wanted.1.is_some() {
+                assert!(look.0 != 0 && look.1 == [1.0, 0.0, 0.0, 1.0], "{look:?}");
+                painter.forget(&mut renderer, 0).unwrap();
+            }
+        }
+        assert_eq!(look.0, 0, "a missing model leaves the object as it is");
+        let errors = painter.finish(&mut renderer).unwrap();
+        assert!(errors[0].contains("None.json"), "{errors:?}");
         // Replaced and new meshes leave nothing behind.
         let mut mesh = mesh;
         draw(&mut painter, &mut renderer, &mesh);
@@ -425,8 +562,10 @@ mod tests {
         assert_eq!(renderer.geometry_usage(), used);
         mesh.free();
         painter.finish(&mut renderer).unwrap();
-        assert_eq!(renderer.geometry_usage(), (0, 0, 0));
+        // The red sphere stays for others.
+        assert_eq!(renderer.geometry_usage(), (0, 1, 0));
         painter.unload(&mut renderer).unwrap();
+        assert_eq!(renderer.geometry_usage(), (0, 0, 0));
         std::fs::remove_dir_all(&root).unwrap();
     }
 

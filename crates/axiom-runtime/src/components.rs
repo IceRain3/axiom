@@ -287,6 +287,8 @@ trait Storage: Send + Sync {
     fn take(&mut self, id: u32) -> Option<Box<dyn Storage>>;
     /// Move every value of a column of the same type in.
     fn absorb(&mut self, other: Box<dyn Storage>);
+    /// The same values under other entity ids.
+    fn renamed(self: Box<Self>, id: &dyn Fn(u32) -> u32) -> Box<dyn Storage>;
     fn into_any(self: Box<Self>) -> Box<dyn Any>;
     fn set_json(&mut self, id: u32, value: Value) -> Result<()>;
     fn get_json(&self, id: u32) -> Result<Value>;
@@ -354,6 +356,16 @@ impl<T: Component> Storage for Column<T> {
             Column::remove(self, id);
             self.push(id, value);
         }
+    }
+
+    fn renamed(mut self: Box<Self>, id: &dyn Fn(u32) -> u32) -> Box<dyn Storage> {
+        for known in &mut self.ids {
+            *known = id(*known);
+        }
+        let places = self.ids.iter().enumerate();
+        self.indices = places.map(|(at, id)| (*id, at)).collect();
+        self.changes().note_all();
+        self
     }
 
     fn into_any(self: Box<Self>) -> Box<dyn Any> {
@@ -431,7 +443,45 @@ pub(crate) fn valid_name(name: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
 }
 
+impl ParkedComponents {
+    pub(crate) fn renamed(self, id: &dyn Fn(u32) -> u32) -> Self {
+        let columns = self.0.into_iter();
+        Self(
+            columns
+                .map(|(name, storage)| (name, storage.renamed(id)))
+                .collect(),
+        )
+    }
+}
+
 impl Components {
+    /// Take in the types another world has and this one does not.
+    pub(crate) fn learn(&mut self, other: &Self) -> Result<()> {
+        for (name, entry) in &other.entries {
+            if self.entries.contains_key(name) {
+                continue;
+            }
+            if self.entries.len() >= MAX_COMPONENT_TYPES {
+                return Err(Error("component type limit reached".into()));
+            }
+            let entry = Entry {
+                schema: entry.schema.clone(),
+                storage: entry.storage.empty_box(),
+            };
+            self.entries.insert(name.clone(), entry);
+        }
+        Ok(())
+    }
+
+    /// Move the values of another world in under other entity ids.
+    pub(crate) fn absorb(&mut self, other: Self, id: &dyn Fn(u32) -> u32) {
+        for (name, entry) in other.entries {
+            if let Some(own) = self.entries.get_mut(&name) {
+                own.storage.absorb(entry.storage.renamed(id));
+            }
+        }
+    }
+
     pub(crate) fn park(&mut self, id: u32) -> ParkedComponents {
         ParkedComponents(
             self.entries

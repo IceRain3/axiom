@@ -906,6 +906,24 @@ impl EventRuntime {
         &self.components
     }
 
+    /// Take the event components of other objects in.
+    pub fn absorb(&mut self, other: Self) {
+        for id in other.components.objects() {
+            self.components.copy_object(&other.components, id, id);
+        }
+        self.cameras.extend(other.cameras);
+    }
+
+    /// Take the event components off an object.
+    pub fn split(&mut self, node: u32) -> Self {
+        let out = self.components.rekey(|id| (id == node).then_some(id));
+        self.components.retain(|id| id != node);
+        self.hovered.retain(|id| *id != node);
+        self.selected = self.selected.filter(|id| *id != node);
+        let camera = self.cameras.get(&node).map(|fov| (node, *fov));
+        Self::new(out, camera.into_iter().collect())
+    }
+
     /// Whether events are processed (an Event System with its module).
     pub fn active(&self) -> bool {
         self.components

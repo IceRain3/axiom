@@ -55,6 +55,8 @@ Properties and functions of the **«Any object»** sections belong both to `ctx`
 | `ctx.collider_ready` | R | the collider is already as the mesh is now |
 | `ctx.light_on`, `ctx.light_color`, `ctx.light_intensity`, `ctx.light_range`, `ctx.light_angle` | RW | a light |
 | `ctx.fov`, `ctx.background` | RW | a camera: field of view; background colour, `()` for the sky |
+| `ctx.model`, `ctx.material` | RW | a model and a material in place of its own; `()`: its own |
+| `ctx.clip` | RW | the sound file of the source in place of its own |
 | `ctx.volume`, `ctx.pitch` | RW | an Audio Source: volume 0…1, pitch 0.1…3 |
 
 A request can be a function, `other.play_sound()`, or a property, `ctx.play_sound = true`:
@@ -133,7 +135,12 @@ Functions: `go_to(where)`, `stop()`.
 | `ctx.find_tag("tag")`, `ctx.find_all_tag("tag")` | by tag |
 | `ctx.find_script("Script")`, `ctx.find_all_scripts("Script")` | who has the script |
 | `ctx.exists(id)` | whether it was not destroyed |
-| `ctx.instantiate(prefab, point, rotation, parent)` | the new object's id or `-1` |
+| `ctx.instantiate(prefab or id, point, rotation, parent)` | the new object's id or `-1` |
+| `ctx.create_object("Name", point, parent)` | an empty object |
+| `ctx.prepare_prefab(prefab, count)` | prepare instances in the background |
+| `id.add_component(name, fields)`, `id.set_component(name, fields)`, `id.remove_component(name)` | add, change, remove a component |
+| `id.component_settings(name)`, `id.has_component(name)` | the fields of a component; whether it is there |
+| `id.enable_component(name, yes/no)`, `id.component_enabled(name)` | switch it on and off; whether it is on |
 | `ctx.prefabs_left(prefab)` | how many more can be created |
 | `ctx.broadcast("function", value)` | call it on everyone |
 
@@ -175,6 +182,7 @@ Functions: `ctx.key(name)`, `ctx.key_down(name)`, `ctx.key_up(name)`, `ctx.mouse
 | `ctx.in_background(fast, "function", [values], "ready")` | work in the background; work of `start` has `done`, `result`, `error`, `cancel` |
 | `ctx.create_mesh(#{ vertices, indices, … })` | make a mesh: [[Meshes from Code|Meshes-from-Code]] |
 | `ctx.build_nav_mesh()`, `ctx.build_nav_mesh(centre, size)` | build the navigation mesh again in the background; a function to call may come last; the work has `done`: [[Physics in Scripts|Physics-in-Scripts]] |
+| `ctx.add_scene("Scenes/Cave", point, "function")` | load a scene on top of this one; it has `progress`, `ready`, `root`, `error`, `unload` |
 | `ctx.load_scene("Scenes/Level2")` | go to another scene of the project |
 | `ctx.save("name", value)`, `ctx.load("name", default)` | write to the disk and read |
 | `ctx.has_save("name")`, `ctx.delete_save("name")`, `ctx.delete_all_saves()` | whether it is there; delete |

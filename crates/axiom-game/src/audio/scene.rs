@@ -99,10 +99,24 @@ struct Playing {
     look: [f32; 2],
 }
 
+/// A clip: its path, and once the mixer has it the number it has there with
+/// its length in seconds.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct Track {
+    path: String,
+    ready: Option<(usize, f64)>,
+    asked: bool,
+}
+
+/// Most sounds that wait for clips to be read.
+const MAX_WAITING: usize = 256;
+
 pub struct SceneAudio {
     sources: Vec<SceneSource>,
-    /// Clip lengths in seconds, by mixer clip index.
-    lengths: Vec<f64>,
+    /// The clips sources name by their number.
+    tracks: Vec<Track>,
+    /// Sounds waiting for their clip: source and the volume of a one-shot.
+    waiting: Vec<(usize, Option<f32>)>,
     /// What each voice slot plays; None when silent.
     playing: [Option<Playing>; MAX_VOICES],
     /// How often each source's object had entered the game when it was
@@ -133,12 +147,121 @@ impl SceneAudio {
         Ok(Self {
             seen: vec![None; sources.len()],
             sources,
-            lengths,
+            tracks: lengths
+                .into_iter()
+                .enumerate()
+                .map(|(at, length)| Track {
+                    ready: Some((at, length)),
+                    asked: true,
+                    ..Default::default()
+                })
+                .collect(),
+            waiting: Vec::new(),
             playing: [None; MAX_VOICES],
             epoch: None,
             paused: false,
             listener: SceneListener::default(),
         })
+    }
+
+    /// Name the clips there are, so that others can say they use them.
+    pub fn name_clips(&mut self, paths: &[String]) {
+        for (track, path) in self.tracks.iter_mut().zip(paths) {
+            track.path.clone_from(path);
+        }
+    }
+
+    /// The number of a clip by its path; one that is not there yet is asked
+    /// for (see [`SceneAudio::wanted`]).
+    fn track(&mut self, path: &str) -> usize {
+        let known = self.tracks.iter().position(|track| track.path == path);
+        known.unwrap_or_else(|| {
+            self.tracks.push(Track {
+                path: path.to_owned(),
+                ..Default::default()
+            });
+            self.tracks.len() - 1
+        })
+    }
+
+    /// Take the sources of objects that joined the game in; their clip
+    /// numbers are places in `paths`. Sources of the same objects go.
+    pub fn grow(&mut self, paths: &[String], sources: Vec<SceneSource>) -> Result<()> {
+        let mut sources = sources;
+        for source in &mut sources {
+            Self::source(source, None).validate()?;
+            source.clip = match source.clip {
+                Some(clip) => {
+                    let path = paths.get(clip);
+                    let path =
+                        path.ok_or_else(|| Error("audio source refers to an unknown clip".into()))?;
+                    Some(self.track(path))
+                }
+                None => None,
+            };
+        }
+        self.seen.resize(self.sources.len() + sources.len(), None);
+        self.sources.append(&mut sources);
+        Ok(())
+    }
+
+    /// Let go of the sources of objects. The commands silence them.
+    pub fn part_with(&mut self, gone: impl Fn(u32) -> bool) -> Result<CommandBatch> {
+        let mut batch = CommandBatch::default();
+        let mut next = 0;
+        let moved: Vec<Option<usize>> = self
+            .sources
+            .iter()
+            .map(|source| {
+                (!gone(source.node)).then(|| {
+                    next += 1;
+                    next - 1
+                })
+            })
+            .collect();
+        for (slot, playing) in self.playing.iter_mut().enumerate() {
+            let Some(sound) = playing else {
+                continue;
+            };
+            match moved[sound.source] {
+                Some(source) => sound.source = source,
+                None => {
+                    *playing = None;
+                    batch.push(Command::Stop { slot })?;
+                }
+            }
+        }
+        self.waiting.retain_mut(|(source, _)| match moved[*source] {
+            Some(at) => {
+                *source = at;
+                true
+            }
+            None => false,
+        });
+        let mut at = moved.iter();
+        self.seen.retain(|_| at.next().is_some_and(Option::is_some));
+        self.sources.retain(|source| !gone(source.node));
+        Ok(batch)
+    }
+
+    /// The clips to read, each told once.
+    pub fn wanted(&mut self) -> Vec<String> {
+        let mut paths = Vec::new();
+        for track in &mut self.tracks {
+            if !std::mem::replace(&mut track.asked, true) {
+                paths.push(track.path.clone());
+            }
+        }
+        paths
+    }
+
+    /// The mixer has a clip now, under a number and so many seconds long.
+    pub fn clip_ready(&mut self, path: &str, number: usize, seconds: f64) {
+        for track in &mut self.tracks {
+            if track.path == path && track.ready.is_none() {
+                track.ready = Some((number, seconds));
+            }
+        }
     }
 
     /// The scene's Audio Listener object, listener filters and reverb zones.
@@ -225,6 +348,7 @@ impl SceneAudio {
                 }
             }
             self.seen.fill(None);
+            self.waiting.clear();
         }
         // One-shots that ended are silent in the mixer too.
         for playing in &mut self.playing {
@@ -253,6 +377,12 @@ impl SceneAudio {
                 } else {
                     self.stop(source, false, &mut pending);
                 }
+            }
+        }
+        // Sounds whose clip is there by now.
+        for (source, shot) in std::mem::take(&mut self.waiting) {
+            if self.seen[source].is_some() {
+                self.start(source, game, now, shot, &mut pending);
             }
         }
         for shot in shots {
@@ -337,12 +467,31 @@ impl SceneAudio {
         pending: &mut [Option<Command>; MAX_VOICES],
     ) {
         let source = self.sources[index];
-        let Some(clip) = source.clip else {
+        // The clip a script gave the object goes before its own.
+        let given = game
+            .look(source.node)
+            .and_then(|look| look.audio.as_ref()?.clip.clone());
+        let clip = match given.as_deref() {
+            Some("") => None,
+            Some(path) => Some(self.track(path)),
+            None => source.clip,
+        };
+        let Some(clip) = clip else {
+            return;
+        };
+        let Some((clip, seconds)) = self.tracks[clip].ready else {
+            if shot.is_none() {
+                self.waiting
+                    .retain(|(at, shot)| *at != index || shot.is_some());
+            }
+            if self.waiting.len() < MAX_WAITING {
+                self.waiting.push((index, shot));
+            }
             return;
         };
         let slot = self.slot(index, shot.is_some());
         let look = volume_and_pitch(game, &source);
-        let length = self.lengths[clip] / f64::from(look[1]);
+        let length = seconds / f64::from(look[1]);
         self.playing[slot] = Some(Playing {
             source: index,
             end: if source.looping && shot.is_none() {
@@ -362,6 +511,8 @@ impl SceneAudio {
 
     /// Silence a source (`all`: its one-shots too).
     fn stop(&mut self, source: usize, all: bool, pending: &mut [Option<Command>; MAX_VOICES]) {
+        self.waiting
+            .retain(|(at, shot)| *at != source || (shot.is_some() && !all));
         for (slot, (playing, command)) in self.playing.iter_mut().zip(pending).enumerate() {
             let mine = playing
                 .is_some_and(|playing| playing.source == source && (all || playing.shot.is_none()));
@@ -400,7 +551,7 @@ impl SceneAudio {
 /// The volume and pitch of a source now: a script's or its own.
 fn volume_and_pitch(game: &Game, source: &SceneSource) -> [f32; 2] {
     game.look(source.node)
-        .and_then(|look| look.audio)
+        .and_then(|look| look.audio.as_ref())
         .map_or([source.volume, source.pitch], |audio| {
             [audio.volume, audio.pitch]
         })
@@ -462,6 +613,12 @@ pub struct DeviceSceneAudio {
     output: axiom_audio::output::Output,
     scene: SceneAudio,
     clock: std::time::Instant,
+    root: std::path::PathBuf,
+    /// Clips being read, and read ones the mixer has no room for yet.
+    loading: Vec<(String, crate::jobs::Job<Clip>)>,
+    read: Vec<(String, Clip)>,
+    clips: usize,
+    errors: Vec<String>,
 }
 
 #[cfg(feature = "device-audio")]
@@ -471,18 +628,80 @@ impl DeviceSceneAudio {
         sources: Vec<SceneSource>,
         listener: SceneListener,
     ) -> Result<Self> {
+        let count = clips.len();
         let (mixer, mut scene) = SceneAudio::prepare(clips, sources)?;
         scene.set_listener(listener)?;
         Ok(Self {
             output: axiom_audio::output::Output::open(mixer)?,
             scene,
             clock: std::time::Instant::now(),
+            root: Default::default(),
+            loading: Vec::new(),
+            read: Vec::new(),
+            clips: count,
+            errors: Vec::new(),
         })
+    }
+
+    /// Where the files of clips are that are asked for later, and what the
+    /// clips given at the start are called.
+    pub fn with_files(mut self, root: &std::path::Path, paths: &[String]) -> Self {
+        self.root = root.to_owned();
+        self.scene.name_clips(paths);
+        self
+    }
+
+    /// Take the sources of objects that joined the game in.
+    pub fn grow(&mut self, paths: &[String], sources: Vec<SceneSource>) -> Result<()> {
+        self.scene.grow(paths, sources)
+    }
+
+    pub fn part_with(&mut self, gone: impl Fn(u32) -> bool) -> Result<()> {
+        let batch = self.scene.part_with(gone)?;
+        self.output.try_send_batch(&batch).map(|_| ())
+    }
+
+    /// Clips that could not be read, since the last time.
+    pub fn take_errors(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.errors)
+    }
+
+    fn read_clips(&mut self) -> Result<()> {
+        for path in self.scene.wanted() {
+            let (root, name) = (self.root.clone(), path.clone());
+            let job = crate::jobs::Job::start(move || {
+                Clip::load(&axiom_assets::resolve_file(
+                    &root,
+                    std::path::Path::new(&name),
+                )?)
+            });
+            self.loading.push((path, job));
+        }
+        let mut waiting = Vec::new();
+        for (path, job) in std::mem::take(&mut self.loading) {
+            match job.take() {
+                Some(Ok(clip)) => self.read.push((path, clip)),
+                Some(Err(error)) => self.errors.push(format!("{path}: {error}")),
+                None => waiting.push((path, job)),
+            }
+        }
+        self.loading = waiting;
+        while let Some((path, clip)) = self.read.first() {
+            if self.clips >= axiom_audio::MAX_CLIPS || !self.output.try_add_clip(clip.clone())? {
+                break;
+            }
+            let seconds = f64::from(clip.seconds());
+            self.scene.clip_ready(path, self.clips, seconds);
+            self.clips += 1;
+            self.read.remove(0);
+        }
+        Ok(())
     }
 
     /// Send this frame's commands; a full queue drops the frame's updates
     /// (positions are re-sent next frame; play requests retry).
     pub fn update(&mut self, game: &Game, listener: Listener) -> Result<()> {
+        self.read_clips()?;
         let requests = game.drain_sound_requests();
         let now = self.clock.elapsed().as_secs_f64();
         let shots = game.drain_one_shots();
@@ -703,5 +922,47 @@ mod tests {
         let mut loud = source(1, false, true);
         loud.volume = 4.0;
         assert!(SceneAudio::prepare(vec![clip], vec![loud]).is_err());
+    }
+
+    #[test]
+    fn sources_join_wait_for_their_clip_and_leave() {
+        let game = game();
+        let mut audio = SceneAudio::new(vec![1.0], vec![source(1, true, true)]).unwrap();
+        audio.name_clips(&["a.wav".into()]);
+        let plays = |batch: &CommandBatch| -> Vec<usize> {
+            let commands = batch.as_slice().iter();
+            commands
+                .filter_map(|command| match command {
+                    Command::Play { clip, .. } => Some(*clip),
+                    _ => None,
+                })
+                .collect()
+        };
+        let batch = audio.update(&game, Listener::default(), &[], 0.0).unwrap();
+        assert_eq!(plays(&batch), [0]);
+        // Clip 0 of the new objects is another file, clip 1 the known one.
+        let paths = ["b.wav".to_owned(), "a.wav".to_owned()];
+        let known = SceneSource {
+            clip: Some(1),
+            ..source(2, true, true)
+        };
+        audio
+            .grow(&paths, vec![source(2, true, true), known])
+            .unwrap();
+        assert_eq!(audio.wanted(), ["b.wav"]);
+        assert!(audio.wanted().is_empty(), "asked for once");
+        let batch = audio.update(&game, Listener::default(), &[], 0.1).unwrap();
+        assert_eq!(plays(&batch), [0]);
+        audio.clip_ready("b.wav", 7, 1.0);
+        let batch = audio.update(&game, Listener::default(), &[], 0.2).unwrap();
+        assert_eq!(plays(&batch), [7]);
+        let batch = audio.part_with(|node| node == 2).unwrap();
+        assert_eq!(batch.as_slice().len(), 2, "both are silenced");
+        assert_eq!((audio.sources().len(), audio.playing(0.3)), (1, 1));
+        let wrong = SceneSource {
+            clip: Some(5),
+            ..source(2, true, true)
+        };
+        assert!(audio.grow(&paths, vec![wrong]).is_err());
     }
 }

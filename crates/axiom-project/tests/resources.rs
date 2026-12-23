@@ -18,7 +18,19 @@ fn files_named_in_scripts_are_packed_with_what_they_need() {
     std::fs::write(
         root.join("ground.rhai"),
         r#"fn start(ctx) { ctx.state.look = "Materials/Grass.amat";
+            ctx.model = "Models/tree.json"; ctx.model = "Sounds/step.wav";
             ctx.state.sum = ctx.get_module("Modules/sum.wasm").run("add", [2, 3]); }"#,
+    )
+    .unwrap();
+    std::fs::create_dir_all(root.join("Models")).unwrap();
+    std::fs::create_dir_all(root.join("Sounds")).unwrap();
+    std::fs::write(root.join("Sounds/step.wav"), b"sound").unwrap();
+    for file in ["Models/tree.mesh", "Models/bark.png"] {
+        std::fs::write(root.join(file), b"data").unwrap();
+    }
+    std::fs::write(
+        root.join("Models/tree.json"),
+        r#"{"mesh": "Models/tree.mesh", "texture": "Models/bark.png", "tint": [1, 1, 1, 1]}"#,
     )
     .unwrap();
     // (module (func (export "add") (param i32 i32) (result i32)
@@ -56,6 +68,14 @@ fn files_named_in_scripts_are_packed_with_what_they_need() {
     assert!(files.contains("Materials/Grass.amat"), "{files:?}");
     assert!(files.contains("Materials/grass.png"), "{files:?}");
     assert!(!files.contains("Materials/Unused.amat"), "{files:?}");
+    for file in [
+        "Models/tree.json",
+        "Models/tree.mesh",
+        "Models/bark.png",
+        "Sounds/step.wav",
+    ] {
+        assert!(files.contains(file), "{file}: {files:?}");
+    }
     assert!(files.contains("Modules/sum.wasm"), "{files:?}");
     assert!(files.contains("Modules/sum.wasm.json"), "{files:?}");
 }

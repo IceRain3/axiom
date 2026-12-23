@@ -1401,6 +1401,14 @@ fn wrap(angle: f32) -> f32 {
     (angle + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI
 }
 
+/// Agents, obstacles and links of objects on their way in or out.
+#[derive(Default)]
+pub struct NavPieces {
+    agents: Vec<Agent>,
+    obstacles: Vec<Obstacle>,
+    links: Vec<Link>,
+}
+
 impl NavRuntime {
     pub fn new(components: &NavComponents, solids: &[NavSolid]) -> Self {
         let settings = BakeSettings::for_agents(components.agents.values());
@@ -1515,6 +1523,43 @@ impl NavRuntime {
                 }
             }
         }
+    }
+
+    /// Take the agents, obstacles and links of other objects in. They walk
+    /// on the floors of this scene.
+    pub fn absorb(&mut self, other: Self) {
+        self.agents.extend(other.agents);
+        self.obstacles.extend(other.obstacles);
+        self.links.extend(other.links);
+        self.sort();
+    }
+
+    /// Agents are found by their ids.
+    fn sort(&mut self) {
+        self.agents.sort_by_key(|agent| agent.node);
+        self.next_planned = 0;
+    }
+
+    /// Take out what is on the objects `mine` accepts, without the floors.
+    pub fn split(&mut self, mine: impl Fn(u32) -> bool) -> NavPieces {
+        fn part<T>(list: &mut Vec<T>, mine: impl Fn(&T) -> bool) -> Vec<T> {
+            let (out, kept) = std::mem::take(list).into_iter().partition(mine);
+            *list = kept;
+            out
+        }
+        self.next_planned = 0;
+        NavPieces {
+            agents: part(&mut self.agents, |agent| mine(agent.node)),
+            obstacles: part(&mut self.obstacles, |obstacle| mine(obstacle.node)),
+            links: part(&mut self.links, |link| mine(link.node)),
+        }
+    }
+
+    pub fn put(&mut self, pieces: NavPieces) {
+        self.agents.extend(pieces.agents);
+        self.obstacles.extend(pieces.obstacles);
+        self.links.extend(pieces.links);
+        self.sort();
     }
 
     /// Back to the start (game reset): agents start again at their objects.

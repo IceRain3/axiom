@@ -300,6 +300,92 @@ impl World {
         Ok(())
     }
 
+    /// Move everything of another world in, parked entities as parked ones,
+    /// as if it had been here at `checkpoint` already. Its ids grow by `by`,
+    /// at least [`World::next_place`]; references to entities inside its
+    /// components are the caller's to change before.
+    pub fn adopt(&mut self, other: World, checkpoint: u32, by: u32) -> Result<()> {
+        let count = other.entities.len() + other.parked.len();
+        if self.entities.len() + self.parked.len() + count > crate::MAX_ENTITIES {
+            return Err(Error("entity limit reached".into()));
+        }
+        let last = by
+            .checked_add(other.next_id)
+            .ok_or_else(|| Error("entity IDs exhausted".into()))?;
+        if by < self.next_id {
+            return Err(Error("the ids of the other world are taken".into()));
+        }
+        let snapshot = self
+            .checkpoints
+            .get_mut(&checkpoint)
+            .ok_or_else(|| Error(format!("unknown checkpoint: {checkpoint}")))?;
+        let id = move |id: u32| id + by;
+        self.components.learn(&other.components)?;
+        snapshot.components.learn(&other.components)?;
+        snapshot.components.absorb(other.components.clone(), &id);
+        self.components.absorb(other.components, &id);
+        for mut entity in other.entities {
+            entity.id = id(entity.id);
+            for (entities, indices) in [
+                (&mut self.entities, &mut self.indices),
+                (&mut snapshot.entities, &mut snapshot.indices),
+            ] {
+                indices.insert(entity.id, entities.len());
+                entities.push(entity.clone());
+            }
+        }
+        for (old, parked) in other.parked {
+            let mut entity = parked.entity;
+            entity.id = id(old);
+            let components = parked.components.renamed(&id);
+            let parked = Parked { entity, components };
+            snapshot.parked.insert(id(old), parked.clone());
+            self.parked.insert(id(old), parked);
+        }
+        self.next_id = last;
+        Ok(())
+    }
+
+    /// What to add to the ids of a world [`World::adopt`] takes in next.
+    pub fn next_place(&self) -> u32 {
+        self.next_id
+    }
+
+    /// Forget entities for good, here and at a checkpoint: they do not come
+    /// back with a rollback.
+    pub fn forget(&mut self, checkpoint: u32, ids: &std::collections::HashSet<u32>) {
+        fn keep(
+            entities: &mut Vec<Entity>,
+            indices: &mut HashMap<u32, usize>,
+            ids: &std::collections::HashSet<u32>,
+        ) {
+            entities.retain(|entity| !ids.contains(&entity.id));
+            let places = entities.iter().enumerate();
+            *indices = places.map(|(at, entity)| (entity.id, at)).collect();
+        }
+        for &id in ids {
+            self.components.remove_entity(id);
+            self.parked.remove(&id);
+        }
+        keep(&mut self.entities, &mut self.indices, ids);
+        if let Some(snapshot) = self.checkpoints.get_mut(&checkpoint) {
+            for &id in ids {
+                snapshot.components.remove_entity(id);
+                snapshot.parked.remove(&id);
+            }
+            keep(&mut snapshot.entities, &mut snapshot.indices, ids);
+        }
+    }
+
+    /// Bring every parked entity back; returns them for parking again.
+    pub fn unpark_all(&mut self) -> Result<Vec<u32>> {
+        let parked: Vec<u32> = self.parked.keys().copied().collect();
+        for &id in &parked {
+            self.unpark(id)?;
+        }
+        Ok(parked)
+    }
+
     pub fn drop_checkpoint(&mut self, id: u32) -> Result<()> {
         self.checkpoints
             .remove(&id)
@@ -366,6 +452,46 @@ mod tests {
         assert!(c > b);
         world.drop_checkpoint(checkpoint).unwrap();
         assert!(world.rollback(checkpoint).is_err());
+    }
+
+    #[test]
+    fn another_world_is_taken_in_and_forgotten_again() {
+        let mut world = World::default();
+        world.register_kind("health", ComponentKind::I64).unwrap();
+        let a = world.spawn("a".into(), [0.0; 2], [0.0; 2]).unwrap();
+        world.insert_component(a, "health", 1_i64).unwrap();
+        let checkpoint = world.checkpoint().unwrap();
+        let mut other = World::default();
+        other.register_kind("health", ComponentKind::I64).unwrap();
+        other.register_kind("speed", ComponentKind::F64).unwrap();
+        let live = other.spawn("live".into(), [0.0; 2], [0.0; 2]).unwrap();
+        let pooled = other.spawn("pooled".into(), [0.0; 2], [0.0; 2]).unwrap();
+        other.insert_component(live, "health", 2_i64).unwrap();
+        other.insert_component(pooled, "speed", 3.0_f64).unwrap();
+        other.park(pooled).unwrap();
+        let by = world.next_place();
+        world.adopt(other, checkpoint, by).unwrap();
+        let (live, pooled) = (live + by, pooled + by);
+        assert_eq!(world.get_component(live, "health").unwrap(), json!(2));
+        assert!(world.is_parked(pooled) && world.get(pooled).is_err());
+        world.unpark(pooled).unwrap();
+        assert_eq!(world.get_component(pooled, "speed").unwrap(), json!(3.0));
+        // A rollback has them as they came; a pooled one can go back.
+        world.set_custom(live, "health", json!(9)).unwrap();
+        world.repark(checkpoint, pooled).unwrap();
+        world.despawn(live).unwrap();
+        world.rollback(checkpoint).unwrap();
+        assert_eq!(world.get_component(live, "health").unwrap(), json!(2));
+        assert!(world.is_parked(pooled));
+        let next = world.spawn("b".into(), [0.0; 2], [0.0; 2]).unwrap();
+        assert!(next > pooled);
+        world.forget(checkpoint, &[live, pooled].into());
+        assert!(world.get(live).is_err() && !world.is_parked(pooled));
+        world.rollback(checkpoint).unwrap();
+        assert!(world.get(live).is_err() && !world.is_parked(pooled));
+        assert_eq!(world.get_component(a, "health").unwrap(), json!(1));
+        let late = World::default();
+        assert!(world.adopt(late, checkpoint, 0).is_err(), "taken ids");
     }
 
     #[test]

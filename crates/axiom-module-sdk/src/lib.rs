@@ -56,6 +56,23 @@ mod host {
         pub fn object_set_vector(id: i64, name: *const u8, len: i32, x: f32, y: f32, z: f32);
         pub fn object_set_mesh(id: i64, name: *const u8, len: i32, mesh: i32);
         pub fn object_find(name: *const u8, len: i32) -> i64;
+        pub fn object_set_text(id: i64, name: *const u8, len: i32, text: *const u8, size: i32);
+        pub fn object_spawn(path: *const u8, len: i32, x: f32, y: f32, z: f32) -> i64;
+        pub fn object_copy(id: i64, x: f32, y: f32, z: f32) -> i64;
+        pub fn object_destroy(id: i64);
+        pub fn object_component(id: i64, name: *const u8, len: i32, json: *const u8, size: i32);
+        pub fn object_component_enable(id: i64, name: *const u8, len: i32, on: i32);
+        pub fn object_component_read(
+            id: i64,
+            name: *const u8,
+            len: i32,
+            to: *mut u8,
+            room: i32,
+        ) -> i32;
+        pub fn object_create(name: *const u8, len: i32, x: f32, y: f32, z: f32) -> i64;
+        pub fn scene_add(path: *const u8, len: i32, x: f32, y: f32, z: f32);
+        pub fn scene_progress(path: *const u8, len: i32) -> f64;
+        pub fn scene_unload(path: *const u8, len: i32);
     }
 }
 
@@ -86,6 +103,17 @@ mod host {
         object_set_vector(i64, *const u8, i32, f32, f32, f32);
         object_set_mesh(i64, *const u8, i32, i32);
         object_find(*const u8, i32) -> i64;
+        object_set_text(i64, *const u8, i32, *const u8, i32);
+        object_spawn(*const u8, i32, f32, f32, f32) -> i64;
+        object_copy(i64, f32, f32, f32) -> i64;
+        object_destroy(i64);
+        object_component(i64, *const u8, i32, *const u8, i32);
+        object_component_enable(i64, *const u8, i32, i32);
+        object_component_read(i64, *const u8, i32, *mut u8, i32) -> i32;
+        object_create(*const u8, i32, f32, f32, f32) -> i64;
+        scene_add(*const u8, i32, f32, f32, f32);
+        scene_progress(*const u8, i32) -> f64;
+        scene_unload(*const u8, i32);
     }
 }
 
@@ -328,6 +356,125 @@ impl Object {
         let mesh = mesh.map_or(-1, |mesh| mesh.0);
         // SAFETY: the host reads the name.
         unsafe { host::object_set_mesh(self.0, name.as_ptr(), name.len() as i32, mesh) }
+    }
+
+    /// A text: `"model"`, `"material"`, `"name"`; None is the object's own.
+    pub fn set_text(self, name: &str, text: Option<&str>) {
+        let (at, size) = optional(text);
+        // SAFETY: the host reads the name and the text.
+        unsafe { host::object_set_text(self.0, name.as_ptr(), name.len() as i32, at, size) }
+    }
+
+    /// An instance of a prefab: `"Prefabs/Shot"`. None: the game is full.
+    pub fn spawn(prefab: &str, [x, y, z]: [f32; 3]) -> Option<Self> {
+        // SAFETY: the host reads the path.
+        let id = unsafe { host::object_spawn(prefab.as_ptr(), prefab.len() as i32, x, y, z) };
+        (id >= 0).then_some(Self(id))
+    }
+
+    /// An object with nothing on it. None: the game is full.
+    pub fn create(name: &str, [x, y, z]: [f32; 3]) -> Option<Self> {
+        // SAFETY: the host reads the name.
+        let id = unsafe { host::object_create(name.as_ptr(), name.len() as i32, x, y, z) };
+        (id >= 0).then_some(Self(id))
+    }
+
+    /// A copy of the object as it is now.
+    pub fn copy(self, [x, y, z]: [f32; 3]) -> Option<Self> {
+        // SAFETY: only numbers.
+        let id = unsafe { host::object_copy(self.0, x, y, z) };
+        (id >= 0).then_some(Self(id))
+    }
+
+    /// It leaves the game when the scripts of this step are done.
+    pub fn destroy(self) {
+        // SAFETY: only a number.
+        unsafe { host::object_destroy(self.0) }
+    }
+
+    /// Give it a component, or change the settings named in `json` (an
+    /// object, `"{}"` for none) of the one it has.
+    pub fn set_component(self, name: &str, json: &str) {
+        let (at, size) = optional(Some(json));
+        // SAFETY: the host reads the name and the settings.
+        unsafe { host::object_component(self.0, name.as_ptr(), name.len() as i32, at, size) }
+    }
+
+    /// Switch a component on or off; it keeps its settings.
+    pub fn enable_component(self, name: &str, on: bool) {
+        // SAFETY: the host reads the name.
+        unsafe {
+            host::object_component_enable(self.0, name.as_ptr(), name.len() as i32, on.into())
+        }
+    }
+
+    /// The settings of a component as JSON, None when it has no such one.
+    pub fn component(self, name: &str) -> Option<String> {
+        let mut json = vec![0; 1024];
+        loop {
+            let room = json.len() as i32;
+            // SAFETY: the host writes at most `room` bytes.
+            let length = unsafe {
+                let (at, len) = (name.as_ptr(), name.len() as i32);
+                host::object_component_read(self.0, at, len, json.as_mut_ptr(), room)
+            };
+            let length = usize::try_from(length).ok()?;
+            if length <= json.len() {
+                json.truncate(length);
+                return String::from_utf8(json).ok();
+            }
+            json.resize(length, 0);
+        }
+    }
+
+    pub fn remove_component(self, name: &str) {
+        let (at, size) = optional(None);
+        // SAFETY: the host reads the name.
+        unsafe { host::object_component(self.0, name.as_ptr(), name.len() as i32, at, size) }
+    }
+}
+
+fn optional(text: Option<&str>) -> (*const u8, i32) {
+    text.map_or((core::ptr::null(), -1), |text| {
+        (text.as_ptr(), text.len() as i32)
+    })
+}
+
+/// Another scene in the running one, by its path: `Scene("Scenes/Cave")`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Scene<'a>(pub &'a str);
+
+/// How far a scene is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Loading {
+    /// 0 to 1.
+    Loads(f64),
+    /// It is there, under this object.
+    Ready(Object),
+    /// It failed (the console says why) or was not asked for.
+    None,
+}
+
+impl Scene<'_> {
+    /// Load it in the background and put it into the game at a place.
+    pub fn add(self, [x, y, z]: [f32; 3]) {
+        // SAFETY: the host reads the path.
+        unsafe { host::scene_add(self.0.as_ptr(), self.0.len() as i32, x, y, z) }
+    }
+
+    pub fn progress(self) -> Loading {
+        // SAFETY: the host reads the path.
+        let at = unsafe { host::scene_progress(self.0.as_ptr(), self.0.len() as i32) };
+        match at {
+            at if at < 0.0 => Loading::None,
+            at if at < 1.0 => Loading::Loads(at),
+            at => Loading::Ready(Object(at as i64 - 1)),
+        }
+    }
+
+    pub fn unload(self) {
+        // SAFETY: the host reads the path.
+        unsafe { host::scene_unload(self.0.as_ptr(), self.0.len() as i32) }
     }
 }
 

@@ -187,6 +187,12 @@ impl Project {
         Ok((clips, self.scene_audio_sources()))
     }
 
+    /// The paths of the clips and the sources that name them.
+    pub fn scene_sounds(&self) -> (Vec<String>, Vec<axiom_game::audio::SceneSource>) {
+        let clips = self.audio.clips().into_iter().map(str::to_owned).collect();
+        (clips, self.scene_audio_sources())
+    }
+
     /// The scene's sources; clip indices follow [`AudioSources::clips`].
     pub fn scene_audio_sources(&self) -> Vec<axiom_game::audio::SceneSource> {
         let paths = self.audio.clips();

@@ -940,6 +940,23 @@ impl WidgetRuntime {
         };
     }
 
+    /// Forget the objects `gone` accepts.
+    pub fn forget(&mut self, gone: impl Fn(u32) -> bool) {
+        self.toggles.retain(|id, _| !gone(*id));
+        self.sliders.retain(|id, _| !gone(*id));
+        self.scrollbars.retain(|id, _| !gone(*id));
+        self.scrolls.retain(|id, _| !gone(*id));
+        self.dropdowns.retain(|id, _| !gone(*id));
+        self.inputs.retain(|id, _| !gone(*id));
+        self.texts.retain(|id, _| !gone(*id));
+        self.hovered.retain(|id| !gone(*id));
+        self.pressed.retain(|id| !gone(*id));
+        self.scroll_drags.retain(|id| !gone(*id));
+        self.scroll_velocity.retain(|id, _| !gone(*id));
+        self.open_dropdown = self.open_dropdown.filter(|id| !gone(*id));
+        self.focused = self.focused.filter(|id| !gone(*id));
+    }
+
     /// Authored values again for the objects `filter` accepts.
     pub fn restart_where(&mut self, components: &UiComponents, filter: impl Fn(u32) -> bool) {
         let fresh = Self::new(components);

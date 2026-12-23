@@ -3,7 +3,7 @@ use axiom_core::{Error, Result};
 use axiom_render::scene3d::Camera3d;
 use axiom_scene::Scene;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 /// What a camera draws behind the scene (Unity's Clear Flags).
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -88,7 +88,7 @@ impl CameraRig {
         Ok(camera)
     }
 
-    pub(crate) fn validate(&self, scene: &Scene, empty_nodes: &BTreeSet<u32>) -> Result<()> {
+    pub(crate) fn validate(&self, scene: &Scene) -> Result<()> {
         if self
             .main
             .is_some_and(|id| !self.components.contains_key(&id))
@@ -97,9 +97,6 @@ impl CameraRig {
         }
         for (&id, settings) in &self.components {
             settings.validate()?;
-            if !empty_nodes.contains(&id) {
-                return Err(Error("camera must be a non-mesh scene node".into()));
-            }
             self.resolve(scene, id)?;
         }
         Ok(())

@@ -184,9 +184,14 @@ impl Project {
                             format!("{text}.aprefab"),
                             format!("{text}.ascene"),
                         ] {
-                            // Materials are for parts of meshes made in code.
-                            let kinds = [".aprefab", ".ascene", ".amat", ".wasm"];
-                            if kinds.iter().any(|kind| name.ends_with(kind)) {
+                            // Models, materials, pictures and sounds are
+                            // given to objects by scripts.
+                            let kinds = [
+                                ".aprefab", ".ascene", ".amat", ".wasm", ".json", ".png", ".jpg",
+                                ".jpeg", ".webp", ".bmp", ".tga", ".wav", ".ogg", ".mp3", ".flac",
+                            ];
+                            let lower = name.to_ascii_lowercase();
+                            if kinds.iter().any(|kind| lower.ends_with(kind)) {
                                 open.push((name, None));
                             }
                         }
@@ -218,6 +223,20 @@ impl Project {
                     let mut named = Vec::new();
                     strings(&value, &mut named);
                     open.extend(named.into_iter().map(|path| (path.to_owned(), None)));
+                }
+                // A model goes with its mesh and pictures.
+                Some("json") => {
+                    let manifest = axiom_assets::resolve_file(root, Path::new(&path))
+                        .ok()
+                        .and_then(|file| std::fs::read(file).ok())
+                        .and_then(|text| {
+                            serde_json::from_slice::<axiom_assets::Manifest>(&text).ok()
+                        });
+                    if let Some(manifest) = manifest {
+                        open.push((manifest.mesh, None));
+                        open.push((manifest.texture, None));
+                        open.extend(manifest.normal_map.map(|map| (map.texture, None)));
+                    }
                 }
                 // A game module goes with its settings.
                 Some("wasm") => open.push((format!("{path}.json"), None)),

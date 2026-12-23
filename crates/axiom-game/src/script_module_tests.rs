@@ -372,7 +372,7 @@ fn long_calls_do_not_hold_up_colliders() {
     let mut game = play(
         r#"fn start(ctx) {
             for at in 0..6 { tools(ctx).start("forever", []); }
-            ctx.collider_mesh = ctx.create_mesh(#{ vertices: [0.0, 0, 0, 0, 0, 1, 1, 0, 0] });
+            ctx.collider_mesh = ctx.create_mesh(#{ vertices: [0.0, 0, 0, 0, 0, 1, 1, 0, 0], indices: [0, 1, 2] });
         }
         fn update(ctx) { ctx.state.ready = ctx.collider_ready; }"#,
         settings,

@@ -379,6 +379,25 @@ impl PlayerRuntime {
         }
     }
 
+    /// Take the Player Inputs of other objects in.
+    pub fn absorb(&mut self, other: &PlayerComponents) {
+        for id in other.objects() {
+            self.components.copy_object(other, id, id);
+            if other.players.contains_key(&id) && self.player(id).is_none() {
+                self.players.push(PlayerView {
+                    node: id,
+                    index: None,
+                    device: None,
+                });
+            }
+        }
+    }
+
+    pub fn retain(&mut self, keep: impl Fn(u32) -> bool) {
+        self.components.retain(&keep);
+        self.players.retain(|player| keep(player.node));
+    }
+
     pub fn components(&self) -> &PlayerComponents {
         &self.components
     }

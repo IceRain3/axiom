@@ -610,6 +610,199 @@ fn the_mesh_examples_do_what_they_say() {
     }
 }
 
+/// Waves of enemies, things of parts, a world of scenes and a level editor
+/// do what the page says, all through the same means of scripts.
+#[test]
+fn the_object_examples_do_what_they_say() {
+    use serde_json::{json, Value};
+    let pages: BTreeMap<String, String> = pages().into_iter().collect();
+    let input = ProjectSettings::default().compile_input().unwrap();
+    for page in ["Примеры-объектов", "Object-Examples"] {
+        let root =
+            std::env::temp_dir().join(format!("axiom-objects-{}-{page}", std::process::id()));
+        prefabs(&root).unwrap();
+        let sources = examples(page, &pages[page]);
+        assert_eq!(sources.len(), 4);
+        for example in &sources {
+            std::fs::write(root.join(&example.path), &example.source).unwrap();
+        }
+        let node = |id: u32, name: &str| Node {
+            id,
+            name: name.into(),
+            parent: None,
+            transform: Transform::default(),
+            asset: None,
+        };
+        let project = |nodes: Vec<Node>| {
+            let ids: Vec<u32> = nodes.iter().map(|node| node.id).collect();
+            let scene = Scene::new(Document { version: 1, nodes }).unwrap();
+            let mut project = Project::from_scene(&root, &scene, None, None).unwrap();
+            project.empty_nodes.extend(ids);
+            project
+        };
+        // The script on "It" and a helper that tells what comes of it.
+        let play = |script: &str, field: Option<(&str, Value)>, helper: &str, seconds: usize| {
+            std::fs::write(root.join("Helper.rhai"), helper).unwrap();
+            let mut project = project(vec![node(1, "It"), node(2, "Helper"), node(3, "Player")])
+                .stage_script(1, Some(script.into()))
+                .and_then(|project| project.stage_script(2, Some("Helper.rhai".into())))
+                .unwrap();
+            if let Some((name, value)) = field {
+                let fields = &mut project.scripts.get_mut(&1).unwrap()[0].fields;
+                fields.insert(name.into(), value);
+            }
+            let playable = project.for_play(&root).unwrap();
+            let mut game = playable.project.start_project_game(&root, &input).unwrap();
+            game.set_wait_for_background(true);
+            let mut saves = BTreeMap::new();
+            for _ in 0..seconds * 60 {
+                game.advance(axiom_game::FIXED_DT)
+                    .unwrap_or_else(|error| panic!("{page} {script}: {error}"));
+                saves.extend(game.game().take_changed_saves().unwrap_or_default());
+            }
+            saves
+        };
+
+        let seen = play(
+            "Waves.rhai",
+            Some(("enemy", json!("Prefabs/Bullet.aprefab"))),
+            r#"fn start(ctx) { ctx.state.most = 0; ctx.state.counts = []; }
+            fn update(ctx) {
+                let all = ctx.find_all("Bullet");
+                if all.len() > 0 && ctx.state.most == 0 {
+                    ctx.state.most = all.len();
+                    ctx.state.counts.push(all.len());
+                    ctx.save("counts", ctx.state.counts);
+                    if ctx.find("Boss") != -1 { ctx.save("boss", ctx.find("Boss").light_intensity == 10.0); }
+                    ctx.after(0.3, "kill");
+                }
+            }
+            fn kill(ctx) {
+                for id in ctx.find_all("Bullet") { id.destroy(); }
+                if ctx.find("Boss") != -1 { ctx.find("Boss").destroy(); }
+                ctx.after(0.1, "again");
+            }
+            fn again(ctx) { ctx.state.most = 0; }"#,
+            9,
+        );
+        // The third has a boss among its eleven.
+        assert_eq!(
+            seen["counts"].as_array().unwrap()[..3],
+            [5, 8, 10],
+            "{page}"
+        );
+        assert_eq!(seen["boss"], true, "{page}");
+
+        let seen = play(
+            "Assembly.rhai",
+            None,
+            r#"fn start(ctx) {
+                let it = ctx.find("It");
+                it.send("on_build", [#{ part: "frame", at: vec3(0, 0, 0) }, #{ part: "wheel", at: vec3(1, 0, 1) },
+                    #{ part: "wheel", at: vec3(-1, 0, 1) }, #{ part: "lamp", at: vec3(0, 0.4, 0) }]);
+                ctx.after(0.2, "light");
+                ctx.after(0.4, "twice");
+                ctx.after(0.6, "look");
+            }
+            fn light(ctx) { ctx.find("It").send("on_light", false); }
+            fn twice(ctx) { ctx.find("It").send("on_copy", vec3(30, 0, 0)); }
+            fn look(ctx) {
+                let all = ctx.find_all("Assembly");
+                ctx.save("all", all.len());
+                ctx.save("parts", all.map(|id| id.children.len()));
+                ctx.save("mass", all.map(|id| id.mass));
+                ctx.save("falls", all[0].y < -0.5 && all[1].y < -0.05);
+                ctx.save("models", all[1].children.map(|id| id.model));
+                let lamp = all[0].child("lamp");
+                ctx.save("lamp", lamp.has_component("Light") && !lamp.component_enabled("Light"));
+            }"#,
+            1,
+        );
+        assert_eq!(seen["all"], 2, "{page}: {seen:?}");
+        assert_eq!(seen["parts"], json!([4, 4]));
+        assert_eq!(seen["mass"], json!([6.2, 6.2]));
+        assert_eq!(
+            seen["models"],
+            json!(["Cube", "Cylinder", "Cylinder", "Sphere"])
+        );
+        assert_eq!(
+            (&seen["falls"], &seen["lamp"]),
+            (&json!(true), &json!(true))
+        );
+
+        std::fs::create_dir_all(root.join("Scenes")).unwrap();
+        for x in -1..=6 {
+            for z in -1..=1 {
+                project(vec![node(1, "House")])
+                    .save_new(
+                        &root.join(format!("Scenes/World_{x}_{z}.ascene")),
+                        &BTreeMap::new(),
+                    )
+                    .unwrap();
+            }
+        }
+        let seen = play(
+            "World.rhai",
+            Some(("player", json!({"id": 3}))),
+            r#"fn start(ctx) { ctx.state.most = 0; ctx.state.at = []; }
+            fn update(ctx) {
+                let player = ctx.find("Player");
+                player.x = min(100.0, max(0.0, (ctx.time - 1.0) * 25.0));
+                let houses = ctx.find_all("House");
+                if houses.len() > ctx.state.most { ctx.state.most = houses.len(); ctx.save("most", houses.len()); }
+                if ctx.frame == 50 { ctx.save("first", houses.len()); }
+                if ctx.frame == 350 {
+                    ctx.save("last", houses.len());
+                    let low = 1000.0;
+                    for id in houses { low = min(low, id.x); }
+                    ctx.save("low", low);
+                }
+            }"#,
+            6,
+        );
+        assert_eq!(seen["first"], 9, "{page}: {seen:?}");
+        // Those just left behind stay for a while.
+        assert_eq!((&seen["last"], &seen["low"]), (&json!(12), &json!(60.0)));
+        assert!(seen["most"].as_i64().unwrap() <= 15, "{seen:?}");
+
+        let seen = play(
+            "Editor.rhai",
+            None,
+            r#"fn start(ctx) { ctx.after(0.1, "one"); ctx.after(0.3, "two"); ctx.after(0.5, "three"); ctx.after(0.7, "look"); }
+            fn one(ctx) {
+                let it = ctx.find("It");
+                it.send("on_place", #{ model: "Cube", at: vec3(1.2, 0.1, 2.9) });
+                it.send("on_place", #{ model: "Sphere", at: vec3(5, 0, 0) });
+            }
+            fn two(ctx) {
+                let it = ctx.find("It");
+                let cube = ctx.find("Cube");
+                it.send("on_change", #{ id: cube, component: "Light", settings: #{ intensity: 6.0 } });
+                it.send("on_change", #{ id: cube, component: "Box Collider", settings: #{ bounciness: 0.5 } });
+                it.send("on_remove", ctx.find("Sphere"));
+                ctx.after(0.1, "save");
+            }
+            fn save(ctx) { ctx.find("It").send("on_save", 0); }
+            fn three(ctx) { let cube = ctx.find("Cube"); cube.x = 77.0; ctx.find("It").send("on_load", 0); }
+            fn look(ctx) {
+                let all = ctx.find_all_tag("placed");
+                ctx.save("placed", all.len());
+                ctx.save("at", [all[0].x, all[0].y, all[0].z]);
+                ctx.save("light", all[0].light_intensity);
+                ctx.save("bounce", all[0].component_settings("Box Collider").bounciness);
+            }"#,
+            1,
+        );
+        assert_eq!(seen["placed"], 1, "{page}: {seen:?}");
+        assert_eq!(seen["at"], json!([1.0, 0.0, 3.0]));
+        assert_eq!(
+            (&seen["light"], &seen["bounce"]),
+            (&json!(6.0), &json!(0.5))
+        );
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+}
+
 /// Every name a script can use is on the reference page of each language.
 #[test]
 fn the_reference_lists_everything_scripts_can_use() {
@@ -633,6 +826,7 @@ fn the_reference_lists_everything_scripts_can_use() {
         "script_mesh.rs",
         "script_modules.rs",
         "nav_build.rs",
+        "script_growth.rs",
     ]
     .map(read);
     for text in &sources {

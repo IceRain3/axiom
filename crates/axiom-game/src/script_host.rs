@@ -122,6 +122,39 @@ pub(crate) struct Host {
     pub nav_calls: Vec<(crate::nav_build::NavBuild, usize, String)>,
     #[cfg(feature = "modules")]
     pub jobs: Vec<crate::modules::Waiting>,
+    /// Who builds more objects, what is being built, and what of the built
+    /// others still have to take in.
+    pub supplier: Option<Arc<dyn crate::growth::Supplier>>,
+    pub preparer: Option<crate::growth::Preparer>,
+    pub growing: Vec<crate::growth::Growing>,
+    /// The first id for the objects of the next build.
+    pub next_node: u32,
+    /// Pools nothing more can be built for, once told about.
+    pub barren: std::collections::BTreeSet<String>,
+    pub rest: Vec<crate::growth::Rest>,
+    pub growth: Vec<crate::growth::Growth>,
+    /// Scenes on their way in and in the game.
+    pub scenes: Vec<crate::script_growth::SceneRef>,
+    /// Indices of the scripts in the order they run, for as many as there
+    /// were when it was worked out.
+    pub order: Arc<Vec<usize>>,
+}
+
+/// A file of the project as scripts name it; `()` is the object's own.
+fn file(key: &str, value: &Dynamic) -> Outcome<Option<Arc<str>>> {
+    if value.is_unit() {
+        return Ok(None);
+    }
+    let Ok(path) = value.clone().into_immutable_string() else {
+        return fail(format!("{key} must be the path of a file, or ()"));
+    };
+    let inside = std::path::Path::new(path.as_str())
+        .components()
+        .all(|part| matches!(part, std::path::Component::Normal(_)));
+    if path.len() > 256 || !inside || path.contains(['\\', ':', '\0']) {
+        return fail(format!("{key} must be the path of a file in the project"));
+    }
+    Ok(Some(Arc::from(path.as_str())))
 }
 
 /// Properties of any object: `ctx.x` is the script's own, `other.x` that
@@ -169,6 +202,8 @@ pub const OBJECT_KEYS: &[&str] = &[
     "visible",
     "color",
     "mesh",
+    "model",
+    "material",
     "collider_mesh",
     "collider_ready",
     "light_on",
@@ -180,6 +215,7 @@ pub const OBJECT_KEYS: &[&str] = &[
     "background",
     "volume",
     "pitch",
+    "clip",
     "text",
     "value",
     "destination",
@@ -281,8 +317,8 @@ fn rgb(value: [f32; 3]) -> Dynamic {
     Dynamic::from(Color([value[0], value[1], value[2], 1.0]))
 }
 
-fn id(node: Option<u32>) -> Dynamic {
-    Dynamic::from(node.map_or(-1, INT::from))
+fn id(stage: &Stage, node: Option<u32>) -> Dynamic {
+    Dynamic::from(node.map_or(-1, |node| stage.id_of(node)))
 }
 
 fn heading(matrix: Mat4) -> f32 {
@@ -361,8 +397,8 @@ fn told<T>(result: axiom_core::Result<T>) -> Outcome<T> {
 impl Host {
     /// The object an id names: in the game, or switched off.
     pub fn at(&self, node: INT) -> Outcome<usize> {
-        let index = u32::try_from(node)
-            .ok()
+        let known = self.stage.node_of(node);
+        let index = known
             .and_then(|node| self.stage.index.get(&node).copied())
             .filter(|&index| !self.stage.destroyed(index));
         match index {
@@ -370,7 +406,10 @@ impl Host {
             None if node < 0 => fail(format!(
                 "there is no such object (its id is {node}: find and instantiate return -1 for none)"
             )),
-            None => fail(format!("object {node} is not in the game")),
+            None => fail(format!(
+                "object {} is not in the game: it was destroyed (ctx.exists(id) tells)",
+                node as u32
+            )),
         }
     }
 
@@ -501,6 +540,7 @@ impl Host {
         let object = &stage.objects[index];
         let node = object.node;
         let position = || stage.world_of(index).w_axis.truncate();
+        let id = |node: Option<u32>| id(stage, node);
         let maybe = |value: Option<Dynamic>| value.unwrap_or(Dynamic::UNIT);
         let body = || stage.body(index);
         let of_body = |read: fn(&Body3d) -> Dynamic| maybe(body().map(read));
@@ -585,6 +625,19 @@ impl Host {
             }),
             "visible" => Dynamic::from(!look.is_some_and(|look| look.hidden)),
             "mesh" => maybe(stage.runtime_meshes.get(&node).cloned().map(Dynamic::from)),
+            "model" => maybe(
+                look.and_then(|look| look.model.clone())
+                    .or_else(|| stage.objects[index].asset.as_deref().map(Arc::from))
+                    .map(|path| Dynamic::from(ImmutableString::from(&*path))),
+            ),
+            "material" => maybe(
+                look.and_then(|look| look.material.clone())
+                    .map(|path| Dynamic::from(ImmutableString::from(&*path))),
+            ),
+            "clip" => maybe(
+                look.and_then(|look| look.audio.as_ref()?.clip.clone())
+                    .map(|path| Dynamic::from(ImmutableString::from(&*path))),
+            ),
             "collider_mesh" => maybe(
                 stage
                     .mesh_colliders
@@ -613,11 +666,11 @@ impl Host {
             ),
             "background" => maybe(look.and_then(|look| look.camera?.background).map(rgb)),
             "volume" => maybe(
-                look.and_then(|look| look.audio)
+                look.and_then(|look| look.audio.as_ref())
                     .map(|audio| Dynamic::from(audio.volume)),
             ),
             "pitch" => maybe(
-                look.and_then(|look| look.audio)
+                look.and_then(|look| look.audio.as_ref())
                     .map(|audio| Dynamic::from(audio.pitch)),
             ),
             "text" => maybe(
@@ -1021,6 +1074,22 @@ impl Host {
                     audio.pitch = want_number(key, value)?.clamp(0.1, 3.0);
                 }
             }
+            "model" | "material" => {
+                let path = file(key, value)?;
+                let look = self.stage.looks.entry(node).or_default();
+                *match key {
+                    "model" => &mut look.model,
+                    _ => &mut look.material,
+                } = path;
+            }
+            "clip" => {
+                let path = file(key, value)?;
+                let looks = &mut self.stage.looks;
+                let Some(audio) = looks.get_mut(&node).and_then(|look| look.audio.as_mut()) else {
+                    return fail(format!("{key}: the object has no Audio Source"));
+                };
+                audio.clip = path;
+            }
             "text" | "value" => self.set_widget(node, key, value)?,
             "destination" => {
                 let point = if value.is_unit() {
@@ -1252,7 +1321,7 @@ impl Host {
 
     /// Scripts of objects that left get `on_disable`, those that entered
     /// `awake` (the first time) and `on_enable`.
-    fn switched(&mut self, entered: &[usize], left: &[usize]) -> Vec<(usize, &'static str)> {
+    pub fn switched(&mut self, entered: &[usize], left: &[usize]) -> Vec<(usize, &'static str)> {
         let nodes =
             |objects: &[usize]| -> Vec<u32> { objects.iter().map(|&at| self.node(at)).collect() };
         let (entered, left) = (nodes(entered), nodes(left));
@@ -1285,62 +1354,6 @@ impl Host {
             }
         }
         calls
-    }
-
-    /// Bring a pooled prefab instance into the game: its id and the calls
-    /// its scripts are owed; None when the pool is empty.
-    #[allow(clippy::type_complexity)]
-    pub fn spawn(
-        &mut self,
-        path: &str,
-        at: Option<Vec3>,
-        turn: Option<Quat>,
-        parent: Option<usize>,
-    ) -> Outcome<Option<(INT, Vec<(usize, &'static str)>)>> {
-        let path = path.trim();
-        let path = if path.ends_with(".aprefab") {
-            path.to_owned()
-        } else {
-            format!("{path}.aprefab")
-        };
-        if path == ".aprefab" {
-            return fail("instantiate: no prefab is chosen (the field is empty)");
-        }
-        if self.stage.pool(&path).is_none() {
-            return fail(format!(
-                "instantiate: {path} was not prepared when the game started; put it into an \
-                 asset(\"prefab\") field, write its path in the script, or list it in fn prefabs()"
-            ));
-        }
-        let place = |world: Mat4| {
-            let (scale, authored, position) = world.to_scale_rotation_translation();
-            Mat4::from_scale_rotation_translation(
-                scale,
-                turn.unwrap_or(authored),
-                at.unwrap_or(position),
-            )
-        };
-        let Some(objects) = told(self.stage.spawn(&path, place, parent))? else {
-            if self.stage.warn_exhausted(&path) {
-                self.log.push_as(
-                    crate::behaviors::LogKind::Warning,
-                    None,
-                    &format!(
-                        "instantiate: every prepared {path} is in the game; ask for more with \
-                         fn prefabs() {{ #{{ \"{path}\": 200 }} }}"
-                    ),
-                );
-            }
-            return Ok(None);
-        };
-        let nodes: Vec<u32> = objects.iter().map(|&at| self.node(at)).collect();
-        for script in &mut self.scripts {
-            if nodes.contains(&script.node) {
-                script.restart();
-            }
-        }
-        let calls = self.switched(&objects, &[]);
-        Ok(Some((INT::from(nodes[0]), calls)))
     }
 
     /// Destroy an object when the current phase ends.
@@ -1409,8 +1422,9 @@ impl Host {
             match key.as_str() {
                 "ignore" => {
                     let node = want(key, "an object id", value, value.as_int().ok())?;
-                    filter.exclude = u32::try_from(node)
-                        .ok()
+                    filter.exclude = self
+                        .stage
+                        .node_of(node)
                         .and_then(|node| self.stage.entities.get(&node).copied());
                 }
                 "layers" => {
@@ -1431,7 +1445,7 @@ impl Host {
     fn hit(&self, hit: &queries::Hit) -> Dynamic {
         let point = |v: [f64; 3]| vec(Vec3::from_array(v.map(|v| v as f32)));
         let mut map = Map::new();
-        map.insert("id".into(), id(self.stage.owner_of(hit.id)));
+        map.insert("id".into(), id(&self.stage, self.stage.owner_of(hit.id)));
         map.insert("distance".into(), Dynamic::from(hit.distance as FLOAT));
         map.insert("point".into(), point(hit.position));
         map.insert("normal".into(), point(hit.normal));
@@ -1543,15 +1557,18 @@ impl Host {
             .collect();
         nodes.sort_unstable();
         nodes.dedup();
-        Ok(nodes.into_iter().map(|node| id(Some(node))).collect())
+        Ok(nodes
+            .into_iter()
+            .map(|node| id(&self.stage, Some(node)))
+            .collect())
     }
 
     /// Where two objects touch: point, normal (out of `other`), depth and
     /// the speed they meet at.
     pub fn contact(&self, own: u32, other: INT) -> Dynamic {
         let Some((a, b)) = self.stage.live(own).zip(
-            u32::try_from(other)
-                .ok()
+            self.stage
+                .node_of(other)
                 .and_then(|node| self.stage.live(node)),
         ) else {
             return Dynamic::UNIT;
@@ -1666,8 +1683,8 @@ impl Host {
                     [x, y, rect.size[0], rect.size[1]]
                 }))
             }
-            "hovered" => id(frame.status.hovered),
-            "selected" => id(frame.status.selected),
+            "hovered" => id(stage, frame.status.hovered),
+            "selected" => id(stage, frame.status.selected),
             "select" => Dynamic::from(-2 as INT),
             "join_player" => Dynamic::from(-1 as INT),
             "destroy" => Dynamic::from(self.destroying.contains(&instance.node)),
@@ -1706,9 +1723,9 @@ impl Host {
             "select" => match want(key, "an object id or -1", value, value.as_int().ok())? {
                 -2 => {}
                 -1 => self.select_request = Some(None),
-                id => match u32::try_from(id) {
-                    Ok(id) => self.select_request = Some(Some(id)),
-                    Err(_) => return fail("select must be an object id or -1"),
+                id => match self.stage.node_of(id) {
+                    Some(id) => self.select_request = Some(Some(id)),
+                    None => return fail("select must be an object id or -1"),
                 },
             },
             "join_player" => {
@@ -1843,15 +1860,16 @@ impl Host {
             .skip(1)
             .map(|at| &self.stage.objects[at])
             .find(|object| object.name == name && object.extra_of.is_none())
-            .map_or(-1, |object| INT::from(object.node))
+            .map_or(-1, |object| self.stage.id_of(object.node))
     }
 
     /// The script `name` on an object, by its place among all scripts.
     pub fn script_on(&self, node: INT, name: &str) -> Option<usize> {
+        let wanted = self.stage.node_of(node);
         self.scripts
             .iter()
             .enumerate()
-            .filter(|(_, script)| INT::from(script.node) == node && !script.destroyed)
+            .filter(|(_, script)| Some(script.node) == wanted && !script.destroyed)
             .filter(|(_, script)| crate::behaviors::script_name(&script.path) == name)
             .min_by_key(|(_, script)| script.slot)
             .map(|(index, _)| index)

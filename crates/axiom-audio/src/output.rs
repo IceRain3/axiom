@@ -1,6 +1,6 @@
 //! Optional CPAL device adapter. The callback owns its mixer; hosts send
 //! bounded, nonblocking commands. No file reads or decoding in the callback.
-use crate::{Command, CommandBatch, Mixer};
+use crate::{Clip, Command, CommandBatch, Mixer};
 use axiom_core::{Error, Result};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SampleFormat, SizedSample};
@@ -19,6 +19,7 @@ struct Status {
 pub struct Output {
     _stream: cpal::Stream,
     commands: SyncSender<CommandBatch>,
+    clips: SyncSender<Clip>,
     status: Arc<Status>,
     pub sample_rate: u32,
     pub channels: u16,
@@ -37,7 +38,10 @@ impl Output {
             return Err(Error("unsupported output channel count".into()));
         }
         mixer.set_sample_rate(config.sample_rate.0)?;
+        mixer.reserve_clips();
         let (commands, receiver) = sync_channel(QUEUE_CAPACITY);
+        let (clips, more) = sync_channel(QUEUE_CAPACITY);
+        let receiver = (receiver, more);
         let status = Arc::new(Status::default());
         let stream = match supported.sample_format() {
             SampleFormat::F32 => build::<f32>(&device, &config, mixer, receiver, status.clone()),
@@ -53,6 +57,7 @@ impl Output {
         Ok(Self {
             _stream: stream,
             commands,
+            clips,
             status,
             sample_rate: config.sample_rate.0,
             channels: config.channels,
@@ -92,6 +97,18 @@ impl Output {
         }
     }
 
+    /// Give the mixer another clip; its number is the next one. False: try
+    /// again later.
+    pub fn try_add_clip(&self, clip: Clip) -> Result<bool> {
+        match self.clips.try_send(clip) {
+            Ok(()) => Ok(true),
+            Err(TrySendError::Full(_)) => Ok(false),
+            Err(TrySendError::Disconnected(_)) => {
+                Err(Error("audio command queue disconnected".into()))
+            }
+        }
+    }
+
     pub fn failed(&self) -> bool {
         self.status.failed.load(Ordering::Relaxed)
     }
@@ -105,7 +122,7 @@ fn build<T: SizedSample + FromSample<f32>>(
     device: &cpal::Device,
     config: &cpal::StreamConfig,
     mut mixer: Mixer,
-    receiver: Receiver<CommandBatch>,
+    (receiver, clips): (Receiver<CommandBatch>, Receiver<Clip>),
     status: Arc<Status>,
 ) -> Result<cpal::Stream> {
     let channels = usize::from(config.channels);
@@ -114,6 +131,12 @@ fn build<T: SizedSample + FromSample<f32>>(
         .build_output_stream(
             config,
             move |data: &mut [T], _: &cpal::OutputCallbackInfo| {
+                // Before the commands that play them.
+                while let Ok(clip) = clips.try_recv() {
+                    if mixer.add_clip(clip).is_err() {
+                        status.rejected.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
                 let mut processed = 0;
                 while processed < QUEUE_CAPACITY {
                     let Ok(batch) = receiver.try_recv() else {

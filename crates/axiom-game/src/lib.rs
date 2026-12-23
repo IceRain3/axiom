@@ -13,6 +13,7 @@ pub mod desktop;
 pub mod dynamic_mesh;
 pub mod effects;
 pub mod events;
+pub mod growth;
 pub mod jobs;
 pub mod lights;
 pub mod media;
@@ -34,6 +35,7 @@ pub mod runtime;
 pub mod script;
 mod script_api;
 pub mod script_fields;
+mod script_growth;
 mod script_host;
 mod script_math;
 mod script_mesh;
@@ -268,6 +270,9 @@ pub struct RenderObject<'a> {
     pub tint: [f32; 4],
     /// A mesh made while the game runs, drawn instead of the asset's.
     pub mesh: Option<&'a dynamic_mesh::MeshRef>,
+    /// The asset and the material a script gave it instead of its own.
+    pub model: Option<&'a str>,
+    pub material: Option<&'a str>,
 }
 
 /// Trusted additive setup for the actual playable world, before its reset
@@ -570,6 +575,13 @@ impl GameSetup<'_> {
         Ok(())
     }
 
+    /// Who builds objects that join while the game runs, after the scripts.
+    pub fn set_supplier(&mut self, supplier: std::sync::Arc<dyn growth::Supplier>) {
+        if let Some(behaviors) = self.behaviors {
+            behaviors.set_supplier(supplier);
+        }
+    }
+
     /// Load the modules scripts name (`ctx.module`), after the scripts.
     #[cfg(feature = "modules")]
     pub fn set_modules(&mut self, sources: &[modules::ModuleSource]) -> Result<()> {
@@ -818,6 +830,8 @@ pub struct Game {
     session_definition: serde_json::Value,
     body_entities: BTreeSet<u32>,
     waits: bool,
+    /// Event components objects had before scripts changed them.
+    event_changes: BTreeMap<u32, events::EventRuntime>,
     pickup_count: usize,
     script: Option<Script>,
     behaviors: Option<Behaviors>,
@@ -1203,6 +1217,7 @@ impl Game {
             session_definition,
             body_entities,
             waits: false,
+            event_changes: BTreeMap::new(),
             pickup_count: pickups.len(),
             script,
             behaviors,
@@ -1388,6 +1403,11 @@ impl Game {
         }
     }
 
+    /// Objects the game holds, in it and waiting.
+    pub fn stage_size(&self) -> usize {
+        self.stage.objects.len()
+    }
+
     /// `ctx.globals` and saved values, for the next scene.
     pub fn script_memory(&self) -> behaviors::ScriptMemory {
         self.behaviors
@@ -1554,6 +1574,16 @@ impl Game {
             .ok_or_else(|| Error("game reset epoch exhausted".into()))?;
         if let Some(animation) = &mut self.stage.animation {
             animation.reset()?;
+        }
+        // Objects have the components of the start again.
+        let changed = self.stage.changed_nodes();
+        for &node in &changed {
+            self.stage.ungraft(node)?;
+            self.restore_events(node);
+        }
+        self.stage.reverted.clear();
+        if let Some(behaviors) = &self.behaviors {
+            behaviors.reverted(&changed);
         }
         self.stage.animators.restart();
         self.stage.refresh_animated();
@@ -1734,8 +1764,14 @@ impl Game {
             calls.extend(self.step_players(input)?);
         }
         let status = self.event_status().unwrap_or_default();
+        let stage = &mut self.stage;
+        let stepped = self
+            .behaviors
+            .as_mut()
+            .map(|behaviors| behaviors.step(stage, direction, input, &calls, status));
+        self.finish_growth();
+        stepped.transpose()?;
         if let Some(behaviors) = &mut self.behaviors {
-            behaviors.step(&mut self.stage, direction, input, &calls, status)?;
             for device in behaviors.take_joins() {
                 self.stage.players.request_join(device);
             }
@@ -2548,10 +2584,12 @@ impl Game {
                     return None;
                 }
                 let mesh = self.stage.runtime_meshes.get(&object.node);
+                let model = look.and_then(|look| look.model.as_deref());
                 let body = bodies.get(object.entity);
                 if body.is_none()
                     && object.asset.is_none()
                     && mesh.is_none()
+                    && model.is_none()
                     && !object.pickup
                     && !object.render_proxy
                 {
@@ -2562,6 +2600,7 @@ impl Game {
                     Some(body)
                         if object.asset.is_none()
                             && mesh.is_none()
+                            && model.is_none()
                             && matches!(body.shape, ColliderShape::Box | ColliderShape::Sphere) =>
                     {
                         Mat4::from_scale_rotation_translation(
@@ -2595,6 +2634,8 @@ impl Game {
                     matrix,
                     tint,
                     mesh,
+                    model,
+                    material: look.and_then(|look| look.material.as_deref()),
                 })
             });
         let spawned = self
@@ -2632,6 +2673,8 @@ impl Game {
                     matrix,
                     tint: visual.tint,
                     mesh: None,
+                    model: None,
+                    material: None,
                 })
             });
         authored.chain(spawned)

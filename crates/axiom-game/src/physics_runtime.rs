@@ -553,6 +553,68 @@ impl PhysicsRuntime {
             && self.joints.is_empty()
     }
 
+    /// Take the physics components of other objects in; `id` tells what
+    /// their entities are now.
+    pub fn absorb(&mut self, other: Self, id: &dyn Fn(u32) -> u32) {
+        self.controllers
+            .extend(other.controllers.into_iter().map(|mut controller| {
+                controller.entity = id(controller.entity);
+                controller
+            }));
+        self.wheels
+            .extend(other.wheels.into_iter().map(|mut wheel| {
+                wheel.vehicle_entity = id(wheel.vehicle_entity);
+                wheel
+            }));
+        let forces = other.forces.into_iter();
+        self.forces
+            .extend(forces.map(|(entity, settings)| (id(entity), settings)));
+        self.cloths.extend(other.cloths);
+        self.cloth_rest.extend(other.cloth_rest);
+        self.winds.extend(other.winds);
+        let joints = other.joints.into_iter();
+        self.joints
+            .extend(joints.map(|(node, kind, entity)| (node, kind, id(entity))));
+    }
+
+    /// Take out what is on the objects `mine` accepts, whose entities are
+    /// `entities`.
+    pub fn split(
+        &mut self,
+        mine: &dyn Fn(u32) -> bool,
+        entities: &std::collections::HashSet<u32>,
+    ) -> Self {
+        fn part<T>(list: &mut Vec<T>, mine: impl Fn(&T) -> bool) -> Vec<T> {
+            let (out, kept) = std::mem::take(list).into_iter().partition(mine);
+            *list = kept;
+            out
+        }
+        let mut out = Self {
+            controllers: part(&mut self.controllers, |one| mine(one.node)),
+            wheels: part(&mut self.wheels, |one| mine(one.node)),
+            forces: part(&mut self.forces, |(entity, _)| entities.contains(entity)),
+            winds: part(&mut self.winds, |(node, _)| mine(*node)),
+            joints: part(&mut self.joints, |(node, ..)| mine(*node)),
+            ..Self::default()
+        };
+        let poses = std::mem::take(&mut self.cloth_rest);
+        for (cloth, pose) in std::mem::take(&mut self.cloths).into_iter().zip(poses) {
+            let to = if mine(cloth.node) {
+                &mut out
+            } else {
+                &mut *self
+            };
+            to.cloths.push(cloth);
+            to.cloth_rest.push(pose);
+        }
+        out
+    }
+
+    /// The entities of the joints.
+    pub fn joint_entities(&self) -> impl Iterator<Item = u32> + '_ {
+        self.joints.iter().map(|(.., entity)| *entity)
+    }
+
     /// Objects whose bodies the runtime places itself (not carried by a
     /// parent): Character Controllers.
     pub fn controlled(&self) -> impl Iterator<Item = u32> + '_ {

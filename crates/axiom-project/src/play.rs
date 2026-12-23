@@ -303,6 +303,7 @@ impl Project {
             looks.entry(id).or_default().audio = Some(AudioLook {
                 volume: audio.volume,
                 pitch: audio.pitch,
+                clip: None,
             });
         }
         looks

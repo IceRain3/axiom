@@ -145,6 +145,31 @@ impl MediaRuntime {
         self.poses.clear();
     }
 
+    /// Take the players and documents of other objects in.
+    pub fn absorb(&mut self, other: Self) {
+        self.videos.extend(other.videos);
+        self.directors.extend(other.directors);
+        self.documents.extend(other.documents);
+    }
+
+    /// Take out what is on the objects `mine` accepts.
+    pub fn split(&mut self, mine: impl Fn(u32) -> bool) -> Self {
+        fn part<T>(map: &mut BTreeMap<u32, T>, mine: impl Fn(u32) -> bool) -> BTreeMap<u32, T> {
+            let (out, kept) = std::mem::take(map)
+                .into_iter()
+                .partition(|(id, _)| mine(*id));
+            *map = kept;
+            out
+        }
+        self.hidden.retain(|id| !mine(*id));
+        Self {
+            videos: part(&mut self.videos, &mine),
+            directors: part(&mut self.directors, &mine),
+            documents: part(&mut self.documents, &mine),
+            ..Self::default()
+        }
+    }
+
     /// Back to the start for the objects `filter` accepts.
     pub fn restart_where(&mut self, filter: impl Fn(u32) -> bool) {
         for (_, video) in self.videos.iter_mut().filter(|(id, _)| filter(**id)) {

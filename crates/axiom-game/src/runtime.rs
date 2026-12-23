@@ -319,6 +319,13 @@ impl GameRuntime {
         }
     }
 
+    /// Prepare objects that join for the host (see [`Game::set_preparer`]).
+    pub fn set_preparer(&mut self, preparer: crate::growth::Preparer) {
+        if let Some(game) = self.app.engine_mut().services_mut().get_mut::<Game>() {
+            game.set_preparer(preparer);
+        }
+    }
+
     /// Another start for `random()` (see [`Game::set_random_seed`]).
     pub fn set_random_seed(&mut self, seed: u64) {
         if let Some(game) = self.app.engine_mut().services_mut().get_mut::<Game>() {

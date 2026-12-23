@@ -55,6 +55,8 @@
 | `ctx.collider_ready` | Ч | коллайдер уже такой, как меш сейчас |
 | `ctx.light_on`, `ctx.light_color`, `ctx.light_intensity`, `ctx.light_range`, `ctx.light_angle` | ЧМ | свет |
 | `ctx.fov`, `ctx.background` | ЧМ | камера: угол обзора; цвет фона, `()` — небо |
+| `ctx.model`, `ctx.material` | ЧМ | модель и материал вместо своих; `()` — свои |
+| `ctx.clip` | ЧМ | звуковой файл источника вместо своего |
 | `ctx.volume`, `ctx.pitch` | ЧМ | источник звука: громкость 0…1, высота 0.1…3 |
 
 Просьбы можно писать функцией `other.play_sound()` или полем `ctx.play_sound = true`:
@@ -133,7 +135,12 @@
 | `ctx.find_tag("тег")`, `ctx.find_all_tag("тег")` | по тегу |
 | `ctx.find_script("Скрипт")`, `ctx.find_all_scripts("Скрипт")` | у кого есть скрипт |
 | `ctx.exists(id)` | не уничтожен ли |
-| `ctx.instantiate(префаб, точка, поворот, родитель)` | номер нового объекта или `-1` |
+| `ctx.instantiate(префаб или номер, точка, поворот, родитель)` | номер нового объекта или `-1` |
+| `ctx.create_object("Имя", точка, родитель)` | пустой объект |
+| `ctx.prepare_prefab(префаб, число)` | приготовить экземпляры в фоне |
+| `id.add_component(имя, поля)`, `id.set_component(имя, поля)`, `id.remove_component(имя)` | добавить, изменить, убрать компонент |
+| `id.component_settings(имя)`, `id.has_component(имя)` | поля компонента; есть ли он |
+| `id.enable_component(имя, да/нет)`, `id.component_enabled(имя)` | включить и выключить; включён ли |
 | `ctx.prefabs_left(префаб)` | сколько ещё можно создать |
 | `ctx.broadcast("функция", значение)` | вызвать у всех |
 
@@ -175,6 +182,7 @@
 | `ctx.in_background(fast, "функция", [значения], "готово")` | работа в фоне; работа из `start` имеет `done`, `result`, `error`, `cancel` |
 | `ctx.create_mesh(#{ vertices, indices, … })` | сделать меш: [[Меши из кода|Меши-из-кода]] |
 | `ctx.build_nav_mesh()`, `ctx.build_nav_mesh(центр, размер)` | перестроить сетку навигации в фоне; последним можно дать функцию, которую вызвать; у работы есть `done`: [[Физика в скриптах|Физика-в-скриптах]] |
+| `ctx.add_scene("Scenes/Cave", точка, "функция")` | загрузить сцену поверх этой; у неё есть `progress`, `ready`, `root`, `error`, `unload` |
 | `ctx.load_scene("Scenes/Level2")` | перейти на другую сцену проекта |
 | `ctx.save("имя", значение)`, `ctx.load("имя", запасное)` | записать на диск и прочитать |
 | `ctx.has_save("имя")`, `ctx.delete_save("имя")`, `ctx.delete_all_saves()` | есть ли; удалить |

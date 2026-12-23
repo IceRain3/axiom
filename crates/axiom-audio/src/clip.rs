@@ -14,7 +14,8 @@ pub const CLIP_EXTENSIONS: [&str; 4] = ["wav", "ogg", "mp3", "flac"];
 #[derive(Clone)]
 pub struct Clip {
     pub(crate) rate: u32,
-    pub(crate) samples: Vec<f32>,
+    /// Shared: a copy of a clip is as good as free.
+    pub(crate) samples: std::sync::Arc<Vec<f32>>,
 }
 
 impl Clip {
@@ -26,7 +27,10 @@ impl Clip {
         {
             return Err(Error("invalid audio clip".into()));
         }
-        Ok(Self { rate, samples })
+        Ok(Self {
+            rate,
+            samples: std::sync::Arc::new(samples),
+        })
     }
 
     pub fn sample_rate(&self) -> u32 {

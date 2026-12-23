@@ -1,0 +1,725 @@
+//! Objects that join a running game: prefabs nobody counted, copies of
+//! objects and scenes put into the running one.
+use axiom_game::runtime::GameRuntime;
+use axiom_game::BodySpec;
+use axiom_physics::{ColliderShape, CollisionFilter};
+use axiom_project::{Prefab, Project, ProjectSettings};
+use axiom_scene::{Document, Node, Scene, Transform};
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+struct Bench {
+    root: PathBuf,
+}
+
+impl Drop for Bench {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+fn node(id: u32, name: &str, parent: Option<u32>, translation: [f32; 3]) -> Node {
+    Node {
+        id,
+        name: name.into(),
+        parent,
+        transform: Transform {
+            translation,
+            ..Transform::default()
+        },
+        asset: None,
+    }
+}
+
+fn ball(node: u32, dynamic: bool) -> BodySpec {
+    BodySpec {
+        node,
+        half_extents: [0.5; 3],
+        shape: ColliderShape::Sphere,
+        collision: CollisionFilter::default(),
+        dynamic,
+        physics: Default::default(),
+        collider: Default::default(),
+    }
+}
+
+impl Bench {
+    fn new(name: &str) -> Self {
+        let root = std::env::temp_dir().join(format!("axiom-grow-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for folder in ["Prefabs", "Scenes"] {
+            std::fs::create_dir_all(root.join(folder)).unwrap();
+        }
+        let bench = Self { root };
+        // A ball with a child and a script that counts its ticks.
+        bench.script(
+            "Shot.rhai",
+            "fn fields() { #{ power: 1 } }\n\
+             fn awake(ctx) { ctx.state.ticks = 0; ctx.globals.awake = (ctx.globals.awake ?? 0) + 1; }\n\
+             fn update(ctx) { ctx.state.ticks += 1; }\n\
+             fn power(ctx) { ctx.fields.power }\n\
+             fn boost(ctx, by) { ctx.fields.power = by; }\n\
+             fn ticks(ctx) { ctx.state.ticks }\n",
+        );
+        let mut project = bench.project(vec![
+            node(1, "Shot", None, [0.0; 3]),
+            node(2, "Tip", Some(1), [0.0, 0.0, 1.0]),
+        ]);
+        project = project
+            .stage_collider(1, Some(ball(1, true)))
+            .and_then(|project| project.stage_script(1, Some("Shot.rhai".into())))
+            .unwrap();
+        let clip = project.export_objects(&[1]).unwrap();
+        let prefab = Prefab { version: 1, clip };
+        prefab.save(&bench.root, "Prefabs/Shot.aprefab").unwrap();
+        bench
+    }
+
+    fn script(&self, path: &str, code: &str) {
+        std::fs::write(self.root.join(path), code).unwrap();
+    }
+
+    fn project(&self, nodes: Vec<Node>) -> Project {
+        let ids: Vec<u32> = nodes.iter().map(|node| node.id).collect();
+        let scene = Scene::new(Document { version: 1, nodes }).unwrap();
+        let mut project = Project::from_scene(&self.root, &scene, None, None).unwrap();
+        project.empty_nodes.extend(ids);
+        project
+    }
+
+    /// A scene of a host object with `code`, and a fixed ball "Rock" with
+    /// a child.
+    fn play(&self, code: &str) -> GameRuntime {
+        self.script("Main.rhai", code);
+        let project = self
+            .project(vec![
+                node(1, "Main", None, [0.0; 3]),
+                node(2, "Rock", None, [5.0, 0.0, 0.0]),
+                node(3, "Moss", Some(2), [0.0, 1.0, 0.0]),
+            ])
+            .stage_collider(2, Some(ball(2, false)))
+            .and_then(|project| project.stage_script(1, Some("Main.rhai".into())))
+            .unwrap();
+        let input = ProjectSettings::default().compile_input().unwrap();
+        let playable = project.for_play(&self.root).unwrap();
+        let game = playable.project.start_project_game(&self.root, &input);
+        game.unwrap()
+    }
+}
+
+fn run(game: &mut GameRuntime, ticks: usize) {
+    for _ in 0..ticks {
+        game.advance(1.0 / 60.0).unwrap();
+        // What a build in the background needs of a real frame.
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
+
+/// What the scripts saved since the last look, over what they saved before.
+fn look(game: &GameRuntime, seen: &mut BTreeMap<String, Value>) {
+    seen.extend(game.game().take_changed_saves().unwrap_or_default());
+}
+
+/// Tick until the scripts saved `name` as `wanted`.
+fn until(game: &mut GameRuntime, name: &str, wanted: Value) -> BTreeMap<String, Value> {
+    let mut seen = BTreeMap::new();
+    for _ in 0..2000 {
+        run(game, 1);
+        look(game, &mut seen);
+        if seen.get(name) == Some(&wanted) {
+            return seen;
+        }
+    }
+    let logs: Vec<String> = game
+        .game()
+        .drain_script_logs()
+        .iter()
+        .map(|log| format!("{log:?}"))
+        .collect();
+    panic!("{name} never was {wanted}: {seen:?} {logs:?}");
+}
+
+#[test]
+fn a_prefab_nobody_counted_is_made_as_often_as_asked() {
+    let bench = Bench::new("many");
+    // The path is put together: nothing prepares it before the start.
+    let mut game = bench.play(
+        r#"fn start(ctx) {
+            let made = [];
+            for at in 0..500 {
+                made.push(ctx.instantiate("Prefabs/Sh" + "ot", vec3(at * 2.0, 50, 0)));
+            }
+            ctx.save("made", made.filter(|id| id >= 0).len());
+            let last = made[499];
+            ctx.save("x", last.position.x);
+            ctx.save("children", last.children.len());
+            ctx.state.last = last;
+        }
+        fn update(ctx) {
+            let last = ctx.state.last;
+            ctx.save("falls", last.position.y < 49.9);
+            ctx.save("ticks", last.invoke("ticks"));
+            ctx.save("awake", ctx.globals.awake);
+        }"#,
+    );
+    let seen = until(&mut game, "ticks", json!(20));
+    assert_eq!(seen["made"], 500);
+    assert_eq!(seen["awake"], 500);
+    assert_eq!(seen["x"], 998.0);
+    assert_eq!(seen["children"], 1);
+    assert_eq!(seen["falls"], true);
+    // The scene starts over: they are not in the game, but wait.
+    let objects = game.game().stage_size();
+    game.reset().unwrap();
+    let seen = until(&mut game, "ticks", json!(5));
+    assert_eq!((&seen["made"], &seen["awake"]), (&json!(500), &json!(500)));
+    let more = game.game().stage_size() - objects;
+    assert!(more < objects, "{objects} objects, then {more} more");
+}
+
+#[test]
+fn a_missing_prefab_is_an_error_with_its_name() {
+    let bench = Bench::new("missing");
+    let mut game = bench.play(r#"fn start(ctx) { ctx.instantiate("Prefabs/No" + "ne", vec3()); }"#);
+    let error = game.advance(1.0 / 60.0).unwrap_err().to_string();
+    assert!(error.contains("Prefabs/None.aprefab"), "{error}");
+    assert!(error.contains("not found"), "{error}");
+}
+
+#[test]
+fn any_object_is_copied_as_it_is_now() {
+    let bench = Bench::new("copy");
+    let mut game = bench.play(
+        r#"fn start(ctx) {
+            let rock = ctx.find("Rock");
+            rock.name = "Stone";
+            rock.tag = "hard";
+            let copy = ctx.instantiate(rock, vec3(0, 3, 0));
+            ctx.save("name", copy.name);
+            ctx.save("tag", copy.tag);
+            ctx.save("own", copy != rock);
+            ctx.save("place", copy.position.y);
+            ctx.save("moss", copy.children[0].name);
+            ctx.save("stays", rock.position.x);
+            // A copy of a copy, beside it.
+            let second = ctx.instantiate(copy);
+            ctx.save("second", second.position.y);
+            ctx.save("all", ctx.find_all("Stone").len());
+            // Of an instance with a script, with its values and speed.
+            let shot = ctx.instantiate("Prefabs/Shot", vec3(9, 9, 9));
+            shot.invoke("boost", 7);
+            shot.velocity = vec3(0, 0, 4);
+            let twin = ctx.instantiate(shot, vec3(20, 9, 9));
+            ctx.save("power", twin.invoke("power"));
+            ctx.save("speed", twin.velocity.z);
+            rock.destroy();
+        }
+        fn update(ctx) {
+            let hit = ctx.raycast(vec3(0, 10, 0), vec3(0, -1, 0), 20.0);
+            ctx.save("hit", if hit == () { "" } else { hit.id.name });
+            ctx.save("left", ctx.find_all("Stone").len());
+        }"#,
+    );
+    let seen = until(&mut game, "left", json!(2));
+    let wanted = json!({"name": "Stone", "tag": "hard", "own": true, "place": 3.0,
+        "moss": "Moss", "stays": 5.0, "second": 3.0, "all": 3, "power": 7, "speed": 4.0,
+        "hit": "Stone"});
+    for (key, value) in wanted.as_object().unwrap() {
+        assert_eq!(&seen[key], value, "{key}: {seen:?}");
+    }
+}
+
+#[test]
+fn a_scene_joins_the_running_one_and_leaves_again() {
+    let bench = Bench::new("scene");
+    bench.script(
+        "Lamp.rhai",
+        "fn start(ctx) { ctx.globals.lamps = (ctx.globals.lamps ?? 0) + 1; }\n\
+         fn on_destroy(ctx) { ctx.globals.lamps -= 1; }",
+    );
+    let cave = bench
+        .project(vec![
+            node(1, "Floor", None, [0.0; 3]),
+            node(2, "Lamp", Some(1), [0.0, 2.0, 0.0]),
+            node(3, "Sign", None, [1.0, 0.0, 0.0]),
+        ])
+        .stage_collider(1, Some(ball(1, false)))
+        .and_then(|project| project.stage_script(2, Some("Lamp.rhai".into())))
+        .unwrap();
+    cave.save_new(&bench.root.join("Scenes/Cave.ascene"), &BTreeMap::new())
+        .unwrap();
+    let mut game = bench.play(
+        r#"fn start(ctx) {
+            ctx.state.cave = ctx.add_scene("Scenes/Cave", vec3(100, 0, 0), "entered");
+            ctx.save("at once", ctx.state.cave.ready);
+            ctx.save("before", ctx.find("Lamp"));
+        }
+        fn entered(ctx, root) {
+            ctx.save("root", root.name);
+            ctx.save("progress", ctx.state.cave.progress);
+            ctx.save("same", ctx.state.cave.root == root);
+            ctx.save("lamp", ctx.find("Lamp").position.x);
+            ctx.save("sign", ctx.find("Sign").position.x);
+            ctx.after(0.1, "out");
+        }
+        fn out(ctx) {
+            ctx.save("lamps", ctx.globals.lamps);
+            ctx.save("ground", ctx.raycast(vec3(100, 9, 0), vec3(0, -1, 0), 20.0) != ());
+            ctx.state.cave.unload();
+            ctx.after(0.1, "after");
+        }
+        fn after(ctx) {
+            ctx.save("ready", ctx.state.cave.ready);
+            ctx.save("gone", ctx.find("Lamp"));
+            ctx.save("lamps after", ctx.globals.lamps);
+            ctx.save("no ground", ctx.raycast(vec3(100, 9, 0), vec3(0, -1, 0), 20.0) == ());
+            ctx.save("times", (ctx.globals.times ?? 0) + 1);
+            ctx.globals.times = (ctx.globals.times ?? 0) + 1;
+            if ctx.globals.times < 5 {
+                ctx.state.cave = ctx.add_scene("Scenes/Cave", vec3(100, 0, 0), "entered");
+            }
+        }"#,
+    );
+    let before = game.game().stage_size();
+    let seen = until(&mut game, "times", json!(5));
+    let wanted = json!({"at once": false, "before": -1, "root": "Cave", "progress": 1.0,
+        "same": true, "lamp": 100.0, "sign": 101.0, "lamps": 1, "ground": true,
+        "ready": false, "gone": -1, "lamps after": 0, "no ground": true});
+    for (key, value) in wanted.as_object().unwrap() {
+        assert_eq!(&seen[key], value, "{key}: {seen:?}");
+    }
+    // An unloaded scene takes no memory.
+    run(&mut game, 2);
+    assert_eq!(game.game().stage_size(), before);
+}
+
+#[test]
+fn a_scene_that_cannot_be_loaded_says_why() {
+    let bench = Bench::new("broken");
+    std::fs::write(bench.root.join("Scenes/Bad.ascene"), "{").unwrap();
+    let mut game = bench.play(
+        r#"fn start(ctx) { ctx.state.bad = ctx.add_scene("Scenes/Bad"); ctx.state.none = ctx.add_scene("Scenes/None"); }
+        fn update(ctx) {
+            let bad = ctx.state.bad;
+            ctx.save("ended", bad.error != () && ctx.state.none.error != ());
+            if bad.error != () && ctx.state.none.error != () {
+                ctx.save("ready", bad.ready || bad.root != -1);
+                ctx.save("why", ctx.state.none.error);
+            }
+        }"#,
+    );
+    let seen = until(&mut game, "ended", json!(true));
+    assert_eq!(seen["ready"], false);
+    let why = seen["why"].as_str().unwrap();
+    assert!(why.contains("there is no scene Scenes/None"), "{why}");
+}
+
+#[test]
+fn components_come_and_go_while_the_game_runs() {
+    let bench = Bench::new("parts");
+    let mut game = bench.play(
+        r#"fn start(ctx) {
+            let rock = ctx.find("Rock");
+            ctx.save("light before", rock.has_component("Light"));
+            rock.add_component("Light", #{ intensity: 3.0, range: 7 });
+            ctx.save("light", rock.light_intensity);
+            ctx.save("range", rock.component_settings("Light").range);
+            rock.set_component("Light", #{ intensity: 5 });
+            ctx.save("brighter", rock.light_intensity);
+            ctx.save("still", rock.light_range);
+            rock.remove_component("Light");
+            ctx.save("dark", rock.light_intensity == ());
+            // A body for an object without one, and it falls.
+            let moss = ctx.find("Moss");
+            moss.parent = -1;
+            moss.position = vec3(-5, 20, 0);
+            moss.add_component("Sphere Collider", #{ radius: 0.5, friction: 0.2 });
+            moss.add_component("Rigidbody", #{ mass: 3 });
+            ctx.save("mass", moss.mass);
+            ctx.save("radius", moss.component_settings("Sphere Collider").radius);
+            ctx.state.moss = moss;
+            // Hung on the rock by a joint, it stays there.
+            let shot = ctx.instantiate("Prefabs/Shot", vec3(5, -1.5, 0));
+            shot.add_component("Fixed Joint", #{ connected_body: rock });
+            ctx.state.shot = shot;
+        }
+        fn update(ctx) {
+            if ctx.frame == 30 {
+                ctx.save("fell", ctx.state.moss.y < 19.0);
+                ctx.save("holds", ctx.state.shot.y > -1.7);
+                ctx.state.shot.remove_component("Fixed Joint");
+                ctx.state.speed = ctx.state.moss.vy;
+                ctx.state.moss.set_component("Rigidbody", #{ damping: 0.0 });
+                ctx.save("goes on", ctx.state.moss.vy == ctx.state.speed);
+            }
+            if ctx.frame == 60 {
+                ctx.save("let go", ctx.state.shot.y < -1.7);
+                ctx.state.moss.remove_component("Rigidbody");
+                ctx.state.at = ctx.state.moss.y;
+            }
+            if ctx.frame == 70 {
+                ctx.save("stands", (ctx.state.moss.y - ctx.state.at).abs() < 0.001);
+                ctx.save("done", (ctx.load("done") ?? 0) + 1);
+            }
+        }"#,
+    );
+    // Twice: a restart takes every change back.
+    for round in 0..2 {
+        let seen = until(&mut game, "done", json!(round + 1));
+        let wanted = json!({"light before": false, "light": 3.0, "range": 7.0, "brighter": 5.0,
+            "still": 7.0, "dark": true, "mass": 3.0, "radius": 0.5, "fell": true, "holds": true,
+            "goes on": true, "let go": true, "stands": true});
+        for (key, value) in wanted.as_object().unwrap() {
+            assert_eq!(&seen[key], value, "{round} {key}: {seen:?}");
+        }
+        game.reset().unwrap();
+    }
+}
+
+#[test]
+fn scripts_and_scene_parts_are_added_and_removed() {
+    let bench = Bench::new("scripts");
+    bench.script(
+        "Spin.rhai",
+        "fn fields() { #{ by: 1 } }\n\
+         fn awake(ctx) { ctx.globals.log += \"awake \"; }\n\
+         fn start(ctx) { ctx.globals.log += \"start \"; }\n\
+         fn update(ctx) { ctx.globals.turns += ctx.fields.by; }\n\
+         fn on_destroy(ctx) { ctx.globals.log += \"destroy \"; }",
+    );
+    let mut game = bench.play(
+        r#"fn awake(ctx) { ctx.globals.log = ""; ctx.globals.turns = 0; }
+        fn start(ctx) {
+            let rock = ctx.find("Rock");
+            rock.add_component("Spin.rhai", #{ by: 5 });
+            ctx.save("on", rock.has_component("Spin.rhai"));
+            // What components of other kinds are on it stays.
+            rock.add_component("Look At Constraint", #{ sources: [#{ object: ctx.find("Main") }] });
+            ctx.save("constraint", rock.has_component("Look At Constraint"));
+            ctx.save("collider", rock.has_component("Sphere Collider"));
+            // A copy has them too.
+            ctx.save("copied", ctx.instantiate(rock).has_component("Spin.rhai"));
+        }
+        fn update(ctx) {
+            if ctx.frame == 10 {
+                ctx.save("turns", ctx.globals.turns > 40);
+                ctx.find("Rock").remove_component("Spin.rhai");
+                ctx.save("log", ctx.globals.log);
+                ctx.save("off", ctx.find("Rock").has_component("Spin.rhai"));
+                ctx.save("round", (ctx.load("round") ?? 0) + 1);
+            }
+        }"#,
+    );
+    for round in 0..2 {
+        let seen = until(&mut game, "round", json!(round + 1));
+        let wanted = json!({"on": true, "off": false, "constraint": true, "collider": true, "copied": true,
+            "turns": true, "log": "awake awake start start destroy "});
+        for (key, value) in wanted.as_object().unwrap() {
+            assert_eq!(&seen[key], value, "{round} {key}: {seen:?}");
+        }
+        game.reset().unwrap();
+    }
+}
+
+#[test]
+fn wrong_components_say_what_is_wrong() {
+    let bench = Bench::new("wrong");
+    for (code, why) in [
+        (
+            r#"ctx.add_component("Jetpack")"#,
+            "there is no component \"Jetpack\"",
+        ),
+        (
+            r#"ctx.add_component("Light", #{ intensity: "much" })"#,
+            "Light: ",
+        ),
+        (
+            r#"ctx.add_component("Box Collider", #{ sise: 2 })"#,
+            "unknown field `sise`",
+        ),
+        (
+            r#"ctx.add_component("Box Collider", #{ size: vec3(0, 1, 1) })"#,
+            "out of range",
+        ),
+        (r#"ctx.remove_component("Light")"#, "has no such component"),
+        (r#"ctx.add_component("None.rhai")"#, "None.rhai"),
+        (r#"ctx.material = "../secret.png""#, "in the project"),
+        (r#"ctx.material = 5"#, "path of a file"),
+    ] {
+        let mut game = bench.play(&format!("fn start(ctx) {{ {code}; }}"));
+        let error = game.advance(1.0 / 60.0).unwrap_err().to_string();
+        assert!(error.contains(why), "{code}: {error}");
+    }
+}
+
+#[test]
+fn modules_create_change_and_load_too() {
+    let bench = Bench::new("module");
+    let cave = bench.project(vec![node(1, "Lamp", None, [0.0; 3])]);
+    cave.save_new(&bench.root.join("Scenes/Cave.ascene"), &BTreeMap::new())
+        .unwrap();
+    // Texts at their places: name, length.
+    let texts = [
+        "Prefabs/Shot",
+        "Light",
+        r#"{"intensity": 4}"#,
+        "Scenes/Cave",
+        "material",
+        "Materials/Red.amat",
+    ];
+    let mut data = String::new();
+    let mut places = Vec::new();
+    for text in texts {
+        places.push(format!(
+            "(i32.const {}) (i32.const {})",
+            data.len(),
+            text.len()
+        ));
+        data += text;
+    }
+    let [shot, light, json, cave, key, red] = &places[..] else {
+        unreachable!()
+    };
+    let at = "(f32.const 7) (f32.const 0) (f32.const 0)";
+    let wat = format!(
+        r#"(module
+        (import "axiom_game" "object_spawn" (func $spawn (param i32 i32 f32 f32 f32) (result i64)))
+        (import "axiom_game" "object_copy" (func $copy (param i64 f32 f32 f32) (result i64)))
+        (import "axiom_game" "object_destroy" (func $destroy (param i64)))
+        (import "axiom_game" "object_component" (func $part (param i64 i32 i32 i32 i32)))
+        (import "axiom_game" "object_set_text" (func $text (param i64 i32 i32 i32 i32)))
+        (import "axiom_game" "object_create" (func $create (param i32 i32 f32 f32 f32) (result i64)))
+        (import "axiom_game" "object_component_enable" (func $enable (param i64 i32 i32 i32)))
+        (import "axiom_game" "object_component_read" (func $read (param i64 i32 i32 i32 i32) (result i32)))
+        (import "axiom_game" "scene_add" (func $add (param i32 i32 f32 f32 f32)))
+        (import "axiom_game" "scene_progress" (func $progress (param i32 i32) (result f64)))
+        (import "axiom_game" "scene_unload" (func $unload (param i32 i32)))
+        (memory (export "memory") 1)
+        (data (i32.const 0) "{}")
+        (func (export "make") (result i64) (local $id i64)
+          (local.set $id (call $spawn {shot} {at}))
+          (call $part (local.get $id) {light} {json})
+          (call $text (local.get $id) {key} {red})
+          (local.get $id))
+        (func (export "copy") (param i64) (result i64) (call $copy (local.get 0) {at}))
+        (func (export "end") (param i64) (call $destroy (local.get 0)))
+        (func (export "dim") (param i64) (call $part (local.get 0) {light} (i32.const 0) (i32.const -1)))
+        (func (export "empty") (result i64) (call $create {light} {at}))
+        (func (export "switch") (param i64 i32) (call $enable (local.get 0) {light} (local.get 1)))
+        (func (export "read") (param i64) (result i32)
+          (call $read (local.get 0) {light} (i32.const 1000) (i32.const 2000)))
+        (func (export "add") (call $add {cave} {at}))
+        (func (export "progress") (result f64) (call $progress {cave}))
+        (func (export "unload") (call $unload {cave})))"#,
+        data.replace('"', "\\\"")
+    );
+    std::fs::write(bench.root.join("make.wasm"), wat::parse_str(&wat).unwrap()).unwrap();
+    std::fs::write(
+        bench.root.join("make.wasm.json"),
+        r#"{"permissions": ["scene"], "call_ms": 5000}"#,
+    )
+    .unwrap();
+    let mut game = bench.play(
+        r#"fn start(ctx) {
+            let m = ctx.get_module("make.wasm");
+            ctx.state.m = m;
+            let shot = m.run("make");
+            ctx.save("place", shot.position.x);
+            ctx.save("awake", ctx.globals.awake);
+            ctx.save("light", shot.light_intensity);
+            ctx.save("material", shot.material);
+            let empty = m.run("empty");
+            ctx.save("empty", [empty.name, empty.x, m.run("read", [empty])]);
+            ctx.save("read", m.run("read", [shot]) > 50);
+            m.run("switch", [shot, 0]);
+            ctx.save("switched", shot.light_intensity == () && shot.has_component("Light"));
+            m.run("switch", [shot, 1]);
+            let copy = m.run("copy", [shot]);
+            ctx.save("copy", copy.light_intensity);
+            m.run("dim", [copy]);
+            ctx.save("dim", copy.light_intensity == () && shot.light_intensity == 4.0);
+            m.run("end", [copy]);
+            ctx.state.copy = copy;
+            m.run("add");
+        }
+        fn update(ctx) {
+            let m = ctx.state.m;
+            let at = m.run("progress");
+            if at > 1.0 {
+                ctx.save("lamp", ctx.find("Lamp").position.x);
+                ctx.save("ended", !ctx.exists(ctx.state.copy));
+                m.run("unload");
+                ctx.after(0.1, "after");
+            }
+        }
+        fn after(ctx) {
+            ctx.save("gone", ctx.find("Lamp"));
+            ctx.save("over", ctx.state.m.run("progress") < 0.0);
+        }"#,
+    );
+    let seen = until(&mut game, "over", json!(true));
+    let wanted = json!({"empty": ["Light", 7.0, -1], "read": true, "switched": true, "place": 7.0, "awake": 1, "light": 4.0, "material": "Materials/Red.amat",
+        "copy": 4.0, "dim": true, "lamp": 7.0, "ended": true, "gone": -1});
+    for (key, value) in wanted.as_object().unwrap() {
+        assert_eq!(&seen[key], value, "{key}: {seen:?}");
+    }
+}
+
+#[test]
+fn objects_are_made_of_parts_copied_and_let_go() {
+    let bench = Bench::new("made");
+    bench.script(
+        "Name.rhai",
+        "fn fields() { #{ whose: -1 } }\nfn name(ctx) { if ctx.fields.whose == -1 { \"nobody\" } else { ctx.fields.whose.name } }",
+    );
+    let mut game = bench.play(
+        r#"fn start(ctx) {
+            let cart = ctx.create_object("Cart", vec3(0, 5, 0));
+            ctx.save("name", cart.name);
+            ctx.save("place", cart.position.y);
+            let seat = ctx.create_object("Seat", vec3(0, 6, 0), cart);
+            seat.add_component("Light", #{ intensity: 2 });
+            let shot = ctx.instantiate("Prefabs/Shot", vec3(1, 5, 0));
+            shot.parent = seat;
+            cart.add_component("Name.rhai", #{ whose: seat });
+            ctx.save("whose", cart.invoke("name"));
+            // The copy has what was put on and under it since.
+            let twin = ctx.instantiate(cart, vec3(50, 5, 0));
+            seat.name = "Old seat";
+            ctx.save("children", twin.children.len());
+            let twin_seat = twin.child("Seat");
+            ctx.save("light", twin_seat.light_intensity);
+            ctx.save("part", twin.child("Tip").position.x);
+            ctx.save("own", twin.invoke("name"));
+            // What is gone from the original is not in the copy.
+            seat.destroy();
+            ctx.state.cart = cart;
+            ctx.state.seat = seat;
+            ctx.after(0.1, "later");
+        }
+        fn later(ctx) {
+            let third = ctx.instantiate(ctx.state.cart);
+            ctx.save("exists", ctx.exists(ctx.state.seat));
+            try { ctx.state.seat.name = "x"; } catch (error) { ctx.save("why", error); }
+            ctx.after(0.1, "last");
+            ctx.state.third = third;
+        }
+        fn last(ctx) { ctx.save("third", ctx.state.third.children.len()); }"#,
+    );
+    let seen = until(&mut game, "third", json!(0));
+    let wanted = json!({"name": "Cart", "place": 5.0, "whose": "Seat", "children": 1,
+        "light": 2.0, "part": 51.0, "own": "Seat", "exists": false});
+    for (key, value) in wanted.as_object().unwrap() {
+        assert_eq!(&seen[key], value, "{key}: {seen:?}");
+    }
+    let why = seen["why"].as_str().unwrap();
+    assert!(why.contains("it was destroyed"), "{why}");
+}
+
+#[test]
+fn an_old_reference_does_not_mean_a_new_object() {
+    let bench = Bench::new("stale");
+    let mut game = bench.play(
+        r#"fn start(ctx) {
+            ctx.state.old = [];
+            for at in 0..40 { ctx.state.old.push(ctx.instantiate("Prefabs/Shot")); }
+            for id in ctx.state.old { id.destroy(); }
+        }
+        fn update(ctx) {
+            if ctx.frame != 5 { return; }
+            let fresh = [];
+            for at in 0..40 { fresh.push(ctx.instantiate("Prefabs/Shot")); }
+            let alive = 0;
+            let live = 0;
+            for id in ctx.state.old { if ctx.exists(id) { alive += 1; } }
+            for id in fresh { if ctx.exists(id) { live += 1; } }
+            ctx.save("alive", alive);
+            ctx.save("new", live);
+            let same = 0;
+            for id in ctx.state.old { if id in fresh { same += 1; } }
+            ctx.save("same", same);
+            ctx.save("done", true);
+        }"#,
+    );
+    let seen = until(&mut game, "done", json!(true));
+    assert_eq!((&seen["alive"], &seen["same"]), (&json!(0), &json!(0)));
+    assert_eq!(seen["new"], 40);
+}
+
+#[test]
+fn components_are_switched_and_read_as_they_are_now() {
+    let bench = Bench::new("switch");
+    let mut game = bench.play(
+        r#"fn start(ctx) {
+            let rock = ctx.find("Rock");
+            rock.add_component("Light", #{ intensity: 3, range: 9, color: color(0.5, 1, 0) });
+            ctx.save("green", rock.light_color.g);
+            rock.add_component("Halo", #{ color: color(1, 0, 0), size: 2 });
+            rock.add_component("Billboard Renderer", #{});
+            ctx.save("halo", rock.component_settings("Halo").size);
+            rock.light_intensity = 7;
+            ctx.save("now", rock.component_settings("Light").intensity);
+            rock.set_component("Light", #{ range: 4 });
+            ctx.save("kept", rock.light_intensity);
+            rock.enable_component("Light", false);
+            ctx.save("off", rock.light_intensity == () && !rock.component_enabled("Light") && rock.has_component("Light"));
+            rock.enable_component("Light", true);
+            ctx.save("on", [rock.light_intensity, rock.light_range]);
+            // A collider that is off lets things through.
+            rock.enable_component("Sphere Collider", false);
+            ctx.save("through", ctx.raycast(vec3(5, 9, 0), vec3(0, -1, 0), 20.0) == ());
+            rock.enable_component("Sphere Collider", true);
+            ctx.save("solid", ctx.raycast(vec3(5, 9, 0), vec3(0, -1, 0), 20.0) != ());
+            // Scripts and their fields go the same way.
+            let shot = ctx.instantiate("Prefabs/Shot", vec3(0, 90, 0));
+            shot.set_component("Shot.rhai", #{ power: 4 });
+            ctx.save("field", [shot.component_settings("Shot.rhai").power, shot.invoke("power")]);
+            shot.enable_component("Shot.rhai", false);
+            ctx.state.shot = shot;
+            shot.mass = 12.0;
+            ctx.save("mass", shot.component_settings("Rigidbody").mass);
+            try { rock.set_component("Camera", #{}); } catch (error) { ctx.save("why", error); }
+        }
+        fn update(ctx) {
+            if ctx.frame == 20 {
+                ctx.save("still", ctx.state.shot.invoke("ticks"));
+                ctx.state.shot.enable_component("Shot.rhai", true);
+            }
+            if ctx.frame == 40 { ctx.save("goes", ctx.state.shot.invoke("ticks") > 10); }
+        }"#,
+    );
+    let seen = until(&mut game, "goes", json!(true));
+    let wanted = json!({"green": 1.0, "halo": 2.0, "now": 7.0, "kept": 7.0, "off": true, "on": [7.0, 4.0], "through": true,
+        "solid": true, "field": [4, 4], "mass": 12.0, "still": 0});
+    for (key, value) in wanted.as_object().unwrap() {
+        assert_eq!(&seen[key], value, "{key}: {seen:?}");
+    }
+    assert!(seen["why"].as_str().unwrap().contains("has no Camera"));
+}
+
+/// A thousand objects a second come and go.
+#[test]
+fn waves_of_objects_leave_nothing_behind() {
+    let bench = Bench::new("waves");
+    let mut game = bench.play(
+        r#"fn update(ctx) {
+            for at in 0..17 {
+                let shot = if at % 2 == 0 { ctx.instantiate("Prefabs/Shot", vec3(at * 2, 50, ctx.frame % 60)) }
+                    else { ctx.create_object("Thing", vec3(at, 0, 0)) };
+                shot.destroy(0.2);
+            }
+        }"#,
+    );
+    game.set_wait_for_background(true);
+    let mut sizes = Vec::new();
+    for _ in 0..12 {
+        for _ in 0..60 {
+            game.advance(1.0 / 60.0).unwrap();
+        }
+        game.game().drain_growth();
+        sizes.push(game.game().stage_size());
+    }
+    assert!(sizes[4..].iter().all(|size| *size == sizes[4]), "{sizes:?}");
+    assert!(game.game().drain_script_logs().is_empty());
+}

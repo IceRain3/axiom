@@ -11,6 +11,7 @@
 - [[Script Basics|Script-Basics]]
 - [[Objects from Scripts|Objects-from-Scripts]]
 - [[Meshes from Code|Meshes-from-Code]]
+- [[Object Examples|Object-Examples]]
 - [[Mesh Examples|Mesh-Examples]]
 - [[Fast Code|Fast-Code]]
 - [[Scripts Together|Scripts-Together]]

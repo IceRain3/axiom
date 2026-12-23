@@ -110,12 +110,12 @@ pub struct Pool {
 /// One pool while the game runs.
 #[derive(Default)]
 pub(crate) struct Spawner {
-    path: String,
+    pub path: String,
     /// Every object of an instance, its root first.
-    instances: Vec<Vec<usize>>,
+    pub instances: Vec<Vec<usize>>,
     /// Instances not in the game, the next one last.
-    free: Vec<usize>,
-    warned: bool,
+    pub free: Vec<usize>,
+    pub warned: bool,
 }
 
 /// Looks of one object that scripts change and hosts draw. `None`: the
@@ -126,6 +126,9 @@ pub struct Look {
     pub color: Option<[f32; 3]>,
     /// The mesh is not drawn (Unity's `renderer.enabled = false`).
     pub hidden: bool,
+    /// The asset and the material a script gave it instead of its own.
+    pub model: Option<std::sync::Arc<str>>,
+    pub material: Option<std::sync::Arc<str>>,
     pub light: Option<LightLook>,
     pub camera: Option<CameraLook>,
     pub audio: Option<AudioLook>,
@@ -150,10 +153,12 @@ pub struct CameraLook {
 }
 
 /// An Audio Source's settings scripts change.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct AudioLook {
     pub volume: f32,
     pub pitch: f32,
+    /// The clip a script gave the object instead of its own.
+    pub clip: Option<std::sync::Arc<str>>,
 }
 
 /// The mouse cursor a script asked for.
@@ -326,6 +331,9 @@ pub(crate) struct Stage {
     /// Times each object entered the game (hosts restart its sounds,
     /// particles and trails when it changes).
     pub incarnations: Vec<u32>,
+    /// How often the objects of prefabs were used, by node: what is new in
+    /// an id is not what an old one meant (see [`Stage::id_of`]).
+    pub uses: std::collections::HashMap<u32, u32>,
     pub looks: BTreeMap<u32, Look>,
     pub authored_looks: BTreeMap<u32, Look>,
     /// What the Text Meshes say, and said at the start.
@@ -346,6 +354,10 @@ pub(crate) struct Stage {
     /// Speeds of the moving bodies before the last physics step.
     pub approach: std::collections::HashMap<u32, Vec3>,
     /// Meshes scripts gave to objects, and those they collide with.
+    /// What objects had of a kind before scripts changed it.
+    pub changed: BTreeMap<(u32, crate::growth::Kind), crate::growth::Pieces>,
+    /// Objects that got their first components back in a pool.
+    pub reverted: Vec<u32>,
     pub runtime_meshes: BTreeMap<u32, crate::dynamic_mesh::MeshRef>,
     pub mesh_colliders: BTreeMap<u32, crate::mesh_collider::Feed>,
 }
@@ -381,6 +393,12 @@ impl constraints::Placement for Stage {
     fn unconstrained(&self, at: usize) -> Mat4 {
         Stage::unconstrained(self, at)
     }
+}
+
+/// What the engine itself calls an object, whichever use of it: scripts
+/// never see it.
+pub(crate) fn own_id(node: u32) -> i64 {
+    i64::from(node) | 1 << 62
 }
 
 impl Stage {
@@ -604,14 +622,6 @@ impl Stage {
         }
     }
 
-    /// Whether `path` has a pool, and how many of its objects are left.
-    pub fn pool(&self, path: &str) -> Option<usize> {
-        self.pools
-            .iter()
-            .find(|pool| pool.path == path)
-            .map(|pool| pool.free.len())
-    }
-
     /// The first time a pool runs out (one warning per pool).
     pub fn warn_exhausted(&mut self, path: &str) -> bool {
         self.pools
@@ -639,6 +649,9 @@ impl Stage {
         let root = nodes[0];
         for &index in &nodes {
             self.restore(index);
+            // Ids of the instance before are not those of this one.
+            let uses = self.uses.entry(self.objects[index].node);
+            uses.and_modify(|uses| *uses += 1).or_insert(0);
         }
         let world = place(self.objects[root].matrix);
         check_matrix(world)?;
@@ -782,6 +795,11 @@ impl Stage {
             });
             if let Some((pool, instance)) = returned {
                 for at in self.pools[pool].instances[instance].clone() {
+                    let node = self.objects[at].node;
+                    if self.changes(node) {
+                        self.ungraft(node)?;
+                        self.reverted.push(node);
+                    }
                     self.restore(at);
                     let entity = self.objects[at].entity;
                     self.world.repark(self.checkpoint, entity)?;
@@ -807,9 +825,23 @@ impl Stage {
         })
     }
 
+    /// The id scripts know an object by: its node, and above that which use
+    /// of a prepared instance it is.
+    pub fn id_of(&self, node: u32) -> i64 {
+        let uses = self.uses.get(&node).copied().unwrap_or(0);
+        i64::from(node) | i64::from(uses & 0x3fff_ffff) << 32
+    }
+
+    /// The node an id means; None when it is of an earlier use.
+    pub fn node_of(&self, id: i64) -> Option<u32> {
+        let node = (id >= 0).then_some(id as u32)?;
+        (id == own_id(node) || id == self.id_of(node)).then_some(node)
+    }
+
     /// Everything as at the start (the world was rolled back).
     pub fn reset(&mut self) {
         self.nav_build = Default::default();
+        self.uses.clear();
         for index in 0..self.objects.len() {
             self.restore(index);
             self.incarnations[index] = self.incarnations[index].wrapping_add(1);

@@ -9,6 +9,7 @@
 //! imports of `axiom_game` (see [`link`]).
 use crate::buffers::{Buffer, Kind, Memory, Values};
 use crate::dynamic_mesh::{Colors, MeshData, MeshRef, MeshSource};
+use crate::growth::Wanted;
 use crate::jobs::Job;
 use crate::script_host::{lock, Cell};
 use axiom_core::{Error, Result};
@@ -207,13 +208,24 @@ fn compile(bytes: &Arc<Vec<u8>>) -> Result<Module> {
 }
 
 /// The imports each permission opens.
-const SCENE: [&str; 6] = [
+const SCENE: [&str; 17] = [
     "object_get",
     "object_set",
     "object_get_vector",
     "object_set_vector",
     "object_set_mesh",
+    "object_set_text",
     "object_find",
+    "object_spawn",
+    "object_copy",
+    "object_destroy",
+    "object_component",
+    "object_component_enable",
+    "object_component_read",
+    "object_create",
+    "scene_add",
+    "scene_progress",
+    "scene_unload",
 ];
 
 fn item(caller: &Caller<'_, Guest>, handle: i32) -> Called<Item> {
@@ -349,6 +361,30 @@ fn set_property(
     match host.object_set(index, &key, value) {
         Ok(true) => Ok(()),
         Ok(false) => refuse(format!("objects have no {key}")),
+        Err(error) => refuse(error.to_string()),
+    }
+}
+
+fn here(x: f32, y: f32, z: f32) -> Called<Vec3> {
+    let place = Vec3::new(x, y, z);
+    if !place.is_finite() || place.abs().max_element() > 1e6 {
+        return refuse("the place is out of range");
+    }
+    Ok(place)
+}
+
+/// What entered the game: its id, -1 for none. The scripts on it run after
+/// the module.
+fn entered(
+    host: &mut crate::script_host::Host,
+    made: crate::script_math::Outcome<Option<(i64, crate::script_growth::Owed)>>,
+) -> Called<i64> {
+    match made {
+        Ok(Some((node, owed))) => {
+            host.owed.extend(owed);
+            Ok(node)
+        }
+        Ok(None) => Ok(-1),
         Err(error) => refuse(error.to_string()),
     }
 }
@@ -557,7 +593,164 @@ fn link(linker: &mut Linker<Guest>) -> Called<()> {
             });
             Ok(found
                 .next()
-                .map_or(-1, |(_, object)| i64::from(object.node)))
+                .map_or(-1, |(_, object)| host.stage.id_of(object.node)))
+        },
+    )?;
+    // A model, a material, a name; no text (a length of -1) is `()`.
+    linker.func_wrap(
+        SPACE,
+        "object_set_text",
+        |mut caller: Caller<'_, Guest>, node: i64, at: i32, len: i32, from: i32, size: i32| {
+            let value = match size {
+                -1 => Dynamic::UNIT,
+                size => Dynamic::from(ImmutableString::from(text(&mut caller, from, size)?)),
+            };
+            set_property(&mut caller, node, (at, len), &value)
+        },
+    )?;
+    linker.func_wrap(
+        SPACE,
+        "object_spawn",
+        |mut caller: Caller<'_, Guest>, at: i32, len: i32, x: f32, y: f32, z: f32| {
+            let path = text(&mut caller, at, len)?;
+            let place = here(x, y, z)?;
+            let cell = scene(&caller)?;
+            let mut host = lock(&cell);
+            let made = host.spawn(&Wanted::prefab(&path), Some(place), None, None);
+            entered(&mut host, made)
+        },
+    )?;
+    linker.func_wrap(
+        SPACE,
+        "object_copy",
+        |caller: Caller<'_, Guest>, node: i64, x: f32, y: f32, z: f32| {
+            let place = here(x, y, z)?;
+            let cell = scene(&caller)?;
+            let mut host = lock(&cell);
+            let index = host.at(node).or_else(|error| refuse(error.to_string()))?;
+            let made = host.copy_object(index, Some(place), None, None);
+            entered(&mut host, made)
+        },
+    )?;
+    linker.func_wrap(
+        SPACE,
+        "object_destroy",
+        |caller: Caller<'_, Guest>, node: i64| {
+            let cell = scene(&caller)?;
+            let mut host = lock(&cell);
+            let index = host.at(node).or_else(|error| refuse(error.to_string()))?;
+            host.destroy_later(index, 0.0);
+            Ok(())
+        },
+    )?;
+    // The settings to change as JSON; a length of -1 takes it away.
+    linker.func_wrap(
+        SPACE,
+        "object_component",
+        |mut caller: Caller<'_, Guest>, node: i64, at: i32, len: i32, from: i32, size: i32| {
+            let name = text(&mut caller, at, len)?;
+            let settings = match size {
+                -1 => None,
+                0 => Some(Default::default()),
+                size => {
+                    let settings = text(&mut caller, from, size)?;
+                    let settings = serde_json::from_str(&settings);
+                    Some(settings.or_else(|error| refuse(format!("{name}: {error}")))?)
+                }
+            };
+            let cell = scene(&caller)?;
+            let mut host = lock(&cell);
+            let index = host.at(node).or_else(|error| refuse(error.to_string()))?;
+            let owed = host
+                .change_component(index, name.trim(), settings, false)
+                .or_else(|error| refuse(error.to_string()))?;
+            host.owed.extend(owed);
+            Ok(())
+        },
+    )?;
+    linker.func_wrap(
+        SPACE,
+        "object_component_enable",
+        |mut caller: Caller<'_, Guest>, node: i64, at: i32, len: i32, on: i32| {
+            let name = text(&mut caller, at, len)?;
+            let cell = scene(&caller)?;
+            let mut host = lock(&cell);
+            let index = host.at(node).or_else(|error| refuse(error.to_string()))?;
+            let owed = host
+                .enable_component(index, name.trim(), on != 0)
+                .or_else(|error| refuse(error.to_string()))?;
+            host.owed.extend(owed);
+            Ok(())
+        },
+    )?;
+    // The settings as JSON, written when there is room for them. Returns
+    // their length, -1 when the object has no such component.
+    linker.func_wrap(
+        SPACE,
+        "object_component_read",
+        |mut caller: Caller<'_, Guest>, node: i64, at: i32, len: i32, to: i32, room: i32| {
+            let name = text(&mut caller, at, len)?;
+            let cell = scene(&caller)?;
+            let settings = {
+                let host = lock(&cell);
+                let index = host.at(node).or_else(|error| refuse(error.to_string()))?;
+                host.component_json(index, name.trim())
+                    .or_else(|error| refuse(error.to_string()))?
+            };
+            let Some(settings) = settings else {
+                return Ok(-1);
+            };
+            let length = i32::try_from(settings.len()).unwrap_or(i32::MAX);
+            if length <= room {
+                memory(&mut caller, to, length, 1)?.copy_from_slice(settings.as_bytes());
+            }
+            Ok(length)
+        },
+    )?;
+    linker.func_wrap(
+        SPACE,
+        "object_create",
+        |mut caller: Caller<'_, Guest>, at: i32, len: i32, x: f32, y: f32, z: f32| {
+            let name = text(&mut caller, at, len)?;
+            let place = here(x, y, z)?;
+            let cell = scene(&caller)?;
+            let made = lock(&cell).create_object(&name, Some(place), None);
+            made.or_else(|error| refuse(error.to_string()))
+        },
+    )?;
+    linker.func_wrap(
+        SPACE,
+        "scene_add",
+        |mut caller: Caller<'_, Guest>, at: i32, len: i32, x: f32, y: f32, z: f32| {
+            let name = text(&mut caller, at, len)?;
+            let place = here(x, y, z)?;
+            let cell = scene(&caller)?;
+            let mut host = lock(&cell);
+            host.add_scene(&name, Some(place), None)
+                .or_else(|error| refuse(error.to_string()))?;
+            Ok(())
+        },
+    )?;
+    // 0 to 1 while it loads, then the id of its object + 1; -1: it failed
+    // or is not there.
+    linker.func_wrap(
+        SPACE,
+        "scene_progress",
+        |mut caller: Caller<'_, Guest>, at: i32, len: i32| -> Called<f64> {
+            let name = text(&mut caller, at, len)?;
+            let cell = scene(&caller)?;
+            let host = lock(&cell);
+            Ok(host.scene_progress(&name))
+        },
+    )?;
+    linker.func_wrap(
+        SPACE,
+        "scene_unload",
+        |mut caller: Caller<'_, Guest>, at: i32, len: i32| {
+            let name = text(&mut caller, at, len)?;
+            let cell = scene(&caller)?;
+            lock(&cell).unload_scene(&name);
+            Ok(())
         },
     )?;
     Ok(())

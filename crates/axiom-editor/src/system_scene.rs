@@ -969,7 +969,9 @@ impl Viewport {
                     let pick = *matrix * Mat4::from_scale(Vec3::splat(0.6));
                     self.objects.push((node.id, pick, Bounds::CUBE));
                 }
-                continue;
+                if project.empty_nodes.contains(&node.id) {
+                    continue;
+                }
             }
             if project.cameras.components.contains_key(&node.id) {
                 let camera = project.cameras.resolve(&scene, node.id)?;
@@ -1040,6 +1042,8 @@ impl Viewport {
             .cameras
             .main
             .and_then(|id| Some((id, project.cameras.components.get(&id)?.fov_degrees)));
+        // With those of prefabs scripts may create.
+        self.particles.sync(&project.particles.components)?;
         self.particles.restart();
         self.effects.restart();
         let placed = project
@@ -1216,6 +1220,60 @@ impl Viewport {
         Ok(false)
     }
 
+    /// Show objects that joined the running game, forget those that left.
+    fn grow_preview(&mut self, session: &mut ProjectSession) -> Result<()> {
+        use axiom_game::growth::Growth;
+        let news = match &self.preview {
+            Some(preview) => preview.runtime.game().drain_growth(),
+            None => return Ok(()),
+        };
+        if news.is_empty() {
+            return Ok(());
+        }
+        for change in news {
+            match change {
+                Growth::Joined(content, _) => {
+                    let Ok(project) = content.downcast::<axiom_project::Project>() else {
+                        continue;
+                    };
+                    let (paths, sources) = project.scene_sounds();
+                    let root = session.root().to_path_buf();
+                    session.audio_mut().grow(root, paths, sources);
+                    session.join_play(project);
+                }
+                Growth::Changed {
+                    node,
+                    content,
+                    sound,
+                    ..
+                } => {
+                    let Ok(project) = content.downcast::<axiom_project::Project>() else {
+                        continue;
+                    };
+                    if sound {
+                        let (paths, sources) = project.scene_sounds();
+                        let root = session.root().to_path_buf();
+                        session
+                            .audio_mut()
+                            .part_with(&std::collections::BTreeSet::from([node]));
+                        session.audio_mut().grow(root, paths, sources);
+                    }
+                    session.join_play(project);
+                }
+                Growth::Left(gone) => {
+                    session.audio_mut().part_with(&gone);
+                    session.leave_play(&gone);
+                }
+            }
+        }
+        self.library = Arc::new(session.shown_project().surfaces.clone());
+        self.particles
+            .sync(&session.shown_project().particles.components)?;
+        self.effects_of = None;
+        self.edit_effects(session);
+        self.refresh(session)
+    }
+
     fn advance_preview(&mut self, session: &mut ProjectSession) -> Result<()> {
         let preview = self
             .preview
@@ -1282,6 +1340,7 @@ impl Viewport {
         if self.serve_scripts(session)? {
             return Ok(());
         }
+        self.grow_preview(session)?;
         let Some(preview) = &mut self.preview else {
             return Ok(());
         };
@@ -1375,10 +1434,10 @@ impl Viewport {
                 moved.insert(object.node, object.matrix);
             }
             let empty = session.shown_project().empty_nodes.contains(&object.node);
-            if empty && object.mesh.is_none() {
+            if empty && object.mesh.is_none() && object.model.is_none() {
                 continue;
             }
-            let (handle, tint) = if let Some(slot) = self.skins.get(&object.node) {
+            let (mut handle, mut tint) = if let Some(slot) = self.skins.get(&object.node) {
                 (slot.handle, slot.tint)
             } else if let Some(&(handle, tint, _)) = self.cloths.get(&object.node) {
                 (handle, tint)
@@ -1410,6 +1469,15 @@ impl Viewport {
             let alpha =
                 axiom_render::scene3d::shadow_alpha(draw.cast, draw.receive, draw.shadows_only);
             let model = object.matrix.to_cols_array_2d();
+            if object.model.is_some() || object.material.is_some() {
+                (handle, tint) = self.runtime_meshes.worn(
+                    &mut self.renderer,
+                    session.root(),
+                    &self.library,
+                    (object.model, object.material),
+                    (handle, tint),
+                )?;
+            }
             let own = [(handle, tint)];
             let looks = match object.mesh {
                 Some(mesh) => self.runtime_meshes.draw(

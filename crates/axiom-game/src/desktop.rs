@@ -1,6 +1,7 @@
 //! Optional desktop player for the shared native game runtime.
 #[cfg(feature = "gamepad")]
 mod gamepad;
+use crate::growth::Growth;
 use crate::{create_renderer, runtime::GameRuntime};
 use axiom_animation::{
     skin::{SkinDefinition, SkinPlayer},
@@ -43,6 +44,19 @@ struct Batch {
 }
 
 impl Batch {
+    fn upload(&mut self, renderer: &mut Renderer3d) -> Result<()> {
+        let Some(asset) = &self.asset else {
+            return Ok(());
+        };
+        self.handle =
+            renderer.upload_asset_maps(asset, [self.maps[0].as_ref(), self.maps[1].as_ref()])?;
+        renderer.set_material(self.handle, self.settings)?;
+        if let Some(shader) = &self.shader {
+            pollster::block_on(renderer.set_surface_shader(self.handle, shader))?;
+        }
+        Ok(())
+    }
+
     /// The same mesh and look for an object that needs vertices or a
     /// texture of its own.
     fn copy(&self) -> Self {
@@ -282,6 +296,23 @@ pub struct DesktopSettings {
     /// The scene's light objects; with any, they light the game where they
     /// are instead of `lighting`.
     pub lights: Vec<crate::lights::SceneLight>,
+    /// The scene's sounds: paths of clips, and sources that name them by
+    /// their place there.
+    #[cfg(feature = "audio")]
+    pub sounds: (Vec<String>, Vec<crate::audio::SceneSource>),
+    /// Reads the settings of objects that join the running game from what
+    /// they were built from.
+    pub part: Option<PartSettings>,
+}
+
+/// See [`DesktopSettings::part`].
+pub type PartSettings = fn(&crate::growth::Content) -> Option<DesktopSettings>;
+
+/// What the window shows of new objects, read off the frame.
+struct Prepared {
+    settings: DesktopSettings,
+    batches: BTreeMap<String, Batch>,
+    skins: Vec<(String, crate::skinning::SkinnedMesh)>,
 }
 
 /// The player window. With a title the window shows only it (a shipped
@@ -330,11 +361,54 @@ impl Default for DesktopSettings {
             view_camera: None,
             background: Some(axiom_render::scene3d::DEFAULT_BACKGROUND),
             lights: Vec::new(),
+            #[cfg(feature = "audio")]
+            sounds: Default::default(),
+            part: None,
         }
     }
 }
 
 impl DesktopSettings {
+    /// Add those of objects that joined.
+    fn join(&mut self, other: &Self) {
+        self.hidden_nodes.extend(&other.hidden_nodes);
+        for (path, material) in &other.materials {
+            self.materials.entry(path.clone()).or_insert(*material);
+        }
+        for (name, material) in &other.surfaces.materials {
+            self.surfaces
+                .materials
+                .entry(name.clone())
+                .or_insert_with(|| material.clone());
+        }
+        let assignments = other.surfaces.assignments.iter();
+        self.surfaces
+            .assignments
+            .extend(assignments.map(|(node, name)| (*node, name.clone())));
+        let particles = other.particles.iter();
+        self.particles
+            .extend(particles.map(|(node, settings)| (*node, settings.clone())));
+        for id in other.effects.objects() {
+            self.effects.copy_object(&other.effects, id, id);
+        }
+        for id in other.meshes.objects() {
+            self.meshes.copy_object(&other.meshes, id, id);
+        }
+        self.parents.extend(&other.parents);
+        self.lights.extend(other.lights.iter().cloned());
+    }
+
+    fn part_with(&mut self, gone: &BTreeSet<u32>) {
+        let stays = |id: &u32| !gone.contains(id);
+        self.hidden_nodes.retain(stays);
+        self.surfaces.assignments.retain(|id, _| stays(id));
+        self.particles.retain(|id, _| stays(id));
+        self.effects.retain(|id| stays(&id));
+        self.meshes.retain(|id| stays(&id));
+        self.parents.retain(|id, _| stays(id));
+        self.lights.retain(|light| stays(&light.node));
+    }
+
     pub fn validate(&self) -> Result<()> {
         self.controls.validate()?;
         if self
@@ -479,7 +553,7 @@ impl DesktopGame {
         // A mistake in one script does not end a person's game.
         runtime.set_script_errors_stop(false);
         runtime.set_real_time(true);
-        let result = Self::prepare(root, &runtime, &settings);
+        let result = Self::prepare(root, runtime.game(), &settings);
         let mut particles = crate::particles::SceneParticles::default();
         let mut effects = crate::effects::SceneEffects::default();
         let (batches, mut skins) = match result.and_then(|prepared| {
@@ -510,6 +584,24 @@ impl DesktopGame {
         }
         let mut canvas = crate::ui_canvas::CanvasPainter::default();
         canvas.set_root(root);
+        // Objects that join later are read off the frame.
+        if let Some(part) = settings.part {
+            let folder = root.to_owned();
+            runtime.set_preparer(Arc::new(move |game, content| {
+                let mut settings =
+                    part(content).ok_or_else(|| Error("unknown new objects".into()))?;
+                let (batches, mut skins) = Self::prepare(&folder, game, &settings)?;
+                for (_, mesh) in &mut skins {
+                    mesh.set_max_influences(settings.meshes.skin(mesh.node).quality.bones());
+                }
+                settings.part = None;
+                Ok(Box::new(Prepared {
+                    settings,
+                    batches,
+                    skins,
+                }))
+            }));
+        }
         // Every run rolls other random numbers.
         runtime.set_random_seed(
             std::time::SystemTime::now()
@@ -572,7 +664,7 @@ impl DesktopGame {
     #[allow(clippy::type_complexity)]
     fn prepare(
         root: &Path,
-        runtime: &GameRuntime,
+        game: &crate::Game,
         settings: &DesktopSettings,
     ) -> Result<(
         BTreeMap<String, Batch>,
@@ -594,7 +686,7 @@ impl DesktopGame {
                 skin_stamp: None,
             },
         );
-        for path in runtime.game().asset_paths() {
+        for path in game.asset_paths() {
             if !batches.contains_key(path) {
                 let id = store.load(root, Path::new(path))?;
                 let asset = store.get(id)?;
@@ -619,11 +711,10 @@ impl DesktopGame {
                 );
             }
         }
-        settings.surfaces.validate_batches(
-            batches.len().saturating_sub(1),
-            runtime.game().mesh_objects(),
-        )?;
-        for (node, path) in runtime.game().mesh_objects() {
+        settings
+            .surfaces
+            .validate_batches(batches.len().saturating_sub(1), game.mesh_objects())?;
+        for (node, path) in game.mesh_objects() {
             if let Some(material) = settings.surfaces.for_node(node) {
                 let key = settings.surfaces.key(path, node).into_owned();
                 if batches.contains_key(&key) {
@@ -651,7 +742,6 @@ impl DesktopGame {
         }
         // Each skinned object draws its own deformed copy of the mesh, with
         // the material assigned to it.
-        let game = runtime.game();
         let hierarchy: Vec<(u32, Option<u32>, String)> = game
             .hierarchy()
             .map(|(id, parent, name)| (id, parent, name.to_owned()))
@@ -907,16 +997,150 @@ impl DesktopGame {
             mesh.reset();
         }
         for batch in self.batches.values_mut() {
-            if let Some(asset) = &batch.asset {
-                batch.handle = renderer
-                    .upload_asset_maps(asset, [batch.maps[0].as_ref(), batch.maps[1].as_ref()])?;
-                renderer.set_material(batch.handle, batch.settings)?;
-                if let Some(shader) = &batch.shader {
-                    pollster::block_on(renderer.set_surface_shader(batch.handle, shader))?;
+            batch.upload(&mut renderer)?;
+        }
+        Ok(renderer)
+    }
+
+    /// Show objects that joined the game and let go of those that left.
+    fn grow(&mut self) -> Result<()> {
+        let news = self.runtime.game().drain_growth();
+        if news.is_empty() {
+            return Ok(());
+        }
+        for change in news {
+            match change {
+                Growth::Joined(_, ready) => {
+                    let Some(ready) = ready.and_then(|ready| ready.downcast::<Prepared>().ok())
+                    else {
+                        continue;
+                    };
+                    self.settings.join(&ready.settings);
+                    for (key, mut batch) in ready.batches {
+                        if self.batches.contains_key(&key) {
+                            continue;
+                        }
+                        if let Some(renderer) = &mut self.renderer {
+                            batch.upload(renderer)?;
+                        }
+                        self.batches.insert(key, batch);
+                    }
+                    self.skins.extend(ready.skins);
+                    #[cfg(feature = "device-audio")]
+                    if let Some(audio) = &mut self.scene_audio {
+                        let (paths, sources) = ready.settings.sounds;
+                        audio.grow(&paths, sources)?;
+                    }
+                }
+                Growth::Changed {
+                    node,
+                    content,
+                    ready,
+                    sound,
+                } => {
+                    let Some(settings) = self.settings.part.and_then(|part| part(&content)) else {
+                        continue;
+                    };
+                    self.settings.part_with(&BTreeSet::from([node]));
+                    self.settings.join(&settings);
+                    self.batch_keys.remove(&node);
+                    // Cloth and videos draw a mesh of their own.
+                    for key in [format!("#cloth/{node}"), video_key(node)] {
+                        if let (Some(old), Some(renderer)) =
+                            (self.batches.remove(&key), &mut self.renderer)
+                        {
+                            if old.asset.is_some() {
+                                self.meshes.forget(renderer, old.handle)?;
+                                renderer.unload_asset(old.handle)?;
+                            }
+                        }
+                    }
+                    self.cloth_stamps.remove(&node);
+                    let ready = ready.and_then(|ready| ready.downcast::<Prepared>().ok());
+                    for (key, mut batch) in ready.into_iter().flat_map(|ready| ready.batches) {
+                        if !key.starts_with("#cloth/") && !key.starts_with("#video/") {
+                            continue;
+                        }
+                        if let Some(renderer) = &mut self.renderer {
+                            batch.upload(renderer)?;
+                        }
+                        self.batches.insert(key, batch);
+                    }
+                    #[cfg(feature = "device-audio")]
+                    if let Some(audio) = self.scene_audio.as_mut().filter(|_| sound) {
+                        audio.part_with(|id| id == node)?;
+                        let (paths, sources) = settings.sounds;
+                        audio.grow(&paths, sources)?;
+                    }
+                    #[cfg(not(feature = "device-audio"))]
+                    let _ = sound;
+                }
+                Growth::Left(gone) => {
+                    self.settings.part_with(&gone);
+                    self.skins.retain(|(_, mesh)| !gone.contains(&mesh.node));
+                    self.batch_keys.retain(|node, _| !gone.contains(node));
+                    self.cloth_stamps.retain(|node, _| !gone.contains(node));
+                    #[cfg(feature = "device-audio")]
+                    if let Some(audio) = &mut self.scene_audio {
+                        audio.part_with(|node| gone.contains(&node))?;
+                    }
+                    self.drop_batches()?;
                 }
             }
         }
-        Ok(renderer)
+        // They wait for the next deformation in their new places.
+        self.skin_stamp = None;
+        self.library = Arc::new(self.settings.surfaces.clone());
+        self.particles.sync(&self.settings.particles)?;
+        self.effects.sync(&self.settings.effects)?;
+        self.effects.set_parents(self.settings.parents.clone());
+        let mut errors =
+            self.videos
+                .sync(self.renderer.as_mut(), &self.root, &self.settings.effects);
+        errors.extend(self.ui.load(&self.root, &self.settings.effects));
+        if let Some(renderer) = &mut self.renderer {
+            errors.extend(self.effect_textures.sync(
+                renderer,
+                &self.root,
+                self.effects.components(),
+                self.particles.images(),
+            ));
+        }
+        for error in errors {
+            eprintln!("{error}");
+        }
+        Ok(())
+    }
+
+    /// Unload what no object of the game shows any more.
+    fn drop_batches(&mut self) -> Result<()> {
+        let game = self.runtime.game();
+        let mut used: BTreeSet<String> = game.asset_paths().map(str::to_owned).collect();
+        used.insert(String::new());
+        for (node, path) in game.mesh_objects() {
+            used.insert(self.settings.surfaces.key(path, node).into_owned());
+            used.extend([
+                format!("#skin/{node}"),
+                format!("#cloth/{node}"),
+                video_key(node),
+            ]);
+        }
+        let gone: Vec<String> = self
+            .batches
+            .keys()
+            .filter(|key| !used.contains(*key))
+            .cloned()
+            .collect();
+        for key in gone {
+            let batch = self.batches.remove(&key);
+            if let (Some(batch), Some(renderer)) = (batch, &mut self.renderer) {
+                if batch.asset.is_some() {
+                    self.meshes.forget(renderer, batch.handle)?;
+                    renderer.unload_asset(batch.handle)?;
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Start other scenes with `loader` when scripts ask for them.
@@ -1048,6 +1272,7 @@ impl DesktopGame {
         self.pointer.released = [false; 3];
         self.runtime.advance(elapsed)?;
         self.serve_scripts()?;
+        self.grow()?;
         #[cfg(feature = "device-audio")]
         self.sync_audio()?;
         let renderer = self.renderer.as_mut().expect("checked renderer");
@@ -1177,7 +1402,9 @@ impl DesktopGame {
         }
         for object in game.render_objects() {
             // An empty object is hidden, unless a script gave it a mesh.
-            if self.settings.hidden_nodes.contains(&object.node) && object.mesh.is_none()
+            if self.settings.hidden_nodes.contains(&object.node)
+                && object.mesh.is_none()
+                && object.model.is_none()
                 || lod_hidden.contains(&object.node)
             {
                 continue;
@@ -1223,11 +1450,23 @@ impl DesktopGame {
                     color: tint,
                 }
             };
+            let mut own = (batch.handle, batch.settings.tint);
+            let changed = object.model.is_some() || object.material.is_some();
+            if changed {
+                let wanted = (object.model, object.material);
+                own = self
+                    .meshes
+                    .worn(renderer, &self.root, &self.library, wanted, own)?;
+            }
             let Some(mesh) = object.mesh else {
-                batch.instances.push(instance(batch.settings.tint));
+                if changed && own.0 != batch.handle {
+                    let instances = self.mesh_instances.entry(own.0).or_default();
+                    instances.push(instance(own.1));
+                } else {
+                    batch.instances.push(instance(own.1));
+                }
                 continue;
             };
-            let own = (batch.handle, batch.settings.tint);
             let looks = self
                 .meshes
                 .draw(renderer, &self.root, &self.library, mesh, own)?;
@@ -1395,6 +1634,10 @@ impl DesktopGame {
             // A lost device mutes the game; it never stops it.
             if !audio.failed() && audio.update(game, listener).is_err() {
                 self.scene_audio = None;
+            } else {
+                for error in audio.take_errors() {
+                    eprintln!("sound: {error}");
+                }
             }
         }
         if let Some(window) = &self.window {
@@ -1853,7 +2096,7 @@ mod tests {
         for id in [22, 32] {
             settings.surfaces.assignments.insert(id, "blue".into());
         }
-        let (batches, skins) = DesktopGame::prepare(&root, &runtime, &settings).unwrap();
+        let (batches, skins) = DesktopGame::prepare(&root, runtime.game(), &settings).unwrap();
         assert_eq!(skins.len(), 3);
         assert_eq!(batches["#skin/12"].settings.tint, [1.0, 0.0, 0.0, 1.0]);
         // Skinned objects draw their own copy, the others what they share.
@@ -1886,13 +2129,13 @@ mod tests {
                 ..Default::default()
             },
         );
-        let (batches, skins) = DesktopGame::prepare(&root, &runtime, &settings).unwrap();
+        let (batches, skins) = DesktopGame::prepare(&root, runtime.game(), &settings).unwrap();
         assert!(skins.is_empty());
         assert_eq!(batches["demo-alt.json"].settings.tint, [0.1, 0.2, 0.3, 1.0]);
         assert!(batches["demo-alt.json"].asset.is_some());
         assert!(batches[""].asset.is_none());
         settings.materials.get_mut("demo-alt.json").unwrap().tint[0] = 2.0;
-        assert!(DesktopGame::prepare(&root, &runtime, &settings).is_err());
+        assert!(DesktopGame::prepare(&root, runtime.game(), &settings).is_err());
         runtime.shutdown().unwrap();
     }
 }

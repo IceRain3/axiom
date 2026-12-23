@@ -539,6 +539,33 @@ fn step_indexed(
     });
 }
 
+/// Change the entity ids that bodies, joints and parts of colliders name,
+/// for a world whose entities get other ids.
+pub fn renumber(world: &mut World, id: impl Fn(u32) -> u32) {
+    let id = |entity: u32| if entity == 0 { 0 } else { id(entity) };
+    let components = world.components_mut();
+    if let Ok(bodies) = components.column_mut::<Body3d>(BODY_COMPONENT) {
+        for body in bodies.values_mut() {
+            body.mesh = id(body.mesh);
+        }
+    }
+    if let Ok(joints) = components.column_mut::<joint3d::Joint3d>(joint3d::JOINT_COMPONENT) {
+        for joint in joints.values_mut() {
+            (joint.a, joint.b) = (id(joint.a), id(joint.b));
+        }
+    }
+    if let Ok(joints) = components.column_mut::<joints::DistanceJoint>(joints::DISTANCE_COMPONENT) {
+        for joint in joints.values_mut() {
+            (joint.a, joint.b) = (id(joint.a), id(joint.b));
+        }
+    }
+    if let Ok(parts) = components.column_mut::<parts::ColliderPart>(parts::PART_COMPONENT) {
+        for part in parts.values_mut() {
+            part.owner = id(part.owner);
+        }
+    }
+}
+
 pub fn initialize(world: &mut World) -> Result<()> {
     world.register_component_system(
         BODY_COMPONENT,

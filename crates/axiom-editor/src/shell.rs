@@ -96,6 +96,8 @@ pub struct ProjectSession {
     /// What the game runs: the project with the prefabs scripts create, at
     /// a revision. Only while playing (see [`ProjectSession::shown_project`]).
     shown: Option<(u64, Project)>,
+    /// What joined the running game since its start.
+    joined: Vec<std::sync::Arc<Project>>,
     /// Another scene is played (`ctx.load_scene`): how long the undo
     /// history was before it.
     other_scene: Option<usize>,
@@ -356,6 +358,7 @@ impl ProjectSession {
             console: Console::default(),
             play: None,
             shown: None,
+            joined: Vec::new(),
             other_scene: None,
             live_transforms: Default::default(),
             audio: Default::default(),
@@ -2978,6 +2981,7 @@ impl ProjectSession {
             console: std::mem::take(&mut self.console),
             play: None,
             shown: None,
+            joined: Vec::new(),
             other_scene: None,
             live_transforms: Default::default(),
             prefab_cache: Default::default(),
@@ -3172,6 +3176,7 @@ impl ProjectSession {
             self.log(LogLevel::Warning, "play", warning, None, None);
         }
         self.shown = Some((self.revision, playable.project));
+        self.joined.clear();
         Ok(())
     }
 
@@ -3184,16 +3189,42 @@ impl ProjectSession {
         if *revision == self.revision {
             return;
         }
-        let project = match self.project.for_play(&self.root) {
+        let mut project = match self.project.for_play(&self.root) {
             Ok(playable) => playable.project,
             Err(_) => return,
         };
+        for joined in &self.joined {
+            project.join(joined);
+        }
         self.shown = Some((self.revision, project));
+    }
+
+    /// Objects a script created joined the running game.
+    pub fn join_play(&mut self, objects: std::sync::Arc<Project>) {
+        if let Some((_, shown)) = &mut self.shown {
+            shown.join(&objects);
+            self.joined.push(objects);
+        }
+    }
+
+    /// Objects left the running game for good.
+    pub fn leave_play(&mut self, gone: &std::collections::BTreeSet<u32>) {
+        if let Some((_, shown)) = &mut self.shown {
+            shown.part_with(gone);
+        }
+        self.joined.retain_mut(|joined| {
+            let nodes = &joined.scene.nodes;
+            if nodes.iter().any(|node| gone.contains(&node.id)) {
+                std::sync::Arc::make_mut(joined).part_with(gone);
+            }
+            !joined.scene.nodes.is_empty()
+        });
     }
 
     /// Forget the game's project when Play did not start.
     pub fn abandon_play(&mut self) {
         self.shown = None;
+        self.joined.clear();
     }
 
     /// Play another scene of the project instead of the open one; Stop
@@ -3212,6 +3243,7 @@ impl ProjectSession {
         self.selection.clear();
         self.live_transforms.clear();
         self.shown = Some((self.revision, playable.project));
+        self.joined.clear();
         for warning in playable.warnings {
             self.log(LogLevel::Warning, "play", warning, None, None);
         }
@@ -3297,6 +3329,7 @@ impl ProjectSession {
     pub fn end_play(&mut self) -> Result<bool> {
         self.live_transforms.clear();
         self.shown = None;
+        self.joined.clear();
         let Some((project, revision)) = self.play.take() else {
             return Ok(false);
         };

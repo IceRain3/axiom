@@ -17,12 +17,12 @@ use glam::Vec3;
 use serde::{Deserialize, Serialize};
 
 pub const MAX_VOICES: usize = 32;
-pub const MAX_CLIPS: usize = 32;
+pub const MAX_CLIPS: usize = 1024;
 pub const MAX_BATCH_COMMANDS: usize = 2 * MAX_VOICES + 4;
 /// Sources that can play through filters at once (others play dry).
 pub const EFFECT_SLOTS: usize = 8;
-/// About six minutes of 44.1 kHz mono across all clips of one mixer.
-const MAX_TOTAL_SAMPLES: usize = 16_000_000;
+/// About 25 minutes of 44.1 kHz mono across all clips of one mixer.
+const MAX_TOTAL_SAMPLES: usize = 64_000_000;
 
 fn valid_position(value: [f32; 3]) -> bool {
     value.iter().all(|v| v.is_finite() && v.abs() <= 1e6)
@@ -320,7 +320,8 @@ impl Mixer {
         self.voices.iter().flatten().count()
     }
 
-    /// Host-only registration before moving the mixer into a device callback.
+    /// Registration. In a device callback it allocates nothing after
+    /// [`Mixer::reserve_clips`].
     pub fn add_clip(&mut self, clip: Clip) -> Result<usize> {
         if self.clips.len() >= MAX_CLIPS || clip.samples.len() > MAX_TOTAL_SAMPLES - self.samples {
             return Err(Error("audio clip cache limit reached".into()));
@@ -329,6 +330,12 @@ impl Mixer {
         self.samples += clip.samples.len();
         self.clips.push(clip);
         Ok(id)
+    }
+
+    /// Room for all the clips there can be, before the mixer moves into a
+    /// device callback.
+    pub fn reserve_clips(&mut self) {
+        self.clips.reserve_exact(MAX_CLIPS - self.clips.len());
     }
 
     pub fn apply(&mut self, command: Command) -> Result<()> {

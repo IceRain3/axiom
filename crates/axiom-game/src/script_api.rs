@@ -7,6 +7,7 @@ use crate::script_host::{
     REQUEST_KEYS,
 };
 use crate::script_math::{color, fail, number, rotation, vector, Outcome};
+use crate::stage::own_id;
 use glam::Vec3;
 use rhai::{Array, Dynamic, Engine, FnPtr, ImmutableString, Map, NativeCallContext, FLOAT, INT};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -60,7 +61,36 @@ struct Nodes;
 
 /// Another script: `ctx.component(id, "Health")`.
 #[derive(Clone)]
-struct ScriptRef(usize);
+struct ScriptRef {
+    serial: u64,
+    /// Where it was in the list when it was handed out.
+    at: usize,
+}
+
+impl ScriptRef {
+    fn of(host: &Host, at: usize) -> Dynamic {
+        Dynamic::from(Self {
+            serial: host.scripts[at].serial,
+            at,
+        })
+    }
+
+    fn place(&self, host: &Host) -> Outcome<usize> {
+        let mine = |at: usize| {
+            let script = host.scripts.get(at);
+            script.is_some_and(|script| script.serial == self.serial && !script.destroyed)
+        };
+        let found = if mine(self.at) {
+            Some(self.at)
+        } else {
+            (0..host.scripts.len()).find(|at| mine(*at))
+        };
+        match found {
+            Some(at) => Ok(at),
+            None => fail("the script's object was destroyed"),
+        }
+    }
+}
 
 fn read_ctx(cell: &Cell, ctx: &Ctx, key: &str) -> Outcome<Dynamic> {
     if let Some(local) = ctx.local(key) {
@@ -84,7 +114,7 @@ fn read_ctx(cell: &Cell, ctx: &Ctx, key: &str) -> Outcome<Dynamic> {
     if let Some(value) = host.ctx_get(ctx.script, key) {
         return Ok(value);
     }
-    let index = host.at(INT::from(ctx.node))?;
+    let index = host.at(own_id(ctx.node))?;
     Ok(host.object_get(index, key).unwrap_or(Dynamic::UNIT))
 }
 
@@ -103,7 +133,7 @@ fn write_ctx(cell: &Cell, ctx: &Ctx, key: &str, value: Dynamic) -> Outcome<()> {
         return Ok(());
     }
     // A destroyed object's last functions may still write to it.
-    let Ok(index) = host.at(INT::from(ctx.node)) else {
+    let Ok(index) = host.at(own_id(ctx.node)) else {
         return Ok(());
     };
     if host.object_set(index, key, &value)? {
@@ -114,13 +144,13 @@ fn write_ctx(cell: &Cell, ctx: &Ctx, key: &str, value: Dynamic) -> Outcome<()> {
 }
 
 /// What an object method is called on: `ctx` or an object id.
-trait Target: Clone + Send + Sync + 'static {
+pub(crate) trait Target: Clone + Send + Sync + 'static {
     fn node(&self) -> INT;
 }
 
 impl Target for Ctx {
     fn node(&self) -> INT {
-        INT::from(self.node)
+        own_id(self.node)
     }
 }
 
@@ -162,6 +192,7 @@ pub(crate) fn register(engine: &mut Engine, cell: &Cell) {
     random(engine, cell);
     crate::script_mesh::register(engine, cell);
     crate::nav_build::register(engine, cell);
+    crate::script_growth::register(engine, cell);
     #[cfg(feature = "modules")]
     crate::script_modules::register(engine, cell);
 }
@@ -210,8 +241,8 @@ fn properties(engine: &mut Engine, cell: &Cell) {
     let shared = cell.clone();
     engine.register_fn("position_of", move |_: &mut Nodes, id: INT| -> Dynamic {
         let host = lock(&shared);
-        u32::try_from(id)
-            .ok()
+        host.stage
+            .node_of(id)
             .and_then(|node| host.stage.live(node))
             .map_or_else(
                 || Dynamic::from(Array::new()),
@@ -478,9 +509,9 @@ fn object_methods<T: Target>(engine: &mut Engine, cell: &Cell) {
     engine.register_fn(
         "component",
         move |target: &mut T, name: ImmutableString| -> Dynamic {
-            lock(&shared)
-                .script_on(target.node(), &name)
-                .map_or(Dynamic::UNIT, |script| Dynamic::from(ScriptRef(script)))
+            let host = lock(&shared);
+            host.script_on(target.node(), &name)
+                .map_or(Dynamic::UNIT, |script| ScriptRef::of(&host, script))
         },
     );
     let shared = cell.clone();
@@ -569,11 +600,12 @@ fn call_object(
 ) -> Outcome<Dynamic> {
     let scripts: Vec<usize> = {
         let host = lock(cell);
-        host.at(node)?;
+        let index = host.at(node)?;
+        let own = host.stage.objects[index].node;
         let mut scripts: Vec<usize> = (0..host.scripts.len())
             .filter(|&at| {
                 let script = &host.scripts[at];
-                INT::from(script.node) == node && !script.destroyed && script.has(function)
+                script.node == own && !script.destroyed && script.has(function)
             })
             .collect();
         scripts.sort_by_key(|&at| host.scripts[at].slot);
@@ -610,7 +642,7 @@ fn script_references(engine: &mut Engine, cell: &Cell) {
             "state" => Dynamic::from(instance.state.clone()),
             "enabled" => Dynamic::from(instance.enabled),
             "slot" => Dynamic::from(instance.slot as INT),
-            "id" => Dynamic::from(INT::from(instance.node)),
+            "id" => Dynamic::from(host.stage.id_of(instance.node)),
             "script" => Dynamic::from(ImmutableString::from(script_name(&instance.path))),
             _ => instance
                 .state
@@ -647,29 +679,36 @@ fn script_references(engine: &mut Engine, cell: &Cell) {
     for key in ["fields", "state", "enabled", "slot", "id", "script"] {
         let shared = cell.clone();
         engine.register_get(key, move |target: &mut ScriptRef| {
-            read(&lock(&shared), target.0, key)
+            let host = lock(&shared);
+            Ok::<_, Box<rhai::EvalAltResult>>(read(&host, target.place(&host)?, key))
         });
         let shared = cell.clone();
         engine.register_set(key, move |target: &mut ScriptRef, value: Dynamic| {
-            write(&mut lock(&shared), target.0, key, value)
+            let mut host = lock(&shared);
+            let script = target.place(&host)?;
+            write(&mut host, script, key, value)
         });
     }
     // `health.hp`: a value of its state, else a public field.
     let shared = cell.clone();
     engine.register_indexer_get(move |target: &mut ScriptRef, key: ImmutableString| {
-        read(&lock(&shared), target.0, &key)
+        let host = lock(&shared);
+        Ok::<_, Box<rhai::EvalAltResult>>(read(&host, target.place(&host)?, &key))
     });
     let shared = cell.clone();
     engine.register_indexer_set(
         move |target: &mut ScriptRef, key: ImmutableString, value: Dynamic| {
-            write(&mut lock(&shared), target.0, &key, value)
+            let mut host = lock(&shared);
+            let script = target.place(&host)?;
+            write(&mut host, script, &key, value)
         },
     );
     let shared = cell.clone();
     engine.register_fn(
         "invoke",
         move |context: NativeCallContext, target: &mut ScriptRef, function: ImmutableString| {
-            call_script(context.engine(), &shared, target.0, &function, None)
+            let script = target.place(&lock(&shared))?;
+            call_script(context.engine(), &shared, script, &function, None)
         },
     );
     let shared = cell.clone();
@@ -679,7 +718,8 @@ fn script_references(engine: &mut Engine, cell: &Cell) {
               target: &mut ScriptRef,
               function: ImmutableString,
               value: Dynamic| {
-            call_script(context.engine(), &shared, target.0, &function, Some(value))
+            let script = target.place(&lock(&shared))?;
+            call_script(context.engine(), &shared, script, &function, Some(value))
         },
     );
 }
@@ -729,13 +769,14 @@ fn searching(engine: &mut Engine, cell: &Cell) {
         engine.register_fn(one, move |_: &mut Ctx, text: ImmutableString| -> INT {
             let host = lock(&shared);
             let found = host.find(&text, tag).next();
-            found.map_or(-1, INT::from)
+            found.map_or(-1, |node| host.stage.id_of(node))
         });
         let shared = cell.clone();
         engine.register_fn(all, move |_: &mut Ctx, text: ImmutableString| -> Array {
-            lock(&shared)
-                .find(&text, tag)
-                .map(|node| Dynamic::from(INT::from(node)))
+            let host = lock(&shared);
+            let found = host.find(&text, tag);
+            found
+                .map(|node| Dynamic::from(host.stage.id_of(node)))
                 .collect()
         });
     }
@@ -756,18 +797,19 @@ fn searching(engine: &mut Engine, cell: &Cell) {
     engine.register_fn(
         "find_script",
         move |_: &mut Ctx, name: ImmutableString| -> INT {
-            holders(&lock(&shared), &name)
-                .first()
-                .map_or(-1, |&node| INT::from(node))
+            let host = lock(&shared);
+            let found = holders(&host, &name);
+            found.first().map_or(-1, |&node| host.stage.id_of(node))
         },
     );
     let shared = cell.clone();
     engine.register_fn(
         "find_all_scripts",
         move |_: &mut Ctx, name: ImmutableString| -> Array {
-            holders(&lock(&shared), &name)
-                .into_iter()
-                .map(|node| Dynamic::from(INT::from(node)))
+            let host = lock(&shared);
+            let found = holders(&host, &name).into_iter();
+            found
+                .map(|node| Dynamic::from(host.stage.id_of(node)))
                 .collect()
         },
     );
@@ -775,9 +817,9 @@ fn searching(engine: &mut Engine, cell: &Cell) {
     engine.register_fn(
         "component",
         move |_: &mut Ctx, id: INT, script: ImmutableString| -> Dynamic {
-            lock(&shared)
-                .script_on(id, &script)
-                .map_or(Dynamic::UNIT, |script| Dynamic::from(ScriptRef(script)))
+            let host = lock(&shared);
+            host.script_on(id, &script)
+                .map_or(Dynamic::UNIT, |script| ScriptRef::of(&host, script))
         },
     );
     let shared = cell.clone();
@@ -792,7 +834,7 @@ fn post(host: &mut Host, to: Option<INT>, function: ImmutableString, value: Dyna
     }
     host.messages.push(Message {
         // An id of no object reaches nobody.
-        to: to.map(|to| u32::try_from(to).unwrap_or(0)),
+        to: to.map(|to| host.stage.node_of(to).unwrap_or(0)),
         function: function.to_string(),
         value,
     });
@@ -972,7 +1014,12 @@ fn spawning(engine: &mut Engine, cell: &Cell) {
                 Some(parent) if parent >= 0 => Some(host.at(parent)?),
                 _ => None,
             };
-            host.spawn(path, at, turn, parent)?
+            let path = path.trim();
+            if path.is_empty() {
+                return fail("instantiate: no prefab is chosen (the field is empty)");
+            }
+            let wanted = crate::growth::Wanted::prefab(path);
+            host.spawn(&wanted, at, turn, parent)?
         };
         match spawned {
             Some((id, calls)) => {
@@ -1031,15 +1078,7 @@ fn spawning(engine: &mut Engine, cell: &Cell) {
     engine.register_fn(
         "prefabs_left",
         move |_: &mut Ctx, path: ImmutableString| -> INT {
-            let path = if path.ends_with(".aprefab") {
-                path.to_string()
-            } else {
-                format!("{path}.aprefab")
-            };
-            lock(&shared)
-                .stage
-                .pool(&path)
-                .map_or(0, |count| count as INT)
+            lock(&shared).left_of(&crate::growth::Wanted::prefab(&path)) as INT
         },
     );
 }
@@ -1102,7 +1141,7 @@ fn queries(engine: &mut Engine, cell: &Cell) {
         "can_see",
         move |ctx: &mut Ctx, target: Dynamic| -> Outcome<bool> {
             let host = lock(&shared);
-            let from = host.point("can_see", &Dynamic::from(INT::from(ctx.node)))?;
+            let from = host.point("can_see", &Dynamic::from(own_id(ctx.node)))?;
             let to = host.point("can_see", &target)?;
             let mut options = Map::new();
             options.insert("triggers".into(), Dynamic::FALSE);

@@ -7,7 +7,7 @@ What the engine is made of, how a tick runs and what happens to an edit is told 
 - `axiom-core` knows only plugins, typed services and commands. It depends on nothing else here: not on the renderer, the CLI, the agent harness or a model.
 - The simulation (`axiom-runtime`, `axiom-scene`, `axiom-physics`, `axiom-animation`, `axiom-audio`, `axiom-input`, `axiom-game`) runs without a window, a graphics card or a sound device. Device adapters are Cargo features: `render`, `desktop`, `device-audio`, `gamepad`.
 - `axiom-project` and `axiom-player` never link the editor, plugins, the harness, network or import libraries. CI checks the dependency tree.
-- A frame calls no model, writes no JSON and reads no files. Commands and plugin panels run between ticks.
+- A frame calls no model, writes no JSON and reads no files, with one exception: a prefab, a component or a script that no script of the scene names, asked for in a tick, is read in it (`ctx.prepare_prefab` reads it beforehand). Commands and plugin panels run between ticks.
 - Everything the editor can do is a command. The window, plugins and outside programs use the same ones, so nothing is possible by mouse only.
 
 ## Two kinds of plugins
@@ -45,7 +45,7 @@ A command has a name, a description, an input schema and is a read or a write. R
 
 An edit makes a copy of the project, changes it, validates the whole and only then replaces the open one; a wrong edit changes nothing. Files are written to a temporary neighbour and renamed. Every path is resolved under the asset root; `..` and links leading outside are refused.
 
-Hosts play `Project::for_play(root)`, which adds the prefab instances scripts may create ([scripting.md](scripting.md)).
+Hosts play `Project::for_play(root)`, which adds the prefab instances scripts may create; more objects, components and scenes join the running game as parts built by `axiom_project::supply` ([scripting.md](scripting.md)). `axiom-game` knows only the trait `growth::Supplier`, not the project.
 
 ## Simulation
 

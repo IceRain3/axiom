@@ -359,6 +359,36 @@ impl SceneAnimators {
         self.animators.is_empty()
     }
 
+    /// Take the Animators of other objects in.
+    pub fn absorb(&mut self, other: Self) {
+        let first = self.animators.len();
+        let nodes = other.lookup.into_iter();
+        self.lookup
+            .extend(nodes.map(|(node, (animator, rig))| (node, (animator + first, rig))));
+        self.animators.extend(other.animators);
+    }
+
+    /// Take out those of the objects `mine` accepts.
+    pub fn split(&mut self, mine: impl Fn(u32) -> bool) -> Self {
+        fn lookup(animators: &[Animator]) -> BTreeMap<u32, (usize, usize)> {
+            let mut out = BTreeMap::new();
+            for (number, animator) in animators.iter().enumerate() {
+                for (rig, &node) in animator.nodes.iter().enumerate().skip(1) {
+                    out.insert(node, (number, rig));
+                }
+            }
+            out
+        }
+        let all = std::mem::take(&mut self.animators).into_iter();
+        let (out, kept): (Vec<_>, Vec<_>) = all.partition(|animator| mine(animator.root));
+        self.lookup = lookup(&kept);
+        self.animators = kept;
+        Self {
+            lookup: lookup(&out),
+            animators: out,
+        }
+    }
+
     pub fn roots(&self) -> impl Iterator<Item = u32> + '_ {
         self.animators.iter().map(|animator| animator.root)
     }

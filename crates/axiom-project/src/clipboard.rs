@@ -286,6 +286,14 @@ impl Project {
                 return Err(Error("unknown paste parent".into()));
             }
         }
+        // Scripts may combine them in a running game, scenes do not.
+        if clip.objects.iter().any(|object| {
+            object.collider.is_some() && (object.camera.is_some() || object.light.is_some())
+        }) {
+            return Err(Error(
+                "colliders require a non-camera, non-light object".into(),
+            ));
+        }
         let mut candidate = self.clone();
         let roots = candidate.paste_objects(clip, target)?;
         candidate.settle_extras();
@@ -478,11 +486,6 @@ impl Project {
         for object in &clip.objects {
             if let Some(collider) = object.collider.clone() {
                 let id = ids[&object.key];
-                if object.camera.is_some() || object.light.is_some() {
-                    return Err(Error(
-                        "colliders require a non-camera, non-light object".into(),
-                    ));
-                }
                 candidate
                     .rules
                     .get_or_insert_with(|| axiom_game::Rules::physics_only(Vec::new()))

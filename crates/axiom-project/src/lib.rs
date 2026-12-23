@@ -8,6 +8,7 @@ mod cameras;
 mod check;
 mod clipboard;
 mod colliders;
+mod components;
 mod data_assets;
 mod deletion;
 mod effects;
@@ -25,6 +26,7 @@ mod prefab;
 mod resources;
 mod scripts;
 mod settings;
+mod supply;
 pub use animators::{load_clip, AnimatorSettings, Animators, MAX_ANIMATORS};
 pub use audio::{
     check_audio_path, AudioSourceSettings, AudioSources, AUDIO_EXTENSIONS, MAX_AUDIO_SOURCES,
@@ -417,8 +419,8 @@ impl Project {
             return Err(Error("empty node must exist and have no mesh asset".into()));
         }
         self.validate_extras()?;
-        self.cameras.validate(&scene, &self.empty_nodes)?;
-        self.lights.validate(&scene, &self.empty_nodes)?;
+        self.cameras.validate(&scene)?;
+        self.lights.validate(&scene)?;
         self.audio.validate(self)?;
         self.audio_effects.validate(self)?;
         self.particles.validate(self)?;
@@ -545,6 +547,40 @@ impl Project {
         configure: impl for<'w> Fn(&mut GameSetup<'w>) -> Result<()>,
         plugins: impl FnOnce(&mut axiom_core::Engine) -> Result<()>,
     ) -> Result<GameRuntime> {
+        let supplier: std::sync::Arc<dyn axiom_game::growth::Supplier> =
+            std::sync::Arc::new(supply::Parts::new(root, self));
+        self.configured(root, |scene, rules, setup_scene| {
+            GameRuntime::with_plugins(
+                scene,
+                rules,
+                map,
+                |setup| {
+                    setup_scene(setup)?;
+                    setup.set_supplier(supplier.clone());
+                    configure(setup)?;
+                    // Additional assets declared by trusted game code still
+                    // have to resolve under the project root before Start
+                    // hooks.
+                    let mut store = AssetStore::default();
+                    for path in setup.spawn_asset_paths() {
+                        if !self.visual.materials.contains_key(path) {
+                            store.load(root, Path::new(path))?;
+                        }
+                    }
+                    Ok(())
+                },
+                plugins,
+            )
+        })
+    }
+
+    /// Read what a game of this project needs and lend `make` the scene,
+    /// the rules and what puts the components into a game.
+    pub(crate) fn configured<R>(
+        &self,
+        root: &Path,
+        make: impl FnOnce(&Scene, &Rules, &dyn Fn(&mut GameSetup<'_>) -> Result<()>) -> Result<R>,
+    ) -> Result<R> {
         // A missing rules document means a regular scene with no built-in
         // objective, player or physics bodies, not an invalid game.
         let default_rules = Rules::native(Vec::new());
@@ -553,92 +589,78 @@ impl Project {
         let sources = self.load_script_sources(root)?;
         let modules = resources::load_modules(root, &sources)?;
         let clips = self.load_animation_clips(root)?;
-        GameRuntime::with_plugins(
-            &self.validated_scene()?,
-            rules,
-            map,
-            |setup| {
-                if matches!(rules.version, 3 | 4) {
-                    for path in self.visual.materials.keys() {
-                        setup.allow_spawn_asset(path)?;
+        make(&self.validated_scene()?, rules, &|setup| {
+            if matches!(rules.version, 3 | 4) {
+                for path in self.visual.materials.keys() {
+                    setup.allow_spawn_asset(path)?;
+                }
+            }
+            if self.rules.is_none() || rules.version == 4 {
+                for node in &self.scene.nodes {
+                    if node.asset.is_none() && !self.empty_nodes.contains(&node.id) {
+                        setup.render_static_proxy(node.id)?;
                     }
                 }
-                if self.rules.is_none() || rules.version == 4 {
-                    for node in &self.scene.nodes {
-                        if node.asset.is_none() && !self.empty_nodes.contains(&node.id) {
-                            setup.render_static_proxy(node.id)?;
-                        }
-                    }
-                }
-                if let Some(clip) = &self.animation {
-                    setup.set_animation(clip.clone())?;
-                }
-                if !self.animators.is_empty() {
-                    setup.set_animators(&self.animators.players(), &clips)?;
-                }
-                setup.set_extras(self.extra_owners())?;
-                setup.set_pools(self.pools.clone())?;
-                setup.set_objects(self.inactive.clone(), self.tags.clone())?;
-                setup.set_looks(self.looks())?;
-                setup.set_behaviors(&sources)?;
-                setup.set_modules(&modules)?;
-                if !self.players.is_empty() {
-                    setup.set_players(self.players.clone())?;
-                }
-                setup.set_ui(self.game_ui())?;
-                setup.set_constraints(self.game_constraints())?;
-                setup.set_media(&self.effects, &self.video_lengths(root))?;
-                setup.set_collider_meshes(self.collider_meshes(root)?)?;
-                if !self.physics.is_empty() {
-                    setup.set_physics(
-                        &self.game_physics(),
-                        &self.cloth_meshes(root)?,
-                        self.effects
-                            .wind_zones
-                            .iter()
-                            .map(|(&id, wind)| (id, *wind))
-                            .collect(),
-                    )?;
-                }
-                if !self.navigation.is_empty() {
-                    let bounds = self.mesh_bounds(root)?;
-                    let sources = self.nav_sources(
-                        |path| bounds.get(path).copied(),
-                        |id| self.terrain_heights(root, id),
-                    )?;
-                    let inactive = self.inactive_objects();
-                    let solids: Vec<_> = sources
+            }
+            if let Some(clip) = &self.animation {
+                setup.set_animation(clip.clone())?;
+            }
+            if !self.animators.is_empty() {
+                setup.set_animators(&self.animators.players(), &clips)?;
+            }
+            setup.set_extras(self.extra_owners())?;
+            setup.set_pools(self.pools.clone())?;
+            setup.set_objects(self.inactive.clone(), self.tags.clone())?;
+            setup.set_looks(self.looks())?;
+            setup.set_behaviors(&sources)?;
+            setup.set_modules(&modules)?;
+            if !self.players.is_empty() {
+                setup.set_players(self.players.clone())?;
+            }
+            setup.set_ui(self.game_ui())?;
+            setup.set_constraints(self.game_constraints())?;
+            setup.set_media(&self.effects, &self.video_lengths(root))?;
+            setup.set_collider_meshes(self.collider_meshes(root)?)?;
+            if !self.physics.is_empty() {
+                setup.set_physics(
+                    &self.game_physics(),
+                    &self.cloth_meshes(root)?,
+                    self.effects
+                        .wind_zones
                         .iter()
-                        .filter(|(node, _)| !inactive.contains(node))
-                        .map(|(_, solid)| solid.clone())
-                        .collect();
-                    setup.set_nav_sources(sources);
-                    setup.set_navigation(self.navigation.clone(), &solids)?;
-                }
-                if !self.events.is_empty() {
-                    setup.set_events(
-                        self.events.clone(),
-                        self.cameras
-                            .components
-                            .iter()
-                            .map(|(&id, camera)| (id, camera.fov_degrees))
-                            .collect(),
-                        self.graphic_bounds(root)?,
-                    )?;
-                }
-                configure(setup)?;
-                // Additional assets declared by trusted game code still
-                // have to resolve under the project root before Start hooks.
-                let mut store = AssetStore::default();
-                for path in setup.spawn_asset_paths() {
-                    if !self.visual.materials.contains_key(path) {
-                        store.load(root, Path::new(path))?;
-                    }
-                }
-                Ok(())
-            },
-            plugins,
-        )
+                        .map(|(&id, wind)| (id, *wind))
+                        .collect(),
+                )?;
+            }
+            if !self.navigation.is_empty() {
+                let bounds = self.mesh_bounds(root)?;
+                let sources = self.nav_sources(
+                    |path| bounds.get(path).copied(),
+                    |id| self.terrain_heights(root, id),
+                )?;
+                let inactive = self.inactive_objects();
+                let solids: Vec<_> = sources
+                    .iter()
+                    .filter(|(node, _)| !inactive.contains(node))
+                    .map(|(_, solid)| solid.clone())
+                    .collect();
+                setup.set_nav_sources(sources);
+                setup.set_navigation(self.navigation.clone(), &solids)?;
+            }
+            if !self.events.is_empty() {
+                setup.set_events(
+                    self.events.clone(),
+                    self.cameras
+                        .components
+                        .iter()
+                        .map(|(&id, camera)| (id, camera.fov_degrees))
+                        .collect(),
+                    self.graphic_bounds(root)?,
+                )?;
+            }
+
+            Ok(())
+        })
     }
 
     /// Resolve the saved main camera, retaining the legacy view when none is set.
@@ -731,6 +753,9 @@ impl Project {
             view_camera: self.cameras.main,
             background: self.background(),
             lights: self.scene_lights(),
+            #[cfg(feature = "audio")]
+            sounds: self.scene_sounds(),
+            part: Some(|content| Some(content.downcast_ref::<Project>()?.desktop_settings())),
         }
     }
 
@@ -770,14 +795,18 @@ impl Project {
         root: &Path,
         game: axiom_game::desktop::DesktopGame,
     ) -> (axiom_game::desktop::DesktopGame, Option<Error>) {
-        if self.audio.is_empty() {
+        // Objects that join later may be the first to sound.
+        let silent = self.audio.is_empty();
+        if silent && self.scripts.is_empty() {
             return (game, None);
         }
+        let names: Vec<String> = self.audio.clips().into_iter().map(str::to_owned).collect();
         let device = self.load_scene_audio(root).and_then(|(clips, sources)| {
             axiom_game::audio::DeviceSceneAudio::open(clips, sources, self.scene_audio_listener())
         });
         match device {
-            Ok(audio) => (game.with_scene_audio(audio), None),
+            Ok(audio) => (game.with_scene_audio(audio.with_files(root, &names)), None),
+            Err(_) if silent => (game, None),
             Err(error) => (game, Some(error)),
         }
     }

@@ -3,10 +3,26 @@ use crate::modules::{start, JobRef, ModuleRef, MAX_JOBS};
 use crate::script_api::Ctx;
 use crate::script_host::{lock, Cell, Timer};
 use crate::script_math::{fail, Outcome};
-use rhai::{Array, Dynamic, Engine, ImmutableString};
+use rhai::{Array, Dynamic, Engine, ImmutableString, NativeCallContext};
 
 fn told<T>(result: axiom_core::Result<T>) -> Outcome<T> {
     result.or_else(|error| fail(error.0))
+}
+
+/// Call a function of a module; then the scripts it brought into the game
+/// get their calls.
+fn run(
+    context: &NativeCallContext,
+    cell: &Cell,
+    module: &ModuleRef,
+    name: &str,
+    values: &[Dynamic],
+) -> Outcome<Dynamic> {
+    let result = module.0.run(cell, name, values);
+    let owed = std::mem::take(&mut lock(cell).owed);
+    let result = told(result)?;
+    crate::script_api::run_owed(context.engine(), cell, owed)?;
+    Ok(result)
 }
 
 /// Results of the background that came since the last tick. Functions to
@@ -68,16 +84,19 @@ pub(crate) fn register(engine: &mut Engine, cell: &Cell) {
     let shared = cell.clone();
     engine.register_fn(
         "run",
-        move |module: &mut ModuleRef, name: ImmutableString, values: Array| -> Outcome<Dynamic> {
-            told(module.0.run(&shared, &name, &values))
-        },
+        move |context: NativeCallContext,
+              module: &mut ModuleRef,
+              name: ImmutableString,
+              values: Array|
+              -> Outcome<Dynamic> { run(&context, &shared, module, &name, &values) },
     );
     let shared = cell.clone();
     engine.register_fn(
         "run",
-        move |module: &mut ModuleRef, name: ImmutableString| -> Outcome<Dynamic> {
-            told(module.0.run(&shared, &name, &[]))
-        },
+        move |context: NativeCallContext,
+              module: &mut ModuleRef,
+              name: ImmutableString|
+              -> Outcome<Dynamic> { run(&context, &shared, module, &name, &[]) },
     );
     let begin = |cell: &Cell,
                  module: &ModuleRef,

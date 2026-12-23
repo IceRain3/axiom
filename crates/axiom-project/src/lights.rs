@@ -8,7 +8,7 @@ use axiom_render::lighting::{LightRig, Lighting, LocalLight, SpotCone, MAX_LOCAL
 use axiom_render::shadows::ShadowSettings;
 use axiom_scene::Scene;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -128,11 +128,8 @@ impl Lights {
         self.components.is_empty()
     }
 
-    pub(crate) fn validate(&self, scene: &Scene, empty_nodes: &BTreeSet<u32>) -> Result<()> {
+    pub(crate) fn validate(&self, scene: &Scene) -> Result<()> {
         for (&id, light) in &self.components {
-            if !empty_nodes.contains(&id) {
-                return Err(Error("a light must be a non-mesh scene node".into()));
-            }
             light.validate()?;
             let axis = scene.world_matrix(id)?.z_axis.truncate();
             if !axis.is_finite() || axis.length_squared() < 1e-8 {
@@ -359,6 +356,7 @@ mod tests {
         assert!(!resolved.shadows.enabled);
         let mut wrong = project.clone();
         wrong.empty_nodes.clear();
-        assert!(wrong.validated_scene().is_err());
+        // A script may give a light to an object with a mesh.
+        assert!(wrong.validated_scene().is_ok());
     }
 }

@@ -225,6 +225,44 @@ impl Renderer3d {
         Ok(id)
     }
 
+    /// An uploaded mesh with the material of another: they share the
+    /// vertices, also those written later. Goes with
+    /// [`Renderer3d::remove_mesh_part`].
+    pub fn create_dressed_mesh(&mut self, mesh: u32, like: u32) -> Result<u32> {
+        if self.meshes.parts >= MAX_PARTS {
+            return Err(Error("too many parts of runtime meshes".into()));
+        }
+        let unknown = || Error("unknown GPU mesh handle".into());
+        let from = self.meshes.get(mesh).ok_or_else(unknown)?;
+        let source = self.meshes.get(like).ok_or_else(unknown)?;
+        let dressed = GpuMesh {
+            base: source.base.clone(),
+            vertices: from.vertices.clone(),
+            indices: from.indices.clone(),
+            material_group: source.material_group.clone(),
+            material_buffer: source.material_buffer.clone(),
+            settings: source.settings,
+            has_normal: source.has_normal,
+            first_index: from.first_index,
+            index_count: from.index_count,
+            vertex_count: from.vertex_count,
+            like: Some(source.like.unwrap_or(like)),
+            payload_bytes: 0,
+            bounds: from.bounds,
+        };
+        let id = self.meshes.insert_any(|| Ok(dressed))?;
+        self.meshes.parts += 1;
+        Ok(id)
+    }
+
+    /// A dressed mesh is as large as the mesh it shows is now.
+    pub fn follow_mesh(&mut self, dressed: u32, mesh: u32) {
+        let bounds = self.meshes.get(mesh).map(|mesh| mesh.bounds);
+        if let (Some(dressed), Some(bounds)) = (self.meshes.get_mut(dressed), bounds) {
+            dressed.bounds = bounds;
+        }
+    }
+
     /// Point a part at a geometry as it is now.
     pub fn set_mesh_part(&mut self, part: u32, geometry: u32, range: Range<usize>) -> Result<()> {
         let from = self.geometries.entries.get(&geometry).ok_or_else(unknown)?;
