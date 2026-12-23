@@ -2031,6 +2031,7 @@ impl Viewport {
         if std::mem::take(&mut self.focus_game) || response.clicked() {
             response.request_focus();
         }
+        keep_game_keys(ui, response.id);
         // Escape goes to a game that reads it, unless the cursor is locked:
         // then it gives the mouse back.
         let escape_used = self
@@ -3999,6 +4000,22 @@ fn draw_selection(
     }
 }
 
+/// Tab, the arrows and Escape are the game's while its view has the focus:
+/// egui would move the focus to another widget with them, or drop it.
+fn keep_game_keys(ui: &egui::Ui, game: egui::Id) {
+    ui.memory_mut(|memory| {
+        memory.set_focus_lock_filter(
+            game,
+            egui::EventFilter {
+                tab: true,
+                horizontal_arrows: true,
+                vertical_arrows: true,
+                escape: true,
+            },
+        );
+    });
+}
+
 /// Outlines of the screen-space UI rectangles over the game view while it
 /// is edited, the selected ones highlighted. A running game shows none.
 fn ui_outlines(ui: &egui::Ui, rect: egui::Rect, session: &ProjectSession, playing: bool) {
@@ -4168,6 +4185,69 @@ mod tests {
             )),
             egui::pos2(748.0, 56.0)
         );
+    }
+
+    #[test]
+    fn tab_and_arrows_stay_with_the_focused_game() {
+        // Between two buttons, like the game between the dock's separators.
+        // Returns the keys the game heard and whether it kept the focus.
+        let run = |keep: bool| {
+            let context = egui::Context::default();
+            let mut heard = Vec::new();
+            let mut focused = true;
+            use egui::Key;
+            let keys = [
+                None,
+                None,
+                Some(Key::Tab),
+                Some(Key::ArrowDown),
+                Some(Key::ArrowLeft),
+                Some(Key::Escape),
+                None,
+            ];
+            for (frame, key) in keys.into_iter().enumerate() {
+                let event = |key| egui::Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Default::default(),
+                };
+                let input = egui::RawInput {
+                    events: key.map(event).into_iter().collect(),
+                    ..Default::default()
+                };
+                let _ = context.run(input, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        let _ = ui.button("before");
+                        let game = ui.allocate_response(
+                            egui::vec2(100.0, 100.0),
+                            egui::Sense::click_and_drag(),
+                        );
+                        if frame == 0 {
+                            game.request_focus();
+                        }
+                        if keep {
+                            keep_game_keys(ui, game.id);
+                        }
+                        focused = game.has_focus();
+                        if focused {
+                            heard.extend(ui.input(|input| {
+                                input.keys_down.iter().copied().collect::<Vec<_>>()
+                            }));
+                        }
+                        let _ = ui.button("after");
+                    });
+                });
+            }
+            (
+                heard.contains(&Key::Tab),
+                heard.contains(&Key::ArrowLeft),
+                focused,
+            )
+        };
+        assert_eq!(run(false), (false, false, false), "egui takes them");
+        assert_eq!(run(true), (true, true, true));
     }
 
     #[test]
