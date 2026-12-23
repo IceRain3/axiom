@@ -294,8 +294,9 @@ impl AudioEffects {
         {
             return Err(Error("a scene can have only one Audio Listener".into()));
         }
+        let nodes = project.nodes_by_id();
         for (id, settings) in &self.components {
-            if !project.scene.nodes.iter().any(|node| node.id == *id) {
+            if !nodes.contains_key(id) {
                 return Err(Error("audio component on an unknown object".into()));
             }
             if settings.is_empty() {

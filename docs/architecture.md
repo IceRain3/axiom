@@ -28,7 +28,7 @@ A command has a name, a description, an input schema and is a read or a write. R
 
 ## Projects
 
-`.ascene` is version 1 JSON, up to 8 MiB: the scene tree, the highest id ever used, and components by kind and object id. It names files by paths relative to the asset root and never holds their bytes. Unknown newer data is refused, missing fields take their defaults, so old scenes open.
+`.ascene` is version 1 JSON, up to 64 MiB: the scene tree, the highest id ever used, and components by kind and object id. It names files by paths relative to the asset root and never holds their bytes. Unknown newer data is refused, missing fields take their defaults, so old scenes open.
 
 An edit makes a copy of the project, changes it, validates the whole and only then replaces the open one; a wrong edit changes nothing. Files are written to a temporary neighbour and renamed. Every path is resolved under the asset root; `..` and links leading outside are refused.
 

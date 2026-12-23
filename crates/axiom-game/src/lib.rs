@@ -75,8 +75,9 @@ pub fn create_renderer(
     pollster::block_on(axiom_render::gpu3d::Renderer3d::new(window))
 }
 
-const MAX_BODIES: usize = 8192;
-const MAX_RULE_BYTES: u64 = 1024 * 1024;
+/// Every object of a full scene, and what appears while playing.
+const MAX_BODIES: usize = axiom_scene::MAX_NODES + native::MAX_RUNTIME_OBJECTS;
+const MAX_RULE_BYTES: u64 = 16 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

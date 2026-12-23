@@ -14,7 +14,7 @@ pub use commands::{scale_schema, ScenePlugin};
 
 pub const MAX_NODES: usize = 16_384;
 const MAX_DEPTH: usize = 32;
-const MAX_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_BYTES: u64 = 16 * 1024 * 1024;
 
 /// The valid magnitude of each scale axis; a negative axis mirrors.
 pub const SCALE_RANGE: std::ops::RangeInclusive<f32> = 0.001..=1000.0;
@@ -179,10 +179,14 @@ fn append_parent_first(
 
 impl Scene {
     pub fn new(document: Document) -> Result<Self> {
-        if document.version != 1 || document.nodes.len() > MAX_NODES {
-            return Err(Error(
-                "unsupported scene version or node limit exceeded".into(),
-            ));
+        if document.version != 1 {
+            return Err(Error("unsupported scene version".into()));
+        }
+        let count = document.nodes.len();
+        if count > MAX_NODES {
+            return Err(Error(format!(
+                "a scene holds at most {MAX_NODES} objects, this makes {count}"
+            )));
         }
         let mut indices: BTreeMap<u32, usize> = BTreeMap::new();
         let mut matrices: Vec<Mat4> = Vec::with_capacity(document.nodes.len());

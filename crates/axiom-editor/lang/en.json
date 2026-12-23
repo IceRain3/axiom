@@ -744,6 +744,8 @@
  "Передний план": "Near plane",
  "Передняя": "Front",
  "Перезагрузить изменённые": "Reload Changed",
+ "В сцене {} объектов из {} возможных: разделите её на несколько": "The scene has {} objects of {} it may hold: split it into several",
+ "Файл сцены занимает {} МиБ из {} возможных: разделите сцену на несколько": "The scene file takes {} MiB of {} it may take: split the scene into several",
  "Перезапустить плагин": "Restart the Plugin",
  "Остальной редактор работает, сцену можно сохранить.": "The rest of the editor works; the scene can be saved.",
  "Ошибка: плагин {} остановлен: {}": "Error: the plugin {} was stopped: {}",

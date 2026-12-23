@@ -282,6 +282,9 @@ pub struct ResolvedSurface {
     pub roughness: Option<Texture>,
 }
 
+/// As many as a scene has objects (`axiom_scene::MAX_NODES`).
+const MAX_ASSIGNMENTS: usize = 16_384;
+
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MaterialLibrary {
@@ -295,7 +298,7 @@ impl MaterialLibrary {
     }
 
     pub fn validate(&self) -> Result<()> {
-        if self.materials.len() > MAX_ASSETS || self.assignments.len() > 4096 {
+        if self.materials.len() > MAX_ASSETS || self.assignments.len() > MAX_ASSIGNMENTS {
             return Err(Error("material library limit exceeded".into()));
         }
         for (name, material) in &self.materials {

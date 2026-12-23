@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Renderer entries per scene.
-pub const MAX_MESH_COMPONENTS: usize = 8192;
+pub const MAX_MESH_COMPONENTS: usize = axiom_scene::MAX_NODES;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

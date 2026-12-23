@@ -103,8 +103,9 @@ impl AudioSources {
                 "a scene can have at most {MAX_AUDIO_SOURCES} audio sources"
             )));
         }
+        let nodes = project.nodes_by_id();
         for (id, source) in &self.components {
-            if !project.scene.nodes.iter().any(|node| node.id == *id) {
+            if !nodes.contains_key(id) {
                 return Err(Error("audio source on an unknown object".into()));
             }
             source.validate()?;

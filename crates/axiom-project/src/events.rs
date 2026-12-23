@@ -23,10 +23,12 @@ impl Project {
         }
         let mut candidate = self.clone();
         candidate.events.set(id, kind, settings)?;
+        let nodes = candidate.nodes_by_id();
         candidate.events.validate(
-            |id| candidate.scene.nodes.iter().any(|node| node.id == id),
+            |id| nodes.contains_key(&id),
             |id| candidate.cameras.components.contains_key(&id),
         )?;
+        drop(nodes);
         Ok(candidate)
     }
 
@@ -36,6 +38,7 @@ impl Project {
         if self.events.graphic_raycasters.is_empty() {
             return Ok(bounds);
         }
+        let nodes = self.nodes_by_id();
         let under = |id: u32| {
             let mut current = Some(id);
             let mut steps = 0;
@@ -47,12 +50,7 @@ impl Project {
                 if steps > 64 {
                     break;
                 }
-                current = self
-                    .scene
-                    .nodes
-                    .iter()
-                    .find(|item| item.id == node)
-                    .and_then(|item| item.parent);
+                current = nodes.get(&node).and_then(|item| item.parent);
             }
             false
         };
@@ -170,9 +168,9 @@ impl Project {
         }
         let mut candidate = self.clone();
         candidate.players.set(id, kind, settings)?;
-        candidate
-            .players
-            .validate(|id| candidate.scene.nodes.iter().any(|node| node.id == id))?;
+        let nodes = candidate.nodes_by_id();
+        candidate.players.validate(|id| nodes.contains_key(&id))?;
+        drop(nodes);
         Ok(candidate)
     }
 }
@@ -252,9 +250,9 @@ impl Project {
         }
         let mut candidate = self.clone();
         candidate.ui.set(id, kind, settings)?;
-        candidate
-            .ui
-            .validate(|id| candidate.scene.nodes.iter().any(|node| node.id == id))?;
+        let nodes = candidate.nodes_by_id();
+        candidate.ui.validate(|id| nodes.contains_key(&id))?;
+        drop(nodes);
         Ok(candidate)
     }
 

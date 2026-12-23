@@ -22,9 +22,11 @@ impl Project {
         }
         let mut candidate = self.clone();
         candidate.navigation.set(id, kind, settings)?;
+        let nodes = candidate.nodes_by_id();
         candidate
             .navigation
-            .validate(|id| candidate.scene.nodes.iter().any(|node| node.id == id))?;
+            .validate(|id| nodes.contains_key(&id))?;
+        drop(nodes);
         Ok(candidate)
     }
 

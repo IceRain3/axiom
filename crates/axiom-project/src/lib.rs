@@ -103,7 +103,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Write};
 use std::path::{Component, Path};
 
-const MAX_BYTES: u64 = 8 * 1024 * 1024;
+/// The biggest scene file: several times what a scene with the most objects
+/// and a few components on each takes.
+pub const MAX_BYTES: u64 = 64 * 1024 * 1024;
 
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -355,6 +357,12 @@ impl Project {
         Ok(project)
     }
 
+    /// The objects by id, for work on many of them.
+    pub(crate) fn nodes_by_id(&self) -> std::collections::HashMap<u32, &axiom_scene::Node> {
+        let nodes = self.scene.nodes.iter();
+        nodes.map(|node| (node.id, node)).collect()
+    }
+
     /// Validate structural references before any asset loading. Game and
     /// animation definitions must instantiate against the authored scene.
     pub fn validated_scene(&self) -> Result<Scene> {
@@ -422,12 +430,11 @@ impl Project {
         self.players.validate(|id| known.contains(&id))?;
         self.ui.validate(|id| known.contains(&id))?;
         self.meshes.validate(|id| known.contains(&id))?;
-        if self.meshes.empty_filters.iter().any(|id| {
-            self.scene
-                .nodes
-                .iter()
-                .any(|node| node.id == *id && node.asset.is_some())
-        }) {
+        let filters = &self.meshes.empty_filters;
+        if filters
+            .iter()
+            .any(|id| known.contains(id) && !meshless.contains(id))
+        {
             return Err(Error(
                 "a Mesh Filter without a mesh is on an object with one".into(),
             ));
@@ -781,7 +788,10 @@ impl Project {
 
     pub fn from_json(bytes: &[u8]) -> Result<Self> {
         if bytes.len() as u64 > MAX_BYTES {
-            return Err(Error("project exceeds byte limit".into()));
+            return Err(Error(format!(
+                "a scene file takes at most {} MiB",
+                MAX_BYTES >> 20
+            )));
         }
         let project: Self =
             serde_json::from_slice(bytes).map_err(|error| Error(error.to_string()))?;
@@ -806,7 +816,11 @@ impl Project {
         self.visual.validate(assets)?;
         let bytes = serde_json::to_vec_pretty(self).map_err(|error| Error(error.to_string()))?;
         if bytes.len() as u64 > MAX_BYTES {
-            return Err(Error("encoded project exceeds byte limit".into()));
+            return Err(Error(format!(
+                "a scene file takes at most {} MiB, this one would take {}: split the scene",
+                MAX_BYTES >> 20,
+                bytes.len() >> 20
+            )));
         }
         Ok(bytes)
     }

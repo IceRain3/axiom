@@ -13,7 +13,7 @@ use std::path::{Component, Path, PathBuf};
 
 pub const PREFAB_VERSION: u32 = 1;
 pub const PREFAB_EXTENSION: &str = "aprefab";
-const MAX_PREFAB_BYTES: u64 = 8 * 1024 * 1024;
+const MAX_PREFAB_BYTES: u64 = crate::MAX_BYTES;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

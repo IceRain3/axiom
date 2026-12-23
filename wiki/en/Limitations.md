@@ -44,5 +44,5 @@ Names work as in Unity, but this is not C#: a finished Unity script has to be re
 ## The whole game
 
 - Games are built for Windows, Linux and macOS. There are no phones and no browser.
-- Up to 16,384 objects in a scene, prepared prefab instances included.
+- Up to 16,384 objects in a scene, prepared prefab instances included. Each may have a collider and a material, with up to 128 different materials. A scene file takes up to 64 MiB. When little room is left, the editor writes a warning to the **Console** on saving.
 - Objects created while the game runs do not show in the editor's Hierarchy.

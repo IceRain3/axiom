@@ -24,8 +24,9 @@ impl Particles {
                 "a scene can have at most {MAX_SYSTEMS} particle systems"
             )));
         }
+        let nodes = project.nodes_by_id();
         for (id, settings) in &self.components {
-            if !project.scene.nodes.iter().any(|node| node.id == *id) {
+            if !nodes.contains_key(id) {
                 return Err(Error("particle system on an unknown object".into()));
             }
             settings.validate()?;

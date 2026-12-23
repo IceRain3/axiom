@@ -46,8 +46,9 @@ impl Animators {
                 "a scene can have at most {MAX_ANIMATORS} Animations"
             )));
         }
+        let nodes = project.nodes_by_id();
         for (id, settings) in self.components.iter().chain(&self.legacy) {
-            if !project.scene.nodes.iter().any(|node| node.id == *id) {
+            if !nodes.contains_key(id) {
                 return Err(Error("Animator on an unknown object".into()));
             }
             settings.validate()?;

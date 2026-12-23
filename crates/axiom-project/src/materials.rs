@@ -7,13 +7,9 @@ use std::path::Path;
 impl Project {
     pub(crate) fn validate_surfaces(&self) -> Result<()> {
         self.surfaces.validate()?;
+        let nodes = self.nodes_by_id();
         for id in self.surfaces.assignments.keys() {
-            if !self
-                .scene
-                .nodes
-                .iter()
-                .any(|node| node.id == *id && node.asset.is_some())
-            {
+            if !nodes.get(id).is_some_and(|node| node.asset.is_some()) {
                 return Err(Error("material assignment requires a mesh object".into()));
             }
         }

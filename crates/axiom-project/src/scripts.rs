@@ -264,6 +264,7 @@ impl Project {
                 "convert legacy Game Rules before attaching scripts".into(),
             ));
         }
+        let nodes = self.nodes_by_id();
         for &id in self.scripts.keys() {
             let mut current = Some(id);
             let mut visited = 0;
@@ -272,11 +273,8 @@ impl Project {
                 if visited > self.scene.nodes.len() {
                     return Err(Error("invalid script hierarchy".into()));
                 }
-                let node = self
-                    .scene
-                    .nodes
-                    .iter()
-                    .find(|node| node.id == node_id)
+                let node = nodes
+                    .get(&node_id)
                     .ok_or_else(|| Error("unknown script node".into()))?;
                 if self
                     .animation

@@ -12,12 +12,12 @@ impl Project {
     /// Physics components on known objects, and no Character Controller
     /// on an object with a collider (it is its own capsule).
     pub(crate) fn validate_physics(&self) -> Result<()> {
-        self.physics
-            .validate(|id| self.scene.nodes.iter().any(|node| node.id == id))?;
+        let nodes = self.nodes_by_id();
+        let known = |id: u32| nodes.contains_key(&id);
+        self.physics.validate(known)?;
         if !self.extras.is_empty() {
             // Repeated joints and constraints as the game gets them: on
             // their objects.
-            let known = |id: u32| self.scene.nodes.iter().any(|node| node.id == id);
             self.game_physics().validate(known)?;
             self.game_constraints().validate(known)?;
         }
@@ -29,12 +29,7 @@ impl Project {
             }
         }
         for &id in self.physics.cloths.keys() {
-            let mesh = self
-                .scene
-                .nodes
-                .iter()
-                .any(|node| node.id == id && node.asset.is_some());
-            if !mesh {
+            if !nodes.get(&id).is_some_and(|node| node.asset.is_some()) {
                 return Err(Error(format!(
                     "object {id}: Cloth needs an object with a mesh"
                 )));
@@ -62,6 +57,7 @@ impl Project {
             return Ok(out);
         };
         let scene = self.validated_scene()?;
+        let nodes = self.nodes_by_id();
         let mut store = AssetStore::default();
         for body in &rules.bodies {
             let world = scene.world_matrix(body.node)?;
@@ -80,10 +76,8 @@ impl Project {
                 }
                 ColliderShape::Mesh => {
                     let path = if body.collider.mesh.is_empty() {
-                        self.scene
-                            .nodes
-                            .iter()
-                            .find(|node| node.id == self.owner_of(body.node))
+                        nodes
+                            .get(&self.owner_of(body.node))
                             .and_then(|node| node.asset.clone())
                             .ok_or_else(|| {
                                 Error(format!(

@@ -104,7 +104,7 @@ fn dependencies(project: &Project, root: &Path) -> Result<BTreeSet<PathBuf>> {
 }
 
 /// Copy only the validated asset dependencies; no arbitrary directory copy.
-fn stage(project: &Project, root: &Path, directory: &Path) -> Result<()> {
+pub(crate) fn stage(project: &Project, root: &Path, directory: &Path) -> Result<()> {
     let settings = axiom_project::ProjectSettings::load(root)?;
     let input = settings.compile_input()?;
     let root = root.canonicalize().map_err(io)?;

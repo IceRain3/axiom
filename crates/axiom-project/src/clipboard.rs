@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub const CLIP_VERSION: u32 = 1;
-const MAX_CLIP_OBJECTS: usize = 4096;
+const MAX_CLIP_OBJECTS: usize = axiom_scene::MAX_NODES;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -198,13 +198,9 @@ impl Project {
             objects: Vec::with_capacity(order.len()),
             materials: BTreeMap::new(),
         };
+        let nodes = self.nodes_by_id();
         for id in order {
-            let node = self
-                .scene
-                .nodes
-                .iter()
-                .find(|node| node.id == id)
-                .expect("listed node");
+            let node = *nodes.get(&id).expect("listed node");
             let root = roots.contains(&id);
             let material = self.surfaces.assignments.get(&id).cloned();
             if let Some(name) = &material {

@@ -2229,8 +2229,11 @@ impl ProjectSession {
 
     /// Set several objects' local transforms as one change.
     pub fn edit_transforms(&mut self, items: Vec<(u32, Transform)>) -> Result<()> {
-        if items.is_empty() || items.len() > 4096 {
-            return Err(Error("expected 1 to 4096 transforms".into()));
+        if items.is_empty() || items.len() > axiom_scene::MAX_NODES {
+            return Err(Error(format!(
+                "expected 1 to {} transforms",
+                axiom_scene::MAX_NODES
+            )));
         }
         let mut candidate = self.project.clone();
         let mut changed = false;
@@ -3040,6 +3043,7 @@ impl ProjectSession {
         self.project.save(&path, &assets)?;
         self.saved_revision = self.revision;
         self.files_changed();
+        self.warn_near_limits(axiom_scene::MAX_NODES, axiom_project::MAX_BYTES);
         Ok(())
     }
 
@@ -3061,7 +3065,30 @@ impl ProjectSession {
         self.path = Some(path);
         self.saved_revision = self.revision;
         self.files_changed();
+        self.warn_near_limits(axiom_scene::MAX_NODES, axiom_project::MAX_BYTES);
         Ok(())
+    }
+
+    /// After saving: tell when the scene comes near what it may hold, while
+    /// there is still room.
+    fn warn_near_limits(&mut self, objects: usize, bytes: u64) {
+        let count = self.project.scene.nodes.len();
+        if count > objects / 10 * 9 {
+            let text = format!(
+                "В сцене {count} объектов из {objects} возможных: разделите её на несколько"
+            );
+            self.log(LogLevel::Warning, "editor", text, None, None);
+        }
+        let path = self.path.as_deref();
+        let size = path.and_then(|path| std::fs::metadata(path).ok());
+        let size = size.map_or(0, |size| size.len());
+        if size > bytes / 4 * 3 {
+            let (size, bytes) = (size >> 20, bytes >> 20);
+            let text = format!(
+                "Файл сцены занимает {size} МиБ из {bytes} возможных: разделите сцену на несколько"
+            );
+            self.log(LogLevel::Warning, "editor", text, None, None);
+        }
     }
 
     /// Write a console line.
@@ -3756,6 +3783,88 @@ mod tests {
         invalid.insert("Bad".into(), serde_json::json!({"schema": 1, "value": 0}));
         assert!(session.set_plugin_data(invalid).is_err());
         assert_eq!(session.plugin_data(), &data);
+    }
+
+    /// As many objects as a scene may have, each with a collider and a
+    /// material, are saved, opened, edited, played and saved for a build.
+    #[test]
+    fn a_full_scene_of_cubes_with_colliders_and_a_material_is_kept() {
+        let root = Temp::new();
+        let mut session = ProjectSession::new(&root.0).unwrap();
+        session.request_add_object(None);
+        let request = session.take_add_request().unwrap();
+        let cube = ObjectType::Mesh(axiom_assets::builtin::Primitive::Cube);
+        let id = session.add_object(request, cube).unwrap();
+        let spec: BodySpec = serde_json::from_value(
+            serde_json::json!({"node": id, "half_extents": [0.5, 0.5, 0.5]}),
+        )
+        .unwrap();
+        session.set_collider(id, spec).unwrap();
+        session.new_material(id, "Brick".into()).unwrap();
+        let mut file = serde_json::to_value(session.project()).unwrap();
+        let count = axiom_scene::MAX_NODES as u32;
+        let mut copy = |list: &str, field: &str| {
+            let list = file.pointer_mut(list).unwrap().as_array_mut().unwrap();
+            for at in 1..count {
+                let mut item = list[0].clone();
+                item[field] = (id + at).into();
+                if item.get("transform").is_some() {
+                    item["name"] = format!("Стена {at}").into();
+                    item["transform"]["translation"] =
+                        serde_json::json!([at % 128, 0.123_456_7, at / 128]);
+                }
+                list.push(item);
+            }
+        };
+        copy("/scene/nodes", "id");
+        copy("/rules/bodies", "node");
+        file["high_id"] = (id + count - 1).into();
+        let materials = file.pointer_mut("/surfaces/assignments").unwrap();
+        for at in 1..count {
+            materials[(id + at).to_string()] = "Brick".into();
+        }
+        let project: Project = serde_json::from_value(file).unwrap();
+        let path = root.0.join("Full.ascene");
+        let mut clock = std::time::Instant::now();
+        let mut lap = |what: &str| {
+            println!("{what}: {:?}", clock.elapsed());
+            clock = std::time::Instant::now();
+        };
+        project
+            .save(&path, &project.validate_assets(&root.0).unwrap())
+            .unwrap();
+        lap("saved");
+        assert!(std::fs::metadata(&path).unwrap().len() > 8 << 20);
+        session.open(&path, &root.0).unwrap();
+        lap("opened");
+        assert_eq!(session.project().scene.nodes.len(), count as usize);
+        // One more is refused at once, with the reason, not when saving.
+        let error = session.add_cube().unwrap_err();
+        assert!(error.0.contains("16384"), "{error}");
+        session.assign_material(id, None).unwrap();
+        lap("edited");
+        session.save().unwrap();
+        lap("saved again");
+        let told = |session: &ProjectSession| -> Vec<String> {
+            session.console().map(|entry| entry.text.clone()).collect()
+        };
+        assert!(told(&session)[0].contains("16384 объектов из 16384"));
+        session.warn_near_limits(100_000, 12 << 20);
+        assert!(told(&session)[1].contains("МиБ из 12"));
+        session.warn_near_limits(100_000, 64 << 20);
+        assert_eq!(told(&session).len(), 2);
+        session.prepare_play().unwrap();
+        lap("ready to play");
+        let mut game = session.project().start_game(&root.0).unwrap();
+        lap("started");
+        for _ in 0..3 {
+            game.advance(1.0 / 60.0).unwrap();
+        }
+        lap("three ticks");
+        let package = root.0.join("Package");
+        std::fs::create_dir(&package).unwrap();
+        crate::system_builder::stage(session.project(), &root.0, &package).unwrap();
+        lap("packed for a build");
     }
 
     #[test]

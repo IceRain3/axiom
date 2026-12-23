@@ -19,9 +19,9 @@ impl Project {
         }
         let mut candidate = self.clone();
         candidate.effects.set(id, kind, settings)?;
-        candidate
-            .effects
-            .validate(|id| candidate.scene.nodes.iter().any(|node| node.id == id))?;
+        let nodes = candidate.nodes_by_id();
+        candidate.effects.validate(|id| nodes.contains_key(&id))?;
+        drop(nodes);
         Ok(candidate)
     }
 }
