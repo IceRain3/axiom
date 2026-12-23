@@ -21,7 +21,7 @@ use crate::scene3d::{Camera3d, Frame3d, Instance3d};
 use crate::shader::{CustomShader, BUILTIN};
 use crate::shadows::{ShadowSettings, SHADOW_CASCADES};
 use crate::visibility::{Bounds, Frustum};
-use axiom_assets::{Asset, MaterialSettings, Texture};
+use axiom_assets::{Asset, MaterialSettings, Sides, Texture};
 use axiom_core::{Error, Result};
 use axiom_runtime::MAX_ENTITIES;
 use bytemuck::{Pod, Zeroable};
@@ -99,6 +99,8 @@ impl From<LocalLight> for LightUniform {
 struct MaterialUniform {
     parameters: [f32; 4],
     emissive: [f32; 4],
+    /// 1 when both sides show.
+    sides: [f32; 4],
 }
 
 impl From<MaterialSettings> for MaterialUniform {
@@ -111,6 +113,7 @@ impl From<MaterialSettings> for MaterialUniform {
                 0.0,
                 if settings.normal_flip_y { -1.0 } else { 1.0 },
             ],
+            sides: [f32::from(u8::from(settings.sides == Sides::Both)); 4],
         };
         if let Some(pbr) = settings.pbr {
             uniform.parameters[..3].copy_from_slice(&[1.0, pbr.metallic, pbr.roughness]);
@@ -472,6 +475,9 @@ struct MeshPipelines {
     hdr: wgpu::RenderPipeline,
     direct_mirrored: wgpu::RenderPipeline,
     hdr_mirrored: wgpu::RenderPipeline,
+    /// Without culling, for materials that show both sides.
+    direct_both: wgpu::RenderPipeline,
+    hdr_both: wgpu::RenderPipeline,
 }
 
 impl MeshPipelines {
@@ -485,14 +491,23 @@ impl MeshPipelines {
         let build =
             |format, entry, cull| mesh_pipeline(device, layout, shader, format, entry, cull);
         Self {
-            direct: build(format, direct, wgpu::Face::Back),
-            hdr: build(HDR_FORMAT, hdr, wgpu::Face::Back),
-            direct_mirrored: build(format, direct, wgpu::Face::Front),
-            hdr_mirrored: build(HDR_FORMAT, hdr, wgpu::Face::Front),
+            direct: build(format, direct, Some(wgpu::Face::Back)),
+            hdr: build(HDR_FORMAT, hdr, Some(wgpu::Face::Back)),
+            direct_mirrored: build(format, direct, Some(wgpu::Face::Front)),
+            hdr_mirrored: build(HDR_FORMAT, hdr, Some(wgpu::Face::Front)),
+            direct_both: build(format, direct, None),
+            hdr_both: build(HDR_FORMAT, hdr, None),
         }
     }
 
-    fn pick(&self, hdr: bool, mirrored: bool) -> &wgpu::RenderPipeline {
+    fn pick(&self, hdr: bool, mirrored: bool, sides: Sides) -> &wgpu::RenderPipeline {
+        if sides == Sides::Both {
+            return if hdr {
+                &self.hdr_both
+            } else {
+                &self.direct_both
+            };
+        }
         match (hdr, mirrored) {
             (false, false) => &self.direct,
             (true, false) => &self.hdr,
@@ -517,7 +532,7 @@ fn mesh_pipeline(
     shader: &wgpu::ShaderModule,
     format: wgpu::TextureFormat,
     entry_point: &str,
-    cull: wgpu::Face,
+    cull: Option<wgpu::Face>,
 ) -> wgpu::RenderPipeline {
     let layouts = mesh_layouts();
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -530,7 +545,7 @@ fn mesh_pipeline(
             buffers: &layouts,
         },
         primitive: wgpu::PrimitiveState {
-            cull_mode: Some(cull),
+            cull_mode: cull,
             ..Default::default()
         },
         depth_stencil: Some(wgpu::DepthStencilState {
@@ -1647,8 +1662,9 @@ impl Renderer3d {
                                 .get(&id)
                                 .or(self.custom_pipelines.as_ref())
                                 .unwrap_or(&self.pipelines);
-                            pass.set_pipeline(pipelines.pick(post.is_some(), mirror));
                             let mesh = self.meshes.get(id).expect("validated mesh handle");
+                            let sides = mesh.settings.sides;
+                            pass.set_pipeline(pipelines.pick(post.is_some(), mirror, sides));
                             pass.set_bind_group(1, &mesh.material_group, &[]);
                             pass.set_vertex_buffer(0, mesh.vertices.slice(..));
                             pass.set_index_buffer(
@@ -1890,6 +1906,72 @@ mod tests {
             .render_to(&mut game, [40, 20], &[(0, &cube)], &looking)
             .unwrap();
         assert_eq!(game.unwrap().size(), [40, 20]);
+    }
+
+    #[test]
+    fn a_sheet_with_both_sides_is_seen_and_lit_from_behind() {
+        let Ok(context) = pollster::block_on(GpuContext::headless()) else {
+            eprintln!("no GPU adapter; skipped");
+            return;
+        };
+        let mut renderer = pollster::block_on(Renderer3d::offscreen(
+            &context,
+            wgpu::TextureFormat::Rgba8Unorm,
+        ))
+        .unwrap();
+        renderer.set_background([0.0; 3]).unwrap();
+        // One triangle in XY, seen from +Z.
+        let mut asset = axiom_assets::builtin::Primitive::Quad.asset().unwrap();
+        asset.mesh.indices.truncate(3);
+        let sheet = renderer.upload_asset(&asset).unwrap();
+        let mut target = None;
+        let mut draw = |renderer: &mut Renderer3d, both: bool, sun: f32, eye: f32, mirror: f32| {
+            let sides = if both { Sides::Both } else { Sides::Front };
+            let settings = MaterialSettings {
+                sides,
+                ..renderer.material(sheet).unwrap()
+            };
+            renderer.set_material(sheet, settings).unwrap();
+            renderer
+                .set_lighting(Lighting {
+                    direction: [0.0, 0.0, sun],
+                    color: [1.0; 3],
+                    intensity: 3.0,
+                })
+                .unwrap();
+            let instance = Instance3d {
+                model: glam::Mat4::from_scale(Vec3::new(8.0 * mirror, 8.0, 8.0)).to_cols_array_2d(),
+                color: [0.5, 0.5, 0.5, 1.0],
+            };
+            let camera = Camera3d {
+                eye: [0.0, 0.0, eye],
+                target: [0.0; 3],
+                fov_degrees: 45.0,
+            };
+            // A point inside the triangle, beside the centre.
+            renderer
+                .render_to(&mut target, [64, 64], &[(sheet, &[instance])], &camera)
+                .unwrap();
+            let target = target.as_ref().unwrap();
+            [[24, 32], [40, 32]]
+                .map(|at| read_pixel(&context, target, at)[0])
+                .into_iter()
+                .max()
+                .unwrap()
+        };
+        for mirror in [1.0, -1.0] {
+            let front = draw(&mut renderer, false, 1.0, 6.0, mirror);
+            assert!(front > 60, "{front}");
+            assert!(draw(&mut renderer, false, 1.0, -6.0, mirror) < 10, "culled");
+            // Both sides look the same with the sun before them, and dark
+            // with the sun behind.
+            for eye in [6.0f32, -6.0] {
+                let toward = draw(&mut renderer, true, eye.signum(), eye, mirror);
+                let away = draw(&mut renderer, true, -eye.signum(), eye, mirror);
+                assert!(toward.abs_diff(front) <= 2, "{toward} {front}");
+                assert!(away > 5 && away + 20 < toward, "{away} {toward}");
+            }
+        }
     }
 
     #[test]
@@ -2352,7 +2434,7 @@ mod tests {
             ..Default::default()
         };
         let uniform = MaterialUniform::from(settings);
-        assert_eq!(std::mem::size_of::<MaterialUniform>(), 32);
+        assert_eq!(std::mem::size_of::<MaterialUniform>(), 48);
         assert_eq!(uniform.parameters, [1.0, 0.7, 0.2, 1.5]);
         assert_eq!(uniform.emissive, [2.0, 0.5, 0.0, -1.0]);
         assert_eq!(

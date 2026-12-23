@@ -44,7 +44,8 @@
                 "solver_frequency": 120.0,
                 "pin": "top",
                 "collide": true,
-                "wind": true
+                "wind": true,
+                "both_sides": true
               },
               "selection": [
                 2

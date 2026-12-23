@@ -28,6 +28,8 @@ struct Camera {
 struct Material {
     parameters: vec4<f32>,
     emissive: vec4<f32>,
+    // x: 1 when both sides show.
+    sides: vec4<f32>,
 }
 @group(1) @binding(2) var<uniform> material: Material;
 @group(1) @binding(3) var normal_texture: texture_2d<f32>;
@@ -217,8 +219,20 @@ fn mapped_normal(in: VertexOut, n: vec3<f32>) -> vec3<f32> {
     return normalize(result);
 }
 
+// The surface's normal on the side that is seen: the back of a material
+// that shows both sides has it the other way round.
+fn surface_normal(in: VertexOut) -> vec3<f32> {
+    let n = safe_normalize(in.normal);
+    if material.sides.x < 0.5 {
+        return n;
+    }
+    let face = cross(dpdx(in.world), dpdy(in.world));
+    let toward = dot(face, camera.eye.xyz - in.world);
+    return select(n, -n, dot(face, n) * toward < 0.0);
+}
+
 fn shade(in: VertexOut, hdr: bool) -> vec4<f32> {
-    let geometric_normal = safe_normalize(in.normal);
+    let geometric_normal = surface_normal(in);
     let n = mapped_normal(in, geometric_normal);
     let light = safe_normalize(camera.light_direction_intensity.xyz);
     let view = safe_normalize(camera.eye.xyz - in.world);

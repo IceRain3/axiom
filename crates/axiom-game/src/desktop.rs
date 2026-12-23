@@ -653,18 +653,23 @@ impl DesktopGame {
             skins.push((key, mesh));
         }
         // Each Cloth object draws its own simulated copy of the mesh.
-        let cloth_nodes: Vec<u32> = game
+        let cloths: BTreeMap<u32, bool> = game
             .physics()
-            .map(|physics| physics.cloths().map(|cloth| cloth.node).collect())
-            .unwrap_or_default();
+            .into_iter()
+            .flat_map(|physics| physics.cloths())
+            .map(|cloth| (cloth.node, cloth.both_sides()))
+            .collect();
         for (node, path) in game.mesh_objects() {
-            if !cloth_nodes.contains(&node) {
+            let Some(&both_sides) = cloths.get(&node) else {
                 continue;
-            }
+            };
             let Some(batch) = batches.get(settings.surfaces.key(path, node).as_ref()) else {
                 continue;
             };
-            let cloth = batch.copy();
+            let mut cloth = batch.copy();
+            if both_sides {
+                cloth.settings.sides = axiom_assets::Sides::Both;
+            }
             batches.insert(format!("#cloth/{node}"), cloth);
         }
         // A Video Player on an object's material draws a copy of its mesh

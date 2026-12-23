@@ -387,6 +387,7 @@ impl GltfSource {
                 pbr: Some(pbr),
                 normal_map,
                 skin: None,
+                sides: Default::default(),
             },
         };
         asset.validate()?;
@@ -868,6 +869,7 @@ impl Builder<'_> {
             pbr: Some(pbr_values),
             normal_map,
             skin: skin_file,
+            sides: Default::default(),
         };
         let path = format!("material-{index}.json");
         self.insert(

@@ -658,6 +658,8 @@ pub struct ClothSettings {
     pub collide: bool,
     /// Wind Zones blow on it.
     pub wind: bool,
+    /// Seen from behind too, whatever its material says.
+    pub both_sides: bool,
 }
 
 impl Default for ClothSettings {
@@ -674,6 +676,7 @@ impl Default for ClothSettings {
             pin: ClothPin::Top,
             collide: true,
             wind: true,
+            both_sides: true,
         }
     }
 }

@@ -6,6 +6,7 @@ use axiom_plugin_sdk::prelude::*;
 
 const PANEL: &str = "section";
 const SHADERS: [&str; 4] = ["standard", "legacy", "unlit", "custom"];
+const SIDES: [(&str, &str); 2] = [("front", "Передняя"), ("both", "Обе")];
 const MAPS: [(&str, &str); 4] = [
     ("albedo", "Альбедо"),
     ("normal", "Нормали"),
@@ -127,6 +128,19 @@ impl MaterialSection {
                 "",
                 [tint(0), tint(1), tint(2), tint(3)],
                 &field("tint"),
+            )],
+        ));
+        let sides = definition["sides"].as_str().unwrap_or("front");
+        children.push(Ui::property(
+            "Стороны",
+            [Ui::select(
+                "",
+                SIDES
+                    .iter()
+                    .find(|(key, _)| *key == sides)
+                    .map_or(SIDES[0].1, |(_, label)| label),
+                SIDES.iter().map(|(_, label)| label.to_string()),
+                &field("sides"),
             )],
         ));
         for (key, label) in MAPS {
@@ -326,6 +340,13 @@ impl MaterialSection {
                         }
                         draft["tint"] = json!(channels);
                     }
+                    "sides" => {
+                        let (key, _) = SIDES
+                            .iter()
+                            .find(|(_, label)| value.as_str() == Some(*label))
+                            .ok_or_else(|| PluginError::invalid("unknown sides"))?;
+                        draft["sides"] = json!(key);
+                    }
                     "normal_strength" => draft["normal_strength"] = json!(float()?),
                     "normal_flip_y" => {
                         draft["normal_flip_y"] = json!(value
@@ -459,9 +480,12 @@ mod tests {
                 )
                 .unwrap()
         };
+        let wrong = json!({"panel": PANEL, "action": "edit/2/sides", "value": "Ни одной"});
+        assert!(plugin.invoke("ui_event", wrong).is_err());
         send(&mut plugin, "edit/2/roughness", json!(0.9));
         send(&mut plugin, "edit/2/albedo", json!("T/a.png"));
         send(&mut plugin, "edit/2/emissive1", json!(2.0));
+        send(&mut plugin, "edit/2/sides", json!("Обе"));
         assert!(
             applied.borrow().is_empty(),
             "drafts are not applied immediately"
@@ -478,6 +502,7 @@ mod tests {
         let material = &applied[0].1["material"];
         assert_eq!(material["pbr"]["roughness"], 0.9);
         assert_eq!(material["albedo"], "T/a.png");
+        assert_eq!(material["sides"], "both");
         assert_eq!(material["pbr"]["emissive"], json!([0.0, 2.0, 0.0]));
         mock::clear();
     }

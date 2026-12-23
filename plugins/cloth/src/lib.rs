@@ -17,7 +17,7 @@ const RESTART_ON: &[&str] = &[];
 /// The engine's defaults (tests and presets).
 #[allow(dead_code)]
 fn defaults() -> Value {
-    json!({"stretching_stiffness": 1.0, "bending_stiffness": 0.5, "use_gravity": true, "damping": 0.05, "external_acceleration": [0.0, 0.0, 0.0], "random_acceleration": [0.0, 0.0, 0.0], "friction": 0.5, "solver_frequency": 120.0, "pin": "top", "collide": true, "wind": true})
+    json!({"stretching_stiffness": 1.0, "bending_stiffness": 0.5, "use_gravity": true, "damping": 0.05, "external_acceleration": [0.0, 0.0, 0.0], "random_acceleration": [0.0, 0.0, 0.0], "friction": 0.5, "solver_frequency": 120.0, "pin": "top", "collide": true, "wind": true, "both_sides": true})
 }
 
 const FIELDS: &[Field] = &[
@@ -32,9 +32,10 @@ const FIELDS: &[Field] = &[
     number("solver_frequency", "Частота", 5.0, 30.0, 600.0),
     toggle("collide", "Касания"),
     toggle("wind", "Ветер"),
+    toggle("both_sides", "Обе стороны"),
 ];
 
-const HINT: &str = "Меш объекта становится тканью (флаг, штора, плащ): вершины на стороне «Держится» следуют за объектом, остальные висят, развеваются ветром от компонента «Зона ветра» и случайными Порывами, ложатся на шары, капсулы и коробки коллайдеров. Растяжение и Изгиб — жёсткость ткани (1 — не тянется). Считается во время игры, до 4096 вершин.";
+const HINT: &str = "Меш объекта становится тканью (флаг, штора, плащ): вершины на стороне «Держится» следуют за объектом, остальные висят, развеваются ветром от компонента «Зона ветра» и случайными Порывами, ложатся на шары, капсулы и коробки коллайдеров. Растяжение и Изгиб — жёсткость ткани (1 — не тянется). Считается во время игры, до 4096 вершин. «Обе стороны»: видна и с изнанки, какой бы ни был материал.";
 const PINS: &[(&str, &str)] = &[
     ("none", "Нигде"),
     ("top", "Верх"),

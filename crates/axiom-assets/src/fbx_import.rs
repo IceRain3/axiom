@@ -546,6 +546,7 @@ impl Builder<'_> {
             pbr: Some(pbr),
             normal_map,
             skin: skin_file,
+            sides: Default::default(),
         };
         let path = format!("material-{index}.json");
         self.insert(

@@ -181,6 +181,25 @@ pub struct Manifest {
     /// Skin (`.askin`) deforming this mesh with a model's bones.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skin: Option<String>,
+    #[serde(default, skip_serializing_if = "Sides::is_front")]
+    pub sides: Sides,
+}
+
+/// Which sides of its triangles a material shows.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Sides {
+    /// Seen from behind there is nothing: right for closed shapes.
+    #[default]
+    Front,
+    /// Sheets, leaves, cloth. The back is lit by itself.
+    Both,
+}
+
+impl Sides {
+    pub fn is_front(&self) -> bool {
+        *self == Self::Front
+    }
 }
 
 /// Editable scalar material properties. Texture references remain immutable.
@@ -191,6 +210,8 @@ pub struct MaterialSettings {
     pub pbr: Option<PbrMaterial>,
     pub normal_strength: f32,
     pub normal_flip_y: bool,
+    #[serde(default, skip_serializing_if = "Sides::is_front")]
+    pub sides: Sides,
 }
 
 impl Default for MaterialSettings {
@@ -200,6 +221,7 @@ impl Default for MaterialSettings {
             pbr: None,
             normal_strength: 0.0,
             normal_flip_y: false,
+            sides: Sides::Front,
         }
     }
 }
@@ -211,6 +233,7 @@ impl MaterialSettings {
             pbr: manifest.pbr,
             normal_strength: manifest.normal_map.as_ref().map_or(0.0, |m| m.strength),
             normal_flip_y: manifest.normal_map.as_ref().is_some_and(|m| m.flip_y),
+            sides: manifest.sides,
         }
     }
 
@@ -518,6 +541,7 @@ mod tests {
                 pbr: None,
                 normal_map: None,
                 skin: None,
+                sides: Default::default(),
             },
         };
         assert!(asset.validate().is_ok());

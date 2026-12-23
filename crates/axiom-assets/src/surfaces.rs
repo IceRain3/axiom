@@ -1,5 +1,7 @@
 //! Mesh-independent, named surface materials shared by editor and player.
-use super::{import, Asset, MaterialSettings, Mesh, NormalMap, PbrMaterial, Texture, MAX_ASSETS};
+use super::{
+    import, Asset, MaterialSettings, Mesh, NormalMap, PbrMaterial, Sides, Texture, MAX_ASSETS,
+};
 use axiom_core::{Error, Result};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
@@ -29,6 +31,8 @@ pub struct SurfaceMaterial {
     pub pbr: PbrMaterial,
     pub normal_strength: f32,
     pub normal_flip_y: bool,
+    #[serde(default, skip_serializing_if = "Sides::is_front")]
+    pub sides: Sides,
 }
 
 impl Default for SurfaceMaterial {
@@ -48,6 +52,7 @@ impl Default for SurfaceMaterial {
             },
             normal_strength: 1.0,
             normal_flip_y: false,
+            sides: Sides::Front,
         }
     }
 }
@@ -181,6 +186,7 @@ impl SurfaceMaterial {
                 0.0
             },
             normal_flip_y: self.normal.is_some() && self.normal_flip_y,
+            sides: self.sides,
         }
     }
 
@@ -258,6 +264,7 @@ impl SurfaceMaterial {
                     flip_y: self.normal_flip_y,
                 }),
                 skin: mesh_asset.material.skin.clone(),
+                sides: self.sides,
             },
         };
         asset.validate()?;
@@ -374,5 +381,18 @@ mod tests {
         assert!(resolved.metallic.is_some());
         assert!(resolved.roughness.is_none());
         assert!(validate_path("../bad.ppm").is_err());
+    }
+
+    #[test]
+    fn materials_of_before_open_and_show_their_front() {
+        let mut old = serde_json::to_value(SurfaceMaterial::default()).unwrap();
+        assert!(old.get("sides").is_none(), "nothing new in old files");
+        let front: SurfaceMaterial = serde_json::from_value(old.clone()).unwrap();
+        assert_eq!(front.settings().sides, Sides::Front);
+        old["sides"] = serde_json::json!("both");
+        let both: SurfaceMaterial = serde_json::from_value(old.clone()).unwrap();
+        assert_eq!(both.settings().sides, Sides::Both);
+        old["sides"] = serde_json::json!("none");
+        assert!(serde_json::from_value::<SurfaceMaterial>(old).is_err());
     }
 }

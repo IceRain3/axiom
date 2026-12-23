@@ -122,6 +122,7 @@ impl Primitive {
                 pbr: None,
                 normal_map: None,
                 skin: None,
+                sides: Default::default(),
             },
         };
         asset.validate()?;

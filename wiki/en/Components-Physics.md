@@ -89,7 +89,7 @@ A ball joint with limits, like in a ragdoll: twist around the Axis from and to (
 
 ## Cloth
 
-The object's mesh becomes cloth (a flag, a curtain, a cape): vertices on the Pinned side follow the object, the others hang, blow in a Wind Zone and in random Gusts, and lie on sphere, capsule and box colliders. Stretching and Bending are the stiffness of the cloth (1 does not stretch). Simulated while the game runs, up to 4096 vertices.
+The object's mesh becomes cloth (a flag, a curtain, a cape): vertices on the Pinned side follow the object, the others hang, blow in a Wind Zone and in random Gusts, and lie on sphere, capsule and box colliders. Stretching and Bending are the stiffness of the cloth (1 does not stretch). Simulated while the game runs, up to 4096 vertices. “Both sides”: seen from behind too, whatever its material says.
 
 | Field | What it is | At first |
 | --- | --- | --- |
@@ -104,6 +104,7 @@ The object's mesh becomes cloth (a flag, a curtain, a cape): vertices on the Pin
 | Frequency | number | 120 |
 | Contacts | checkbox | on |
 | Wind | checkbox | on |
+| Both sides | checkbox | on |
 
 ## Configurable Joint
 

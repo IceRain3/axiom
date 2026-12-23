@@ -731,7 +731,7 @@ impl Viewport {
                 .and_then(|node| node.asset.as_deref())
         };
         // Cloth objects get their own copy too (deformed while playing).
-        for &id in project.physics.cloths.keys() {
+        for (&id, cloth) in &project.physics.cloths {
             let Some(path) = asset_of(id) else {
                 continue;
             };
@@ -743,6 +743,11 @@ impl Viewport {
                 &asset,
                 look(id, path),
             )?;
+            if cloth.both_sides {
+                let mut settings = self.renderer.material(handle)?;
+                settings.sides = axiom_assets::Sides::Both;
+                self.renderer.set_material(handle, settings)?;
+            }
             self.cloths.insert(id, (handle, tint, None));
         }
         // A Video Player on an object's material: the object's own copy.

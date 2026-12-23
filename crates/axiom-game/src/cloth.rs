@@ -187,6 +187,11 @@ impl ClothSim {
         })
     }
 
+    /// Whether it is drawn from behind too.
+    pub fn both_sides(&self) -> bool {
+        self.settings.both_sides
+    }
+
     pub fn particle_count(&self) -> usize {
         self.rest.len()
     }
