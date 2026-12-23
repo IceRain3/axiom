@@ -511,6 +511,9 @@ pub struct DesktopGame {
     loader: Option<SceneLoader>,
     /// Where `ctx.save` values are kept.
     saves: Option<std::path::PathBuf>,
+    /// What the player chose, as far as the window and the file know.
+    chosen: crate::app::AppChoices,
+    pace: crate::app::Pace,
     /// A script ended the game.
     quit: bool,
     last: Instant,
@@ -644,6 +647,8 @@ impl DesktopGame {
             modifiers: Default::default(),
             loader: None,
             saves: None,
+            chosen: Default::default(),
+            pace: Default::default(),
             quit: false,
             last: Instant::now(),
             error: None,
@@ -1006,6 +1011,7 @@ impl DesktopGame {
         for batch in self.batches.values_mut() {
             batch.upload(&mut renderer)?;
         }
+        renderer.set_vsync(self.chosen.vsync.unwrap_or(true));
         Ok(renderer)
     }
 
@@ -1164,6 +1170,8 @@ impl DesktopGame {
         if let Some(saves) = saved {
             self.runtime.set_saves(saves);
         }
+        self.chosen = crate::app::AppChoices::load(&path);
+        self.runtime.set_app_choices(self.chosen.clone());
         self.saves = Some(path);
         self
     }
@@ -1218,6 +1226,43 @@ impl DesktopGame {
         Ok(())
     }
 
+    /// Do what scripts chose of the window and keep it for the next start.
+    fn serve_choices(&mut self) {
+        if let Some(window) = &self.window {
+            let size = window.inner_size();
+            let full = window.fullscreen().is_some();
+            self.runtime.set_window([size.width, size.height], full);
+        }
+        if *self.runtime.game().app_choices() == self.chosen {
+            return;
+        }
+        let new = self.runtime.game().app_choices().clone();
+        let old = std::mem::replace(&mut self.chosen, new);
+        let new = &self.chosen;
+        if let Some(window) = &self.window {
+            let full = new.fullscreen.unwrap_or(self.settings.window.fullscreen);
+            let turned = full != window.fullscreen().is_some();
+            if turned {
+                window.set_fullscreen(full.then_some(winit::window::Fullscreen::Borderless(None)));
+            }
+            // The size waits until the window has one.
+            if let (false, Some([width, height])) = (full, new.window_size) {
+                if turned || old.window_size != new.window_size {
+                    let size = winit::dpi::PhysicalSize::new(width, height);
+                    let _ = window.request_inner_size(size);
+                }
+            }
+        }
+        if let (Some(renderer), true) = (&mut self.renderer, old.vsync != new.vsync) {
+            renderer.set_vsync(new.vsync.unwrap_or(true));
+        }
+        if let Some(saves) = &self.saves {
+            if let Err(error) = crate::save_file(&crate::app::AppChoices::file(saves), new) {
+                eprintln!("the settings could not be saved: {error}");
+            }
+        }
+    }
+
     /// Continue with another scene in the same window.
     fn load_scene(&mut self, path: &str) -> Result<()> {
         let loader = self
@@ -1229,6 +1274,8 @@ impl DesktopGame {
             .restore_script_memory(self.runtime.game().script_memory());
         next.loader = Some(loader);
         next.saves = self.saves.clone();
+        next.chosen = self.chosen.clone();
+        next.runtime.set_app_choices(self.chosen.clone());
         next.presentation = self.presentation;
         next.pointer = self.pointer;
         next.quit = self.quit;
@@ -1278,6 +1325,7 @@ impl DesktopGame {
         self.pointer.pressed = [false; 3];
         self.pointer.released = [false; 3];
         self.runtime.advance(elapsed)?;
+        self.serve_choices();
         self.serve_scripts()?;
         self.grow()?;
         self.place_caret();
@@ -1503,12 +1551,15 @@ impl DesktopGame {
                 glam::Vec3::from_array(camera.eye),
                 camera.view_projection(view_aspect).ok(),
             );
+            let lit = (lit.0, self.chosen.shadows(lit.1));
             if self.lit.as_ref() != Some(&lit) {
                 renderer.set_lighting(lit.0.directional)?;
                 renderer.set_local_lights(&lit.0.local)?;
                 renderer.set_shadows(lit.1)?;
                 self.lit = Some(lit);
             }
+        } else {
+            renderer.set_shadows(self.chosen.shadows(self.settings.shadows))?;
         }
         // Particles follow game time (still while paused) and restart
         // with the game.
@@ -1811,12 +1862,7 @@ pub fn write_saves(
     path: &Path,
     saves: &BTreeMap<String, serde_json::Value>,
 ) -> std::result::Result<(), std::io::Error> {
-    if let Some(folder) = path.parent() {
-        std::fs::create_dir_all(folder)?;
-    }
-    let temporary = path.with_extension("tmp");
-    std::fs::write(&temporary, serde_json::to_vec_pretty(saves)?)?;
-    std::fs::rename(&temporary, path)
+    crate::save_file(path, saves)
 }
 
 impl ApplicationHandler for DesktopGame {
@@ -1851,14 +1897,20 @@ impl ApplicationHandler for DesktopGame {
                                     .clone()
                                     .unwrap_or_else(|| "AXIOM | Game".into()),
                             )
-                            .with_inner_size(LogicalSize::new(
-                                f64::from(self.settings.window.size[0]),
-                                f64::from(self.settings.window.size[1]),
-                            ))
+                            .with_inner_size(match self.chosen.window_size {
+                                Some([width, height]) => winit::dpi::Size::from(
+                                    winit::dpi::PhysicalSize::new(width, height),
+                                ),
+                                None => LogicalSize::new(
+                                    f64::from(self.settings.window.size[0]),
+                                    f64::from(self.settings.window.size[1]),
+                                )
+                                .into(),
+                            })
                             .with_fullscreen(
-                                self.settings
-                                    .window
+                                self.chosen
                                     .fullscreen
+                                    .unwrap_or(self.settings.window.fullscreen)
                                     .then_some(winit::window::Fullscreen::Borderless(None)),
                             ),
                     )
@@ -2004,6 +2056,10 @@ impl ApplicationHandler for DesktopGame {
                 let size = window.inner_size();
                 if size.width == 0 || size.height == 0 {
                     return;
+                }
+                let wait = self.pace.wait(Instant::now(), self.chosen.fps_limit);
+                if !wait.is_zero() {
+                    std::thread::sleep(wait);
                 }
                 self.draw()
             }

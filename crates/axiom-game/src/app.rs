@@ -1,0 +1,397 @@
+//! The application around a game: its window, how fast it draws, shadows
+//! and the clock. Scripts choose (`ctx.fullscreen = true`), the host does
+//! it and keeps what was chosen on disk for the next start.
+use crate::script_math::{fail, number, Outcome};
+use rhai::{Array, Dynamic, Map, INT};
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+/// Properties of `ctx` that are here.
+pub(crate) const APP_KEYS: [&str; 9] = [
+    "fullscreen",
+    "window_size",
+    "vsync",
+    "fps_limit",
+    "fps",
+    "shadow_quality",
+    "shadow_distance",
+    "date",
+    "unix_time",
+];
+
+/// What the player chose; `None` is as the project has it.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AppChoices {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fullscreen: Option<bool>,
+    /// Pixels inside the window.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub window_size: Option<[u32; 2]>,
+    /// Frames wait for the display.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vsync: Option<bool>,
+    /// Frames a second at most, 10…1000.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fps_limit: Option<u32>,
+    /// 0 none, 1 low, 2 as usual, 3 high.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shadow_quality: Option<u32>,
+    /// Metres from the camera, 5…1000.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shadow_distance: Option<f32>,
+}
+
+const WINDOW: [std::ops::RangeInclusive<u32>; 2] = [320..=16_384, 200..=16_384];
+const FPS: std::ops::RangeInclusive<u32> = 10..=1000;
+const QUALITY: std::ops::RangeInclusive<u32> = 0..=3;
+const DISTANCE: std::ops::RangeInclusive<f32> = 5.0..=1000.0;
+
+impl AppChoices {
+    /// Without what no script could have chosen: the file may be anything.
+    fn sane(mut self) -> Self {
+        let fits = |size: &[u32; 2]| size.iter().zip(&WINDOW).all(|(side, ok)| ok.contains(side));
+        self.window_size = self.window_size.filter(fits);
+        self.fps_limit = self.fps_limit.filter(|limit| FPS.contains(limit));
+        self.shadow_quality = self.shadow_quality.filter(|level| QUALITY.contains(level));
+        self.shadow_distance = self.shadow_distance.filter(|far| DISTANCE.contains(far));
+        self
+    }
+
+    /// The file of the choices beside that of the saved values.
+    pub fn file(saves: &Path) -> PathBuf {
+        saves.with_extension("settings.json")
+    }
+
+    /// What was chosen in earlier runs; nothing when the file cannot be read.
+    pub fn load(saves: &Path) -> Self {
+        std::fs::read(Self::file(saves))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Self>(&bytes).ok())
+            .unwrap_or_default()
+            .sane()
+    }
+
+    /// Texels on a side of a shadow map; `None`: no shadows.
+    pub fn shadow_resolution(&self) -> Option<u32> {
+        match self.shadow_quality.unwrap_or(2) {
+            0 => None,
+            1 => Some(1024),
+            2 => Some(2048),
+            _ => Some(4096),
+        }
+    }
+}
+
+#[cfg(feature = "render")]
+impl AppChoices {
+    /// The shadows of the scene as the player wants them.
+    pub fn shadows(
+        &self,
+        scene: axiom_render::shadows::ShadowSettings,
+    ) -> axiom_render::shadows::ShadowSettings {
+        let resolution = self.shadow_resolution();
+        axiom_render::shadows::ShadowSettings {
+            enabled: scene.enabled && resolution.is_some(),
+            distance: self.shadow_distance.unwrap_or(scene.distance),
+            resolution: resolution.unwrap_or(scene.resolution),
+        }
+    }
+}
+
+/// The application as a running game sees it.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct App {
+    pub chosen: AppChoices,
+    /// What the window is now, told by the host.
+    pub window: [u32; 2],
+    pub fullscreen: bool,
+    pub fps: f32,
+    /// Frames and seconds counted for the next `fps`.
+    counted: (u32, f64),
+    /// Ticks that do not follow the clock have a date of their own, the
+    /// same in every run.
+    pub fixed_clock: bool,
+}
+
+impl Default for App {
+    fn default() -> Self {
+        Self {
+            chosen: AppChoices::default(),
+            window: [1280, 720],
+            fullscreen: false,
+            fps: 0.0,
+            counted: (0, 0.0),
+            fixed_clock: false,
+        }
+    }
+}
+
+/// Noon of the first of January 2026.
+const FIXED_START: i64 = 1_767_268_800;
+
+impl App {
+    /// A frame came this long after the one before it.
+    pub fn count_frame(&mut self, elapsed: f64) {
+        if !(elapsed.is_finite() && elapsed > 0.0) {
+            return;
+        }
+        self.counted.0 += 1;
+        self.counted.1 += elapsed;
+        let (frames, seconds) = self.counted;
+        if seconds >= 0.5 || self.fps == 0.0 {
+            self.fps = (f64::from(frames) / seconds) as f32;
+            if seconds >= 0.5 {
+                self.counted = (0, 0.0);
+            }
+        }
+    }
+
+    /// Seconds since 1970 and those the local time is ahead of UTC.
+    fn now(&self, played: f64) -> (i64, i64) {
+        if self.fixed_clock {
+            return (FIXED_START + played as i64, 0);
+        }
+        let now = chrono::Local::now();
+        (now.timestamp(), i64::from(now.offset().local_minus_utc()))
+    }
+
+    pub fn get(&self, key: &str, played: f64) -> Dynamic {
+        match key {
+            "fullscreen" => Dynamic::from(self.chosen.fullscreen.unwrap_or(self.fullscreen)),
+            "window_size" => {
+                Dynamic::from(self.window.map(|side| Dynamic::from(side as f32)).to_vec())
+            }
+            "vsync" => Dynamic::from(self.chosen.vsync.unwrap_or(true)),
+            "fps_limit" => Dynamic::from(INT::from(self.chosen.fps_limit.unwrap_or(0))),
+            "fps" => Dynamic::from(self.fps),
+            "shadow_quality" => Dynamic::from(INT::from(self.chosen.shadow_quality.unwrap_or(2))),
+            "shadow_distance" => self
+                .chosen
+                .shadow_distance
+                .map_or(Dynamic::UNIT, Dynamic::from),
+            "unix_time" => Dynamic::from(self.now(played).0),
+            _ => {
+                let (seconds, ahead) = self.now(played);
+                date(seconds + ahead)
+            }
+        }
+    }
+
+    pub fn set(&mut self, key: &str, value: &Dynamic) -> Outcome<()> {
+        let flag = || {
+            let on = value.as_bool();
+            on.or_else(|_| fail(format!("{key} must be true or false")))
+        };
+        let whole = |what: &str, ok: &dyn Fn(u32) -> bool| {
+            // Sliders and lists give 2.0 for 2.
+            let found = number(value)
+                .filter(|value| value.fract() == 0.0 && *value >= 0.0)
+                .map(|value| value as u32);
+            match found.filter(|value| ok(*value)) {
+                Some(value) => Ok(value),
+                None => fail(format!("{key} must be {what}")),
+            }
+        };
+        match key {
+            "fullscreen" => {
+                let on = flag()?;
+                self.chosen.fullscreen = Some(on);
+            }
+            "vsync" => self.chosen.vsync = Some(flag()?),
+            "fps_limit" => {
+                let limit = whole("0 (none) or a whole number of 10…1000", &|value| {
+                    value == 0 || FPS.contains(&value)
+                })?;
+                self.chosen.fps_limit = (limit > 0).then_some(limit);
+            }
+            "shadow_quality" => {
+                let level = whole("0 (none), 1, 2 or 3", &|value| QUALITY.contains(&value))?;
+                self.chosen.shadow_quality = Some(level);
+            }
+            "shadow_distance" => {
+                self.chosen.shadow_distance = if value.is_unit() {
+                    None
+                } else {
+                    match number(value).filter(|far| DISTANCE.contains(far)) {
+                        Some(far) => Some(far),
+                        None => return fail("shadow_distance must be 5…1000 metres or ()"),
+                    }
+                };
+            }
+            "window_size" => {
+                let items = value.read_lock::<Array>();
+                let sides: Vec<u32> = items
+                    .as_deref()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(number)
+                    .zip(&WINDOW)
+                    .filter(|(side, ok)| ok.contains(&(side.round() as u32)))
+                    .map(|(side, _)| side.round() as u32)
+                    .collect();
+                let &[width, height] = &sides[..] else {
+                    return fail("window_size must be [width, height] in pixels, from [320, 200]");
+                };
+                self.chosen.window_size = Some([width, height]);
+                if !self.fullscreen {
+                    self.window = [width, height];
+                }
+            }
+            _ => return fail(format!("{key} can only be read")),
+        }
+        Ok(())
+    }
+}
+
+/// The parts of a moment given in local seconds since 1970.
+fn date(seconds: i64) -> Dynamic {
+    use chrono::{Datelike, Timelike};
+    let Some(moment) = chrono::DateTime::from_timestamp(seconds, 0) else {
+        return Dynamic::UNIT;
+    };
+    let mut map = Map::new();
+    for (name, value) in [
+        ("year", INT::from(moment.year())),
+        ("month", INT::from(moment.month())),
+        ("day", INT::from(moment.day())),
+        ("hour", INT::from(moment.hour())),
+        ("minute", INT::from(moment.minute())),
+        ("second", INT::from(moment.second())),
+        ("weekday", INT::from(moment.weekday().number_from_monday())),
+    ] {
+        map.insert(name.into(), Dynamic::from(value));
+    }
+    Dynamic::from(map)
+}
+
+/// Keeps frames apart for `fps_limit`.
+#[derive(Debug, Default)]
+pub struct Pace {
+    next: Option<std::time::Instant>,
+}
+
+impl Pace {
+    /// How long to wait at `now` before the next frame. A late frame does
+    /// not make the ones after it come faster.
+    pub fn wait(&mut self, now: std::time::Instant, limit: Option<u32>) -> Duration {
+        let Some(limit) = limit.filter(|limit| *limit > 0) else {
+            self.next = None;
+            return Duration::ZERO;
+        };
+        let step = Duration::from_secs_f64(1.0 / f64::from(limit));
+        let due = self.next.filter(|due| *due + step > now).unwrap_or(now);
+        self.next = Some(due + step);
+        due.saturating_duration_since(now)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::script_tests::{game_with, scene, script, steps, text};
+
+    #[test]
+    fn scripts_choose_and_the_choice_outlives_a_restart() {
+        let source = r#"fn update(ctx) {
+            if ctx.frame == 1 {
+                ctx.state.was = [ctx.fullscreen, ctx.vsync, ctx.fps_limit, ctx.shadow_quality, ctx.shadow_distance];
+                ctx.fullscreen = true; ctx.vsync = false; ctx.fps_limit = 144;
+                ctx.shadow_quality = 3.0; ctx.shadow_distance = 200; ctx.window_size = [1600, 900];
+                ctx.state.now = [ctx.fullscreen, ctx.vsync, ctx.fps_limit, ctx.shadow_quality, ctx.shadow_distance, ctx.window_size];
+                ctx.state.why = "";
+                for change in [|c| c.fps_limit = 5, |c| c.shadow_quality = 1.5, |c| c.shadow_distance = 2,
+                    |c| c.window_size = [10, 10], |c| c.window_size = [800], |c| c.vsync = 1, |c| c.fps = 60] {
+                    try { change.call(ctx); } catch (error) { ctx.state.why += error + "; "; }
+                }
+            }
+            ctx.state.date = ctx.date; ctx.state.unix = ctx.unix_time;
+        }"#;
+        let places = [(1, "Main", None, [0.0; 3])];
+        let mut game = game_with(
+            &scene(&places),
+            vec![],
+            &[script(1, "Main", source)],
+            |_| Ok(()),
+        );
+        game.set_wait_for_background(true);
+        steps(&mut game, 2);
+        assert_eq!(text(&game, 1, "was"), "[false, true, 0, 2, ()]");
+        assert_eq!(
+            text(&game, 1, "now"),
+            "[true, false, 144, 3, 200.0, [1600.0, 900.0]]"
+        );
+        let why = text(&game, 1, "why");
+        for key in [
+            "fps_limit",
+            "shadow_quality",
+            "shadow_distance",
+            "window_size",
+            "vsync",
+        ] {
+            assert!(why.contains(&format!("{key} must be")), "{key}: {why}");
+        }
+        assert!(why.contains("fps"), "{why}");
+        assert_eq!(text(&game, 1, "unix"), FIXED_START.to_string());
+        assert!(text(&game, 1, "date").contains("\"year\": 2026"));
+        let chosen = game.app_choices().clone();
+        game.reset().unwrap();
+        assert_eq!(game.app_choices(), &chosen);
+        assert_eq!(
+            (chosen.fps_limit, chosen.window_size),
+            (Some(144), Some([1600, 900]))
+        );
+    }
+
+    #[test]
+    fn choices_are_kept_and_a_strange_file_does_no_harm() {
+        let saves =
+            std::env::temp_dir().join(format!("axiom-app-{}/saves.json", std::process::id()));
+        assert_eq!(AppChoices::load(&saves), AppChoices::default());
+        let chosen = AppChoices {
+            vsync: Some(false),
+            window_size: Some([1600, 900]),
+            ..Default::default()
+        };
+        crate::save_file(&AppChoices::file(&saves), &chosen).unwrap();
+        assert_eq!(AppChoices::load(&saves), chosen);
+        let file = AppChoices::file(&saves);
+        std::fs::write(
+            &file,
+            r#"{"vsync": false, "fps_limit": 1, "window_size": [1, 99999], "new": 1}"#,
+        )
+        .unwrap();
+        let kept = AppChoices {
+            vsync: Some(false),
+            ..Default::default()
+        };
+        assert_eq!(AppChoices::load(&saves), kept);
+        std::fs::write(&file, "not json").unwrap();
+        assert_eq!(AppChoices::load(&saves), AppChoices::default());
+        std::fs::remove_dir_all(saves.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn frames_are_counted_and_kept_apart() {
+        let mut app = App::default();
+        for _ in 0..120 {
+            app.count_frame(0.01);
+        }
+        assert!((app.fps - 100.0).abs() < 1.0, "{}", app.fps);
+        let start = std::time::Instant::now();
+        let mut pace = Pace::default();
+        assert_eq!(pace.wait(start, None), Duration::ZERO);
+        // Frames that take no time wait for a hundredth each.
+        let mut now = start;
+        for _ in 0..50 {
+            now += pace.wait(now, Some(100));
+        }
+        let took = now.duration_since(start).as_secs_f64();
+        assert!((took - 0.49).abs() < 0.001, "{took}");
+        // After a long one the next do not hurry.
+        now += Duration::from_secs(1);
+        assert_eq!(pace.wait(now, Some(100)), Duration::ZERO);
+        assert!(pace.wait(now, Some(100)) > Duration::from_millis(9));
+    }
+}

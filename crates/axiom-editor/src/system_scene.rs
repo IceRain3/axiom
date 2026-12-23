@@ -480,6 +480,8 @@ struct Viewport {
     )>,
     /// The running game's lights the renderer has instead.
     live_lighting: Option<(axiom_render::lighting::LightRig, ShadowSettings)>,
+    /// What scripts of the running game chose (`ctx.shadow_quality`).
+    app_choices: axiom_game::app::AppChoices,
     hovered: Option<Handle>,
     /// The right button is held over the view: look and WASD fly.
     flying: bool,
@@ -602,6 +604,7 @@ impl Viewport {
             group: Vec::new(),
             lighting: None,
             live_lighting: None,
+            app_choices: Default::default(),
             hovered: None,
             flying: false,
             rect: egui::Rect::NOTHING,
@@ -1098,6 +1101,10 @@ impl Viewport {
         if let Some(saves) = saved {
             runtime.set_saves(saves);
         }
+        if let Some(path) = session.saves_file() {
+            self.app_choices = axiom_game::app::AppChoices::load(&path);
+            runtime.set_app_choices(self.app_choices.clone());
+        }
         self.live_lighting = None;
         self.library = std::sync::Arc::new(project.surfaces.clone());
         self.preview = Some(Preview {
@@ -1211,6 +1218,23 @@ impl Viewport {
                     None,
                     None,
                 );
+            }
+        }
+        // The window is the editor's: only shadows are done here, the rest
+        // is kept as the game would keep it.
+        if *game.app_choices() != self.app_choices {
+            self.app_choices = game.app_choices().clone();
+            if let Some(path) = session.saves_file() {
+                let path = axiom_game::app::AppChoices::file(&path);
+                if let Err(error) = axiom_game::save_file(&path, &self.app_choices) {
+                    session.log(
+                        LogLevel::Warning,
+                        "play",
+                        format!("Сохранение не записано: {error}"),
+                        None,
+                        None,
+                    );
+                }
             }
         }
         let requests = game.drain_host_requests();
@@ -1372,6 +1396,8 @@ impl Viewport {
         // pointer is away.
         let pointer = std::mem::take(&mut self.game_pointer);
         preview.runtime.set_pointer(pointer);
+        let size = pointer.size.map(|side| side as u32);
+        preview.runtime.set_window(size, false);
         if let Some(gamepads) = &mut preview.gamepads {
             gamepads.poll(&mut preview.runtime, true)?;
         }
@@ -1474,6 +1500,7 @@ impl Viewport {
                 // As wide as game windows usually are.
                 preview.camera.view_projection(16.0 / 9.0).ok(),
             );
+            let lit = (lit.0, self.app_choices.shadows(lit.1));
             if self.live_lighting.as_ref() != Some(&lit) {
                 self.renderer.set_lighting(lit.0.directional)?;
                 self.renderer.set_local_lights(&lit.0.local)?;

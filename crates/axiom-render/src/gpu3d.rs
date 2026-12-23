@@ -686,6 +686,7 @@ pub struct Renderer3d {
     local_lights: Vec<LocalLight>,
     shadows: ShadowSettings,
     shadow_map: ShadowMap,
+    environment_maps: EnvironmentMaps,
     timer: Option<GpuTimer>,
     stats: RenderStats,
     frame_plan: FramePlan,
@@ -730,6 +731,47 @@ struct FrameTarget<'a> {
     post: Option<&'a mut PostProcess>,
     size: [u32; 2],
     viewport: [u32; 4],
+}
+
+/// What every mesh pass reads: the camera, the sun's shadow maps and the
+/// light of the sky.
+fn camera_group(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    camera: &wgpu::Buffer,
+    shadow_map: &ShadowMap,
+    environment_maps: &EnvironmentMaps,
+) -> wgpu::BindGroup {
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("Axiom camera bind group"),
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: camera.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::TextureView(&shadow_map.view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: wgpu::BindingResource::Sampler(&shadow_map.sampler),
+            },
+            wgpu::BindGroupEntry {
+                binding: 3,
+                resource: wgpu::BindingResource::TextureView(&environment_maps.specular),
+            },
+            wgpu::BindGroupEntry {
+                binding: 4,
+                resource: wgpu::BindingResource::TextureView(&environment_maps.diffuse),
+            },
+            wgpu::BindGroupEntry {
+                binding: 5,
+                resource: wgpu::BindingResource::Sampler(&environment_maps.sampler),
+            },
+        ],
+    })
 }
 
 impl Renderer3d {
@@ -853,36 +895,13 @@ impl Renderer3d {
         });
         let shadow_map = ShadowMap::new(device, &layouts);
         let environment_maps = EnvironmentMaps::new(device, &gpu.queue)?;
-        let camera_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Axiom camera bind group"),
-            layout: &pipeline.get_bind_group_layout(0),
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: camera.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&shadow_map.view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::Sampler(&shadow_map.sampler),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: wgpu::BindingResource::TextureView(&environment_maps.specular),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 4,
-                    resource: wgpu::BindingResource::TextureView(&environment_maps.diffuse),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 5,
-                    resource: wgpu::BindingResource::Sampler(&environment_maps.sampler),
-                },
-            ],
-        });
+        let camera_group = camera_group(
+            device,
+            &pipeline.get_bind_group_layout(0),
+            &camera,
+            &shadow_map,
+            &environment_maps,
+        );
         let mesh = GpuMesh::new(&gpu, pipeline, asset, [None; 2])?;
         let depth = depth(&gpu);
         let timer = GpuTimer::new(&gpu.device, &gpu.queue);
@@ -912,6 +931,7 @@ impl Renderer3d {
             local_lights: Vec::new(),
             shadows: ShadowSettings::default(),
             shadow_map,
+            environment_maps,
             timer,
             stats: RenderStats::default(),
             frame_plan: FramePlan::new(FrameConfig::new(false, PostSettings::default()))?,
@@ -1058,7 +1078,22 @@ impl Renderer3d {
 
     pub fn set_shadows(&mut self, settings: ShadowSettings) -> Result<()> {
         settings.validate()?;
-        self.shadows = settings;
+        let most = self.gpu.device.limits().max_texture_dimension_2d;
+        let resolution = settings.resolution.min(most);
+        // Maps nobody draws into may stay as they are.
+        if settings.enabled && self.shadow_map.resize(&self.gpu.device, resolution) {
+            self.camera_group = camera_group(
+                &self.gpu.device,
+                &self.pipelines.direct.get_bind_group_layout(0),
+                &self.camera,
+                &self.shadow_map,
+                &self.environment_maps,
+            );
+        }
+        self.shadows = ShadowSettings {
+            resolution,
+            ..settings
+        };
         Ok(())
     }
 
@@ -2065,11 +2100,27 @@ mod tests {
                 .set_shadows(ShadowSettings {
                     enabled: true,
                     distance: 40.0,
+                    ..Default::default()
                 })
                 .unwrap();
             let [far, _] = draw(&mut renderer, at, 20.0, 60.0);
             let [near, _] = draw(&mut renderer, at, 7.0, 20.0);
             assert!(far[0] > near[0] + 30, "{far:?} {near:?}");
+            // Bigger and smaller maps shade the same places.
+            for resolution in [1024, 4096] {
+                renderer
+                    .set_shadows(ShadowSettings {
+                        enabled: true,
+                        resolution,
+                        ..Default::default()
+                    })
+                    .unwrap();
+                let [under, beside] = draw(&mut renderer, at, 7.0, 20.0);
+                assert!(
+                    under[0] + 30 < beside[0],
+                    "{resolution}: {under:?} {beside:?}"
+                );
+            }
         }
     }
 

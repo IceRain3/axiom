@@ -314,6 +314,15 @@ pub const CTX_KEYS: &[&str] = &[
     "simple_move",
     "add_force",
     "add_torque",
+    "fullscreen",
+    "window_size",
+    "vsync",
+    "fps_limit",
+    "fps",
+    "shadow_quality",
+    "shadow_distance",
+    "date",
+    "unix_time",
 ];
 
 fn array(values: &[f32]) -> Dynamic {
@@ -1641,6 +1650,9 @@ impl Host {
             "real_time" => Dynamic::from((stage.frame as f64 * crate::FIXED_DT) as FLOAT),
             "frame" => Dynamic::from(stage.frame as INT),
             "time_scale" => Dynamic::from(stage.time_scale),
+            _ if crate::app::APP_KEYS.contains(&key) => {
+                stage.app.get(key, stage.frame as f64 * crate::FIXED_DT)
+            }
             "input_x" => Dynamic::from(frame.input.x),
             "input_z" => Dynamic::from(frame.input.y),
             "input" | "pressed" | "released" => {
@@ -1738,6 +1750,11 @@ impl Host {
             "enabled" => self.scripts[script].enabled = want_flag(key, value)?,
             "time_scale" => {
                 self.stage.time_scale = want_number(key, value)?.clamp(0.0, 16.0);
+            }
+            _ if crate::app::APP_KEYS.contains(&key)
+                && !["fps", "date", "unix_time"].contains(&key) =>
+            {
+                self.stage.app.set(key, value)?
             }
             "cursor_visible" => self.stage.cursor.visible = want_flag(key, value)?,
             "cursor_locked" => self.stage.cursor.locked = want_flag(key, value)?,

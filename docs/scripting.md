@@ -33,6 +33,8 @@ fn update(ctx) {
 
 **Order.** One tick (60 per second) runs these phases, each for all enabled scripts by `fn order()`, then object id, then component order: `awake`, `on_enable` / `on_disable`, `start`, contacts (`on_enter`, `on_trigger_*`, `on_collision_*`), `fixed_update`, handlers (events, input actions, signals, messages), timers, `update`, `late_update`; then navigation and physics. `awake` of an instantiated object runs inside `instantiate`. `ctx.destroy` takes the object and its children at the end of the phase, after `on_disable` and `on_destroy`.
 
+**The application** (`app.rs`). `ctx.fullscreen`, `window_size`, `vsync`, `fps_limit`, `shadow_quality` and `shadow_distance` are the player's `AppChoices`: the game holds them, a reset and another scene keep them, the host compares them with what it last did, does the rest and writes `<saves>.settings.json` beside the saved values. The file is untrusted: values no script could choose are dropped. `ctx.fps` counts the frames of the host; where ticks do not follow the clock (`set_wait_for_background`), `ctx.date` starts at a fixed moment, so that a check gives the same result every time.
+
 **Time scale.** `ctx.time_scale` changes how long and how many ticks a frame has. At 0 the interface, events and scripts go on with `ctx.dt == 0`; physics, animation and timers stop.
 
 ## Prefabs and new objects

@@ -185,6 +185,7 @@ pub fn view_light_rig(
     let shadows = sun.map_or(ShadowSettings::default(), |sun| ShadowSettings {
         enabled: sun.shadows,
         distance: sun.shadow_distance,
+        ..ShadowSettings::default()
     });
     (rig, shadows)
 }

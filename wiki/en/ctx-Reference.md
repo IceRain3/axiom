@@ -133,6 +133,22 @@ Functions: `go_to(where)`, `stop()`.
 | `print(x)`, `warn(x)`, `error(x)`, `debug(x)` | write to the Console |
 | `ctx.draw_line(a, b)`, `ctx.draw_ray(a, v)` | a line for checking; a colour and seconds may follow. Seen in the editor only, walls hide it |
 
+## The application
+
+| Property | | What it is |
+| --- | --- | --- |
+| `ctx.fullscreen` | RW | the game fills the screen |
+| `ctx.window_size` | RW | the size of the window `[width, height]` in pixels, from 320×200 |
+| `ctx.vsync` | RW | frames wait for the display, `true` at first |
+| `ctx.fps_limit` | RW | frames a second at most, 10…1000; `0` is no limit |
+| `ctx.fps` | R | the frames a second there really are, the average of half a second |
+| `ctx.shadow_quality` | RW | shadows of the sun: `0` none, `1` low, `2` as usual, `3` high |
+| `ctx.shadow_distance` | RW | how far shadows reach, 5…1000 m; `()` is as the light of the scene has it |
+| `ctx.date` | R | the local date and time: `#{year, month, day, hour, minute, second, weekday}`, Monday is 1 |
+| `ctx.unix_time` | R | seconds since 1970, a whole number |
+
+What is chosen is kept by itself and holds at the next start. The window changes only in a built game. More: [[A settings screen|Recipes]].
+
 ## Other objects
 
 | Function | Answer |

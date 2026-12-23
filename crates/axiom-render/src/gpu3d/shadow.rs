@@ -16,6 +16,7 @@ struct Slice {
 
 pub(super) struct ShadowMap {
     pub(super) view: wgpu::TextureView,
+    resolution: u32,
     pub(super) sampler: wgpu::Sampler,
     pipeline: wgpu::RenderPipeline,
     slices: Vec<Slice>,
@@ -29,26 +30,57 @@ fn casts(instance: &Instance3d) -> bool {
     flag != UNLIT && flag != NO_SHADOW_CAST && flag != NO_SHADOWS
 }
 
+fn maps(device: &wgpu::Device, resolution: u32) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("Axiom sun shadow maps"),
+        size: wgpu::Extent3d {
+            width: resolution,
+            height: resolution,
+            depth_or_array_layers: SHADOW_CASCADES as u32,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: DEPTH_FORMAT,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+    })
+}
+
+fn all_maps(maps: &wgpu::Texture) -> wgpu::TextureView {
+    maps.create_view(&wgpu::TextureViewDescriptor {
+        dimension: Some(wgpu::TextureViewDimension::D2Array),
+        ..Default::default()
+    })
+}
+
+fn one_map(maps: &wgpu::Texture, layer: u32) -> wgpu::TextureView {
+    maps.create_view(&wgpu::TextureViewDescriptor {
+        dimension: Some(wgpu::TextureViewDimension::D2),
+        base_array_layer: layer,
+        array_layer_count: Some(1),
+        ..Default::default()
+    })
+}
+
 impl ShadowMap {
+    /// Maps of another size. True: `view` is a new one.
+    pub(super) fn resize(&mut self, device: &wgpu::Device, resolution: u32) -> bool {
+        if self.resolution == resolution {
+            return false;
+        }
+        let texture = maps(device, resolution);
+        self.view = all_maps(&texture);
+        for (layer, slice) in self.slices.iter_mut().enumerate() {
+            slice.view = one_map(&texture, layer as u32);
+        }
+        self.resolution = resolution;
+        true
+    }
+
     pub(super) fn new(device: &wgpu::Device, layouts: &[wgpu::VertexBufferLayout<'_>]) -> Self {
-        let texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("Axiom sun shadow maps"),
-            size: wgpu::Extent3d {
-                width: SHADOW_RESOLUTION,
-                height: SHADOW_RESOLUTION,
-                depth_or_array_layers: SHADOW_CASCADES as u32,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: DEPTH_FORMAT,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-            view_formats: &[],
-        });
-        let view = texture.create_view(&wgpu::TextureViewDescriptor {
-            dimension: Some(wgpu::TextureViewDimension::D2Array),
-            ..Default::default()
-        });
+        let texture = maps(device, SHADOW_RESOLUTION);
+        let view = all_maps(&texture);
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("Axiom shadow comparison sampler"),
             compare: Some(wgpu::CompareFunction::LessEqual),
@@ -101,12 +133,7 @@ impl ShadowMap {
                     }],
                 });
                 Slice {
-                    view: texture.create_view(&wgpu::TextureViewDescriptor {
-                        dimension: Some(wgpu::TextureViewDimension::D2),
-                        base_array_layer: layer,
-                        array_layer_count: Some(1),
-                        ..Default::default()
-                    }),
+                    view: one_map(&texture, layer),
                     camera,
                     group,
                     draws: Vec::new(),
@@ -115,6 +142,7 @@ impl ShadowMap {
             .collect();
         Self {
             view,
+            resolution: SHADOW_RESOLUTION,
             sampler,
             pipeline,
             slices,

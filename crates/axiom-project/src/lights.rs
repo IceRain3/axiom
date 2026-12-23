@@ -173,6 +173,7 @@ impl Lights {
                     resolved.shadows = ShadowSettings {
                         enabled: light.shadows,
                         distance: light.shadow_distance,
+                        ..ShadowSettings::default()
                     };
                 }
                 LightKind::Point | LightKind::Spot

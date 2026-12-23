@@ -357,6 +357,22 @@ impl GameRuntime {
             .place_node(node, local)
     }
 
+    fn change(&mut self, change: impl FnOnce(&mut Game)) {
+        if let Some(game) = self.app.engine_mut().services_mut().get_mut::<Game>() {
+            change(game);
+        }
+    }
+
+    /// See [`Game::set_app_choices`].
+    pub fn set_app_choices(&mut self, chosen: crate::app::AppChoices) {
+        self.change(|game| game.set_app_choices(chosen));
+    }
+
+    /// See [`Game::set_window`].
+    pub fn set_window(&mut self, size: [u32; 2], fullscreen: bool) {
+        self.change(|game| game.set_window(size, fullscreen));
+    }
+
     /// See [`Game::edit_text`].
     pub fn edit_text(&mut self, edit: &crate::ui_edit::TextEdit) {
         if let Some(game) = self.app.engine_mut().services_mut().get_mut::<Game>() {
@@ -401,6 +417,7 @@ impl GameRuntime {
     }
 
     pub fn advance(&mut self, elapsed_seconds: f64) -> Result<FrameReport> {
+        self.change(|game| game.count_frame(elapsed_seconds));
         self.app.advance(elapsed_seconds)
     }
 

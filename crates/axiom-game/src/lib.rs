@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 pub mod animators;
+pub mod app;
 #[cfg(feature = "audio")]
 pub mod audio;
 pub mod behaviors;
@@ -820,6 +821,20 @@ impl GameSetup<'_> {
     }
 }
 
+/// Write a file of the player's so that a crash leaves the old one or the
+/// new one.
+pub fn save_file(
+    path: &std::path::Path,
+    value: &impl serde::Serialize,
+) -> std::result::Result<(), std::io::Error> {
+    if let Some(folder) = path.parent() {
+        std::fs::create_dir_all(folder)?;
+    }
+    let temporary = path.with_extension("tmp");
+    std::fs::write(&temporary, serde_json::to_vec_pretty(value)?)?;
+    std::fs::rename(&temporary, path)
+}
+
 /// Play state is separate from the authoring scene. Reset restores a native checkpoint.
 pub struct Game {
     pub(crate) stage: Stage,
@@ -1395,6 +1410,7 @@ impl Game {
     /// way every time, however fast its ticks are counted (checks, tests).
     pub fn set_wait_for_background(&mut self, wait: bool) {
         self.waits = wait;
+        self.stage.app.fixed_clock = wait;
     }
 
     fn settle(&self) {
@@ -1403,6 +1419,27 @@ impl Game {
         if let Some(behaviors) = &self.behaviors {
             behaviors.settle();
         }
+    }
+
+    /// What scripts chose of the window, the speed and the shadows. Hosts
+    /// do it and keep it for the next start.
+    pub fn app_choices(&self) -> &app::AppChoices {
+        &self.stage.app.chosen
+    }
+
+    pub fn set_app_choices(&mut self, chosen: app::AppChoices) {
+        self.stage.app.chosen = chosen;
+    }
+
+    /// The window as it is: pixels inside, and whether it fills the screen.
+    pub fn set_window(&mut self, size: [u32; 2], fullscreen: bool) {
+        self.stage.app.window = size;
+        self.stage.app.fullscreen = fullscreen;
+    }
+
+    /// A frame came `elapsed` seconds after the one before it (`ctx.fps`).
+    pub fn count_frame(&mut self, elapsed: f64) {
+        self.stage.app.count_frame(elapsed);
     }
 
     /// Objects the game holds, in it and waiting.

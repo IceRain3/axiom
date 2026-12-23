@@ -10,7 +10,7 @@ use axiom_core::{Error, Result};
 use glam::{Mat4, Vec3};
 use serde::{Deserialize, Serialize};
 
-/// Texels on a side of one shadow map.
+/// Texels on a side of one shadow map at first.
 pub const SHADOW_RESOLUTION: u32 = 2048;
 /// Slices of the view, each with a map.
 pub const SHADOW_CASCADES: usize = 4;
@@ -25,6 +25,13 @@ pub struct ShadowSettings {
     pub enabled: bool,
     /// Metres from the camera, 5..1000. Shadows fade out in the last tenth.
     pub distance: f32,
+    /// Texels on a side of a map, 256..8192: more are sharper and slower.
+    #[serde(default = "resolution")]
+    pub resolution: u32,
+}
+
+fn resolution() -> u32 {
+    SHADOW_RESOLUTION
 }
 
 impl Default for ShadowSettings {
@@ -32,6 +39,7 @@ impl Default for ShadowSettings {
         Self {
             enabled: false,
             distance: DEFAULT_SHADOW_DISTANCE,
+            resolution: SHADOW_RESOLUTION,
         }
     }
 }
@@ -51,6 +59,9 @@ impl ShadowSettings {
     pub fn validate(&self) -> Result<()> {
         if !(5.0..=1000.0).contains(&self.distance) {
             return Err(Error("shadow distance is 5…1000 metres".into()));
+        }
+        if !(256..=8192).contains(&self.resolution) {
+            return Err(Error("a shadow map has 256…8192 texels on a side".into()));
         }
         Ok(())
     }
@@ -95,8 +106,8 @@ impl ShadowSettings {
             let middle = ((from + to) * 0.5 * (1.0 + corner)).min(to);
             let radius = ((to - middle).powi(2) + to * to * corner).sqrt();
             // Room for the filter and for moving in whole texels.
-            let radius = radius * (1.0 + 8.0 / SHADOW_RESOLUTION as f32);
-            let texel = 2.0 * radius / SHADOW_RESOLUTION as f32;
+            let radius = radius * (1.0 + 8.0 / self.resolution as f32);
+            let texel = 2.0 * radius / self.resolution as f32;
             let center = turn.transform_point3(eye + forward * middle);
             let x = (center.x / texel).floor() * texel;
             let y = (center.y / texel).floor() * texel;
@@ -126,6 +137,7 @@ mod tests {
     const ON: ShadowSettings = ShadowSettings {
         enabled: true,
         distance: DEFAULT_SHADOW_DISTANCE,
+        resolution: SHADOW_RESOLUTION,
     };
 
     fn sun(direction: [f32; 3]) -> Lighting {

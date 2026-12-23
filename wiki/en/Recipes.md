@@ -273,3 +273,34 @@ fn update(ctx) {
 ```
 
 During a pause `update` and buttons work, while physics, animation, timers and `ctx.dt` stand still.
+
+## A settings screen
+
+Functions for the buttons, lists and sliders of a menu. There is nothing to save: the choice is remembered by itself.
+
+```rust
+fn on_fullscreen(ctx, button) { ctx.fullscreen = !ctx.fullscreen; }
+fn on_vsync(ctx, button) { ctx.vsync = !ctx.vsync; }
+fn on_shadows(ctx, level) { ctx.shadow_quality = level; }
+fn on_distance(ctx, metres) { ctx.shadow_distance = max(5.0, metres); }
+
+// A dropdown: the number of the option from 0
+fn on_limit(ctx, index) {
+    let limits = [0, 30, 60, 144];
+    ctx.fps_limit = limits[index.to_int()];
+}
+
+fn on_size(ctx, index) {
+    let widths = [1280, 1920, 2560];
+    let width = widths[index.to_int()];
+    ctx.window_size = [width, width * 9 / 16];
+}
+
+// A clock and a frame counter on an object with a Text component
+fn update(ctx) {
+    let now = ctx.date;
+    ctx.text = `${now.hour}:${now.minute}   ${round(ctx.fps)} FPS`;
+}
+```
+
+To have a list or a slider show the earlier choice, give it its `value` when the menu opens: `slider.value = ctx.shadow_quality`.

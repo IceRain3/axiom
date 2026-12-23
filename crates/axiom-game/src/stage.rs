@@ -344,6 +344,7 @@ pub(crate) struct Stage {
     pub time: f64,
     pub dt: f32,
     pub time_scale: f32,
+    pub app: crate::app::App,
     /// Ticks since the start, paused ones too.
     pub frame: u64,
     pub cursor: Cursor,
