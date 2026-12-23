@@ -448,7 +448,8 @@ impl Host {
         }
         let (old, turn, position) = self.stage.world_of(index).to_scale_rotation_translation();
         let world = Mat4::from_scale_rotation_translation(scale, turn, position);
-        let ratio = (scale / old).abs();
+        // In the axes of the body: a capsule may lie along another one.
+        let ratio = (self.stage.objects[index].body_rotation * (scale / old)).abs();
         // The collider grows with its object.
         if ratio.is_finite() && self.stage.body(index).is_some() {
             use axiom_physics::ColliderShape;
@@ -810,7 +811,12 @@ impl Host {
             "angular_velocity" => {
                 let speed = want_vector(key, value)?;
                 self.need_body(index, key)?;
+                self.stage.objects[index].rotates = true;
+                let frozen = std::mem::take(&mut self.stage.objects[index].frozen);
                 told(self.stage.edit_body(index, |body| {
+                    if frozen {
+                        body.locks &= !axiom_physics::lock::ALL_ROTATION;
+                    }
                     let mut angular = body.angular.unwrap_or_default();
                     angular.velocity = (speed * (std::f32::consts::PI / 180.0)).to_array();
                     body.angular = Some(angular);
@@ -820,6 +826,7 @@ impl Host {
                 let kinematic = want_flag(key, value)?;
                 self.need_body(index, key)?;
                 let mass = self.stage.objects[index].mass;
+                let rotates = self.stage.objects[index].rotates;
                 let held = self
                     .stage
                     .body(index)
@@ -838,6 +845,9 @@ impl Host {
                         }
                     } else if body.inverse_mass == 0.0 {
                         body.inverse_mass = 1.0 / mass;
+                        if rotates && body.shape != axiom_physics::ColliderShape::Mesh {
+                            body.angular.get_or_insert_with(Default::default);
+                        }
                     }
                 }))?;
             }
@@ -884,6 +894,8 @@ impl Host {
             "freeze_rotation" => {
                 let freeze = want_flag(key, value)?;
                 self.need_body(index, key)?;
+                self.stage.objects[index].frozen = false;
+                self.stage.objects[index].rotates = !freeze;
                 told(self.stage.edit_body(index, |body| {
                     if freeze {
                         body.locks |= axiom_physics::lock::ALL_ROTATION;

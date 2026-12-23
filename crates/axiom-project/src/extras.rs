@@ -438,6 +438,76 @@ mod tests {
         spec
     }
 
+    /// Turned colliders of a saved scene: on the object itself, as a second
+    /// collider of it, and under a turned parent.
+    #[test]
+    fn saved_scenes_play_with_turned_colliders() {
+        use axiom_physics::queries::{raycast, Ray};
+        let quarter = std::f32::consts::FRAC_PI_4;
+        let node = |id: u32, parent: Option<u32>, x: f32, turn: f32| Node {
+            id,
+            name: format!("N{id}"),
+            parent,
+            transform: Transform {
+                translation: [x, 0.0, 0.0],
+                rotation: [0.0, turn, 0.0],
+                ..Transform::default()
+            },
+            asset: None,
+        };
+        let scene = Scene::new(Document {
+            version: 1,
+            nodes: vec![
+                node(1, None, 0.0, quarter),
+                node(2, Some(1), 0.0, 0.0),
+                node(3, None, 20.0, quarter),
+                node(4, Some(3), 0.0, 0.0),
+            ],
+        })
+        .unwrap();
+        let mut project = Project::from_scene(&root(), &scene, None, None).unwrap();
+        project.empty_nodes.extend([1, 2, 3, 4]);
+        let wall = [3.0, 1.0, 0.1];
+        let extra = crate::Extra {
+            owner: 1,
+            component: Repeatable::Collider,
+        };
+        project.extras.insert(2, extra);
+        let mut second = spec(2, 0.0, wall, false);
+        // Beside the first one, along the wall's own axis.
+        second.collider.center = [0.0, 0.0, -2.0];
+        project.rules = Some(axiom_game::Rules::physics_only(vec![
+            spec(1, 0.0, wall, false),
+            second,
+            spec(4, 0.0, wall, false),
+        ]));
+        let path = std::env::temp_dir().join(format!("axiom-turned-{}.ascene", std::process::id()));
+        std::fs::write(&path, serde_json::to_string(&project).unwrap()).unwrap();
+        let project = Project::load(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        let runtime = project.start_portable_game(&root()).unwrap();
+        let hit = |x: f32, from: f32| {
+            let ray = Ray {
+                origin: [x, 0.0, from],
+                direction: [0.0, 0.0, -from.signum()],
+                distance: 40.0,
+                filter: Default::default(),
+            };
+            let hit = raycast(runtime.game().world(), ray).unwrap().unwrap();
+            hit.position[2]
+        };
+        for x in [0.0, 20.0] {
+            for (side, expected) in [(-1.5, 1.641), (0.0, 0.141), (1.5, -1.359)] {
+                assert!((hit(x + side, 10.0) - expected).abs() < 0.01, "{x} {side}");
+            }
+        }
+        let behind = hit(0.0, -10.0);
+        assert!(
+            (behind + 2.0 * 2f64.sqrt() + 0.141).abs() < 0.01,
+            "{behind}"
+        );
+    }
+
     /// A floor (1), a crate (2) with a child (3).
     fn project() -> Project {
         let node = |id, parent, y| Node {

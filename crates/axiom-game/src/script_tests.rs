@@ -1434,6 +1434,9 @@ fn objects_on_every_joint_lie_down() {
 fn friction_holds_objects_on_slopes() {
     for (degrees, aligned) in [(25.0f32, true), (40.0, true), (25.0, false), (40.0, false)] {
         for rotate in [true, false] {
+            if degrees > 30.0 && !aligned && rotate {
+                continue; // It rolls down, as a real one would.
+            }
             let turn = -degrees.to_radians();
             let place = Quat::from_rotation_z(turn) * Vec3::new(-4.0, 0.95, 0.0);
             let mut document = scene(&[
@@ -1463,6 +1466,19 @@ fn friction_holds_objects_on_slopes() {
             let before = at(&game, 2);
             steps(&mut game, 300);
             let way = at(&game, 2).distance(before);
+            // It lies on the slope that is drawn, above its own place.
+            let normal = Quat::from_rotation_z(turn) * Vec3::Y;
+            let height = at(&game, 2).dot(normal) - 0.5;
+            let expected = if aligned || rotate {
+                0.3
+            } else {
+                // On its edge.
+                0.3 * (turn.sin().abs() + turn.cos())
+            };
+            assert!(
+                (height - expected).abs() < 0.02,
+                "{degrees}° aligned {aligned} rotate {rotate}: {height} over the slope"
+            );
             assert!(
                 way < 0.01,
                 "{degrees}° aligned {aligned} rotate {rotate}: {way}"
@@ -1520,4 +1536,283 @@ fn agents_stay_where_they_were_switched_off() {
         steps(&mut game, 400);
         assert!((at(&game, 1).x - 6.0).abs() < 0.2, "walks on");
     }
+}
+
+/// A scene as it is loaded, with some objects turned.
+fn turned_scene(places: &[Place], turns: &[(u32, [f32; 3])]) -> Scene {
+    let mut document = scene(places).document().clone();
+    for node in &mut document.nodes {
+        if let Some((_, turn)) = turns.iter().find(|(id, _)| *id == node.id) {
+            node.transform.rotation = *turn;
+        }
+    }
+    Scene::new(document).unwrap()
+}
+
+/// Where rays, thick rays and overlaps find a turned wall and a ramp.
+#[test]
+fn turned_colliders_are_hit_where_they_are_drawn() {
+    use axiom_physics::queries::{overlap_sphere, raycast, sphere_cast, Ray, SphereCast};
+    use axiom_physics::queries::{Filter, SphereOverlap};
+    let angle = 45.0f32.to_radians();
+    // Turned itself, by its parent, or half by each; fixed and kinematic.
+    for (own, above) in [(angle, 0.0), (0.0, angle), (angle * 0.5, angle * 0.5)] {
+        for (dynamic, kinematic, rotate) in [
+            (false, false, false),
+            (false, false, true),
+            (true, true, false),
+            (true, true, true),
+        ] {
+            let mut wall = body(1, dynamic);
+            wall.half_extents = [3.0, 1.0, 0.1];
+            wall.physics.kinematic = kinematic;
+            wall.physics.rotate = rotate;
+            let scene = turned_scene(
+                &[(2, "Room", None, [0.0; 3]), (1, "Wall", Some(2), [0.0; 3])],
+                &[(1, [0.0, own, 0.0]), (2, [0.0, above, 0.0])],
+            );
+            let mut game = game_with(&scene, vec![wall], &[], |_| Ok(()));
+            for tick in 0..3 {
+                let what = format!("{own} {above} {dynamic} {rotate}, tick {tick}");
+                let world = &game.stage.world;
+                for (x, expected) in [(-1.5f32, 1.641), (0.0, 0.141), (1.5, -1.359)] {
+                    let (origin, direction) = ([x, 0.0, 10.0], [0.0, 0.0, -1.0]);
+                    let ray = Ray {
+                        origin,
+                        direction,
+                        distance: 20.0,
+                        filter: Filter::default(),
+                    };
+                    let hit = raycast(world, ray).unwrap().unwrap();
+                    assert!((hit.position[2] - expected).abs() < 0.01, "{what}: {hit:?}");
+                    let thick = SphereCast {
+                        origin,
+                        direction,
+                        distance: 20.0,
+                        radius: 0.2,
+                        filter: Filter::default(),
+                    };
+                    let hit = sphere_cast(world, thick).unwrap().unwrap();
+                    let expected = expected + 0.2 * f64::from(2.0f32.sqrt());
+                    assert!((hit.position[2] - expected).abs() < 0.01, "{what}: {hit:?}");
+                }
+                let touches = |center: [f32; 3]| {
+                    let sphere = SphereOverlap {
+                        center,
+                        radius: 0.2,
+                        limit: 8,
+                        filter: Filter::default(),
+                    };
+                    overlap_sphere(world, sphere).unwrap().total == 1
+                };
+                assert!(touches([-1.8, 0.0, 1.8]), "{what}");
+                assert!(!touches([-2.5, 0.0, 0.0]), "{what}");
+                steps(&mut game, 1);
+            }
+        }
+    }
+}
+
+/// Boxes and capsules put into the scene turned fall on a floor: they lie
+/// as they are drawn, nothing of them is in the floor.
+#[test]
+fn turned_bodies_land_as_they_are_drawn() {
+    for (shape, half) in [
+        (ColliderShape::Box, [0.5, 0.1, 0.3]),
+        (ColliderShape::Capsule, [0.2, 0.5, 0.2]),
+    ] {
+        for degrees in [0.0f32, 30.0, 60.0, 90.0] {
+            for rotate in [true, false] {
+                for parent in [None, Some(3)] {
+                    let mut ground = body(1, false);
+                    ground.half_extents = [20.0, 0.5, 20.0];
+                    let mut load = body(2, true);
+                    load.shape = shape;
+                    load.half_extents = half;
+                    load.physics.rotate = rotate;
+                    let turn = [0.0, 0.0, degrees.to_radians()];
+                    let scene = turned_scene(
+                        &[
+                            (1, "Ground", None, [0.0, -0.5, 0.0]),
+                            (3, "Shelf", None, [1.0, 0.0, 0.0]),
+                            (2, "Load", parent, [0.0, 1.5, 0.0]),
+                        ],
+                        &[(2, turn)],
+                    );
+                    let mut game = game_with(&scene, vec![ground, load], &[], |_| Ok(()));
+                    let what = format!("{shape:?} at {degrees}°, rotate {rotate}, {parent:?}");
+                    // How far the drawn shape reaches below its middle.
+                    let reach = |matrix: Mat4| {
+                        let q = matrix.to_scale_rotation_translation().1;
+                        let e = Vec3::from_array(half);
+                        let up = q.conjugate() * Vec3::Y;
+                        match shape {
+                            ColliderShape::Capsule => up.y.abs() * (e.y - e.x) + e.x,
+                            _ => up.abs().dot(e),
+                        }
+                    };
+                    for _ in 0..600 {
+                        steps(&mut game, 1);
+                        let matrix = game.node_world(2).unwrap();
+                        let lowest = matrix.w_axis.y - reach(matrix);
+                        assert!(lowest > -0.08, "{what}: {lowest} in the floor");
+                    }
+                    let matrix = game.node_world(2).unwrap();
+                    let lowest = matrix.w_axis.y - reach(matrix);
+                    assert!(lowest.abs() < 0.03, "{what}: {lowest} above the floor");
+                    let q = matrix.to_scale_rotation_translation().1;
+                    let kept = q.angle_between(Quat::from_rotation_z(degrees.to_radians()));
+                    if !rotate {
+                        assert!(kept < 0.01, "{what}: turned by {kept}");
+                    } else if degrees > 0.0 && degrees < 90.0 {
+                        assert!(kept > 0.4, "{what}: stays on its edge");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Capsules and balls that do not turn stay on a slope too.
+#[test]
+fn upright_round_bodies_do_not_creep_down_slopes() {
+    for (shape, half) in [
+        (ColliderShape::Capsule, [0.3, 0.8, 0.3]),
+        (ColliderShape::Sphere, [0.4; 3]),
+    ] {
+        for degrees in [10.0f32, 25.0, 40.0] {
+            let turn = -degrees.to_radians();
+            let normal = Quat::from_rotation_z(turn) * Vec3::Y;
+            let mut slope = body(1, false);
+            slope.half_extents = [20.0, 0.5, 5.0];
+            slope.physics.friction = 1.0;
+            let mut load = body(2, true);
+            (load.shape, load.half_extents) = (shape, half);
+            load.physics.friction = 1.0;
+            let place = (normal * 1.5).to_array();
+            let scene = turned_scene(
+                &[(1, "Slope", None, [0.0; 3]), (2, "Load", None, place)],
+                &[(1, [0.0, 0.0, turn])],
+            );
+            let mut game = game_with(&scene, vec![slope, load], &[], |_| Ok(()));
+            steps(&mut game, 90);
+            let before = at(&game, 2);
+            steps(&mut game, 300);
+            let way = at(&game, 2).distance(before);
+            assert!(way < 0.01, "{shape:?} on {degrees}°: {way} m");
+        }
+    }
+}
+
+/// Triggers, cloth and bodies faster than their size meet a turned box
+/// where it is drawn.
+#[test]
+fn zones_cloth_and_fast_boxes_meet_turned_colliders() {
+    // A thin zone across the way of a ball: at x = 2 it is 2 m behind.
+    let mut zone = body(1, false);
+    zone.half_extents = [4.0, 1.0, 0.1];
+    zone.physics.trigger = true;
+    let mut ball = body(2, true);
+    ball.half_extents = [0.2; 3];
+    ball.shape = ColliderShape::Sphere;
+    ball.physics.gravity_scale = 0.0;
+    let mut game = game_with(
+        &turned_scene(
+            &[
+                (1, "Zone", None, [0.0; 3]),
+                (2, "Ball", None, [2.0, 0.0, 2.0]),
+            ],
+            &[(1, [0.0, 45.0f32.to_radians(), 0.0])],
+        ),
+        vec![zone, ball],
+        &[script(
+            2,
+            "Ball",
+            "fn update(ctx) { ctx.velocity = vec3(0, 0, -3); }\n\
+             fn on_trigger_enter(ctx, other) { ctx.state.at = ctx.z; }",
+        )],
+        |_| Ok(()),
+    );
+    steps(&mut game, 120);
+    let met = state(&game, 2, "at").as_float().unwrap();
+    assert!((-1.8..-1.5).contains(&met), "{met}");
+
+    // A box shot down at a ramp of 25°.
+    let turn = -25.0f32.to_radians();
+    let normal = Quat::from_rotation_z(turn) * Vec3::Y;
+    let mut ramp = body(1, false);
+    ramp.half_extents = [10.0, 0.5, 4.0];
+    let mut shot = body(2, true);
+    shot.half_extents = [0.2; 3];
+    shot.physics.rotate = true;
+    let mut game = game_with(
+        &turned_scene(
+            &[
+                (1, "Ramp", None, [0.0; 3]),
+                (2, "Shot", None, [-4.0, 12.0, 0.0]),
+            ],
+            &[(1, [0.0, 0.0, turn])],
+        ),
+        vec![ramp, shot],
+        &[script(
+            2,
+            "Shot",
+            "fn start(ctx) { ctx.velocity = vec3(0, -90, 0); }",
+        )],
+        |_| Ok(()),
+    );
+    for _ in 0..60 {
+        steps(&mut game, 1);
+        let over = at(&game, 2).dot(normal) - 0.5;
+        assert!(over > 0.0, "{over}: in the ramp");
+    }
+
+    // A sheet falls on a beam of 4×0.4 m turned by 45°: it hangs over the
+    // beam, not over where that would be without the turn.
+    let mut beam = body(1, false);
+    beam.half_extents = [2.0, 0.2, 0.2];
+    let n = 12u32;
+    let grid = |index: u32| index as f32 / n as f32 * 2.0 - 1.0;
+    let vertices = (0..=n)
+        .flat_map(|z| (0..=n).map(move |x| (x, z)))
+        .map(|(x, z)| cloth::Vertex {
+            position: [grid(x), 0.0, grid(z)],
+            normal: [0.0, 1.0, 0.0],
+            uv: [0.0; 2],
+        })
+        .collect();
+    let indices = (0..n)
+        .flat_map(|z| (0..n).map(move |x| z * (n + 1) + x))
+        .flat_map(|i| [i, i + n + 1, i + 1, i + 1, i + n + 1, i + n + 2])
+        .collect();
+    let sheet = BTreeMap::from([(2, cloth::Mesh { vertices, indices })]);
+    let mut components = physics::PhysicsComponents::default();
+    components.cloths.insert(
+        2,
+        physics::ClothSettings {
+            pin: physics::ClothPin::None,
+            ..Default::default()
+        },
+    );
+    let mut game = game_with(
+        &turned_scene(
+            &[
+                (1, "Beam", None, [0.0; 3]),
+                (2, "Sheet", None, [0.0, 0.4, 0.0]),
+            ],
+            &[(1, [0.0, 45.0f32.to_radians(), 0.0])],
+        ),
+        vec![beam],
+        &[],
+        |setup| setup.set_physics(&components, &sheet, Vec::new()),
+    );
+    steps(&mut game, 45);
+    let (vertices, _) = game.cloth_vertices(2).unwrap();
+    let height = |x: u32, z: u32| vertices[(z * (n + 1) + x) as usize].position[1] + 0.4;
+    // Along the beam (x = −z) it lies on it, across it hangs down.
+    let (on, off) = (height(2, n - 2), height(2, 2));
+    assert!(
+        on > 0.15 && off < on - 0.3,
+        "on the beam {on}, beside {off}"
+    );
 }

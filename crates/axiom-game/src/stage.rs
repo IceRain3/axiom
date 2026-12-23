@@ -23,6 +23,8 @@ const MAX_DEPTH: usize = 256;
 /// a pooled object goes back to its pool.
 #[derive(Clone, Default)]
 pub(crate) struct Authored {
+    pub frozen: bool,
+    pub rotates: bool,
     pub parent: Option<usize>,
     pub local: Mat4,
     pub matrix: Mat4,
@@ -58,12 +60,42 @@ pub(crate) struct Object {
     pub active: bool,
     /// A script placed it: animation no longer does.
     pub moved: bool,
+    /// Its body is turned but does not rotate: held by locks nobody asked
+    /// for, which go as soon as something is to turn it.
+    pub frozen: bool,
+    /// Whether its body turns when it is pushed.
+    pub rotates: bool,
     /// The rotation and value of the last `ctx.yaw = …` (reads give it
     /// back exactly while the object stays turned so).
     pub yaw: Option<(Quat, f32)>,
     /// Mass to return to when a kinematic body is let go.
     pub mass: f32,
     pub authored: Authored,
+}
+
+/// Turn a box or a capsule; one that stands straight needs no angular state.
+pub(crate) fn orient(body: &mut Body3d, turn: Quat) {
+    use axiom_physics::ColliderShape::{Box, Capsule};
+    let turn = turn.normalize();
+    if let Some(angular) = &mut body.angular {
+        angular.orientation = turn.to_array();
+    } else if matches!(body.shape, Box | Capsule) && turn.w.abs() < 0.999_999_9 {
+        body.angular = Some(axiom_physics::AngularMotion {
+            orientation: turn.to_array(),
+            velocity: [0.0; 3],
+        });
+    }
+}
+
+/// Keep a turned body as it is when it does not rotate. Whether it had to
+/// be locked for that.
+pub(crate) fn freeze(body: &mut Body3d, rotates: bool) -> bool {
+    use axiom_physics::lock::ALL_ROTATION;
+    let locks = !rotates && body.angular.is_some() && body.locks & ALL_ROTATION != ALL_ROTATION;
+    if locks {
+        body.locks |= ALL_ROTATION;
+    }
+    locks
 }
 
 /// Objects of a prefab kept ready for `ctx.instantiate`.
@@ -403,6 +435,8 @@ impl Stage {
                 name: object.name.clone(),
                 tag: object.tag.clone(),
                 active: object.active,
+                frozen: object.frozen,
+                rotates: object.rotates,
             };
         }
     }
@@ -653,6 +687,7 @@ impl Stage {
         object.tag = authored.tag;
         object.active = authored.active;
         object.moved = false;
+        (object.frozen, object.rotates) = (authored.frozen, authored.rotates);
         object.yaw = None;
         let node = object.node;
         match self.authored_looks.get(&node) {
@@ -819,7 +854,7 @@ impl Stage {
             return base;
         };
         let mut matrix = base.unwrap_or(object.matrix);
-        let q = body.orientation();
+        let q = self.body_turn(object, matrix.to_scale_rotation_translation().1, body);
         let position = Vec3::from_array(body.position) - q * object.body_offset;
         if body.angular.is_some() {
             let scale = Vec3::new(
@@ -836,6 +871,17 @@ impl Stage {
             matrix.w_axis = position.extend(1.0);
         }
         Some(matrix)
+    }
+
+    /// How far an object turned with `rotation` has turned its collider's
+    /// place: with its body, or, when that keeps no orientation (a ball), as
+    /// the object itself. Characters stand upright.
+    fn body_turn(&self, object: &Object, rotation: Quat, body: &Body3d) -> Quat {
+        if body.angular.is_some() || self.self_driven.contains(&object.entity) {
+            body.orientation()
+        } else {
+            (rotation * object.body_rotation.inverse()).normalize()
+        }
     }
 
     /// From here on nothing moves until [`Stage::release`]: the matrices are
@@ -1021,23 +1067,19 @@ impl Stage {
         };
         let (_, turn, position) = world.to_scale_rotation_translation();
         let orientation = (turn * rotation.inverse()).normalize();
-        if let Some(angular) = &mut body.angular {
-            angular.orientation = orientation.to_array();
-        } else if body.inverse_mass == 0.0
-            && !self.self_driven.contains(&entity)
-            && matches!(
-                body.shape,
-                axiom_physics::ColliderShape::Box | axiom_physics::ColliderShape::Capsule
-            )
-            && orientation.dot(Quat::IDENTITY).abs() < 0.999_999
-        {
-            // A kinematic or static collider turned by a script.
-            body.angular = Some(axiom_physics::AngularMotion {
-                orientation: orientation.to_array(),
-                velocity: [0.0; 3],
-            });
+        let upright = self.self_driven.contains(&entity);
+        if !upright {
+            orient(body, orientation);
+            // One that does not rotate is turned by hand and stays so.
+            if freeze(body, self.objects[index].rotates) {
+                self.objects[index].frozen = true;
+            }
         }
-        let q = body.orientation();
+        let q = if upright {
+            body.orientation()
+        } else {
+            orientation
+        };
         body.position = (position + q * offset).to_array();
     }
 
@@ -1094,7 +1136,7 @@ impl Stage {
                 .get(entity)
                 .is_some_and(|body| body.inverse_mass > 0.0)
         };
-        let targets: Vec<(u32, Vec3, Option<Quat>)> = self
+        let targets: Vec<(u32, Vec3, Quat)> = self
             .objects
             .iter()
             .enumerate()
@@ -1111,15 +1153,9 @@ impl Stage {
                 if object.extra_of.is_some() && moving(self.objects[parent].entity) {
                     return None;
                 }
-                let world = worlds[index];
-                if object.extra_of.is_some() || body.angular.is_none() {
-                    let position =
-                        (worlds[parent] * object.local).w_axis.truncate() + object.body_offset;
-                    return Some((object.entity, position, None));
-                }
-                let (_, turn, position) = world.to_scale_rotation_translation();
+                let (_, turn, position) = worlds[index].to_scale_rotation_translation();
                 let q = (turn * object.body_rotation.inverse()).normalize();
-                Some((object.entity, position + q * object.body_offset, Some(q)))
+                Some((object.entity, position + q * object.body_offset, q))
             })
             .collect();
         let bodies = self
@@ -1129,9 +1165,7 @@ impl Stage {
         for (entity, position, turn) in targets {
             if let Some(body) = bodies.get_mut(entity) {
                 body.position = position.to_array();
-                if let (Some(angular), Some(turn)) = (&mut body.angular, turn) {
-                    angular.orientation = turn.to_array();
-                }
+                orient(body, turn);
             }
         }
         Ok(Some(worlds))

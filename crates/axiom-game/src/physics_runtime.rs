@@ -12,7 +12,7 @@ use axiom_physics::joint3d::{self, DistanceRange, Drive, Joint3d, Motion};
 use axiom_physics::{AngularMotion, Body3d, ColliderShape, BODY_COMPONENT};
 use axiom_runtime::World;
 use glam::{EulerRot, Mat3, Mat4, Quat, Vec3};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Something a script asked of its object's physics this tick.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -90,6 +90,8 @@ pub struct PhysicsScene<'a> {
     pub entities: &'a BTreeMap<u32, u32>,
     pub parents: &'a BTreeMap<u32, u32>,
     pub worlds: &'a BTreeMap<u32, Mat4>,
+    /// Entities locked only because they do not rotate by themselves.
+    pub frozen: &'a mut BTreeSet<u32>,
 }
 
 fn entity(scene: &PhysicsScene<'_>, node: u32) -> Result<u32> {
@@ -115,14 +117,22 @@ fn put(world: &mut World, entity: u32, body: Body3d) -> Result<()> {
 }
 
 /// Let a body turn (joints, wheels and torques need it).
-fn enable_rotation(world: &mut World, entity: u32) -> Result<()> {
-    if let Some(mut body) = body(world, entity) {
-        if body.angular.is_none() && body.inverse_mass > 0.0 {
-            body.angular = Some(AngularMotion::default());
-            put(world, entity, body)?;
+fn enable_rotation(scene: &mut PhysicsScene<'_>, entity: u32) -> Result<()> {
+    if let Some(mut body) = body(scene.world, entity) {
+        if body.inverse_mass > 0.0 {
+            release(scene.frozen, entity, &mut body);
+            body.angular.get_or_insert_with(AngularMotion::default);
+            put(scene.world, entity, body)?;
         }
     }
     Ok(())
+}
+
+/// Take the locks of a body that is to turn now, if nobody asked for them.
+fn release(frozen: &mut BTreeSet<u32>, entity: u32, body: &mut Body3d) {
+    if frozen.remove(&entity) {
+        body.locks &= !axiom_physics::lock::ALL_ROTATION;
+    }
 }
 
 /// The joint frame of an object: anchor point and axes in world space.
@@ -191,6 +201,7 @@ impl PhysicsRuntime {
             body.gravity_scale = if settings.use_gravity { 1.0 } else { 0.0 };
             body.damping = settings.linear_damping;
             body.angular_damping = settings.angular_damping;
+            release(scene.frozen, entity, &mut body);
             if body.inverse_mass > 0.0 && body.angular.is_none() {
                 body.angular = Some(AngularMotion::default());
             }
@@ -254,7 +265,7 @@ impl PhysicsRuntime {
                 }
             }
             if settings.has_torque() {
-                enable_rotation(scene.world, entity)?;
+                enable_rotation(scene, entity)?;
             }
             runtime.forces.push((entity, settings.clone()));
         }
@@ -274,7 +285,7 @@ impl PhysicsRuntime {
                     "object {node}: a Wheel Collider needs a Rigidbody on an object above it"
                 ))
             })?;
-            enable_rotation(scene.world, vehicle_entity)?;
+            enable_rotation(scene, vehicle_entity)?;
             runtime.wheels.push(Wheel {
                 node,
                 vehicle,
@@ -319,7 +330,7 @@ impl PhysicsRuntime {
                 )))
             }
         }
-        enable_rotation(scene.world, a)?;
+        enable_rotation(scene, a)?;
         let pose = scene.worlds.get(&node).copied().unwrap_or(Mat4::IDENTITY);
         let (point, axes) = frame(
             pose,
@@ -332,7 +343,7 @@ impl PhysicsRuntime {
         let (b, anchor_b, frame_b) = match settings.connected_body {
             Some(other) => {
                 let b = entity(scene, other)?;
-                enable_rotation(scene.world, b)?;
+                enable_rotation(scene, b)?;
                 let body_b = body(scene.world, b).ok_or_else(|| {
                     Error(format!(
                         "object {node}: the {}'s connected object {other} needs a collider or Rigidbody",

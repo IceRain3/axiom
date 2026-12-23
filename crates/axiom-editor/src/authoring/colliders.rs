@@ -5,14 +5,14 @@ use axiom_assets::AssetStore;
 use axiom_core::{Error, Result};
 use axiom_game::{BodySpec, ColliderShape, CollisionFilter};
 use axiom_scene::Scene;
-use glam::Vec3;
+use glam::{Quat, Vec3};
 use std::path::Path;
 
 pub type Wireframe = Vec<[Vec3; 2]>;
 
-/// Fit the collider to the actual transformed mesh: its center (world
-/// offset) and a world-axis box, a sphere, a capsule along its direction or
-/// a terrain's size. This is explicit authoring I/O, not frame-loop asset
+/// Fit the collider to the actual transformed mesh: its center and a box, a
+/// sphere, a capsule along its direction or a terrain's size, in metres
+/// along the object's axes (a Mesh Collider's bounds: the world's). This is explicit authoring I/O, not frame-loop asset
 /// loading.
 pub(crate) fn fit(session: &ProjectSession, spec: &mut BodySpec) -> Result<()> {
     let scene = Scene::new(session.project().scene.clone())?;
@@ -24,20 +24,26 @@ pub(crate) fn fit(session: &ProjectSession, spec: &mut BodySpec) -> Result<()> {
         .ok_or_else(|| Error("unknown collider object".into()))?;
     let matrix = scene.world_matrix(spec.node)?;
     let origin = matrix.w_axis.truncate();
+    // How the object is turned, taken back.
+    let back = match spec.shape {
+        ColliderShape::Mesh | ColliderShape::Terrain => Quat::IDENTITY,
+        _ => matrix.to_scale_rotation_translation().1.conjugate(),
+    };
     let mut lo = Vec3::splat(f32::INFINITY);
     let mut hi = Vec3::splat(f32::NEG_INFINITY);
     let mut points = Vec::new();
     if let Some(settings) = session.project().effects.terrains.get(&spec.node) {
         let size = Vec3::from_array(settings.size);
         for corner in [Vec3::ZERO, size] {
-            points.push(matrix.transform_point3(corner) - origin);
+            points.push(back * (matrix.transform_point3(corner) - origin));
         }
     } else if let Some(path) = &node.asset {
         let mut store = AssetStore::default();
         let id = store.load(session.root(), Path::new(path))?;
         let asset = store.get(id)?;
         for vertex in &asset.mesh.vertices {
-            points.push(matrix.transform_point3(Vec3::from_array(vertex.position)) - origin);
+            let place = matrix.transform_point3(Vec3::from_array(vertex.position));
+            points.push(back * (place - origin));
         }
     } else {
         let half = Vec3::new(
@@ -231,11 +237,24 @@ pub(crate) fn remove_rigidbody(session: &mut ProjectSession, id: u32) -> Result<
     session.set_collider(id, spec)
 }
 
-/// World-space lines matching the collider's shape around `origin` (the
-/// object's position): box (also the bounds of mesh and terrain
-/// colliders), sphere or capsule.
-pub fn wireframe(spec: &BodySpec, origin: Vec3) -> Wireframe {
-    let center = origin + Vec3::from_array(spec.collider.center);
+/// World-space lines matching the collider's shape on an object at `origin`
+/// turned by `turn`: box, sphere or capsule, or the bounds of mesh and
+/// terrain colliders (along the world's axes).
+pub fn wireframe(spec: &BodySpec, origin: Vec3, turn: Quat) -> Wireframe {
+    let turn = match spec.shape {
+        ColliderShape::Mesh | ColliderShape::Terrain => Quat::IDENTITY,
+        _ => turn,
+    };
+    let mut lines = outline(spec);
+    for point in lines.iter_mut().flatten() {
+        *point = origin + turn * *point;
+    }
+    lines
+}
+
+/// The collider's lines in the object's axes.
+fn outline(spec: &BodySpec) -> Wireframe {
+    let center = Vec3::from_array(spec.collider.center);
     let extents = Vec3::from_array(spec.half_extents);
     const STEPS: usize = 32;
     let circle =
@@ -350,6 +369,42 @@ mod tests {
         assert_eq!(session.project().extras.len(), 1);
     }
 
+    /// A turned object: the box is fitted along its own axes, drawn where
+    /// physics has it, and stays the same size however it is turned.
+    #[test]
+    fn colliders_of_turned_objects_turn_with_them() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata");
+        let mut session = ProjectSession::new(&root).unwrap();
+        let id = session.add_cube().unwrap();
+        let turn = Quat::from_rotation_y(std::f32::consts::FRAC_PI_4);
+        let place = |rotation: [f32; 3]| axiom_scene::Transform {
+            translation: [1.0, 2.0, 3.0],
+            rotation,
+            scale: [6.0, 2.0, 0.2],
+        };
+        let turned = place([0.0, std::f32::consts::FRAC_PI_4, 0.0]);
+        session.edit_node(id, "Wall".into(), turned).unwrap();
+        add(&mut session, id, ColliderShape::Box).unwrap();
+        let spec = session.project().collider(id).unwrap().clone();
+        for (size, expected) in spec.half_extents.iter().zip([3.0, 1.0, 0.1]) {
+            assert!((size - expected).abs() < 1e-3, "{:?}", spec.half_extents);
+        }
+        let origin = Vec3::new(1.0, 2.0, 3.0);
+        for point in wireframe(&spec, origin, turn).into_iter().flatten() {
+            let local = turn.conjugate() * (point - origin);
+            let half = Vec3::from_array(spec.half_extents);
+            assert!((local.abs() - half).abs().max_element() < 1e-4, "{local}");
+        }
+        // The floors for agents see the same wall.
+        let solids = session.project().nav_solids(|_| None).unwrap();
+        let axes = solids.iter().find_map(|solid| match solid {
+            axiom_game::navigation::NavSolid::Box { axes, .. } => Some(*axes),
+            _ => None,
+        });
+        let axis = axes.unwrap()[0];
+        assert!((axis - turn * Vec3::X * 3.0).length() < 1e-3, "{axis}");
+    }
+
     #[test]
     fn wireframes_match_physics_shape_and_world_center() {
         let center = Vec3::new(1.0, 2.0, 3.0);
@@ -362,14 +417,14 @@ mod tests {
             collision: CollisionFilter::default(),
             dynamic: false,
         };
-        let lines = wireframe(&spec, center);
+        let lines = wireframe(&spec, center, Quat::IDENTITY);
         assert_eq!(lines.len(), 12);
         for point in lines.into_iter().flatten() {
             assert_eq!((point - center).abs().to_array(), spec.half_extents);
         }
         spec.shape = ColliderShape::Sphere;
         spec.half_extents = [2.0; 3];
-        let lines = wireframe(&spec, center);
+        let lines = wireframe(&spec, center, Quat::IDENTITY);
         assert_eq!(lines.len(), 96);
         assert!(lines
             .into_iter()

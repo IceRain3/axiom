@@ -96,7 +96,9 @@ impl Project {
                 )
             }) {
                 if !body.dynamic && !body.physics.trigger {
-                    let center = matrix.w_axis.truncate() + Vec3::from_array(body.collider.center);
+                    let turn = matrix.to_scale_rotation_translation().1;
+                    let center =
+                        matrix.w_axis.truncate() + turn * Vec3::from_array(body.collider.center);
                     let mut half = Vec3::from_array(body.half_extents);
                     solids.push(match body.shape {
                         axiom_physics::ColliderShape::Sphere => NavSolid::Sphere {
@@ -114,7 +116,11 @@ impl Project {
                             }
                             NavSolid::Box {
                                 center,
-                                axes: [Vec3::X * half.x, Vec3::Y * half.y, Vec3::Z * half.z],
+                                axes: [
+                                    turn * Vec3::X * half.x,
+                                    turn * Vec3::Y * half.y,
+                                    turn * Vec3::Z * half.z,
+                                ],
                             }
                         }
                     });

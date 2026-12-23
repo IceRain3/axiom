@@ -279,6 +279,8 @@ pub struct GameSetup<'a> {
     pending_meshes: &'a mut BTreeMap<u32, BodySpec>,
     /// Bodies' frames relative to their objects (offset, rotation).
     body_frames: &'a mut BTreeMap<u32, (Vec3, Quat)>,
+    /// Entities of turned bodies that do not rotate (see `Object::frozen`).
+    frozen: &'a mut BTreeSet<u32>,
     /// Objects given bodies during setup.
     created_bodies: &'a mut BTreeSet<u32>,
     /// Hidden component nodes and their objects.
@@ -396,22 +398,27 @@ impl GameSetup<'_> {
                 .entities
                 .get(&node)
                 .ok_or_else(|| Error("unknown mesh collider object".into()))?;
+            let origin = self.scene.world_matrix(node)?;
+            let (_, rotation, translation) = origin.to_scale_rotation_translation();
+            // Triangles stay where they are; the box around those of a moving
+            // body turns with its object.
+            let boxed = spec.dynamic && !spec.physics.kinematic || self.on_rigidbody(node);
+            let turn = if boxed { rotation } else { Quat::IDENTITY };
             let (mut lo, mut hi) = (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY));
             for vertex in &mesh.vertices {
-                lo = lo.min(Vec3::from_array(*vertex));
-                hi = hi.max(Vec3::from_array(*vertex));
+                let vertex = turn.conjugate() * Vec3::from_array(*vertex);
+                lo = lo.min(vertex);
+                hi = hi.max(vertex);
             }
             if mesh.vertices.is_empty() || !lo.is_finite() || !hi.is_finite() {
                 return Err(Error(format!(
                     "object {node}: the mesh collider has no triangles"
                 )));
             }
-            let center = (lo + hi) * 0.5;
+            let center = turn * ((lo + hi) * 0.5);
             let half = ((hi - lo) * 0.5)
                 .max(Vec3::splat(0.005))
                 .min(Vec3::splat(500.0));
-            let origin = self.scene.world_matrix(node)?;
-            let (_, rotation, translation) = origin.to_scale_rotation_translation();
             let mut body = if spec.dynamic && !spec.physics.kinematic {
                 Body3d::dynamic(center.to_array(), half.to_array())
             } else {
@@ -420,8 +427,12 @@ impl GameSetup<'_> {
             body.kinematic = spec.dynamic && spec.physics.kinematic;
             body.collision = spec.collision;
             spec.physics.validate()?;
+            stage::orient(&mut body, turn);
             spec.physics.apply(&mut body);
-            if body.inverse_mass == 0.0 && !self.on_rigidbody(node) {
+            if stage::freeze(&mut body, spec.physics.rotate) {
+                self.frozen.insert(entity);
+            }
+            if !boxed {
                 // Static: the triangles themselves.
                 axiom_physics::shapes::initialize(self.world)?;
                 let relative = mesh
@@ -498,6 +509,7 @@ impl GameSetup<'_> {
             entities: self.entities,
             parents: &parents,
             worlds: &worlds,
+            frozen: self.frozen,
         };
         let (runtime, created) =
             physics_runtime::PhysicsRuntime::new(components, &mut scene, cloth_meshes, winds)?;
@@ -908,6 +920,7 @@ impl Game {
         let mut objects = Vec::with_capacity(nodes.len());
         let mut entities = BTreeMap::new();
         let mut pending_meshes = BTreeMap::new();
+        let mut frozen = BTreeSet::new();
         for (node, matrix) in scene.iter() {
             if native_mode {
                 if let Some(path) = &node.asset {
@@ -924,7 +937,8 @@ impl Game {
                     // Created with its triangles (GameSetup::set_collider_meshes).
                     pending_meshes.insert(node.id, (*spec).clone());
                 } else {
-                    let center = Vec3::from_array(spec.collider.center);
+                    // The centre is in the object's axes, like its picture.
+                    let center = authored_rotation * Vec3::from_array(spec.collider.center);
                     let position = (matrix.w_axis.truncate() + center).to_array();
                     let mut body = if spec.dynamic && !spec.physics.kinematic {
                         Body3d::dynamic(position, spec.half_extents)
@@ -935,25 +949,20 @@ impl Game {
                     body.shape = spec.shape;
                     body.collision = spec.collision;
                     spec.physics.validate()?;
-                    if spec.shape == ColliderShape::Capsule {
-                        let axis =
-                            axiom_physics::shapes::axis_rotation(spec.collider.direction.index());
-                        if axis != Quat::IDENTITY {
-                            body.angular = Some(axiom_physics::AngularMotion {
-                                orientation: axis.to_array(),
-                                velocity: [0.0; 3],
-                            });
-                            if !spec.physics.rotate {
-                                body.locks |= axiom_physics::lock::ALL_ROTATION;
-                            }
+                    let turn = match spec.shape {
+                        ColliderShape::Capsule => {
+                            authored_rotation
+                                * axiom_physics::shapes::axis_rotation(
+                                    spec.collider.direction.index(),
+                                )
                         }
-                    }
+                        ColliderShape::Box => authored_rotation,
+                        _ => Quat::IDENTITY,
+                    };
+                    stage::orient(&mut body, turn);
                     spec.physics.apply(&mut body);
-                    if spec.shape == ColliderShape::Capsule
-                        && body.angular.is_some()
-                        && !spec.physics.rotate
-                    {
-                        body.locks |= axiom_physics::lock::ALL_ROTATION;
+                    if stage::freeze(&mut body, spec.physics.rotate) {
+                        frozen.insert(entity);
                     }
                     let q0 = body.orientation();
                     frame = (q0.conjugate() * center, q0.conjugate() * authored_rotation);
@@ -977,6 +986,8 @@ impl Game {
                 children: Vec::new(),
                 active: true,
                 moved: false,
+                frozen: false,
+                rotates: specs.get(&node.id).is_some_and(|spec| spec.physics.rotate),
                 yaw: None,
                 mass: specs.get(&node.id).map_or(1.0, |spec| spec.physics.mass),
                 authored: Default::default(),
@@ -1037,6 +1048,7 @@ impl Game {
             constraints: &mut constraint_components,
             pending_meshes: &mut pending_meshes,
             body_frames: &mut body_frames,
+            frozen: &mut frozen,
             created_bodies: &mut created_bodies,
             extras: &mut extras,
             physics: &mut physics,
@@ -1059,6 +1071,14 @@ impl Game {
         }
         for object in &mut objects {
             object.extra_of = extras.get(&object.node).copied();
+            object.frozen = frozen.contains(&object.entity);
+            // Joints, wheels and articulations let their bodies turn.
+            object.rotates |= !object.frozen
+                && world
+                    .components()
+                    .column::<Body3d>(BODY_COMPONENT)?
+                    .get(object.entity)
+                    .is_some_and(|body| body.angular.is_some());
             if let Some(&(offset, rotation)) = body_frames.get(&object.node) {
                 // Frames of bodies made during setup start unrotated.
                 let q0 = world

@@ -4,10 +4,10 @@ Unity's **Add Component › Physics** (here **Физика**). Each component ha
 
 ## Colliders and Rigidbody
 
-An object may have several colliders of any of these kinds except Terrain Collider ([more than one component](#several-colliders-on-one-object)), with **Center** and sizes in world units along the world axes (rotating bodies turn them):
+An object may have several colliders of any of these kinds except Terrain Collider ([more than one component](#several-colliders-on-one-object)), with **Center** and sizes in metres along the axes of the object (a box and a capsule are turned as the object is) (rotating bodies turn them):
 
 - **Box Collider**, **Sphere Collider**.
-- **Capsule Collider**: radius, total height and direction (X, Y or Z). On a Rigidbody without **Вращение** it stays upright.
+- **Capsule Collider**: radius, total height and direction (X, Y or Z). On a Rigidbody without **Вращение** it keeps the way it was turned in the scene.
 - **Mesh Collider**: the triangles of the object's mesh (static; up to 262 144 triangles, indexed by a grid). With a Rigidbody it must be **Выпуклый** (convex) and then collides as the box around the mesh; a real convex hull is not computed.
 - **Terrain Collider**: the heightfield of the object's Terrain ([miscellaneous.md](miscellaneous.md)), pushing shapes out along its faces.
 

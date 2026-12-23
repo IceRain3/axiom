@@ -901,13 +901,15 @@ impl Viewport {
             }
             if let Some(spec) = project.collider(node.id) {
                 let center = matrix.w_axis.truncate();
+                let turn = matrix.to_scale_rotation_translation().1;
+                let lines = wireframe(spec, center, turn);
                 self.collider_lines
-                    .push((node.id, wireframe(spec, center), spec.physics.trigger));
+                    .push((node.id, lines, spec.physics.trigger));
                 if own && project.empty_nodes.contains(&node.id) {
                     let model = Mat4::from_scale_rotation_translation(
                         Vec3::from_array(spec.half_extents) * 2.0,
-                        glam::Quat::IDENTITY,
-                        center,
+                        turn,
+                        center + turn * Vec3::from_array(spec.collider.center),
                     );
                     self.objects.push((node.id, model, Bounds::CUBE));
                 }
