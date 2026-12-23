@@ -3534,7 +3534,7 @@ mod tests {
             setup.set_events(events.clone(), BTreeMap::from([(2, 60.0)]), BTreeMap::new())
         })
         .unwrap();
-        let mut click_at = |game: &mut Game, x: f32| {
+        let click_at = |game: &mut Game, x: f32| {
             for down in [false, true, false, false] {
                 game.set_pointer(PointerInput {
                     position: [x, 300.0],

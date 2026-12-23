@@ -888,7 +888,8 @@ impl PhysicsRuntime {
         self.wheels.iter().map(|wheel| {
             let drop = wheel.settings.suspension_distance - wheel.compression;
             let pose = Mat4::from_translation(-Vec3::Y * drop)
-                * Mat4::from_rotation_y(wheel.steer_angle.to_radians())
+                // As `step_wheels` rolls it: right for a positive angle.
+                * Mat4::from_rotation_y(-wheel.steer_angle.to_radians())
                 * Mat4::from_rotation_x(wheel.spin);
             (wheel.node, pose)
         })
