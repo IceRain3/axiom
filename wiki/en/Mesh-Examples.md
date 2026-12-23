@@ -217,13 +217,13 @@ fn start(ctx) {
 
 ## A wall that breaks
 
-The field `brick` is a prefab of a brick with a Rigidbody. What hits the wall has to be a body: a ball, a shell.
+The field `brick` is a prefab of a brick with a Rigidbody. What hits the wall has to be a body: a ball, a shell. The `strength` field is the hit that breaks the wall: the mass of the body times its speed. A ball of 5 kg at 15 m/s hits with 75, a fallen brick of 1 kg with less than 10.
 
 ```rust
 // Wall.rhai
 // A wall of bricks in one mesh. A hit knocks out the bricks near it, and they fall.
 fn fields() {
-    #{ radius: 0.8, brick: asset("prefab") }
+    #{ radius: 0.8, strength: 30.0, brick: asset("prefab") }
 }
 
 fn columns() { 10 }
@@ -267,6 +267,8 @@ fn build(ctx) {
 fn on_collision_enter(ctx, other) {
     let hit = ctx.contact_with(other);
     if hit == () { return; }
+    // How hard it hits: mass times speed. A falling brick is too weak for the wall.
+    if other.mass * hit.velocity.length < ctx.fields.strength { return; }
     let place = ctx.to_local(hit.point);
     let broken = false;
     for row in 0..rows() {

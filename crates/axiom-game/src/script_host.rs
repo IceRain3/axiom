@@ -1561,9 +1561,9 @@ impl Host {
             return Dynamic::UNIT;
         };
         let speed = |index: usize| {
-            self.stage
-                .body(index)
-                .map_or(Vec3::ZERO, |body| Vec3::from_array(body.velocity))
+            let entity = &self.stage.objects[index].entity;
+            let speed = self.stage.approach.get(entity);
+            speed.copied().unwrap_or(Vec3::ZERO)
         };
         let mut map = Map::new();
         map.insert("id".into(), Dynamic::from(other));

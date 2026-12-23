@@ -340,6 +340,8 @@ pub(crate) struct Stage {
     pub frame: u64,
     pub cursor: Cursor,
     pub lines: Vec<DebugLine>,
+    /// Speeds of the moving bodies before the last physics step.
+    pub approach: std::collections::HashMap<u32, Vec3>,
     /// Meshes scripts gave to objects, and those they collide with.
     pub runtime_meshes: BTreeMap<u32, crate::dynamic_mesh::MeshRef>,
     pub mesh_colliders: BTreeMap<u32, crate::mesh_collider::Feed>,
@@ -453,6 +455,20 @@ impl Stage {
                 self.objects[parent].children.push(index);
             }
         }
+    }
+
+    /// Keep the speeds bodies have before the physics of a tick: after it
+    /// a hit has stopped them already.
+    pub fn note_approach(&mut self) {
+        self.approach.clear();
+        let bodies = self.world.components().column::<Body3d>(BODY_COMPONENT);
+        self.approach.extend(
+            bodies
+                .iter()
+                .flat_map(|bodies| bodies.iter())
+                .filter(|(_, body)| body.velocity != [0.0; 3])
+                .map(|(entity, body)| (entity, Vec3::from_array(body.velocity))),
+        );
     }
 
     /// Objects under `root` (itself first).

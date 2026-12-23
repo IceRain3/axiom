@@ -211,7 +211,23 @@ fn prefabs(root: &Path) -> axiom_core::Result<()> {
     project
         .stage_collider(1, Some(bullet))?
         .export_prefab(1)?
-        .save(root, "Prefabs/Bullet.aprefab")
+        .save(root, "Prefabs/Bullet.aprefab")?;
+    let brick = BodySpec {
+        node: 1,
+        half_extents: [0.25, 0.125, 0.25],
+        shape: ColliderShape::Box,
+        collision: CollisionFilter::default(),
+        dynamic: true,
+        physics: axiom_game::BodyPhysics {
+            rotate: true,
+            ..Default::default()
+        },
+        collider: Default::default(),
+    };
+    project
+        .stage_collider(1, Some(brick))?
+        .export_prefab(1)?
+        .save(root, "Prefabs/Brick.aprefab")
 }
 
 /// Modules with the functions the examples call.
@@ -405,7 +421,7 @@ fn the_mesh_examples_do_what_they_say() {
                 .and_then(|project| project.stage_script(3, Some("Helper.rhai".into())))
                 .unwrap();
             if script == "Wall.rhai" {
-                let brick = "Prefabs/Bullet.aprefab".into();
+                let brick = "Prefabs/Brick.aprefab".into();
                 project.scripts.get_mut(&1).unwrap()[0]
                     .fields
                     .insert("brick".into(), brick);
@@ -506,8 +522,8 @@ fn the_mesh_examples_do_what_they_say() {
         }
 
         // The ball knocks a hole into the wall, bricks fly out.
-        helper("fn on_go(ctx, x) { let ball = ctx.find(\"Ball\"); ball.velocity = vec3(0, 2, 12); }
-                fn start(ctx) { let ball = ctx.find(\"Ball\"); ball.gravity_scale = 0.0; ctx.after(1.0, \"on_go\", 1); }");
+        helper("fn on_go(ctx, x) { let ball = ctx.find(\"Ball\"); ball.velocity = vec3(0, 1, 15); }
+                fn start(ctx) { let ball = ctx.find(\"Ball\"); ball.gravity_scale = 0.0; ball.mass = 5.0; ctx.after(1.0, \"on_go\", 1); }");
         let mut game = play("Wall.rhai", [2.5, 0.4, -4.0]);
         let through = |game: &GameRuntime, x: f32| ray(game, [x, 1.1, -3.0], [0.0, 0.0, 1.0]);
         until(&mut game, "the wall", &|game| through(game, 2.4).is_some());
@@ -525,7 +541,17 @@ fn the_mesh_examples_do_what_they_say() {
             through(game, 2.4).is_none()
         });
         assert!(through(&game, 4.8).is_some(), "the rest stands");
-        assert!(bodies(&game) > 3, "bricks fell out");
+        // Bricks that fall against the wall do not break more of it.
+        for _ in 0..180 {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            game.advance(axiom_game::FIXED_DT).unwrap();
+        }
+        let out = bodies(&game) - 1;
+        assert!((4..=16).contains(&out), "{page}: {out} bricks fell out");
+        for (x, y) in [(4.8, 1.1), (0.1, 1.1), (1.1, 0.1), (2.4, 1.9)] {
+            let stands = ray(&game, [x, y, -3.0], [0.0, 0.0, 1.0]).is_some();
+            assert!(stands, "{page}: the wall at {x}, {y}");
+        }
         std::fs::remove_dir_all(&root).unwrap();
     }
 }

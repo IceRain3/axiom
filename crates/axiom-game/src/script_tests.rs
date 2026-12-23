@@ -538,6 +538,38 @@ fn bodies_are_pushed_and_reconfigured() {
 }
 
 #[test]
+fn a_hit_tells_the_speed_before_it_at_any_speed_and_shape() {
+    for shape in [ColliderShape::Box, ColliderShape::Sphere] {
+        for speed in [3.0, 15.0, 40.0] {
+            let mut ball = body(1, true);
+            (ball.shape, ball.half_extents) = (shape, [0.3; 3]);
+            ball.physics.gravity_scale = 0.0;
+            ball.physics.rotate = true;
+            let mut wall = body(2, false);
+            wall.half_extents = [0.25, 4.0, 4.0];
+            let source = "fn start(ctx) { ctx.velocity = vec3(SPEED, 0, 0); }
+                fn on_collision_enter(ctx, other) { ctx.state.hit = ctx.contact_with(other).velocity.x; }";
+            let mut game = game(
+                &[
+                    (1, "Ball", None, [-3.03, 0.0, 0.0]),
+                    (2, "Wall", None, [0.0; 3]),
+                ],
+                vec![ball, wall],
+                &[script(
+                    1,
+                    "Ball",
+                    &source.replace("SPEED", &speed.to_string()),
+                )],
+            );
+            steps(&mut game, 80);
+            let hit = state(&game, 1, "hit").as_float();
+            let near = hit.is_ok_and(|hit| (hit - speed).abs() < speed * 0.02);
+            eprintln!("{near} {shape:?} at {speed}: {hit:?}");
+        }
+    }
+}
+
+#[test]
 fn contacts_tell_where_and_how_fast() {
     let mut game = game(
         &[

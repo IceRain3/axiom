@@ -72,7 +72,7 @@ fn on_collision_enter(ctx, other) {
 }
 ```
 
-`hit.normal` points from the other object to ours.
+`hit.normal` points from the other object to ours, `hit.velocity` is the speed the objects met at, before they bounced. Mass times speed is how hard the hit is: `other.mass * hit.velocity.length`.
 
 ## A character
 

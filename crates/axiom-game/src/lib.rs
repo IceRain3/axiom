@@ -1726,6 +1726,9 @@ impl Game {
         let characters = &stage.self_driven;
         self.guard
             .carry(&mut stage.world, dt as f32, |id| characters.contains(&id))?;
+        if self.behaviors.is_some() {
+            self.stage.note_approach();
+        }
         self.stage.world.step_by(dt)?;
         self.mend_bodies()?;
         let worlds = self.step_physics_after()?;
