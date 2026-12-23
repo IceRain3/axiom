@@ -970,6 +970,19 @@ impl Stage {
         Ok(())
     }
 
+    /// Remember where the object is now, before another thing begins to
+    /// place it: its parent instead of physics, or the other way round.
+    pub fn settle(&mut self, index: usize) {
+        let world = self.world_of(index);
+        let parent = self.objects[index]
+            .parent
+            .map(|parent| self.world_of(parent));
+        let object = &mut self.objects[index];
+        object.local = parent.map_or(world, |parent| parent.inverse() * world);
+        object.matrix = world;
+        self.sync_body(index, world);
+    }
+
     /// The body of an object at `world`, at its place.
     pub fn sync_body(&mut self, index: usize, world: Mat4) {
         let object = &self.objects[index];

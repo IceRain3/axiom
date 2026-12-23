@@ -820,6 +820,13 @@ impl Host {
                 let kinematic = want_flag(key, value)?;
                 self.need_body(index, key)?;
                 let mass = self.stage.objects[index].mass;
+                let held = self
+                    .stage
+                    .body(index)
+                    .is_some_and(|body| body.inverse_mass == 0.0);
+                if held != kinematic {
+                    self.stage.settle(index);
+                }
                 told(self.stage.edit_body(index, |body| {
                     // A collider without a Rigidbody stays what it is.
                     body.kinematic = kinematic && (body.kinematic || body.inverse_mass > 0.0);

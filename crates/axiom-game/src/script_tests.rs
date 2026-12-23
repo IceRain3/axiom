@@ -1174,3 +1174,85 @@ fn names_in_state_are_counted_in_letters_and_a_long_one_is_named() {
         }
     }
 }
+
+#[test]
+fn switching_kinematic_leaves_the_object_where_it_is() {
+    for parent in [None, Some(3)] {
+        for rotate in [false, true] {
+            let mut scene = scene(&[
+                (3, "Room", None, [4.0, 1.0, -2.0]),
+                (1, "Crate", parent, [0.0, 3.0, 0.0]),
+                (2, "Judge", None, [0.0; 3]),
+            ])
+            .document()
+            .clone();
+            scene.nodes[0].transform.rotation = [0.3, 0.8, -0.2];
+            let scene = Scene::new(scene).unwrap();
+            let crate_ = BodySpec {
+                physics: BodyPhysics {
+                    rotate,
+                    ..Default::default()
+                },
+                ..body(1, true)
+            };
+            // Flies and turns for half a second, is held while its room
+            // moves and turns, and let go.
+            let mut game = game_with(
+                &scene,
+                vec![crate_],
+                &[script(
+                    2,
+                    "Judge",
+                    r##"fn update(ctx) {
+                        let box = 1; let room = 3;
+                        if ctx.frame == 1 { box.velocity = vec3(2, 1, 0.5); }
+                        if ctx.frame == 1 && ctx.globals.turns { box.angular_velocity = vec3(40, 90, 10); }
+                        if ctx.frame == 30 { box.kinematic = true; }
+                        if ctx.frame == 40 { room.x += 1.0; room.rotate(vec3(0, 30, 0)); }
+                        if ctx.frame == 50 { box.kinematic = false; }
+                    }
+                    fn awake(ctx) { ctx.globals.turns = ROTATE; }"##
+                        .replace("ROTATE", if rotate { "true" } else { "false" })
+                        .as_str(),
+                )],
+                |_| Ok(()),
+            );
+            let what = format!("parent {parent:?}, rotate {rotate}");
+            let pose = |game: &Game| game.node_world(1).unwrap();
+            // How far one switch throws it, beyond a tick of its flight.
+            let same = |a: Mat4, b: Mat4, far: f32| {
+                let turned = (a.x_axis - b.x_axis).length() + (a.y_axis - b.y_axis).length();
+                a.w_axis.distance(b.w_axis) < far && turned < 0.1
+            };
+            steps(&mut game, 29);
+            let flying = pose(&game);
+            assert!(
+                flying
+                    .w_axis
+                    .distance(game.stage.objects[1].authored.matrix.w_axis)
+                    > 0.7
+            );
+            steps(&mut game, 1);
+            let held = pose(&game);
+            assert!(same(held, flying, 0.1), "{what}: {flying} {held}");
+            steps(&mut game, 9);
+            assert!(same(pose(&game), held, 1e-4), "{what}: stays");
+            steps(&mut game, 9);
+            let carried = pose(&game);
+            let moved = carried.w_axis.distance(held.w_axis);
+            assert_eq!(
+                moved > 0.5,
+                parent.is_some(),
+                "{what}: comes with its room, {moved}"
+            );
+            steps(&mut game, 2);
+            let free = pose(&game);
+            assert!(same(free, carried, 0.02), "{what}: {carried} {free}");
+            steps(&mut game, 20);
+            assert!(
+                pose(&game).w_axis.y < carried.w_axis.y - 0.3,
+                "{what}: falls"
+            );
+        }
+    }
+}
