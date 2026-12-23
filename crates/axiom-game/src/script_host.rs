@@ -1384,7 +1384,10 @@ impl Host {
             origin: origin.to_array(),
             direction: direction.normalize().to_array(),
             distance: distance.clamp(0.001, queries::MAX_DISTANCE),
-            filter: self.filter(own, options)?,
+            filter: queries::Filter {
+                skip_inside: true,
+                ..self.filter(own, options)?
+            },
         }))
     }
 
@@ -1437,7 +1440,11 @@ impl Host {
                 direction: ray.direction,
                 distance: ray.distance,
                 radius: radius.clamp(0.005, 500.0),
-                filter: ray.filter,
+                // What the ball touches already counts.
+                filter: queries::Filter {
+                    skip_inside: false,
+                    ..ray.filter
+                },
             },
         ))?;
         Ok(hit.map_or(Dynamic::UNIT, |hit| self.hit(&hit)))

@@ -853,7 +853,8 @@ impl EventRuntime {
     }
 
     /// The UI hit for the next step: the topmost UI object under the
-    /// pointer with its distance, and the canvases with Graphic Raycasters.
+    /// pointer with its distance (0: on the screen, before the scene), and
+    /// the canvases with Graphic Raycasters.
     pub fn set_ui_hit(&mut self, hit: Option<(u32, f32)>, canvases: BTreeSet<u32>) {
         self.ui_hit = hit;
         self.ui_canvases = canvases;
@@ -1364,11 +1365,16 @@ impl EventRuntime {
                         ndc,
                     ) * distance
                 });
-                consider(Hit {
+                let hit = Hit {
                     node,
                     distance,
                     point,
-                });
+                };
+                // What is on the screen is before the whole scene.
+                if distance <= 0.0 {
+                    return Some(hit);
+                }
+                consider(hit);
             }
         }
         best

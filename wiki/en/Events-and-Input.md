@@ -78,7 +78,7 @@ fn on_exit(ctx, other) { }
 
 ## The mouse on objects
 
-Three things are needed: an **UI › Event System** object in the scene, a **Physics Raycaster** component on the camera and a collider on the object.
+Three things are needed: an **UI › Event System** object in the scene, a **Physics Raycaster** component on the camera and a collider on the object. The interface on the screen always comes before objects of the scene behind it, and a collider the camera is inside of (a first person player) does not get in the way of the mouse.
 
 ```rust
 fn on_pointer_enter(ctx, event) { ctx.state.hot = true; }

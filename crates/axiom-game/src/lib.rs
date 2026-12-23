@@ -2094,6 +2094,8 @@ impl Game {
                     distance,
                     filter: axiom_physics::queries::Filter {
                         layers,
+                        // The camera may be inside its player.
+                        skip_inside: true,
                         ..Default::default()
                     },
                 },
@@ -3453,6 +3455,120 @@ mod tests {
         game.step(Input::default()).unwrap();
         assert_eq!(game.event_status().unwrap().hovered, None);
         assert_eq!(game.ui_layout().rects.len(), 2);
+    }
+
+    /// A first person game: the camera is inside the player's capsule.
+    #[test]
+    fn the_mouse_reaches_ui_and_objects_from_inside_the_player() {
+        use events::{EventComponentKind, PointerInput, ViewCamera};
+        use ui::UiComponentKind;
+        let node = |id: u32, parent: Option<u32>, at: [f32; 3]| Node {
+            id,
+            name: format!("N{id}"),
+            parent,
+            transform: Transform {
+                translation: at,
+                ..Transform::default()
+            },
+            asset: None,
+        };
+        let scene = Scene::new(Document {
+            version: 1,
+            nodes: vec![
+                node(1, None, [0.0, 1.0, 0.0]),
+                node(2, Some(1), [0.0, 0.6, 0.0]),
+                node(3, None, [0.0, 1.6, -4.0]),
+                node(4, None, [0.0; 3]),
+                node(5, Some(4), [0.0; 3]),
+                node(6, None, [0.0; 3]),
+            ],
+        })
+        .unwrap();
+        let target = BodySpec {
+            node: 3,
+            half_extents: [1.5, 1.5, 0.5],
+            shape: ColliderShape::Box,
+            collision: CollisionFilter::default(),
+            dynamic: false,
+            physics: Default::default(),
+            collider: Default::default(),
+        };
+        let script = |node: u32, source: &str| ScriptSource {
+            node,
+            path: format!("Scripts/s{node}.rhai"),
+            source: source.into(),
+            ..Default::default()
+        };
+        let click =
+            "fn on_pointer_click(ctx, event) { ctx.state.clicks = (ctx.state.clicks ?? 0) + 1; }";
+        let scripts = [
+            script(
+                1,
+                "fn update(ctx) { let hit = ctx.mouse_hit(); ctx.state.hit = if hit == () { -1 } else { hit.id };
+                   ctx.state.all = ctx.raycast_all(ctx.position, vec3(0, 0, -1), 50).len; }",
+            ),
+            script(3, click),
+            script(5, click),
+        ];
+        let mut ui = ui::UiComponents::default();
+        ui.set(4, UiComponentKind::Canvas, Some(None)).unwrap();
+        // A button 200 wide in the centre, before the object.
+        let rect = serde_json::json!({"size_delta": [200, 80]});
+        ui.set(5, UiComponentKind::RectTransform, Some(Some(rect)))
+            .unwrap();
+        let mut events = events::EventComponents::default();
+        for (id, kind) in [
+            (6, EventComponentKind::EventSystem),
+            (6, EventComponentKind::InputModule),
+            (4, EventComponentKind::GraphicRaycaster),
+            (2, EventComponentKind::PhysicsRaycaster),
+        ] {
+            events.set(id, kind, Some(None)).unwrap();
+        }
+        let mut physics = crate::physics::PhysicsComponents::default();
+        physics.character_controllers.insert(1, Default::default());
+        let mut game = Game::with_setup(&scene, &Rules::physics_only(vec![target]), |setup| {
+            setup.set_behaviors(&scripts)?;
+            setup.set_ui(ui.clone())?;
+            setup.set_physics(&physics, &BTreeMap::new(), Vec::new())?;
+            setup.set_events(events.clone(), BTreeMap::from([(2, 60.0)]), BTreeMap::new())
+        })
+        .unwrap();
+        let mut click_at = |game: &mut Game, x: f32| {
+            for down in [false, true, false, false] {
+                game.set_pointer(PointerInput {
+                    position: [x, 300.0],
+                    size: [800.0, 600.0],
+                    inside: true,
+                    buttons: [down, false, false],
+                    camera: Some(ViewCamera {
+                        eye: [0.0, 1.6, 0.0],
+                        target: [0.0, 1.6, -1.0],
+                        fov_degrees: 60.0,
+                    }),
+                    ..PointerInput::default()
+                });
+                game.step(Input::default()).unwrap();
+            }
+        };
+        let state = |game: &Game, node: u32, key: &str| {
+            let behaviors = game.behaviors.as_ref().unwrap();
+            let script = behaviors
+                .instances
+                .iter()
+                .find(|script| script.node == node);
+            script.unwrap().state.get(key).and_then(|v| v.as_int().ok())
+        };
+        // The interface is before everything in the scene.
+        click_at(&mut game, 400.0);
+        assert_eq!(state(&game, 5, "clicks"), Some(1), "the button");
+        assert_eq!(state(&game, 3, "clicks"), None);
+        // Beside it: the object, not the player around the camera.
+        click_at(&mut game, 540.0);
+        assert_eq!(state(&game, 3, "clicks"), Some(1), "the object");
+        assert_eq!(state(&game, 5, "clicks"), Some(1));
+        assert_eq!(state(&game, 1, "hit"), Some(3));
+        assert_eq!(state(&game, 1, "all"), Some(1));
     }
 
     #[test]

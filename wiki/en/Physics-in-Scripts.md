@@ -58,7 +58,7 @@ fn update(ctx) {
 | `ctx.overlap_sphere(center, radius)` | a list of ids of objects near |
 | `ctx.can_see(id)` | nothing stands in between |
 
-Settings may come last: `#{ layers: 2, triggers: false, ignore: id }`. A ray leaves out the script's own object by itself.
+Settings may come last: `#{ layers: 2, triggers: false, ignore: id }`. A ray leaves out the script's own object by itself; `raycast`, `raycast_all` and `mouse_hit` also leave out a collider they start inside of, so a camera inside the player does not get in their way.
 
 ## A hit
 

@@ -11,6 +11,8 @@ use std::collections::BinaryHeap;
 
 pub const MAX_DISTANCE: f32 = 10000.0;
 pub const MAX_OVERLAP_RESULTS: usize = 64;
+/// How far behind its start a ray must be inside too to have begun inside.
+const SURFACE: f64 = 1e-3;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -30,6 +32,10 @@ pub struct Filter {
     pub layers: u32,
     /// Leave trigger zones out.
     pub solid_only: bool,
+    /// Leave out colliders a ray starts inside of (for casts only), like
+    /// the one around a first person camera. One it starts on the surface
+    /// of, going in, is hit.
+    pub skip_inside: bool,
 }
 
 impl Default for Filter {
@@ -39,6 +45,7 @@ impl Default for Filter {
             exclude: None,
             layers: u32::MAX,
             solid_only: false,
+            skip_inside: false,
         }
     }
 }
@@ -337,6 +344,12 @@ fn cast_each(
             continue;
         }
         let initial_overlap = overlaps(origin, radius, body, &shapes);
+        if initial_overlap
+            && filter.skip_inside
+            && overlaps(origin - dir * SURFACE, radius, body, &shapes)
+        {
+            continue;
+        }
         let relative = origin - center(body);
         let contact = if initial_overlap {
             Some((0.0, DVec3::ZERO))
@@ -479,7 +492,9 @@ pub(crate) fn register(context: &mut PluginContext) -> Result<()> {
     let filter = json!({"type":"object","additionalProperties":false,"properties":{
         "kind":{"type":"string","enum":["all","static","dynamic"],"default":"all"},
         "exclude":{"anyOf":[{"type":"null"},{"type":"integer","minimum":0,"maximum":u32::MAX}]},
-        "layers":{"type":"integer","minimum":0,"maximum":u32::MAX,"default":u32::MAX}
+        "layers":{"type":"integer","minimum":0,"maximum":u32::MAX,"default":u32::MAX},
+        "solid_only":{"type":"boolean","default":false},
+        "skip_inside":{"type":"boolean","default":false}
     }});
     let radius = json!({"type":"number","minimum":0.005,"maximum":500});
     let mut ray = json!({"type":"object","additionalProperties":false,"required":["origin","direction","distance"],
@@ -613,6 +628,42 @@ mod tests {
         assert!(hit.initial_overlap);
         assert_eq!(hit.distance, 0.0);
         assert_eq!(hit.normal, [0.0; 3]);
+    }
+
+    #[test]
+    fn rays_from_inside_a_collider_can_leave_it_out() {
+        let mut world = World::default();
+        initialize(&mut world).unwrap();
+        let mut capsule = Body3d::fixed([0.0; 3], [0.5, 1.0, 0.5]);
+        capsule.shape = ColliderShape::Capsule;
+        let around = [
+            Body3d::fixed([0.0; 3], [1.0; 3]),
+            Body3d::fixed_sphere([0.0; 3], 1.0),
+            capsule,
+        ];
+        let wall = add(&mut world, Body3d::fixed([5.0, 0.0, 0.0], [0.5; 3]));
+        for body in around {
+            let id = add(&mut world, body);
+            let cast = |x: f32, skip_inside: bool| {
+                let query = Ray {
+                    origin: [x, 0.0, 0.0],
+                    filter: Filter {
+                        skip_inside,
+                        ..ray().filter
+                    },
+                    ..ray()
+                };
+                let first = raycast(&world, query).unwrap().unwrap().id;
+                assert_eq!(raycast_all(&world, query).unwrap()[0].id, first);
+                first
+            };
+            assert_eq!(cast(0.0, false), id);
+            assert_eq!(cast(0.0, true), wall);
+            // From outside and from its very surface it is hit.
+            assert_eq!(cast(-3.0, true), id);
+            assert_eq!(cast(-body.half_extents[0], true), id);
+            world.despawn(id).unwrap();
+        }
     }
 
     #[test]
