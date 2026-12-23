@@ -1316,3 +1316,106 @@ fn a_button_tells_the_function_which_button_it_is() {
     }
     assert_eq!(text(&game, 4, "log"), "Right Left ");
 }
+
+/// Two boxes joined with what the editor sets fall on a floor.
+#[test]
+fn objects_on_every_joint_lie_down() {
+    use crate::physics::PhysicsKind;
+    for kind in [
+        PhysicsKind::FixedJoint,
+        PhysicsKind::HingeJoint,
+        PhysicsKind::SpringJoint,
+        PhysicsKind::CharacterJoint,
+        PhysicsKind::ConfigurableJoint,
+    ] {
+        for (width, drop, turned) in [(17.0, 0.0, 0.0), (6.0, -0.8, 0.0), (17.0, 0.3, 0.7)] {
+            let mut document = scene(&[
+                (1, "Floor", None, [0.0, -0.1, 0.0]),
+                (2, "Upper", None, [1.0, 2.7 + drop, 1.0]),
+                (3, "Lower", None, [1.0, 2.0 + drop, 1.0]),
+            ])
+            .document()
+            .clone();
+            document.nodes[1].transform.rotation = [turned, 0.0, turned];
+            let mut floor = body(1, false);
+            floor.half_extents = [width / 2.0, 0.1, width / 2.0];
+            let cube = |id: u32| {
+                let mut cube = body(id, true);
+                cube.half_extents = [0.25; 3];
+                cube.physics.rotate = true;
+                cube.physics.angular_damping = 0.2;
+                cube
+            };
+            let mut components = physics::PhysicsComponents::default();
+            let mut settings = kind.defaults();
+            settings["connected_body"] = serde_json::json!(3);
+            components.set(2, kind, Some(settings)).unwrap();
+            let mut game = game_with(
+                &Scene::new(document).unwrap(),
+                vec![floor, cube(2), cube(3)],
+                &[],
+                |setup| setup.set_physics(&components, &BTreeMap::new(), Vec::new()),
+            );
+            steps(&mut game, 60 * 7);
+            let before = [2, 3].map(|id| at(&game, id));
+            steps(&mut game, 60);
+            for (id, before) in [2, 3].into_iter().zip(before) {
+                let now = at(&game, id);
+                let what = format!("{kind:?} on {width} m turned {turned}, object {id}: {now}");
+                let spin = game.stage.body(id as usize - 1).unwrap().angular.unwrap();
+                let spin = Vec3::from_array(spin.velocity).length();
+                assert!(now.y > 0.2, "{what} in the floor");
+                assert!(
+                    (now - Vec3::new(1.0, now.y, 1.0)).length() < 1.5,
+                    "{what} crept away"
+                );
+                assert!(
+                    spin < 0.1 && now.distance(before) < 0.02,
+                    "{what} spins {spin}, was at {before}"
+                );
+            }
+        }
+    }
+}
+
+/// A box put on a turned box, both with friction 1.
+#[test]
+fn friction_holds_objects_on_slopes() {
+    for (degrees, aligned) in [(25.0f32, true), (40.0, true), (25.0, false), (40.0, false)] {
+        for rotate in [true, false] {
+            let turn = -degrees.to_radians();
+            let place = Quat::from_rotation_z(turn) * Vec3::new(-4.0, 0.95, 0.0);
+            let mut document = scene(&[
+                (1, "Slope", None, [0.0; 3]),
+                (2, "Box", None, place.to_array()),
+            ])
+            .document()
+            .clone();
+            document.nodes[0].transform.rotation = [0.0, 0.0, turn];
+            if aligned {
+                document.nodes[1].transform.rotation = [0.0, 0.0, turn];
+            }
+            let mut slope = body(1, false);
+            slope.half_extents = [20.0, 0.5, 5.0];
+            slope.physics.friction = 1.0;
+            let mut cube = body(2, true);
+            cube.half_extents = [0.3; 3];
+            cube.physics.friction = 1.0;
+            cube.physics.rotate = rotate;
+            let mut game = game_with(
+                &Scene::new(document).unwrap(),
+                vec![slope, cube],
+                &[],
+                |_| Ok(()),
+            );
+            steps(&mut game, 60);
+            let before = at(&game, 2);
+            steps(&mut game, 300);
+            let way = at(&game, 2).distance(before);
+            assert!(
+                way < 0.01,
+                "{degrees}° aligned {aligned} rotate {rotate}: {way}"
+            );
+        }
+    }
+}

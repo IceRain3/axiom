@@ -1,4 +1,5 @@
-//! Boxes that lie and slide.
+//! Boxes that lie, slide, hang together on joints and fall fast.
+use axiom_physics::joint3d::{self, Joint3d, Motion};
 use axiom_physics::{Body3d, BODY_COMPONENT};
 use axiom_runtime::World;
 use glam::{Quat, Vec3};
@@ -8,6 +9,7 @@ const DT: f32 = 1.0 / 60.0;
 fn world() -> World {
     let mut world = World::default();
     axiom_physics::initialize(&mut world).unwrap();
+    joint3d::initialize(&mut world).unwrap();
     world
 }
 
@@ -28,8 +30,101 @@ fn body(world: &World, id: u32) -> Body3d {
     *bodies.unwrap().get(id).unwrap()
 }
 
+fn spin(body: &Body3d) -> f32 {
+    Vec3::from_array(body.angular.unwrap().velocity).length()
+}
+
 fn floor(width: f32) -> Body3d {
     Body3d::fixed([0.0, -0.1, 0.0], [width / 2.0, 0.1, width / 2.0])
+}
+
+/// The joints objects have, with the settings they start with.
+fn kinds() -> Vec<(&'static str, Joint3d)> {
+    let joint = Joint3d::default();
+    let radians = f32::to_radians;
+    vec![
+        (
+            "fixed",
+            Joint3d {
+                angular: [Motion::Locked; 3],
+                ..joint
+            },
+        ),
+        (
+            "hinge",
+            Joint3d {
+                angular: [Motion::Free, Motion::Locked, Motion::Locked],
+                ..joint
+            },
+        ),
+        (
+            "character",
+            Joint3d {
+                angular: [Motion::Limited; 3],
+                twist_low: radians(-20.0),
+                twist_high: radians(70.0),
+                swing_y: radians(40.0),
+                swing_z: radians(40.0),
+                ..joint
+            },
+        ),
+    ]
+}
+
+/// Two boxes of half a metre, one over the other, held together.
+fn pair(world: &mut World, joint: Joint3d, x: f32, upper: f32) -> [u32; 2] {
+    let cube = |y: f32| {
+        let mut cube = Body3d::rotating_box([x, y, x], [0.25; 3]);
+        cube.angular_damping = 0.2;
+        cube
+    };
+    let (a, b) = (add(world, cube(upper)), add(world, cube(upper - 0.7)));
+    let joint = Joint3d {
+        a,
+        b,
+        anchor_a: [0.0; 3],
+        anchor_b: [0.0, 0.7, 0.0],
+        ..joint
+    };
+    let owner = world.spawn("joint".into(), [0.0; 2], [0.0; 2]).unwrap();
+    joint3d::attach(world, owner, joint).unwrap();
+    [a, b]
+}
+
+#[test]
+fn joined_boxes_lie_down_and_calm() {
+    for (kind, joint) in kinds() {
+        for (width, x, upper) in [(17.0, 1.0, 2.7), (6.0, 1.0, 1.9), (17.0, 0.0, 1.2)] {
+            let mut world = world();
+            add(&mut world, floor(width));
+            let ids = pair(&mut world, joint, x, upper);
+            run(&mut world, 60 * 6);
+            let before = ids.map(|id| body(&world, id));
+            run(&mut world, 60 * 2);
+            for (before, id) in before.iter().zip(ids) {
+                let now = body(&world, id);
+                let place = Vec3::from_array(now.position);
+                let moved = place.distance(Vec3::from_array(before.position));
+                eprintln!(
+                    "{kind} {width} {upper}: {place:.2} spin {:.3} moved {moved:.3}",
+                    spin(&now)
+                );
+                assert!(
+                    place.y > 0.22,
+                    "{kind} on {width} m from {upper}: in the floor, {place}"
+                );
+                assert!(
+                    (place.x - x).abs() < 1.0 && (place.z - x).abs() < 1.0,
+                    "{kind}: crept away, {place}"
+                );
+                assert!(
+                    spin(&now) < 0.1 && moved < 0.05,
+                    "{kind} from {upper}: spins {} moved {moved}",
+                    spin(&now)
+                );
+            }
+        }
+    }
 }
 
 #[test]

@@ -825,6 +825,198 @@ impl Compiled {
     }
 }
 
+/// What a joint lets the speeds of its bodies be, for the passes over a
+/// pile of touching bodies.
+pub(crate) struct Hold {
+    a: usize,
+    b: Option<usize>,
+    ra: Vec3,
+    rb: Vec3,
+    rows: Vec<Row>,
+}
+
+/// One direction in which a joint holds.
+struct Row {
+    axis: Vec3,
+    /// Turning around the axis; else moving along it, at the anchors.
+    turning: bool,
+    /// Speed of `b` relative to `a` it brings about.
+    target: f32,
+    /// The push may only be positive: a limit was reached, not locked.
+    one_way: bool,
+    /// Response of the pair to a push of 1.
+    weight: f32,
+    push: f32,
+}
+
+/// The holds of the joints whose bodies touch something, themselves or by
+/// other joints; `touched` becomes true for all of those bodies.
+pub(crate) fn holds(
+    joints: &[Compiled],
+    bodies: &mut [Body3d],
+    touched: &mut [bool],
+    dt: f32,
+) -> Vec<Hold> {
+    let mut left: Vec<&Compiled> = joints.iter().collect();
+    let mut found = Vec::new();
+    loop {
+        let before = left.len();
+        left.retain(|joint| {
+            // The world and fixed bodies join nothing together.
+            let touches = |index: usize| touched[index] && bodies[index].inverse_mass > 0.0;
+            let reached = touches(joint.a) || joint.b.is_some_and(touches);
+            if reached {
+                touched[joint.a] = true;
+                if let Some(b) = joint.b {
+                    touched[b] = true;
+                }
+                found.push(*joint);
+            }
+            !reached
+        });
+        if left.len() == before {
+            break;
+        }
+    }
+    found
+        .into_iter()
+        .map(|joint| joint.hold(bodies, dt))
+        .collect()
+}
+
+impl Hold {
+    /// Correct every direction once; returns the largest change of speed.
+    pub(crate) fn pass(&mut self, bodies: &mut [Body3d]) -> f32 {
+        let (a, mut b) = pair(bodies, self.a, self.b);
+        let turn = |body: &Body3d| {
+            body.angular
+                .map_or(Vec3::ZERO, |angular| Vec3::from_array(angular.velocity))
+        };
+        let moved = |body: &Body3d, r: Vec3| Vec3::from_array(body.velocity) + turn(body).cross(r);
+        let mut changed = 0.0f32;
+        for row in &mut self.rows {
+            let speed = if row.turning {
+                b.as_deref().map_or(Vec3::ZERO, turn) - turn(a)
+            } else {
+                b.as_deref().map_or(Vec3::ZERO, |b| moved(b, self.rb)) - moved(a, self.ra)
+            };
+            let missing = row.target - speed.dot(row.axis);
+            let mut push = row.push + missing / row.weight;
+            if row.one_way {
+                push = push.max(0.0);
+            }
+            let change = push - row.push;
+            row.push = push;
+            changed = changed.max((change * row.weight).abs());
+            let give = |body: &mut Body3d, r: Vec3, push: Vec3| {
+                let torque = if row.turning {
+                    push
+                } else {
+                    let speed = push * body.inverse_mass * body.linear_mask();
+                    body.velocity = (Vec3::from_array(body.velocity) + speed).to_array();
+                    r.cross(push)
+                };
+                let speed = body.angular_response(torque, body.inverse_mass);
+                if let Some(angular) = &mut body.angular {
+                    angular.velocity = (Vec3::from_array(angular.velocity) + speed).to_array();
+                }
+            };
+            give(a, self.ra, -row.axis * change);
+            if let Some(b) = &mut b {
+                give(b, self.rb, row.axis * change);
+            }
+        }
+        limit_speeds(a, b);
+        changed
+    }
+}
+
+impl Compiled {
+    fn hold(&self, bodies: &mut [Body3d], dt: f32) -> Hold {
+        let joint = self.joint;
+        let (a, b) = pair(bodies, self.a, self.b);
+        let (wa, fa, pa) = side(Some(a), joint.anchor_a, joint.frame_a);
+        let (wb, fb, pb) = side(b.as_deref(), joint.anchor_b, joint.frame_b);
+        let (ra, rb) = (wa - pa, wb - pb);
+        let a = Some(a);
+        let mut rows = Vec::new();
+        let soft = joint.limit_spring.active();
+        // Reached limits: which way back, and how soon at most.
+        let mut limit = |axis: Vec3, turning: bool, value: f32, low: f32, high: f32| {
+            for (axis, room) in [(axis, value - low), (-axis, high - value)] {
+                rows.push((axis, turning, -room.max(0.0) / dt, true));
+            }
+        };
+        let (twist, swing) = twist_swing(fa.conjugate() * fb);
+        let delta = wb - wa;
+        let mut locked = Vec::new();
+        let ranges = [
+            (twist, joint.twist_low, joint.twist_high),
+            (swing.y, -joint.swing_y, joint.swing_y),
+            (swing.z, -joint.swing_z, joint.swing_z),
+        ];
+        for (index, (value, low, high)) in ranges.into_iter().enumerate() {
+            let axis = fa * Vec3::AXES[index];
+            match joint.angular[index] {
+                Motion::Locked => locked.push((axis, true)),
+                Motion::Limited if !soft => limit(axis, true, value, low, high),
+                _ => {}
+            }
+        }
+        if let Some(range) = joint.distance {
+            let length = delta.length();
+            if range.spring + range.damper == 0.0 && length > 1e-6 {
+                limit(delta / length, false, length, range.min, range.max);
+            }
+        } else {
+            let mut limited = Vec3::ZERO;
+            for (motion, axis) in joint.linear.into_iter().zip(Vec3::AXES) {
+                let axis = fa * axis;
+                match motion {
+                    Motion::Locked => locked.push((axis, false)),
+                    Motion::Limited => limited += axis * delta.dot(axis),
+                    Motion::Free => {}
+                }
+            }
+            let length = limited.length();
+            if !soft && length > 1e-6 {
+                let far = -joint.linear_limit;
+                limit(limited / length, false, length, far, joint.linear_limit);
+            }
+        }
+        rows.extend(
+            locked
+                .into_iter()
+                .map(|(axis, turning)| (axis, turning, 0.0, false)),
+        );
+        let rows = rows
+            .into_iter()
+            .filter_map(|(axis, turning, target, one_way)| {
+                let weight = if turning {
+                    angular_inverse(&a, axis).dot(axis) + angular_inverse(&b, axis).dot(axis)
+                } else {
+                    positional_weight(&a, ra, axis) + positional_weight(&b, rb, axis)
+                };
+                (weight > 1e-9).then_some(Row {
+                    axis,
+                    turning,
+                    target,
+                    one_way,
+                    weight,
+                    push: 0.0,
+                })
+            })
+            .collect();
+        Hold {
+            a: self.a,
+            b: self.b,
+            ra,
+            rb,
+            rows,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

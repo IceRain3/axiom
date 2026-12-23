@@ -103,7 +103,7 @@ pub(crate) fn step_full(
             bodies,
             (&order, &extents),
             &links,
-            (&ignored, &jointed),
+            (joints, &ignored, &jointed),
             shapes,
             dt,
             &mut scratch,
@@ -556,7 +556,7 @@ fn settle(
     bodies: &mut [Body3d],
     (order, extents): (&[(usize, f32, f32)], &[Vec3]),
     links: &Links,
-    (ignored, jointed): (&[(usize, usize)], &[bool]),
+    (joints, ignored, jointed): (&[joint3d::Compiled], &[(usize, usize)], &[bool]),
     shapes: &Shapes,
     dt: f32,
     scratch: &mut Vec<u32>,
@@ -629,6 +629,16 @@ fn settle(
     piles.sort_by(|a, b| a.0.total_cmp(&b.0));
     let count = piles.len();
     share_weight(bodies, &mut piles, dt);
+    // Joints of bodies that touch something are part of the pile: solved
+    // after it, they would push the bodies back into each other.
+    let mut touched = vec![false; if joints.is_empty() { 0 } else { bodies.len() }];
+    if !joints.is_empty() {
+        for (_, first, second, _) in &piles {
+            touched[*first] = true;
+            touched[*second] = true;
+        }
+    }
+    let mut holds = joint3d::holds(joints, bodies, &mut touched, dt);
     for pass in 0..SETTLE_PASSES {
         let mut changed = 0.0f32;
         for step in 0..count {
@@ -644,6 +654,9 @@ fn settle(
             bodies[*first].angular = a.angular;
             bodies[*second].velocity = b.velocity;
             bodies[*second].angular = b.angular;
+        }
+        for hold in &mut holds {
+            changed = changed.max(hold.pass(bodies));
         }
         if changed < 1e-4 {
             break;
