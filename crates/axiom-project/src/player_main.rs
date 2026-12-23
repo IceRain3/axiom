@@ -12,6 +12,8 @@ struct Package {
     root: PathBuf,
     settings: ProjectSettings,
     input: CompiledInput,
+    /// Only seeing whether it starts.
+    checks: bool,
 }
 
 impl Package {
@@ -21,9 +23,10 @@ impl Package {
         for warning in &playable.warnings {
             eprintln!("AXIOM: {warning}");
         }
-        let runtime = playable
+        let mut runtime = playable
             .project
             .start_project_game(&self.root, &self.input)?;
+        self.settings.allow_network(&mut runtime, self.checks);
         Ok((playable.project, runtime))
     }
 
@@ -78,10 +81,12 @@ fn main() -> Result<()> {
     let settings = ProjectSettings::load(&root)?;
     let input = settings.compile_input()?;
     let saves = axiom_project::saves_file(&settings.product_name);
+    let checks = std::env::args_os().len() > 1;
     let package = Package {
         root,
         settings,
         input,
+        checks,
     };
     match std::env::args_os().skip(1).collect::<Vec<_>>().as_slice() {
         [] => {

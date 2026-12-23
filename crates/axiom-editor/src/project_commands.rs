@@ -2368,7 +2368,7 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
     )?;
     context.read_command(
         "project_settings",
-        "Project Settings (ProjectSettings.json in the asset root): {settings: {version, product_name, window: {width, height, fullscreen}, input: [{name, negative: [key], positive: [key]}], build: {development, sound, run_after}}, keys: bindable key names, playing, error (an invalid file; settings are then the defaults)}.",
+        "Project Settings (ProjectSettings.json in the asset root): {settings: {version, product_name, window: {width, height, fullscreen}, input: [{name, negative: [key], positive: [key]}], build: {development, sound, run_after}, network: {enabled: scripts may talk to other computers}}, keys: bindable key names, playing, error (an invalid file; settings are then the defaults)}.",
         json!({"type":"object","additionalProperties":false}),
         json!({"type":"object"}),
         |services, _| {
@@ -2568,6 +2568,7 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
                 "settings": settings.build,
                 "product_name": settings.product_name,
                 "window": settings.window,
+                "network": settings.network,
                 "building": running.is_some(),
                 "seconds": running,
                 "last": last,

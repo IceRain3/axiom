@@ -149,6 +149,8 @@
 
 Что выбрано, сохраняется само и действует при следующем запуске. Окно меняется только в собранной игре. Подробно: [[Экран настроек|Рецепты]].
 
+Сеть: `ctx.net`, `ctx.net_host(…)`, `ctx.net_connect(…)`, `ctx.net_disconnect(…)`, `ctx.net_send(…)`, `ctx.net_send_fast(…)`, `ctx.net_send_all(…)`, `ctx.net_send_all_fast(…)`, `ctx.net_ping(…)`; списки: `to_bytes()`, `to_ints()`, `to_floats()`, `to_text()`. Подробно: [[Сеть]].
+
 ## Другие объекты
 
 | Функция | Ответ |

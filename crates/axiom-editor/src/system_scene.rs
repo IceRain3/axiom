@@ -1070,8 +1070,10 @@ impl Viewport {
     fn begin_preview(&mut self, session: &ProjectSession) -> Result<()> {
         // Start from the current snapshot, not the last saved file.
         let project = session.shown_project();
-        let input = session.project_settings()?.compile_input()?;
+        let settings = session.project_settings()?;
+        let input = settings.compile_input()?;
         let mut runtime = project.start_project_game(session.root(), &input)?;
+        settings.allow_network(&mut runtime, false);
         runtime.set_script_errors_stop(false);
         runtime.set_real_time(true);
         let camera = project.game_camera()?;

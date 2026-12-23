@@ -193,6 +193,7 @@ pub(crate) fn register(engine: &mut Engine, cell: &Cell) {
     crate::script_mesh::register(engine, cell);
     crate::nav_build::register(engine, cell);
     crate::script_growth::register(engine, cell);
+    crate::script_net::register(engine, cell);
     #[cfg(feature = "modules")]
     crate::script_modules::register(engine, cell);
 }

@@ -659,6 +659,7 @@ const PHASES: [Phase; 9] = [
 pub struct ScriptMemory {
     globals: Map,
     saves: BTreeMap<String, serde_json::Value>,
+    net: crate::script_net::Net,
 }
 
 pub(crate) struct Behaviors {
@@ -891,6 +892,7 @@ impl Behaviors {
         ScriptMemory {
             globals: host.globals.clone(),
             saves: host.saves.clone(),
+            net: host.net.clone(),
         }
     }
 
@@ -898,6 +900,13 @@ impl Behaviors {
         let mut host = lock(&self.cell);
         host.globals = memory.globals;
         host.saves = memory.saves;
+        host.net.go_on(memory.net);
+    }
+
+    pub(crate) fn allow_network(&self, access: crate::script_net::Access, game: &str) {
+        let mut host = lock(&self.cell);
+        host.net.access = access;
+        host.net.game = game.into();
     }
 
     pub(crate) fn set_saves(&self, saves: BTreeMap<String, serde_json::Value>) {
@@ -930,6 +939,8 @@ impl Behaviors {
             random: host.random,
             saves: std::mem::take(&mut host.saves),
             saves_changed: host.saves_changed,
+            // Off the network; whether it is allowed stays.
+            net: crate::script_net::Net::fresh(&host.net),
             forgiving: host.forgiving,
             memory: host.memory.clone(),
             #[cfg(feature = "modules")]
@@ -998,6 +1009,7 @@ impl Behaviors {
             host.frame = frame;
             std::mem::swap(&mut host.stage, stage);
             std::mem::swap(&mut host.scripts, &mut self.instances);
+            host.net_receive();
         }
         #[cfg(feature = "modules")]
         crate::script_modules::finish_jobs(&self.cell);
@@ -1005,6 +1017,7 @@ impl Behaviors {
         let result = crate::script_growth::finish_builds(&self.engine, &self.cell)
             .and_then(|()| run_phases(&self.engine, &self.cell, calls, running));
         let mut host = lock(&self.cell);
+        host.net_flush();
         std::mem::swap(&mut host.stage, stage);
         std::mem::swap(&mut host.scripts, &mut self.instances);
         if result.is_err() {

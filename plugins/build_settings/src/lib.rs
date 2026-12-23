@@ -69,7 +69,15 @@ fn panel(context: &Value) -> Ui {
                 "fullscreen",
             )],
         ),
-        Ui::hint("Название — заголовок окна и имя файла собранной игры."),
+        Ui::property(
+            "Разрешить сеть",
+            [Ui::checkbox(
+                "",
+                context["network"]["enabled"].as_bool().unwrap_or(false),
+                "network",
+            )],
+        ),
+        Ui::hint("Название — заголовок окна и имя файла собранной игры. Сеть нужна скриптам, которые соединяют игроков: ctx.net_host и ctx.net_connect."),
         Ui::heading("Сборка"),
     ];
     for (key, label) in OPTIONS {
@@ -183,6 +191,11 @@ fn player_edit(settings: &mut Value, action: &str, value: &Value) -> PluginResul
                 .as_bool()
                 .ok_or_else(|| PluginError::invalid("expected true or false"))?)
         }
+        "network" => {
+            settings["network"]["enabled"] = json!(value
+                .as_bool()
+                .ok_or_else(|| PluginError::invalid("expected true or false"))?)
+        }
         other => return Err(PluginError::invalid(format!("unknown action {other}"))),
     }
     Ok(())
@@ -211,7 +224,7 @@ impl Plugin for BuildSettings {
                 if event.panel != PANEL {
                     return Err(PluginError::invalid(format!("no panel {}", event.panel)));
                 }
-                let player = ["product_name", "width", "height", "fullscreen"];
+                let player = ["product_name", "width", "height", "fullscreen", "network"];
                 match event.action.split_once('/') {
                     Some(("option", key)) if OPTIONS.iter().any(|(known, _)| *known == key) => {
                         let value = event
@@ -278,6 +291,7 @@ mod tests {
             "option/development",
             "product_name",
             "fullscreen",
+            "Разрешить сеть",
             "build_run",
             "Ошибка сборки (42 с)",
             "boom",
@@ -317,6 +331,7 @@ mod tests {
             ("option/development", json!(true)),
             ("product_name", json!("  Orb Run 2 ")),
             ("width", json!(100.0)),
+            ("network", json!(true)),
             ("build_run", Value::Null),
             ("open_folder", Value::Null),
         ] {
@@ -332,11 +347,12 @@ mod tests {
         assert_eq!(sent[1].1["settings"]["build"]["development"], true);
         assert_eq!(sent[3].1["settings"]["product_name"], "Orb Run 2");
         assert_eq!(sent[5].1["settings"]["window"]["width"], 320);
+        assert_eq!(sent[7].1["settings"]["network"]["enabled"], true);
         assert_eq!(
-            sent[6],
+            sent[8],
             ("project_session.build".into(), json!({"run": true}))
         );
-        assert_eq!(sent[7].0, "project_session.open_build_folder");
+        assert_eq!(sent[9].0, "project_session.open_build_folder");
         let description = BuildSettings::describe();
         assert!(description.panels[0].window);
         assert_eq!(description.menus[0].opens.as_deref(), Some(PANEL));

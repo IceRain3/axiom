@@ -363,6 +363,11 @@ impl GameRuntime {
         }
     }
 
+    /// See [`Game::allow_network`].
+    pub fn allow_network(&mut self, access: crate::NetworkAccess, game: &str) {
+        self.change(|own| own.allow_network(access, game));
+    }
+
     /// See [`Game::set_app_choices`].
     pub fn set_app_choices(&mut self, chosen: crate::app::AppChoices) {
         self.change(|game| game.set_app_choices(chosen));

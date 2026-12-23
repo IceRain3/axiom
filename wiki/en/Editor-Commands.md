@@ -771,7 +771,7 @@ Input: `recording` (boolean).
 
 ### project_settings
 
-*read* — Project Settings (ProjectSettings.json in the asset root): {settings: {version, product_name, window: {width, height, fullscreen}, input: [{name, negative: [key], positive: [key]}], build: {development, sound, run_after}}, keys: bindable key names, playing, error (an invalid file; settings are then the defaults)}.
+*read* — Project Settings (ProjectSettings.json in the asset root): {settings: {version, product_name, window: {width, height, fullscreen}, input: [{name, negative: [key], positive: [key]}], build: {development, sound, run_after}, network: {enabled: scripts may talk to other computers}}, keys: bindable key names, playing, error (an invalid file; settings are then the defaults)}.
 
 ### projector
 

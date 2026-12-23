@@ -78,6 +78,19 @@ impl Default for BuildSettings {
     }
 }
 
+/// Whether the game may talk to other computers (`ctx.net_…`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct NetworkSettings {
+    pub enabled: bool,
+}
+
+impl NetworkSettings {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 impl BuildSettings {
     fn is_default(&self) -> bool {
         *self == Self::default()
@@ -94,6 +107,8 @@ pub struct ProjectSettings {
     pub input: Vec<InputAction>,
     #[serde(skip_serializing_if = "BuildSettings::is_default")]
     pub build: BuildSettings,
+    #[serde(skip_serializing_if = "NetworkSettings::is_default")]
+    pub network: NetworkSettings,
 }
 
 impl Default for ProjectSettings {
@@ -104,6 +119,7 @@ impl Default for ProjectSettings {
             window: WindowSettings::default(),
             input: default_actions(),
             build: BuildSettings::default(),
+            network: NetworkSettings::default(),
         }
     }
 }
@@ -157,6 +173,18 @@ impl ProjectSettings {
             return Err(Error("window size must be 320x240 to 7680x4320".into()));
         }
         self.compile_input().map(|_| ())
+    }
+
+    /// Tell a started game what it may do on the network. A `check` has
+    /// nobody to talk to.
+    pub fn allow_network(&self, game: &mut axiom_game::runtime::GameRuntime, check: bool) {
+        use axiom_game::NetworkAccess::{Alone, Forbidden, Open};
+        let access = match (self.network.enabled, check) {
+            (false, _) => Forbidden,
+            (true, true) => Alone,
+            (true, false) => Open,
+        };
+        game.allow_network(access, &self.product_name);
     }
 
     /// Assign one control slot per distinct key and build the action map.
@@ -275,6 +303,23 @@ mod tests {
             serde_json::from_str(r#"{"build": {"development": true}}"#).unwrap();
         assert!(parsed.build.development && parsed.build.sound);
         assert!(serde_json::from_str::<ProjectSettings>(r#"{"build": {"shell": "x"}}"#).is_err());
+    }
+
+    #[test]
+    fn the_network_is_off_unless_the_file_says_so() {
+        let settings = ProjectSettings::default();
+        assert!(!settings.network.enabled);
+        assert!(!serde_json::to_string(&settings)
+            .unwrap()
+            .contains("network"));
+        let parse = |text| serde_json::from_str::<ProjectSettings>(text);
+        assert!(
+            parse(r#"{"network": {"enabled": true}}"#)
+                .unwrap()
+                .network
+                .enabled
+        );
+        assert!(parse(r#"{"network": {"enabled": 1}}"#).is_err());
     }
 
     #[test]

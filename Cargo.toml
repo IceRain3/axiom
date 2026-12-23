@@ -6,6 +6,7 @@ members = [
     "crates/axiom-runtime",
     "crates/axiom-harness",
     "crates/axiom-render",
+    "crates/axiom-net",
     "crates/axiom-physics",
     "crates/axiom-assets",
     "crates/axiom-scene",
@@ -35,6 +36,7 @@ axiom = { path = "crates/axiom" }
 axiom-runtime = { path = "crates/axiom-runtime" }
 axiom-harness = { path = "crates/axiom-harness" }
 axiom-render = { path = "crates/axiom-render" }
+axiom-net = { path = "crates/axiom-net" }
 axiom-physics = { path = "crates/axiom-physics" }
 axiom-assets = { path = "crates/axiom-assets" }
 axiom-scene = { path = "crates/axiom-scene" }

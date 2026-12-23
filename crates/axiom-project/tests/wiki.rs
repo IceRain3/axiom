@@ -285,6 +285,8 @@ fn driver(source: &str) -> String {
             | "submit" | "cancel" | "move" => event,
             "player_joined" | "player_left" => "#{index: 0, id: 2, device: \"keyboard\"}",
             "click" | "signal" => "\"play\"",
+            "net_message" => "#{ peer: 1, data: floats([1, 2, 3]).to_bytes(), fast: true }",
+            "net_disconnect" => "#{ peer: 1, reason: \"left\" }",
             _ => "1",
         };
         calls.push_str(&format!("ctx.send({PLAYER}, \"on_{name}\", {value});\n"));
@@ -320,6 +322,8 @@ fn every_script_example_runs() {
                 fill_fields(&mut project, &example.source)?;
                 let playable = project.for_play(&root)?;
                 let mut game = playable.project.start_project_game(&root, &input)?;
+                // Examples of the network talk to nobody here.
+                game.allow_network(axiom_game::NetworkAccess::Alone, "Test");
                 for tick in 0..240 {
                     // Hold each key for a while.
                     let held = if (30..60).contains(&tick) { 1.0 } else { 0.0 };
@@ -828,6 +832,7 @@ fn the_reference_lists_everything_scripts_can_use() {
         "nav_build.rs",
         "script_growth.rs",
         "script_ui.rs",
+        "script_net.rs",
     ]
     .map(read);
     for text in &sources {

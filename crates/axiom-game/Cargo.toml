@@ -24,6 +24,7 @@ axiom-animation.workspace = true
 axiom-audio = { workspace = true, optional = true }
 axiom-runtime.workspace = true
 axiom-input.workspace = true
+axiom-net.workspace = true
 axiom-physics.workspace = true
 axiom-scene.workspace = true
 # The local date for scripts.

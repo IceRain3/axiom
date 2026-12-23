@@ -496,6 +496,7 @@ dependencies = [
  "axiom-audio",
  "axiom-core",
  "axiom-input",
+ "axiom-net",
  "axiom-physics",
  "axiom-render",
  "axiom-runtime",
@@ -536,6 +537,13 @@ dependencies = [
 [[package]]
 name = "axiom-module-sdk"
 version = "0.84.0"
+
+[[package]]
+name = "axiom-net"
+version = "0.84.0"
+dependencies = [
+ "axiom-core",
+]
 
 [[package]]
 name = "axiom-physics"

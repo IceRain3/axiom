@@ -104,6 +104,7 @@ pub(crate) struct Host {
     pub random: Random,
     pub saves: BTreeMap<String, serde_json::Value>,
     pub saves_changed: bool,
+    pub net: crate::script_net::Net,
     pub requests: Vec<HostRequest>,
     /// Script calls inside script calls now.
     pub depth: usize,
@@ -323,6 +324,7 @@ pub const CTX_KEYS: &[&str] = &[
     "shadow_distance",
     "date",
     "unix_time",
+    "net",
 ];
 
 fn array(values: &[f32]) -> Dynamic {
@@ -1650,6 +1652,7 @@ impl Host {
             "real_time" => Dynamic::from((stage.frame as f64 * crate::FIXED_DT) as FLOAT),
             "frame" => Dynamic::from(stage.frame as INT),
             "time_scale" => Dynamic::from(stage.time_scale),
+            "net" => self.net_state(),
             _ if crate::app::APP_KEYS.contains(&key) => {
                 stage.app.get(key, stage.frame as f64 * crate::FIXED_DT)
             }

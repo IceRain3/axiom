@@ -149,6 +149,8 @@ Functions: `go_to(where)`, `stop()`.
 
 What is chosen is kept by itself and holds at the next start. The window changes only in a built game. More: [[A settings screen|Recipes]].
 
+The network: `ctx.net`, `ctx.net_host(…)`, `ctx.net_connect(…)`, `ctx.net_disconnect(…)`, `ctx.net_send(…)`, `ctx.net_send_fast(…)`, `ctx.net_send_all(…)`, `ctx.net_send_all_fast(…)`, `ctx.net_ping(…)`; lists: `to_bytes()`, `to_ints()`, `to_floats()`, `to_text()`. More: [[Networking]].
+
 ## Other objects
 
 | Function | Answer |

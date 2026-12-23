@@ -42,6 +42,7 @@ mod script_math;
 mod script_mesh;
 #[cfg(feature = "modules")]
 mod script_modules;
+mod script_net;
 mod script_ui;
 mod session;
 #[cfg(feature = "render")]
@@ -75,6 +76,7 @@ use glam::{Mat4, Quat, Vec2, Vec3, Vec4};
 use native::{NativeLogic, NativeTick, RuntimeVisual, RUNTIME_VISUAL};
 pub use physics::{Axis, ColliderExtra};
 pub use script_host::{HostRequest, OneShot, CTX_KEYS, OBJECT_KEYS, REQUEST_KEYS};
+pub use script_net::Access as NetworkAccess;
 use serde::{Deserialize, Serialize};
 pub use stage::{AudioLook, CameraLook, Cursor, DebugLine, LightLook, Look, Pool};
 use stage::{Object, Stage};
@@ -1418,6 +1420,14 @@ impl Game {
         self.stage.settle_nav_build();
         if let Some(behaviors) = &self.behaviors {
             behaviors.settle();
+        }
+    }
+
+    /// What the scripts may do on the network, and the name by which games
+    /// know their like.
+    pub fn allow_network(&mut self, access: NetworkAccess, game: &str) {
+        if let Some(behaviors) = &self.behaviors {
+            behaviors.allow_network(access, game);
         }
     }
 

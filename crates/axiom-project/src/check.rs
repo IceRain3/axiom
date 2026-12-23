@@ -62,7 +62,8 @@ impl SceneCheck {
     }
 
     fn play(&mut self, project: &Project, root: &Path, seconds: f64) -> Result<()> {
-        let input = ProjectSettings::load(root)?.compile_input()?;
+        let settings = ProjectSettings::load(root)?;
+        let input = settings.compile_input()?;
         let playable = project.for_play(root)?;
         for warning in playable.warnings {
             add(&mut self.warnings, None, None, warning);
@@ -72,6 +73,7 @@ impl SceneCheck {
             add(&mut self.errors, None, None, error.to_string());
         }
         let mut runtime = playable.project.start_project_game(root, &input)?;
+        settings.allow_network(&mut runtime, true);
         // Every script with a mistake is told, not only the first.
         runtime.set_script_errors_stop(false);
         // Ticks go faster than the clock: work in the background would come
