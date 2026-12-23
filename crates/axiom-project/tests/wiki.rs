@@ -79,6 +79,10 @@ fn examples(page: &str, text: &str) -> Vec<Example> {
                     .map(|name| name.trim_end_matches([':', ',']))
                     .filter(|name| name.ends_with(".rhai"))
                     .map(str::to_owned);
+                // The code of a game module is Rust itself.
+                if source.contains("#[no_mangle]") {
+                    continue;
+                }
                 examples.push(Example {
                     path: named.unwrap_or_else(|| format!("Example{line}.rhai")),
                     line,
@@ -162,7 +166,9 @@ fn project(root: &Path, source: &str) -> axiom_core::Result<Project> {
         };
         project = project.stage_ui(PLAYER, kind, Some(None))?;
     } else if !camera {
-        project = project.stage_collider(PLAYER, Some(body(PLAYER, [0.4; 3], true)))?;
+        // A mesh collider stands still.
+        let dynamic = !has(&["collider_mesh"]);
+        project = project.stage_collider(PLAYER, Some(body(PLAYER, [0.4; 3], dynamic)))?;
         if car {
             project.physics.set(
                 ENEMY,
@@ -205,6 +211,25 @@ fn prefabs(root: &Path) -> axiom_core::Result<()> {
         .stage_collider(1, Some(bullet))?
         .export_prefab(1)?
         .save(root, "Prefabs/Bullet.aprefab")
+}
+
+/// Modules with the functions the examples call.
+fn modules(root: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(root.join("Modules"))?;
+    for (name, code) in [
+        (
+            "cells",
+            r#"(func (export "open_sides") (param i32) (result i32) (i32.const 6))"#,
+        ),
+        (
+            "terrain",
+            r#"(func (export "generate") (param i32 i32) (result i32) (local.get 1))"#,
+        ),
+    ] {
+        let module = wat::parse_str(format!("(module {code})")).unwrap();
+        std::fs::write(root.join(format!("Modules/{name}.wasm")), module)?;
+    }
+    Ok(())
 }
 
 /// The fields a person would fill in the Inspector: a prefab and objects.
@@ -268,6 +293,7 @@ fn every_script_example_runs() {
             std::fs::write(file, &example.source).unwrap();
         }
         prefabs(&root).unwrap();
+        modules(&root).unwrap();
         for example in examples {
             std::fs::write(root.join("Driver.rhai"), driver(&example.source)).unwrap();
             let run = || -> axiom_core::Result<()> {
@@ -334,6 +360,7 @@ fn the_reference_lists_everything_scripts_can_use() {
         "script_math.rs",
         "script_fields.rs",
         "script_mesh.rs",
+        "script_modules.rs",
     ]
     .map(read);
     for text in &sources {

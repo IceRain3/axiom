@@ -20,6 +20,8 @@ mod mesh_collider;
 #[cfg(feature = "render")]
 pub mod mesh_painter;
 pub mod meshes;
+#[cfg(feature = "modules")]
+pub mod modules;
 pub mod native;
 pub mod navigation;
 pub mod particles;
@@ -34,6 +36,8 @@ pub mod script_fields;
 mod script_host;
 mod script_math;
 mod script_mesh;
+#[cfg(feature = "modules")]
+mod script_modules;
 mod session;
 #[cfg(feature = "render")]
 pub mod skinning;
@@ -562,6 +566,16 @@ impl GameSetup<'_> {
         }
         *self.behaviors = Some(Behaviors::new(self.scene, sources)?);
         Ok(())
+    }
+
+    /// Load the modules scripts name (`ctx.module`), after the scripts.
+    #[cfg(feature = "modules")]
+    pub fn set_modules(&mut self, sources: &[modules::ModuleSource]) -> Result<()> {
+        match self.behaviors {
+            Some(behaviors) => behaviors.set_modules(sources),
+            None if sources.is_empty() => Ok(()),
+            None => Err(Error("modules are for scripts, and there are none".into())),
+        }
     }
 
     /// Install the scene's event components. `cameras` gives the field of
@@ -2593,6 +2607,8 @@ impl Game {
 
 #[cfg(test)]
 mod script_mesh_tests;
+#[cfg(all(test, feature = "modules"))]
+mod script_module_tests;
 #[cfg(test)]
 mod script_tests;
 

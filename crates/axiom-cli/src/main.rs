@@ -1,4 +1,5 @@
 mod agent;
+mod module;
 mod plugin;
 
 use axiom::prelude::*;
@@ -123,6 +124,11 @@ fn run(args: &[String]) -> CliResult<()> {
     let (plugins, args) = split_plugins(args)?;
     let args = args.as_slice();
     if let [command, rest @ ..] = args {
+        if command == "module" {
+            let value = module::run(rest)?;
+            println!("{value:#}");
+            return Ok(());
+        }
         if command == "plugin" {
             let value = plugin::run(rest)?;
             println!("{value:#}");
@@ -266,7 +272,7 @@ fn run(args: &[String]) -> CliResult<()> {
                 engine.invoke(name, serde_json::from_str(input)?)?
             }
             _ => return Err(
-                format!("usage: axiom [--plugins <dir>] inspect | describe <command> | observe <command> <json> | call <command> <json> | serve | agent\n{}", plugin::USAGE)
+                format!("usage: axiom [--plugins <dir>] inspect | describe <command> | observe <command> <json> | call <command> <json> | serve | agent\n{}\n{}", plugin::USAGE, module::USAGE)
                     .into(),
             ),
         };

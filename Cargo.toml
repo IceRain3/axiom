@@ -18,6 +18,7 @@ members = [
     "crates/axiom-project",
     "crates/axiom-wasm",
     "crates/axiom-plugin-sdk",
+    "crates/axiom-module-sdk",
 ]
 exclude = ["plugins"]
 resolver = "2"

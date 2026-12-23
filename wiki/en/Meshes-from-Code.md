@@ -14,7 +14,7 @@ An ordinary Rhai list keeps anything and is slow for that. For large sets of num
 
 In the brackets: how many zeros to begin with, or a list there is: `ints([0, 1, 2])`. `floats` takes vectors too: `floats([vec3(0, 0, 0), vec3(1, 0, 0)])` is six numbers.
 
-```rhai
+```rust
 fn start(ctx) {
     let heights = floats(100);
     heights[5] = 2.5;
@@ -40,7 +40,7 @@ fn start(ctx) {
 
 ## Making a mesh
 
-```rhai
+```rust
 fn start(ctx) {
     let mesh = ctx.create_mesh(#{
         vertices: [vec3(0, 0, 0), vec3(0, 0, 1), vec3(1, 0, 1), vec3(1, 0, 0)],
@@ -68,7 +68,7 @@ For a flat face, not a smoothed one, give each triangle vertices of its own.
 
 ## Several materials
 
-```rhai
+```rust
 fn start(ctx) {
     ctx.mesh = ctx.create_mesh(#{
         vertices: [vec3(0, 0, 0), vec3(0, 0, 1), vec3(1, 0, 1), vec3(1, 0, 0)],
@@ -116,4 +116,4 @@ Such a collider does not move: give an object with a Rigidbody a box, a sphere o
 | Values in one list | 16,777,216 |
 | Memory of all lists and meshes together | 512 MiB |
 
-A Rhai script fills about 500 numbers in a millisecond. Work large meshes out piece by piece, some rows a tick.
+A Rhai script fills about 500 numbers in a millisecond. Work large meshes out piece by piece, some rows a tick, or in a [[module|Fast-Code]], which is a hundred times faster.

@@ -171,6 +171,8 @@
 
 | | Что делает |
 | --- | --- |
+| `ctx.get_module("Modules/a.wasm")` | быстрый модуль: `run`, `start`, `restart`, `stopped`: [[Быстрый код|Быстрый-код]] |
+| `ctx.in_background(fast, "функция", [значения], "готово")` | работа в фоне; работа из `start` имеет `done`, `result`, `error`, `cancel` |
 | `ctx.create_mesh(#{ vertices, indices, … })` | сделать меш: [[Меши из кода|Меши-из-кода]] |
 | `ctx.load_scene("Scenes/Level2")` | перейти на другую сцену проекта |
 | `ctx.save("имя", значение)`, `ctx.load("имя", запасное)` | записать на диск и прочитать |

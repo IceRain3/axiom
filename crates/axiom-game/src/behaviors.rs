@@ -127,7 +127,7 @@ pub(crate) struct LogSink {
 }
 
 impl LogSink {
-    fn push(&self, line: Option<u32>, text: &str) {
+    pub(crate) fn push(&self, line: Option<u32>, text: &str) {
         self.push_as(LogKind::Info, line, text);
     }
 
@@ -768,6 +768,23 @@ impl Behaviors {
         }
     }
 
+    /// Load the game's modules; they are ready before the first tick.
+    #[cfg(feature = "modules")]
+    pub(crate) fn set_modules(&self, sources: &[crate::modules::ModuleSource]) -> Result<()> {
+        if sources.len() > crate::modules::MAX_MODULES {
+            return Err(Error(format!(
+                "a game has at most {} modules",
+                crate::modules::MAX_MODULES
+            )));
+        }
+        let mut host = lock(&self.cell);
+        for source in sources {
+            let module = crate::modules::GameModule::load(source, &host.memory)?;
+            host.modules.insert(source.path.clone(), Arc::new(module));
+        }
+        Ok(())
+    }
+
     /// Bytes the lists and meshes of the scripts take.
     pub(crate) fn used_memory(&self) -> usize {
         lock(&self.cell).memory.used()
@@ -829,8 +846,15 @@ impl Behaviors {
             saves_changed: host.saves_changed,
             forgiving: host.forgiving,
             memory: host.memory.clone(),
+            #[cfg(feature = "modules")]
+            modules: std::mem::take(&mut host.modules),
             ..Host::default()
         };
+        #[cfg(feature = "modules")]
+        for module in host.modules.values() {
+            // It loaded before, so it loads again.
+            let _ = module.restart();
+        }
         for instance in &mut self.instances {
             instance.restart();
         }
@@ -883,6 +907,8 @@ impl Behaviors {
             std::mem::swap(&mut host.stage, stage);
             std::mem::swap(&mut host.scripts, &mut self.instances);
         }
+        #[cfg(feature = "modules")]
+        crate::script_modules::finish_jobs(&self.cell);
         let result = run_phases(&self.engine, &self.cell, calls, running);
         let mut host = lock(&self.cell);
         std::mem::swap(&mut host.stage, stage);
@@ -1429,8 +1455,20 @@ fn bounded(value: &Dynamic, depth: usize, budget: &mut usize) -> std::result::Re
             || value.is::<Color>()
             || value.is::<crate::buffers::Buffer>()
             || value.is::<crate::dynamic_mesh::MeshRef>()
+            || module_value(value)
             || value.is::<Quat>(),
     )
+}
+
+/// A module or a job of one.
+#[cfg(feature = "modules")]
+fn module_value(value: &Dynamic) -> bool {
+    value.is::<crate::modules::ModuleRef>() || value.is::<crate::modules::JobRef>()
+}
+
+#[cfg(not(feature = "modules"))]
+fn module_value(_: &Dynamic) -> bool {
+    false
 }
 
 /// A new `ctx.state`, `ctx.fields` or `ctx.globals`.
@@ -1451,7 +1489,7 @@ pub(crate) fn state_map(key: &str, value: Dynamic) -> Outcome<Map> {
             ))
         }
         Err(Unfit::Value) => fail(format!(
-            "{key} holds at most {MAX_STATE_ENTRIES} entries and {MAX_STATE_VALUES} values: numbers, true/false, text, vec3, color, function pointers, lists of numbers, meshes, and arrays and maps of them up to 8 deep"
+            "{key} holds at most {MAX_STATE_ENTRIES} entries and {MAX_STATE_VALUES} values: numbers, true/false, text, vec3, color, function pointers, lists of numbers, meshes, modules, and arrays and maps of them up to 8 deep"
         )),
     }
 }

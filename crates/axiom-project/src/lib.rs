@@ -551,6 +551,7 @@ impl Project {
         let rules = self.rules.as_ref().unwrap_or(&default_rules);
         self.validate_assets(root)?;
         let sources = self.load_script_sources(root)?;
+        let modules = resources::load_modules(root, &sources)?;
         let clips = self.load_animation_clips(root)?;
         GameRuntime::with_plugins(
             &self.validated_scene()?,
@@ -580,6 +581,7 @@ impl Project {
                 setup.set_objects(self.inactive.clone(), self.tags.clone())?;
                 setup.set_looks(self.looks())?;
                 setup.set_behaviors(&sources)?;
+                setup.set_modules(&modules)?;
                 if !self.players.is_empty() {
                     setup.set_players(self.players.clone())?;
                 }

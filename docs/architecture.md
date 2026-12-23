@@ -22,6 +22,19 @@ Native roles of the editor are `ui`, `scene_view`, `project_session` and `builde
 
 WASM tools fill the roles in `contracts/`; format, rights and widgets are in [wasm-plugins.md](wasm-plugins.md).
 
+### Game modules are something else
+
+A game's own fast code is WebAssembly too, but not a plugin: `Modules/*.wasm` of a project, called by scripts (`axiom_game::modules`, feature `modules`, always on in `axiom-project`). Editor plugins never go into a game; modules do.
+
+| | Editor plugin | Game module |
+| --- | --- | --- |
+| Runs in | `axiom-wasm`, an interpreter (wasmi) with fuel | `axiom-game`, compiled when the game starts (wasmtime) |
+| Passes | JSON commands | numbers, lists and meshes, in whole pieces |
+| May | the commands in its manifest, approved by the user | what it is given; objects with `"scene"` in `<name>.wasm.json` |
+| Stopped by | fuel | the time a call takes, looked at every 2 ms |
+
+Modules are read and compiled before the first tick. A call that runs too long, traps or is cancelled drops the instance; the script gets an error. Calls in the background run on the threads of `jobs`, each on an instance and copies of lists of its own, and their results are taken in at the start of a tick.
+
 ## Commands
 
 A command has a name, a description, an input schema and is a read or a write. Read commands get `&Services` and cannot change anything through it. Handlers check their own input. A failed service registration leaves the registry as it was; a failed command may have done part of its work unless it says otherwise. [protocol.md](protocol.md) is the way in from outside.

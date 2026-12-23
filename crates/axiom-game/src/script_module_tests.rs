@@ -1,0 +1,364 @@
+//! Game modules called from scripts of a running game.
+use crate::modules::{ModuleSettings, ModuleSource, Permission};
+use crate::script_tests::{game_with, lines, scene, script, state, steps, text};
+use crate::*;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+/// Adds, works on lists, builds a mesh, hangs and breaks down.
+const TOOLS: &str = r#"(module
+  (import "axiom_game" "list_len" (func $len (param i32) (result i32)))
+  (import "axiom_game" "list_read" (func $read (param i32 i32 i32 i32)))
+  (import "axiom_game" "list_write" (func $write (param i32 i32 i32 i32)))
+  (import "axiom_game" "list_resize" (func $resize (param i32 i32)))
+  (import "axiom_game" "log" (func $log (param i32 i32)))
+  (import "axiom_game" "mesh_set"
+    (func $mesh (param i32 i32 i32 i32 i32 i32 i32 i32)))
+  (memory (export "memory") 2)
+  (data (i32.const 8) "hello")
+  (data (i32.const 64) "\00\00\00\00\00\00\00\00\00\00\00\00\00\00\80\3f\00\00\00\00\00\00\00\00\00\00\00\00\00\00\80\3f\00\00\00\00")
+  (data (i32.const 128) "\00\00\00\00\01\00\00\00\02\00\00\00")
+  (global $calls (mut i32) (i32.const 0))
+  (func (export "add") (param f32 i32) (result f32)
+    (f32.add (local.get 0) (f32.convert_i32_s (local.get 1))))
+  (func (export "height") (param f32 f32 f32) (result f64)
+    (f64.promote_f32 (local.get 1)))
+  (func (export "count") (result i32)
+    (global.set $calls (i32.add (global.get $calls) (i32.const 1)))
+    (global.get $calls))
+  (func (export "say") (call $log (i32.const 8) (i32.const 5)))
+  ;; Every value of a list of ints twice.
+  (func $double (export "double") (param $list i32) (result i32)
+    (local $n i32) (local $at i32)
+    (local.set $n (call $len (local.get $list)))
+    (call $read (local.get $list) (i32.const 0) (local.get $n) (i32.const 1024))
+    (block $end (loop $next
+      (br_if $end (i32.ge_s (local.get $at) (local.get $n)))
+      (i32.store (i32.add (i32.const 1024) (i32.mul (local.get $at) (i32.const 4)))
+        (i32.mul (i32.const 2)
+          (i32.load (i32.add (i32.const 1024) (i32.mul (local.get $at) (i32.const 4))))))
+      (local.set $at (i32.add (local.get $at) (i32.const 1)))
+      (br $next)))
+    (call $write (local.get $list) (i32.const 0) (local.get $n) (i32.const 1024))
+    (local.get $n))
+  (func (export "grow") (param i32 i32) (call $resize (local.get 0) (local.get 1)))
+  (func (export "triangle") (param i32)
+    (call $mesh (local.get 0) (i32.const 64) (i32.const 3)
+      (i32.const 0) (i32.const 0) (i32.const 0) (i32.const 128) (i32.const 3)))
+  (func (export "far") (param i32)
+    (call $read (local.get 0) (i32.const 0) (i32.const 1) (i32.const 999999)))
+  (func (export "beyond") (param i32)
+    (call $read (local.get 0) (i32.const 0) (i32.const 99) (i32.const 1024)))
+  (func (export "hang") (loop $on (br $on)))
+  (func (export "break") unreachable)
+  (func (export "eat") (result i32) (memory.grow (i32.const 60000)))
+)"#;
+
+const MOVER: &str = r#"(module
+  (import "axiom_game" "object_get" (func $get (param i64 i32 i32) (result f64)))
+  (import "axiom_game" "object_set" (func $set (param i64 i32 i32 f64)))
+  (import "axiom_game" "object_get_vector" (func $getv (param i64 i32 i32 i32)))
+  (import "axiom_game" "object_set_vector" (func $setv (param i64 i32 i32 f32 f32 f32)))
+  (import "axiom_game" "object_find" (func $find (param i32 i32) (result i64)))
+  (memory (export "memory") 1)
+  (data (i32.const 0) "positionvisibleDoorzzz")
+  (func (export "lift") (param $id i64) (param $by f32)
+    (call $getv (local.get $id) (i32.const 0) (i32.const 8) (i32.const 100))
+    (call $setv (local.get $id) (i32.const 0) (i32.const 8)
+      (f32.load (i32.const 100))
+      (f32.add (f32.load (i32.const 104)) (local.get $by))
+      (f32.load (i32.const 108)))
+    (call $set (local.get $id) (i32.const 8) (i32.const 7) (f64.const 0)))
+  (func (export "door") (result i64) (call $find (i32.const 15) (i32.const 4)))
+  (func (export "nonsense") (param i64) (result f64)
+    (call $get (local.get 0) (i32.const 19) (i32.const 3)))
+)"#;
+
+fn module(path: &str, code: &str, settings: ModuleSettings) -> ModuleSource {
+    ModuleSource {
+        path: path.into(),
+        bytes: Arc::new(wat::parse_str(code).unwrap()),
+        settings,
+    }
+}
+
+fn play(source: &str, settings: ModuleSettings, code: &str) -> Game {
+    let places = [(1, "A", None, [0.0; 3]), (2, "Door", None, [5.0, 1.0, 0.0])];
+    let modules = [module("Modules/tools.wasm", code, settings)];
+    let source = format!("fn tools(ctx) {{ ctx.get_module(\"Modules/tools.wasm\") }}\n{source}");
+    game_with(
+        &scene(&places),
+        vec![],
+        &[script(1, "A", &source)],
+        |setup| setup.set_modules(&modules),
+    )
+}
+
+fn tools(source: &str) -> Game {
+    play(source, ModuleSettings::default(), TOOLS)
+}
+
+#[test]
+fn scripts_call_modules_with_numbers_lists_and_meshes() {
+    let mut game = tools(
+        r#"fn start(ctx) {
+            let m = tools(ctx);
+            ctx.state.sum = m.run("add", [1.5, 2]);
+            ctx.state.height = m.run("height", [vec3(1, 7, 3)]);
+            let list = ints([1, 2, 3]);
+            ctx.state.count = m.run("double", [list]);
+            ctx.state.list = "" + list.to_array();
+            m.run("grow", [list, 5]);
+            ctx.state.len = list.len();
+            let mesh = ctx.create_mesh(#{});
+            m.run("triangle", [mesh]);
+            ctx.mesh = mesh;
+            ctx.state.corners = mesh.vertex_count;
+            m.run("say");
+            ctx.state.kept = m;
+        }
+        fn update(ctx) { ctx.state.calls = ctx.state.kept.run("count"); }"#,
+    );
+    steps(&mut game, 3);
+    for (key, value) in [
+        ("sum", "3.5"),
+        ("height", "7.0"),
+        ("count", "3"),
+        ("list", "[2, 4, 6]"),
+        ("len", "5"),
+        ("corners", "3"),
+        ("calls", "3"),
+    ] {
+        assert_eq!(text(&game, 1, key), value, "{key}");
+    }
+    assert_eq!(lines(&game), ["Modules/tools.wasm: hello"]);
+    // A new start begins with a new module.
+    game.reset().unwrap();
+    steps(&mut game, 1);
+    assert_eq!(text(&game, 1, "calls"), "1");
+}
+
+#[test]
+fn wrong_calls_are_told_and_the_module_goes_on() {
+    let cases = [
+        ("tools(ctx).run(\"nothing\")", "has no function nothing"),
+        ("tools(ctx).run(\"add\", [1])", "add takes 2 values, not 1"),
+        (
+            "tools(ctx).run(\"add\", [1, 2, 3])",
+            "add takes 2 values, not more",
+        ),
+        (
+            "tools(ctx).run(\"add\", [1, \"a\"])",
+            "value 2 is string, the function wants i32",
+        ),
+        (
+            "tools(ctx).run(\"add\", [1, 2.5])",
+            "value 2 is f32, the function wants i32",
+        ),
+        (
+            "tools(ctx).run(\"far\", [ints(1)])",
+            "outside the module's memory",
+        ),
+        (
+            "tools(ctx).run(\"beyond\", [ints(1)])",
+            "99 values from 0 are not inside a list of 1",
+        ),
+        (
+            "tools(ctx).run(\"double\", [ctx.create_mesh(#{})])",
+            "0 is a mesh, not a list",
+        ),
+        (
+            "tools(ctx).run(\"triangle\", [ints(1)])",
+            "0 is a list, not a mesh",
+        ),
+        (
+            "ctx.get_module(\"Modules/no.wasm\")",
+            "there is no module Modules/no.wasm",
+        ),
+    ];
+    for (code, part) in cases {
+        let mut game = tools(&format!(
+            "fn start(ctx) {{ {code}; }}
+             fn update(ctx) {{ ctx.state.count = tools(ctx).run(\"count\"); }}"
+        ));
+        game.set_script_errors_stop(false);
+        steps(&mut game, 1);
+        let told = lines(&game).concat();
+        assert!(told.contains(part), "{code}: {told}");
+    }
+}
+
+#[test]
+fn a_module_that_hangs_or_breaks_down_is_stopped_and_starts_anew() {
+    for (function, part) in [
+        ("hang", "hang ran longer than 50 ms and was stopped"),
+        ("break", "break broke down"),
+    ] {
+        let settings = ModuleSettings {
+            call_ms: 50,
+            ..Default::default()
+        };
+        let mut game = play(
+            &format!(
+                r#"fn update(ctx) {{
+                    let m = tools(ctx);
+                    ctx.state.ticks = ctx.frame;
+                    if ctx.frame == 2 {{
+                        try {{ m.run("{function}"); }} catch (error) {{ ctx.state.why = error; }}
+                        ctx.state.stopped = m.stopped;
+                        try {{ m.run("count"); }} catch (error) {{ ctx.state.after = error; }}
+                        m.restart();
+                        ctx.state.anew = m.run("count");
+                    }}
+                }}"#
+            ),
+            settings,
+            TOOLS,
+        );
+        let start = Instant::now();
+        steps(&mut game, 4);
+        assert!(start.elapsed() < Duration::from_secs(5));
+        assert!(
+            text(&game, 1, "why").contains(part),
+            "{}",
+            text(&game, 1, "why")
+        );
+        assert_eq!(text(&game, 1, "stopped"), "true");
+        assert!(text(&game, 1, "after").contains("is stopped"));
+        assert_eq!(text(&game, 1, "anew"), "1");
+        assert_eq!(text(&game, 1, "ticks"), "4");
+    }
+}
+
+#[test]
+fn memory_and_the_scene_need_leave() {
+    let mut game = tools("fn start(ctx) { ctx.state.eaten = tools(ctx).run(\"eat\"); }");
+    steps(&mut game, 1);
+    assert_eq!(text(&game, 1, "eaten"), "-1", "no room to grow");
+    let load = |settings: ModuleSettings, code: &str| {
+        let module = module("Modules/m.wasm", code, settings);
+        crate::modules::GameModule::load(&module, &Default::default())
+            .err()
+            .map(|error| error.0)
+            .unwrap_or_default()
+    };
+    let error = load(ModuleSettings::default(), MOVER);
+    assert!(
+        error.contains("add \"permissions\": [\"scene\"]"),
+        "{error}"
+    );
+    let small = ModuleSettings {
+        memory_mb: 0,
+        ..Default::default()
+    };
+    assert!(load(small, TOOLS).contains("memory_mb is 1"));
+    let error = load(
+        ModuleSettings::default(),
+        "(module (import \"wasi_snapshot_preview1\" \"fd_write\" (func)))",
+    );
+    assert!(error.contains("fd_write"), "nothing else is there: {error}");
+    let broken = ModuleSource {
+        path: "Modules/x.wasm".into(),
+        bytes: Arc::new(b"not wasm".to_vec()),
+        settings: ModuleSettings::default(),
+    };
+    let error = crate::modules::GameModule::load(&broken, &Default::default());
+    assert!(error.err().unwrap().0.contains("not a WebAssembly module"));
+}
+
+#[test]
+fn a_module_with_leave_changes_objects() {
+    let settings = ModuleSettings {
+        permissions: vec![Permission::Scene],
+        ..Default::default()
+    };
+    let mut game = play(
+        r#"fn start(ctx) {
+            let m = tools(ctx);
+            let door = m.run("door");
+            m.run("lift", [door, 2.5]);
+            ctx.state.y = door.y;
+            ctx.state.seen = door.visible;
+            try { m.run("nonsense", [door]); } catch (error) { ctx.state.why = error; }
+            try { m.run("lift", [99, 1]); } catch (error) { ctx.state.who = error; }
+        }"#,
+        settings,
+        MOVER,
+    );
+    steps(&mut game, 1);
+    assert_eq!(text(&game, 1, "y"), "3.5");
+    assert_eq!(text(&game, 1, "seen"), "false");
+    assert!(text(&game, 1, "why").contains("objects have no zzz"));
+    assert!(text(&game, 1, "who").contains("object 99 is not in the game"));
+}
+
+fn until(game: &mut Game, key: &str) {
+    let end = Instant::now() + Duration::from_secs(20);
+    while state(game, 1, key).is_unit() {
+        assert!(
+            Instant::now() < end,
+            "{key} did not come: {:?}",
+            lines(game)
+        );
+        std::thread::sleep(Duration::from_millis(1));
+        steps(game, 1);
+    }
+}
+
+#[test]
+fn work_in_the_background_comes_back_between_ticks() {
+    let settings = ModuleSettings {
+        background_ms: 100,
+        ..Default::default()
+    };
+    let mut game = play(
+        r#"fn start(ctx) {
+            let m = tools(ctx);
+            ctx.state.list = ints([5, 6]);
+            ctx.in_background(m, "double", [ctx.state.list], "on_done");
+            // What the script does meanwhile the work does not see.
+            ctx.state.same = "" + ctx.state.list.to_array();
+            ctx.state.hung = m.start("hang", []);
+            ctx.state.plain = m.start("add", [1, 2]);
+        }
+        fn on_done(ctx, count) { ctx.state.count = count; }
+        fn update(ctx) {
+            if ctx.state.hung.done { ctx.state.why = ctx.state.hung.error; }
+            if ctx.state.plain.done { ctx.state.three = ctx.state.plain.result; }
+        }"#,
+        settings,
+        TOOLS,
+    );
+    steps(&mut game, 1);
+    assert_eq!(text(&game, 1, "same"), "[5, 6]");
+    until(&mut game, "count");
+    assert_eq!(text(&game, 1, "count"), "2");
+    let list = state(&game, 1, "list").cast::<crate::buffers::Buffer>();
+    assert_eq!(list.ints().unwrap()[..], [10, 12]);
+    until(&mut game, "why");
+    until(&mut game, "three");
+    assert_eq!(text(&game, 1, "three"), "3.0");
+    assert!(text(&game, 1, "why").contains("hang ran longer than 100 ms"));
+    let told = lines(&game).concat();
+    assert!(told.contains("in the background"), "{told}");
+}
+
+#[test]
+fn cancelled_work_ends_and_a_reset_forgets_it() {
+    let mut game = tools(
+        r#"fn start(ctx) {
+            ctx.state.job = tools(ctx).start("hang", []);
+            ctx.state.ticks = 0;
+        }
+        fn update(ctx) {
+            ctx.state.ticks += 1;
+            if ctx.state.ticks == 3 { ctx.state.job.cancel(); }
+            if ctx.state.job.done { ctx.state.why = ctx.state.job.error; }
+        }"#,
+    );
+    steps(&mut game, 2);
+    game.reset().unwrap();
+    steps(&mut game, 1);
+    until(&mut game, "why");
+    assert!(text(&game, 1, "why").contains("was cancelled"));
+}

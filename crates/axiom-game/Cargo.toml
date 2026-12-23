@@ -13,6 +13,8 @@ device-audio = ["audio", "axiom-audio/output"]
 render = ["dep:axiom-assets", "dep:axiom-render", "axiom-animation/skin", "dep:ab_glyph", "dep:epaint_default_fonts", "dep:pollster"]
 desktop = ["render", "dep:winit", "axiom-animation/skin"]
 
+# Game code in WebAssembly, in a sandbox.
+modules = ["dep:wasmtime"]
 gamepad = ["desktop", "dep:gilrs"]
 gltf-skin = ["desktop", "axiom-animation/gltf-skin"]
 
@@ -32,9 +34,10 @@ axiom-assets = { workspace = true, optional = true }
 axiom-render = { workspace = true, features = ["gpu"], optional = true }
 winit = { version = "0.30", optional = true }
 gilrs = { version = "0.11", optional = true }
+wasmtime = { version = "52", default-features = false, features = ["runtime", "cranelift", "std"], optional = true }
 pollster = { version = "0.4", optional = true }
 ab_glyph = { version = "0.2", optional = true }
 epaint_default_fonts = { version = "0.31", optional = true }
 
-
-
+[dev-dependencies]
+wat = "1"

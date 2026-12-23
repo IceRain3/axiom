@@ -59,7 +59,7 @@ fn list(dir: &Path) -> CliResult<Value> {
     Ok(serde_json::to_value(report.plugins)?)
 }
 
-fn cargo_metadata(dir: &Path) -> CliResult<(PathBuf, String)> {
+pub(crate) fn cargo_metadata(dir: &Path) -> CliResult<(PathBuf, String)> {
     let output = Command::new("cargo")
         .args(["metadata", "--format-version", "1", "--no-deps"])
         .current_dir(dir)
@@ -128,7 +128,7 @@ fn installed_ids(dir: &Path) -> Vec<String> {
 /// Missing-target message, checked before cargo so the failure is explicit.
 /// `rustup` runs in the crate directory, so a pinned rust-toolchain.toml
 /// (Axiom pins one) selects the toolchain that needs the target.
-fn check_wasm_target(dir: &Path) -> CliResult<()> {
+pub(crate) fn check_wasm_target(dir: &Path) -> CliResult<()> {
     let Ok(output) = Command::new("rustup")
         .args(["target", "list", "--installed"])
         .current_dir(dir)
@@ -292,10 +292,11 @@ fn build_all(workspace: &Path) -> CliResult<Value> {
     Ok(json!({ "built": built }))
 }
 
-fn find_sdk() -> Option<PathBuf> {
+/// A crate of the engine, when this runs inside its source tree.
+pub(crate) fn find_crate(name: &str) -> Option<PathBuf> {
     let mut dir = std::env::current_dir().ok()?;
     loop {
-        let candidate = dir.join("crates/axiom-plugin-sdk");
+        let candidate = dir.join("crates").join(name);
         if candidate.join("Cargo.toml").is_file() {
             return std::fs::canonicalize(candidate).ok();
         }
@@ -332,7 +333,7 @@ crate-type = ["cdylib", "rlib"]
         // A member of the plugin workspace shares its SDK path and profile.
         Some(_) => format!("{package}\n[dependencies]\naxiom-plugin-sdk.workspace = true\n"),
         None => {
-            let sdk = match find_sdk() {
+            let sdk = match find_crate("axiom-plugin-sdk") {
                 Some(path) => format!("{{ path = {:?} }}", path.display().to_string()),
                 None => "{ git = \"https://github.com/IceRain3/axiom\" }".into(),
             };

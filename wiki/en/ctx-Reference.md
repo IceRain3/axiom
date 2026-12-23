@@ -171,6 +171,8 @@ Functions: `ctx.key(name)`, `ctx.key_down(name)`, `ctx.key_up(name)`, `ctx.mouse
 
 | | What it does |
 | --- | --- |
+| `ctx.get_module("Modules/a.wasm")` | a fast module: `run`, `start`, `restart`, `stopped`: [[Fast Code|Fast-Code]] |
+| `ctx.in_background(fast, "function", [values], "ready")` | work in the background; work of `start` has `done`, `result`, `error`, `cancel` |
 | `ctx.create_mesh(#{ vertices, indices, … })` | make a mesh: [[Meshes from Code|Meshes-from-Code]] |
 | `ctx.load_scene("Scenes/Level2")` | go to another scene of the project |
 | `ctx.save("name", value)`, `ctx.load("name", default)` | write to the disk and read |

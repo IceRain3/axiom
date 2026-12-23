@@ -114,6 +114,12 @@ pub(crate) struct Host {
     pub log: LogSink,
     /// What the lists and meshes of scripts take.
     pub memory: crate::buffers::Memory,
+    /// The game's modules by the path scripts name, and what runs in the
+    /// background.
+    #[cfg(feature = "modules")]
+    pub modules: BTreeMap<String, Arc<crate::modules::GameModule>>,
+    #[cfg(feature = "modules")]
+    pub jobs: Vec<crate::modules::Waiting>,
 }
 
 /// Properties of any object: `ctx.x` is the script's own, `other.x` that

@@ -1,6 +1,7 @@
 //! The files a project needs to run away from its asset folder.
 use super::Project;
 use axiom_core::{Error, Result};
+use axiom_game::modules::{ModuleSettings, ModuleSource, MAX_MODULE_BYTES};
 use serde_json::Value;
 use std::collections::BTreeSet;
 use std::path::{Component, Path};
@@ -67,6 +68,46 @@ pub fn saves_file(product_name: &str) -> Option<std::path::PathBuf> {
         data.join(if name.is_empty() { "Game" } else { name })
             .join("saves.json"),
     )
+}
+
+/// The modules scripts name in quotes: `ctx.get_module("Modules/a.wasm")`.
+pub(crate) fn load_modules(
+    root: &Path,
+    scripts: &[axiom_game::behaviors::ScriptSource],
+) -> Result<Vec<ModuleSource>> {
+    let mut paths = BTreeSet::new();
+    for script in scripts {
+        let libraries = script.libraries.iter().map(|(_, source)| source);
+        for source in std::iter::once(&script.source).chain(libraries) {
+            let named = source.split('"').filter(|text| text.ends_with(".wasm"));
+            paths.extend(named.filter(|path| path.len() <= 256 && file(root, path)));
+        }
+    }
+    let read = |path: &str, most: u64| -> Result<Vec<u8>> {
+        let found = axiom_assets::resolve_file(root, Path::new(path))?;
+        let told = |error: std::io::Error| Error(format!("{path}: {error}"));
+        if std::fs::metadata(&found).map_err(told)?.len() > most {
+            return Err(Error(format!("{path} is larger than {} KiB", most >> 10)));
+        }
+        std::fs::read(&found).map_err(told)
+    };
+    paths
+        .into_iter()
+        .map(|path| {
+            let name = format!("{path}.json");
+            let settings = if file(root, &name) {
+                serde_json::from_slice(&read(&name, 64 * 1024)?)
+                    .map_err(|error| Error(format!("{name}: {error}")))?
+            } else {
+                ModuleSettings::default()
+            };
+            Ok(ModuleSource {
+                path: path.to_owned(),
+                bytes: std::sync::Arc::new(read(path, MAX_MODULE_BYTES)?),
+                settings,
+            })
+        })
+        .collect()
 }
 
 impl Project {
@@ -144,7 +185,7 @@ impl Project {
                             format!("{text}.ascene"),
                         ] {
                             // Materials are for parts of meshes made in code.
-                            let kinds = [".aprefab", ".ascene", ".amat"];
+                            let kinds = [".aprefab", ".ascene", ".amat", ".wasm"];
                             if kinds.iter().any(|kind| name.ends_with(kind)) {
                                 open.push((name, None));
                             }
@@ -178,6 +219,8 @@ impl Project {
                     strings(&value, &mut named);
                     open.extend(named.into_iter().map(|path| (path.to_owned(), None)));
                 }
+                // A game module goes with its settings.
+                Some("wasm") => open.push((format!("{path}.json"), None)),
                 Some("uxml" | "uss") => {
                     let source = axiom_assets::resolve_file(root, Path::new(&path))
                         .and_then(|file| {

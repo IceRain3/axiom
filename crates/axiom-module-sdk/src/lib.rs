@@ -1,0 +1,337 @@
+//! What a game module written in Rust uses. A module is a library of plain
+//! functions that scripts call:
+//!
+//! ```rust,ignore
+//! use axiom_module_sdk::{Bytes, Floats};
+//!
+//! /// `module.run("smooth", [heights, 0.5])`
+//! #[no_mangle]
+//! pub extern "C" fn smooth(heights: Floats, by: f32) {
+//!     let mut values = heights.to_vec();
+//!     for at in 1..values.len() {
+//!         values[at] += (values[at - 1] - values[at]) * by;
+//!     }
+//!     heights.write(0, &values);
+//! }
+//! ```
+//!
+//! Parameters and results are `i32`, `i64`, `f32`, `f64`, the lists
+//! [`Bytes`], [`Ints`] and [`Floats`], and [`Mesh`]; a `vec3` of a script
+//! arrives as three `f32`. Whole pieces are copied between a list and the
+//! module, so read once, work on a `Vec` and write once.
+//!
+//! What goes wrong (a place outside a list, triangles of vertices there are
+//! not) ends the function; the script gets the reason as its error. A
+//! `static` keeps its value between calls, but not between calls in the
+//! background: each of those begins anew.
+
+use std::marker::PhantomData;
+
+#[cfg(target_arch = "wasm32")]
+mod host {
+    #[link(wasm_import_module = "axiom_game")]
+    extern "C" {
+        pub fn list_len(list: i32) -> i32;
+        pub fn list_kind(list: i32) -> i32;
+        pub fn list_read(list: i32, from: i32, count: i32, to: *mut u8);
+        pub fn list_write(list: i32, at: i32, count: i32, from: *const u8);
+        pub fn list_resize(list: i32, count: i32);
+        #[allow(clippy::too_many_arguments)]
+        pub fn mesh_set(
+            mesh: i32,
+            vertices: *const f32,
+            count: i32,
+            normals: *const f32,
+            uvs: *const f32,
+            colors: *const u8,
+            indices: *const i32,
+            index_count: i32,
+        );
+        pub fn log(text: *const u8, len: i32);
+        pub fn fail(text: *const u8, len: i32);
+        pub fn object_get(id: i64, name: *const u8, len: i32) -> f64;
+        pub fn object_set(id: i64, name: *const u8, len: i32, value: f64);
+        pub fn object_get_vector(id: i64, name: *const u8, len: i32, to: *mut f32);
+        pub fn object_set_vector(id: i64, name: *const u8, len: i32, x: f32, y: f32, z: f32);
+        pub fn object_set_mesh(id: i64, name: *const u8, len: i32, mesh: i32);
+        pub fn object_find(name: *const u8, len: i32) -> i64;
+    }
+}
+
+/// Outside a game there is nothing to reach: tests of a module call its own
+/// functions with vectors.
+#[cfg(not(target_arch = "wasm32"))]
+mod host {
+    macro_rules! only_in_a_game {
+        ($($name:ident($($kind:ty),*) $(-> $out:ty)?;)*) => {
+            $(#[allow(clippy::too_many_arguments)]
+            pub unsafe fn $name($(_: $kind),*) $(-> $out)? {
+                panic!(concat!(stringify!($name), " works only in a game"))
+            })*
+        };
+    }
+    only_in_a_game! {
+        list_len(i32) -> i32;
+        list_kind(i32) -> i32;
+        list_read(i32, i32, i32, *mut u8);
+        list_write(i32, i32, i32, *const u8);
+        list_resize(i32, i32);
+        mesh_set(i32, *const f32, i32, *const f32, *const f32, *const u8, *const i32, i32);
+        log(*const u8, i32);
+        fail(*const u8, i32);
+        object_get(i64, *const u8, i32) -> f64;
+        object_set(i64, *const u8, i32, f64);
+        object_get_vector(i64, *const u8, i32, *mut f32);
+        object_set_vector(i64, *const u8, i32, f32, f32, f32);
+        object_set_mesh(i64, *const u8, i32, i32);
+        object_find(*const u8, i32) -> i64;
+    }
+}
+
+mod kinds {
+    /// Numbers a list can hold.
+    pub trait Value: Copy + Default {
+        const KIND: i32;
+        const NAME: &'static str;
+    }
+    impl Value for u8 {
+        const KIND: i32 = 0;
+        const NAME: &'static str = "bytes";
+    }
+    impl Value for i32 {
+        const KIND: i32 = 1;
+        const NAME: &'static str = "ints";
+    }
+    impl Value for f32 {
+        const KIND: i32 = 2;
+        const NAME: &'static str = "floats";
+    }
+}
+
+/// A list a script made with `floats(n)`, `ints(n)` or `bytes(n)`. It holds
+/// until the function returns.
+#[repr(transparent)]
+#[derive(Clone, Copy)]
+pub struct List<T: kinds::Value>(i32, PhantomData<T>);
+
+pub type Bytes = List<u8>;
+pub type Ints = List<i32>;
+pub type Floats = List<f32>;
+
+// The host checks every place and count of what these pass on, and copies
+// values of the list's kind: `check` makes sure that it is `T`.
+impl<T: kinds::Value> List<T> {
+    fn check(self) {
+        // SAFETY: a handle and nothing else.
+        if unsafe { host::list_kind(self.0) } != T::KIND {
+            fail(&format!("the function wants a list of {}", T::NAME));
+        }
+    }
+
+    pub fn len(self) -> usize {
+        // SAFETY: a handle and nothing else.
+        unsafe { host::list_len(self.0) as usize }
+    }
+
+    pub fn is_empty(self) -> bool {
+        self.len() == 0
+    }
+
+    /// Fill `into` with the values from `from` on.
+    pub fn read(self, from: usize, into: &mut [T]) {
+        self.check();
+        // SAFETY: the host writes `into.len()` values there; any bytes are
+        // a value of `T`.
+        unsafe {
+            host::list_read(
+                self.0,
+                from as i32,
+                into.len() as i32,
+                into.as_mut_ptr().cast(),
+            )
+        }
+    }
+
+    /// Copy `values` over those from `at` on.
+    pub fn write(self, at: usize, values: &[T]) {
+        self.check();
+        // SAFETY: the host only reads `values.len()` values there.
+        unsafe {
+            host::list_write(
+                self.0,
+                at as i32,
+                values.len() as i32,
+                values.as_ptr().cast(),
+            )
+        }
+    }
+
+    pub fn to_vec(self) -> Vec<T> {
+        let mut values = vec![T::default(); self.len()];
+        self.read(0, &mut values);
+        values
+    }
+
+    /// Make it longer (with zeros) or shorter.
+    pub fn resize(self, count: usize) {
+        // SAFETY: numbers only.
+        unsafe { host::list_resize(self.0, count as i32) }
+    }
+
+    /// Hold these values and no others.
+    pub fn set(self, values: &[T]) {
+        self.resize(values.len());
+        self.write(0, values);
+    }
+}
+
+/// A mesh a script made with `ctx.create_mesh(…)`.
+#[repr(transparent)]
+#[derive(Clone, Copy)]
+pub struct Mesh(i32);
+
+/// What a mesh is to be made of. Empty `normals`, `uvs` and `colors` are
+/// left out.
+#[derive(Clone, Debug, Default)]
+pub struct MeshData {
+    pub vertices: Vec<[f32; 3]>,
+    pub normals: Vec<[f32; 3]>,
+    pub uvs: Vec<[f32; 2]>,
+    pub colors: Vec<[u8; 4]>,
+    /// Three a triangle, counter-clockwise seen from outside.
+    pub indices: Vec<i32>,
+}
+
+impl MeshData {
+    /// Add a flat four-cornered face, its corners counter-clockwise seen
+    /// from outside.
+    pub fn face(&mut self, corners: [[f32; 3]; 4], normal: [f32; 3], color: [u8; 4]) {
+        let first = self.vertices.len() as i32;
+        self.vertices.extend(corners);
+        self.normals.extend([normal; 4]);
+        self.uvs
+            .extend([[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]]);
+        self.colors.extend([color; 4]);
+        self.indices
+            .extend([0, 1, 2, 0, 2, 3].map(|corner| first + corner));
+    }
+}
+
+fn or_none<T>(list: &[T], vertices: usize, name: &str) -> *const T {
+    if list.is_empty() {
+        return std::ptr::null();
+    }
+    if list.len() != vertices {
+        fail(&format!("{} {name} for {vertices} vertices", list.len()));
+    }
+    list.as_ptr()
+}
+
+impl Mesh {
+    /// Replace all of the mesh.
+    pub fn set(self, data: &MeshData) {
+        let count = data.vertices.len();
+        // SAFETY: every list has as many entries as told, or is null.
+        unsafe {
+            host::mesh_set(
+                self.0,
+                data.vertices.as_ptr().cast(),
+                count as i32,
+                or_none(&data.normals, count, "normals").cast(),
+                or_none(&data.uvs, count, "uvs").cast(),
+                or_none(&data.colors, count, "colors").cast(),
+                data.indices.as_ptr(),
+                data.indices.len() as i32,
+            )
+        }
+    }
+}
+
+/// Write a line to the console.
+pub fn log(text: &str) {
+    // SAFETY: the host reads the text.
+    unsafe { host::log(text.as_ptr(), text.len() as i32) }
+}
+
+/// End the function: the script gets the text as its error. The module can
+/// be called again.
+pub fn fail(text: &str) -> ! {
+    // SAFETY: the host reads the text and does not come back.
+    unsafe { host::fail(text.as_ptr(), text.len() as i32) }
+    unreachable!()
+}
+
+/// An object of the scene by its id. The module needs `"permissions":
+/// ["scene"]` in its `.wasm.json`, and it does not work in the background.
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Object(pub i64);
+
+impl Object {
+    /// The first object of that name.
+    pub fn find(name: &str) -> Option<Self> {
+        // SAFETY: the host reads the name.
+        let id = unsafe { host::object_find(name.as_ptr(), name.len() as i32) };
+        (id >= 0).then_some(Self(id))
+    }
+
+    /// A number or a flag (1 or 0) scripts read: `"mass"`, `"visible"`.
+    pub fn get(self, name: &str) -> f64 {
+        // SAFETY: the host reads the name.
+        unsafe { host::object_get(self.0, name.as_ptr(), name.len() as i32) }
+    }
+
+    pub fn set(self, name: &str, value: f64) {
+        // SAFETY: the host reads the name.
+        unsafe { host::object_set(self.0, name.as_ptr(), name.len() as i32, value) }
+    }
+
+    /// A vector scripts read: `"position"`, `"velocity"`.
+    pub fn vector(self, name: &str) -> [f32; 3] {
+        let mut value = [0.0; 3];
+        // SAFETY: the host reads the name and writes three numbers.
+        unsafe {
+            host::object_get_vector(self.0, name.as_ptr(), name.len() as i32, value.as_mut_ptr())
+        }
+        value
+    }
+
+    pub fn set_vector(self, name: &str, [x, y, z]: [f32; 3]) {
+        // SAFETY: the host reads the name.
+        unsafe { host::object_set_vector(self.0, name.as_ptr(), name.len() as i32, x, y, z) }
+    }
+
+    /// Give it a mesh: `"mesh"` or `"collider_mesh"`; None takes it away.
+    pub fn set_mesh(self, name: &str, mesh: Option<Mesh>) {
+        let mesh = mesh.map_or(-1, |mesh| mesh.0);
+        // SAFETY: the host reads the name.
+        unsafe { host::object_set_mesh(self.0, name.as_ptr(), name.len() as i32, mesh) }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn faces_make_two_triangles_each() {
+        let mut data = MeshData::default();
+        let square = [
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [0.0, 1.0, 0.0],
+        ];
+        data.face(square, [0.0, 0.0, 1.0], [255; 4]);
+        data.face(square, [0.0, 0.0, 1.0], [9; 4]);
+        assert_eq!(data.vertices.len(), 8);
+        assert_eq!(data.indices[6..], [4, 5, 6, 4, 6, 7]);
+        assert_eq!((data.colors[4], data.uvs.len()), ([9; 4], 8));
+    }
+
+    #[test]
+    #[should_panic(expected = "works only in a game")]
+    fn outside_a_game_there_are_no_lists() {
+        List::<f32>(0, PhantomData).len();
+    }
+}

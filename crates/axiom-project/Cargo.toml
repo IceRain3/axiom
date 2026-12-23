@@ -17,7 +17,7 @@ desktop-gltf-skin = ["desktop", "axiom-game/gltf-skin", "axiom-animation/gltf-sk
 axiom-core.workspace = true
 axiom-assets.workspace = true
 axiom-scene.workspace = true
-axiom-game.workspace = true
+axiom-game = { workspace = true, features = ["modules"] }
 axiom-audio = { workspace = true, optional = true }
 axiom-input.workspace = true
 axiom-animation.workspace = true
@@ -30,6 +30,7 @@ serde_json.workspace = true
 
 [dev-dependencies]
 axiom-runtime.workspace = true
+wat = "1"
 
 
 
