@@ -932,6 +932,18 @@ impl NavMesh {
         best.map(|(_, node)| node)
     }
 
+    /// `point` on the floor of `node`, or that floor's own place when the
+    /// point is beyond it: too near an edge or a wall to walk there.
+    fn reachable(&self, node: usize, point: Vec3) -> Vec3 {
+        let floor = self.position(node);
+        let away = (point - floor).abs();
+        if away.x.max(away.z) <= self.cell * 0.5 {
+            Vec3::new(point.x, floor.y, point.z)
+        } else {
+            floor
+        }
+    }
+
     /// The floor under `point` connected to the floor at `height`.
     fn floor_at(&self, point: Vec2, height: f32, blocked: &[bool]) -> Option<usize> {
         let (i, j) = self.cell_of(point.x, point.y)?;
@@ -1285,9 +1297,14 @@ struct Agent {
     crossing: Option<(Vec3, Vec3, f32)>,
     repath: bool,
     since_repath: f32,
+    /// Seconds it has been unable to take a step.
+    held_up: f32,
     /// Where the followed object was when last aimed at.
     target_at: Option<Vec3>,
 }
+
+/// Seconds without a step after which an agent gives its path up.
+const HELD_UP: f32 = 1.0;
 
 impl Agent {
     fn restart(&mut self) {
@@ -1300,6 +1317,7 @@ impl Agent {
         self.crossing = None;
         self.repath = false;
         self.since_repath = 0.0;
+        self.held_up = 0.0;
         self.target_at = None;
     }
 }
@@ -1399,6 +1417,7 @@ impl NavRuntime {
                     crossing: None,
                     repath: false,
                     since_repath: 0.0,
+                    held_up: 0.0,
                     target_at: None,
                 })
                 .collect(),
@@ -1700,8 +1719,8 @@ impl NavRuntime {
                 (Some(from), Some(to)) if from != to => Some(LinkEdge {
                     from,
                     to,
-                    start: Vec3::new(start.x, self.mesh.heights[from], start.z),
-                    end: Vec3::new(end.x, self.mesh.heights[to], end.z),
+                    start: self.mesh.reachable(from, start),
+                    end: self.mesh.reachable(to, end),
                     cost: if link.settings.cost_override >= 0.0 {
                         link.settings.cost_override
                     } else {
@@ -1964,6 +1983,8 @@ impl NavRuntime {
                 Vec2::new(0.0, step.z),
             ];
             let mut moved = false;
+            // Kept back by an edge; hardly sliding along it counts as well.
+            let mut held = true;
             for (attempt, delta) in tries.into_iter().enumerate() {
                 if delta.length_squared() < 1e-12 {
                     continue;
@@ -1976,12 +1997,21 @@ impl NavRuntime {
                         agent.velocity = Vec3::new(delta.x, 0.0, delta.y) / dt;
                     }
                     moved = true;
+                    held = attempt > 0 && delta.length() < 0.1 * settings.speed * dt;
                     break;
                 }
             }
             if !moved {
                 agent.velocity = Vec3::ZERO;
                 agent.repath = agent.destination.is_some() && agent.since_repath > 0.25;
+            }
+            agent.held_up = if held { agent.held_up + dt } else { 0.0 };
+            if agent.held_up > HELD_UP {
+                // The way leads where it cannot go: there is none.
+                agent.path.clear();
+                agent.corner = 0;
+                agent.held_up = 0.0;
+                agent.repath = false;
             }
         }
         // Turn towards the motion.
@@ -2262,6 +2292,78 @@ mod tests {
         assert!(closest > 0.7, "{closest}");
         let a = runtime.agent_matrix(1).unwrap().w_axis.truncate();
         assert!(a.x > 3.0, "{a}");
+    }
+
+    /// Two plates with a gap between them; the ends of the link `edge`
+    /// metres from their sides.
+    #[test]
+    fn links_begin_where_agents_can_stand() {
+        let plate = |x: f32| floor(Vec3::new(x, -0.1, 0.0), Vec3::new(3.0, 0.1, 3.0));
+        for edge in [0.0, 0.1, 0.25, 0.4, 0.5, 0.8, 1.4] {
+            for side in [0.0, 2.9] {
+                let mut components = NavComponents::default();
+                components.agents.insert(1, NavMeshAgentSettings::default());
+                let link = OffMeshLinkSettings {
+                    start: Some(6),
+                    end: Some(7),
+                    ..Default::default()
+                };
+                components.links.insert(5, link);
+                let mut runtime = NavRuntime::new(&components, &[plate(-4.0), plate(4.0)]);
+                let world = world_of(BTreeMap::from([
+                    (1, Vec3::new(-5.0, 0.0, 0.0)),
+                    (6, Vec3::new(-1.0 - edge, 0.0, side)),
+                    (7, Vec3::new(1.0 + edge, 0.0, side)),
+                ]));
+                runtime.step(1.0 / 60.0, &world, &|_| true);
+                let to = Vec3::new(5.0, 0.0, 0.0);
+                runtime.set_destination(1, Some(to));
+                let mut crossed = false;
+                for _ in 0..900 {
+                    runtime.step(1.0 / 60.0, &world, &|_| true);
+                    crossed |= runtime.status(1).unwrap().on_link;
+                }
+                let at = runtime.agent_matrix(1).unwrap().w_axis.truncate();
+                let status = runtime.status(1).unwrap();
+                assert!(crossed && at.distance(to) < 0.2, "{edge} {side}: {at}");
+                assert!(!status.has_path, "{edge} {side}: arrived");
+            }
+        }
+    }
+
+    #[test]
+    fn an_agent_that_cannot_get_there_has_no_path() {
+        let plate = |x: f32| floor(Vec3::new(x, -0.1, 0.0), Vec3::new(3.0, 0.1, 3.0));
+        let mut components = NavComponents::default();
+        components.agents.insert(1, NavMeshAgentSettings::default());
+        let mut runtime = NavRuntime::new(&components, &[plate(-4.0), plate(4.0)]);
+        let world = world_of(BTreeMap::from([(1, Vec3::new(-5.0, 0.0, 0.0))]));
+        runtime.step(1.0 / 60.0, &world, &|_| true);
+        runtime.set_destination(1, Some(Vec3::new(5.0, 0.0, 0.0)));
+        runtime.step(1.0 / 60.0, &world, &|_| true);
+        assert!(runtime.status(1).unwrap().has_path, "as near as it gets");
+        for _ in 0..300 {
+            runtime.step(1.0 / 60.0, &world, &|_| true);
+        }
+        assert!(!runtime.status(1).unwrap().has_path);
+        // A way that leads over the edge is given up as well.
+        let agent = &mut runtime.agents[0];
+        agent.path = vec![
+            PathPoint {
+                position: agent.position,
+                link: None,
+            },
+            PathPoint {
+                position: Vec3::ZERO,
+                link: None,
+            },
+        ];
+        agent.corner = 1;
+        agent.destination = None;
+        for _ in 0..200 {
+            runtime.step(1.0 / 60.0, &world, &|_| true);
+        }
+        assert!(!runtime.status(1).unwrap().has_path);
     }
 
     #[test]
