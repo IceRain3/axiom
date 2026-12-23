@@ -684,24 +684,55 @@ pub fn apply(
         return;
     }
     let index: HashMap<u32, usize> = ids.iter().enumerate().map(|(i, id)| (*id, i)).collect();
-    // Parents before children, by index at the same depth.
-    let mut depths = vec![usize::MAX; ids.len()];
+    let known = |id: u32| index.get(&id).copied();
+    apply_among(components, ids, parents, locals, follows, &known, worlds);
+}
+
+/// [`apply`] for a caller that knows where every object is (`index`).
+pub fn apply_among(
+    components: &ConstraintComponents,
+    ids: &[u32],
+    parents: &[Option<usize>],
+    locals: &dyn Fn(usize) -> Mat4,
+    follows: &dyn Fn(usize) -> bool,
+    index: &dyn Fn(u32) -> Option<usize>,
+    worlds: &mut [Mat4],
+) {
+    // Only constrained objects and what is under them can move.
+    const UNKNOWN: u8 = 0;
+    const STAYS: u8 = 1;
+    const MOVES: u8 = 2;
+    let mut state = vec![UNKNOWN; ids.len()];
+    let mut constrained = false;
+    let mut owners = components.objects();
+    owners.extend(components.more.keys().copied());
+    for at in owners.into_iter().filter_map(index) {
+        state[at] = MOVES;
+        constrained = true;
+    }
+    if !constrained {
+        return;
+    }
     let mut chain = Vec::new();
     for start in 0..ids.len() {
         let mut at = Some(start);
-        while let Some(here) = at.filter(|&at| depths[at] == usize::MAX && chain.len() <= ids.len())
-        {
+        while let Some(here) = at.filter(|&at| state[at] == UNKNOWN && chain.len() <= ids.len()) {
             chain.push(here);
             at = parents[here];
         }
-        let mut depth = at.map_or(0, |known| depths[known].saturating_add(1));
-        while let Some(here) = chain.pop() {
-            depths[here] = depth;
-            depth += 1;
-        }
+        let found = at.map_or(STAYS, |known| state[known].max(STAYS));
+        chain.drain(..).for_each(|here| state[here] = found);
     }
-    let mut order: Vec<usize> = (0..ids.len()).collect();
-    order.sort_by_key(|&at| depths[at]);
+    let depth = |at: usize| {
+        let (mut depth, mut current) = (0, at);
+        while let Some(parent) = parents[current].filter(|_| depth <= ids.len()) {
+            (depth, current) = (depth + 1, parent);
+        }
+        depth
+    };
+    // Parents before children, by index at the same depth.
+    let mut order: Vec<usize> = (0..ids.len()).filter(|&at| state[at] == MOVES).collect();
+    order.sort_by_cached_key(|&at| depth(at));
     let mut dirty = vec![false; ids.len()];
     for at in order {
         if let Some(parent) = parents[at] {
@@ -713,7 +744,7 @@ pub fn apply(
         for (kind, settings) in components.of(ids[at]) {
             let solved = {
                 let snapshot: &[Mat4] = worlds;
-                let world = |id: u32| index.get(&id).map(|&slot| snapshot[slot]);
+                let world = |id: u32| index(id).map(|slot| snapshot[slot]);
                 solve(kind, settings, snapshot[at], &world)
             };
             if let Some(matrix) = solved {

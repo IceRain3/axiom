@@ -261,7 +261,7 @@ impl Script {
                 match *action {
                     Action::Remove { node } => {
                         let entity = entities[&node];
-                        if world.get(entity).is_ok() {
+                        if world.contains(entity) {
                             world.despawn(entity)?;
                         }
                     }

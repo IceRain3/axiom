@@ -4271,6 +4271,83 @@ mod tests {
         bytes
     }
 
+    /// An interface that stays as it is is drawn from what was painted, and
+    /// painted again for every kind of change.
+    #[test]
+    fn a_canvas_is_painted_again_only_when_it_changes() {
+        use axiom_game::ui::{layout, UiComponentKind, UiComponents, UiNode};
+        use axiom_game::ui_canvas::{CanvasPainter, CanvasScene};
+        let Ok(context) = pollster::block_on(GpuContext::headless()) else {
+            eprintln!("no GPU adapter; skipped");
+            return;
+        };
+        let mut renderer = pollster::block_on(Renderer3d::offscreen(
+            &context,
+            wgpu::TextureFormat::Rgba8Unorm,
+        ))
+        .unwrap();
+        let mut components = UiComponents::default();
+        for (id, kind) in [
+            (1, UiComponentKind::Canvas),
+            (2, UiComponentKind::RectTransform),
+            (2, UiComponentKind::Text),
+        ] {
+            components.set(id, kind, Some(None)).unwrap();
+        }
+        components.texts.get_mut(&2).unwrap().text = "Score".into();
+        let nodes = [(1, None), (2, Some(1))].map(|(node, parent)| UiNode {
+            node,
+            parent,
+            alive: true,
+        });
+        let mut widgets = axiom_game::ui_widgets::WidgetRuntime::new(&components);
+        let parents = BTreeMap::from([(2, 1)]);
+        let mut kept = CanvasPainter::default();
+        let mut draw = |components: &UiComponents,
+                        widgets: &axiom_game::ui_widgets::WidgetRuntime,
+                        at: Vec3| {
+            let layout = layout(components, &nodes, [400.0, 300.0]);
+            let world = |_| Some(Mat4::from_translation(at));
+            let scene = CanvasScene {
+                components,
+                layout: &layout,
+                widgets,
+                parents: &parents,
+                world: &world,
+            };
+            // The same picture as from a painter that has kept nothing.
+            let mut shot = |painter: &mut CanvasPainter| {
+                renderer.effects_mut().clear();
+                painter.draw(&mut renderer, &scene).unwrap();
+                let frame = renderer.effects_mut();
+                let screen = frame.screen.iter().flat_map(|batch| batch.vertices.clone());
+                let world = frame
+                    .sprites
+                    .iter()
+                    .flat_map(|batch| batch.vertices.clone());
+                (screen.collect::<Vec<_>>(), world.collect::<Vec<_>>())
+            };
+            let (first, again) = (shot(&mut kept), shot(&mut kept));
+            assert_eq!(first, again);
+            let fresh = shot(&mut CanvasPainter::default());
+            assert_eq!(first.0.len(), fresh.0.len());
+            assert_eq!(first.1.len(), fresh.1.len());
+            first
+        };
+        let score = draw(&components, &widgets, Vec3::ZERO);
+        assert_eq!(score.0.len(), 5 * 6);
+        widgets.texts.insert(2, "Score 10".into());
+        assert_eq!(draw(&components, &widgets, Vec3::ZERO).0.len(), 7 * 6);
+        components.texts.get_mut(&2).unwrap().color = [1.0, 0.0, 0.0, 1.0];
+        let red = draw(&components, &widgets, Vec3::ZERO);
+        assert_eq!(red.0[0].color, [1.0, 0.0, 0.0, 1.0]);
+        let canvas = components.canvases.get_mut(&1).unwrap();
+        canvas.render_mode = axiom_game::ui::RenderMode::WorldSpace;
+        let here = draw(&components, &widgets, Vec3::ZERO);
+        let there = draw(&components, &widgets, Vec3::X);
+        assert_eq!(there.1[0].position[0], here.1[0].position[0] + 1.0);
+    }
+
     #[test]
     fn script_lines_go_behind_walls_and_keep_their_width() {
         let Ok(context) = pollster::block_on(GpuContext::headless()) else {

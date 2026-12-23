@@ -1696,8 +1696,15 @@ impl WidgetRuntime {
                 ..node
             })
             .collect();
-        let driven = self.drive(components);
-        crate::ui::layout(&driven, &nodes, screen)
+        // Only these place other objects; else there is nothing to copy.
+        let places = !(components.sliders.is_empty()
+            && components.scrollbars.is_empty()
+            && components.scroll_rects.is_empty());
+        if places {
+            crate::ui::layout(&self.drive(components), &nodes, screen)
+        } else {
+            crate::ui::layout(components, &nodes, screen)
+        }
     }
 
     pub fn value(&self, components: &UiComponents, node: u32) -> Option<WidgetValue> {

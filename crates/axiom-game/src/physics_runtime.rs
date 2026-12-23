@@ -717,7 +717,7 @@ impl PhysicsRuntime {
         self.step_wheels(world, dt, worlds)?;
         // Character controllers.
         for controller in &mut self.controllers {
-            if world.get(controller.entity).is_err() {
+            if !world.contains(controller.entity) {
                 continue;
             }
             let (delta, simple) = moves.remove(&controller.node).unwrap_or_default();
@@ -929,7 +929,8 @@ impl PhysicsRuntime {
         time: f32,
         worlds: &dyn Fn(u32) -> Option<Mat4>,
     ) -> Result<()> {
-        if self.cloths.is_empty() {
+        // Cloths out of the game need no look at the colliders.
+        if !self.cloths.iter().any(|cloth| worlds(cloth.node).is_some()) {
             return Ok(());
         }
         let colliders: Vec<Body3d> = world

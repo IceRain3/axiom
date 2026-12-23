@@ -529,7 +529,7 @@ impl Host {
                     .map(|&child| &stage.objects[child])
                     .filter(|child| child.extra_of.is_none())
                     .filter(|child| {
-                        stage.world.get(child.entity).is_ok() || stage.world.is_parked(child.entity)
+                        stage.world.contains(child.entity) || stage.world.is_parked(child.entity)
                     })
                     .map(|child| id(Some(child.node)))
                     .collect::<Array>(),

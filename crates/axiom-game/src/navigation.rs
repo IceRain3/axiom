@@ -1543,10 +1543,13 @@ impl NavRuntime {
 
     /// The agent's object placement (after the agent started).
     pub fn agent_matrix(&self, node: u32) -> Option<Mat4> {
-        let agent = self
-            .agents
-            .iter()
-            .find(|agent| agent.node == node && agent.started && agent.on_navmesh)?;
+        // Every object is asked about, few are agents. They are in the order
+        // of their ids, like the components they were made from.
+        let slot = self.agents.binary_search_by_key(&node, |agent| agent.node);
+        let agent = &self.agents[slot.ok()?];
+        if !(agent.started && agent.on_navmesh) {
+            return None;
+        }
         Some(Mat4::from_scale_rotation_translation(
             agent.scale,
             Quat::from_rotation_y(agent.yaw),

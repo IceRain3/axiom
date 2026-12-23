@@ -112,6 +112,31 @@ pub struct CanvasPainter {
     /// Images by path: (effect texture, pixel size), None when unreadable.
     images: BTreeMap<String, Option<(u32, [u32; 2])>>,
     root: PathBuf,
+    /// What was drawn last: drawn again as it is while nothing changes.
+    kept: Option<Kept>,
+}
+
+/// A finished drawing and what it was made from.
+struct Kept {
+    components: UiComponents,
+    layout: UiLayout,
+    widgets: WidgetRuntime,
+    parents: BTreeMap<u32, u32>,
+    /// Matrices of the canvases in the world.
+    worlds: Vec<Option<Mat4>>,
+    screen: Vec<ScreenBatch>,
+    sprites: Vec<SpriteBatch>,
+}
+
+impl Kept {
+    fn shows(&self, scene: &CanvasScene, worlds: &[Option<Mat4>]) -> bool {
+        // The ones that change most often first.
+        self.widgets == *scene.widgets
+            && self.worlds == worlds
+            && self.layout == *scene.layout
+            && self.parents == *scene.parents
+            && self.components == *scene.components
+    }
 }
 
 /// What the painter needs of a scene.
@@ -131,6 +156,7 @@ impl CanvasPainter {
         if self.root != root {
             self.root = root.to_path_buf();
             self.images.clear();
+            self.kept = None;
         }
     }
 
@@ -161,6 +187,7 @@ impl CanvasPainter {
 
     /// Forget GPU textures (a new renderer).
     pub fn unload(&mut self, renderer: &mut Renderer3d) {
+        self.kept = None;
         if let Some(handle) = self.atlas_handle.take() {
             let _ = renderer.unload_effect_texture(handle);
         }
@@ -175,8 +202,47 @@ impl CanvasPainter {
     /// Queue the canvases on the renderer (screen layer and sprites).
     pub fn draw(&mut self, renderer: &mut Renderer3d, scene: &CanvasScene) -> Result<()> {
         if scene.layout.canvases.is_empty() {
+            self.kept = None;
             return Ok(());
         }
+        let worlds: Vec<Option<Mat4>> = scene
+            .layout
+            .canvases
+            .iter()
+            .filter(|canvas| canvas.settings.render_mode == RenderMode::WorldSpace)
+            .map(|canvas| (scene.world)(canvas.node))
+            .collect();
+        if !self
+            .kept
+            .as_ref()
+            .is_some_and(|kept| kept.shows(scene, &worlds))
+        {
+            let (screen, sprites) = self.paint_all(renderer, scene)?;
+            self.kept = Some(Kept {
+                components: scene.components.clone(),
+                layout: scene.layout.clone(),
+                widgets: scene.widgets.clone(),
+                parents: scene.parents.clone(),
+                worlds,
+                screen,
+                sprites,
+            });
+        }
+        if let Some(kept) = &self.kept {
+            let frame = renderer.effects_mut();
+            frame.screen.extend(kept.screen.iter().cloned());
+            frame.sprites.extend(kept.sprites.iter().cloned());
+        }
+        Ok(())
+    }
+
+    /// Paint the canvases anew, in batches.
+    fn paint_all(
+        &mut self,
+        renderer: &mut Renderer3d,
+        scene: &CanvasScene,
+    ) -> Result<(Vec<ScreenBatch>, Vec<SpriteBatch>)> {
+        let (mut screen, mut sprites) = (Vec::<ScreenBatch>::new(), Vec::<SpriteBatch>::new());
         let mut painter = Painter::default();
         for attempt in 0..2 {
             painter = Painter::default();
@@ -200,7 +266,6 @@ impl CanvasPainter {
             Some(ATLAS) => atlas_handle,
             other => other,
         };
-        let frame = renderer.effects_mut();
         for triangle in painter.triangles {
             let texture = resolve(triangle.texture);
             match triangle.clip {
@@ -217,11 +282,11 @@ impl CanvasPainter {
                         uv: triangle.uv[i],
                         color: triangle.color,
                     });
-                    match frame.screen.last_mut() {
+                    match screen.last_mut() {
                         Some(last) if last.texture == texture && last.clip == Some(clip) => {
                             last.vertices.extend(vertices)
                         }
-                        _ => frame.screen.push(ScreenBatch {
+                        _ => screen.push(ScreenBatch {
                             texture,
                             clip: Some(clip),
                             vertices: vertices.collect(),
@@ -235,9 +300,9 @@ impl CanvasPainter {
                         color: triangle.color,
                         uv: triangle.uv[i],
                     });
-                    match frame.sprites.last_mut() {
+                    match sprites.last_mut() {
                         Some(last) if last.texture == texture => last.vertices.extend(vertices),
-                        _ => frame.sprites.push(SpriteBatch {
+                        _ => sprites.push(SpriteBatch {
                             texture,
                             blend: EffectBlend::Alpha,
                             vertices: vertices.collect(),
@@ -246,7 +311,7 @@ impl CanvasPainter {
                 }
             }
         }
-        Ok(())
+        Ok((screen, sprites))
     }
 
     fn paint(&mut self, renderer: &mut Renderer3d, scene: &CanvasScene, painter: &mut Painter) {

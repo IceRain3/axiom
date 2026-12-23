@@ -766,6 +766,7 @@ pub struct Dispatch {
 }
 
 /// A scene object as the event system sees it.
+#[derive(Clone, Copy)]
 pub struct EventObject {
     pub node: u32,
     pub parent: Option<u32>,
@@ -773,6 +774,47 @@ pub struct EventObject {
     /// Local box of its mesh, when it has one.
     pub bounds: Option<(Vec3, Vec3)>,
     pub alive: bool,
+}
+
+/// The scene as the Event System looks at it: a few objects of many, so it
+/// asks for each instead of getting a list of all.
+pub trait EventScene {
+    fn parent(&self, node: u32) -> Option<u32>;
+    /// Whether the object is in the game now.
+    fn alive(&self, node: u32) -> bool;
+    /// The object, if there is one.
+    fn object(&self, node: u32) -> Option<EventObject>;
+    /// The object and everything under it that is in the game.
+    fn hierarchy(&self, root: u32) -> Vec<EventObject>;
+}
+
+impl EventScene for [EventObject] {
+    fn parent(&self, node: u32) -> Option<u32> {
+        self.object(node)?.parent
+    }
+
+    fn alive(&self, node: u32) -> bool {
+        self.object(node).is_some_and(|object| object.alive)
+    }
+
+    fn object(&self, node: u32) -> Option<EventObject> {
+        self.iter().find(|object| object.node == node).copied()
+    }
+
+    fn hierarchy(&self, root: u32) -> Vec<EventObject> {
+        let under = |object: &&EventObject| {
+            let mut current = Some(object.node);
+            for _ in 0..=64 {
+                match current {
+                    Some(id) if id == root => return object.alive,
+                    Some(id) => current = self.parent(id),
+                    None => return false,
+                }
+            }
+            false
+        };
+        self.iter().filter(under).copied().collect()
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -929,7 +971,7 @@ impl EventRuntime {
     pub fn step(
         &mut self,
         dt: f32,
-        objects: &[EventObject],
+        scene: &(impl EventScene + ?Sized),
         raycast: impl Fn(Vec3, Vec3, f32, u32) -> Option<(u32, f32)>,
         handles: impl Fn(u32, EventKind) -> bool,
         input: impl Fn(&str) -> Option<(f32, bool)>,
@@ -956,28 +998,19 @@ impl EventRuntime {
             .next()
             .cloned()
             .unwrap_or_default();
-        let parents: BTreeMap<u32, Option<u32>> = objects
-            .iter()
-            .map(|object| (object.node, object.parent))
-            .collect();
-        let alive: BTreeSet<u32> = objects
-            .iter()
-            .filter(|object| object.alive)
-            .map(|object| object.node)
-            .collect();
         // The first object from `node` up its parents that handles `kind`.
         let handler = |node: u32, kind: EventKind| {
             let mut current = Some(node);
             let mut steps = 0;
             while let Some(id) = current {
-                if alive.contains(&id) && handles(id, kind) {
+                if scene.alive(id) && handles(id, kind) {
                     return Some(id);
                 }
                 steps += 1;
                 if steps > 64 {
                     break;
                 }
-                current = parents.get(&id).copied().flatten();
+                current = scene.parent(id);
             }
             None
         };
@@ -991,11 +1024,11 @@ impl EventRuntime {
         // Selection: the first object when the game starts, then requests.
         if !self.started {
             self.started = true;
-            if let Some(first) = system.first_selected.filter(|id| alive.contains(id)) {
+            if let Some(first) = system.first_selected.filter(|id| scene.alive(*id)) {
                 self.select_request = Some(Some(first));
             }
         }
-        if self.selected.is_some_and(|id| !alive.contains(&id)) {
+        if self.selected.is_some_and(|id| !scene.alive(id)) {
             self.selected = None;
         }
         let select = |runtime: &mut Self,
@@ -1019,7 +1052,7 @@ impl EventRuntime {
             }
         };
         if let Some(request) = self.select_request.take() {
-            select(self, request.filter(|id| alive.contains(id)), &mut push);
+            select(self, request.filter(|id| scene.alive(*id)), &mut push);
         }
         // What is under the pointer.
         let position = self.pointer.position;
@@ -1029,7 +1062,7 @@ impl EventRuntime {
         let moved = delta != [0.0; 2];
         self.last_position = Some(position);
         let hit = if self.pointer.inside {
-            self.raycast(objects, &raycast)
+            self.raycast(scene, &raycast)
         } else {
             None
         };
@@ -1050,16 +1083,13 @@ impl EventRuntime {
                     break;
                 }
                 chain.push(id);
-                current = parents.get(&id).copied().flatten();
+                current = scene.parent(id);
             }
             chain
         };
         let hovered = chain(hit.map(|hit| hit.node));
         for &old in &self.hovered {
-            if !hovered.contains(&old)
-                && alive.contains(&old)
-                && handles(old, EventKind::PointerExit)
-            {
+            if !hovered.contains(&old) && scene.alive(old) && handles(old, EventKind::PointerExit) {
                 push(Some(old), base(EventKind::PointerExit));
             }
         }
@@ -1122,8 +1152,7 @@ impl EventRuntime {
             }
             if std::mem::take(&mut self.ups[button]) {
                 if let Some(press) = self.presses[button].take() {
-                    if alive.contains(&press.target) && handles(press.target, EventKind::PointerUp)
-                    {
+                    if scene.alive(press.target) && handles(press.target, EventKind::PointerUp) {
                         push(Some(press.target), with_button(EventKind::PointerUp));
                     }
                     let over = hit.and_then(|hit| handler(hit.node, EventKind::PointerClick));
@@ -1149,7 +1178,7 @@ impl EventRuntime {
                                 },
                             );
                         }
-                        if alive.contains(&dragged) && handles(dragged, EventKind::EndDrag) {
+                        if scene.alive(dragged) && handles(dragged, EventKind::EndDrag) {
                             push(Some(dragged), with_button(EventKind::EndDrag));
                         }
                     }
@@ -1239,10 +1268,20 @@ impl EventRuntime {
         out
     }
 
+    /// The Event Triggers, for a caller that asks about them during a step;
+    /// [`Self::put_triggers`] gives them back.
+    pub(crate) fn take_triggers(&mut self) -> BTreeMap<u32, EventTriggerSettings> {
+        std::mem::take(&mut self.components.triggers)
+    }
+
+    pub(crate) fn put_triggers(&mut self, triggers: BTreeMap<u32, EventTriggerSettings>) {
+        self.components.triggers = triggers;
+    }
+
     /// The nearest hit of every raycaster under the pointer.
     fn raycast(
         &self,
-        objects: &[EventObject],
+        scene: &(impl EventScene + ?Sized),
         raycast: &impl Fn(Vec3, Vec3, f32, u32) -> Option<(u32, f32)>,
     ) -> Option<Hit> {
         let [width, height] = self.pointer.size;
@@ -1260,11 +1299,7 @@ impl EventRuntime {
                 best = Some(hit);
             }
         };
-        let world = |node: u32| {
-            objects
-                .iter()
-                .find(|object| object.node == node && object.alive)
-        };
+        let world = |node: u32| scene.object(node).filter(|object| object.alive);
         for (&node, settings) in &self.components.physics_raycasters {
             let (Some(object), Some(&fov)) = (world(node), self.cameras.get(&node)) else {
                 continue;
@@ -1289,34 +1324,13 @@ impl EventRuntime {
             let right = forward.cross(Vec3::Y).normalize_or_zero();
             let up = right.cross(forward);
             let direction = ray_direction(forward, up, camera.fov_degrees, aspect, ndc);
-            let children = |root: u32| {
-                // Objects of `root`'s hierarchy.
-                objects.iter().filter(move |object| {
-                    let mut current = Some(object.node);
-                    let mut steps = 0;
-                    while let Some(id) = current {
-                        if id == root {
-                            return true;
-                        }
-                        steps += 1;
-                        if steps > 64 {
-                            return false;
-                        }
-                        current = objects
-                            .iter()
-                            .find(|other| other.node == id)
-                            .and_then(|other| other.parent);
-                    }
-                    false
-                })
-            };
             for (&root, settings) in &self.components.graphic_raycasters {
                 // A Canvas's raycaster hits its UI rectangles (set_ui_hit).
                 if self.ui_canvases.contains(&root) {
                     continue;
                 }
                 let mut nearest: Option<Hit> = None;
-                for object in children(root).filter(|object| object.alive) {
+                for object in scene.hierarchy(root) {
                     let Some((min, max)) = object.bounds else {
                         continue;
                     };
@@ -1349,10 +1363,7 @@ impl EventRuntime {
             }
         }
         if let Some((node, distance)) = self.ui_hit {
-            if objects
-                .iter()
-                .any(|object| object.node == node && object.alive)
-            {
+            if scene.alive(node) {
                 let point = self.pointer.camera.map_or(Vec3::ZERO, |camera| {
                     let eye = Vec3::from_array(camera.eye);
                     let forward = (Vec3::from_array(camera.target) - eye).normalize_or_zero();
@@ -1606,7 +1617,7 @@ mod tests {
         let input = |_: &str| None;
         let step = |runtime: &mut EventRuntime, pointer: PointerInput| {
             runtime.set_pointer(pointer);
-            runtime.step(0.02, &objects, none, handles, input)
+            runtime.step(0.02, &objects[..], none, handles, input)
         };
         // Hover the centre box.
         let events = step(&mut runtime, pointer(50.0, false));
@@ -1691,7 +1702,7 @@ mod tests {
         // A collider 1 m in front of the box hides it.
         let wall = |_: Vec3, _: Vec3, _: f32, _: u32| Some((9, 8.0));
         runtime.set_pointer(pointer(50.0, false));
-        let events = runtime.step(0.02, &objects, wall, handles, |_| None);
+        let events = runtime.step(0.02, &objects[..], wall, handles, |_| None);
         assert_eq!(runtime.hovered(), None);
         assert_eq!(
             kinds(&events),
@@ -1702,7 +1713,7 @@ mod tests {
         let held = |name: &str| (name == "move_x").then_some((1.0, false));
         let mut moves = 0;
         for _ in 0..50 {
-            let events = runtime.step(0.02, &objects, |_, _, _, _| None, handles, held);
+            let events = runtime.step(0.02, &objects[..], |_, _, _, _| None, handles, held);
             moves += events
                 .iter()
                 .filter(|event| {
@@ -1713,7 +1724,7 @@ mod tests {
         // One second: the first move, the 0.5 s delay, then 10 per second.
         assert!((5..=7).contains(&moves), "{moves}");
         let submit = |name: &str| (name == "jump").then_some((1.0, true));
-        let events = runtime.step(0.02, &objects, |_, _, _, _| None, handles, submit);
+        let events = runtime.step(0.02, &objects[..], |_, _, _, _| None, handles, submit);
         assert!(kinds(&events).contains(&(3, EventKind::Submit)));
     }
 

@@ -60,6 +60,27 @@ impl Batch {
 }
 
 /// The render batch of an object whose material shows a video.
+/// Which batch draws an object: its own copy of the mesh (skinned, cloth,
+/// video) or that of its asset and material. Also whether it is skinned.
+fn batch_key(
+    skins: &[(String, crate::skinning::SkinnedMesh)],
+    batches: &BTreeMap<String, Batch>,
+    surfaces: &axiom_assets::surfaces::MaterialLibrary,
+    node: u32,
+    asset: Option<&str>,
+) -> (Option<String>, String, bool) {
+    let skinned = skins.iter().find(|(_, mesh)| mesh.node == node);
+    let own = [format!("#cloth/{node}"), video_key(node)];
+    let key = match skinned {
+        Some((key, _)) => key.clone(),
+        None => own
+            .into_iter()
+            .find(|key| batches.contains_key(key.as_str()))
+            .unwrap_or_else(|| surfaces.key(asset.unwrap_or(""), node).into_owned()),
+    };
+    (asset.map(str::to_owned), key, skinned.is_some())
+}
+
 fn video_key(node: u32) -> String {
     format!("#video/{node}")
 }
@@ -374,6 +395,8 @@ pub struct DesktopGame {
     settings: DesktopSettings,
     presentation: Presentation,
     batches: BTreeMap<String, Batch>,
+    /// The batch each object was drawn with, for the asset it had then.
+    batch_keys: std::collections::HashMap<u32, (Option<String>, String, bool)>,
     /// Skinned objects: batch key and deformation; the game tick they
     /// were last deformed at.
     skins: Vec<(String, crate::skinning::SkinnedMesh)>,
@@ -498,6 +521,7 @@ impl DesktopGame {
             settings,
             presentation: Presentation::default(),
             batches,
+            batch_keys: Default::default(),
             skins,
             skin_stamp: None,
             cloth_stamps: BTreeMap::new(),
@@ -1144,34 +1168,34 @@ impl DesktopGame {
             {
                 continue;
             }
-            let cloth_key = format!("#cloth/{}", object.node);
-            let video = video_key(object.node);
-            let skinned = self
-                .skins
-                .iter()
-                .find(|(_, mesh)| mesh.node == object.node)
-                .map(|(key, _)| key.clone());
+            // Found once per object, not every frame.
+            let known = self
+                .batch_keys
+                .get(&object.node)
+                .is_some_and(|(asset, ..)| asset.as_deref() == object.asset);
+            if !known {
+                let found = batch_key(
+                    &self.skins,
+                    &self.batches,
+                    &self.settings.surfaces,
+                    object.node,
+                    object.asset,
+                );
+                self.batch_keys.insert(object.node, found);
+            }
+            let (_, key, skinned) = &self.batch_keys[&object.node];
             // Mesh Renderer / Skinned Mesh Renderer: drawn, shadows.
             let draw = if object.asset.is_some() && object.node != 0 {
-                self.settings.meshes.draw(object.node, skinned.is_some())
+                self.settings.meshes.draw(object.node, *skinned)
             } else {
                 Some(crate::meshes::RendererDraw::DEFAULT)
             };
             let Some(draw) = draw else {
                 continue;
             };
-            let key = match skinned {
-                Some(key) => std::borrow::Cow::Owned(key),
-                None if self.batches.contains_key(&cloth_key) => std::borrow::Cow::Owned(cloth_key),
-                None if self.batches.contains_key(&video) => std::borrow::Cow::Owned(video),
-                None => self
-                    .settings
-                    .surfaces
-                    .key(object.asset.unwrap_or(""), object.node),
-            };
             let batch = self
                 .batches
-                .get_mut(key.as_ref())
+                .get_mut(key)
                 .ok_or_else(|| Error("missing render batch".into()))?;
             let mut tint = object.tint;
             for (value, material) in tint.iter_mut().zip(batch.settings.tint) {
@@ -1799,6 +1823,14 @@ mod tests {
         let (batches, skins) = DesktopGame::prepare(&root, &runtime, &settings).unwrap();
         assert_eq!(skins.len(), 3);
         assert_eq!(batches["#skin/12"].settings.tint, [1.0, 0.0, 0.0, 1.0]);
+        // Skinned objects draw their own copy, the others what they share.
+        let key = |node: u32, asset: Option<&str>| {
+            let (_, key, skinned) = batch_key(&skins, &batches, &settings.surfaces, node, asset);
+            (key, skinned)
+        };
+        assert_eq!(key(12, Some("any")), ("#skin/12".into(), true));
+        assert_eq!(key(99, Some("any")), ("any".into(), false));
+        assert_eq!(key(99, None), (String::new(), false));
         assert_eq!(batches["#skin/22"].settings, blue.settings());
         assert_eq!(batches["#skin/32"].settings, blue.settings());
         runtime.shutdown().unwrap();

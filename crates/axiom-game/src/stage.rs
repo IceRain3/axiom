@@ -345,7 +345,7 @@ impl constraints::Placement for Stage {
 
 impl Stage {
     pub fn alive(&self, index: usize) -> bool {
-        self.world.get(self.objects[index].entity).is_ok()
+        self.world.contains(self.objects[index].entity)
     }
 
     /// The index of a live object.
@@ -917,6 +917,9 @@ impl Stage {
         let mut worlds: Vec<Option<Mat4>> = vec![None; self.objects.len()];
         let mut chain = Vec::new();
         for start in 0..self.objects.len() {
+            if worlds[start].is_some() {
+                continue;
+            }
             chain.clear();
             let mut current = Some(start);
             while let Some(index) = current {
@@ -954,7 +957,16 @@ impl Stage {
                 self.driven_matrix(at, bodies.get(self.objects[at].entity))
                     .is_none()
             };
-            constraints::apply(components, &ids, &parents, &locals, &follows, &mut worlds);
+            let index = |id: u32| self.index.get(&id).copied();
+            constraints::apply_among(
+                components,
+                &ids,
+                &parents,
+                &locals,
+                &follows,
+                &index,
+                &mut worlds,
+            );
         }
         worlds
     }

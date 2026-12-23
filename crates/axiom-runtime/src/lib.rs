@@ -72,6 +72,11 @@ impl World {
         Ok(&self.entities[index])
     }
 
+    /// Whether the entity is in the world (parked ones are not).
+    pub fn contains(&self, id: u32) -> bool {
+        self.indices.contains_key(&id)
+    }
+
     fn index(&self, id: u32) -> Result<usize> {
         self.indices
             .get(&id)

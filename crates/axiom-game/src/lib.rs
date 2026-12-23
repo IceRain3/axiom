@@ -791,6 +791,55 @@ pub struct Game {
     event_particles: std::sync::Mutex<Vec<behaviors::ParticleRequest>>,
 }
 
+/// The running scene for the Event System.
+struct StageEvents<'a> {
+    stage: &'a Stage,
+    bounds: &'a BTreeMap<String, (Vec3, Vec3)>,
+}
+
+impl StageEvents<'_> {
+    fn at(&self, index: usize) -> events::EventObject {
+        let object = &self.stage.objects[index];
+        events::EventObject {
+            node: object.node,
+            parent: object.parent.map(|parent| self.stage.objects[parent].node),
+            matrix: self.stage.world_of(index),
+            bounds: object
+                .asset
+                .as_ref()
+                .and_then(|path| self.bounds.get(path).copied()),
+            alive: self.stage.alive(index),
+        }
+    }
+}
+
+impl events::EventScene for StageEvents<'_> {
+    fn parent(&self, node: u32) -> Option<u32> {
+        let index = *self.stage.index.get(&node)?;
+        let parent = self.stage.objects[index].parent?;
+        Some(self.stage.objects[parent].node)
+    }
+
+    fn alive(&self, node: u32) -> bool {
+        let index = self.stage.index.get(&node);
+        index.is_some_and(|&index| self.stage.alive(index))
+    }
+
+    fn object(&self, node: u32) -> Option<events::EventObject> {
+        self.stage.index.get(&node).map(|&index| self.at(index))
+    }
+
+    fn hierarchy(&self, root: u32) -> Vec<events::EventObject> {
+        let Some(&root) = self.stage.index.get(&root) else {
+            return Vec::new();
+        };
+        let mut found = self.stage.subtree(root);
+        found.sort_unstable();
+        found.retain(|&index| self.stage.alive(index));
+        found.into_iter().map(|index| self.at(index)).collect()
+    }
+}
+
 impl Game {
     pub fn new(scene: &Scene, rules: &Rules) -> Result<Self> {
         Self::with_setup(scene, rules, |_| Ok(()))
@@ -1395,7 +1444,7 @@ impl Game {
         self.stage
             .objects
             .iter()
-            .filter(|object| object.pickup && self.stage.world.get(object.entity).is_err())
+            .filter(|object| object.pickup && !self.stage.world.contains(object.entity))
             .count()
     }
 
@@ -1580,7 +1629,7 @@ impl Game {
                 stage.animators.advance_where(dt as f32, |node| {
                     index
                         .get(&node)
-                        .is_some_and(|&at| world.get(objects[at].entity).is_ok())
+                        .is_some_and(|&at| world.contains(objects[at].entity))
                 });
                 stage.refresh_animated();
             }
@@ -1646,7 +1695,7 @@ impl Game {
                     .and_then(|pose| pose.matrix_at(index))
                     .unwrap_or(object.matrix);
                 if object.pickup
-                    && self.stage.world.get(object.entity).is_ok()
+                    && self.stage.world.contains(object.entity)
                     && player.distance_squared(matrix.w_axis.truncate()) <= 1.0
                 {
                     self.stage.world.despawn(object.entity)?;
@@ -1697,7 +1746,7 @@ impl Game {
         media.step(self.stage.dt, &|node| {
             index
                 .get(&node)
-                .is_some_and(|&at| world.get(objects[at].entity).is_ok())
+                .is_some_and(|&at| world.contains(objects[at].entity))
         });
         let mut posed = false;
         for (node, clip, time) in media.poses() {
@@ -1840,12 +1889,7 @@ impl Game {
             return Ok(None);
         };
         for (node, pose) in physics.wheel_poses() {
-            if let Some(slot) = self
-                .stage
-                .objects
-                .iter()
-                .position(|object| object.node == node)
-            {
+            if let Some(&slot) = self.stage.index.get(&node) {
                 self.stage.posed[slot] = Some(pose);
             }
         }
@@ -1886,12 +1930,9 @@ impl Game {
             self.stage.alive(slot).then(|| worlds[slot])
         };
         let alive = |node: u32| {
-            index.get(&node).is_some_and(|&slot| {
-                self.stage
-                    .world
-                    .get(self.stage.objects[slot].entity)
-                    .is_ok()
-            })
+            index
+                .get(&node)
+                .is_some_and(|&slot| self.stage.world.contains(self.stage.objects[slot].entity))
         };
         navigation.step(self.stage.dt, &world_of, &alive);
         for slot in 0..self.stage.objects.len() {
@@ -1913,15 +1954,30 @@ impl Game {
         let Some(components) = &self.stage.ui else {
             return;
         };
-        let nodes: Vec<ui::UiNode> = self
-            .stage
-            .objects
-            .iter()
-            .filter(|object| object.extra_of.is_none())
-            .map(|object| ui::UiNode {
+        // Canvases, what is under them, and their parents: in the order of
+        // the scene.
+        let mut involved = BTreeSet::new();
+        for canvas in components.canvases.keys() {
+            let Some(&index) = self.stage.index.get(canvas) else {
+                continue;
+            };
+            if !self.stage.alive(index) || !involved.insert(index) {
+                continue;
+            }
+            involved.extend(self.stage.subtree(index));
+            let mut parent = self.stage.objects[index].parent;
+            while let Some(at) = parent.filter(|at| involved.insert(*at)) {
+                parent = self.stage.objects[at].parent;
+            }
+        }
+        let nodes: Vec<ui::UiNode> = involved
+            .into_iter()
+            .map(|index| (index, &self.stage.objects[index]))
+            .filter(|(index, object)| object.extra_of.is_none() && self.stage.alive(*index))
+            .map(|(_, object)| ui::UiNode {
                 node: object.node,
                 parent: object.parent.map(|parent| self.stage.objects[parent].node),
-                alive: self.stage.world.get(object.entity).is_ok(),
+                alive: true,
             })
             .collect();
         // Scroll Rects spring back and coast on the last layout.
@@ -2054,41 +2110,16 @@ impl Game {
         &mut self,
         input: Option<&axiom_input::InputState>,
     ) -> Result<Vec<behaviors::ScriptCall>> {
-        use events::{EventObject, TriggerAction};
+        use events::TriggerAction;
         let Some(mut runtime) = self.events.take() else {
             return Ok(Vec::new());
         };
-        let worlds = self.stage.matrices();
-        let index: BTreeMap<usize, u32> = self
-            .stage
-            .objects
-            .iter()
-            .enumerate()
-            .map(|(index, object)| (index, object.node))
-            .collect();
-        let objects: Vec<EventObject> = self
-            .stage
-            .objects
-            .iter()
-            .zip(worlds.iter())
-            .map(|(object, matrix)| EventObject {
-                node: object.node,
-                parent: object.parent.and_then(|parent| index.get(&parent).copied()),
-                matrix: *matrix,
-                bounds: object
-                    .asset
-                    .as_ref()
-                    .and_then(|path| self.event_bounds.get(path).copied()),
-                alive: self.stage.world.get(object.entity).is_ok(),
-            })
-            .collect();
-        let node_of: BTreeMap<u32, u32> = self
-            .stage
-            .objects
-            .iter()
-            .map(|object| (object.entity, object.extra_of.unwrap_or(object.node)))
-            .collect();
+        let scene = StageEvents {
+            stage: &self.stage,
+            bounds: &self.event_bounds,
+        };
         let world = &self.stage.world;
+        let (objects, by_entity) = (&self.stage.objects, &self.stage.by_entity);
         let raycast = |origin: Vec3, direction: Vec3, distance: f32, layers: u32| {
             let hit = axiom_physics::queries::raycast(
                 world,
@@ -2106,10 +2137,12 @@ impl Game {
             )
             .ok()
             .flatten()?;
-            Some((*node_of.get(&hit.id)?, hit.distance as f32))
+            let object = &objects[*by_entity.get(&hit.id)?];
+            Some((object.extra_of.unwrap_or(object.node), hit.distance as f32))
         };
         let behaviors = self.behaviors.as_ref();
-        let triggers = runtime.components().triggers.clone();
+        // Put back when the step is over.
+        let triggers = runtime.take_triggers();
         let ui_components = self.stage.ui.as_ref();
         let handles = |node: u32, kind: events::EventKind| {
             behaviors.is_some_and(|behaviors| behaviors.has_handler(node, kind.hook()))
@@ -2130,17 +2163,6 @@ impl Game {
                 .filter(|id| components.canvases.contains_key(id))
                 .collect();
             let pointer = *runtime.pointer();
-            let parents: BTreeMap<u32, Option<u32>> = self
-                .stage
-                .objects
-                .iter()
-                .map(|object| {
-                    (
-                        object.node,
-                        object.parent.map(|parent| self.stage.objects[parent].node),
-                    )
-                })
-                .collect();
             let pointer_kinds = [
                 events::EventKind::PointerEnter,
                 events::EventKind::PointerDown,
@@ -2160,7 +2182,7 @@ impl Game {
                     if steps > 64 {
                         break;
                     }
-                    current = parents.get(&id).copied().flatten();
+                    current = events::EventScene::parent(&scene, id);
                 }
                 false
             };
@@ -2178,13 +2200,8 @@ impl Game {
                 if hit.is_none() {
                     if let Some((origin, direction)) = runtime.pointer_ray() {
                         for &canvas in &canvases {
-                            let Some(world) = self
-                                .stage
-                                .objects
-                                .iter()
-                                .position(|object| object.node == canvas)
-                                .map(|index| worlds[index])
-                            else {
+                            let index = self.stage.index.get(&canvas);
+                            let Some(world) = index.map(|&at| self.stage.world_of(at)) else {
                                 continue;
                             };
                             if let Some(found) = self
@@ -2221,7 +2238,11 @@ impl Game {
                 );
             }
         }
-        let dispatches = runtime.step(FIXED_DT as f32, &objects, raycast, handles, actions);
+        let scene = StageEvents {
+            stage: &self.stage,
+            bounds: &self.event_bounds,
+        };
+        let dispatches = runtime.step(FIXED_DT as f32, &scene, raycast, handles, actions);
         let mut calls = Vec::new();
         if let Some(components) = &self.stage.ui {
             for dispatch in &dispatches {
@@ -2330,6 +2351,7 @@ impl Game {
                 }
             }
         }
+        runtime.put_triggers(triggers);
         self.events = Some(runtime);
         if animated {
             self.stage.refresh_animated();
@@ -2415,7 +2437,7 @@ impl Game {
             .enumerate()
             .filter_map(move |(index, (object, matrix))| {
                 let look = self.stage.looks.get(&object.node);
-                if self.stage.world.get(object.entity).is_err()
+                if !self.stage.world.contains(object.entity)
                     || look.is_some_and(|look| look.hidden)
                     || hidden.contains(&index)
                     || object.extra_of.is_some()

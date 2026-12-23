@@ -10,6 +10,7 @@ use axiom_game::physics::{ClothSettings, PhysicsComponents};
 use axiom_game::*;
 use axiom_physics::ColliderShape;
 use axiom_scene::{Document, Node, Scene, Transform};
+use glam::Vec3;
 use std::collections::BTreeMap;
 use std::time::Instant;
 
@@ -201,6 +202,186 @@ fn a_tick_of_a_big_scene() {
             "{name:>10}: {:6.2} ms, then {:6.2} ms; sum {sum:.4}",
             median(moving),
             median(resting)
+        );
+    }
+}
+
+/// 25 rooms of 40 objects, all but one switched off, with bodies, scripts,
+/// texts, events, an interface, constraints, agents and particles in them.
+fn rooms(events: bool, constrained: bool, ui: bool) -> Game {
+    use axiom_game::effects::{EffectComponents, EffectKind};
+    use axiom_game::events::{EventComponentKind, EventComponents};
+    use axiom_game::ui::{UiComponentKind, UiComponents};
+    let mut nodes = Vec::new();
+    let mut inactive = std::collections::BTreeSet::new();
+    let mut bodies = Vec::new();
+    let mut scripts = Vec::new();
+    let mut constraints = ConstraintComponents::default();
+    let mut effects = EffectComponents::default();
+    let mut pointed = EventComponents::default();
+    let mut canvas = UiComponents::default();
+    let mut agents = axiom_game::navigation::NavComponents::default();
+    let mut physics = PhysicsComponents::default();
+    let mut meshes = BTreeMap::new();
+    let mut id = 0;
+    let mut add = |name: String, parent: Option<u32>, at: [f32; 3]| {
+        id += 1;
+        nodes.push(Node {
+            id,
+            name,
+            parent,
+            transform: Transform {
+                translation: at,
+                ..Transform::default()
+            },
+            asset: None,
+        });
+        id
+    };
+    let system = add("Events".into(), None, [0.0; 3]);
+    let camera = add("Camera".into(), None, [0.0, 2.0, 12.0]);
+    let screen = add("Screen".into(), None, [0.0; 3]);
+    canvas
+        .set(screen, UiComponentKind::Canvas, Some(None))
+        .unwrap();
+    for at in 0..20 {
+        let button = add(format!("Button {at}"), Some(screen), [0.0; 3]);
+        for kind in [
+            UiComponentKind::RectTransform,
+            UiComponentKind::Image,
+            UiComponentKind::Button,
+        ] {
+            canvas.set(button, kind, Some(None)).unwrap();
+        }
+    }
+    for room in 0..25 {
+        let owner = add(format!("Room {room}"), None, [room as f32 * 30.0, 0.0, 0.0]);
+        if room > 0 {
+            inactive.insert(owner);
+        }
+        for item in 0..39u32 {
+            let at = [(item % 8) as f32 * 1.5, 0.5 + (item / 8) as f32 * 1.2, 0.0];
+            let id = add(format!("Item {item}"), Some(owner), at);
+            match item % 13 {
+                0..=3 => bodies.push(BodySpec {
+                    node: id,
+                    half_extents: [0.4; 3],
+                    shape: ColliderShape::Box,
+                    collision: Default::default(),
+                    dynamic: item % 13 == 0,
+                    physics: Default::default(),
+                    collider: Default::default(),
+                }),
+                4 => scripts.push(ScriptSource {
+                    node: id,
+                    path: "Scripts/Load.rhai".into(),
+                    source: SCRIPT.into(),
+                    ..Default::default()
+                }),
+                5 if item == 5 => {
+                    let follow = serde_json::json!({"sources": [{"object": id + 1}]});
+                    let kind = ConstraintKind::Position;
+                    constraints.set(id, kind, Some(Some(follow))).unwrap();
+                }
+                6 => effects.set(id, EffectKind::TextMesh, Some(None)).unwrap(),
+                7 if item == 7 => pointed
+                    .set(id, EventComponentKind::Trigger, Some(None))
+                    .unwrap(),
+                // Walkers, cars, curtains and doors of the other rooms.
+                8 => {
+                    agents.agents.insert(id, Default::default());
+                }
+                9 if item == 9 => {
+                    physics.cloths.insert(id, ClothSettings::default());
+                    meshes.insert(id, sheet());
+                }
+                10 if item == 10 => {
+                    physics.character_controllers.insert(id, Default::default());
+                }
+                11 if item == 11 => {
+                    let clip = serde_json::json!({"duration": 5.0});
+                    let director = effects.set(id, EffectKind::Director, Some(Some(clip)));
+                    director
+                        .or_else(|_| effects.set(id, EffectKind::Director, Some(None)))
+                        .unwrap();
+                }
+                _ => {}
+            }
+        }
+    }
+    let floor = axiom_game::navigation::NavSolid::Box {
+        center: Vec3::new(360.0, -0.5, 0.0),
+        axes: [Vec3::X * 380.0, Vec3::Y * 0.5, Vec3::Z * 5.0],
+    };
+    for (id, kind) in [
+        (system, EventComponentKind::EventSystem),
+        (system, EventComponentKind::InputModule),
+        (camera, EventComponentKind::PhysicsRaycaster),
+        (screen, EventComponentKind::GraphicRaycaster),
+    ] {
+        pointed.set(id, kind, Some(None)).unwrap();
+    }
+    let scene = Scene::new(Document { version: 1, nodes }).unwrap();
+    Game::with_setup(&scene, &Rules::physics_only(bodies), |setup| {
+        setup.set_behaviors(&scripts)?;
+        setup.set_objects(inactive.clone(), BTreeMap::new())?;
+        setup.set_navigation(agents.clone(), std::slice::from_ref(&floor))?;
+        setup.set_physics(&physics, &meshes, Vec::new())?;
+        setup.set_media(&effects, &BTreeMap::new())?;
+        if constrained {
+            setup.set_constraints(constraints.clone())?;
+        }
+        if events {
+            setup.set_events(
+                pointed.clone(),
+                BTreeMap::from([(camera, 60.0)]),
+                BTreeMap::new(),
+            )?;
+        }
+        if ui {
+            setup.set_ui(canvas.clone())?;
+        }
+        Ok(())
+    })
+    .unwrap()
+}
+
+#[test]
+#[ignore = "a measurement"]
+fn a_tick_of_a_scene_almost_all_switched_off() {
+    for (name, events, constrained, ui) in [
+        ("bodies and scripts", false, false, false),
+        ("and constraints", false, true, false),
+        ("and events", true, false, false),
+        ("and interface", false, false, true),
+        ("everything", true, true, true),
+    ] {
+        let mut game = rooms(events, constrained, ui);
+        let mut ticks = Vec::new();
+        let mut reads = Vec::new();
+        for frame in 0..600 {
+            game.set_pointer(axiom_game::events::PointerInput {
+                position: [400.0 + (frame % 50) as f32, 300.0],
+                size: [800.0, 600.0],
+                inside: true,
+                ..Default::default()
+            });
+            let start = Instant::now();
+            game.step(Input::default()).unwrap();
+            ticks.push(start.elapsed().as_secs_f64() * 1000.0);
+            let start = Instant::now();
+            assert!(game.render_objects().count() < 100);
+            reads.push(start.elapsed().as_secs_f64() * 1000.0);
+        }
+        let median = |part: &mut [f64]| {
+            part.sort_by(f64::total_cmp);
+            part[part.len() / 2]
+        };
+        println!(
+            "{name:>20}: tick {:5.3} ms, reading {:5.3} ms; sum {:.4}",
+            median(&mut ticks[100..]),
+            median(&mut reads[100..]),
+            sum(&game)
         );
     }
 }
