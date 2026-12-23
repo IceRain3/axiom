@@ -48,6 +48,29 @@ pub(crate) fn step_full(
     shapes: &Shapes,
 ) {
     let links = Links::new(parts, bodies.len());
+    // Bodies moved from outside begin the step where they were, so that
+    // what lies on them goes with them, and end it where they were put.
+    let carried: Vec<(usize, [f32; 3], Option<[f32; 4]>)> = bodies
+        .iter()
+        .enumerate()
+        .filter(|(_, body)| {
+            body.inverse_mass == 0.0
+                && (body.velocity != [0.0; 3]
+                    || body
+                        .angular
+                        .is_some_and(|angular| angular.velocity != [0.0; 3]))
+        })
+        .map(|(index, body)| {
+            let turn = body.angular.map(|angular| angular.orientation);
+            (index, body.position, turn)
+        })
+        .collect();
+    for &(index, ..) in &carried {
+        let body = &mut bodies[index];
+        body.position =
+            (Vec3::from_array(body.position) - Vec3::from_array(body.velocity) * dt).to_array();
+        integrate_rotation(body, -dt);
+    }
     let fixed_boxes = if bodies.iter().any(|body| body.ccd) {
         bodies
             .iter()
@@ -122,6 +145,13 @@ pub(crate) fn step_full(
         keep_in_bounds(body);
         if body.shape != ColliderShape::Sphere || jointed.get(index).copied().unwrap_or(false) {
             integrate_rotation(body, dt);
+        }
+    }
+
+    for (index, position, turn) in carried {
+        bodies[index].position = position;
+        if let (Some(angular), Some(turn)) = (&mut bodies[index].angular, turn) {
+            angular.orientation = turn;
         }
     }
 

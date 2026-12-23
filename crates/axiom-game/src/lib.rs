@@ -1622,6 +1622,10 @@ impl Game {
         self.step_navigation()?;
         let worlds = self.stage.carry_static_children()?;
         self.step_physics_before(worlds)?;
+        let stage = &mut self.stage;
+        let characters = &stage.self_driven;
+        self.guard
+            .carry(&mut stage.world, dt as f32, |id| characters.contains(&id))?;
         self.stage.world.step_by(dt)?;
         self.mend_bodies()?;
         let worlds = self.step_physics_after()?;

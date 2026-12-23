@@ -1317,6 +1317,57 @@ fn a_button_tells_the_function_which_button_it_is() {
     assert_eq!(text(&game, 4, "log"), "Right Left ");
 }
 
+/// A box on a plate a script moves by `ctx.position`.
+#[test]
+fn boxes_ride_lifts_and_platforms() {
+    use axiom_physics::ColliderShape::{Box, Sphere};
+    let ride = |speed: Vec3, thick: f32, rotate: bool, shape: ColliderShape, rigid: bool| {
+        let mut plate = body(1, rigid);
+        plate.half_extents = [1.0, thick / 2.0, 1.0];
+        plate.physics.kinematic = rigid;
+        let mut load = body(2, true);
+        load.half_extents = [0.3; 3];
+        load.shape = shape;
+        load.physics.rotate = rotate;
+        let source = format!(
+            "fn update(ctx) {{ if ctx.time >= 1.0 {{ ctx.position += vec3({}, {}, {}) * ctx.dt; }} }}",
+            speed.x, speed.y, speed.z
+        );
+        let mut game = game(
+            &[
+                (1, "Plate", None, [0.0, -thick / 2.0, 0.0]),
+                (2, "Load", None, [0.3, 0.31, 0.0]),
+            ],
+            vec![plate, load],
+            &[script(1, "Lift", &source)],
+        );
+        steps(&mut game, 60 * 4);
+        let above = at(&game, 2) - at(&game, 1) - Vec3::Y * thick / 2.0;
+        let going = Vec3::from_array(game.stage.body(1).unwrap().velocity);
+        (above, going)
+    };
+    for down in [0.05, 0.5, 1.5, 4.0, -0.5, -1.5, -4.0] {
+        for thick in [0.2, 1.0] {
+            for (shape, rotate) in [(Box, true), (Box, false), (Sphere, false)] {
+                for rigid in [true, false] {
+                    let speed = Vec3::new(0.0, -down, 0.0);
+                    let (above, going) = ride(speed, thick, rotate, shape, rigid);
+                    let what = format!("{shape:?} turning {rotate}, {down} m/s down, {thick} m");
+                    assert!((above.y - 0.3).abs() < 0.03, "{what}: {above} above");
+                    assert!((above.x - 0.3).abs() < 0.05, "{what}: {above} beside");
+                    assert!((going - speed).length() < 0.3, "{what}: goes at {going}");
+                }
+            }
+        }
+    }
+    // Sideways, friction takes it along; a jump elsewhere does not.
+    let (above, going) = ride(Vec3::X, 0.2, true, Box, true);
+    assert!((above.x - 0.3).abs() < 0.1, "{above}");
+    assert!((going.x - 1.0).abs() < 0.1, "{going}");
+    let (above, going) = ride(Vec3::X * 90.0, 0.2, true, Box, true);
+    assert!(above.x < -100.0 && going.x.abs() < 0.5, "{above} {going}");
+}
+
 /// Two boxes joined with what the editor sets fall on a floor.
 #[test]
 fn objects_on_every_joint_lie_down() {

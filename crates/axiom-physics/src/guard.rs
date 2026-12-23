@@ -3,6 +3,7 @@
 use crate::{Body3d, BODY_COMPONENT};
 use axiom_core::Result;
 use axiom_runtime::World;
+use glam::{Quat, Vec3};
 
 /// Remembers where every body was last all right.
 #[derive(Debug, Default)]
@@ -12,7 +13,60 @@ pub struct BodyGuard {
     next: Vec<(u32, [f32; 3], Option<[f32; 4]>)>,
 }
 
+/// Farther in one step (m) is a jump to another place, not a movement.
+const JUMP: f32 = 1.0;
+
 impl BodyGuard {
+    /// Before a step: bodies without mass that were moved since the last
+    /// one get the speed that takes, so that what lies on a lift goes down
+    /// with it and what stands on a moving platform rides along. Those of
+    /// `except` push nobody (characters). [`Self::mend`] takes the speeds
+    /// away again: such a body moves only when it is moved.
+    pub fn carry(
+        &mut self,
+        world: &mut World,
+        dt: f32,
+        except: impl Fn(u32) -> bool,
+    ) -> Result<()> {
+        let bodies = world
+            .components_mut()
+            .column_mut::<Body3d>(BODY_COMPONENT)?;
+        // Both are in the order of the component, bodies came and went.
+        let mut poses = self.poses.iter().peekable();
+        for (id, body) in bodies.iter_mut() {
+            let known = match poses.peek() {
+                Some((next, ..)) if *next == id => poses.next(),
+                _ if body.inverse_mass > 0.0 => None,
+                _ => self.poses.iter().find(|(known, ..)| *known == id),
+            };
+            let (Some((_, position, turn)), true) = (known, body.inverse_mass == 0.0) else {
+                continue;
+            };
+            let way = Vec3::from_array(body.position) - Vec3::from_array(*position);
+            let turned = match (body.angular, turn) {
+                (Some(angular), Some(before)) => {
+                    let (now, before) = (
+                        Quat::from_array(angular.orientation),
+                        Quat::from_array(*before),
+                    );
+                    let turn = now * before.conjugate();
+                    (if turn.w < 0.0 { -turn } else { turn }).to_scaled_axis()
+                }
+                _ => Vec3::ZERO,
+            };
+            let still = way.length_squared() < 1e-12 && turned.length_squared() < 1e-12;
+            if still || way.length() > JUMP || turned.length() > JUMP || except(id) {
+                continue;
+            }
+            body.velocity = (way / dt).to_array();
+            if let Some(angular) = &mut body.angular {
+                angular.velocity = (turned / dt).to_array();
+            }
+            body.limit_speed();
+        }
+        Ok(())
+    }
+
     /// Check every body after a step. A broken one goes back to where it was
     /// last all right and stands still there; returns those entities.
     /// Parameters a simulation never changes (mass, size) stay an error.
@@ -23,6 +77,12 @@ impl BodyGuard {
         let mut broken = Vec::new();
         self.next.clear();
         for (id, body) in bodies.iter_mut() {
+            if body.inverse_mass == 0.0 {
+                body.velocity = [0.0; 3];
+                if let Some(angular) = &mut body.angular {
+                    angular.velocity = [0.0; 3];
+                }
+            }
             if body.validate().is_err() {
                 let (position, orientation) = self
                     .poses

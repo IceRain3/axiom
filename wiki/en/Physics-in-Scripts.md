@@ -33,7 +33,7 @@ A body turns only if **Rotation** is on (or `ctx.freeze_rotation = false`).
 
 ## Properties of a body
 
-`ctx.mass`, `ctx.gravity_scale` (0: does not fall), `ctx.damping`, `ctx.friction`, `ctx.bounciness`, `ctx.trigger`, `ctx.angular_velocity`. `ctx.kinematic = true` freezes the body: only the script moves it, yet it pushes others.
+`ctx.mass`, `ctx.gravity_scale` (0: does not fall), `ctx.damping`, `ctx.friction`, `ctx.bounciness`, `ctx.trigger`, `ctx.angular_velocity`. `ctx.kinematic = true` freezes the body: only the script moves it, yet it pushes others. What lies on it rides along: move a lift or a platform with `ctx.position` a little every tick. More than a metre in one tick is a jump to another place and carries nobody.
 
 ## Rays
 
