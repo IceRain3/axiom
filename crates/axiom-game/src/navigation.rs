@@ -979,7 +979,9 @@ impl NavMesh {
     /// Lines along the outer edges of the walkable floors (editor drawing),
     /// at most `limit`.
     pub fn edges(&self, limit: usize) -> Vec<[Vec3; 2]> {
-        let mut out = Vec::new();
+        // Sides of cells by line (along which axis, its place across, the
+        // height) and place along it, all in steps of half a cell.
+        let mut sides: BTreeMap<(bool, usize, u32, usize), [Vec3; 2]> = BTreeMap::new();
         let open = |node: usize| self.walkable[node];
         for node in 0..self.heights.len() {
             if !self.walkable[node] {
@@ -987,18 +989,39 @@ impl NavMesh {
             }
             let center = self.position(node);
             let half = self.cell * 0.5;
+            let cell = self.cells[node] as usize;
+            let (i, j) = (cell % self.size[0], cell / self.size[0]);
             for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
                 if self.neighbour(node, dx, dz, &open).is_some() {
                     continue;
                 }
+                let across = if dx != 0 { i } else { j } + usize::from(dx + dz > 0);
+                let along = if dx != 0 { j } else { i };
                 let (dx, dz) = (dx as f32, dz as f32);
                 let side = Vec3::new(center.x + dx * half, center.y, center.z + dz * half);
-                let along = Vec3::new(-dz * half, 0.0, dx * half);
-                out.push([side - along, side + along]);
-                if out.len() >= limit {
-                    return out;
-                }
+                let reach = Vec3::new(dz.abs() * half, 0.0, dx.abs() * half);
+                sides.insert(
+                    (dx != 0.0, across, center.y.to_bits(), along),
+                    [side - reach, side + reach],
+                );
             }
+        }
+        // Neighbours on one line are one edge.
+        let mut out: Vec<[Vec3; 2]> = Vec::new();
+        let mut last = None;
+        for ((axis, across, height, along), [from, to]) in sides {
+            let next = Some((axis, across, height, along));
+            if last == next {
+                if let Some(edge) = out.last_mut() {
+                    edge[1] = to;
+                }
+            } else {
+                if out.len() >= limit {
+                    break;
+                }
+                out.push([from, to]);
+            }
+            last = Some((axis, across, height, along + 1));
         }
         out
     }
@@ -2107,6 +2130,12 @@ mod tests {
         );
         assert!(gentle.walkable_count() > 0);
         assert!(!mesh.edges(100).is_empty());
+        // A plain floor has four edges, however many cells it has.
+        let plain = floor(Vec3::new(0.0, -0.5, 0.0), Vec3::new(8.0, 0.5, 6.0));
+        let edges = NavMesh::bake(&[plain], BakeSettings::default()).edges(100);
+        assert_eq!(edges.len(), 4, "{edges:?}");
+        let length: f32 = edges.iter().map(|[a, b]| a.distance(*b)).sum();
+        assert!((length - 2.0 * (15.0 + 11.0)).abs() < 1.1, "{length}");
         assert!(NavMesh::bake(&[], BakeSettings::default()).is_empty());
     }
 
