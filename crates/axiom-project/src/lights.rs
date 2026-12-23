@@ -5,6 +5,7 @@
 use crate::Project;
 use axiom_core::{Error, Result};
 use axiom_render::lighting::{LightRig, Lighting, LocalLight, SpotCone, MAX_LOCAL_LIGHTS};
+use axiom_render::shadows::ShadowSettings;
 use axiom_scene::Scene;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -39,8 +40,16 @@ pub struct LightSettings {
     pub range: f32,
     /// Full cone angle of a spot light, 4..178 degrees.
     pub spot_angle: f32,
-    /// Shadows cast by the sun.
+    /// Shadows cast by the sun (point and spot lights cast none).
     pub shadows: bool,
+    /// How far from the camera the sun's shadows reach, 5..1000 metres. The
+    /// nearer, the sharper they are.
+    #[serde(default = "shadow_distance")]
+    pub shadow_distance: f32,
+}
+
+fn shadow_distance() -> f32 {
+    axiom_render::shadows::DEFAULT_SHADOW_DISTANCE
 }
 
 impl LightSettings {
@@ -53,6 +62,7 @@ impl LightSettings {
                 range: 10.0,
                 spot_angle: 30.0,
                 shadows: true,
+                shadow_distance: shadow_distance(),
             },
             LightKind::Point => Self {
                 kind,
@@ -61,6 +71,7 @@ impl LightSettings {
                 range: 10.0,
                 spot_angle: 30.0,
                 shadows: false,
+                shadow_distance: shadow_distance(),
             },
             LightKind::Spot => Self {
                 kind,
@@ -69,6 +80,7 @@ impl LightSettings {
                 range: 15.0,
                 spot_angle: 40.0,
                 shadows: false,
+                shadow_distance: shadow_distance(),
             },
         }
     }
@@ -82,6 +94,7 @@ impl LightSettings {
             || !(0.0..=max).contains(&self.intensity)
             || !(0.1..=1000.0).contains(&self.range)
             || !(4.0..=178.0).contains(&self.spot_angle)
+            || !(5.0..=1000.0).contains(&self.shadow_distance)
         {
             return Err(Error("invalid light settings".into()));
         }
@@ -105,7 +118,7 @@ pub struct Lights {
 pub struct ResolvedLights {
     pub rig: LightRig,
     pub local_enabled: bool,
-    pub shadows: bool,
+    pub shadows: ShadowSettings,
     /// Light objects not drawn (a second sun, local lights past the limit).
     pub ignored: Vec<u32>,
 }
@@ -141,7 +154,7 @@ impl Lights {
                 local: Vec::new(),
             },
             local_enabled: true,
-            shadows: false,
+            shadows: ShadowSettings::default(),
             ignored: Vec::new(),
         };
         let mut sun = false;
@@ -160,7 +173,10 @@ impl Lights {
                         color: light.color,
                         intensity: light.intensity,
                     };
-                    resolved.shadows = light.shadows;
+                    resolved.shadows = ShadowSettings {
+                        enabled: light.shadows,
+                        distance: light.shadow_distance,
+                    };
                 }
                 LightKind::Point | LightKind::Spot
                     if resolved.rig.local.len() < MAX_LOCAL_LIGHTS =>
@@ -207,6 +223,7 @@ impl Project {
                         LightKind::Spot => SceneLightKind::Spot,
                     },
                     shadows: light.shadows,
+                    shadow_distance: light.shadow_distance,
                 })
             })
             .collect()
@@ -219,7 +236,10 @@ impl Project {
             return Ok(ResolvedLights {
                 rig: self.visual.lighting.clone(),
                 local_enabled: self.visual.local_enabled,
-                shadows: self.visual.shadows,
+                shadows: ShadowSettings {
+                    enabled: self.visual.shadows,
+                    ..ShadowSettings::default()
+                },
                 ignored: Vec::new(),
             });
         }
@@ -292,7 +312,7 @@ mod tests {
         let project = project(&[]);
         let resolved = project.resolved_lights().unwrap();
         assert_eq!(resolved.rig, project.visual.lighting);
-        assert_eq!(resolved.shadows, project.visual.shadows);
+        assert_eq!(resolved.shadows.enabled, project.visual.shadows);
     }
 
     #[test]
@@ -308,7 +328,7 @@ mod tests {
         // The sun shines down, so the direction toward it points up.
         let up = resolved.rig.directional.direction;
         assert!(up[1] > 0.99, "{up:?}");
-        assert!(resolved.shadows);
+        assert!(resolved.shadows.enabled);
         assert_eq!(resolved.rig.local.len(), 2);
         assert_eq!(resolved.rig.local[0].position, [2.0, 2.0, 0.0]);
         assert!(resolved.rig.local[0].cone.is_none());
@@ -336,7 +356,7 @@ mod tests {
         let project = project(&[(1, LightKind::Point)]);
         let resolved = project.resolved_lights().unwrap();
         assert_eq!(resolved.rig.directional.intensity, 0.0);
-        assert!(!resolved.shadows);
+        assert!(!resolved.shadows.enabled);
         let mut wrong = project.clone();
         wrong.empty_nodes.clear();
         assert!(wrong.validated_scene().is_err());

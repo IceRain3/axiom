@@ -688,7 +688,10 @@ impl Project {
         let lights = self.resolved_lights().unwrap_or_else(|_| ResolvedLights {
             rig: self.visual.lighting.clone(),
             local_enabled: self.visual.local_enabled,
-            shadows: self.visual.shadows,
+            shadows: ShadowSettings {
+                enabled: self.visual.shadows,
+                ..Default::default()
+            },
             ignored: Vec::new(),
         });
         axiom_game::desktop::DesktopSettings {
@@ -701,10 +704,7 @@ impl Project {
             local_enabled: lights.local_enabled,
             post: self.visual.post,
             environment: self.visual.environment,
-            shadows: ShadowSettings {
-                enabled: lights.shadows,
-                ..Default::default()
-            },
+            shadows: lights.shadows,
             normal_mapping: self.visual.normal_mapping,
             controls: Default::default(),
             window: Default::default(),

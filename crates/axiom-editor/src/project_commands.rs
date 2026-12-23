@@ -2248,7 +2248,7 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
     )?;
     context.command(
         "edit_light",
-        "Edit an object's Light component: settings {kind: directional|point|spot, color [r,g,b] 0..1, intensity (sun 0..32, others 0..128), range 0.1..1000, spot_angle 4..178 (full cone, degrees), shadows (sun)}. The light shines along the object's -Z axis.",
+        "Edit an object's Light component: settings {kind: directional|point|spot, color [r,g,b] 0..1, intensity (sun 0..32, others 0..128), range 0.1..1000, spot_angle 4..178 (full cone, degrees), shadows (sun; point and spot lights cast none), shadow_distance 5..1000 metres from the camera (default 80)}. The light shines along the object's -Z axis.",
         json!({"type":"object","properties":{"id":{"type":"integer"},"settings":{"type":"object"}},"required":["id","settings"],"additionalProperties":false}),
         json!({"type":"null"}),
         |services, input| {

@@ -22,11 +22,11 @@ fn number(value: &Value, key: &str, fallback: f64) -> f64 {
 fn defaults(kind: &str) -> Value {
     match kind {
         "point" => json!({"kind": "point", "color": [1.0, 0.92, 0.8], "intensity": 8.0,
-            "range": 10.0, "spot_angle": 30.0, "shadows": false}),
+            "range": 10.0, "spot_angle": 30.0, "shadows": false, "shadow_distance": 80.0}),
         "spot" => json!({"kind": "spot", "color": [1.0, 0.95, 0.85], "intensity": 16.0,
-            "range": 15.0, "spot_angle": 40.0, "shadows": false}),
+            "range": 15.0, "spot_angle": 40.0, "shadows": false, "shadow_distance": 80.0}),
         _ => json!({"kind": "directional", "color": [1.0, 0.96, 0.88], "intensity": 3.0,
-            "range": 10.0, "spot_angle": 30.0, "shadows": true}),
+            "range": 10.0, "spot_angle": 30.0, "shadows": true, "shadow_distance": 80.0}),
     }
 }
 
@@ -116,6 +116,18 @@ fn section(object: &Value) -> Ui {
                 &action("shadows"),
             )],
         ));
+        if light["shadows"].as_bool().unwrap_or(false) {
+            rows.push(Ui::property(
+                "Дальность теней",
+                [Ui::slider(
+                    "",
+                    number(light, "shadow_distance", 80.0),
+                    5.0,
+                    300.0,
+                    &action("shadow_distance"),
+                )],
+            ));
+        }
     }
     if object.pointer("/light/ignored").and_then(Value::as_bool) == Some(true) {
         rows.push(Ui::hint(if sun {
@@ -125,9 +137,9 @@ fn section(object: &Value) -> Ui {
         }));
     }
     rows.push(Ui::hint(match kind {
-        "point" => "Светит во все стороны; жёлтые круги в сцене — дальность.",
-        "spot" => "Светит конусом вдоль оси −Z объекта; поверните объект (E).",
-        _ => "Светит вдоль оси −Z объекта: поверните объект (E), чтобы сменить время суток.",
+        "point" => "Светит во все стороны; жёлтые круги в сцене — дальность. Теней не отбрасывает: они есть только у направленного света.",
+        "spot" => "Светит конусом вдоль оси −Z объекта; поверните объект (E). Теней не отбрасывает: они есть только у направленного света.",
+        _ => "Светит вдоль оси −Z объекта: поверните объект (E), чтобы сменить время суток. Тени видны вокруг камеры до «Дальности теней» в метрах; чем она меньше, тем они резче.",
     }));
     Ui::component(
         &format!("light/{id}"),
@@ -174,7 +186,9 @@ fn apply(settings: &mut Value, field: &str, value: &Value) -> PluginResult<()> {
                 .collect();
             settings["color"] = json!(channels);
         }
-        "intensity" | "range" | "spot_angle" => settings[field] = json!(as_number()?),
+        "intensity" | "range" | "spot_angle" | "shadow_distance" => {
+            settings[field] = json!(as_number()?)
+        }
         "shadows" => {
             settings["shadows"] = json!(value
                 .as_bool()
@@ -320,6 +334,7 @@ mod tests {
     #[test]
     fn renders_fields_for_each_type() {
         let sun = section(&object("directional")).to_string_lossy();
+        assert!(sun.contains("shadow_distance/7"));
         assert!(sun.contains("shadows/7") && !sun.contains("range/7"));
         let spot = section(&object("spot")).to_string_lossy();
         assert!(spot.contains("range/7") && spot.contains("spot_angle/7"));

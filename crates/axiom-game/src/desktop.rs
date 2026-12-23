@@ -400,7 +400,7 @@ pub struct DesktopGame {
     window: Option<Arc<Window>>,
     renderer: Option<Renderer3d>,
     /// The lights and shadows the renderer has.
-    lit: Option<(LightRig, bool)>,
+    lit: Option<(LightRig, ShadowSettings)>,
     /// The cursor as the window shows it.
     cursor: crate::Cursor,
     /// Starts another scene (`ctx.load_scene`).
@@ -1194,10 +1194,7 @@ impl DesktopGame {
             if self.lit.as_ref() != Some(&lit) {
                 renderer.set_lighting(lit.0.directional)?;
                 renderer.set_local_lights(&lit.0.local)?;
-                renderer.set_shadows(ShadowSettings {
-                    enabled: lit.1,
-                    ..self.settings.shadows
-                })?;
+                renderer.set_shadows(lit.1)?;
                 self.lit = Some(lit);
             }
         }

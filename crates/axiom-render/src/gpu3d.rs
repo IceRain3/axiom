@@ -19,7 +19,7 @@ use crate::lighting::{validate_local_lights, LightRig, Lighting, LocalLight, MAX
 use crate::postprocess::PostSettings;
 use crate::scene3d::{Camera3d, Frame3d, Instance3d};
 use crate::shader::{CustomShader, BUILTIN};
-use crate::shadows::ShadowSettings;
+use crate::shadows::{ShadowSettings, SHADOW_CASCADES};
 use crate::visibility::{Bounds, Frustum};
 use axiom_assets::{Asset, MaterialSettings, Texture};
 use axiom_core::{Error, Result};
@@ -55,7 +55,10 @@ struct CameraUniform {
     eye: [f32; 4],
     light_direction_intensity: [f32; 4],
     light_color: [f32; 4],
-    shadow_projection: [[f32; 4]; 4],
+    shadow_projections: [[[f32; 4]; 4]; SHADOW_CASCADES],
+    /// Bias of a slice for a surface facing the sun, in its depth.
+    shadow_biases: [f32; 4],
+    /// Enabled, distance.
     shadow_params: [f32; 4],
     local_count: [u32; 4],
     local_lights: [LightUniform; MAX_LOCAL_LIGHTS],
@@ -754,7 +757,16 @@ impl Renderer3d {
             label: Some("Axiom shared camera layout"),
             entries: &[
                 uniform(0, wgpu::ShaderStages::VERTEX_FRAGMENT),
-                texture(1, wgpu::TextureSampleType::Depth),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Depth,
+                        view_dimension: wgpu::TextureViewDimension::D2Array,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
                 sampler(2, wgpu::SamplerBindingType::Comparison),
                 cube(3),
                 cube(4),
@@ -1476,11 +1488,12 @@ impl Renderer3d {
         let [eye_x, eye_y, eye_z] = camera.eye;
         let [lx, ly, lz] = self.lighting.direction;
         let [r, g, b] = self.lighting.color;
-        let shadow_projection = if self.shadows.enabled {
-            self.shadows.view_projection(self.lighting)?
+        let cascades = if self.shadows.enabled {
+            Some(self.shadows.cascades(self.lighting, camera, aspect)?)
         } else {
-            Mat4::IDENTITY
+            None
         };
+        let slice = |index: usize| cascades.as_ref().map(|cascades| cascades[index]);
         let mut local_lights = [LightUniform::zeroed(); MAX_LOCAL_LIGHTS];
         for (target, &light) in local_lights.iter_mut().zip(&self.local_lights) {
             *target = light.into();
@@ -1491,10 +1504,17 @@ impl Renderer3d {
             eye: [eye_x, eye_y, eye_z, 1.0],
             light_direction_intensity: [lx, ly, lz, self.lighting.intensity],
             light_color: [r, g, b, 0.0],
-            shadow_projection: shadow_projection.to_cols_array_2d(),
+            shadow_projections: std::array::from_fn(|index| {
+                slice(index)
+                    .map_or(Mat4::IDENTITY, |slice| slice.view_projection)
+                    .to_cols_array_2d()
+            }),
+            shadow_biases: std::array::from_fn(|index| {
+                slice(index).map_or(0.0, |slice| slice.texel / slice.depth)
+            }),
             shadow_params: [
                 if self.shadows.enabled { 1.0 } else { 0.0 },
-                0.0007,
+                self.shadows.distance,
                 0.0,
                 0.0,
             ],
@@ -1553,6 +1573,7 @@ impl Renderer3d {
                 label: Some("Axiom 3D frame"),
             });
         let mut shadow_draw_calls = 0;
+        let mut shadow_uploaded_bytes = 0;
         let mut post_draw_calls = 0;
         let mut extension_passes = 0;
         let mut effect_draw_calls = 0;
@@ -1561,13 +1582,14 @@ impl Renderer3d {
         for &kind in self.frame_plan.passes() {
             match kind {
                 FramePass::Shadow => {
-                    self.shadow_map.prepare(
+                    shadow_uploaded_bytes = self.shadow_map.prepare(
                         &self.gpu.device,
                         &self.gpu.queue,
-                        shadow_projection,
+                        cascades.as_ref().expect("enabled shadows"),
+                        &self.meshes,
                         batches,
                     );
-                    shadow_draw_calls = self.shadow_map.encode(&mut encoder, &self.meshes, batches);
+                    shadow_draw_calls = self.shadow_map.encode(&mut encoder, &self.meshes);
                 }
                 FramePass::Opaque => {
                     {
@@ -1715,11 +1737,7 @@ impl Renderer3d {
             draw_calls: self.draws.len(),
             uploaded_bytes: visible_count * std::mem::size_of::<Instance3d>(),
             shadow_draw_calls,
-            shadow_uploaded_bytes: if self.shadows.enabled {
-                total * std::mem::size_of::<Instance3d>()
-            } else {
-                0
-            },
+            shadow_uploaded_bytes,
             post_draw_calls,
             extension_passes,
             effect_draw_calls,
@@ -1872,6 +1890,82 @@ mod tests {
             .render_to(&mut game, [40, 20], &[(0, &cube)], &looking)
             .unwrap();
         assert_eq!(game.unwrap().size(), [40, 20]);
+    }
+
+    #[test]
+    fn a_roof_far_from_the_centre_of_the_world_keeps_the_sun_out() {
+        let Ok(context) = pollster::block_on(GpuContext::headless()) else {
+            eprintln!("no GPU adapter; skipped");
+            return;
+        };
+        let mut renderer = pollster::block_on(Renderer3d::offscreen(
+            &context,
+            wgpu::TextureFormat::Rgba8Unorm,
+        ))
+        .unwrap();
+        renderer
+            .set_lighting(Lighting {
+                direction: [0.0, 1.0, 0.05],
+                color: [1.0; 3],
+                intensity: 3.0,
+            })
+            .unwrap();
+        let mut target = None;
+        let mut draw = |renderer: &mut Renderer3d, at: Vec3, roof: f32, away: f32| {
+            let boxed = |center: Vec3, size: Vec3| Instance3d {
+                model: (glam::Mat4::from_translation(at + center) * glam::Mat4::from_scale(size))
+                    .to_cols_array_2d(),
+                color: [0.6, 0.6, 0.6, 1.0],
+            };
+            let instances = [
+                boxed(Vec3::Y * -0.5, Vec3::new(400.0, 1.0, 400.0)),
+                boxed(Vec3::new(0.0, roof, roof * 0.05), Vec3::new(4.0, 0.2, 4.0)),
+            ];
+            // The camera looks under the roof from the side.
+            let camera = Camera3d {
+                eye: (at + Vec3::new(away, away * 0.2 + 0.2, 0.0)).to_array(),
+                target: at.to_array(),
+                fov_degrees: 20.0,
+            };
+            renderer
+                .render_to(&mut target, [64, 64], &[(0, &instances)], &camera)
+                .unwrap();
+            let target = target.as_ref().unwrap();
+            [[32, 32], [32, 63]].map(|pixel| read_pixel(&context, target, pixel))
+        };
+        for at in [Vec3::ZERO, Vec3::X * 50.0, Vec3::new(-700.0, 30.0, 4000.0)] {
+            // Near, in the middle and far slices; a roof high in the sky too.
+            for (away, roof) in [(6.0, 3.0), (20.0, 7.0), (60.0, 20.0), (60.0, 200.0)] {
+                renderer.set_shadows(ShadowSettings::default()).unwrap();
+                let [plain, _] = draw(&mut renderer, at, roof, away);
+                renderer
+                    .set_shadows(ShadowSettings {
+                        enabled: true,
+                        ..ShadowSettings::default()
+                    })
+                    .unwrap();
+                let [under, beside] = draw(&mut renderer, at, roof, away);
+                assert!(
+                    under[0] + 30 < plain[0],
+                    "{at}, {away} away, roof {roof}: {under:?} {plain:?}"
+                );
+                // The open floor does not shade itself.
+                assert!(
+                    beside[0] + 3 >= plain[0],
+                    "{at}, {away} away: {beside:?} {plain:?}"
+                );
+            }
+            // Past the distance the sun shines through, as set.
+            renderer
+                .set_shadows(ShadowSettings {
+                    enabled: true,
+                    distance: 40.0,
+                })
+                .unwrap();
+            let [far, _] = draw(&mut renderer, at, 20.0, 60.0);
+            let [near, _] = draw(&mut renderer, at, 7.0, 20.0);
+            assert!(far[0] > near[0] + 30, "{far:?} {near:?}");
+        }
     }
 
     #[test]
@@ -2270,9 +2364,9 @@ mod tests {
     #[test]
     fn light_uniform_matches_wgsl_layout() {
         assert_eq!(std::mem::size_of::<LightUniform>(), 64);
-        assert_eq!(std::mem::size_of::<CameraUniform>(), 752);
-        assert_eq!(std::mem::offset_of!(CameraUniform, environment), 720);
-        assert_eq!(std::mem::offset_of!(CameraUniform, local_lights), 208);
+        assert_eq!(std::mem::size_of::<CameraUniform>(), 960);
+        assert_eq!(std::mem::offset_of!(CameraUniform, environment), 928);
+        assert_eq!(std::mem::offset_of!(CameraUniform, local_lights), 416);
     }
 
     #[test]

@@ -59,7 +59,7 @@ A lens flare where the object is (usually on a light source). It disappears when
 
 ## Light
 
-Shines in every direction; the yellow circles in the scene are its range.
+Shines in every direction; the yellow circles in the scene are its range. Casts no shadows: only a directional light has them.
 
 *Goes on an object without a mesh.*
 

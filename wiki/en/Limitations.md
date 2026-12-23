@@ -28,6 +28,7 @@ Names work as in Unity, but this is not C#: a finished Unity script has to be re
 
 ## Graphics and interface
 
+- Only a directional light (the sun) casts shadows, around the camera up to the “Shadow distance” of its Light component: 80 m at first, from 5 to 1000. Point and spot lights cast none and shine through walls.
 - At most 8 point and spot lights at once. With more of them, the ones whose light gets into the view come first, and of those the brightest for the camera: near and strong. The range of a lamp does not matter for the choice.
 - At most 256 different images in a scene's sprites, tiles, decals, projectors and other effects. One image on many objects counts once. The game leaves the extra images out with a warning; building and checking the project report an error. Small pictures can be put into one image: a Tilemap takes the cell it needs from it.
 - At most 16 canvases in a scene. One canvas holds many texts and images (up to 2048 interface objects in a scene). Signs and names in the world need no canvas: use the **Text Mesh** component, up to 1024 of them.

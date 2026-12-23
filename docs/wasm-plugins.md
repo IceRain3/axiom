@@ -397,7 +397,7 @@ The editor calls `ui_panel` with `{"panel": ..., "context": <context command res
 | `add_object` | write | `{"type", "parent"?}` creates and selects an object: `empty`, `camera`, `directional_light`, `point_light`, `spot_light`, `audio_source`, `particle_system`, `cube`, `sphere`, `cylinder`, `capsule`, `plane`, `quad`, `circle`; returns `{id}` |
 | `add_object_target` | read | the open Add Object window: `{open, parent, parent_name, generation}` |
 | `close_add_object` | write | closes the Add Object window |
-| `edit_light` | write | `{"id", "settings": {kind, color, intensity, range, spot_angle, shadows}}`; `object` returns `light: {settings, ignored}` and `nodes` the light `kind` |
+| `edit_light` | write | `{"id", "settings": {kind, color, intensity, range, spot_angle, shadows, shadow_distance}}`; `object` returns `light: {settings, ignored}` and `nodes` the light `kind` |
 | `prefab` | read | Prefab section context: `{id, instance: {root, path, is_root, exists, modified}}` |
 | `create_prefab` / `instantiate_prefab` | write | save an object as `.aprefab` (`{id, folder?}`, default `Prefabs/`) and link it; place an instance (`{path, parent?, at?}`) |
 | `apply_prefab` / `revert_prefab` / `unpack_prefab` | write | write an instance to its file and update the other instances; restore it from the file; make it ordinary objects |

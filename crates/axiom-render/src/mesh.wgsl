@@ -9,7 +9,8 @@ struct Camera {
     eye: vec4<f32>,
     light_direction_intensity: vec4<f32>,
     light_color: vec4<f32>,
-    shadow_projection: mat4x4<f32>,
+    shadow_projections: array<mat4x4<f32>, 4>,
+    shadow_biases: vec4<f32>,
     shadow_params: vec4<f32>,
     local_count: vec4<u32>,
     local_lights: array<LocalLight, 8>,
@@ -17,7 +18,7 @@ struct Camera {
     environment_params: vec4<f32>,
 }
 @group(0) @binding(0) var<uniform> camera: Camera;
-@group(0) @binding(1) var shadow_depth: texture_depth_2d;
+@group(0) @binding(1) var shadow_depth: texture_depth_2d_array;
 @group(0) @binding(2) var shadow_sampler: sampler_comparison;
 @group(0) @binding(3) var env_specular: texture_cube<f32>;
 @group(0) @binding(4) var env_diffuse: texture_cube<f32>;
@@ -80,27 +81,38 @@ fn geometry_schlick(ndot: f32, k: f32) -> f32 {
     return ndot / max(ndot * (1.0 - k) + k, 1e-6);
 }
 
-// A 3x3 percentage-closer filter. Outside the fixed shadow volume stays lit.
+// How much sun reaches a point: a 3x3 percentage-closer filter in the
+// sharpest shadow map that has the point (see shadows.rs). Shadows fade out
+// toward their distance from the camera; beyond it everything is lit.
 fn shadow_visibility(world: vec3<f32>, nl: f32) -> f32 {
     if camera.shadow_params.x < 0.5 || nl <= 0.0 {
         return 1.0;
     }
-    let clip = camera.shadow_projection * vec4<f32>(world, 1.0);
-    let p = clip.xyz / clip.w;
-    let uv = vec2<f32>(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);
-    if p.z < 0.0 || p.z > 1.0 || any(uv < vec2<f32>(0.0)) || any(uv > vec2<f32>(1.0)) {
+    let reach = camera.shadow_params.y;
+    let lit = smoothstep(reach * 0.9, reach, length(camera.eye.xyz - world));
+    if lit >= 1.0 {
         return 1.0;
     }
     let texel = 1.0 / vec2<f32>(textureDimensions(shadow_depth));
-    let bias = camera.shadow_params.y * (2.0 - nl);
-    var visibility = 0.0;
-    for (var y = -1; y <= 1; y += 1) {
-        for (var x = -1; x <= 1; x += 1) {
-            let sample_uv = uv + vec2<f32>(f32(x), f32(y)) * texel;
-            visibility += textureSampleCompareLevel(shadow_depth, shadow_sampler, sample_uv, p.z - bias);
+    // The steeper the sun falls, the more depth a texel spans.
+    let slope = min(sqrt(max(1.0 - nl * nl, 0.0)) / max(nl, 1e-3), 6.0);
+    for (var layer = 0; layer < 4; layer += 1) {
+        let p = (camera.shadow_projections[layer] * vec4<f32>(world, 1.0)).xyz;
+        let uv = vec2<f32>(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);
+        if p.z < 0.0 || p.z > 1.0 || any(uv < texel * 2.0) || any(uv > vec2<f32>(1.0) - texel * 2.0) {
+            continue;
         }
+        let depth = p.z - camera.shadow_biases[layer] * (1.0 + slope);
+        var visibility = 0.0;
+        for (var y = -1; y <= 1; y += 1) {
+            for (var x = -1; x <= 1; x += 1) {
+                let sample_uv = uv + vec2<f32>(f32(x), f32(y)) * texel;
+                visibility += textureSampleCompareLevel(shadow_depth, shadow_sampler, sample_uv, layer, depth);
+            }
+        }
+        return mix(visibility / 9.0, 1.0, lit);
     }
-    return visibility / 9.0;
+    return 1.0;
 }
 
 fn pbr_direct(albedo: vec3<f32>, n: vec3<f32>, l: vec3<f32>, v: vec3<f32>, radiance: vec3<f32>) -> vec3<f32> {

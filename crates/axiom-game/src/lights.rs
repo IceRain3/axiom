@@ -2,6 +2,8 @@
 //! and strength scripts gave them, while the objects are in the game.
 use crate::Game;
 #[cfg(feature = "render")]
+use axiom_render::shadows::ShadowSettings;
+#[cfg(feature = "render")]
 use glam::Mat4;
 use glam::Vec3;
 #[cfg(feature = "render")]
@@ -16,12 +18,14 @@ pub enum SceneLightKind {
 
 /// A light object of the scene; its settings are the object's
 /// [`LightLook`](crate::LightLook).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SceneLight {
     pub node: u32,
     pub kind: SceneLightKind,
     /// Shadows cast by the sun.
     pub shadows: bool,
+    /// How far from the camera they reach, metres.
+    pub shadow_distance: f32,
 }
 
 /// A light as it shines now.
@@ -29,6 +33,8 @@ pub struct SceneLight {
 pub struct LiveLight {
     pub kind: SceneLightKind,
     pub shadows: bool,
+    /// How far from the camera they reach, metres.
+    pub shadow_distance: f32,
     pub position: Vec3,
     /// From the light; it shines the other way.
     pub back: Vec3,
@@ -56,6 +62,7 @@ impl Game {
                 Some(LiveLight {
                     kind: light.kind,
                     shadows: light.shadows,
+                    shadow_distance: light.shadow_distance,
                     position: matrix.w_axis.truncate(),
                     back: matrix.z_axis.truncate().normalize_or_zero(),
                     color: look.color,
@@ -105,9 +112,12 @@ fn sphere_in_view(view_projection: Mat4, centre: Vec3, radius: f32) -> bool {
 }
 
 /// The renderer's lights: the first sun and the local lights that shine
-/// brightest at `eye`; whether the sun casts shadows.
+/// brightest at `eye`; the shadows of the sun.
 #[cfg(feature = "render")]
-pub fn light_rig(lights: &[LiveLight], eye: Vec3) -> (axiom_render::lighting::LightRig, bool) {
+pub fn light_rig(
+    lights: &[LiveLight],
+    eye: Vec3,
+) -> (axiom_render::lighting::LightRig, ShadowSettings) {
     view_light_rig(lights, eye, None)
 }
 
@@ -118,7 +128,7 @@ pub fn view_light_rig(
     lights: &[LiveLight],
     eye: Vec3,
     view_projection: Option<Mat4>,
-) -> (axiom_render::lighting::LightRig, bool) {
+) -> (axiom_render::lighting::LightRig, ShadowSettings) {
     use axiom_render::lighting::{LightRig, Lighting, LocalLight, SpotCone, MAX_LOCAL_LIGHTS};
     let sun = lights
         .iter()
@@ -172,7 +182,11 @@ pub fn view_light_rig(
             })
             .collect(),
     };
-    (rig, sun.is_some_and(|sun| sun.shadows))
+    let shadows = sun.map_or(ShadowSettings::default(), |sun| ShadowSettings {
+        enabled: sun.shadows,
+        distance: sun.shadow_distance,
+    });
+    (rig, shadows)
 }
 
 #[cfg(all(test, feature = "render"))]
@@ -183,6 +197,7 @@ mod tests {
         LiveLight {
             kind: SceneLightKind::Point,
             shadows: false,
+            shadow_distance: 80.0,
             position: Vec3::from_array(position),
             back: Vec3::Z,
             color: [1.0; 3],

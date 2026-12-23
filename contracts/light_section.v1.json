@@ -59,7 +59,8 @@
                   "intensity": 3,
                   "range": 10,
                   "spot_angle": 30,
-                  "shadows": true
+                  "shadows": true,
+                  "shadow_distance": 80.0
                 },
                 "ignored": false
               }

@@ -474,7 +474,7 @@ struct Viewport {
         axiom_project::ResolvedLights,
     )>,
     /// The running game's lights the renderer has instead.
-    live_lighting: Option<(axiom_render::lighting::LightRig, bool)>,
+    live_lighting: Option<(axiom_render::lighting::LightRig, ShadowSettings)>,
     hovered: Option<Handle>,
     /// The right button is held over the view: look and WASD fly.
     flying: bool,
@@ -1334,10 +1334,7 @@ impl Viewport {
             if self.live_lighting.as_ref() != Some(&lit) {
                 self.renderer.set_lighting(lit.0.directional)?;
                 self.renderer.set_local_lights(&lit.0.local)?;
-                self.renderer.set_shadows(ShadowSettings {
-                    enabled: lit.1,
-                    ..Default::default()
-                })?;
+                self.renderer.set_shadows(lit.1)?;
                 self.live_lighting = Some(lit);
             }
         }
@@ -1464,10 +1461,7 @@ impl Viewport {
         self.base_post = visual.post;
         self.renderer.set_environment(visual.environment)?;
         self.renderer.set_normal_mapping(visual.normal_mapping);
-        self.renderer.set_shadows(ShadowSettings {
-            enabled: lights.shadows,
-            ..Default::default()
-        })?;
+        self.renderer.set_shadows(lights.shadows)?;
         self.lighting = Some(settings);
         self.live_lighting = None;
         Ok(())
