@@ -5,6 +5,7 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::any::Any;
 use std::collections::{BTreeMap, HashMap};
+use std::sync::{Mutex, PoisonError};
 
 pub const MAX_COMPONENT_TYPES: usize = 32;
 
@@ -12,12 +13,75 @@ pub trait Component: Clone + Serialize + DeserializeOwned + Send + Sync + 'stati
 
 impl<T> Component for T where T: Clone + Serialize + DeserializeOwned + Send + Sync + 'static {}
 
-#[derive(Clone)]
 pub struct Column<T> {
     ids: Vec<u32>,
     values: Vec<T>,
     indices: HashMap<u32, usize>,
     validate: fn(&T) -> Result<()>,
+    derived: Mutex<Derived>,
+}
+
+/// Which values of a column may have changed since its derived data was
+/// last brought up to date.
+#[derive(Debug, Default)]
+pub struct Changes {
+    /// Any of them.
+    pub all: bool,
+    /// Those at these dense indices; indices past the end are gone.
+    pub places: Vec<usize>,
+}
+
+/// More changes than this are not told apart.
+const MAX_CHANGES: usize = 4096;
+
+impl Changes {
+    fn note(&mut self, index: usize) {
+        if self.all || self.places.last() == Some(&index) {
+            return;
+        }
+        if self.places.len() == MAX_CHANGES {
+            self.note_all();
+        } else {
+            self.places.push(index);
+        }
+    }
+
+    fn note_all(&mut self) {
+        self.all = true;
+        self.places.clear();
+    }
+}
+
+/// What a system keeps about a column (an index of it), and what it has to
+/// look at again. A copy of the column begins without.
+#[derive(Default)]
+struct Derived {
+    data: Option<Box<dyn Any + Send>>,
+    changes: Changes,
+}
+
+impl Derived {
+    fn take<D: Default + 'static>(&mut self) -> (Box<D>, Changes) {
+        let mut changes = std::mem::take(&mut self.changes);
+        let data = self.data.take().and_then(|data| data.downcast().ok());
+        // Kept data that got lost, or belongs to someone else, is made anew.
+        if data.is_none() {
+            changes.note_all();
+        }
+        (data.unwrap_or_default(), changes)
+    }
+}
+
+impl<T: Clone> Clone for Column<T> {
+    fn clone(&self) -> Self {
+        Self {
+            ids: self.ids.clone(),
+            values: self.values.clone(),
+            indices: self.indices.clone(),
+            validate: self.validate,
+            derived: Mutex::default(),
+        }
+    }
 }
 
 impl<T> Column<T> {
@@ -27,19 +91,60 @@ impl<T> Column<T> {
             values: Vec::new(),
             indices: HashMap::new(),
             validate,
+            derived: Mutex::default(),
         }
+    }
+
+    fn changes(&mut self) -> &mut Changes {
+        let derived = self.derived.get_mut();
+        &mut derived.unwrap_or_else(PoisonError::into_inner).changes
+    }
+
+    /// Data one system derives from this column, kept with it. `update`
+    /// gets it with what changed since the last time, and must bring it up
+    /// to date; it is made anew when there is none.
+    pub fn derived<D: Default + Send + 'static, R>(
+        &self,
+        update: impl FnOnce(&mut D, &Changes, &Self) -> R,
+    ) -> R {
+        let mut derived = self.derived.lock().unwrap_or_else(PoisonError::into_inner);
+        let (mut data, changes) = derived.take::<D>();
+        let result = update(&mut data, &changes, self);
+        derived.data = Some(data);
+        result
+    }
+
+    /// Like [`Self::derived`], for a system that changes the values too and
+    /// keeps the data in step with that itself.
+    pub fn derived_mut<D: Default + Send + 'static, R>(
+        &mut self,
+        update: impl FnOnce(&mut D, &Changes, &mut [T]) -> R,
+    ) -> R {
+        let derived = self.derived.get_mut();
+        let derived = derived.unwrap_or_else(PoisonError::into_inner);
+        let (mut data, changes) = derived.take::<D>();
+        let result = update(&mut data, &changes, &mut self.values);
+        derived.data = Some(data);
+        result
     }
 
     fn insert(&mut self, id: u32, value: T) -> Result<()> {
         (self.validate)(&value)?;
         if let Some(&index) = self.indices.get(&id) {
             self.values[index] = value;
+            self.changes().note(index);
         } else {
-            self.indices.insert(id, self.values.len());
-            self.ids.push(id);
-            self.values.push(value);
+            self.push(id, value);
         }
         Ok(())
+    }
+
+    fn push(&mut self, id: u32, value: T) {
+        let index = self.values.len();
+        self.indices.insert(id, index);
+        self.ids.push(id);
+        self.values.push(value);
+        self.changes().note(index);
     }
 
     fn remove(&mut self, id: u32) -> bool {
@@ -51,6 +156,7 @@ impl<T> Column<T> {
         if let Some(&moved) = self.ids.get(index) {
             self.indices.insert(moved, index);
         }
+        self.changes().note(index);
         true
     }
 
@@ -66,12 +172,25 @@ impl<T> Column<T> {
 
     /// The caller is trusted native code and must preserve component invariants.
     pub fn get_mut(&mut self, id: u32) -> Option<&mut T> {
-        self.values.get_mut(*self.indices.get(&id)?)
+        let index = *self.indices.get(&id)?;
+        self.changes().note(index);
+        self.values.get_mut(index)
+    }
+
+    /// Entities, in the dense order of [`Self::values`].
+    pub fn ids(&self) -> &[u32] {
+        &self.ids
+    }
+
+    /// Dense native values, in the same order as iter().
+    pub fn values(&self) -> &[T] {
+        &self.values
     }
 
     /// Dense native values, in the same order as iter().
     /// Trusted systems must preserve the registered component invariants.
     pub fn values_mut(&mut self) -> &mut [T] {
+        self.changes().note_all();
         &mut self.values
     }
 
@@ -151,6 +270,7 @@ impl<T> Column<T> {
 
     /// The caller is trusted native code and must preserve component invariants.
     pub fn iter_mut(&mut self) -> impl Iterator<Item = (u32, &mut T)> {
+        self.changes().note_all();
         self.ids.iter().copied().zip(&mut self.values)
     }
 }
@@ -221,9 +341,7 @@ impl<T: Component> Storage for Column<T> {
         let value = self.get(id)?.clone();
         Column::remove(self, id);
         let mut column = Self::new(self.validate);
-        column.indices.insert(id, 0);
-        column.ids.push(id);
-        column.values.push(value);
+        column.push(id, value);
         Some(Box::new(column))
     }
 
@@ -234,9 +352,7 @@ impl<T: Component> Storage for Column<T> {
         for (id, value) in other.ids.into_iter().zip(other.values) {
             // The value was validated when it was first inserted.
             Column::remove(self, id);
-            self.indices.insert(id, self.values.len());
-            self.ids.push(id);
-            self.values.push(value);
+            self.push(id, value);
         }
     }
 
@@ -544,5 +660,57 @@ impl Components {
         for entry in self.entries.values_mut() {
             entry.storage.remove(id);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn derived_data_learns_of_every_change() {
+        let mut column = Column::<i64>::new(|_| Ok(()));
+        for id in 1..=5 {
+            column.insert(id, i64::from(id)).unwrap();
+        }
+        // A copy that follows the values by what it is told alone.
+        let follow = |column: &Column<i64>| {
+            column.derived(|copy: &mut Vec<i64>, changes, column| {
+                copy.resize(column.len(), 0);
+                if changes.all {
+                    copy.copy_from_slice(column.values());
+                }
+                for &at in &changes.places {
+                    if let Some(value) = column.values().get(at) {
+                        copy[at] = *value;
+                    }
+                }
+                assert_eq!(copy, column.values());
+                (changes.all, changes.places.len())
+            })
+        };
+        assert!(follow(&column).0);
+        assert_eq!(follow(&column), (false, 0));
+        *column.get_mut(2).unwrap() = 20;
+        assert_eq!(follow(&column), (false, 1));
+        Column::remove(&mut column, 1);
+        column.insert(9, 9).unwrap();
+        column.insert(3, 30).unwrap();
+        follow(&column);
+        Column::remove(&mut column, 9);
+        follow(&column);
+        column.values_mut()[0] = 7;
+        assert!(follow(&column).0);
+        assert!(follow(&column.clone()).0, "a copy begins anew");
+        column.derived_mut(|copy: &mut Vec<i64>, _, values| {
+            values[1] = 5;
+            copy.copy_from_slice(values);
+        });
+        assert_eq!(follow(&column), (false, 0));
+        for _ in 0..MAX_CHANGES {
+            column.get_mut(2);
+            column.get_mut(3);
+        }
+        assert!(follow(&column).0);
     }
 }

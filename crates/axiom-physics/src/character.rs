@@ -2,6 +2,7 @@
 //! collides and slides along everything else, climbs steps up to a height,
 //! cannot walk up slopes steeper than a limit and reports where it touched.
 //! It does not push other bodies; they see it as a static capsule.
+use crate::index::Bounds;
 use crate::shapes::{self, Shapes};
 use crate::{Body3d, BODY_COMPONENT};
 use axiom_core::{Error, Result};
@@ -139,8 +140,9 @@ pub fn move_capsule(
     if !displacement.is_finite() || displacement.length() > 1000.0 {
         return Err(Error("invalid character movement".into()));
     }
-    let bodies = world.components().column::<Body3d>(BODY_COMPONENT)?;
-    let capsule = *bodies
+    let capsule = *world
+        .components()
+        .column::<Body3d>(BODY_COMPONENT)?
         .get(own)
         .ok_or_else(|| Error("the character has no capsule".into()))?;
     let start = Vec3::from_array(capsule.position);
@@ -148,20 +150,24 @@ pub fn move_capsule(
     let reach = crate::geometry::world_extents(&capsule)
         + Vec3::splat(displacement.length() + settings.step_offset + settings.skin_width + 0.1);
     let owners = crate::parts::Owners::of(world.components());
-    let others: Vec<(u32, Body3d)> = bodies
-        .iter()
-        .filter(|(id, body)| {
-            owners.owner(*id) != own
-                && !body.trigger
-                && body.collision.allows(capsule.collision)
-                && {
-                    let delta = (Vec3::from_array(body.position) - start).abs();
-                    let extent = crate::geometry::world_extents(body);
-                    (delta - extent).cmple(reach).all()
-                }
-        })
-        .map(|(id, body)| (id, *body))
-        .collect();
+    // In the order of the component: the pushes depend on it.
+    let others: Vec<(u32, Body3d)> = crate::index::with(world, |index, bodies| {
+        let mut near = Vec::new();
+        index.near(&Bounds::around(start, reach).grown(1e-3), &mut near);
+        near.into_iter()
+            .map(|at| (bodies.ids()[at], bodies.values()[at]))
+            .filter(|(id, body)| {
+                owners.owner(*id) != own
+                    && !body.trigger
+                    && body.collision.allows(capsule.collision)
+                    && {
+                        let delta = (Vec3::from_array(body.position) - start).abs();
+                        let extent = crate::geometry::world_extents(body);
+                        (delta - extent).cmple(reach).all()
+                    }
+            })
+            .collect()
+    })?;
     let mut mover = Mover {
         capsule,
         others,

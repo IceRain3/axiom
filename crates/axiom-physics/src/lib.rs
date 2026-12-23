@@ -6,6 +6,7 @@ pub mod character;
 pub mod contacts;
 mod geometry;
 pub mod guard;
+mod index;
 pub mod joint3d;
 pub mod joints;
 pub mod parts;
@@ -516,18 +517,26 @@ fn physics_system(_: &[Entity], components: &mut Components, dt: f64) {
         components.columns_mut::<joint3d::Joint3d, Body3d>(joint3d::JOINT_COMPONENT, BODY_COMPONENT)
     {
         let mut compiled = joint3d::compile(joints, bodies);
-        solver::step_full(
-            bodies.values_mut(),
-            dt,
-            &distance,
-            &mut compiled,
-            parts,
-            &shapes,
-        );
+        step_indexed(bodies, dt, &distance, &mut compiled, parts, &shapes);
         joint3d::write_back(joints, &compiled, dt);
     } else if let Ok(column) = components.column_mut::<Body3d>(BODY_COMPONENT) {
-        solver::step_full(column.values_mut(), dt, &distance, &mut [], parts, &shapes);
+        step_indexed(column, dt, &distance, &mut [], parts, &shapes);
     }
+}
+
+/// Step the bodies with the index that is kept beside them.
+fn step_indexed(
+    column: &mut axiom_runtime::Column<Body3d>,
+    dt: f32,
+    distance: &[joints::Constraint],
+    joints: &mut [joint3d::Compiled],
+    parts: Vec<parts::Compiled>,
+    shapes: &shapes::Shapes,
+) {
+    column.derived_mut(|index: &mut index::BodyIndex, changes, bodies| {
+        index.sync(bodies, changes);
+        solver::step_full(bodies, dt, distance, joints, parts, shapes, index);
+    });
 }
 
 pub fn initialize(world: &mut World) -> Result<()> {

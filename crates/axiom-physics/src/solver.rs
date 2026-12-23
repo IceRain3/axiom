@@ -1,5 +1,6 @@
-//! Discrete AABB sweep-and-prune and sequential linear contact impulses.
+//! Pairs from the index of bodies and sequential contact impulses.
 use crate::geometry;
+use crate::index::{BodyIndex, Bounds};
 use crate::joints::Constraint;
 use crate::parts::{self, Links};
 use crate::shapes::{self, Shapes};
@@ -29,12 +30,26 @@ fn keep_in_bounds(body: &mut Body3d) {
 
 #[cfg(test)]
 pub(crate) fn step(bodies: &mut [Body3d], dt: f32) {
-    step_full(bodies, dt, &[], &mut [], Vec::new(), &Shapes::default());
+    step_with_joints(bodies, dt, &[]);
 }
 
 #[cfg(test)]
 pub(crate) fn step_with_joints(bodies: &mut [Body3d], dt: f32, joints: &[Constraint]) {
-    step_full(bodies, dt, joints, &mut [], Vec::new(), &Shapes::default());
+    step_alone(bodies, dt, joints, &mut [], &Shapes::default());
+}
+
+/// A step of bodies nobody keeps an index of.
+#[cfg(test)]
+pub(crate) fn step_alone(
+    bodies: &mut [Body3d],
+    dt: f32,
+    distance: &[Constraint],
+    joints: &mut [joint3d::Compiled],
+    shapes: &Shapes,
+) {
+    let mut index = BodyIndex::default();
+    index.sync(bodies, &Default::default());
+    step_full(bodies, dt, distance, joints, Vec::new(), shapes, &mut index);
 }
 
 /// One fixed step: velocities (gravity, drag, joint drives), positions,
@@ -46,11 +61,12 @@ pub(crate) fn step_full(
     joints: &mut [joint3d::Compiled],
     parts: Vec<parts::Compiled>,
     shapes: &Shapes,
+    index: &mut BodyIndex,
 ) {
     let links = Links::new(parts, bodies.len());
     // Bodies moved from outside begin the step where they were, so that
     // what lies on them goes with them, and end it where they were put.
-    let carried: Vec<(usize, [f32; 3], Option<[f32; 4]>)> = bodies
+    let carried: Vec<(usize, [f32; 3], Turn)> = bodies
         .iter()
         .enumerate()
         .filter(|(_, body)| {
@@ -71,15 +87,13 @@ pub(crate) fn step_full(
             (Vec3::from_array(body.position) - Vec3::from_array(body.velocity) * dt).to_array();
         integrate_rotation(body, -dt);
     }
-    let fixed_boxes = if bodies.iter().any(|body| body.ccd || leaps(body, dt)) {
-        bodies
-            .iter()
-            .filter(|body| body.inverse_mass == 0.0 && body.shape == ColliderShape::Box)
-            .copied()
-            .collect::<Vec<_>>()
-    } else {
-        Vec::new()
-    };
+    let dynamic: Vec<usize> = index
+        .movers
+        .iter()
+        .copied()
+        .filter(|at| bodies[*at].inverse_mass > 0.0)
+        .collect();
+    let mut pairs = Pairs::new(bodies.len(), &dynamic, &links, &carried);
     let turning = !joints.is_empty() || !links.is_empty();
     let mut jointed = vec![false; if turning { bodies.len() } else { 0 }];
     joint3d::mark_jointed(joints, &mut jointed);
@@ -87,7 +101,8 @@ pub(crate) fn step_full(
         jointed[owner] = true;
     }
     let ignored = joint3d::ignored_pairs(joints);
-    for body in bodies.iter_mut().filter(|body| body.inverse_mass > 0.0) {
+    for &at in &dynamic {
+        let body = &mut bodies[at];
         let moving = body.velocity != [0.0; 3]
             || body
                 .angular
@@ -114,16 +129,13 @@ pub(crate) fn step_full(
     for joint in joints.iter_mut() {
         joint.drive(bodies, dt);
     }
-    let mut order = Vec::with_capacity(bodies.len());
     let mut scratch = Vec::new();
-    let mut extents = Vec::with_capacity(bodies.len());
-    if bodies.iter().any(|body| body.inverse_mass > 0.0)
-        && (bodies.iter().any(Body3d::oriented_box) || !shapes.is_empty())
-    {
-        sweep_order(bodies, &mut order, &mut extents);
+    pairs.refresh(bodies, index);
+    if !dynamic.is_empty() && (!shapes.is_empty() || bodies.iter().any(Body3d::oriented_box)) {
+        pairs.sort(bodies, &index.extents, CONTACT_GAP);
         settle(
             bodies,
-            (&order, &extents),
+            (&pairs.sorted, &index.extents),
             &links,
             (joints, &ignored, &jointed),
             shapes,
@@ -131,22 +143,22 @@ pub(crate) fn step_full(
             &mut scratch,
         );
     }
-    for (index, body) in bodies.iter_mut().enumerate() {
-        if body.inverse_mass == 0.0 {
-            continue;
-        }
-        let velocity = Vec3::from_array(body.velocity);
-        if body.ccd && !fixed_boxes.is_empty() {
-            sweep_body(body, &fixed_boxes, dt);
-        } else if leaps(body, dt) {
-            leap(body, &fixed_boxes, dt);
+    let mut near = Vec::new();
+    for &at in &dynamic {
+        let mut body = bodies[at];
+        if body.ccd {
+            sweep_body(&mut body, (bodies, index), &mut near, dt);
+        } else if leaps(&body, dt) {
+            leap(&mut body, (bodies, index), &mut near, dt);
         } else {
+            let velocity = Vec3::from_array(body.velocity);
             body.position = (Vec3::from_array(body.position) + velocity * dt).to_array();
         }
-        keep_in_bounds(body);
-        if body.shape != ColliderShape::Sphere || jointed.get(index).copied().unwrap_or(false) {
-            integrate_rotation(body, dt);
+        keep_in_bounds(&mut body);
+        if body.shape != ColliderShape::Sphere || jointed.get(at).copied().unwrap_or(false) {
+            integrate_rotation(&mut body, dt);
         }
+        bodies[at] = body;
     }
 
     for (index, position, turn) in carried {
@@ -156,8 +168,8 @@ pub(crate) fn step_full(
         }
     }
 
-    // One scratch allocation per tick; refreshed each solver iteration because
-    // positional correction can change the candidate intervals.
+    // Sorted anew each solver iteration because positional correction can
+    // change the candidate intervals.
     for _ in 0..ITERATIONS {
         for joint in distance {
             joint.solve(bodies);
@@ -168,49 +180,47 @@ pub(crate) fn step_full(
             }
         }
         links.pose(bodies);
-        sweep_order(bodies, &mut order, &mut extents);
-        for (i, &(a, _, max_x)) in order.iter().enumerate() {
-            for &(b, min_x, _) in &order[i + 1..] {
-                if min_x > max_x {
-                    break;
-                }
-                let (left, right) = if a < b { (a, b) } else { (b, a) };
-                let owners = (links.owner(left), links.owner(right));
-                if owners.0 == owners.1 {
-                    continue;
-                }
-                let pair = (owners.0.min(owners.1), owners.0.max(owners.1));
-                if !ignored.is_empty() && ignored.binary_search(&pair).is_ok() {
-                    continue;
-                }
-                if owners != (left, right) {
-                    links.resolve(bodies, (left, right), shapes, &mut scratch);
-                    continue;
-                }
-                if !close(bodies, &extents, left, right, 0.0) {
-                    continue;
-                }
-                let (before, after) = bodies.split_at_mut(right);
-                if shapes::general(&before[left], &after[0]) {
-                    resolve_general(&mut before[left], &mut after[0], shapes, &mut scratch);
-                } else {
-                    resolve(&mut before[left], &mut after[0]);
-                }
+        pairs.refresh(bodies, index);
+        pairs.sort(bodies, &index.extents, 0.0);
+        for &(.., a, b) in &pairs.sorted {
+            let (left, right) = if a < b { (a, b) } else { (b, a) };
+            let owners = (links.owner(left), links.owner(right));
+            if owners.0 == owners.1 {
+                continue;
+            }
+            let pair = (owners.0.min(owners.1), owners.0.max(owners.1));
+            if !ignored.is_empty() && ignored.binary_search(&pair).is_ok() {
+                continue;
+            }
+            if owners != (left, right) {
+                links.resolve(bodies, (left, right), shapes, &mut scratch);
+                continue;
+            }
+            if !close(bodies, &index.extents, left, right, 0.0) {
+                continue;
+            }
+            let (before, after) = bodies.split_at_mut(right);
+            if shapes::general(&before[left], &after[0]) {
+                resolve_general(&mut before[left], &mut after[0], shapes, &mut scratch);
+            } else {
+                resolve(&mut before[left], &mut after[0]);
             }
         }
     }
 
-    for (index, body) in bodies.iter_mut().enumerate() {
-        if body.inverse_mass == 0.0 {
-            continue;
-        }
+    for &at in &dynamic {
+        let body = &mut bodies[at];
         keep_in_bounds(body);
         body.limit_speed();
-        if body.shape == ColliderShape::Sphere && !jointed.get(index).copied().unwrap_or(false) {
+        if body.shape == ColliderShape::Sphere && !jointed.get(at).copied().unwrap_or(false) {
             integrate_rotation(body, dt);
         }
     }
     links.pose(bodies);
+    // The index leaves the step knowing where everything is.
+    for &at in &pairs.moving {
+        index.follow(at, &bodies[at], 0.0);
+    }
 }
 
 /// Whether the boxes around two bodies (half sizes `extents`) are at most
@@ -222,22 +232,112 @@ fn close(bodies: &[Body3d], extents: &[Vec3], a: usize, b: usize, gap: f32) -> b
     away.y.abs() <= reach.y && away.z.abs() <= reach.z
 }
 
-/// Bodies by the left end of their range along X: (index, from, to), and
-/// the half sizes of the boxes around all of them.
-fn sweep_order(bodies: &[Body3d], order: &mut Vec<(usize, f32, f32)>, extents: &mut Vec<Vec3>) {
-    extents.clear();
-    extents.extend(bodies.iter().map(geometry::world_extents));
-    order.clear();
-    order.extend(bodies.iter().enumerate().map(|(i, body)| {
-        let extent = extents[i].x;
-        (i, body.position[0] - extent, body.position[0] + extent)
-    }));
-    // A body that broke down touches nobody, or it would break them too.
-    order.retain(|&(i, min_x, _)| {
-        min_x.is_finite() && Vec3::from_array(bodies[i].position).is_finite()
-    });
-    order.sort_unstable_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
+/// What may touch during a step: only pairs with a body of mass (or a part
+/// of one), so fixed bodies cost nothing by being many.
+struct Pairs {
+    /// Bodies that change place during the step.
+    moving: Vec<usize>,
+    /// Whether contacts of a body are of interest by themselves.
+    counts: Vec<bool>,
+    /// Pairs whose boxes in the index meet. These have some room, so the
+    /// pairs hold until a body leaves its own.
+    met: Vec<(u32, u32)>,
+    /// Whether a body left its box in this refresh.
+    left: Vec<bool>,
+    /// Those near enough along X: the left ends of both and the bodies, by
+    /// these. Contacts are answered in this order.
+    sorted: Vec<Near>,
+    begun: bool,
 }
+
+impl Pairs {
+    fn new<T>(
+        count: usize,
+        dynamic: &[usize],
+        links: &Links,
+        carried: &[(usize, T, Turn)],
+    ) -> Self {
+        let mut counts = vec![false; count];
+        let mut moving = Vec::with_capacity(dynamic.len() + carried.len());
+        for at in dynamic.iter().copied().chain(links.bodies()) {
+            if !std::mem::replace(&mut counts[at], true) {
+                moving.push(at);
+            }
+        }
+        let carried = carried.iter().map(|(at, ..)| *at);
+        moving.extend(carried.filter(|at| !counts[*at]));
+        Self {
+            moving,
+            counts,
+            met: Vec::new(),
+            left: vec![false; count],
+            sorted: Vec::new(),
+            begun: false,
+        }
+    }
+
+    /// Take in where the bodies are now.
+    fn refresh(&mut self, bodies: &[Body3d], index: &mut BodyIndex) {
+        let mut gone = Vec::new();
+        for &at in &self.moving {
+            // `close` lets this much through.
+            if index.follow(at, &bodies[at], CONTACT_GAP + 2e-3) || !self.begun {
+                self.left[at] = true;
+                gone.push(at);
+            }
+        }
+        self.begun = true;
+        if gone.is_empty() {
+            return;
+        }
+        let Self {
+            met, left, counts, ..
+        } = self;
+        met.retain(|(a, b)| !left[*a as usize] && !left[*b as usize]);
+        for &at in &gone {
+            let Some(room) = index.room(at) else {
+                continue;
+            };
+            index.each(&room, |other| {
+                // Of two that left, the pair is found from both.
+                let twice = left[other] && other <= at;
+                if other != at && !twice && (counts[at] || counts[other]) {
+                    met.push((at as u32, other as u32));
+                }
+            });
+        }
+        for at in gone {
+            left[at] = false;
+        }
+    }
+
+    /// The pairs at most `gap` apart along X, from left to right.
+    fn sort(&mut self, bodies: &[Body3d], extents: &[Vec3], gap: f32) {
+        self.sorted.clear();
+        self.sorted.extend(self.met.iter().filter_map(|&(a, b)| {
+            let (a, b) = (a as usize, b as usize);
+            let from = |at: usize| bodies[at].position[0] - extents[at].x;
+            let (min_a, min_b) = (from(a), from(b));
+            let swap = min_b.total_cmp(&min_a).then(b.cmp(&a)).is_lt();
+            let (a, b, min_a, min_b) = if swap {
+                (b, a, min_b, min_a)
+            } else {
+                (a, b, min_a, min_b)
+            };
+            let max_a = bodies[a].position[0] + extents[a].x;
+            (min_b <= max_a + gap).then_some((min_a, min_b, a, b))
+        }));
+        self.sorted.sort_unstable_by(|x, y| {
+            let first = x.0.total_cmp(&y.0).then(x.2.cmp(&y.2));
+            first.then(x.1.total_cmp(&y.1)).then(x.3.cmp(&y.3))
+        });
+    }
+}
+
+type Turn = Option<[f32; 4]>;
+
+/// The left ends of two bodies along X, and their dense indices.
+type Near = (f32, f32, usize, usize);
 
 /// Pairs with a capsule or a static mesh: each contact moves the bodies
 /// apart (by inverse mass) and exchanges an impulse at its point. A mesh
@@ -590,7 +690,7 @@ const SETTLE_PASSES: usize = 40;
 /// carry the upper ones.
 fn settle(
     bodies: &mut [Body3d],
-    (order, extents): (&[(usize, f32, f32)], &[Vec3]),
+    (pairs, extents): (&[Near], &[Vec3]),
     links: &Links,
     (joints, ignored, jointed): (&[joint3d::Compiled], &[(usize, usize)], &[bool]),
     shapes: &Shapes,
@@ -598,111 +698,103 @@ fn settle(
     scratch: &mut Vec<u32>,
 ) {
     let mut piles: Vec<(f32, usize, usize, Touching)> = Vec::new();
-    for (i, &(a, _, max_x)) in order.iter().enumerate() {
-        for &(b, min_x, _) in &order[i + 1..] {
-            if min_x > max_x + CONTACT_GAP {
-                break;
+    for &(.., a, b) in pairs {
+        if !close(bodies, extents, a, b, CONTACT_GAP) {
+            continue;
+        }
+        let (left, right) = (a.min(b), a.max(b));
+        let (first, second) = (links.owner(left), links.owner(right));
+        let (own_a, own_b) = (&bodies[left], &bodies[right]);
+        let solid = |body: &Body3d| body.shape == ColliderShape::Box || shapes::is_mesh(body.shape);
+        // Round bodies that do not turn: only what holds them on a slope.
+        let upright = |body: &Body3d| {
+            !solid(body)
+                && body.inverse_mass > 0.0
+                && !body.ccd
+                && (body.angular.is_none() || body.angular_mask() == Vec3::ZERO)
+        };
+        let round = (upright(own_a) && solid(own_b)) || (upright(own_b) && solid(own_a));
+        if first == second
+            || !(round || solid(own_a) && solid(own_b))
+            || !(round
+                || own_a.oriented_box()
+                || own_b.oriented_box()
+                || shapes::is_mesh(own_a.shape)
+                || shapes::is_mesh(own_b.shape))
+            || own_a.trigger
+            || own_b.trigger
+            || !own_a.collision.allows(own_b.collision)
+            || ignored
+                .binary_search(&(first.min(second), first.max(second)))
+                .is_ok()
+        {
+            continue;
+        }
+        let (mut body_a, mut body_b) = (bodies[first], bodies[second]);
+        let mass = body_a.inverse_mass + body_b.inverse_mass;
+        if mass == 0.0 {
+            continue;
+        }
+        (body_a.friction, body_b.friction) = (own_a.friction, own_b.friction);
+        (body_a.restitution, body_b.restitution) = (own_a.restitution, own_b.restitution);
+        let mut keep = |normal: Vec3, points: &[(Vec3, f32)]| {
+            let touching = Touching::new(&body_a, &body_b, normal, points, mass, dt);
+            let height = points.iter().map(|(point, _)| point.y).sum::<f32>();
+            piles.push((height / points.len() as f32, first, second, touching));
+        };
+        let mesh_a = shapes::is_mesh(own_a.shape);
+        if round {
+            let contact = shapes::contact(own_a, own_b, shapes, CONTACT_GAP);
+            if let Some(contact) = contact.filter(|contact| contact.normal.y.abs() < 0.999) {
+                keep(contact.normal, &[(contact.point, contact.depth)]);
             }
-            if !close(bodies, extents, a, b, CONTACT_GAP) {
-                continue;
-            }
-            let (left, right) = (a.min(b), a.max(b));
-            let (first, second) = (links.owner(left), links.owner(right));
-            let (own_a, own_b) = (&bodies[left], &bodies[right]);
-            let solid =
-                |body: &Body3d| body.shape == ColliderShape::Box || shapes::is_mesh(body.shape);
-            // Round bodies that do not turn: only what holds them on a slope.
-            let upright = |body: &Body3d| {
-                !solid(body)
-                    && body.inverse_mass > 0.0
-                    && !body.ccd
-                    && (body.angular.is_none() || body.angular_mask() == Vec3::ZERO)
+        } else if mesh_a || shapes::is_mesh(own_b.shape) {
+            let (shape, mesh_body, sign) = if mesh_a {
+                (own_b, own_a, 1.0)
+            } else {
+                (own_a, own_b, -1.0)
             };
-            let round = (upright(own_a) && solid(own_b)) || (upright(own_b) && solid(own_a));
-            if first == second
-                || !(round || solid(own_a) && solid(own_b))
-                || !(round
-                    || own_a.oriented_box()
-                    || own_b.oriented_box()
-                    || shapes::is_mesh(own_a.shape)
-                    || shapes::is_mesh(own_b.shape))
-                || own_a.trigger
-                || own_b.trigger
-                || !own_a.collision.allows(own_b.collision)
-                || ignored
-                    .binary_search(&(first.min(second), first.max(second)))
-                    .is_ok()
-            {
+            let Some(mesh) = shapes.get(mesh_body.mesh) else {
                 continue;
-            }
-            let (mut body_a, mut body_b) = (bodies[first], bodies[second]);
-            let mass = body_a.inverse_mass + body_b.inverse_mass;
-            if mass == 0.0 {
-                continue;
-            }
-            (body_a.friction, body_b.friction) = (own_a.friction, own_b.friction);
-            (body_a.restitution, body_b.restitution) = (own_a.restitution, own_b.restitution);
-            let mut keep = |normal: Vec3, points: &[(Vec3, f32)]| {
-                let touching = Touching::new(&body_a, &body_b, normal, points, mass, dt);
-                let height = points.iter().map(|(point, _)| point.y).sum::<f32>();
-                piles.push((height / points.len() as f32, first, second, touching));
             };
-            let mesh_a = shapes::is_mesh(own_a.shape);
-            if round {
-                let contact = shapes::contact(own_a, own_b, shapes, CONTACT_GAP);
-                if let Some(contact) = contact.filter(|contact| contact.normal.y.abs() < 0.999) {
-                    keep(contact.normal, &[(contact.point, contact.depth)]);
-                }
-            } else if mesh_a || shapes::is_mesh(own_b.shape) {
-                let (shape, mesh_body, sign) = if mesh_a {
-                    (own_b, own_a, 1.0)
-                } else {
-                    (own_a, own_b, -1.0)
-                };
-                let Some(mesh) = shapes.get(mesh_body.mesh) else {
+            shapes::mesh_candidates(shape, mesh_body, mesh, CONTACT_GAP, scratch);
+            // Triangles of one plane are one contact.
+            let mut planes: Vec<(Vec3, Vec<(Vec3, f32)>)> = Vec::new();
+            for &triangle in scratch.iter() {
+                let Some(contact) =
+                    shapes::mesh_triangle_contact(shape, mesh_body, mesh, triangle, CONTACT_GAP)
+                else {
                     continue;
                 };
-                shapes::mesh_candidates(shape, mesh_body, mesh, CONTACT_GAP, scratch);
-                // Triangles of one plane are one contact.
-                let mut planes: Vec<(Vec3, Vec<(Vec3, f32)>)> = Vec::new();
-                for &triangle in scratch.iter() {
-                    let Some(contact) = shapes::mesh_triangle_contact(
-                        shape,
-                        mesh_body,
-                        mesh,
-                        triangle,
-                        CONTACT_GAP,
-                    ) else {
-                        continue;
-                    };
-                    let known = planes
-                        .iter()
-                        .position(|(normal, _)| normal.dot(contact.normal) > 0.9999);
-                    let at = known.unwrap_or_else(|| {
-                        planes.push((contact.normal, Vec::new()));
-                        planes.len() - 1
-                    });
-                    shapes::box_triangle_points(
-                        shape,
-                        mesh_body,
-                        mesh,
-                        triangle,
-                        &contact,
-                        CONTACT_GAP,
-                        &mut planes[at].1,
-                    );
-                }
-                for (normal, mut points) in planes {
-                    outermost(normal, &mut points);
-                    keep(normal * sign, &points);
-                }
-            } else if let Some((normal, depth)) =
-                geometry::oriented_contact(own_a, own_b, CONTACT_GAP)
-            {
-                let manifold = geometry::box_manifold(own_a, own_b, normal, depth, CONTACT_GAP);
-                keep(normal, manifold.points());
+                let known = planes
+                    .iter()
+                    .position(|(normal, _)| normal.dot(contact.normal) > 0.9999);
+                let at = known.unwrap_or_else(|| {
+                    planes.push((contact.normal, Vec::new()));
+                    planes.len() - 1
+                });
+                shapes::box_triangle_points(
+                    shape,
+                    mesh_body,
+                    mesh,
+                    triangle,
+                    &contact,
+                    CONTACT_GAP,
+                    &mut planes[at].1,
+                );
             }
+            for (normal, mut points) in planes {
+                outermost(normal, &mut points);
+                keep(normal * sign, &points);
+            }
+        } else if let Some((normal, depth)) = geometry::oriented_contact(own_a, own_b, CONTACT_GAP)
+        {
+            let manifold = geometry::box_manifold(own_a, own_b, normal, depth, CONTACT_GAP);
+            keep(normal, manifold.points());
         }
+    }
+    if piles.is_empty() && joints.is_empty() {
+        return;
     }
     // Up from the ground, then down from the top, and again.
     piles.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -782,11 +874,18 @@ fn core_radius(body: &Body3d) -> f32 {
 
 /// Move a fast body, but not past a fixed box: it stops where its middle
 /// touches it, a little inside. The contact found there takes its speed.
-fn leap(body: &mut Body3d, fixed_boxes: &[Body3d], dt: f32) {
+fn leap(
+    body: &mut Body3d,
+    (bodies, index): (&[Body3d], &BodyIndex),
+    near: &mut Vec<usize>,
+    dt: f32,
+) {
     let start = Vec3::from_array(body.position);
     let way = Vec3::from_array(body.velocity) * dt;
-    let first = fixed_boxes
+    fixed_boxes(bodies, index, (start, way, core_radius(body)), near);
+    let first = near
         .iter()
+        .map(|at| &bodies[*at])
         .filter(|fixed| !fixed.trigger && body.collision.allows(fixed.collision))
         .filter_map(|fixed| {
             // One already a little inside is held by a smaller middle.
@@ -798,6 +897,19 @@ fn leap(body: &mut Body3d, fixed_boxes: &[Body3d], dt: f32) {
         .fold(1.0, f32::min);
     let inside = (0.05 * core_radius(body) / way.length()).min(1.0 - first);
     body.position = (start + way * (first + inside)).to_array();
+}
+
+/// The fixed boxes a ball may meet on its way.
+fn fixed_boxes(
+    bodies: &[Body3d],
+    index: &BodyIndex,
+    (start, way, radius): (Vec3, Vec3, f32),
+    near: &mut Vec<usize>,
+) {
+    let from = Bounds::around(start, Vec3::splat(radius));
+    let to = Bounds::around(start + way, Vec3::splat(radius));
+    index.near(&from.union(to).grown(1e-3), near);
+    near.retain(|at| bodies[*at].inverse_mass == 0.0 && bodies[*at].shape == ColliderShape::Box);
 }
 
 /// Leave the outermost of many points of a plane, as many as a contact has.
@@ -881,14 +993,21 @@ fn resolve_at_point(a: &mut Body3d, b: &mut Body3d, normal: Vec3, point: Vec3, m
     }
 }
 
-fn sweep_body(body: &mut Body3d, fixed_boxes: &[Body3d], dt: f32) {
+fn sweep_body(
+    body: &mut Body3d,
+    (bodies, index): (&[Body3d], &BodyIndex),
+    near: &mut Vec<usize>,
+    dt: f32,
+) {
     let mut remaining = dt;
     // Stop at the last safe position if too many impacts occur in one tick.
     for _ in 0..4 {
         let start = Vec3::from_array(body.position);
         let displacement = Vec3::from_array(body.velocity) * remaining;
         let mut closest = None;
-        for obstacle in fixed_boxes {
+        let radius = body.half_extents[0];
+        fixed_boxes(bodies, index, (start, displacement, radius), near);
+        for obstacle in near.iter().map(|at| &bodies[*at]) {
             if !body.collision.allows(obstacle.collision) {
                 continue;
             }
@@ -1131,7 +1250,7 @@ mod tests {
         let ball = Body3d::rolling_sphere([-3.0, 1.5, 3.0], 0.5);
         let mut bodies = [ground, capsule, tumbling, ball];
         for _ in 0..240 {
-            step_full(&mut bodies, 1.0 / 60.0, &[], &mut [], Vec::new(), &shapes);
+            step_alone(&mut bodies, 1.0 / 60.0, &[], &mut [], &shapes);
         }
         assert!(
             (bodies[1].position[1] - 1.0).abs() < 0.03,
@@ -1156,7 +1275,7 @@ mod tests {
         lying.locks = crate::lock::ALL_ROTATION;
         let mut bodies = [ground, lying];
         for _ in 0..180 {
-            step_full(&mut bodies, 1.0 / 60.0, &[], &mut [], Vec::new(), &shapes);
+            step_alone(&mut bodies, 1.0 / 60.0, &[], &mut [], &shapes);
         }
         assert!(
             (bodies[1].position[1] - 0.4).abs() < 0.03,

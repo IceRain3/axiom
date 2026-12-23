@@ -1033,12 +1033,11 @@ mod tests {
             angular: 0.0,
         }];
         for _ in 0..steps {
-            solver::step_full(
+            solver::step_alone(
                 &mut bodies,
                 1.0 / 60.0,
                 &[],
                 &mut compiled,
-                Vec::new(),
                 &Default::default(),
             );
         }
@@ -1172,12 +1171,11 @@ mod tests {
             angular: 0.0,
         }];
         for _ in 0..30 {
-            solver::step_full(
+            solver::step_alone(
                 &mut bodies,
                 1.0 / 60.0,
                 &[],
                 &mut compiled,
-                Vec::new(),
                 &Default::default(),
             );
         }

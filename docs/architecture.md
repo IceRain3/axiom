@@ -44,7 +44,7 @@ Hosts play `Project::for_play(root)`, which adds the prefab instances scripts ma
 
 ## Physics
 
-The engine's own solver: boxes, spheres and capsules, static triangle meshes and terrains, joints with limits, drives and break forces, and a capsule character. A sweep along X finds pairs, then a few iterations solve contacts and joints in order. Two bodies collide when each one's mask has the other's layer; queries have a mask of their own.
+The engine's own solver: boxes, spheres and capsules, static triangle meshes and terrains, joints with limits, drives and break forces, and a capsule character. A tree of boxes over all bodies (`axiom-physics/src/index.rs`), kept beside the component and corrected for the bodies that changed, finds what is near: pairs are looked for from the moving bodies only, and the solver, contact events, rays, sphere queries and characters share it, so thousands of fixed colliders cost next to nothing. A few iterations then solve contacts and joints from left to right along X. Two bodies collide when each one's mask has the other's layer; queries have a mask of their own.
 
 It is meant for hundreds of moving bodies. Boxes touch at up to eight points, where the face of one is cut by the face of the other or by the triangles of one plane of a mesh; the speeds at all these points in the scene are solved together before the bodies move, joints of touching bodies among them. A box that has hardly moved for half a second stands still until something pushes it. A box or a capsule faster than its own size in a step stops at the first fixed box in its way; spheres are swept exactly, when they ask for it. Nothing is swept against meshes.
 

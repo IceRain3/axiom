@@ -1,8 +1,9 @@
 //! Bounded post-step touching-pair transitions for native gameplay.
 //! These are observations of collider poses, not solver impulse callbacks.
+use crate::index::Bounds;
 use crate::{Body3d, ColliderShape, BODY_COMPONENT};
 use axiom_core::{Error, Result};
-use axiom_runtime::World;
+use axiom_runtime::{Column, World};
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
@@ -88,9 +89,9 @@ pub fn contact_point(world: &World, a: u32, b: u32) -> Option<ContactPoint> {
 
 pub struct ContactTracker {
     config: ContactConfig,
-    order: Vec<(u32, f64, f64)>,
-    /// Half sizes of the boxes around the bodies of `order`.
-    extents: std::collections::HashMap<u32, Vec3>,
+    /// The bodies that move and what is near one, by dense index.
+    moving: Vec<usize>,
+    near: Vec<usize>,
     previous: Vec<ContactPair>,
     candidate: Vec<ContactPair>,
     events: Vec<ContactEvent>,
@@ -106,8 +107,8 @@ impl ContactTracker {
         }
         Ok(Self {
             config,
-            order: Vec::new(),
-            extents: Default::default(),
+            moving: Vec::new(),
+            near: Vec::new(),
             previous: Vec::with_capacity(config.max_pairs),
             candidate: Vec::with_capacity(config.max_pairs),
             events: Vec::with_capacity(config.max_pairs * 2),
@@ -160,60 +161,8 @@ impl ContactTracker {
         if self.tick.is_some_and(|previous| tick < previous) {
             return Err(Error("clear contact tracker after rollback".into()));
         }
-        let bodies = world.components().column::<Body3d>(BODY_COMPONENT)?;
-        let shapes = crate::shapes::Shapes::from_components(world.components());
-        let owners = crate::parts::Owners::of(world.components());
-        let tolerance = f64::from(self.config.tolerance);
-        self.order.clear();
-        self.extents.clear();
         self.candidate.clear();
-        for (id, body) in bodies.iter() {
-            if body.collision.layers & self.config.layers == 0 {
-                continue;
-            }
-            body.validate()?;
-            let x = f64::from(body.position[0]);
-            let extents = crate::geometry::world_extents(body);
-            self.extents.insert(id, extents);
-            let extent = f64::from(extents.x);
-            self.order.push((id, x - extent, x + extent));
-        }
-        self.order
-            .sort_unstable_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
-        for (index, &(a, _, max_x)) in self.order.iter().enumerate() {
-            let left = bodies.get(a).expect("current body column");
-            let around = self.extents[&a] + Vec3::splat(self.config.tolerance + 1e-3);
-            for &(b, min_x, _) in &self.order[index + 1..] {
-                if min_x > max_x + tolerance {
-                    break;
-                }
-                let right = bodies.get(b).expect("current body column");
-                // Far apart up or sideways: most pairs end here.
-                let away = Vec3::from_array(left.position) - Vec3::from_array(right.position);
-                let reach = around + self.extents[&b];
-                if away.y.abs() > reach.y || away.z.abs() > reach.z {
-                    continue;
-                }
-                let moved = owners.dynamic(a, left, bodies)
-                    || owners.dynamic(b, right, bodies)
-                    || ((left.trigger || right.trigger)
-                        && (owners.kinematic(a, left, bodies)
-                            || owners.kinematic(b, right, bodies)));
-                if !moved || owners.owner(a) == owners.owner(b) {
-                    continue;
-                }
-                if !self.config.include_nonresponding && !left.collision.allows(right.collision) {
-                    continue;
-                }
-                if !touching(left, right, tolerance, &shapes) {
-                    continue;
-                }
-                if self.candidate.len() == self.config.max_pairs {
-                    return Err(Error("contact pair capacity exceeded".into()));
-                }
-                self.candidate.push(ContactPair::new(a, b));
-            }
-        }
+        crate::index::with(world, |index, bodies| self.collect(world, index, bodies))??;
         self.candidate.sort_unstable();
         self.events.clear();
         let mut old = self.previous.iter().peekable();
@@ -251,6 +200,70 @@ impl ContactTracker {
         }
         std::mem::swap(&mut self.previous, &mut self.candidate);
         self.tick = Some(tick);
+        Ok(())
+    }
+
+    /// Find the touching pairs from the bodies that move: with mass or
+    /// kinematic, and the parts of such.
+    fn collect(
+        &mut self,
+        world: &World,
+        index: &crate::index::BodyIndex,
+        bodies: &Column<Body3d>,
+    ) -> Result<()> {
+        let shapes = crate::shapes::Shapes::from_components(world.components());
+        let owners = crate::parts::Owners::of(world.components());
+        let (ids, values) = (bodies.ids(), bodies.values());
+        let tolerance = f64::from(self.config.tolerance);
+        self.moving.clear();
+        self.moving.extend(&index.movers);
+        let parts = owners.parts().filter(|(_, owner)| {
+            let owner = bodies.get(*owner);
+            owner.is_some_and(|owner| owner.inverse_mass > 0.0 || owner.kinematic)
+        });
+        let parts = parts.filter_map(|(part, _)| bodies.dense_index(part));
+        self.moving.extend(parts);
+        self.moving.sort_unstable();
+        self.moving.dedup();
+        for &at in &self.moving {
+            let (a, left) = (ids[at], &values[at]);
+            if left.collision.layers & self.config.layers == 0 {
+                continue;
+            }
+            left.validate()?;
+            let half = index.extents[at] + Vec3::splat(self.config.tolerance + 1e-3);
+            let around = Bounds::around(Vec3::from_array(left.position), half).grown(0.0);
+            self.near.clear();
+            index.each(&around, |other| self.near.push(other));
+            for &other in &self.near {
+                // A pair of two that move is found from both.
+                if other == at || (other < at && self.moving.binary_search(&other).is_ok()) {
+                    continue;
+                }
+                let (b, right) = (ids[other], &values[other]);
+                if right.collision.layers & self.config.layers == 0 {
+                    continue;
+                }
+                let moved = owners.dynamic(a, left, bodies)
+                    || owners.dynamic(b, right, bodies)
+                    || ((left.trigger || right.trigger)
+                        && (owners.kinematic(a, left, bodies)
+                            || owners.kinematic(b, right, bodies)));
+                if !moved || owners.owner(a) == owners.owner(b) {
+                    continue;
+                }
+                if !self.config.include_nonresponding && !left.collision.allows(right.collision) {
+                    continue;
+                }
+                if !touching(left, right, tolerance, &shapes) {
+                    continue;
+                }
+                if self.candidate.len() == self.config.max_pairs {
+                    return Err(Error("contact pair capacity exceeded".into()));
+                }
+                self.candidate.push(ContactPair::new(a, b));
+            }
+        }
         Ok(())
     }
 }

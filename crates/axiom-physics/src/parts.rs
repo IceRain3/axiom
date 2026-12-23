@@ -105,6 +105,12 @@ impl<'a> Owners<'a> {
         body.kinematic || (owner != entity && bodies.get(owner).is_some_and(|body| body.kinematic))
     }
 
+    /// Everything that belongs to another body: (the part, its owner).
+    pub(crate) fn parts(&self) -> impl Iterator<Item = (u32, u32)> + '_ {
+        let parts = self.0.into_iter().flat_map(Column::iter);
+        parts.map(|(id, part)| (id, part.owner))
+    }
+
     /// Whether the collider moves with a dynamic body (its own or its
     /// owner's).
     pub(crate) fn dynamic(&self, entity: u32, body: &Body3d, bodies: &Column<Body3d>) -> bool {
@@ -177,6 +183,11 @@ impl Links {
 
     pub(crate) fn owners(&self) -> impl Iterator<Item = usize> + '_ {
         self.parts.iter().map(|part| part.owner)
+    }
+
+    /// The bodies that are parts.
+    pub(crate) fn bodies(&self) -> impl Iterator<Item = usize> + '_ {
+        self.parts.iter().map(|part| part.index)
     }
 
     pub(crate) fn owner(&self, body: usize) -> usize {

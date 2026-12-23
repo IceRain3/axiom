@@ -4,13 +4,41 @@ use crate::{Body3d, BODY_COMPONENT};
 use axiom_core::Result;
 use axiom_runtime::World;
 use glam::{Quat, Vec3};
+use std::collections::HashMap;
 
 /// Remembers where every body was last all right.
 #[derive(Debug, Default)]
 pub struct BodyGuard {
     /// Entity, position and orientation, of the last good step.
-    poses: Vec<(u32, [f32; 3], Option<[f32; 4]>)>,
-    next: Vec<(u32, [f32; 3], Option<[f32; 4]>)>,
+    poses: Vec<Pose>,
+    next: Vec<Pose>,
+}
+
+type Pose = (u32, [f32; 3], Option<[f32; 4]>);
+
+/// Finds the last pose of a body: at its old place in the component, or
+/// anywhere after bodies came and went.
+struct Poses<'a> {
+    poses: &'a [Pose],
+    by_id: Option<HashMap<u32, usize>>,
+}
+
+impl<'a> Poses<'a> {
+    fn new(poses: &'a [Pose]) -> Self {
+        Self { poses, by_id: None }
+    }
+
+    fn of(&mut self, at: usize, id: u32) -> Option<&'a Pose> {
+        if let Some(pose) = self.poses.get(at).filter(|pose| pose.0 == id) {
+            return Some(pose);
+        }
+        let poses = self.poses;
+        let by_id = self.by_id.get_or_insert_with(|| {
+            let places = poses.iter().enumerate();
+            places.map(|(at, pose)| (pose.0, at)).collect()
+        });
+        by_id.get(&id).map(|at| &poses[*at])
+    }
 }
 
 /// Farther in one step (m) is a jump to another place, not a movement.
@@ -28,18 +56,15 @@ impl BodyGuard {
         dt: f32,
         except: impl Fn(u32) -> bool,
     ) -> Result<()> {
-        let bodies = world
-            .components_mut()
-            .column_mut::<Body3d>(BODY_COMPONENT)?;
-        // Both are in the order of the component, bodies came and went.
-        let mut poses = self.poses.iter().peekable();
-        for (id, body) in bodies.iter_mut() {
-            let known = match poses.peek() {
-                Some((next, ..)) if *next == id => poses.next(),
-                _ if body.inverse_mass > 0.0 => None,
-                _ => self.poses.iter().find(|(known, ..)| *known == id),
-            };
-            let (Some((_, position, turn)), true) = (known, body.inverse_mass == 0.0) else {
+        // Most bodies are fixed: only those that move are changed.
+        let mut moved = Vec::new();
+        let mut poses = Poses::new(&self.poses);
+        let bodies = world.components().column::<Body3d>(BODY_COMPONENT)?;
+        for (at, (id, body)) in bodies.iter().enumerate() {
+            if body.inverse_mass > 0.0 {
+                continue;
+            }
+            let Some((_, position, turn)) = poses.of(at, id) else {
                 continue;
             };
             let way = Vec3::from_array(body.position) - Vec3::from_array(*position);
@@ -58,6 +83,15 @@ impl BodyGuard {
             if still || way.length() > JUMP || turned.length() > JUMP || except(id) {
                 continue;
             }
+            moved.push((id, way, turned));
+        }
+        let bodies = world
+            .components_mut()
+            .column_mut::<Body3d>(BODY_COMPONENT)?;
+        for (id, way, turned) in moved {
+            let Some(body) = bodies.get_mut(id) else {
+                continue;
+            };
             body.velocity = (way / dt).to_array();
             if let Some(angular) = &mut body.angular {
                 angular.velocity = (turned / dt).to_array();
@@ -71,37 +105,57 @@ impl BodyGuard {
     /// last all right and stands still there; returns those entities.
     /// Parameters a simulation never changes (mass, size) stay an error.
     pub fn mend(&mut self, world: &mut World) -> Result<Vec<u32>> {
-        let bodies = world
-            .components_mut()
-            .column_mut::<Body3d>(BODY_COMPONENT)?;
-        let mut broken = Vec::new();
+        let bodies = world.components().column::<Body3d>(BODY_COMPONENT)?;
         self.next.clear();
-        for (id, body) in bodies.iter_mut() {
-            if body.inverse_mass == 0.0 {
-                body.velocity = [0.0; 3];
-                if let Some(angular) = &mut body.angular {
-                    angular.velocity = [0.0; 3];
-                }
+        let (mut carried, mut wrong) = (Vec::new(), Vec::new());
+        for (at, (id, body)) in bodies.iter().enumerate() {
+            let spin = body.angular.map_or([0.0; 3], |angular| angular.velocity);
+            if body.inverse_mass == 0.0 && (body.velocity != [0.0; 3] || spin != [0.0; 3]) {
+                carried.push(id);
             }
             if body.validate().is_err() {
-                let (position, orientation) = self
-                    .poses
-                    .iter()
-                    .find(|(known, ..)| *known == id)
-                    .map_or(([0.0; 3], None), |(_, position, turn)| (*position, *turn));
-                body.position = position;
-                body.velocity = [0.0; 3];
-                if let Some(angular) = &mut body.angular {
-                    *angular = Default::default();
-                    if let Some(orientation) = orientation {
-                        angular.orientation = orientation;
-                    }
-                }
-                body.validate()?;
-                broken.push(id);
+                wrong.push((at, id));
             }
             let turn = body.angular.map(|angular| angular.orientation);
             self.next.push((id, body.position, turn));
+        }
+        let bodies = world
+            .components_mut()
+            .column_mut::<Body3d>(BODY_COMPONENT)?;
+        for id in carried {
+            let Some(body) = bodies.get_mut(id) else {
+                continue;
+            };
+            body.velocity = [0.0; 3];
+            if let Some(angular) = &mut body.angular {
+                angular.velocity = [0.0; 3];
+            }
+        }
+        let mut broken = Vec::new();
+        let mut poses = Poses::new(&self.poses);
+        for (at, id) in wrong {
+            let Some(body) = bodies.get_mut(id) else {
+                continue;
+            };
+            // Only its speed may have been wrong.
+            if body.validate().is_ok() {
+                continue;
+            }
+            let (position, orientation) = poses
+                .of(at, id)
+                .map_or(([0.0; 3], None), |(_, position, turn)| (*position, *turn));
+            body.position = position;
+            body.velocity = [0.0; 3];
+            if let Some(angular) = &mut body.angular {
+                *angular = Default::default();
+                if let Some(orientation) = orientation {
+                    angular.orientation = orientation;
+                }
+            }
+            body.validate()?;
+            let turn = body.angular.map(|angular| angular.orientation);
+            self.next[at] = (id, body.position, turn);
+            broken.push(id);
         }
         std::mem::swap(&mut self.poses, &mut self.next);
         Ok(broken)

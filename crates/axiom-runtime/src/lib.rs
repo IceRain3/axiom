@@ -7,7 +7,7 @@ mod extensions;
 mod persistence;
 mod state;
 
-pub use components::{Column, Component, ComponentKind, Components};
+pub use components::{Changes, Column, Component, ComponentKind, Components};
 pub use persistence::{MAX_STATE_BYTES, MAX_STATE_VALUES};
 pub use state::{SystemFn, SystemSpec};
 

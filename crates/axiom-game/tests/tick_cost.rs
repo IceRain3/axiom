@@ -385,3 +385,78 @@ fn a_tick_of_a_scene_almost_all_switched_off() {
         );
     }
 }
+
+/// Fixed bodies in a street or a field, one that walks, crates and scripts.
+fn town(street: bool, fixed: u32, crates: u32, scripts: u32, source: &str) -> Game {
+    let at = |id: u32| match id {
+        _ if id > fixed => [(id % 10) as f32 * 3.0, 2.5, (id % 6) as f32 * 3.0],
+        _ if street => [(id % 2) as f32 * 8.0, 0.95, (id / 2) as f32 * 2.0],
+        _ => [(id % 90) as f32 * 3.0, 0.5, (id / 90) as f32 * 3.0],
+    };
+    let nodes = (1..=fixed + crates).map(|id| Node {
+        id,
+        name: format!("N{id}"),
+        parent: None,
+        transform: Transform {
+            translation: at(id),
+            ..Transform::default()
+        },
+        asset: None,
+    });
+    let scene = Scene::new(Document {
+        version: 1,
+        nodes: nodes.collect(),
+    });
+    let bodies = (1..=fixed + crates).map(|id| BodySpec {
+        node: id,
+        half_extents: if street { [0.95; 3] } else { [0.5; 3] },
+        shape: ColliderShape::Box,
+        collision: Default::default(),
+        dynamic: id > fixed,
+        physics: Default::default(),
+        collider: Default::default(),
+    });
+    let scripts: Vec<ScriptSource> = (1..=scripts)
+        .map(|at| ScriptSource {
+            node: at * 37,
+            path: "Scripts/Town.rhai".into(),
+            source: source.into(),
+            ..Default::default()
+        })
+        .collect();
+    let rules = Rules::physics_only(bodies.collect());
+    Game::with_setup(&scene.unwrap(), &rules, |setup| {
+        setup.set_behaviors(&scripts)
+    })
+    .unwrap()
+}
+
+#[test]
+#[ignore = "a measurement"]
+fn a_tick_of_a_town() {
+    let turns = "fn update(ctx) { ctx.rotate(vec3(0, 60.0 * ctx.dt, 0)); }";
+    let idle = "fn update(ctx) { }";
+    let rays = "fn update(ctx) { for i in 0..100 { \
+        ctx.raycast(vec3(i * 2.0, 0.6, 1.5), vec3(0.2, 0, 1), 60.0); } }";
+    let one = "fn update(ctx) { }";
+    for (name, mut game) in [
+        ("street 2000", town(true, 2000, 1, 0, idle)),
+        ("street 2000, a script", town(true, 2000, 1, 1, one)),
+        ("field 8000", town(false, 8000, 1, 0, idle)),
+        ("field, 60 crates", town(false, 8000, 60, 0, idle)),
+        ("field, crates, 20 turn", town(false, 8000, 60, 20, turns)),
+        ("field, 100 rays", town(false, 8000, 1, 1, rays)),
+    ] {
+        let mut costs: Vec<f64> = (0..120)
+            .map(|_| {
+                let start = Instant::now();
+                game.step(Input::default()).unwrap();
+                start.elapsed().as_secs_f64() * 1000.0
+            })
+            .collect();
+        let logs = game.drain_script_logs();
+        assert!(logs.is_empty(), "{logs:?}");
+        costs.sort_by(f64::total_cmp);
+        println!("{name}: {:.2} ms, worst {:.2}", costs[60], costs[119]);
+    }
+}

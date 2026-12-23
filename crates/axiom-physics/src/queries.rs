@@ -1,7 +1,8 @@
 //! Read-only spatial queries on the current native collider column.
+use crate::index::Bounds;
 use crate::parts::Owners;
 use crate::shapes::{self, Shapes};
-use crate::{ccd, Body3d, ColliderShape, BODY_COMPONENT, MAX_POSITION};
+use crate::{ccd, Body3d, ColliderShape, MAX_POSITION};
 use axiom_core::{Error, PluginContext, Result, Services};
 use axiom_runtime::{Column, World};
 use glam::{DVec3, Vec3};
@@ -315,6 +316,7 @@ fn cast(
         if best.as_ref().is_none_or(|old| nearer(&hit, old)) {
             best = Some(hit);
         }
+        best.map_or(f64::INFINITY, |best| best.distance)
     })?;
     Ok(best)
 }
@@ -326,7 +328,8 @@ fn nearer(a: &Hit, b: &Hit) -> bool {
         .is_lt()
 }
 
-/// Visit every collider a ray (radius 0) or moving sphere hits.
+/// Visit the colliders a ray (radius 0) or moving sphere hits; `visit`
+/// tells how far hits still matter.
 fn cast_each(
     world: &World,
     origin: DVec3,
@@ -334,21 +337,22 @@ fn cast_each(
     distance: f32,
     radius: f64,
     filter: Filter,
-    mut visit: impl FnMut(Hit),
+    mut visit: impl FnMut(Hit) -> f64,
 ) -> Result<()> {
-    let bodies = world.components().column::<Body3d>(BODY_COMPONENT)?;
     let shapes = Shapes::from_components(world.components());
     let owners = Owners::of(world.components());
-    for (id, body) in bodies.iter() {
+    let far = f64::from(distance);
+    let mut look = |bodies: &Column<Body3d>, at: usize| {
+        let (id, body) = (bodies.ids()[at], &bodies.values()[at]);
         if !filter.accepts(id, body, bodies, &owners) {
-            continue;
+            return far;
         }
         let initial_overlap = overlaps(origin, radius, body, &shapes);
         if initial_overlap
             && filter.skip_inside
             && overlaps(origin - dir * SURFACE, radius, body, &shapes)
         {
-            continue;
+            return far;
         }
         let relative = origin - center(body);
         let contact = if initial_overlap {
@@ -389,10 +393,10 @@ fn cast_each(
             }
         };
         let Some((t, normal)) = contact else {
-            continue;
+            return far;
         };
         if t > f64::from(distance) {
-            continue;
+            return far;
         }
         visit(Hit {
             id,
@@ -400,9 +404,11 @@ fn cast_each(
             position: (origin + dir * t).to_array(),
             normal: normal.to_array(),
             initial_overlap,
-        });
-    }
-    Ok(())
+        })
+    };
+    crate::index::with(world, |index, bodies| {
+        index.cast(origin, dir, far, radius, |at| look(bodies, at));
+    })
 }
 
 /// Every collider a ray hits, nearest first (at most
@@ -418,7 +424,10 @@ pub fn raycast_all(world: &World, query: Ray) -> Result<Vec<Hit>> {
         query.distance,
         0.0,
         query.filter,
-        |hit| hits.push(hit),
+        |hit| {
+            hits.push(hit);
+            f64::INFINITY
+        },
     )?;
     hits.sort_by(|a, b| a.distance.total_cmp(&b.distance).then(a.id.cmp(&b.id)));
     hits.truncate(MAX_OVERLAP_RESULTS);
@@ -453,24 +462,27 @@ pub fn overlap_sphere(world: &World, query: SphereOverlap) -> Result<Overlap> {
     if !(1..=MAX_OVERLAP_RESULTS).contains(&query.limit) {
         return Err(Error("invalid overlap result limit".into()));
     }
-    let bodies = world.components().column::<Body3d>(BODY_COMPONENT)?;
     let shapes = Shapes::from_components(world.components());
     let owners = Owners::of(world.components());
     let mut total = 0;
     let mut ids = BinaryHeap::with_capacity(query.limit);
-    for (id, body) in bodies.iter() {
-        if query.filter.accepts(id, body, bodies, &owners)
-            && overlaps(origin, radius, body, &shapes)
-        {
-            total += 1;
-            if ids.len() < query.limit {
-                ids.push(id);
-            } else if ids.peek().is_some_and(|&last| id < last) {
-                ids.pop();
-                ids.push(id);
+    let around = Bounds::around(origin.as_vec3(), Vec3::splat(query.radius)).grown(2e-3);
+    crate::index::with(world, |index, bodies| {
+        index.each(&around, |at| {
+            let (id, body) = (bodies.ids()[at], &bodies.values()[at]);
+            if query.filter.accepts(id, body, bodies, &owners)
+                && overlaps(origin, radius, body, &shapes)
+            {
+                total += 1;
+                if ids.len() < query.limit {
+                    ids.push(id);
+                } else if ids.peek().is_some_and(|&last| id < last) {
+                    ids.pop();
+                    ids.push(id);
+                }
             }
-        }
-    }
+        });
+    })?;
     Ok(Overlap {
         total,
         ids: ids.into_sorted_vec(),
@@ -533,6 +545,7 @@ pub(crate) fn register(context: &mut PluginContext) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::BODY_COMPONENT;
     use crate::{initialize, PhysicsPlugin};
     use axiom_core::Engine;
     use axiom_runtime::RuntimePlugin;
