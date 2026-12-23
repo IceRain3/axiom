@@ -117,9 +117,8 @@ pub(crate) fn step_full(
     let mut order = Vec::with_capacity(bodies.len());
     let mut scratch = Vec::new();
     let mut extents = Vec::with_capacity(bodies.len());
-    if bodies
-        .iter()
-        .any(|body| body.inverse_mass > 0.0 && body.oriented_box())
+    if bodies.iter().any(|body| body.inverse_mass > 0.0)
+        && (bodies.iter().any(Body3d::oriented_box) || !shapes.is_empty())
     {
         sweep_order(bodies, &mut order, &mut extents);
         settle(
@@ -251,11 +250,7 @@ fn resolve_general(a: &mut Body3d, b: &mut Body3d, shapes: &Shapes, scratch: &mu
     }
     let a_mesh = shapes::is_mesh(a.shape);
     if a_mesh || shapes::is_mesh(b.shape) {
-        let (shape, mesh_body, flip) = if a_mesh {
-            (b, &*a, false)
-        } else {
-            (a, &*b, true)
-        };
+        let (shape, mesh_body) = if a_mesh { (b, &*a) } else { (a, &*b) };
         let Some(mesh) = shapes.get(mesh_body.mesh) else {
             return;
         };
@@ -271,8 +266,17 @@ fn resolve_general(a: &mut Body3d, b: &mut Body3d, shapes: &Shapes, scratch: &mu
                 continue;
             }
             // Normal from the mesh toward the shape: the mesh is "a".
-            let _ = flip;
-            apply_contact(&mut fixed, shape, contact, shape.inverse_mass);
+            if shape.shape == ColliderShape::Box {
+                // Its speed is solved in `settle`.
+                move_apart(
+                    &mut fixed,
+                    shape,
+                    contact.normal * contact.depth,
+                    shape.inverse_mass,
+                );
+            } else {
+                apply_contact(&mut fixed, shape, contact, shape.inverse_mass);
+            }
         }
         return;
     }
@@ -607,9 +611,21 @@ fn settle(
             let (own_a, own_b) = (&bodies[left], &bodies[right]);
             let solid =
                 |body: &Body3d| body.shape == ColliderShape::Box || shapes::is_mesh(body.shape);
+            // Round bodies that do not turn: only what holds them on a slope.
+            let upright = |body: &Body3d| {
+                !solid(body)
+                    && body.inverse_mass > 0.0
+                    && !body.ccd
+                    && (body.angular.is_none() || body.angular_mask() == Vec3::ZERO)
+            };
+            let round = (upright(own_a) && solid(own_b)) || (upright(own_b) && solid(own_a));
             if first == second
-                || !(solid(own_a) && solid(own_b))
-                || !(own_a.oriented_box() || own_b.oriented_box())
+                || !(round || solid(own_a) && solid(own_b))
+                || !(round
+                    || own_a.oriented_box()
+                    || own_b.oriented_box()
+                    || shapes::is_mesh(own_a.shape)
+                    || shapes::is_mesh(own_b.shape))
                 || own_a.trigger
                 || own_b.trigger
                 || !own_a.collision.allows(own_b.collision)
@@ -632,7 +648,12 @@ fn settle(
                 piles.push((height / points.len() as f32, first, second, touching));
             };
             let mesh_a = shapes::is_mesh(own_a.shape);
-            if mesh_a || shapes::is_mesh(own_b.shape) {
+            if round {
+                let contact = shapes::contact(own_a, own_b, shapes, CONTACT_GAP);
+                if let Some(contact) = contact.filter(|contact| contact.normal.y.abs() < 0.999) {
+                    keep(contact.normal, &[(contact.point, contact.depth)]);
+                }
+            } else if mesh_a || shapes::is_mesh(own_b.shape) {
                 let (shape, mesh_body, sign) = if mesh_a {
                     (own_b, own_a, 1.0)
                 } else {
@@ -642,12 +663,38 @@ fn settle(
                     continue;
                 };
                 shapes::mesh_candidates(shape, mesh_body, mesh, CONTACT_GAP, scratch);
+                // Triangles of one plane are one contact.
+                let mut planes: Vec<(Vec3, Vec<(Vec3, f32)>)> = Vec::new();
                 for &triangle in scratch.iter() {
-                    if let Some(contact) =
-                        shapes::mesh_triangle_contact(shape, mesh_body, mesh, triangle, CONTACT_GAP)
-                    {
-                        keep(contact.normal * sign, &[(contact.point, contact.depth)]);
-                    }
+                    let Some(contact) = shapes::mesh_triangle_contact(
+                        shape,
+                        mesh_body,
+                        mesh,
+                        triangle,
+                        CONTACT_GAP,
+                    ) else {
+                        continue;
+                    };
+                    let known = planes
+                        .iter()
+                        .position(|(normal, _)| normal.dot(contact.normal) > 0.9999);
+                    let at = known.unwrap_or_else(|| {
+                        planes.push((contact.normal, Vec::new()));
+                        planes.len() - 1
+                    });
+                    shapes::box_triangle_points(
+                        shape,
+                        mesh_body,
+                        mesh,
+                        triangle,
+                        &contact,
+                        CONTACT_GAP,
+                        &mut planes[at].1,
+                    );
+                }
+                for (normal, mut points) in planes {
+                    outermost(normal, &mut points);
+                    keep(normal * sign, &points);
                 }
             } else if let Some((normal, depth)) =
                 geometry::oriented_contact(own_a, own_b, CONTACT_GAP)
@@ -751,6 +798,25 @@ fn leap(body: &mut Body3d, fixed_boxes: &[Body3d], dt: f32) {
         .fold(1.0, f32::min);
     let inside = (0.05 * core_radius(body) / way.length()).min(1.0 - first);
     body.position = (start + way * (first + inside)).to_array();
+}
+
+/// Leave the outermost of many points of a plane, as many as a contact has.
+fn outermost(normal: Vec3, points: &mut Vec<(Vec3, f32)>) {
+    if points.len() <= geometry::MAX_POINTS {
+        return;
+    }
+    let (u, v) = normal.any_orthonormal_pair();
+    let mut chosen: Vec<usize> = (0..geometry::MAX_POINTS)
+        .filter_map(|turn| {
+            let (sin, cos) =
+                (turn as f32 * std::f32::consts::TAU / geometry::MAX_POINTS as f32).sin_cos();
+            let far = |at: usize| points[at].0.dot(u * cos + v * sin);
+            (0..points.len()).max_by(|&a, &b| far(a).total_cmp(&far(b)).then(b.cmp(&a)))
+        })
+        .collect();
+    chosen.sort_unstable();
+    chosen.dedup();
+    *points = chosen.into_iter().map(|at| points[at]).collect();
 }
 
 fn surface_velocity(body: &Body3d, offset: Vec3) -> Vec3 {

@@ -693,6 +693,96 @@ fn box_triangle(
     })
 }
 
+/// Keep the part of a polygon on the inner side of a plane.
+fn clip(polygon: &mut Vec<Vec3>, outward: Vec3, limit: f32) {
+    let mut kept = Vec::with_capacity(polygon.len() + 1);
+    for (index, &p) in polygon.iter().enumerate() {
+        let q = polygon[(index + 1) % polygon.len()];
+        let (dp, dq) = (p.dot(outward) - limit, q.dot(outward) - limit);
+        if dp <= 0.0 {
+            kept.push(p);
+        }
+        if (dp < 0.0 && dq > 0.0) || (dp > 0.0 && dq < 0.0) {
+            kept.push(p + (q - p) * (dp / (dp - dq)));
+        }
+    }
+    *polygon = kept;
+}
+
+/// Where a box touches a triangle, for the contact found by
+/// [`mesh_triangle_contact`]: points and how deep each is, those at most
+/// `gap` apart included. A box lies on the whole of what it touches; on one
+/// point of each triangle it would rock.
+pub(crate) fn box_triangle_points(
+    body: &Body3d,
+    mesh_body: &Body3d,
+    mesh: &TriMesh,
+    triangle: u32,
+    contact: &Contact,
+    gap: f32,
+    out: &mut Vec<(Vec3, f32)>,
+) {
+    let origin = Vec3::from_array(mesh_body.position);
+    let corners = mesh.triangle(triangle as usize).map(|v| v + origin);
+    let [a, b, c] = corners;
+    let normal = contact.normal;
+    let face = (b - a).cross(c - a).normalize_or_zero();
+    let center = Vec3::from_array(body.position);
+    let axes = box_axes(body);
+    let e = Vec3::from_array(body.half_extents);
+    // The side of the box toward the triangle.
+    let near = (0..3)
+        .max_by(|&i, &j| {
+            let along = |k: usize| axes[k].dot(normal).abs();
+            along(i).total_cmp(&along(j))
+        })
+        .unwrap_or(0);
+    let outward = -axes[near] * axes[near].dot(normal).signum();
+    let sides = [(near + 1) % 3, (near + 2) % 3];
+    let before = out.len();
+    if face.dot(normal).abs() > 0.999 {
+        let middle = center + outward * e[near];
+        let [u, v] = sides.map(|side| axes[side] * e[side]);
+        let mut polygon = vec![
+            middle + u + v,
+            middle - u + v,
+            middle - u - v,
+            middle + u - v,
+        ];
+        for (p, q, across) in [(a, b, c), (b, c, a), (c, a, b)] {
+            let side = (q - p).cross(face).normalize_or_zero();
+            let side = if side.dot(across - p) > 0.0 {
+                -side
+            } else {
+                side
+            };
+            clip(&mut polygon, side, p.dot(side));
+        }
+        for point in polygon {
+            let deep = (a - point).dot(normal);
+            if deep >= -gap {
+                out.push((point + normal * deep * 0.5, deep));
+            }
+        }
+    } else if outward.dot(normal) < -0.999 {
+        let mut polygon = corners.to_vec();
+        for side in sides {
+            for axis in [axes[side], -axes[side]] {
+                clip(&mut polygon, axis, center.dot(axis) + e[side]);
+            }
+        }
+        for point in polygon {
+            let deep = center.dot(outward) + e[near] - point.dot(outward);
+            if deep >= -gap {
+                out.push((point + outward * deep * 0.5, deep));
+            }
+        }
+    }
+    if out.len() == before {
+        out.push((contact.point, contact.depth));
+    }
+}
+
 /// Triangles of a static mesh near a shape, into `scratch`.
 pub(crate) fn mesh_candidates(
     shape: &Body3d,
