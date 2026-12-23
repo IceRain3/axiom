@@ -48,20 +48,10 @@ fn object_row(label: &str, key: &str, settings: &Value, id: u64, context: &Value
     let current = settings[key]
         .as_u64()
         .map_or(NONE.to_owned(), |object| object_label(context, object));
-    let mut options = vec![NONE.to_owned()];
-    options.extend(
-        context["objects"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|object| Some((object["id"].as_u64()?, object["name"].as_str())))
-            .filter(|(object, _)| *object != id)
-            .take(500)
-            .map(|(object, name)| format!("{} ({object})", name.unwrap_or("?"))),
-    );
+    let options = vec![NONE.to_owned()];
     Ui::property(
         label,
-        [Ui::select("", &current, options, &format!("{key}/{id}"))],
+        [Ui::select("", &current, options, &format!("{key}/{id}")).of_objects(Some(id))],
     )
 }
 

@@ -98,17 +98,7 @@ impl EditTools {
                 .paste(input.clipboard.as_deref(), true)
                 .map(|_| Value::Null),
             "select_all" => {
-                let nodes = host::call("project_session.nodes", json!({}))?;
-                let ids: Vec<u64> = nodes["nodes"]
-                    .as_array()
-                    .map(|nodes| {
-                        nodes
-                            .iter()
-                            .filter_map(|node| node["id"].as_u64())
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                host::call("project_session.select_many", json!({ "ids": ids }))?;
+                host::call("project_session.select_all", json!({}))?;
                 Ok(Value::Null)
             }
             other => Err(PluginError::invalid(format!("unknown action {other}"))),
@@ -268,11 +258,9 @@ mod tests {
             [
                 "project_session.selection",
                 "project_session.selection",
-                "project_session.nodes",
-                "project_session.select_many"
+                "project_session.select_all"
             ]
         );
-        assert_eq!(log.borrow()[3].1, json!({"ids": [1, 4]}));
         mock::clear();
 
         let log = install(vec![5]);

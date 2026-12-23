@@ -48,6 +48,10 @@ The last 128 steps can be undone. One drag is one step.
 
 Number fields can calculate: `1,7`, `2*(3+1)`.
 
+Long lists, such as the choice of an object for a field, have a search at the top: type a part of the name or the number of the object.
+
+When an error stands in the place of a panel or a section of the Inspector, only its plugin broke down. Press **Restart the Plugin** there. The rest works, and the scene can be saved.
+
 ## The head of an object
 
 At the top of the Inspector: a checkbox, whether the object is in the game from the start, its name and its **tag**. An object that is switched off is not drawn and is pale in the Hierarchy. A script switches it on: `other.active = true`. Scripts find objects by tag: `ctx.find_tag("enemy")`.

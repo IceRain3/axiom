@@ -43,7 +43,7 @@ fn objects(context: &Value) -> Vec<(u64, String)> {
 
 /// The picker label of an object: its name and id (names repeat).
 fn object_label(id: u64, name: &str) -> String {
-    format!("{name} #{id}")
+    format!("{name} ({id})")
 }
 
 /// The object id of a picker label (`None` for «— нет —»).
@@ -52,8 +52,11 @@ fn label_object(label: &str) -> PluginResult<Option<u64>> {
         return Ok(None);
     }
     label
-        .rsplit_once('#')
-        .and_then(|(_, id)| id.trim().parse().ok())
+        .rsplit_once(" (")
+        .and_then(|(_, id)| id.strip_suffix(')'))
+        // As it was written before.
+        .or_else(|| Some(label.rsplit_once('#')?.1))
+        .and_then(|id| id.trim().parse().ok())
         .map(Some)
         .ok_or_else(|| PluginError::invalid(format!("unknown object {label}")))
 }
@@ -63,14 +66,7 @@ fn object_picker(context: &Value, current: Option<u64>, none: &str, action: &str
     let label = current
         .and_then(|id| list.iter().find(|(known, _)| *known == id))
         .map_or_else(|| none.to_owned(), |(id, name)| object_label(*id, name));
-    Ui::select(
-        "",
-        label,
-        std::iter::once(none.to_owned())
-            .chain(list.iter().map(|(id, name)| object_label(*id, name)))
-            .collect::<Vec<_>>(),
-        action,
-    )
+    Ui::select("", label, [none.to_owned()], action).of_objects(None)
 }
 
 const EVENTS: &[(&str, &str)] = &[
@@ -468,7 +464,7 @@ mod tests {
         edit(&mut settings, "entry_add", &json!("PointerEnter")).unwrap();
         assert_eq!(settings["entries"][0]["event"], "pointer_enter");
         assert_eq!(settings["entries"][0]["argument"], "on_pointer_enter");
-        edit(&mut settings, "entry:0:target", &json!("Button #2")).unwrap();
+        edit(&mut settings, "entry:0:target", &json!("Button (2)")).unwrap();
         assert_eq!(settings["entries"][0]["target"], 2);
         edit(&mut settings, "entry:0:argument", &json!("on_click")).unwrap();
         edit(&mut settings, "entry:0:action", &json!("Играть звук")).unwrap();

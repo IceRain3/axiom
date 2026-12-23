@@ -47,7 +47,7 @@ fn objects(context: &Value) -> Vec<(u64, String)> {
 
 /// The picker label of an object: its name and id (names repeat).
 fn object_label(id: u64, name: &str) -> String {
-    format!("{name} #{id}")
+    format!("{name} ({id})")
 }
 
 /// The object id of a picker label (`None` for «— нет —»).
@@ -56,8 +56,11 @@ fn label_object(label: &str) -> PluginResult<Option<u64>> {
         return Ok(None);
     }
     label
-        .rsplit_once('#')
-        .and_then(|(_, id)| id.trim().parse().ok())
+        .rsplit_once(" (")
+        .and_then(|(_, id)| id.strip_suffix(')'))
+        // As it was written before.
+        .or_else(|| Some(label.rsplit_once('#')?.1))
+        .and_then(|id| id.trim().parse().ok())
         .map(Some)
         .ok_or_else(|| PluginError::invalid(format!("unknown object {label}")))
 }
@@ -67,14 +70,7 @@ fn object_picker(context: &Value, current: Option<u64>, none: &str, action: &str
     let label = current
         .and_then(|id| list.iter().find(|(known, _)| *known == id))
         .map_or_else(|| none.to_owned(), |(id, name)| object_label(*id, name));
-    Ui::select(
-        "",
-        label,
-        std::iter::once(none.to_owned())
-            .chain(list.iter().map(|(id, name)| object_label(*id, name)))
-            .collect::<Vec<_>>(),
-        action,
-    )
+    Ui::select("", label, [none.to_owned()], action).of_objects(None)
 }
 
 fn top_rows(settings: &Value, id: u64, context: &Value) -> Vec<Ui> {
@@ -291,13 +287,19 @@ mod tests {
     #[test]
     fn first_selected_and_fields_are_edited() {
         let mut settings = defaults();
-        edit(&mut settings, "first_selected", &json!("Button #2")).unwrap();
+        edit(&mut settings, "first_selected", &json!("Button (2)")).unwrap();
         assert_eq!(settings["first_selected"], 2);
         edit(&mut settings, "first_selected", &json!(NONE)).unwrap();
         assert!(settings["first_selected"].is_null());
         assert!(edit(&mut settings, "first_selected", &json!("Button")).is_err());
+        edit(&mut settings, "first_selected", &json!("Button #2")).unwrap();
+        assert_eq!(settings["first_selected"], 2, "as written before");
+        // The editor offers the objects itself; the chosen one is named.
         let ui = text(&section(&context()));
-        assert!(ui.contains("Button #2") && ui.contains("first_selected/4"));
+        assert!(ui.contains(r#""objects":{}"#) && ui.contains("first_selected/4"));
+        let mut chosen = context();
+        chosen["settings"]["first_selected"] = json!(2);
+        assert!(text(&section(&chosen)).contains("Button (2)"));
         let sent = run(&[("drag_threshold/4", json!(25.0))]);
         assert_eq!(sets(&sent)[0]["drag_threshold"], 25.0);
     }

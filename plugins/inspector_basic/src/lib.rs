@@ -455,7 +455,11 @@ fn with_free_name(
 /// of them have, and components that can be added to all.
 fn multi_panel(object: &Value, multi: &Value, lock: bool) -> Vec<Ui> {
     let objects = multi["objects"].as_array().cloned().unwrap_or_default();
-    let count = objects.len();
+    let count = multi["count"]
+        .as_u64()
+        .map_or(objects.len(), |count| count as usize);
+    // Of very many objects only some are listed; the editor compared all.
+    let compared = &multi["mixed"];
     let names: Vec<&str> = objects
         .iter()
         .filter_map(|object| object["name"].as_str())
@@ -475,7 +479,10 @@ fn multi_panel(object: &Value, multi: &Value, lock: bool) -> Vec<Ui> {
             .map(|object| number(object, &pointer))
             .collect();
         let first = values.first().copied().unwrap_or(0.0);
-        let mixed = values.iter().any(|value| (value - first).abs() > 1e-6);
+        let differs = values.iter().any(|value| (value - first).abs() > 1e-6);
+        let mixed = compared[field][axis.unwrap_or(0)]
+            .as_bool()
+            .unwrap_or(differs);
         let primary = number(object, &pointer);
         (primary, mixed)
     };
@@ -667,6 +674,10 @@ fn multi_event(parts: &[&str], value: &Value, lock: bool) -> PluginResult<()> {
         .iter()
         .filter_map(|object| object["id"].as_u64())
         .collect();
+    let count = context["multi"]["count"].as_u64().unwrap_or(0);
+    if count > ids.len() as u64 {
+        return many_event(parts, value, lock);
+    }
     let set_all = |edit: &dyn Fn(&mut Value)| -> PluginResult<()> {
         let transforms: Vec<Value> = objects
             .iter()
@@ -739,6 +750,28 @@ fn multi_event(parts: &[&str], value: &Value, lock: bool) -> PluginResult<()> {
             parts.join("/")
         ))),
     }
+}
+
+/// An edit of more objects than the editor lists: it changes them itself.
+fn many_event(parts: &[&str], value: &Value, lock: bool) -> PluginResult<()> {
+    let input = match parts {
+        ["m_reset"] => json!({"reset": true}),
+        [field @ ("m_translation" | "m_rotation" | "m_scale")] => {
+            let (axis, number) = axis_value(value)?;
+            let number = if *field == "m_rotation" {
+                number.to_radians()
+            } else {
+                number
+            };
+            json!({"field": field.trim_start_matches("m_"), "axis": axis, "value": number, "keep_proportions": lock})
+        }
+        _ => {
+            return Err(PluginError::invalid(
+                "Компонент и материал добавляются не больше чем 500 объектам за раз",
+            ))
+        }
+    };
+    host::call("project_session.edit_selected", input).map(|_| ())
 }
 
 fn parse_id(text: &str) -> PluginResult<u64> {
@@ -1099,6 +1132,38 @@ mod tests {
             .filter(|(name, _)| name == "project_session.add_audio")
             .count();
         assert_eq!(audio, 2, "tried on both; one already had a source");
+        mock::clear();
+    }
+
+    #[test]
+    fn very_many_objects_are_edited_by_the_editor() {
+        let mut context = multi_context();
+        context["multi"]["count"] = json!(7000);
+        context["multi"]["mixed"] = json!({"translation": [false, true, false],
+            "rotation": [false, false, false], "scale": [false, false, false]});
+        let text = serde_json::to_string(&panel(&context, false)).unwrap();
+        assert!(text.contains("7000 объектов"), "{text}");
+        assert!(text.contains(r#""mixed":[false,true,false]"#), "{text}");
+        let calls = Rc::new(RefCell::new(Vec::new()));
+        let log = calls.clone();
+        mock::install(move |name, input| {
+            log.borrow_mut().push((name.to_owned(), input));
+            Ok(if name == "project_session.inspect" {
+                context.clone()
+            } else {
+                Value::Null
+            })
+        });
+        let value = json!({"axis": 2, "value": 4.0});
+        multi_event(&["m_scale"], &value, true).unwrap();
+        multi_event(&["m_reset"], &Value::Null, true).unwrap();
+        assert!(multi_event(&["m_assign", "Brick"], &Value::Null, false).is_err());
+        let calls = calls.borrow();
+        assert_eq!(calls.len(), 5);
+        assert_eq!(calls[1].0, "project_session.edit_selected");
+        let scale = json!({"field": "scale", "axis": 2, "value": 4.0, "keep_proportions": true});
+        assert_eq!(calls[1].1, scale);
+        assert_eq!(calls[3].1, json!({"reset": true}));
         mock::clear();
     }
 

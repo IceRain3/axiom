@@ -395,6 +395,12 @@ Input: `material` (object), `name` (string).
 
 Input: `enabled` (boolean, optional), `field` (string, optional), `id` (integer), `move_to` (integer, optional), `path` (string, optional), `remove` (boolean, optional), `slot` (integer), `value` (any, optional).
 
+### edit_selected
+
+*change* — Change the local transforms of all selected objects in one undo step: {field translation|rotation|scale, axis 0..2, value (radians for rotation), keep_proportions (scale: the other axes change by the same factor)}, or {reset: true}.
+
+Input: `axis` (integer, optional), `field` ("translation" / "rotation" / "scale", optional), `keep_proportions` (boolean, optional), `reset` (boolean, optional), `value` (number, optional).
+
 ### event_system
 
 *read* — Event component section context: {id, kind, settings (or null without the component), selection, objects [{id, name}], actions (input action names), functions {object id: [script functions taking (ctx, event)]} (Event Trigger only), has_camera, event_system {id, name, module} or null, playing}. See set_event_component for the settings.
@@ -981,6 +987,10 @@ Input: `id` (integer).
 
 Input: `id` (integer).
 
+### scene
+
+*read* — The open scene without its objects: name (its file without extensions), dirty (unsaved changes) and the count of its objects.
+
 ### script
 
 *read* — Script section context: components [{slot, path, enabled, source, error, info {fields [{name, kind number|integer|toggle|text|vector|color|object|asset|choice|slider, default, min, max, options, asset}], order, functions, handlers}, info_error, values {field: value}, set [fields set on this object]}], path/source of the first script, scripts (project .rhai files), objects [{id, name}], assets [{path, kind}] (when a script has asset fields), data_assets [{path, script}] (when a script has data fields), attach_blocked, selection.
@@ -1004,6 +1014,10 @@ Input: `id` (integer).
 *change* — Select an object by id, or clear the selection with null. mode: replace (default), toggle (Ctrl+click) or add (Shift+click).
 
 Input: `id` (integer / null), `mode` ("replace" / "toggle" / "add", optional).
+
+### select_all
+
+*change* — Select every object of the scene; returns how many.
 
 ### select_file
 

@@ -13,6 +13,7 @@
 //! Inspector tab is the `inspector_view` provider followed by the section
 //! providers for the selected object.
 use crate::i18n::t;
+use crate::object_select::select;
 use crate::shell::ProjectSession;
 use axiom_core::Engine;
 use axiom_plugin_sdk::ui::{Edge, Graph, GraphAction, Ui};
@@ -2458,6 +2459,10 @@ impl WasmPanels {
         }
         let session = engine.services().get::<ProjectSession>();
         crate::wasm_widgets::set_asset_root(session.map(|session| session.root().to_path_buf()));
+        crate::object_select::list(session);
+        if let Some(session) = session {
+            session.set_brief_lists(true);
+        }
         let selected = session.and_then(ProjectSession::selected);
         let selection: Vec<u32> =
             session.map_or_else(Vec::new, |session| session.selection().to_vec());
@@ -2646,6 +2651,9 @@ impl WasmPanels {
                     }),
             };
             state.panel_trees.insert(id, tree);
+        }
+        if let Some(session) = session {
+            session.set_brief_lists(false);
         }
         let stale = renderer.stale;
         self.cut_short = renderer.cut_short;
@@ -2913,7 +2921,11 @@ impl WasmPanels {
                     .invoke(&format!("{}.{action}", key.namespace), value)
                     .map(|_| ())
             } else {
-                axiom_wasm::panel_event(engine, &key.namespace, &key.id, &action, value).map(|_| ())
+                // It looks at what it edits first.
+                brief(engine, true);
+                let done = axiom_wasm::panel_event(engine, &key.namespace, &key.id, &action, value);
+                brief(engine, false);
+                done.map(|_| ())
             };
             if let Err(error) = done {
                 self.status = Some(format!("{}: {error}", key.namespace));
@@ -2931,6 +2943,13 @@ impl WasmPanels {
             }
         }
         ran
+    }
+}
+
+/// See [`ProjectSession::brief_lists`].
+fn brief(engine: &Engine, on: bool) {
+    if let Some(session) = engine.services().get::<ProjectSession>() {
+        session.set_brief_lists(on);
     }
 }
 
@@ -3177,20 +3196,14 @@ fn render(ui: &mut egui::Ui, tree: &Ui, key: &PanelKey, events: &mut Vec<Event>,
             value,
             options,
             action,
+            objects,
         } => {
             ui.horizontal(|ui| {
                 ui.label(t(text));
-                egui::ComboBox::from_id_salt(ui.id().with(("wasm_select", action)))
-                    .selected_text(t(value))
-                    .show_ui(ui, |ui| {
-                        for option in options.iter().take(MAX_CHILDREN) {
-                            if ui.selectable_label(option == value, t(option)).clicked()
-                                && option != value
-                            {
-                                push(events, key, action, json!(option));
-                            }
-                        }
-                    });
+                let chosen = select(ui, action, value, options, objects.as_ref(), None);
+                if let Some(chosen) = chosen {
+                    push(events, key, action, json!(chosen));
+                }
             });
         }
         Ui::Graph(graph) => graph_widget(ui, graph, key, events),
@@ -3315,21 +3328,13 @@ fn field(ui: &mut egui::Ui, tree: &Ui, key: &PanelKey, events: &mut Vec<Event>, 
             value,
             options,
             action,
+            objects,
             ..
         } => {
-            egui::ComboBox::from_id_salt(ui.id().with(("wasm_select", action)))
-                .selected_text(t(value))
-                .width(width)
-                .truncate()
-                .show_ui(ui, |ui| {
-                    for option in options.iter().take(MAX_CHILDREN) {
-                        if ui.selectable_label(option == value, t(option)).clicked()
-                            && option != value
-                        {
-                            push(events, key, action, json!(option));
-                        }
-                    }
-                });
+            let chosen = select(ui, action, value, options, objects.as_ref(), Some(width));
+            if let Some(chosen) = chosen {
+                push(events, key, action, json!(chosen));
+            }
         }
         Ui::Slider {
             value,
@@ -4148,7 +4153,128 @@ mod tests {
             .unwrap();
         assert_eq!(count(engine), before + 1);
         assert!(rows(&mut panels, engine).len() > 8000);
+        // Everything at once: Ctrl+A, then copy and paste one object.
+        let menu = |engine: &mut Engine, action: &str| {
+            let input = json!({ "action": action });
+            engine.invoke("edit_tools.menu", input).unwrap()
+        };
+        menu(engine, "select_all");
+        let chosen = engine.observe("project_session.selection", json!({}));
+        let chosen = chosen.unwrap()["ids"].as_array().unwrap().len();
+        assert_eq!(chosen, count(engine));
+        let started = std::time::Instant::now();
+        rows(&mut panels, engine);
+        println!("a look at 16000 selected: {:?}", started.elapsed());
+        assert_eq!(panels.status, None);
+        // The Inspector moves them all, in one undo step.
+        let moved = json!({"axis": 1, "value": 2.5});
+        let panel = tool("inspector_view").unwrap();
+        tool_event(panel.role, panel.panel, "m_translation".into(), moved);
+        assert!(panels.apply(engine));
+        assert_eq!(panels.status, None);
+        let heights = |engine: &Engine| {
+            let session = engine.services().get::<ProjectSession>().unwrap();
+            let nodes = &session.project().scene.nodes;
+            let raised = |node: &&axiom_scene::Node| node.transform.translation[1] == 2.5;
+            nodes.iter().filter(raised).count()
+        };
+        assert_eq!(heights(engine), count(engine));
+        engine.invoke("project_session.undo", json!({})).unwrap();
+        assert_eq!(heights(engine), 0);
         app.advance(0.02).unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// Any object of a big scene can be put in a field of a section: the
+    /// command lists them all, the plugin hears of the named ones only.
+    #[test]
+    fn a_section_offers_every_object_of_a_big_scene() {
+        let Some(source) = std::env::var_os("AXIOM_TEST_PLUGINS") else {
+            eprintln!("skipped: AXIOM_TEST_PLUGINS not set");
+            return;
+        };
+        let root = std::env::temp_dir().join(format!("axiom-offer-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let mut app = crate::shell::build_with_wasm_plugins(
+            &root,
+            Vec::new(),
+            Vec::new(),
+            None,
+            Some(std::path::Path::new(&source)),
+        )
+        .unwrap();
+        app.start().unwrap();
+        let path = huge_scene(&root);
+        let engine = app.engine_mut();
+        let session = engine.services_mut().get_mut::<ProjectSession>().unwrap();
+        session.open(&path, &root).unwrap();
+        session.select(Some(5)).unwrap();
+        for kind in ["button", "event_system"] {
+            let (command, input) = match kind {
+                "button" => ("add_ui_component", json!({"ids": [5], "kind": kind})),
+                _ => ("add_event_component", json!({"ids": [5], "kind": kind})),
+            };
+            engine
+                .invoke(&format!("project_session.{command}"), input)
+                .unwrap();
+        }
+        let button = |engine: &Engine| {
+            engine
+                .observe("project_session.button", json!({"id": 5}))
+                .unwrap()
+        };
+        let all = button(engine);
+        let all = all["objects"].as_array().unwrap();
+        assert_eq!(all.len(), 16_000);
+        assert_eq!(all[15_999], json!({"id": 16_000, "name": "Cube 16000"}));
+        let mut panels = WasmPanels::default();
+        let started = std::time::Instant::now();
+        panels.refresh(engine);
+        println!(
+            "first look at a button among 16000: {:?}",
+            started.elapsed()
+        );
+        // The last object goes into the first field of each kind.
+        fn field(tree: &Ui) -> Option<String> {
+            let tree = serde_json::to_value(tree).unwrap();
+            let mut open = vec![&tree];
+            while let Some(value) = open.pop() {
+                if value["type"] == "select" && value.get("objects").is_some() {
+                    assert!(value["options"].as_array().unwrap().len() < 3);
+                    return value["action"].as_str().map(str::to_owned);
+                }
+                match value {
+                    Value::Array(items) => open.extend(items),
+                    Value::Object(map) => open.extend(map.values()),
+                    _ => {}
+                }
+            }
+            None
+        }
+        for command in ["project_session.button", "project_session.event_system"] {
+            let (role, active) = {
+                let state = tools();
+                let state = state.borrow();
+                let role = TOOL_ROLES.iter().find(|tool| tool.context == command);
+                let role = role.unwrap().role;
+                (role, state.active[role].tree.clone().unwrap())
+            };
+            let action = field(&active).unwrap_or_else(|| panic!("{role}: {active:?}"));
+            tool_event(
+                role,
+                tool(role).unwrap().panel,
+                action,
+                json!("Cube 16000 (16000)"),
+            );
+            assert!(panels.apply(engine));
+            assert_eq!(panels.status, None, "{role}");
+            panels.refresh(engine);
+            let state = tools();
+            let state = state.borrow();
+            let shown = serde_json::to_string(&**state.active[role].tree.as_ref().unwrap());
+            assert!(shown.unwrap().contains("Cube 16000 (16000)"), "{role}");
+        }
+        assert!(button(engine)["settings"].to_string().contains("16000"));
         std::fs::remove_dir_all(&root).unwrap();
     }
 
@@ -4577,13 +4703,15 @@ mod tests {
                 text,
                 value,
                 options,
+                objects,
                 ..
             } => {
                 // Long lists are the project's files and objects.
-                let objects = options.iter().any(|option| {
-                    option.contains(" #") || option.ends_with("(1)") || option.ends_with("(2)")
-                });
-                let kind = if options.len() <= 12 && options.len() > 1 && !objects {
+                let named = objects.is_some()
+                    || options.iter().any(|option| {
+                        option.contains(" #") || option.ends_with("(1)") || option.ends_with("(2)")
+                    });
+                let kind = if options.len() <= 12 && options.len() > 1 && !named {
                     {
                         let options: Vec<_> = options.iter().map(|option| t(option)).collect();
                         format!("{}: {}", wiki_word("выбор", "choice"), options.join(", "))

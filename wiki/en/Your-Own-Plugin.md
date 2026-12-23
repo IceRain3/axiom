@@ -137,7 +137,7 @@ Texts written in Russian are translated by a `lang/en.json` next to the plugin, 
 | `Ui::label`, `Ui::heading`, `Ui::hint` | text, a heading, a hint |
 | `Ui::button`, `Ui::checkbox` | a button, a checkbox |
 | `Ui::slider`, `Ui::number`, `Ui::text_input` | a slider, a number, text |
-| `Ui::select` | a choice from a list |
+| `Ui::select` | a choice from a list; with `.of_objects(None)`, from all objects of the scene, with a search |
 | `Ui::property` | a row of the Inspector: a label and a field |
 
 Their last parameter is the name of the action. It comes in `event.action`, and the new value in `event.value`.

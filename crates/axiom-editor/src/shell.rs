@@ -79,6 +79,9 @@ pub struct ProjectSession {
     window: WindowDesk,
     /// Resource the user asked to delete, relative to the asset root.
     file_delete_request: Option<String>,
+    /// Sections of the Inspector are being asked: lists of objects hold only
+    /// the named ones, the editor offers the rest itself.
+    brief_lists: std::sync::atomic::AtomicBool,
     /// Cached resource listing for `project_session.files`.
     files: std::sync::Mutex<Option<crate::project_commands::FileListing>>,
     history: History,
@@ -347,6 +350,7 @@ impl ProjectSession {
             window: Default::default(),
             file_delete_request: None,
             files: Default::default(),
+            brief_lists: Default::default(),
             history: History::default(),
             content_revision: 0,
             console: Console::default(),
@@ -1729,26 +1733,25 @@ impl ProjectSession {
     pub fn select_with(&mut self, ids: &[u32], mode: SelectMode) -> Result<()> {
         let ids: Vec<u32> = ids.iter().map(|&id| self.project.owner_of(id)).collect();
         let ids = ids.as_slice();
-        if let Some(id) = ids
-            .iter()
-            .find(|id| !self.project.scene.nodes.iter().any(|node| node.id == **id))
-        {
+        use std::collections::HashSet;
+        let nodes = &self.project.scene.nodes;
+        let known: HashSet<u32> = nodes.iter().map(|node| node.id).collect();
+        if let Some(id) = ids.iter().find(|id| !known.contains(id)) {
             return Err(Error(format!("unknown selected node {id}")));
         }
         match mode {
             SelectMode::Replace => {
-                self.selection.clear();
-                for &id in ids {
-                    if !self.selection.contains(&id) {
-                        self.selection.push(id);
-                    }
-                }
+                let mut seen = HashSet::new();
+                self.selection = ids.iter().copied().filter(|id| seen.insert(*id)).collect();
             }
             SelectMode::Add => {
-                for &id in ids {
-                    self.selection.retain(|selected| *selected != id);
-                    self.selection.push(id);
-                }
+                // An object chosen again moves to the end.
+                let mut seen = HashSet::new();
+                let last = ids.iter().rev().filter(|id| seen.insert(**id));
+                let mut last: Vec<u32> = last.copied().collect();
+                last.reverse();
+                self.selection.retain(|id| !seen.contains(id));
+                self.selection.extend(last);
             }
             SelectMode::Toggle => {
                 for &id in ids {
@@ -2969,6 +2972,7 @@ impl ProjectSession {
             window: Default::default(),
             file_delete_request: None,
             files: Default::default(),
+            brief_lists: Default::default(),
             history: History::default(),
             content_revision: self.content_revision.wrapping_add(1),
             console: std::mem::take(&mut self.console),
@@ -3139,6 +3143,16 @@ impl ProjectSession {
         self.console.clear_on_play = on;
     }
 
+    pub(crate) fn brief_lists(&self) -> bool {
+        let flag = &self.brief_lists;
+        flag.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    pub(crate) fn set_brief_lists(&self, on: bool) {
+        let flag = &self.brief_lists;
+        flag.store(on, std::sync::atomic::Ordering::Relaxed);
+    }
+
     pub fn is_playing(&self) -> bool {
         self.play.is_some()
     }
@@ -3261,6 +3275,21 @@ impl ProjectSession {
                 .find(|node| node.id == id)
                 .map(|node| node.transform)
         })
+    }
+
+    /// The selected objects with the transforms the Inspector shows, in
+    /// selection order.
+    pub(crate) fn selected_transforms(&self) -> Vec<(&Node, Transform)> {
+        let nodes = self.project.scene.nodes.iter();
+        let nodes: std::collections::HashMap<u32, &Node> =
+            nodes.map(|node| (node.id, node)).collect();
+        let chosen = self.selection.iter().filter_map(|id| nodes.get(id));
+        chosen
+            .map(|node| {
+                let live = self.live_transforms.get(&node.id).copied();
+                (*node, live.unwrap_or(node.transform))
+            })
+            .collect()
     }
 
     /// Play stopped: edits made while playing are reverted (as one undoable

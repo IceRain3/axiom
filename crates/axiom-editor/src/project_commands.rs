@@ -12,8 +12,10 @@ use axiom_project::{CameraSettings, Repeatable};
 use axiom_scene::Transform;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::SystemTime;
 
 fn session(services: &Services) -> Result<&ProjectSession> {
     services
@@ -423,11 +425,7 @@ pub fn script(session: &ProjectSession, id: u32) -> Result<Value> {
         Vec::new()
     };
     let first = components.first();
-    let objects: Vec<Value> = project
-        .objects()
-        .take(1000)
-        .map(|node| json!({"id": node.id, "name": node.name}))
-        .collect();
+    let objects = object_names(session, id, &json!(components));
     Ok(json!({
         "generation": session.document_generation(),
         "revision": session.revision(),
@@ -622,7 +620,7 @@ pub fn effect(session: &ProjectSession, id: u32, kind: axiom_project::EffectKind
             // LOD renderers: the object and everything under it; anchor
             // targets: any object.
             let mut inside = std::collections::BTreeSet::from([id]);
-            if kind == EffectKind::LodGroup {
+            if kind == EffectKind::LodGroup && !session.brief_lists() {
                 let mut changed = true;
                 while changed {
                     changed = false;
@@ -635,12 +633,14 @@ pub fn effect(session: &ProjectSession, id: u32, kind: axiom_project::EffectKind
                     }
                 }
             }
-            let objects: Vec<Value> = project
-                .objects()
-                .filter(|node| kind == EffectKind::LightAnchor || inside.contains(&node.id))
-                .take(500)
-                .map(|node| json!({"id": node.id, "name": node.name}))
-                .collect();
+            let mut objects = object_names(session, id, &json!(project.effects.get(id, kind)));
+            if kind == EffectKind::LodGroup && !session.brief_lists() {
+                let within = |object: &Value| {
+                    let id = object["id"].as_u64().and_then(|id| u32::try_from(id).ok());
+                    id.is_some_and(|id| inside.contains(&id))
+                };
+                objects.retain(within);
+            }
             extra.insert("objects".into(), Value::Array(objects));
             extra.insert(
                 "is_light".into(),
@@ -648,11 +648,7 @@ pub fn effect(session: &ProjectSession, id: u32, kind: axiom_project::EffectKind
             );
         }
         EffectKind::Director => {
-            let objects: Vec<Value> = project
-                .objects()
-                .take(500)
-                .map(|node| json!({"id": node.id, "name": node.name}))
-                .collect();
+            let objects = object_names(session, id, &json!(project.effects.get(id, kind)));
             let mut clips = serde_json::Map::new();
             for (object, settings) in project.animators.players() {
                 let names: Vec<Value> = settings
@@ -685,6 +681,88 @@ pub fn effect(session: &ProjectSession, id: u32, kind: axiom_project::EffectKind
         map.extend(extra);
     }
     Ok(context)
+}
+
+/// `{id, name}` of the scene's objects. For a section of the Inspector
+/// ([`ProjectSession::brief_lists`]) only of `id` and those that `settings`
+/// name: the host itself lists the rest (`SceneObjects` of a select).
+fn object_names(session: &ProjectSession, id: u32, settings: &Value) -> Vec<Value> {
+    let named = session.brief_lists().then(|| numbers_in(id, settings));
+    session
+        .project()
+        .objects()
+        .filter(|node| named.as_ref().is_none_or(|named| named.contains(&node.id)))
+        .map(|node| json!({"id": node.id, "name": node.name}))
+        .collect()
+}
+
+/// `id` and every whole number in `settings`: the objects these may name.
+fn numbers_in(id: u32, settings: &Value) -> HashSet<u32> {
+    let mut found = HashSet::from([id]);
+    let mut open = vec![settings];
+    while let Some(value) = open.pop() {
+        match value {
+            Value::Array(items) => open.extend(items),
+            Value::Object(map) => open.extend(map.values()),
+            _ => found.extend(value.as_u64().and_then(|id| u32::try_from(id).ok())),
+        }
+    }
+    found
+}
+
+/// The event handlers in the scripts of objects, by object id: of all, or
+/// for a section of the Inspector of those it names.
+fn functions_of(
+    session: &ProjectSession,
+    id: u32,
+    settings: &Value,
+) -> serde_json::Map<String, Value> {
+    let named = session.brief_lists().then(|| numbers_in(id, settings));
+    let mut known: HashMap<&str, Arc<Vec<String>>> = HashMap::new();
+    let scripts = session.project().scripts.iter();
+    scripts
+        .filter(|(node, _)| named.as_ref().is_none_or(|named| named.contains(node)))
+        .map(|(node, list)| {
+            let mut names: Vec<String> = Vec::new();
+            for component in list {
+                let handlers = known.entry(&component.path).or_insert_with(|| {
+                    axiom_assets::surfaces::resource_path(session.root(), &component.path)
+                        .map_or_else(|_| Arc::default(), |file| handlers_in(&file))
+                });
+                for name in handlers.iter() {
+                    if !names.contains(name) {
+                        names.push(name.clone());
+                    }
+                }
+            }
+            (node.to_string(), json!(names))
+        })
+        .collect()
+}
+
+/// When a script was changed and how long it is, and its handlers.
+type KnownScript = (Option<SystemTime>, u64, Arc<Vec<String>>);
+
+/// The event handlers of a script file, read again only after it changed.
+fn handlers_in(file: &Path) -> Arc<Vec<String>> {
+    static KNOWN: Mutex<BTreeMap<PathBuf, KnownScript>> = Mutex::new(BTreeMap::new());
+    let Some(meta) = file.metadata().ok().filter(|meta| meta.len() <= 256 * 1024) else {
+        return Arc::default();
+    };
+    let (changed, size) = (meta.modified().ok(), meta.len());
+    let mut known = KNOWN.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some((at, length, names)) = known.get(file) {
+        if changed.is_some() && (*at, *length) == (changed, size) {
+            return names.clone();
+        }
+    }
+    let source = std::fs::read_to_string(file).unwrap_or_default();
+    let names = Arc::new(event_handlers(&source));
+    if known.len() >= 4096 {
+        known.clear();
+    }
+    known.insert(file.to_owned(), (changed, size, names.clone()));
+    names
 }
 
 /// Functions taking `(ctx, event)` in a script's source (event handlers).
@@ -738,11 +816,7 @@ pub fn event_component(
         .copied()
         .filter(|&other| project.events.has(other, kind))
         .collect();
-    let objects: Vec<Value> = project
-        .objects()
-        .take(512)
-        .map(|node| json!({"id": node.id, "name": node.name}))
-        .collect();
+    let objects = object_names(session, id, &json!(project.events.get(id, kind)));
     let actions: Vec<String> = session
         .project_settings()
         .map(|settings| {
@@ -755,22 +829,7 @@ pub fn event_component(
         .unwrap_or_default();
     let mut functions = serde_json::Map::new();
     if kind == axiom_project::EventComponentKind::Trigger {
-        for (&node, list) in &project.scripts {
-            let mut names: Vec<String> = Vec::new();
-            for component in list {
-                let source = axiom_assets::surfaces::resource_path(session.root(), &component.path)
-                    .ok()
-                    .filter(|file| file.metadata().is_ok_and(|meta| meta.len() <= 256 * 1024))
-                    .and_then(|file| std::fs::read_to_string(file).ok())
-                    .unwrap_or_default();
-                for name in event_handlers(&source) {
-                    if !names.contains(&name) {
-                        names.push(name);
-                    }
-                }
-            }
-            functions.insert(node.to_string(), json!(names));
-        }
+        functions = functions_of(session, id, &json!(project.events.get(id, kind)));
     }
     let event_system = project.events.event_system().map(|system| {
         let name = project
@@ -886,11 +945,7 @@ pub fn ui_component(
     );
     let mut extra = serde_json::Map::new();
     if widget {
-        let objects: Vec<Value> = project
-            .objects()
-            .take(512)
-            .map(|node| json!({"id": node.id, "name": node.name}))
-            .collect();
+        let objects = object_names(session, id, &json!(project.ui.get(id, kind)));
         let images: Vec<Value> = files(session)["entries"]
             .as_array()
             .into_iter()
@@ -905,23 +960,7 @@ pub fn ui_component(
             .take(500)
             .map(|path| json!(path))
             .collect();
-        let mut functions = serde_json::Map::new();
-        for (&node, list) in &project.scripts {
-            let mut names: Vec<String> = Vec::new();
-            for component in list {
-                let source = axiom_assets::surfaces::resource_path(session.root(), &component.path)
-                    .ok()
-                    .filter(|file| file.metadata().is_ok_and(|meta| meta.len() <= 256 * 1024))
-                    .and_then(|file| std::fs::read_to_string(file).ok())
-                    .unwrap_or_default();
-                for name in event_handlers(&source) {
-                    if !names.contains(&name) {
-                        names.push(name);
-                    }
-                }
-            }
-            functions.insert(node.to_string(), json!(names));
-        }
+        let functions = functions_of(session, id, &json!(project.ui.get(id, kind)));
         extra.insert("objects".into(), Value::Array(objects));
         extra.insert("images".into(), Value::Array(images));
         extra.insert("functions".into(), Value::Object(functions));
@@ -1078,11 +1117,7 @@ pub fn nav_component(
         .into_iter()
         .filter(|other| project.navigation.has(*other, kind))
         .collect();
-    let objects: Vec<Value> = project
-        .objects()
-        .take(2000)
-        .map(|node| json!({"id": node.id, "name": node.name}))
-        .collect();
+    let objects = object_names(session, id, &json!(project.navigation.get(id, kind)));
     let mesh = session.nav_mesh();
     let scene = axiom_scene::Scene::new(project.scene.clone()).ok();
     let position = |node: u32| {
@@ -1335,11 +1370,7 @@ pub fn constraint(
         .into_iter()
         .filter(|other| project.constraints.has(*other, kind))
         .collect();
-    let objects: Vec<Value> = project
-        .objects()
-        .take(2000)
-        .map(|node| json!({"id": node.id, "name": node.name}))
-        .collect();
+    let objects = object_names(session, id, &json!(project.constraints.get(id, kind)));
     Ok(json!({
         "generation": session.document_generation(),
         "revision": session.revision(),
@@ -1370,11 +1401,7 @@ pub fn physics(
         .into_iter()
         .filter(|other| project.physics.has(*other, kind))
         .collect();
-    let objects: Vec<Value> = project
-        .objects()
-        .take(2000)
-        .map(|node| json!({"id": node.id, "name": node.name}))
-        .collect();
+    let objects = object_names(session, id, &json!(project.physics.get(id, kind)));
     // A Wheel Collider drives the nearest Rigidbody above it.
     let mut vehicle = None;
     let mut current = node.parent;
@@ -1485,18 +1512,45 @@ pub fn material(session: &ProjectSession, id: u32) -> Result<Value> {
 /// The editor-audio preview slot used for sound files (no object).
 pub(crate) const FILE_PREVIEW: u32 = u32::MAX;
 
+/// With more selected objects than this the Inspector's context lists only
+/// the first few, for their names.
+const MAX_LISTED: usize = 500;
+
 pub fn inspect(session: &ProjectSession) -> Value {
     if let Some(id) = session.selected() {
         if let Ok(object) = object(session, id) {
             let selection = session.selection();
             let multi = (selection.len() > 1).then(|| {
-                let project = session.project();
-                let objects: Vec<Value> = selection
+                let chosen = session.selected_transforms();
+                let differs = |of: fn(&Transform) -> [f32; 3]| {
+                    let first = of(&chosen[0].1);
+                    [0, 1, 2].map(|axis| {
+                        let near = |value: f32| (value - first[axis]).abs() <= 1e-6;
+                        chosen
+                            .iter()
+                            .any(|(_, transform)| !near(of(transform)[axis]))
+                    })
+                };
+                let mixed = (!chosen.is_empty()).then(|| {
+                    json!({
+                        "translation": differs(|transform| transform.translation),
+                        "rotation": differs(|transform| transform.rotation),
+                        "scale": differs(|transform| transform.scale),
+                    })
+                });
+                // Very many are counted, not listed.
+                let listed = if chosen.len() > MAX_LISTED {
+                    6
+                } else {
+                    chosen.len()
+                };
+                let objects: Vec<Value> = chosen[..listed]
                     .iter()
-                    .filter_map(|id| project.scene.nodes.iter().find(|node| node.id == *id))
-                    .map(|node| json!({"id": node.id, "name": node.name, "transform": session.shown_transform(node.id).unwrap_or(node.transform)}))
+                    .map(|(node, transform)| {
+                        json!({"id": node.id, "name": node.name, "transform": transform})
+                    })
                     .collect();
-                json!({"count": objects.len(), "objects": objects})
+                json!({"count": chosen.len(), "objects": objects, "mixed": mixed})
             });
             return json!({"object": object, "multi": multi, "file": null});
         }
@@ -2191,7 +2245,7 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
     context.command(
         "set_transforms",
         "Set several objects' local transforms in one undo step: {transforms: [{id, transform}]}.",
-        json!({"type":"object","properties":{"transforms":{"type":"array","maxItems":4096,"items":{"type":"object"}}},"required":["transforms"],"additionalProperties":false}),
+        json!({"type":"object","properties":{"transforms":{"type":"array","maxItems":16384,"items":{"type":"object"}}},"required":["transforms"],"additionalProperties":false}),
         json!({"type":"null"}),
         |services, input| {
             #[derive(Deserialize)]
@@ -2209,6 +2263,53 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
             session_mut(services)?.edit_transforms(
                 transforms.into_iter().map(|item| (item.id, item.transform)).collect(),
             )?;
+            Ok(Value::Null)
+        },
+    )?;
+    context.command(
+        "edit_selected",
+        "Change the local transforms of all selected objects in one undo step: {field translation|rotation|scale, axis 0..2, value (radians for rotation), keep_proportions (scale: the other axes change by the same factor)}, or {reset: true}.",
+        json!({"type":"object","properties":{"field":{"enum":["translation","rotation","scale"]},"axis":{"type":"integer","minimum":0,"maximum":2},"value":{"type":"number"},"keep_proportions":{"type":"boolean"},"reset":{"type":"boolean"}},"additionalProperties":false}),
+        json!({"type":"null"}),
+        |services, input| {
+            #[derive(Deserialize)]
+            #[serde(default, deny_unknown_fields)]
+            #[derive(Default)]
+            struct Input {
+                field: String,
+                axis: usize,
+                value: Option<f32>,
+                keep_proportions: bool,
+                reset: bool,
+            }
+            let input: Input = parse(input)?;
+            let value = input.value.filter(|value| value.is_finite());
+            if !input.reset && (value.is_none() || input.axis > 2) {
+                return Err(Error("expected an axis from 0 to 2 and a number".into()));
+            }
+            let (axis, value) = (input.axis, value.unwrap_or_default());
+            let session = session_mut(services)?;
+            let mut items = Vec::new();
+            for (node, mut transform) in session.selected_transforms() {
+                match input.field.as_str() {
+                    _ if input.reset => transform = Transform::default(),
+                    "translation" => transform.translation[axis] = value,
+                    "rotation" => transform.rotation[axis] = value,
+                    "scale" => {
+                        let sized = |value: f32| {
+                            value.abs().clamp(0.001, 1000.0).copysign(value)
+                        };
+                        let factor = sized(value) / sized(transform.scale[axis]);
+                        if input.keep_proportions {
+                            transform.scale = transform.scale.map(|size| sized(size * factor));
+                        }
+                        transform.scale[axis] = sized(value);
+                    }
+                    other => return Err(Error(format!("unknown field {other:?}"))),
+                }
+                items.push((node.id, transform));
+            }
+            session.edit_transforms(items)?;
             Ok(Value::Null)
         },
     )?;
@@ -4114,6 +4215,18 @@ pub(crate) fn register(context: &mut PluginContext) -> Result<()> {
             Ok(Value::Null)
         },
     )?;
+    context.command(
+        "select_all",
+        "Select every object of the scene; returns how many.",
+        json!({"type":"object","additionalProperties":false}),
+        json!({"type":"integer"}),
+        |services, _| {
+            let session = session_mut(services)?;
+            let ids: Vec<u32> = session.project().objects().map(|node| node.id).collect();
+            session.select_with(&ids, crate::shell::SelectMode::Replace)?;
+            Ok(json!(ids.len()))
+        },
+    )?;
     context.read_command(
         "selection",
         "Selected object ids in selection order; primary is the last.",
@@ -4277,6 +4390,24 @@ pub(crate) fn register(context: &mut PluginContext) -> Result<()> {
 
 #[cfg(test)]
 mod event_handler_tests {
+    #[test]
+    fn script_functions_are_read_again_only_after_a_change() {
+        let name = format!("axiom-handlers-{}.rhai", std::process::id());
+        let file = std::env::temp_dir().join(name);
+        std::fs::write(&file, "fn open(ctx, value) { ctx }").unwrap();
+        let first = super::handlers_in(&file);
+        assert_eq!(*first, ["open"]);
+        assert!(std::sync::Arc::ptr_eq(&first, &super::handlers_in(&file)));
+        std::fs::write(
+            &file,
+            "fn open(ctx, value) { ctx }\nfn shut(ctx, on) { ctx }",
+        )
+        .unwrap();
+        assert_eq!(*super::handlers_in(&file), ["open", "shut"]);
+        std::fs::remove_file(&file).unwrap();
+        assert!(super::handlers_in(&file).is_empty());
+    }
+
     #[test]
     fn script_event_functions_are_found() {
         let source = "fn update(ctx) { ctx }\nfn on_pointer_click(ctx, event) { ctx }\nfn open( ctx , e ) { ctx }\nfn three(a, b, c) {}";

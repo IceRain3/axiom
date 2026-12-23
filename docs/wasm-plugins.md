@@ -381,10 +381,13 @@ The editor calls `ui_panel` with `{"panel": ..., "context": <context command res
 | --- | --- | --- |
 | `nodes` | read | objects in document order (id, name, parent, camera, asset), selection, generation/revision guards |
 | `object` | read | one object: name, parent, transform, camera, collider, script, material, material names |
-| `inspect` | read | `{object, file}` for the current selection |
+| `scene` | read | the scene without its objects: `{scene, dirty, count}` |
+| `inspect` | read | `{object, multi, file}` for the current selection; `multi {count, objects, mixed}` lists the first few of more than 500 objects |
 | `files` | read | resources under the asset root `{root, entries: [{path, dir, size, kind}], truncated, selected, scene, dirty}`; cached for 1.5 s and refreshed after file operations |
 | `select` | write | `{"id": n}` or `{"id": null}`; optional `mode`: `replace` (default), `toggle` (Ctrl+click) or `add` (Shift+click) |
 | `select_many` / `selection` | write / read | select several objects (`{ids, mode?}`, the last is the primary); read `{ids, primary}` |
+| `select_all` | write | select every object; returns how many |
+| `edit_selected` | write | the transforms of all selected objects in one undo step: `{field, axis, value, keep_proportions?}` or `{reset: true}` |
 | `copy_objects` | read | clip of objects (default: the selection) with children and components |
 | `paste_objects` | write | `{clip, parent?}`: omitted pastes next to the originals, `null` at the scene root and an id under that object (world positions kept); returns `{ids}`, which become the selection |
 | `duplicate` | write | `{ids?}` (default: the selection) next to the originals; returns `{ids}` |
@@ -457,6 +460,16 @@ A Unity-style Project window: folder tree and an asset grid or list side by side
 4. A person runs `axiom plugin approve plugins <id>` if capabilities are requested.
 5. `axiom plugin check plugins/<id>` runs the contract tests.
 6. In a running session: `wasm.reload_changed`, then use the new commands; `wasm.plugins` and `wasm.logs` explain failures.
+
+## Lists of any length
+
+A scene holds up to 16,384 objects, more than a plugin can go through in one call (fuel, 1 MiB a message). So the host lists them itself:
+
+- `Ui::select(…).of_objects(except)` offers, after the select's own options, every object of the scene (`.of_children(id)`: those under one), with a search field and only the rows in sight drawn. The choice is sent as `"Name (id)"`; `value` is written so too, and the host shows the object's present name.
+- While a section is drawn or handles an event, `objects` and `functions` in its context hold only the objects its settings name. Commands called from elsewhere (an agent, `--control-stdio`) get all of them.
+- `Tree::scene` lets the host make the rows of a tree of objects.
+
+Any select with more than 12 options has the search field.
 
 ## Limitations
 

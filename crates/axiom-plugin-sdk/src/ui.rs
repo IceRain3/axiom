@@ -108,6 +108,9 @@ pub enum Ui {
         value: String,
         options: Vec<String>,
         action: String,
+        /// After `options`, the host offers the objects of the scene.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        objects: Option<SceneObjects>,
     },
     Graph(Graph),
     Tree(Tree),
@@ -824,7 +827,34 @@ impl Ui {
             value: value.into(),
             options: options.into_iter().collect(),
             action: action.into(),
+            objects: None,
         }
+    }
+
+    /// Let a select offer every object of the scene but `except`, however
+    /// many there are: the host lists and searches them itself. A chosen
+    /// one is sent as `"Name (id)"`, and `value` is written so too. No
+    /// effect on other widgets.
+    pub fn of_objects(mut self, except: Option<u64>) -> Self {
+        if let Self::Select { objects, .. } = &mut self {
+            let except = except.and_then(|id| u32::try_from(id).ok());
+            *objects = Some(SceneObjects {
+                except,
+                under: None,
+            });
+        }
+        self
+    }
+
+    /// Like [`Ui::of_objects`], only the children of `under` at any depth.
+    pub fn of_children(mut self, under: u64) -> Self {
+        if let Self::Select { objects, .. } = &mut self {
+            *objects = Some(SceneObjects {
+                except: None,
+                under: u32::try_from(under).ok(),
+            });
+        }
+        self
     }
 
     /// A line chart (see [`Ui::Plot`]).
@@ -957,6 +987,17 @@ pub struct Tree {
     /// `rows` stays empty, so a scene of any size costs the plugin nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scene: Option<SceneRows>,
+}
+
+/// Which objects of the scene a [`Ui::Select`] offers.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SceneObjects {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub except: Option<u32>,
+    /// Only objects below this one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub under: Option<u32>,
 }
 
 /// How the host lists the scene in a [`Tree`] (see [`Tree::scene`]).

@@ -119,19 +119,8 @@ fn field_rows(context: &Value, component: &Value, id: u64, slot: u64) -> Vec<Ui>
                 let current = value
                     .as_u64()
                     .map_or(NONE.to_owned(), |object| object_label(context, object));
-                let mut options = vec![NONE.to_owned()];
-                options.extend(
-                    context["objects"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter_map(|object| {
-                            Some((object["id"].as_u64()?, object["name"].as_str()))
-                        })
-                        .take(1000)
-                        .map(|(object, name)| format!("{} ({object})", name.unwrap_or("?"))),
-                );
-                Ui::select("", &current, options, &action)
+                let options = vec![NONE.to_owned()];
+                Ui::select("", &current, options, &action).of_objects(None)
             }
             "data" => {
                 let script = field["asset"].as_str().unwrap_or_default();

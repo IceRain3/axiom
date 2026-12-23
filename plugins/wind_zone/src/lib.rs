@@ -53,18 +53,8 @@ fn object_label(context: &Value, id: u64) -> String {
 #[allow(dead_code)]
 fn object_select(current: Option<u64>, id: u64, context: &Value, action: &str) -> Ui {
     let label = current.map_or(NONE.to_owned(), |object| object_label(context, object));
-    let mut options = vec![NONE.to_owned()];
-    options.extend(
-        context["objects"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|object| Some((object["id"].as_u64()?, object["name"].as_str())))
-            .filter(|(object, _)| *object != id)
-            .take(500)
-            .map(|(object, name)| format!("{} ({object})", name.unwrap_or("?"))),
-    );
-    Ui::select("", &label, options, action)
+    let options = vec![NONE.to_owned()];
+    Ui::select("", &label, options, action).of_objects(Some(id))
 }
 
 /// The object id of a label made by [`object_label`] (null for "none").

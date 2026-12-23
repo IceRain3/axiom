@@ -58,20 +58,10 @@ fn object_row(label: &str, key: &str, settings: &Value, id: u64, context: &Value
     let current = settings[key]
         .as_u64()
         .map_or(NONE.to_owned(), |object| object_label(context, object));
-    let mut options = vec![NONE.to_owned()];
-    options.extend(
-        context["objects"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|object| Some((object["id"].as_u64()?, object["name"].as_str())))
-            .filter(|(object, _)| *object != id)
-            .take(500)
-            .map(|(object, name)| format!("{} ({object})", name.unwrap_or("?"))),
-    );
+    let options = vec![NONE.to_owned()];
     Ui::property(
         label,
-        [Ui::select("", &current, options, &format!("{key}/{id}"))],
+        [Ui::select("", &current, options, &format!("{key}/{id}")).of_objects(Some(id))],
     )
 }
 
@@ -315,8 +305,8 @@ mod tests {
     #[test]
     fn targets_and_floor_state_are_shown_and_picked() {
         let ui = text(&section(&context()));
-        assert!(ui.contains("1200 кл.") && ui.contains("target/4") && ui.contains("Goal (6)"));
-        assert!(!ui.contains("Agent (4)"), "not itself");
+        assert!(ui.contains("1200 кл.") && ui.contains("target/4"));
+        assert!(ui.contains(r#""objects":{"except":4}"#), "any but itself");
         let mut ctx = context();
         ctx["on_navmesh"] = json!(false);
         ctx["baked"] = json!({"walkable": 0, "cell": 0.25});
