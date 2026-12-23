@@ -785,6 +785,15 @@ impl Behaviors {
         Ok(())
     }
 
+    /// Wait for the background calls of modules.
+    pub(crate) fn settle(&self) {
+        #[cfg(feature = "modules")]
+        lock(&self.cell)
+            .jobs
+            .iter()
+            .for_each(crate::modules::Waiting::settle);
+    }
+
     /// Bytes the lists and meshes of the scripts take.
     pub(crate) fn used_memory(&self) -> usize {
         lock(&self.cell).memory.used()

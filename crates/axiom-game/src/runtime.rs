@@ -311,6 +311,14 @@ impl GameRuntime {
         }
     }
 
+    /// Whether ticks wait for background work (see
+    /// [`Game::set_wait_for_background`]).
+    pub fn set_wait_for_background(&mut self, wait: bool) {
+        if let Some(game) = self.app.engine_mut().services_mut().get_mut::<Game>() {
+            game.set_wait_for_background(wait);
+        }
+    }
+
     /// Another start for `random()` (see [`Game::set_random_seed`]).
     pub fn set_random_seed(&mut self, seed: u64) {
         if let Some(game) = self.app.engine_mut().services_mut().get_mut::<Game>() {

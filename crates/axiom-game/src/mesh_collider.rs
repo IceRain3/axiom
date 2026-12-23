@@ -61,6 +61,13 @@ fn build(mesh: &MeshRef, turn: Mat3) -> Job<Built> {
 }
 
 impl Stage {
+    /// Wait for the colliders that are on their way.
+    pub fn settle_colliders(&self) {
+        let jobs = self.mesh_colliders.values();
+        jobs.filter_map(|feed| feed.job.as_ref())
+            .for_each(Job::settle);
+    }
+
     /// Collide with a mesh from now on (None: with nothing).
     pub fn set_collider_mesh(&mut self, index: usize, mesh: Option<MeshRef>) -> Result<()> {
         let node = self.objects[index].node;

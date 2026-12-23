@@ -76,6 +76,12 @@ fn body_solid(body: &Body3d) -> NavSolid {
 }
 
 impl Stage {
+    pub fn settle_nav_build(&self) {
+        if let Some((job, _)) = &self.nav_build.running {
+            job.settle();
+        }
+    }
+
     /// Take new floors in and start the next build.
     pub fn step_nav_builds(&mut self) {
         let done = self.nav_build.running.as_ref();

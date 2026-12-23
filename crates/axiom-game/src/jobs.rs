@@ -114,6 +114,19 @@ impl<T: Send + 'static> Job<T> {
         held(&self.0.result).take()
     }
 
+    /// Wait until the result is there, for tools that count ticks faster
+    /// than the clock.
+    pub fn settle(&self) {
+        let mut result = held(&self.0.result);
+        while result.is_none() {
+            result = self
+                .0
+                .done
+                .wait(result)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+
     /// Wait for the result, for tests and tools without frames.
     pub fn wait(&self, longest: Duration) -> Option<Result<T>> {
         let result = held(&self.0.result);

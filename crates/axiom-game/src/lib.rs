@@ -817,6 +817,7 @@ pub struct Game {
     event_baseline: usize,
     session_definition: serde_json::Value,
     body_entities: BTreeSet<u32>,
+    waits: bool,
     pickup_count: usize,
     script: Option<Script>,
     behaviors: Option<Behaviors>,
@@ -1201,6 +1202,7 @@ impl Game {
             event_baseline: 0,
             session_definition,
             body_entities,
+            waits: false,
             pickup_count: pickups.len(),
             script,
             behaviors,
@@ -1368,6 +1370,21 @@ impl Game {
     pub fn set_random_seed(&mut self, seed: u64) {
         if let Some(behaviors) = &self.behaviors {
             behaviors.seed(seed);
+        }
+    }
+
+    /// Whether each tick waits for the background work started before it:
+    /// colliders, floors and calls of modules. Then the game goes the same
+    /// way every time, however fast its ticks are counted (checks, tests).
+    pub fn set_wait_for_background(&mut self, wait: bool) {
+        self.waits = wait;
+    }
+
+    fn settle(&self) {
+        self.stage.settle_colliders();
+        self.stage.settle_nav_build();
+        if let Some(behaviors) = &self.behaviors {
+            behaviors.settle();
         }
     }
 
@@ -1674,6 +1691,9 @@ impl Game {
         dt: f64,
     ) -> Result<()> {
         let running = dt > 0.0;
+        if self.waits {
+            self.settle();
+        }
         self.stage.dt = dt as f32;
         if running {
             if self.stage.animation.is_some() {

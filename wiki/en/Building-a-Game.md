@@ -29,7 +29,7 @@ This command plays every scene without a window and prints the errors of scripts
 cargo run -p axiom-cli --features project --release -- project check D:/Games/MyGame --seconds 10
 ```
 
-One scene can be named after the folder: `Villa`. Without `--seconds` 5 seconds of the game pass, in less time than that. Nobody is at the controls: what happens on a button or a key is not seen by this check.
+One scene can be named after the folder: `Villa`. Without `--seconds` 5 seconds of the game pass, in less time than that. Every tick waits for the work started in the background: colliders of meshes, the navigation mesh, calls of modules. So the result is the same every time. Nobody is at the controls: what happens on a button or a key is not seen by this check.
 
 ## Good to know
 

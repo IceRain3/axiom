@@ -74,6 +74,9 @@ impl SceneCheck {
         let mut runtime = playable.project.start_project_game(root, &input)?;
         // Every script with a mistake is told, not only the first.
         runtime.set_script_errors_stop(false);
+        // Ticks go faster than the clock: work in the background would come
+        // later than in the game, and at another tick each time.
+        runtime.set_wait_for_background(true);
         let ticks = (seconds / FIXED_DT).round() as u64;
         for tick in 1..=ticks {
             let advanced = runtime.advance(FIXED_DT);
@@ -152,6 +155,75 @@ pub fn scene_files(root: &Path) -> Result<Vec<PathBuf>> {
 mod tests {
     use super::*;
     use crate::ScriptComponent;
+
+    /// A floor and a wall of numbers made in the background are there in
+    /// time and at the same tick in every check.
+    #[test]
+    fn a_check_waits_for_the_background_and_repeats_itself() {
+        let root = std::env::temp_dir().join(format!("axiom-check-wait-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let nodes = serde_json::json!([
+            {"id": 1, "name": "Ground", "transform": axiom_scene::Transform::default()},
+            {"id": 2, "name": "Ball", "transform": axiom_scene::Transform {
+                translation: [0.0, 1.0, 0.0], ..Default::default() }},
+        ]);
+        let scene = serde_json::json!({"version": 1, "nodes": nodes});
+        let scene = axiom_scene::Scene::new(serde_json::from_value(scene).unwrap()).unwrap();
+        let ball: axiom_game::BodySpec = serde_json::from_value(serde_json::json!(
+            {"node": 2, "half_extents": [0.5, 0.5, 0.5], "shape": "sphere", "dynamic": true}
+        ))
+        .unwrap();
+        let module = "(module (func (export \"count\") (param i32) (result i32) (local i32)
+            (loop (local.set 1 (i32.add (local.get 1) (i32.const 1)))
+              (br_if 0 (i32.lt_s (local.get 1) (local.get 0)))) (local.get 1)))";
+        std::fs::write(root.join("slow.wasm"), wat::parse_str(module).unwrap()).unwrap();
+        std::fs::write(
+            root.join("Ground.rhai"),
+            r#"fn start(ctx) {
+                let points = floats(0);
+                let faces = ints(0);
+                for z in 0..60 { for x in 0..60 { points.push(vec3(x - 30, 0, z - 30)); } }
+                for z in 0..59 { for x in 0..59 {
+                    let a = z * 60 + x;
+                    faces.append([a, a + 60, a + 1, a + 1, a + 60, a + 61]);
+                } }
+                ctx.collider_mesh = ctx.create_mesh(#{ vertices: points, indices: faces });
+                ctx.in_background(ctx.get_module("slow.wasm"), "count", [30000000], "counted");
+                ctx.build_nav_mesh("walks");
+            }
+            fn counted(ctx, n) { warn(`counted ${n} at ${ctx.frame}`); }
+            fn walks(ctx, done) { warn(`floors at ${ctx.frame}`); }
+            fn update(ctx) {
+                if ctx.collider_ready && !("told" in ctx.state) { ctx.state.told = true; warn(`collider at ${ctx.frame}`); }
+                if ctx.frame == 110 { warn(`the ball is at ${ctx.find("Ball").y}`); }
+            }"#,
+        )
+        .unwrap();
+        let project = Project::from_scene(&root, &scene, None, None)
+            .unwrap()
+            .stage_collider(2, Some(ball))
+            .and_then(|project| project.stage_script(1, Some("Ground.rhai".into())))
+            .unwrap();
+        let mut first = None;
+        for _ in 0..4 {
+            let check = project.check_play(&root, 2.0).unwrap();
+            assert!(check.errors.is_empty(), "{check:?}");
+            let said: Vec<String> = check
+                .warnings
+                .iter()
+                .map(|line| line.text.clone())
+                .collect();
+            assert_eq!(said.len(), 4, "{said:?}");
+            let ball = said
+                .iter()
+                .find_map(|line| line.strip_prefix("the ball is at "));
+            let height: f32 = ball.unwrap().parse().unwrap();
+            assert!((height - 0.5).abs() < 0.05, "{said:?}");
+            assert_eq!(first.get_or_insert_with(|| said.clone()), &said);
+        }
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 
     #[test]
     fn a_check_tells_every_mistake_of_the_scripts() {

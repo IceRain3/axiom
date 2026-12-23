@@ -1025,6 +1025,10 @@ pub(crate) fn start(
 }
 
 impl Waiting {
+    pub fn settle(&self) {
+        self.job.settle();
+    }
+
     /// Take the result in when it is there: the lists get their new values,
     /// the job is done. Gives an error nobody asked about.
     pub fn finish(&self, cell: &Cell) -> Option<Option<String>> {
