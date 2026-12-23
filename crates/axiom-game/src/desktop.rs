@@ -1253,22 +1253,24 @@ impl DesktopGame {
         }
         if !self.effects.is_empty() {
             let worlds = game.node_worlds(self.effects.components().objects());
-            let find = |id: u32| worlds.iter().find(|(node, _)| *node == id).map(|e| e.1);
+            let worlds: BTreeMap<u32, glam::Mat4> = worlds.into_iter().collect();
+            let find = |id: u32| worlds.get(&id).copied();
             self.effects.update(dt, find, |_| true);
             self.effects
                 .visual_effect_steps(find, &mut self.effect_steps);
             renderer.step_visual_effects(dt, &self.effect_steps)?;
             let textures = &self.effect_textures;
-            self.effects.fill(
+            let texts = &self.effects.components().text_meshes;
+            self.texts
+                .prepare(renderer, texts, find, |id| game.text_mesh(id))?;
+            self.effects.fill_with_texts(
                 renderer.effects_mut(),
                 glam::Vec3::from_array(camera.eye),
                 glam::Vec3::from_array(camera.target),
                 find,
                 |path| textures.get(path),
+                |id| self.texts.batch(id),
             );
-            let texts = &self.effects.components().text_meshes;
-            self.texts
-                .draw(renderer, texts, find, |id| game.text_mesh(id))?;
         }
         let textures = &self.effect_textures;
         self.particles.fill(

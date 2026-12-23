@@ -4,7 +4,7 @@
 use crate::effects::{TextMeshSettings, MAX_TEXT_MESHES};
 use crate::ui_render::{FontAtlas, GlyphBox};
 use axiom_core::Result;
-use axiom_render::effects::{sprite, EffectBlend, EffectVertex, SpriteBatch, MAX_EFFECT_VERTICES};
+use axiom_render::effects::{sprite, EffectBlend, EffectVertex, SpriteBatch};
 use axiom_render::gpu3d::Renderer3d;
 use glam::{Mat4, Vec3};
 use std::collections::BTreeMap;
@@ -18,6 +18,50 @@ const RASTERS: [f32; 3] = [96.0, 48.0, 24.0];
 struct Laid {
     settings: TextMeshSettings,
     glyphs: Vec<GlyphBox>,
+    /// The triangles, for an object at `world`: kept while it stays there.
+    world: Mat4,
+    vertices: Vec<EffectVertex>,
+}
+
+impl Laid {
+    fn shows(&self, settings: &TextMeshSettings, text: &str) -> bool {
+        // Everything but the text itself, which a script may have changed.
+        let TextMeshSettings {
+            text: _,
+            size,
+            color,
+            alignment,
+            line_spacing,
+            order_in_layer: _,
+        } = settings;
+        self.settings.text == text
+            && self.settings.size == *size
+            && self.settings.color == *color
+            && self.settings.alignment == *alignment
+            && self.settings.line_spacing == *line_spacing
+    }
+
+    fn place(&mut self, world: Mat4) {
+        if self.world == world {
+            return;
+        }
+        self.world = world;
+        self.vertices.clear();
+        self.vertices.reserve(self.glyphs.len() * 6);
+        for ([x, y, w, h], [[u0, v0], [u1, v1]]) in &self.glyphs {
+            let corner = |x: f32, y: f32, uv: [f32; 2]| EffectVertex {
+                position: world.transform_point3(Vec3::new(x, y, 0.0)).to_array(),
+                shape: sprite::NO_MASK,
+                color: self.settings.color,
+                uv,
+            };
+            let a = corner(*x, y - h, [*u0, *v1]);
+            let b = corner(x + w, y - h, [*u1, *v1]);
+            let c = corner(x + w, *y, [*u1, *v0]);
+            let d = corner(*x, *y, [*u0, *v0]);
+            self.vertices.extend([a, b, c, a, c, d]);
+        }
+    }
 }
 
 #[derive(Default)]
@@ -51,27 +95,48 @@ fn lay_out(atlas: &mut FontAtlas, text: &TextMeshSettings, raster: f32) -> Optio
 }
 
 impl TextMeshPainter {
-    /// Lay out the texts that changed since the last frame.
-    fn prepare(&mut self, texts: &BTreeMap<u32, TextMeshSettings>) {
-        self.laid.retain(|id, _| texts.contains_key(id));
+    /// Lay out the texts that changed and turn them into triangles where
+    /// their objects are. `world` gives the objects' matrices (objects it
+    /// does not know are skipped), `live` the texts scripts changed.
+    fn lay<'s>(
+        &mut self,
+        texts: &BTreeMap<u32, TextMeshSettings>,
+        world: impl Fn(u32) -> Option<Mat4>,
+        live: impl Fn(u32) -> Option<&'s str>,
+    ) {
+        let shown: BTreeMap<u32, (&TextMeshSettings, &str, Mat4)> = texts
+            .iter()
+            .take(MAX_TEXT_MESHES)
+            .filter_map(|(&id, settings)| {
+                let text = live(id).unwrap_or(&settings.text);
+                Some((id, (settings, text, world(id)?)))
+            })
+            .collect();
+        self.laid.retain(|id, _| shown.contains_key(id));
         for _ in RASTERS {
             let atlas = self.atlas.get_or_insert_with(FontAtlas::new);
             let mut full = false;
-            for (&id, text) in texts {
+            for (&id, &(settings, text, _)) in &shown {
                 if self
                     .laid
                     .get(&id)
-                    .is_some_and(|laid| laid.settings == *text)
+                    .is_some_and(|laid| laid.shows(settings, text))
                 {
                     continue;
                 }
-                let glyphs = lay_out(atlas, text, RASTERS[self.raster]);
+                let settings = TextMeshSettings {
+                    text: text.to_owned(),
+                    ..settings.clone()
+                };
+                let glyphs = lay_out(atlas, &settings, RASTERS[self.raster]);
                 full |= glyphs.is_none();
                 self.laid.insert(
                     id,
                     Laid {
-                        settings: text.clone(),
+                        settings,
                         glyphs: glyphs.unwrap_or_default(),
+                        world: Mat4::NAN,
+                        vertices: Vec::new(),
                     },
                 );
             }
@@ -83,12 +148,16 @@ impl TextMeshPainter {
             atlas.reset();
             self.laid.clear();
         }
+        for (id, (.., world)) in &shown {
+            if let Some(laid) = self.laid.get_mut(id) {
+                laid.place(*world);
+            }
+        }
     }
 
-    /// Queue the texts on the renderer. `world` gives their objects'
-    /// matrices (objects it does not know are skipped), `live` the texts
-    /// scripts changed.
-    pub fn draw<'s>(
+    /// Prepare the texts of a frame ([`Self::batch`]) and their letters on
+    /// the renderer.
+    pub fn prepare<'s>(
         &mut self,
         renderer: &mut Renderer3d,
         texts: &BTreeMap<u32, TextMeshSettings>,
@@ -99,22 +168,7 @@ impl TextMeshPainter {
             self.laid.clear();
             return Ok(());
         }
-        let mut worlds = Vec::new();
-        let shown: BTreeMap<u32, TextMeshSettings> = texts
-            .iter()
-            .take(MAX_TEXT_MESHES)
-            .filter_map(|(&id, settings)| {
-                worlds.push((id, world(id)?));
-                let mut settings = settings.clone();
-                if let Some(text) = live(id) {
-                    if settings.text != text {
-                        settings.text = text.to_owned();
-                    }
-                }
-                Some((id, settings))
-            })
-            .collect();
-        self.prepare(&shown);
+        self.lay(texts, world, live);
         let atlas = self.atlas.get_or_insert_with(FontAtlas::new);
         if atlas.take_dirty() {
             match self.atlas_handle {
@@ -122,44 +176,21 @@ impl TextMeshPainter {
                 None => self.atlas_handle = Some(renderer.upload_effect_texture(atlas.texture())?),
             }
         }
-        let frame = renderer.effects_mut();
-        let used: usize = frame.sprites.iter().map(|batch| batch.vertices.len()).sum();
-        let vertices = self.vertices(&worlds, MAX_EFFECT_VERTICES.saturating_sub(used));
-        if !vertices.is_empty() {
-            frame.sprites.push(SpriteBatch {
-                texture: self.atlas_handle,
-                blend: EffectBlend::Alpha,
-                vertices,
-            });
-        }
         Ok(())
     }
 
-    /// The triangles of the laid out texts, at most `room` vertices.
-    fn vertices(&self, worlds: &[(u32, Mat4)], room: usize) -> Vec<EffectVertex> {
-        let mut vertices = Vec::new();
-        for (id, world) in worlds {
-            let Some(laid) = self.laid.get(id) else {
-                continue;
-            };
-            for ([x, y, w, h], [[u0, v0], [u1, v1]]) in &laid.glyphs {
-                if vertices.len() + 6 > room {
-                    return vertices;
-                }
-                let corner = |x: f32, y: f32, uv: [f32; 2]| EffectVertex {
-                    position: world.transform_point3(Vec3::new(x, y, 0.0)).to_array(),
-                    shape: sprite::NO_MASK,
-                    color: laid.settings.color,
-                    uv,
-                };
-                let a = corner(*x, y - h, [*u0, *v1]);
-                let b = corner(x + w, y - h, [*u1, *v1]);
-                let c = corner(x + w, *y, [*u1, *v0]);
-                let d = corner(*x, *y, [*u0, *v0]);
-                vertices.extend([a, b, c, a, c, d]);
-            }
-        }
-        vertices
+    /// The triangles of the text on an object, to be drawn among the other
+    /// flat things ([`crate::effects::SceneEffects::fill_with_texts`]).
+    pub fn batch(&self, id: u32) -> Option<SpriteBatch> {
+        let laid = self
+            .laid
+            .get(&id)
+            .filter(|laid| !laid.vertices.is_empty())?;
+        Some(SpriteBatch {
+            texture: self.atlas_handle,
+            blend: EffectBlend::Alpha,
+            vertices: laid.vertices.clone(),
+        })
     }
 
     /// Forget the GPU texture (a new renderer).
@@ -212,9 +243,9 @@ mod tests {
             (2, text("Ag", TextAnchor::UpperLeft)),
             (3, text("Ag", TextAnchor::LowerRight)),
         ]);
-        painter.prepare(&texts);
         let at = Mat4::from_translation(Vec3::new(10.0, 5.0, 1.0));
-        let shape = |id: u32| painter.vertices(&[(id, at)], usize::MAX);
+        painter.lay(&texts, |_| Some(at), |_| None);
+        let shape = |id: u32| painter.batch(id).unwrap().vertices;
         assert_eq!(shape(1).len(), (5 + 4) * 6);
         let [left, right, bottom, top] = bounds(&shape(1));
         assert!((left + right - 20.0).abs() < 0.3, "{left} {right}");
@@ -223,10 +254,22 @@ mod tests {
         assert!(left >= 10.0 && top <= 5.0);
         let [_, right, bottom, _] = bounds(&shape(3));
         assert!(right <= 10.0 && bottom >= 5.0);
-        // No more triangles than there is room for.
-        assert_eq!(painter.vertices(&[(1, at), (2, at)], 20).len(), 18);
-        // Gone texts are forgotten.
-        painter.prepare(&BTreeMap::new());
+        // The same text at the same place keeps its triangles; moved, or
+        // changed by a script, it gets new ones.
+        let kept = |painter: &TextMeshPainter| painter.laid[&2].vertices.as_ptr();
+        let (before, old) = (kept(&painter), shape(2));
+        painter.lay(&texts, |_| Some(at), |_| None);
+        assert_eq!(kept(&painter), before);
+        let up = Mat4::from_translation(Vec3::new(10.0, 6.0, 1.0));
+        painter.lay(&texts, |_| Some(up), |_| None);
+        let moved = painter.batch(2).unwrap().vertices;
+        assert_eq!(moved[0].position[1], old[0].position[1] + 1.0);
+        painter.lay(&texts, |_| Some(up), |id| (id == 2).then_some("Agg"));
+        assert_eq!(painter.batch(2).unwrap().vertices.len(), 18);
+        // Objects out of the game and gone texts are forgotten.
+        painter.lay(&texts, |id| (id != 2).then_some(up), |_| None);
+        assert!(painter.batch(2).is_none() && painter.batch(1).is_some());
+        painter.lay(&BTreeMap::new(), |_| Some(at), |_| None);
         assert!(painter.laid.is_empty());
     }
 
@@ -235,10 +278,8 @@ mod tests {
         let mut painter = TextMeshPainter::default();
         let letters: String = ('!'..='~').chain('А'..='я').chain('À'..='ž').collect();
         let count = letters.chars().count();
-        painter.prepare(&BTreeMap::from([(
-            1,
-            text(&letters, TextAnchor::MiddleCenter),
-        )]));
+        let texts = BTreeMap::from([(1, text(&letters, TextAnchor::MiddleCenter))]);
+        painter.lay(&texts, |_| Some(Mat4::IDENTITY), |_| None);
         assert!(painter.raster > 0);
         assert!(painter.laid[&1].glyphs.len() > count * 9 / 10);
     }

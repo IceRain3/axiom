@@ -315,6 +315,7 @@ enum Flat {
     Shape,
     Map,
     Sprite,
+    Text,
     Group,
 }
 
@@ -2423,6 +2424,8 @@ pub struct TextMeshSettings {
     /// The point of the text that is at the object.
     pub alignment: crate::ui_widgets::TextAnchor,
     pub line_spacing: f32,
+    /// Among the other 2D objects; lower ones are drawn first.
+    pub order_in_layer: i32,
 }
 
 impl Default for TextMeshSettings {
@@ -2433,6 +2436,7 @@ impl Default for TextMeshSettings {
             color: [1.0; 4],
             alignment: crate::ui_widgets::TextAnchor::MiddleCenter,
             line_spacing: 1.0,
+            order_in_layer: 0,
         }
     }
 }
@@ -2443,7 +2447,8 @@ impl TextMeshSettings {
             self.text.len() <= MAX_TEXT_MESH_LENGTH
                 && (0.01..=1000.0).contains(&self.size)
                 && color_ok(&self.color)
-                && (0.1..=10.0).contains(&self.line_spacing),
+                && (0.1..=10.0).contains(&self.line_spacing)
+                && self.order_in_layer.abs() <= 32_767,
             "Text Mesh",
         )
     }
@@ -3873,8 +3878,23 @@ impl SceneEffects {
         frame: &mut axiom_render::effects::EffectFrame,
         eye: Vec3,
         target: Vec3,
+        world: impl FnMut(u32) -> Option<Mat4>,
+        texture: impl Fn(&str) -> Option<u32>,
+    ) {
+        self.fill_with_texts(frame, eye, target, world, texture, |_| None);
+    }
+
+    #[cfg(feature = "render")]
+    /// [`Self::fill`] with the Text Meshes among the other flat things;
+    /// `text` gives their triangles ([`crate::text_mesh::TextMeshPainter`]).
+    pub fn fill_with_texts(
+        &self,
+        frame: &mut axiom_render::effects::EffectFrame,
+        eye: Vec3,
+        target: Vec3,
         mut world: impl FnMut(u32) -> Option<Mat4>,
         texture: impl Fn(&str) -> Option<u32>,
+        text: impl Fn(u32) -> Option<axiom_render::effects::SpriteBatch>,
     ) {
         use axiom_render::effects::{
             camera_axes, projector_matrix, shape, EffectBlend, FlareDraw, ProjectorDraw,
@@ -4104,7 +4124,7 @@ impl SceneEffects {
             });
         }
         frame.visual_effects.extend(self.running.iter().copied());
-        self.fill_sprites(frame, axes, &mut world, &texture);
+        self.fill_sprites(frame, axes, &mut world, &texture, &text);
     }
 
     /// Billboards, Sprite Shapes and Sprite Masks.
@@ -4115,6 +4135,7 @@ impl SceneEffects {
         axes: [Vec3; 2],
         world: &mut impl FnMut(u32) -> Option<Mat4>,
         texture: &impl Fn(&str) -> Option<u32>,
+        text: &impl Fn(u32) -> Option<axiom_render::effects::SpriteBatch>,
     ) {
         use axiom_render::effects::{
             sprite, EffectBlend, EffectVertex, SpriteBatch, SpriteMaskDraw,
@@ -4158,11 +4179,13 @@ impl SceneEffects {
             .iter()
             .filter(|(id, _)| components.tilemaps.contains_key(id));
         let sprites = components.sprite_renderers.iter();
+        let texts = components.text_meshes.iter().take(MAX_TEXT_MESHES);
         let mut items: Vec<_> = billboards
             .map(|&id| (0, Flat::Billboard, id))
             .chain(shapes.map(|&id| (0, Flat::Shape, id)))
             .chain(maps.map(|(&id, map)| (map.order_in_layer, Flat::Map, id)))
             .chain(sprites.map(|(&id, sprite)| (sprite.order_in_layer, Flat::Sprite, id)))
+            .chain(texts.map(|(&id, text)| (text.order_in_layer, Flat::Text, id)))
             .map(|(order, kind, id)| (self.sorting_key(id, order, kind, &mut nearness), kind, id))
             .collect();
         items.sort();
@@ -4266,6 +4289,12 @@ impl SceneEffects {
                     };
                     if let Some(batch) = self.sprite_quad(sprite, matrix, image(&sprite.image)) {
                         budget -= 6;
+                        frame.sprites.push(batch);
+                    }
+                }
+                Flat::Text => {
+                    if let Some(batch) = text(id).filter(|text| budget >= text.vertices.len()) {
+                        budget -= batch.vertices.len();
                         frame.sprites.push(batch);
                     }
                 }
@@ -5151,34 +5180,48 @@ mod tests {
         add(6, EffectKind::SortingGroup, json!({"order_in_layer": 0}));
         add(7, EffectKind::SpriteRenderer, json!({}));
         add(8, EffectKind::SpriteShape, shape);
+        add(9, EffectKind::TextMesh, json!({}));
         let mut effects = SceneEffects::default();
         effects.sync(&components).unwrap();
         effects.set_parents(BTreeMap::from([(7, 6), (8, 6)]));
         // Where each is along the way the camera looks (−Z).
-        let drawn = |effects: &SceneEffects, z: [f32; 8], eye: f32| {
+        let drawn = |effects: &SceneEffects, z: [f32; 9], eye: f32| {
             let mut frame = axiom_render::effects::EffectFrame::default();
-            effects.fill(
+            effects.fill_with_texts(
                 &mut frame,
                 Vec3::new(0.0, 0.0, eye),
                 Vec3::new(0.0, 0.0, eye - eye.signum()),
                 |id| Some(Mat4::from_translation(Vec3::Z * *z.get(id as usize - 1)?)),
                 |_| None,
+                |id| {
+                    let vertex = axiom_render::effects::EffectVertex {
+                        position: [0.0; 3],
+                        shape: 0.0,
+                        color: color(id),
+                        uv: [0.0; 2],
+                    };
+                    Some(axiom_render::effects::SpriteBatch {
+                        texture: None,
+                        blend: axiom_render::effects::EffectBlend::Alpha,
+                        vertices: vec![vertex; 6],
+                    })
+                },
             );
             let ids = frame.sprites.iter();
             ids.map(|batch| (batch.vertices[0].color[0] * 100.0).round() as u32)
                 .collect::<Vec<_>>()
         };
-        let mut z = [0.0, 1.0, 2.0, 3.0, 9.0, 1.5, 8.0, -8.0];
+        let mut z = [0.0, 1.0, 2.0, 3.0, 9.0, 1.5, 8.0, -8.0, 2.5];
         // 5 has the lowest order; the group goes as one, by its own place.
-        assert_eq!(drawn(&effects, z, 20.0), [5, 1, 2, 8, 7, 3, 4]);
+        assert_eq!(drawn(&effects, z, 20.0), [5, 1, 2, 8, 7, 3, 9, 4]);
         // From behind the other way round.
-        assert_eq!(drawn(&effects, z, -20.0), [5, 4, 3, 7, 8, 2, 1]);
+        assert_eq!(drawn(&effects, z, -20.0), [5, 4, 9, 3, 7, 8, 2, 1]);
         z[0] = 5.0;
-        assert_eq!(drawn(&effects, z, 20.0), [5, 2, 8, 7, 3, 4, 1]);
+        assert_eq!(drawn(&effects, z, 20.0), [5, 2, 8, 7, 3, 9, 4, 1]);
         // On one plane: always the same order, wherever the camera is.
-        z = [0.0; 8];
+        z = [0.0; 9];
         let flat = drawn(&effects, z, 20.0);
         assert_eq!(flat, drawn(&effects, z, 33.3));
-        assert_eq!(flat, [5, 2, 3, 4, 1, 8, 7]);
+        assert_eq!(flat, [5, 2, 3, 4, 1, 9, 8, 7]);
     }
 }

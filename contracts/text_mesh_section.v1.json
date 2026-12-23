@@ -35,7 +35,8 @@
                   1.0
                 ],
                 "alignment": "middle_center",
-                "line_spacing": 1.0
+                "line_spacing": 1.0,
+                "order_in_layer": 0
               },
               "selection": [
                 2

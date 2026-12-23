@@ -1,6 +1,6 @@
 //! A WASM provider of the Inspector's `text_mesh_section` role: Unity's Text
 //! Mesh — a text in the world, on the object's XY plane, without a Canvas.
-use axiom_plugin_sdk::form::{choice, color, number};
+use axiom_plugin_sdk::form::{choice, color, integer, number};
 use axiom_plugin_sdk::prelude::*;
 
 const PANEL: &str = "section";
@@ -19,9 +19,10 @@ const FIELDS: &[Field] = &[
     color("color", "Цвет", true),
     choice("alignment", "Опора", ALIGNMENTS),
     number("line_spacing", "Интервал", 0.05, 0.1, 10.0),
+    integer("order_in_layer", "Порядок", -32767.0, 32767.0),
 ];
 
-const HINT: &str = "Текст прямо в мире: таблички, имена, указатели. Холст ему не нужен. Стоит в плоскости XY объекта, без освещения, читается со стороны +Z. Размер — высота строки в метрах, «Опора» — какая точка текста в начале объекта. Строки переносятся только клавишей Enter. Скрипт на этом объекте читает и меняет ctx.text.";
+const HINT: &str = "Текст прямо в мире: таблички, имена, указатели. Холст ему не нужен. Стоит в плоскости XY объекта, без освещения, читается со стороны +Z. Размер — высота строки в метрах, «Опора» — какая точка текста в начале объекта. Строки переносятся только клавишей Enter. «Порядок» — как у спрайтов: больше — поверх, при равном ближний закрывает дальний. Скрипт на этом объекте читает и меняет ctx.text.";
 const ALIGNMENTS: &[(&str, &str)] = &[
     ("upper_left", "Сверху слева"),
     ("upper_center", "Сверху по центру"),
@@ -167,7 +168,7 @@ mod tests {
 
     fn defaults() -> Value {
         json!({"text": "New Text", "size": 0.5, "color": [1.0, 1.0, 1.0, 1.0],
-            "alignment": "middle_center", "line_spacing": 1.0})
+            "alignment": "middle_center", "line_spacing": 1.0, "order_in_layer": 0})
     }
 
     fn context() -> Value {

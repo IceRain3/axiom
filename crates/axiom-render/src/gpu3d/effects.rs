@@ -4,8 +4,8 @@
 use super::DEPTH_FORMAT;
 use crate::effects::{
     camera_axes, shape, EffectBlend, EffectFrame, EffectVertex, FlareDraw, ParticleQuad,
-    ProjectorBlend, ProjectorShape, VfxShape, VisualEffectDraw, MAX_EFFECT_TEXTURES, MAX_FLARES,
-    MAX_PROJECTORS, MAX_VISUAL_EFFECTS,
+    ProjectorBlend, ProjectorShape, SpriteBatch, VfxShape, VisualEffectDraw, MAX_EFFECT_TEXTURES,
+    MAX_FLARES, MAX_PROJECTORS, MAX_VISUAL_EFFECTS,
 };
 use crate::scene3d::Camera3d;
 use axiom_assets::Texture;
@@ -1108,8 +1108,13 @@ impl EffectRenderer {
                     pass.set_vertex_buffer(0, buffer.slice(..));
                     pass.set_bind_group(2, &self.mask_group, &[]);
                     let mut start = 0u32;
-                    for batch in &frame.sprites {
-                        let count = batch.vertices.len() as u32;
+                    // Neighbours with the same picture are one draw.
+                    let same = |a: &SpriteBatch, b: &SpriteBatch| {
+                        a.texture == b.texture && a.blend == b.blend
+                    };
+                    for group in frame.sprites.chunk_by(same) {
+                        let batch = &group[0];
+                        let count: u32 = group.iter().map(|one| one.vertices.len() as u32).sum();
                         if count == 0 {
                             continue;
                         }

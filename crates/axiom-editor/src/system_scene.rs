@@ -2943,21 +2943,21 @@ impl SceneView for Viewport {
                 self.renderer.effects_mut().sky = Some(sky);
             }
         }
-        let frame = self.renderer.effects_mut();
-        effects.fill(
-            frame,
-            Vec3::from_array(camera.eye),
-            Vec3::from_array(camera.target),
-            |id| worlds.get(&id).copied(),
-            |path| textures.get(path),
-        );
         let game = self.preview.as_ref().map(|preview| preview.runtime.game());
-        self.texts.draw(
+        self.texts.prepare(
             &mut self.renderer,
             &effects.components().text_meshes,
             |id| worlds.get(&id).copied(),
             |id| game.and_then(|game| game.text_mesh(id)),
         )?;
+        effects.fill_with_texts(
+            self.renderer.effects_mut(),
+            Vec3::from_array(camera.eye),
+            Vec3::from_array(camera.target),
+            |id| worlds.get(&id).copied(),
+            |path| textures.get(path),
+            |id| self.texts.batch(id),
+        );
         if let Some(game) = game {
             debug_lines(
                 self.renderer.effects_mut(),
@@ -4514,9 +4514,10 @@ mod tests {
         let mut texts = axiom_game::text_mesh::TextMeshPainter::default();
         let world = |_| Some(Mat4::IDENTITY);
         texts
-            .draw(&mut renderer, &components.text_meshes, world, |_| None)
+            .prepare(&mut renderer, &components.text_meshes, world, |_| None)
             .unwrap();
-        assert_eq!(renderer.effects_mut().sprites.len(), 1);
+        let batch = texts.batch(1).unwrap();
+        renderer.effects_mut().sprites.push(batch);
         renderer
             .render_to(&mut None, [16, 16], &[], &Camera3d::default())
             .unwrap();
