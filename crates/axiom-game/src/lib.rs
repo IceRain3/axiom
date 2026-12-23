@@ -2250,7 +2250,7 @@ impl Game {
                     node: call.node,
                     function: call.function,
                     argument: match call.value {
-                        ui_widgets::WidgetValue::None => behaviors::CallArgument::Id(call.node),
+                        ui_widgets::WidgetValue::None => behaviors::CallArgument::Id(call.source),
                         ui_widgets::WidgetValue::Flag(on) => behaviors::CallArgument::Flag(on),
                         ui_widgets::WidgetValue::Number(value) => {
                             behaviors::CallArgument::Value(value)

@@ -120,7 +120,7 @@ Functions: `go_to(where)`, `stop()`.
 | `ctx.run("function")` | run step by step |
 | `ctx.cancel("function")`, `ctx.cancel_all()`, `ctx.is_waiting("function")` | cancel; whether it waits |
 | `print(x)`, `warn(x)`, `error(x)`, `debug(x)` | write to the Console |
-| `ctx.draw_line(a, b)`, `ctx.draw_ray(a, v)` | a line for checking; a colour and seconds may follow |
+| `ctx.draw_line(a, b)`, `ctx.draw_ray(a, v)` | a line for checking; a colour and seconds may follow. Seen in the editor only, walls hide it |
 
 ## Other objects
 

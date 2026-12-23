@@ -847,6 +847,9 @@ pub enum WidgetValue {
 /// A control's call for the scripts.
 #[derive(Debug, Clone, PartialEq)]
 pub struct WidgetCall {
+    /// The control itself.
+    pub source: u32,
+    /// Whose scripts are called.
     pub node: u32,
     pub function: String,
     pub value: WidgetValue,
@@ -1026,6 +1029,7 @@ impl WidgetRuntime {
         for call in calls.iter().filter(|call| !call.function.is_empty()) {
             if self.calls.len() < 256 {
                 self.calls.push(WidgetCall {
+                    source: node,
                     node: call.target.unwrap_or(node),
                     function: call.function.clone(),
                     value: value.clone(),

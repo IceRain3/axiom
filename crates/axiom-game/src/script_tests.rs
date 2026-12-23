@@ -1256,3 +1256,63 @@ fn switching_kinematic_leaves_the_object_where_it_is() {
         }
     }
 }
+
+#[test]
+fn a_button_tells_the_function_which_button_it_is() {
+    use crate::events::{EventComponentKind, PointerInput};
+    use crate::ui::UiComponentKind;
+    let mut ui = crate::ui::UiComponents::default();
+    ui.set(1, UiComponentKind::Canvas, Some(None)).unwrap();
+    // Two buttons beside each other call the same function of object 4.
+    for (id, x) in [(2, -100), (3, 100)] {
+        let rect = serde_json::json!({"size_delta": [100, 80], "anchored_position": [x, 0]});
+        let click = serde_json::json!({"on_click": [{"target": 4, "function": "pressed"}]});
+        for (kind, settings) in [
+            (UiComponentKind::RectTransform, rect),
+            (UiComponentKind::Image, serde_json::json!({})),
+            (UiComponentKind::Button, click),
+        ] {
+            ui.set(id, kind, Some(Some(settings))).unwrap();
+        }
+    }
+    let mut events = crate::events::EventComponents::default();
+    for (id, kind) in [
+        (5, EventComponentKind::EventSystem),
+        (5, EventComponentKind::InputModule),
+        (1, EventComponentKind::GraphicRaycaster),
+    ] {
+        events.set(id, kind, Some(None)).unwrap();
+    }
+    let mut game = game_with(
+        &scene(&[
+            (1, "Canvas", None, [0.0; 3]),
+            (2, "Left", Some(1), [0.0; 3]),
+            (3, "Right", Some(1), [0.0; 3]),
+            (4, "Menu", None, [0.0; 3]),
+            (5, "Events", None, [0.0; 3]),
+        ]),
+        vec![],
+        &[script(
+            4,
+            "Menu",
+            "fn pressed(ctx, button) { ctx.state.log = (ctx.state.log ?? \"\") + button.name + \" \"; }",
+        )],
+        |setup| {
+            setup.set_ui(ui.clone())?;
+            setup.set_events(events.clone(), BTreeMap::new(), BTreeMap::new())
+        },
+    );
+    for x in [500.0, 300.0] {
+        for down in [false, true, false, false] {
+            game.set_pointer(PointerInput {
+                position: [x, 300.0],
+                size: [800.0, 600.0],
+                inside: true,
+                buttons: [down, false, false],
+                ..PointerInput::default()
+            });
+            steps(&mut game, 1);
+        }
+    }
+    assert_eq!(text(&game, 4, "log"), "Right Left ");
+}

@@ -1488,27 +1488,6 @@ impl Viewport {
 }
 
 impl Viewport {
-    /// Lines scripts draw while testing (`ctx.draw_line`).
-    fn draw_debug_lines(
-        &self,
-        painter: &egui::Painter,
-        screen: impl Fn(Vec3) -> Option<egui::Pos2>,
-    ) {
-        let Some(preview) = &self.preview else {
-            return;
-        };
-        for line in preview.runtime.game().debug_lines() {
-            let (from, to) = (Vec3::from_array(line.from), Vec3::from_array(line.to));
-            if let (Some(from), Some(to)) = (screen(from), screen(to)) {
-                let [r, g, b] = line.color.map(|part| (part.clamp(0.0, 1.0) * 255.0) as u8);
-                painter.line_segment(
-                    [from, to],
-                    egui::Stroke::new(1.5_f32, egui::Color32::from_rgb(r, g, b)),
-                );
-            }
-        }
-    }
-
     /// The baked floors' outline (blue), Off Mesh Links (green arcs) and,
     /// in Edit mode, agents' footprints, like Unity's navigation gizmos.
     fn draw_navigation(
@@ -2125,14 +2104,6 @@ impl Viewport {
             });
         }
         let painter = ui.painter_at(response.rect);
-        {
-            let pointer = self.game_pointer;
-            let ppp = ui.ctx().pixels_per_point();
-            self.draw_debug_lines(&painter, |point| {
-                let at = pointer.project(point).filter(|at| at.z > 0.01)?;
-                Some(response.rect.min + egui::vec2(at.x, at.y) / ppp)
-            });
-        }
         let mut lines = Vec::new();
         if let Some(preview) = &self.preview {
             let game = preview.runtime.game();
@@ -2716,7 +2687,6 @@ impl SceneView for Viewport {
             }
         }
         self.draw_navigation(&painter, &view, session, playing);
-        self.draw_debug_lines(&painter, |point| view.screen(point));
         self.draw_misc_gizmos(&painter, &view, session);
         for &(id, camera) in &self.cameras {
             draw_camera_marker(&painter, rect, vp, camera, selection.contains(&id));
@@ -2982,6 +2952,14 @@ impl SceneView for Viewport {
             |id| worlds.get(&id).copied(),
             |id| game.and_then(|game| game.text_mesh(id)),
         )?;
+        if let Some(game) = game {
+            debug_lines(
+                self.renderer.effects_mut(),
+                game.debug_lines(),
+                &camera,
+                size[1] as f32,
+            );
+        }
         self.particles.fill(
             self.renderer.effects_mut(),
             Vec3::from_array(camera.eye),
@@ -4019,6 +3997,37 @@ impl DrawBatches {
     }
 }
 
+/// Lines scripts draw while testing (`ctx.draw_line`), as thick on the
+/// screen near and far; what stands before them hides them.
+fn debug_lines(
+    frame: &mut axiom_render::effects::EffectFrame,
+    lines: &[axiom_game::DebugLine],
+    camera: &Camera3d,
+    height: f32,
+) {
+    use axiom_render::effects::{shape, EffectBlend};
+    const PIXELS: f32 = 2.0;
+    /// Pieces of all lines together: long ones pass near the camera.
+    const PIECES: usize = 16_000;
+    let eye = Vec3::from_array(camera.eye);
+    let pixel = 2.0 * (camera.fov_degrees.to_radians() * 0.5).tan() / height.max(1.0);
+    let most = (PIECES / lines.len().max(1)).clamp(1, 16);
+    for line in lines {
+        let (from, to) = (Vec3::from_array(line.from), Vec3::from_array(line.to));
+        let near = (eye - from).length().min((eye - to).length()).max(0.1);
+        let pieces = (from.distance(to) / near).ceil().clamp(1.0, most as f32) as usize;
+        let [r, g, b] = line.color.map(|part| part.clamp(0.0, 1.0).powf(2.2));
+        let points = (0..pieces + 1).map(|index| {
+            let point = from.lerp(to, index as f32 / pieces as f32);
+            let away = point.distance(eye);
+            // A little toward the eye, or a line on a floor would sink in it.
+            let point = point.lerp(eye, 0.002);
+            (point, away * pixel * PIXELS, [r, g, b, 1.0])
+        });
+        frame.ribbon(EffectBlend::Alpha, eye, points, shape::SOLID);
+    }
+}
+
 /// Tab, the arrows and Escape are the game's while its view has the focus:
 /// egui would move the focus to another widget with them, or drop it.
 fn keep_game_keys(ui: &egui::Ui, game: egui::Id) {
@@ -4204,6 +4213,98 @@ mod tests {
             )),
             egui::pos2(748.0, 56.0)
         );
+    }
+
+    /// The pixels of a 200×200 picture, 1024 bytes a row.
+    fn read_target(context: &GpuContext, texture: &wgpu::Texture) -> Vec<u8> {
+        let device = context.device();
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: 1024 * 200,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = device.create_command_encoder(&Default::default());
+        encoder.copy_texture_to_buffer(
+            texture.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(1024),
+                    rows_per_image: Some(200),
+                },
+            },
+            wgpu::Extent3d {
+                width: 200,
+                height: 200,
+                depth_or_array_layers: 1,
+            },
+        );
+        context.queue().submit(Some(encoder.finish()));
+        buffer.slice(..).map_async(wgpu::MapMode::Read, |_| {});
+        device.poll(wgpu::Maintain::Wait);
+        let bytes = buffer.slice(..).get_mapped_range().to_vec();
+        bytes
+    }
+
+    #[test]
+    fn script_lines_go_behind_walls_and_keep_their_width() {
+        let Ok(context) = pollster::block_on(GpuContext::headless()) else {
+            eprintln!("no GPU adapter; skipped");
+            return;
+        };
+        let mut renderer = pollster::block_on(Renderer3d::offscreen(
+            &context,
+            wgpu::TextureFormat::Rgba8Unorm,
+        ))
+        .unwrap();
+        let camera = Camera3d {
+            eye: [0.0, 0.0, 10.0],
+            target: [0.0; 3],
+            fov_degrees: 45.0,
+        };
+        let line = |from: [f32; 3], to: [f32; 3]| axiom_game::DebugLine {
+            from,
+            to,
+            color: [1.0, 0.0, 0.0],
+            until: 0.0,
+        };
+        // How many rows of a column of the picture are red.
+        let wall = [Instance3d {
+            model: Mat4::from_scale(Vec3::new(20.0, 20.0, 0.1)).to_cols_array_2d(),
+            color: [0.3, 0.3, 0.3, 1.0],
+        }];
+        let mut red = |z: f32| {
+            let lines = [line([-90.0, 0.03, z], [90.0, 0.03, z])];
+            let frame = renderer.effects_mut();
+            frame.clear();
+            debug_lines(frame, &lines, &camera, 200.0);
+            let mut target = None;
+            renderer
+                .render_to(&mut target, [200, 200], &[(0, &wall)], &camera)
+                .unwrap();
+            let texture = target.as_ref().unwrap().texture();
+            let pixels = read_target(&context, texture);
+            (0..200)
+                .filter(|row| {
+                    let at = row * 1024 + 100 * 4;
+                    pixels[at] > 150 && pixels[at + 1] < 80
+                })
+                .count()
+        };
+        let (near, on) = (red(8.0), red(0.05));
+        assert!(
+            (1..=3).contains(&near) && (1..=3).contains(&on),
+            "{near} {on}"
+        );
+        assert_eq!(red(-5.0), 0, "behind the wall");
+        // Thousands of them stay within what a frame can hold.
+        let many = vec![line([0.0; 3], [0.0, 0.0, 20.0]); 4096];
+        let mut frame = axiom_render::effects::EffectFrame::default();
+        debug_lines(&mut frame, &many, &camera, 200.0);
+        assert!(frame.validate().is_ok());
+        assert!(frame.alpha.len() >= many.len() * 6, "every line is there");
     }
 
     #[test]
