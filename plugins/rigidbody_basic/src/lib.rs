@@ -125,7 +125,9 @@ fn section(object: &Value) -> Ui {
         ));
     }
     if settings["continuous"] == true && collider["shape"].as_str() != Some("sphere") {
-        rows.push(Ui::hint("Непрерывное обнаружение работает только у шаров."));
+        rows.push(Ui::hint(
+            "Нужно только шарам: коробки и капсулы и так не пролетают сквозь неподвижные коробки.",
+        ));
     }
     if settings["trigger"].as_bool().unwrap_or(false) {
         rows.push(Ui::hint(

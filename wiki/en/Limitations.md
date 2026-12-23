@@ -23,6 +23,7 @@ Names work as in Unity, but this is not C#: a finished Unity script has to be re
 - A body moves at most 200 m/s along each axis and turns at most 200 radians a second. A falling one reaches that speed in 20 seconds and keeps it.
 - If the numbers of one body still break down, only that body stops and the game goes on. An error with the name of the object appears in the **Console**.
 - A stack of up to ten crates stands still. Higher stacks and long chains wobble a little.
+- Fast boxes and capsules do not pass through fixed boxes. A sphere needs **Continuous** for that. A fast body may pass through a mesh or a terrain: put a box under a thin mesh.
 - A Mesh Collider with a Rigidbody collides as a box around the mesh.
 - A Character Controller does not push things.
 

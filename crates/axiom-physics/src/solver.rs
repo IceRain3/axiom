@@ -71,7 +71,7 @@ pub(crate) fn step_full(
             (Vec3::from_array(body.position) - Vec3::from_array(body.velocity) * dt).to_array();
         integrate_rotation(body, -dt);
     }
-    let fixed_boxes = if bodies.iter().any(|body| body.ccd) {
+    let fixed_boxes = if bodies.iter().any(|body| body.ccd || leaps(body, dt)) {
         bodies
             .iter()
             .filter(|body| body.inverse_mass == 0.0 && body.shape == ColliderShape::Box)
@@ -139,6 +139,8 @@ pub(crate) fn step_full(
         let velocity = Vec3::from_array(body.velocity);
         if body.ccd && !fixed_boxes.is_empty() {
             sweep_body(body, &fixed_boxes, dt);
+        } else if leaps(body, dt) {
+            leap(body, &fixed_boxes, dt);
         } else {
             body.position = (Vec3::from_array(body.position) + velocity * dt).to_array();
         }
@@ -715,6 +717,40 @@ fn settle(
             }
         }
     }
+}
+
+/// Whether a body moves so far in a step that it could be past a wall
+/// before anything notices. Balls have their own sweep ([`Body3d::ccd`]).
+fn leaps(body: &Body3d, dt: f32) -> bool {
+    body.inverse_mass > 0.0
+        && !body.trigger
+        && body.shape != ColliderShape::Sphere
+        && Vec3::from_array(body.velocity).length() * dt > core_radius(body)
+}
+
+/// The largest ball inside a body, around its centre.
+fn core_radius(body: &Body3d) -> f32 {
+    Vec3::from_array(body.half_extents).min_element()
+}
+
+/// Move a fast body, but not past a fixed box: it stops where its middle
+/// touches it, a little inside. The contact found there takes its speed.
+fn leap(body: &mut Body3d, fixed_boxes: &[Body3d], dt: f32) {
+    let start = Vec3::from_array(body.position);
+    let way = Vec3::from_array(body.velocity) * dt;
+    let first = fixed_boxes
+        .iter()
+        .filter(|fixed| !fixed.trigger && body.collision.allows(fixed.collision))
+        .filter_map(|fixed| {
+            // One already a little inside is held by a smaller middle.
+            [1.0, 0.8, 0.4]
+                .into_iter()
+                .find_map(|part| ccd::sweep_sphere_box(start, way, core_radius(body) * part, fixed))
+        })
+        .map(|(time, _)| time)
+        .fold(1.0, f32::min);
+    let inside = (0.05 * core_radius(body) / way.length()).min(1.0 - first);
+    body.position = (start + way * (first + inside)).to_array();
 }
 
 fn surface_velocity(body: &Body3d, offset: Vec3) -> Vec3 {

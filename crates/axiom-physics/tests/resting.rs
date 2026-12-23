@@ -216,3 +216,44 @@ fn friction_holds_boxes_on_slopes_it_can_hold() {
         "{way} instead of {expected}"
     );
 }
+
+#[test]
+fn fast_boxes_do_not_pass_through_floors() {
+    for speed in [30.0, 40.0, 60.0, 150.0] {
+        for turned in [0.0, 0.6] {
+            for height in [1.0, 2.0] {
+                let mut world = world();
+                add(
+                    &mut world,
+                    Body3d::fixed([0.0, -height / 2.0, 0.0], [200.0, height / 2.0, 200.0]),
+                );
+                let mut cube = Body3d::rotating_box([0.3, 5.0, 0.2], [0.2; 3]);
+                cube.velocity = [0.0, -speed, 0.0];
+                cube.angular.as_mut().unwrap().orientation =
+                    Quat::from_rotation_x(turned).to_array();
+                let id = add(&mut world, cube);
+                let plain = add(
+                    &mut world,
+                    Body3d {
+                        angular: None,
+                        position: [4.0, 5.0, 0.0],
+                        ..cube
+                    },
+                );
+                for _ in 0..600 {
+                    world.step(1).unwrap();
+                    for id in [id, plain] {
+                        let y = body(&world, id).position[1];
+                        assert!(y > 0.0, "{speed} m/s turned {turned}: {y}");
+                    }
+                }
+                let y = body(&world, id).position[1];
+                // The fastest one still tumbles about.
+                assert!(
+                    (y - 0.2).abs() < 0.03 || speed > 100.0,
+                    "{speed} m/s turned {turned}: {y}"
+                );
+            }
+        }
+    }
+}

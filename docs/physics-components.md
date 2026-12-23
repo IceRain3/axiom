@@ -11,7 +11,7 @@ An object may have several colliders of any of these kinds except Terrain Collid
 - **Mesh Collider**: the triangles of the object's mesh (static; up to 262 144 triangles, indexed by a grid). With a Rigidbody it must be **Выпуклый** (convex) and then collides as the box around the mesh; a real convex hull is not computed.
 - **Terrain Collider**: the heightfield of the object's Terrain ([miscellaneous.md](miscellaneous.md)), pushing shapes out along its faces.
 
-**Rigidbody** adds **Кинематик** (Is Kinematic: a static body scripts move), **Непрерывно** (continuous collision; spheres only), **Угл. затух.** (angular drag) and frozen position / rotation axes to mass, gravity, drag and rotation.
+**Rigidbody** adds **Кинематик** (Is Kinematic: a static body scripts move), **Непрерывно** (continuous collision for spheres; boxes and capsules never pass through fixed boxes), **Угл. затух.** (angular drag) and frozen position / rotation axes to mass, gravity, drag and rotation.
 
 Mesh and Terrain colliders are static: two meshes never collide with each other. Capsule/box contacts use a closest-point search plus a separating-axis fallback; mesh contacts are resolved triangle by triangle.
 

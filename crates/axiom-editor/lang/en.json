@@ -570,7 +570,7 @@
  "Неподвижен": "Immovable",
  "Неподвижное": "Fixed",
  "Непрерывно": "Continuous",
- "Непрерывное обнаружение работает только у шаров.": "Continuous detection works for spheres only.",
+ "Нужно только шарам: коробки и капсулы и так не пролетают сквозь неподвижные коробки.": "Only spheres need it: boxes and capsules never pass through fixed boxes.",
  "Непрозрачность": "Opacity",
  "Несохранённые изменения": "Unsaved changes",
  "Нет": "None",
