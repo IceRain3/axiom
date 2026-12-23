@@ -92,6 +92,24 @@ fn on_ready(ctx, result) {
 
 The module works on a copy of the lists. When it is done, between two ticks the new numbers are put into the script's lists and `on_ready` is called with what the function returned.
 
+A list the module wrote into is replaced as a whole. What the script changed in it while the work ran is lost. So leave that list alone until `on_ready`, or give the background another one and take the numbers over yourself:
+
+```rust
+fn start(ctx) {
+    ctx.state.map = floats(1000);
+    ctx.state.fresh = floats(1000);
+    let fast = ctx.get_module("Modules/terrain.wasm");
+    ctx.in_background(fast, "generate", [ctx.state.fresh, 42], "on_ready");
+}
+
+fn on_ready(ctx, result) {
+    // The script changed the map meanwhile: only the empty places are taken.
+    for at in 0..ctx.state.map.len() {
+        if ctx.state.map[at] == 0.0 { ctx.state.map[at] = ctx.state.fresh[at]; }
+    }
+}
+```
+
 Or ask yourself:
 
 ```rust
