@@ -162,7 +162,15 @@ pub struct Body3d {
     /// Angular drag per second.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub angular_damping: f32,
+    /// Steps it has lain almost still (up to [`ASLEEP`]): then it rests
+    /// until something pushes it. Kept by the solver.
+    #[serde(default, skip_serializing_if = "is_zero_u8")]
+    pub rest: u8,
 }
+
+/// Steps after which a lying body that hardly moves is stopped: half a
+/// second. Before that even a weak force has made it faster.
+pub(crate) const ASLEEP: u8 = 30;
 
 fn is_zero_u32(value: &u32) -> bool {
     *value == 0
@@ -215,6 +223,7 @@ impl Body3d {
             mesh: 0,
             locks: 0,
             angular_damping: 0.0,
+            rest: 0,
         }
     }
 
@@ -308,6 +317,7 @@ impl Body3d {
     /// Apply an impulse at a world point: linear and (with rotation) angular.
     pub fn apply_impulse_at(&mut self, impulse: Vec3, point: Vec3) {
         self.push_at(impulse, point);
+        self.rest = 0;
         self.limit_speed();
     }
 
@@ -468,7 +478,8 @@ impl Body3d {
                 "kinematic": {"type": "boolean", "default": false, "description": "A body without mass that is moved from outside: triggers report it."},
                 "mesh": {"type": "integer", "minimum": 0, "maximum": u32::MAX, "default": 0, "description": "Entity holding collider_mesh triangles (mesh and terrain shapes)."},
                 "locks": {"type": "integer", "minimum": 0, "maximum": 63, "default": 0, "description": "Frozen axes: bits 0-2 position X/Y/Z, 3-5 rotation X/Y/Z."},
-                "angular_damping": {"type": "number", "minimum": 0, "maximum": 100, "default": 0}
+                "angular_damping": {"type": "number", "minimum": 0, "maximum": 100, "default": 0},
+                "rest": {"type": "integer", "minimum": 0, "maximum": 255, "default": 0, "description": "Steps the body has lain almost still; kept by the solver."}
             }
         })
     }

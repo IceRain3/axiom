@@ -4,7 +4,8 @@ use crate::joints::Constraint;
 use crate::parts::{self, Links};
 use crate::shapes::{self, Shapes};
 use crate::{
-    ccd, joint3d, Body3d, ColliderShape, GRAVITY, MAX_ANGULAR_SPEED, MAX_POSITION, MAX_SPEED,
+    ccd, joint3d, Body3d, ColliderShape, ASLEEP, GRAVITY, MAX_ANGULAR_SPEED, MAX_POSITION,
+    MAX_SPEED,
 };
 use glam::{Quat, Vec2, Vec3};
 
@@ -64,6 +65,14 @@ pub(crate) fn step_full(
     }
     let ignored = joint3d::ignored_pairs(joints);
     for body in bodies.iter_mut().filter(|body| body.inverse_mass > 0.0) {
+        let moving = body.velocity != [0.0; 3]
+            || body
+                .angular
+                .is_some_and(|angular| angular.velocity != [0.0; 3]);
+        if body.rest >= ASLEEP && moving {
+            // Somebody pushed it since it fell asleep.
+            body.rest = 0;
+        }
         let mut velocity =
             Vec3::from_array(body.velocity) + Vec3::Y * GRAVITY * body.gravity_scale * dt;
         if body.damping > 0.0 {
@@ -648,10 +657,15 @@ fn settle(
         };
         let body = &mut bodies[upper];
         let slow = |speed: [f32; 3]| Vec3::from_array(speed).length() < REST_SPEED;
-        if slow(body.velocity)
-            && body.angular.is_none_or(|angular| slow(angular.velocity))
-            && !jointed.get(upper).copied().unwrap_or(false)
+        if !slow(body.velocity)
+            || body.angular.is_some_and(|angular| !slow(angular.velocity))
+            || jointed.get(upper).copied().unwrap_or(false)
         {
+            body.rest = 0;
+        } else {
+            body.rest = (body.rest + 1).min(ASLEEP);
+        }
+        if body.rest >= ASLEEP {
             body.velocity = [0.0; 3];
             if let Some(angular) = &mut body.angular {
                 angular.velocity = [0.0; 3];
