@@ -487,6 +487,40 @@ struct Viewport {
     error: String,
 }
 
+/// What a key or the clipboard does to the text of an Input Field.
+fn text_edit(event: &egui::Event) -> Option<axiom_game::ui_edit::TextEdit> {
+    use axiom_game::ui_edit::TextEdit;
+    Some(match event {
+        egui::Event::Text(typed) => TextEdit::Insert(typed.clone()),
+        egui::Event::Paste(text) => TextEdit::Insert(text.replace('\r', "")),
+        egui::Event::Copy => TextEdit::Copy,
+        egui::Event::Cut => TextEdit::Cut,
+        egui::Event::Key {
+            key,
+            pressed: true,
+            modifiers,
+            ..
+        } => {
+            let word = modifiers.ctrl || modifiers.alt;
+            let select = modifiers.shift;
+            match key {
+                egui::Key::A if modifiers.command => TextEdit::SelectAll,
+                egui::Key::ArrowLeft => TextEdit::Left { word, select },
+                egui::Key::ArrowRight => TextEdit::Right { word, select },
+                egui::Key::ArrowUp => TextEdit::Up { select },
+                egui::Key::ArrowDown => TextEdit::Down { select },
+                egui::Key::Home => TextEdit::Home { select },
+                egui::Key::End => TextEdit::End { select },
+                egui::Key::Backspace => TextEdit::Backspace,
+                egui::Key::Delete => TextEdit::Delete,
+                egui::Key::Enter => TextEdit::Submit,
+                _ => return None,
+            }
+        }
+        _ => return None,
+    })
+}
+
 impl Viewport {
     fn new(context: &GpuContext, format: wgpu::TextureFormat) -> Result<Self> {
         let renderer = pollster::block_on(Renderer3d::offscreen(context, format))?;
@@ -1220,6 +1254,32 @@ impl Viewport {
         Ok(false)
     }
 
+    /// Put the caret of an Input Field where the pointer is.
+    fn place_caret(&mut self, session: &ProjectSession) {
+        let Some(preview) = &mut self.preview else {
+            return;
+        };
+        let Some(request) = preview.runtime.take_caret_request() else {
+            return;
+        };
+        let game = preview.runtime.game();
+        let Some(components) = game.ui_components() else {
+            return;
+        };
+        let parents = session.shown_project().parents();
+        let world = |id: u32| game.node_world(id);
+        let scene = axiom_game::ui_canvas::CanvasScene {
+            components,
+            layout: game.ui_layout(),
+            widgets: game.widgets(),
+            parents: &parents,
+            world: &world,
+        };
+        if let Some(at) = self.canvas.caret_at(&scene, &request) {
+            preview.runtime.place_caret(at, request.select);
+        }
+    }
+
     /// Show objects that joined the running game, forget those that left.
     fn grow_preview(&mut self, session: &mut ProjectSession) -> Result<()> {
         use axiom_game::growth::Growth;
@@ -1341,6 +1401,15 @@ impl Viewport {
             return Ok(());
         }
         self.grow_preview(session)?;
+        self.place_caret(session);
+        for error in self
+            .canvas
+            .take_errors()
+            .into_iter()
+            .chain(self.texts.take_errors())
+        {
+            session.log(LogLevel::Warning, "play", error, None, None);
+        }
         let Some(preview) = &mut self.preview else {
             return Ok(());
         };
@@ -2022,6 +2091,7 @@ impl Viewport {
     fn canvas_snapshot(&mut self, session: &ProjectSession) {
         let project = session.shown_project();
         self.canvas.set_root(session.root());
+        self.texts.set_root(session.root());
         if project.ui.canvases.is_empty() {
             self.canvas_scene = None;
             return;
@@ -2166,29 +2236,15 @@ impl Viewport {
             if preview.runtime.game().typing() {
                 // In order: a backspace between letters erases the one
                 // typed before it.
-                let typed: Vec<(String, u32, bool)> = ui.input(|input| {
-                    input
-                        .events
-                        .iter()
-                        .filter_map(|event| match event {
-                            egui::Event::Text(typed) => Some((typed.clone(), 0, false)),
-                            egui::Event::Key {
-                                key: egui::Key::Backspace,
-                                pressed: true,
-                                ..
-                            } => Some((String::new(), 1, false)),
-                            egui::Event::Key {
-                                key: egui::Key::Enter,
-                                pressed: true,
-                                ..
-                            } => Some((String::new(), 0, true)),
-                            _ => None,
-                        })
-                        .take(256)
-                        .collect()
+                let typed: Vec<_> = ui.input(|input| {
+                    let edits = input.events.iter().filter_map(text_edit);
+                    edits.take(256).collect()
                 });
-                for (text, backspaces, submit) in typed {
-                    preview.runtime.type_text(&text, backspaces, submit);
+                for edit in &typed {
+                    preview.runtime.edit_text(edit);
+                }
+                if let Some(text) = preview.runtime.take_copied() {
+                    ui.ctx().copy_text(text);
                 }
             }
         }
@@ -2197,6 +2253,12 @@ impl Viewport {
             .preview
             .as_ref()
             .is_some_and(|preview| preview.runtime.game().typing());
+        ui.data_mut(|data| {
+            data.insert_temp(
+                crate::system_ui::game_typing(),
+                typing.then_some(response.id),
+            );
+        });
         if let (true, false, Some(preview)) = (active, typing, &self.preview) {
             let slots = &preview.slots;
             self.controls.resize(slots.len(), false);
@@ -4372,6 +4434,102 @@ mod tests {
         device.poll(wgpu::Maintain::Wait);
         let bytes = buffer.slice(..).get_mapped_range().to_vec();
         bytes
+    }
+
+    /// A font of the project replaces the built-in one once it is read; a
+    /// picture that is named later takes the place of the one before it.
+    #[test]
+    #[allow(clippy::type_complexity)]
+    fn fonts_and_pictures_named_by_scripts_are_read_off_the_frame() {
+        use axiom_game::ui::{layout, UiComponentKind, UiComponents, UiNode};
+        use axiom_game::ui_canvas::{CanvasPainter, CanvasScene};
+        let Ok(context) = pollster::block_on(GpuContext::headless()) else {
+            eprintln!("no GPU adapter; skipped");
+            return;
+        };
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let mut renderer = pollster::block_on(Renderer3d::offscreen(&context, format)).unwrap();
+        let root = std::env::temp_dir().join(format!("axiom-fonts-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let bytes = egui::FontDefinitions::default();
+        let mono = &bytes.font_data["Hack"].font;
+        std::fs::write(root.join("Mono.ttf"), mono).unwrap();
+        std::fs::write(root.join("Bad.ttf"), "not a font").unwrap();
+        for (name, color) in [("a.png", [255, 0, 0, 255]), ("b.png", [0, 255, 0, 255])] {
+            let picture = image::RgbaImage::from_pixel(2, 2, image::Rgba(color));
+            picture.save(root.join(name)).unwrap();
+        }
+        let mut components = UiComponents::default();
+        for (id, kind) in [
+            (1, UiComponentKind::Canvas),
+            (2, UiComponentKind::Text),
+            (3, UiComponentKind::Image),
+        ] {
+            components.set(id, kind, Some(None)).unwrap();
+        }
+        components.texts.get_mut(&2).unwrap().text = "iiii".into();
+        components.images.get_mut(&3).unwrap().sprite = "a.png".into();
+        let nodes = [(1, None), (2, Some(1)), (3, Some(1))].map(|(node, parent)| UiNode {
+            node,
+            parent,
+            alive: true,
+        });
+        let widgets = axiom_game::ui_widgets::WidgetRuntime::new(&components);
+        let parents = BTreeMap::from([(2, 1), (3, 1)]);
+        let mut painter = CanvasPainter::default();
+        painter.set_root(&root);
+        // How wide the text is, the picture's texture, and what went wrong.
+        let mut draw = |components: &UiComponents| {
+            let layout = layout(components, &nodes, [400.0, 300.0]);
+            let scene = CanvasScene {
+                components,
+                layout: &layout,
+                widgets: &widgets,
+                parents: &parents,
+                world: &|_| None,
+            };
+            renderer.effects_mut().clear();
+            painter.draw(&mut renderer, &scene).unwrap();
+            let batches = &renderer.effects_mut().screen;
+            let across = batches[0].vertices.iter().map(|vertex| vertex.position[0]);
+            let wide = across.clone().fold(f32::MIN, f32::max) - across.fold(f32::MAX, f32::min);
+            let picture = batches.last().unwrap().texture;
+            (wide, picture, painter.take_errors())
+        };
+        let mut until =
+            |components: &UiComponents,
+             wanted: &dyn Fn(&(f32, Option<u32>, Vec<String>)) -> bool| {
+                for _ in 0..500 {
+                    let seen = draw(components);
+                    if wanted(&seen) {
+                        return seen;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                panic!("never came");
+            };
+        let (narrow, first, errors) = until(&components, &|_| true);
+        assert!(first.is_some() && errors.is_empty());
+        components.texts.get_mut(&2).unwrap().font = "Mono.ttf".into();
+        components.images.get_mut(&3).unwrap().sprite = "b.png".into();
+        // Nothing is empty meanwhile.
+        let (_, meanwhile, _) = until(&components, &|_| true);
+        assert!(meanwhile.is_some());
+        until(&components, &|(wide, picture, _)| {
+            *wide > narrow * 1.3 && *picture != first
+        });
+        components.texts.get_mut(&2).unwrap().font = "Bad.ttf".into();
+        components.images.get_mut(&3).unwrap().sprite = "none.png".into();
+        let mut told = String::new();
+        for wanted in ["Bad.ttf: not a TTF or OTF font", "the picture none.png"] {
+            if !told.contains(wanted) {
+                let (_, _, errors) = until(&components, &|(_, _, errors)| !errors.is_empty());
+                told += &errors.join("\n");
+            }
+        }
+        assert!(told.contains("Bad.ttf: not a TTF or OTF font"), "{told}");
+        assert!(told.contains("the picture none.png"), "{told}");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// An interface that stays as it is is drawn from what was painted, and

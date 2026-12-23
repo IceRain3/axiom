@@ -201,6 +201,9 @@ pub enum VerticalOverflow {
 #[serde(default, deny_unknown_fields)]
 pub struct TextSettings {
     pub text: String,
+    /// A `.ttf` or `.otf` file of the project; empty: the bundled font.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub font: String,
     pub font_size: f32,
     pub color: [f32; 4],
     pub alignment: TextAnchor,
@@ -218,6 +221,7 @@ impl Default for TextSettings {
     fn default() -> Self {
         Self {
             text: "New Text".into(),
+            font: String::new(),
             font_size: 14.0,
             color: [0.2, 0.2, 0.2, 1.0],
             alignment: TextAnchor::UpperLeft,
@@ -236,6 +240,7 @@ impl TextSettings {
     pub fn validate(&self) -> Result<()> {
         check(
             self.text.len() <= 16_384
+                && self.font.len() <= 256
                 && (1.0..=512.0).contains(&self.font_size)
                 && color_ok(&self.color)
                 && (0.1..=10.0).contains(&self.line_spacing)
@@ -462,11 +467,11 @@ pub enum Direction {
 }
 
 impl Direction {
-    fn vertical(self) -> bool {
+    pub(crate) fn vertical(self) -> bool {
         matches!(self, Direction::BottomToTop | Direction::TopToBottom)
     }
 
-    fn reversed(self) -> bool {
+    pub(crate) fn reversed(self) -> bool {
         matches!(self, Direction::RightToLeft | Direction::TopToBottom)
     }
 }
@@ -835,6 +840,31 @@ pub fn selectable(components: &UiComponents, node: u32) -> Option<&SelectableSet
         .or_else(|| components.input_fields.get(&node).map(|f| &f.selectable))
 }
 
+/// [`selectable`], to be changed.
+pub fn selectable_mut(components: &mut UiComponents, node: u32) -> Option<&mut SelectableSettings> {
+    let ui = components;
+    if let Some(selectable) = ui.selectables.get_mut(&node) {
+        return Some(selectable);
+    }
+    if let Some(button) = ui.buttons.get_mut(&node) {
+        return Some(&mut button.selectable);
+    }
+    if let Some(toggle) = ui.toggles.get_mut(&node) {
+        return Some(&mut toggle.selectable);
+    }
+    if let Some(slider) = ui.sliders.get_mut(&node) {
+        return Some(&mut slider.selectable);
+    }
+    if let Some(bar) = ui.scrollbars.get_mut(&node) {
+        return Some(&mut bar.selectable);
+    }
+    if let Some(dropdown) = ui.dropdowns.get_mut(&node) {
+        return Some(&mut dropdown.selectable);
+    }
+    let field = ui.input_fields.get_mut(&node)?;
+    Some(&mut field.selectable)
+}
+
 /// A value a control reports to scripts.
 #[derive(Debug, Clone, PartialEq)]
 pub enum WidgetValue {
@@ -874,6 +904,12 @@ pub struct WidgetRuntime {
     pub inputs: BTreeMap<u32, String>,
     /// The Input Field being typed into.
     pub focused: Option<u32>,
+    pub caret: crate::ui_edit::Caret,
+    pub(crate) caret_request: Option<crate::ui_edit::CaretRequest>,
+    pub(crate) copied: Option<String>,
+    /// The control keys and gamepads act on (the Event System's selected
+    /// object).
+    pub selected: Option<u32>,
     /// Texts set by scripts (Text objects).
     pub texts: BTreeMap<u32, String>,
     hovered: BTreeSet<u32>,
@@ -955,6 +991,7 @@ impl WidgetRuntime {
         self.scroll_velocity.retain(|id, _| !gone(*id));
         self.open_dropdown = self.open_dropdown.filter(|id| !gone(*id));
         self.focused = self.focused.filter(|id| !gone(*id));
+        self.selected = self.selected.filter(|id| !gone(*id));
     }
 
     /// Authored values again for the objects `filter` accepts.
@@ -988,7 +1025,7 @@ impl WidgetRuntime {
             return pointer || matches!(kind, PointerClick | Submit);
         }
         if components.input_fields.contains_key(&node) {
-            return pointer || matches!(kind, PointerClick);
+            return pointer || matches!(kind, PointerClick | Submit | BeginDrag | Drag);
         }
         if components.sliders.contains_key(&node) || components.scrollbars.contains_key(&node) {
             return pointer || matches!(kind, InitializePotentialDrag | BeginDrag | Drag | EndDrag);
@@ -1010,7 +1047,7 @@ impl WidgetRuntime {
             WidgetState::Pressed
         } else if self.hovered.contains(&node) {
             WidgetState::Highlighted
-        } else if self.focused == Some(node) || self.open_dropdown == Some(node) {
+        } else if [self.focused, self.open_dropdown, self.selected].contains(&Some(node)) {
             WidgetState::Selected
         } else {
             WidgetState::Normal
@@ -1193,25 +1230,15 @@ impl WidgetRuntime {
         backspaces: u32,
         submit: bool,
     ) {
-        let Some(node) = self.focused else {
-            return;
-        };
-        let mut current = self.inputs.get(&node).cloned().unwrap_or_default();
+        use crate::ui_edit::TextEdit;
         for _ in 0..backspaces.min(4096) {
-            current.pop();
+            self.edit(components, &TextEdit::Backspace);
         }
-        current.extend(
-            text.chars()
-                .filter(|c| !c.is_control() || *c == '\n')
-                .take(4096),
-        );
-        self.set_input(components, node, &current);
-        let multi = components
-            .input_fields
-            .get(&node)
-            .is_some_and(|field| field.multi_line);
-        if submit && !multi {
-            self.end_edit(components);
+        if !text.is_empty() {
+            self.edit(components, &TextEdit::Insert(text.to_owned()));
+        }
+        if submit {
+            self.edit(components, &TextEdit::Submit);
         }
     }
 
@@ -1251,6 +1278,14 @@ impl WidgetRuntime {
                     self.open_dropdown = None;
                 }
                 self.drag_value(components, layout, node, data.position);
+                if components.input_fields.contains_key(&node) {
+                    self.focus(components, node);
+                    self.caret_request = Some(crate::ui_edit::CaretRequest {
+                        node,
+                        point: data.position,
+                        select: false,
+                    });
+                }
             }
             PointerClick | Submit => {
                 if let Some(button) = components.buttons.get(&node) {
@@ -1269,13 +1304,20 @@ impl WidgetRuntime {
                     };
                 }
                 if components.input_fields.contains_key(&node) {
-                    self.focused = Some(node);
+                    self.focus(components, node);
                 }
             }
             EndDrag => {
                 self.scroll_drags.remove(&node);
             }
             InitializePotentialDrag | BeginDrag | Drag => {
+                if components.input_fields.contains_key(&node) {
+                    self.caret_request = Some(crate::ui_edit::CaretRequest {
+                        node,
+                        point: data.position,
+                        select: true,
+                    });
+                }
                 self.drag_value(components, layout, node, data.position);
                 if let Some(scroll) = components.scroll_rects.get(&node) {
                     // A press stops the content; dragging holds it.
@@ -1389,6 +1431,7 @@ impl WidgetRuntime {
     /// and with inertia content keeps moving, slowing by
     /// `deceleration_rate` per second.
     pub fn tick(&mut self, components: &UiComponents, layout: &UiLayout, dt: f32) {
+        self.blink(components, dt);
         for (&node, scroll) in &components.scroll_rects {
             if self.scroll_drags.contains(&node) {
                 continue;
@@ -1650,15 +1693,11 @@ impl WidgetRuntime {
                 .cloned()
                 .unwrap_or_else(|| field.text.clone());
             if field.text_component == Some(node) {
-                let mut shown = if field.content_type.hidden() {
+                return Some(if field.content_type.hidden() {
                     "*".repeat(typed.chars().count())
                 } else {
                     typed
-                };
-                if self.focused == Some(field_node) {
-                    shown.push('|');
-                }
-                return Some(shown);
+                });
             }
             if field.placeholder == Some(node) && !typed.is_empty() {
                 return Some(String::new());
@@ -1971,11 +2010,11 @@ mod tests {
         let calls = runtime.take_calls();
         assert_eq!(calls.last().unwrap().function, "on_go");
         assert_eq!(calls.last().unwrap().node, 8);
-        // Input: digits only, at most four, shown with a caret while typing.
+        // Input: digits only, at most four.
         runtime.event(&ui, &base, 21, &event(EventKind::PointerClick, [0.0; 2]));
         runtime.type_text(&ui, "12a345", 0, false);
         assert_eq!(runtime.inputs[&21], "1234");
-        assert_eq!(runtime.text_of(&ui, 20).as_deref(), Some("1234|"));
+        assert_eq!(runtime.text_of(&ui, 20).as_deref(), Some("1234"));
         runtime.type_text(&ui, "", 1, true);
         assert_eq!(runtime.inputs[&21], "123");
         assert_eq!(runtime.focused, None);

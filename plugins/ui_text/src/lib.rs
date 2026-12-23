@@ -35,7 +35,7 @@ const FIELDS: &[Field] = &[
     toggle("raycast_target", "Ловит лучи"),
 ];
 
-const HINT: &str = "Текст в прямоугольнике объекта (встроенный шрифт редактора; размер — в единицах холста). По ширине: «Переносить» по словам или «Выходить» за край; по высоте: «Обрезать» строки, что не влезли, или «Выходить». Подгонка — наибольший размер от Мин. до Макс., при котором текст влезает. Скрипт на этом объекте читает и меняет ctx.text (поле ввода и выпадающий список пишут в свой текст сами).";
+const HINT: &str = "Текст в прямоугольнике объекта (шрифт — встроенный или файл .ttf, .otf из проекта; размер — в единицах холста). По ширине: «Переносить» по словам или «Выходить» за край; по высоте: «Обрезать» строки, что не влезли, или «Выходить». Подгонка — наибольший размер от Мин. до Макс., при котором текст влезает. Скрипт на этом объекте читает и меняет ctx.text, ctx.color, ctx.font_size и ctx.font (поле ввода и выпадающий список пишут в свой текст сами).";
 const ALIGNMENTS: &[(&str, &str)] = &[
     ("upper_left", "Сверху слева"),
     ("upper_center", "Сверху по центру"),
@@ -395,7 +395,35 @@ fn top_rows(settings: &Value, id: u64, context: &Value) -> Vec<Ui> {
             &format!("text/{id}"),
         )],
     ));
+    rows.push(font_row(settings, id, &context["fonts"]));
     rows
+}
+
+const BUILT_IN_FONT: &str = "— встроенный —";
+
+/// The select of a font file of the project.
+fn font_row(settings: &Value, id: u64, fonts: &Value) -> Ui {
+    let current = settings["font"].as_str().filter(|path| !path.is_empty());
+    let mut options = vec![BUILT_IN_FONT.to_owned()];
+    let fonts = fonts.as_array().into_iter().flatten();
+    options.extend(fonts.filter_map(Value::as_str).map(str::to_owned));
+    Ui::property(
+        "Шрифт",
+        [Ui::select(
+            "",
+            current.unwrap_or(BUILT_IN_FONT),
+            options,
+            &format!("font/{id}"),
+        )],
+    )
+}
+
+/// The font chosen ("": the built-in one).
+fn font_of(value: &Value) -> PluginResult<Value> {
+    let path = value
+        .as_str()
+        .ok_or_else(|| PluginError::invalid("expected a font"))?;
+    Ok(json!(if path == BUILT_IN_FONT { "" } else { path }))
 }
 
 #[allow(unused_variables)]
@@ -416,6 +444,11 @@ fn edit(settings: &mut Value, key: &str, value: &Value) -> PluginResult<()> {
             return Err(PluginError::invalid("the text is longer than 16384 bytes"));
         }
         view["text"] = json!(text);
+        *settings = unview(settings, &view);
+        return Ok(());
+    }
+    if key == "font" {
+        view["font"] = font_of(value)?;
         *settings = unview(settings, &view);
         return Ok(());
     }
@@ -613,6 +646,21 @@ mod tests {
         assert_eq!(section(&json!({"id": 4, "settings": null})), Ui::column([]));
         let description = serde_json::to_string(&Section::describe()).unwrap();
         assert!(description.contains(MENU));
+    }
+
+    #[test]
+    fn a_font_is_chosen_from_those_of_the_project() {
+        let mut ctx = context();
+        ctx["fonts"] = json!(["Fonts/Title.ttf"]);
+        let ui = text(&section(&ctx));
+        assert!(ui.contains("Fonts/Title.ttf") && ui.contains(BUILT_IN_FONT));
+        let sent = run(&[
+            ("font/4", json!("Fonts/Title.ttf")),
+            ("font/4", json!(BUILT_IN_FONT)),
+        ]);
+        let sets = sets(&sent);
+        assert_eq!(sets[0]["font"], "Fonts/Title.ttf");
+        assert_eq!(sets[2]["font"], "");
     }
 
     #[test]

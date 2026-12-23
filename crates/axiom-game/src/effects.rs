@@ -2418,6 +2418,9 @@ impl CanvasRendererSettings {
 #[serde(default, deny_unknown_fields)]
 pub struct TextMeshSettings {
     pub text: String,
+    /// A `.ttf` or `.otf` file of the project; empty: the bundled font.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub font: String,
     /// Height of a line in the object's units.
     pub size: f32,
     pub color: [f32; 4],
@@ -2432,6 +2435,7 @@ impl Default for TextMeshSettings {
     fn default() -> Self {
         Self {
             text: "New Text".into(),
+            font: String::new(),
             size: 0.5,
             color: [1.0; 4],
             alignment: crate::ui_widgets::TextAnchor::MiddleCenter,

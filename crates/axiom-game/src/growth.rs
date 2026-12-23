@@ -469,6 +469,35 @@ impl Stage {
         new
     }
 
+    /// Give a copy what scripts changed on the element of the original.
+    /// What it names of other objects stays its own.
+    fn copy_ui(&mut self, from: u32, to: u32) {
+        if !self.changed.contains_key(&(from, Kind::Ui)) {
+            return;
+        }
+        self.keep_ui(to);
+        let Some(ui) = &mut self.ui else {
+            return;
+        };
+        fn copy<T: Clone>(map: &mut BTreeMap<u32, T>, from: u32, to: u32) {
+            if let Some(settings) = map.get(&from).cloned() {
+                map.insert(to, settings);
+            }
+        }
+        copy(&mut ui.rect_transforms, from, to);
+        copy(&mut ui.canvas_groups, from, to);
+        copy(&mut ui.images, from, to);
+        copy(&mut ui.raw_images, from, to);
+        copy(&mut ui.texts, from, to);
+        let on = crate::ui_widgets::selectable(ui, from).map(|control| control.interactable);
+        if let (Some(on), Some(control)) = (on, crate::ui_widgets::selectable_mut(ui, to)) {
+            control.interactable = on;
+        }
+        if let Some(text) = self.widgets.texts.get(&from).cloned() {
+            self.widgets.texts.insert(to, text);
+        }
+    }
+
     /// Copies that wait of an object and of those above it are not like
     /// them any more.
     pub(crate) fn retire_copies(&mut self, node: u32) {
@@ -732,6 +761,7 @@ impl Stage {
                 // It was valid on the original.
                 let _ = self.edit_body(to, |body| *body = next);
             }
+            self.copy_ui(source, copy);
             ids.push((source, copy));
             // Those put under it since the start are copied on their own.
             for &child in &self.objects[from].children {

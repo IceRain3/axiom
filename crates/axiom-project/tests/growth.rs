@@ -723,3 +723,43 @@ fn waves_of_objects_leave_nothing_behind() {
     assert!(sizes[4..].iter().all(|size| *size == sizes[4]), "{sizes:?}");
     assert!(game.game().drain_script_logs().is_empty());
 }
+
+#[test]
+fn elements_changed_in_place_are_read_copied_and_put_back() {
+    let bench = Bench::new("elements");
+    let mut game = bench.play(
+        r#"fn start(ctx) {
+            let rock = ctx.find("Rock");
+            rock.add_component("Image", #{ color: color(1, 1, 1) });
+            rock.color = color(0, 1, 0, 0.5);
+            rock.fill = 0.25;
+            ctx.save("now", rock.component_settings("Image").fill_amount);
+            rock.set_component("Image", #{ preserve_aspect: true });
+            ctx.save("kept", [rock.fill, rock.color.g, rock.alpha]);
+            let twin = ctx.instantiate(rock);
+            twin.fill = 0.75;
+            ctx.save("twin", [twin.color.r, twin.alpha, twin.fill, rock.fill]);
+            // Another component leaves the rest as it is.
+            rock.ui_position = [30, 40];
+            rock.add_component("Button", #{});
+            rock.interactable = false;
+            rock.add_component("Shadow", #{});
+            ctx.save("place", [rock.ui_position.y, rock.fill, rock.interactable]);
+            rock.remove_component("Image");
+            ctx.save("gone", rock.fill == ());
+            ctx.save("done", true);
+        }"#,
+    );
+    {
+        let seen = until(&mut game, "done", json!(true));
+        let wanted = json!({"now": 0.25, "kept": [0.25, 1.0, 0.5],
+            "twin": [0.0, 0.5, 0.75, 0.25], "gone": true,
+            "place": [40.0, 0.25, false]});
+        for (key, value) in wanted.as_object().unwrap() {
+            assert_eq!(&seen[key], value, "{key}: {seen:?}");
+        }
+        game.reset().unwrap();
+        let ui = game.game().ui_components();
+        assert!(ui.is_none_or(|ui| !ui.images.contains_key(&2)));
+    }
+}

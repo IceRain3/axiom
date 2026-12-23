@@ -827,6 +827,7 @@ fn the_reference_lists_everything_scripts_can_use() {
         "script_modules.rs",
         "nav_build.rs",
         "script_growth.rs",
+        "script_ui.rs",
     ]
     .map(read);
     for text in &sources {

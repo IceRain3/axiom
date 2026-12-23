@@ -141,7 +141,7 @@ pub(crate) struct Host {
 }
 
 /// A file of the project as scripts name it; `()` is the object's own.
-fn file(key: &str, value: &Dynamic) -> Outcome<Option<Arc<str>>> {
+pub(crate) fn file(key: &str, value: &Dynamic) -> Outcome<Option<Arc<str>>> {
     if value.is_unit() {
         return Ok(None);
     }
@@ -201,6 +201,17 @@ pub const OBJECT_KEYS: &[&str] = &[
     "freeze_rotation",
     "visible",
     "color",
+    "alpha",
+    "picture",
+    "fill",
+    "interactable",
+    "font",
+    "font_size",
+    "ui_position",
+    "ui_size",
+    "ui_scale",
+    "ui_rotation",
+    "ui_anchors",
     "mesh",
     "model",
     "material",
@@ -650,6 +661,12 @@ impl Host {
                     .get(&node)
                     .is_none_or(|feed| !feed.waits()),
             ),
+            "color" if crate::script_ui::draws(stage.ui.as_ref(), node) => {
+                crate::script_ui::get(stage.ui.as_ref(), node, key)
+            }
+            _ if crate::script_ui::UI_KEYS.contains(&key) => {
+                crate::script_ui::get(stage.ui.as_ref(), node, key)
+            }
             "color" => rgb(look.and_then(|look| look.color).unwrap_or([1.0; 3])),
             "light_on" | "light_color" | "light_intensity" | "light_range" | "light_angle" => {
                 maybe(look.and_then(|look| look.light).map(|light| match key {
@@ -1015,6 +1032,10 @@ impl Host {
                     (_, mesh) => told(self.stage.set_collider_mesh(index, mesh))?,
                 }
             }
+            "color" if crate::script_ui::draws(self.stage.ui.as_ref(), node) => {
+                self.ui_set(node, key, value)?
+            }
+            _ if crate::script_ui::UI_KEYS.contains(&key) => self.ui_set(node, key, value)?,
             "color" => {
                 let color = want_color(key, value)?;
                 self.stage.looks.entry(node).or_default().color = Some(color);

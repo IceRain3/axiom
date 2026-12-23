@@ -68,6 +68,54 @@ fn update(ctx) {
 
 A window is an object with children. `menu.active = false` hides all of it.
 
+## How an element looks
+
+A script changes an element in place at next to no cost, every tick if needed. A restart of the scene brings everything back.
+
+```rust
+fn fields() { #{ icon: object(), panel: object() } }
+
+fn show_weapon(ctx, name) {
+    let icon = ctx.fields.icon;
+    icon.picture = "Images/" + name + ".png";
+    icon.color = color(1, 0.9, 0.6);
+    icon.ui_size = [64, 64];
+}
+
+// A window slides in from below and appears
+fn update(ctx) {
+    let panel = ctx.fields.panel;
+    if panel == -1 || panel.alpha == () { return; }
+    let t = min(1.0, ctx.time * 2.0);
+    panel.alpha = t;
+    panel.ui_position = [0, -200 * (1.0 - t)];
+}
+```
+
+`alpha` and `interactable` on an object with a **Canvas Group** act on the whole window. A new picture is read in the background, and the one before it shows until then.
+
+## A font of your own
+
+Put a `.ttf` or `.otf` file into the project and choose it in the **Font** field of a Text or Text Mesh component. From a script: `ctx.font = "Fonts/Title.ttf"`. Letters the file lacks come from the built-in font. A built game takes the file along by itself.
+
+## Keyboard and gamepad
+
+Select the first button when a menu opens, and the arrows, WASD or the stick take the selection to the nearest button that way:
+
+```rust
+fn fields() { #{ first: object() } }
+
+fn on_enable(ctx) {
+    ctx.select = ctx.fields.first;
+}
+```
+
+While nothing is selected the keys belong to the game alone. After that a click on a button takes the selection there, and a click past everything drops it. The space bar or the lower gamepad button presses what is selected. A slider takes the arrows along itself. The actions for this are set in the **Standalone Input Module** component. When a script with `on_move(ctx, event)` is on the selected object, it moves the selection instead.
+
+## An input field
+
+The arrows, Home, End, Delete, selecting with Shift and the mouse, Ctrl+A, C, X and V, and whole words with Ctrl all work. A password is not copied. A click puts the caret, Enter ends typing, and in a field of several lines starts a new one.
+
 ## The place on the screen
 
 `ctx.screen` is the size of the screen `[width, height]`, `ctx.rect` the element's place `[x, y, width, height]` in pixels. `ctx.to_screen(point)` tells where a point of the world is on the screen.

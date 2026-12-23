@@ -41,6 +41,7 @@ mod script_math;
 mod script_mesh;
 #[cfg(feature = "modules")]
 mod script_modules;
+mod script_ui;
 mod session;
 #[cfg(feature = "render")]
 pub mod skinning;
@@ -51,6 +52,7 @@ pub mod ui;
 #[cfg(feature = "render")]
 pub mod ui_canvas;
 pub mod ui_document;
+pub mod ui_edit;
 #[cfg(feature = "render")]
 pub mod ui_render;
 pub mod ui_widgets;
@@ -2149,6 +2151,28 @@ impl Game {
         }
     }
 
+    /// Do what a key does in the focused Input Field.
+    pub fn edit_text(&mut self, edit: &ui_edit::TextEdit) {
+        if let Some(components) = &self.stage.ui {
+            self.stage.widgets.edit(components, edit);
+        }
+    }
+
+    /// Where the pointer wants the caret: hosts answer with
+    /// [`Self::place_caret`], they know where the letters are.
+    pub fn take_caret_request(&mut self) -> Option<ui_edit::CaretRequest> {
+        self.stage.widgets.take_caret_request()
+    }
+
+    pub fn place_caret(&mut self, at: usize, select: bool) {
+        self.stage.widgets.place_caret(at, select);
+    }
+
+    /// Text copied or cut in an Input Field, for the clipboard.
+    pub fn take_copied(&mut self) -> Option<String> {
+        self.stage.widgets.take_copied()
+    }
+
     /// Whether an Input Field is being typed into (hosts then send keys
     /// there instead of to the game's input).
     pub fn typing(&self) -> bool {
@@ -2283,8 +2307,14 @@ impl Game {
         // Put back when the step is over.
         let triggers = runtime.take_triggers();
         let ui_components = self.stage.ui.as_ref();
+        // Once keys go from control to control, a click takes them along.
+        // Before that it selects nothing: Space stays the game's.
+        let selecting = runtime.selected().is_some();
         let handles = |node: u32, kind: events::EventKind| {
-            behaviors.is_some_and(|behaviors| behaviors.has_handler(node, kind.hook()))
+            (selecting
+                && kind == events::EventKind::Select
+                && ui_components.is_some_and(|ui| ui_widgets::selectable(ui, node).is_some()))
+                || behaviors.is_some_and(|behaviors| behaviors.has_handler(node, kind.hook()))
                 || ui_components
                     .is_some_and(|ui| ui_widgets::WidgetRuntime::handles(ui, node, kind))
                 || triggers
@@ -2367,9 +2397,10 @@ impl Game {
         };
         // An open dropdown's list takes the next press.
         let pointer = *runtime.pointer();
+        let pressed = runtime.press_waits();
         let mut swallowed = false;
         if let Some(components) = &self.stage.ui {
-            if pointer.pressed[0] && self.stage.widgets.open_dropdown.is_some() {
+            if pressed && self.stage.widgets.open_dropdown.is_some() {
                 swallowed = self.stage.widgets.dropdown_click(
                     components,
                     &self.stage.ui_layout,
@@ -2399,8 +2430,20 @@ impl Game {
                     &dispatch.data,
                 );
             }
+            // Keys and gamepads: from control to control. A script that
+            // takes the moves goes its own way.
+            if let Some((node, direction)) = runtime.take_move() {
+                let widgets = &mut self.stage.widgets;
+                if widgets.focused.is_none() && !widgets.nudge(components, node, direction) {
+                    let layout = &self.stage.ui_layout;
+                    if let Some(next) = widgets.next_control(components, layout, node, direction) {
+                        runtime.request_select(Some(next));
+                    }
+                }
+            }
+            self.stage.widgets.selected = runtime.selected();
             // A press away from a focused field ends its editing.
-            if pointer.pressed[0]
+            if pressed
                 && self.stage.widgets.focused.is_some()
                 && !dispatches.iter().any(|dispatch| {
                     Some(dispatch.node) == self.stage.widgets.focused

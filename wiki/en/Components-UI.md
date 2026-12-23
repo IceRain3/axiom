@@ -210,11 +210,12 @@ A slider: pressing and dragging set the Value between Min. and Max. Fill: an obj
 
 ## Text
 
-Text in the object's rectangle (the editor's built-in font; the size is in canvas units). Width: “Wrap” by words or “Overflow” past the edge; height: “Truncate” lines that do not fit or “Overflow”. Fit: the largest size from Min. to Max. at which the text fits. A script on this object reads and changes ctx.text (an input field and a drop-down write into their text themselves).
+Text in the object's rectangle (the font is the built-in one or a .ttf or .otf file of the project; the size is in canvas units). Width: “Wrap” by words or “Overflow” past the edge; height: “Truncate” lines that do not fit or “Overflow”. Fit: the largest size from Min. to Max. at which the text fits. A script on this object reads and changes ctx.text, ctx.color, ctx.font_size and ctx.font (an input field and a drop-down write into their text themselves).
 
 | Field | What it is | At first |
 | --- | --- | --- |
 | Text | text | New Text |
+| Font | choice from a list | — built-in — |
 | Size | number | 14 |
 | Color | colour | 0.2, 0.2, 0.2, 1 |
 | Alignment | choice: Upper left, Upper center, Upper right, Left, Center, Right, Lower left, Lower center, Lower right | Upper left |

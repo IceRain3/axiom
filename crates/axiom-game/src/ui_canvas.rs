@@ -3,21 +3,27 @@
 //! their controls' states, and an open Dropdown's list on top.
 //! Screen-space canvases go on the renderer's screen layer (after
 //! post-processing); world-space canvases are unlit sprites in the scene.
+use crate::jobs::Job;
 use crate::ui::{RenderMode, UiComponents, UiLayout, UiRect};
-use crate::ui_render::FontAtlas;
+use crate::ui_render::{FontAtlas, Fonts};
 use crate::ui_widgets::{
     dropdown_list, FillMethod, HorizontalOverflow, ImageType, ShadowSettings, TextSettings,
     VerticalOverflow, WidgetRuntime,
 };
-use axiom_core::Result;
+use axiom_assets::Texture;
+use axiom_core::{Error, Result};
 use axiom_render::effects::{EffectBlend, EffectVertex, ScreenBatch, ScreenVertex, SpriteBatch};
 use axiom_render::gpu3d::Renderer3d;
 use glam::{Mat4, Vec2, Vec3};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-/// A texture stand-in for the glyph atlas until its handle is known.
+/// Texture stand-ins for the glyph atlases until their handles are known:
+/// this one for the first font, those below it for the others.
 const ATLAS: u32 = u32::MAX;
+const LAST_ATLAS: u32 = ATLAS - 63;
+/// Most pictures of a painter.
+const MAX_IMAGES: usize = 256;
 /// Most triangles drawn for the UI per frame.
 const MAX_TRIANGLES: usize = 60_000;
 
@@ -107,13 +113,18 @@ fn multiply(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
 /// Draws a scene's canvases for one view.
 #[derive(Default)]
 pub struct CanvasPainter {
-    atlas: Option<FontAtlas>,
-    atlas_handle: Option<u32>,
+    fonts: Fonts,
     /// Images by path: (effect texture, pixel size), None when unreadable.
     images: BTreeMap<String, Option<(u32, [u32; 2])>>,
     root: PathBuf,
     /// What was drawn last: drawn again as it is while nothing changes.
     kept: Option<Kept>,
+    /// Pictures being read, and what each object shows until then.
+    reading: BTreeMap<String, Job<Texture>>,
+    shown: BTreeMap<u32, String>,
+    /// Something was drawn: from now on nothing is read in a frame.
+    started: bool,
+    errors: Vec<String>,
 }
 
 /// A finished drawing and what it was made from.
@@ -155,11 +166,18 @@ impl CanvasPainter {
     pub fn set_root(&mut self, root: &Path) {
         if self.root != root {
             self.root = root.to_path_buf();
+            self.fonts.set_root(root);
             self.images.clear();
+            self.reading.clear();
+            self.shown.clear();
+            self.started = false;
             self.kept = None;
         }
     }
 
+    /// The texture of a picture. Those of the first drawing are read at
+    /// once; what scripts name later is read off the frame, and `None`
+    /// until then.
     fn image(&mut self, renderer: &mut Renderer3d, path: &str) -> Option<(u32, [u32; 2])> {
         if path.is_empty() {
             return None;
@@ -167,35 +185,120 @@ impl CanvasPainter {
         if let Some(known) = self.images.get(path) {
             return *known;
         }
-        if self.images.len() >= 256 {
+        if self.reading.contains_key(path) {
             return None;
         }
-        let loaded = axiom_assets::resolve_file(&self.root, Path::new(path))
-            .ok()
-            .and_then(|file| std::fs::read(file).ok())
-            .and_then(|bytes| axiom_assets::decode_texture(&bytes).ok())
-            .and_then(|texture| {
-                let size = [texture.width, texture.height];
-                renderer
-                    .upload_effect_texture(&texture)
-                    .ok()
-                    .map(|handle| (handle, size))
-            });
-        self.images.insert(path.to_owned(), loaded);
-        loaded
+        if self.images.len() + self.reading.len() >= MAX_IMAGES {
+            self.images.insert(path.to_owned(), None);
+            self.errors.push(format!(
+                "the interface shows at most {MAX_IMAGES} pictures: {path} is left out"
+            ));
+            return None;
+        }
+        let (root, name) = (self.root.clone(), path.to_owned());
+        let read = move || {
+            let file = axiom_assets::resolve_file(&root, Path::new(&name))?;
+            let bytes = std::fs::read(file).map_err(|error| Error(error.to_string()))?;
+            axiom_assets::decode_texture(&bytes)
+        };
+        if self.started {
+            self.reading.insert(path.to_owned(), Job::start(read));
+            return None;
+        }
+        self.take_image(renderer, path.to_owned(), read());
+        self.images[path]
+    }
+
+    fn take_image(&mut self, renderer: &mut Renderer3d, path: String, read: Result<Texture>) {
+        let loaded = read.and_then(|texture| {
+            let handle = renderer.upload_effect_texture(&texture)?;
+            Ok((handle, [texture.width, texture.height]))
+        });
+        if let Err(error) = &loaded {
+            self.errors.push(format!("the picture {path}: {error}"));
+        }
+        self.images.insert(path, loaded.ok());
+    }
+
+    /// Take in pictures that were read. True: something looks different.
+    fn poll_images(&mut self, renderer: &mut Renderer3d) -> bool {
+        let done: Vec<(String, Result<Texture>)> = self
+            .reading
+            .iter()
+            .filter_map(|(path, job)| Some((path.clone(), job.take()?)))
+            .collect();
+        let changed = !done.is_empty();
+        for (path, read) in done {
+            self.reading.remove(&path);
+            self.take_image(renderer, path, read);
+        }
+        changed
+    }
+
+    /// The picture of an object: while a new one is being read, the one
+    /// before it.
+    fn picture(
+        &mut self,
+        renderer: &mut Renderer3d,
+        node: u32,
+        path: &str,
+    ) -> Option<(u32, [u32; 2])> {
+        let found = self.image(renderer, path);
+        if self.reading.contains_key(path) {
+            return *self.images.get(self.shown.get(&node)?)?;
+        }
+        if self.shown.get(&node).is_none_or(|shown| shown != path) {
+            self.shown.insert(node, path.to_owned());
+        }
+        found
+    }
+
+    /// The character of an Input Field a point of the screen is at, for
+    /// [`crate::Game::place_caret`].
+    pub fn caret_at(
+        &mut self,
+        scene: &CanvasScene,
+        request: &crate::ui_edit::CaretRequest,
+    ) -> Option<usize> {
+        let node = scene
+            .components
+            .input_fields
+            .get(&request.node)?
+            .text_component?;
+        let text = scene.components.texts.get(&node)?;
+        let rect = scene.layout.rects.get(&node)?;
+        let mut canvases = scene.layout.canvases.iter();
+        let canvas = canvases.find(|canvas| canvas.node == rect.canvas)?;
+        if canvas.settings.render_mode == RenderMode::WorldSpace {
+            return None;
+        }
+        let [ll, _, ur, ul] = rect
+            .corners
+            .map(|[x, y]| Vec2::new(x * canvas.scale, scene.layout.screen[1] - y * canvas.scale));
+        let from = Vec2::from(request.point) - ul;
+        let along = |side: Vec2, size: f32| from.dot(side) / side.length_squared().max(1e-6) * size;
+        let point = [along(ur - ul, rect.size[0]), along(ll - ul, rect.size[1])];
+        let content = scene.widgets.text_of(scene.components, node)?;
+        let slot = self.fonts.slot(&text.font);
+        let typed = typed_into(scene, node);
+        let atlas = self.fonts.atlas(slot);
+        let laid = lines_of(atlas, rect.size, text, &content, typed);
+        Some(laid.nearest(atlas, point))
+    }
+
+    /// Fonts and pictures that could not be read, since the last time.
+    pub fn take_errors(&mut self) -> Vec<String> {
+        let mut errors = std::mem::take(&mut self.errors);
+        errors.extend(self.fonts.take_errors());
+        errors
     }
 
     /// Forget GPU textures (a new renderer).
     pub fn unload(&mut self, renderer: &mut Renderer3d) {
         self.kept = None;
-        if let Some(handle) = self.atlas_handle.take() {
-            let _ = renderer.unload_effect_texture(handle);
-        }
+        self.fonts.unload(renderer);
         for (handle, _) in std::mem::take(&mut self.images).into_values().flatten() {
             let _ = renderer.unload_effect_texture(handle);
-        }
-        if let Some(atlas) = &mut self.atlas {
-            atlas.mark_dirty();
         }
     }
 
@@ -204,6 +307,9 @@ impl CanvasPainter {
         if scene.layout.canvases.is_empty() {
             self.kept = None;
             return Ok(());
+        }
+        if self.fonts.poll() | self.poll_images(renderer) {
+            self.kept = None;
         }
         let worlds: Vec<Option<Mat4>> = scene
             .layout
@@ -218,6 +324,7 @@ impl CanvasPainter {
             .is_some_and(|kept| kept.shows(scene, &worlds))
         {
             let (screen, sprites) = self.paint_all(renderer, scene)?;
+            self.started = true;
             self.kept = Some(Kept {
                 components: scene.components.clone(),
                 layout: scene.layout.clone(),
@@ -250,20 +357,12 @@ impl CanvasPainter {
             if !painter.full || attempt == 1 {
                 break;
             }
-            if let Some(atlas) = &mut self.atlas {
-                atlas.reset();
-            }
+            self.fonts.reset();
         }
-        let atlas = self.atlas.get_or_insert_with(FontAtlas::new);
-        if atlas.take_dirty() {
-            match self.atlas_handle {
-                Some(handle) => renderer.replace_effect_texture(handle, atlas.texture())?,
-                None => self.atlas_handle = Some(renderer.upload_effect_texture(atlas.texture())?),
-            }
-        }
-        let atlas_handle = self.atlas_handle;
+        self.fonts.upload(renderer)?;
+        let fonts = &self.fonts;
         let resolve = |texture: Option<u32>| match texture {
-            Some(ATLAS) => atlas_handle,
+            Some(font @ LAST_ATLAS..=ATLAS) => fonts.handle((ATLAS - font) as usize),
             other => other,
         };
         for triangle in painter.triangles {
@@ -487,7 +586,7 @@ impl CanvasPainter {
             out
         };
         if let Some(image) = components.images.get(&node) {
-            let texture = self.image(renderer, &image.sprite);
+            let texture = self.picture(renderer, node, &image.sprite);
             if image.sprite.is_empty() || texture.is_some() {
                 let color = fade(image.color);
                 for (offset, effect) in &copies {
@@ -505,7 +604,9 @@ impl CanvasPainter {
             }
         }
         if let Some(raw) = components.raw_images.get(&node) {
-            let texture = self.image(renderer, &raw.texture).map(|(handle, _)| handle);
+            let texture = self
+                .picture(renderer, node, &raw.texture)
+                .map(|(handle, _)| handle);
             if raw.texture.is_empty() || texture.is_some() {
                 let [x, y, w, h] = raw.uv_rect;
                 // Texture v runs down; the UV rectangle's y up.
@@ -537,18 +638,20 @@ impl CanvasPainter {
                 .widgets
                 .text_of(components, node)
                 .unwrap_or_else(|| text.text.clone());
-            if !content.is_empty() {
+            if !content.is_empty() || typed_into(scene, node).is_some() {
                 let color = fade(text.color);
-                let atlas = self.atlas.get_or_insert_with(FontAtlas::new);
+                let slot = self.fonts.slot(&text.font);
+                let atlas = (self.fonts.atlas(slot), ATLAS - slot as u32);
+                let typed = typed_into(scene, node);
                 let raster_scale = if world { 4.0 } else { scale };
                 for (offset, effect) in &copies {
                     let copy = shifted(frame, *offset);
                     paint_text(
                         painter,
-                        atlas,
+                        (&mut *atlas.0, atlas.1),
                         &copy,
                         text,
-                        &content,
+                        (&content, typed.map(|typed| typed.without_caret())),
                         shadow_color(effect, color),
                         clip,
                         raster_scale,
@@ -559,7 +662,7 @@ impl CanvasPainter {
                     atlas,
                     frame,
                     text,
-                    &content,
+                    (&content, typed),
                     color,
                     clip,
                     raster_scale,
@@ -612,7 +715,8 @@ impl CanvasPainter {
             None,
             everywhere,
         );
-        let atlas = self.atlas.get_or_insert_with(FontAtlas::new);
+        let slot = self.fonts.slot("");
+        let atlas = self.fonts.atlas(slot);
         for (index, item) in list.items.iter().enumerate() {
             let size = (item[3] * 0.55).max(8.0);
             let frame = screen(*item);
@@ -869,48 +973,208 @@ pub(crate) fn fit_text(
     (text.font_size, lay(text.font_size).0)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn paint_text(
-    painter: &mut Painter,
-    atlas: &mut FontAtlas,
-    frame: &Frame,
+/// The Input Field a Text shows, as far as drawing it goes.
+#[derive(Clone, Copy)]
+struct Typed {
+    multi_line: bool,
+    /// The caret and the selection, while it is typed into.
+    caret: Option<(usize, usize, usize)>,
+    off: bool,
+}
+
+impl Typed {
+    fn without_caret(self) -> Self {
+        Self {
+            off: true,
+            caret: self.caret.map(|(at, ..)| (at, at, at)),
+            ..self
+        }
+    }
+}
+
+fn typed_into(scene: &CanvasScene, text: u32) -> Option<Typed> {
+    let mut fields = scene.components.input_fields.iter();
+    let (node, field) = fields.find(|(_, field)| field.text_component == Some(text))?;
+    let caret = scene.widgets.caret().filter(|(focused, _)| focused == node);
+    Some(Typed {
+        multi_line: field.multi_line,
+        caret: caret.map(|(_, caret)| {
+            let chosen = caret.selection();
+            (caret.at, chosen.start, chosen.end)
+        }),
+        off: caret.is_none_or(|(_, caret)| caret.off),
+    })
+}
+
+/// The lines of a text where they are in its rectangle.
+struct Lines {
+    font: f32,
+    height: f32,
+    top: f32,
+    /// The first character of each line, the line and its left end.
+    lines: Vec<(usize, String, f32)>,
+}
+
+impl Lines {
+    /// The line a character place is on, and how far along it.
+    fn place(&self, atlas: &FontAtlas, at: usize) -> Option<(usize, f32)> {
+        let line = self.lines.iter().rposition(|(first, ..)| *first <= at)?;
+        let (first, text, x) = &self.lines[line];
+        let before: String = text.chars().take(at - first).collect();
+        Some((line, x + atlas.measure(&before, self.font)[0]))
+    }
+
+    /// The character place nearest to a point.
+    fn nearest(&self, atlas: &FontAtlas, [x, y]: [f32; 2]) -> usize {
+        let line = ((y - self.top) / self.height.max(1e-4)).floor().max(0.0) as usize;
+        let Some((first, text, left)) = self.lines.get(line.min(self.lines.len().max(1) - 1))
+        else {
+            return 0;
+        };
+        let (mut before, mut place) = (String::new(), *left);
+        for (index, letter) in text.chars().enumerate() {
+            before.push(letter);
+            let next = left + atlas.measure(&before, self.font)[0];
+            if x < (place + next) * 0.5 {
+                return first + index;
+            }
+            place = next;
+        }
+        first + text.chars().count()
+    }
+}
+
+fn lines_of(
+    atlas: &FontAtlas,
+    [w, h]: [f32; 2],
     text: &TextSettings,
     content: &str,
-    color: [f32; 4],
-    clip: Option<[f32; 4]>,
-    raster_scale: f32,
-) {
-    let [w, h] = frame.size;
-    let (font, mut lines) = fit_text(atlas, text, content, frame.size);
-    let line_height = atlas.measure("Ag", font)[1] * text.line_spacing;
-    if text.vertical_overflow == VerticalOverflow::Truncate {
-        let fits = ((h + 0.01) / line_height.max(1e-4)).floor().max(0.0) as usize;
-        lines.truncate(fits);
-    }
-    let total = line_height * lines.len() as f32;
-    let (horizontal, vertical) = text.alignment.split();
-    let top = match vertical {
-        1 => (h - total) / 2.0,
-        2 => h - total,
-        _ => 0.0,
+    typed: Option<Typed>,
+) -> Lines {
+    // One line that is typed into goes on beyond the rectangle.
+    let single = typed.is_some_and(|typed| !typed.multi_line);
+    let (font, lines) = if single {
+        let font = if text.best_fit {
+            text.max_size.min(h.max(text.min_size))
+        } else {
+            text.font_size
+        };
+        (font, vec![content.to_owned()])
+    } else {
+        fit_text(atlas, text, content, [w, h])
     };
-    let raster = (font * raster_scale).clamp(6.0, 128.0);
-    for (index, line) in lines.iter().enumerate() {
-        let width = atlas.measure(line, font)[0];
-        let x = match horizontal {
+    let height = atlas.measure("Ag", font)[1] * text.line_spacing;
+    let mut first = 0;
+    let mut placed: Vec<(usize, String, f32)> = Vec::with_capacity(lines.len());
+    let (horizontal, vertical) = text.alignment.split();
+    for line in lines {
+        let width = atlas.measure(&line, font)[0];
+        let mut x = match horizontal {
             1 => (w - width) / 2.0,
             2 => w - width,
             _ => 0.0,
         };
-        let y = top + line_height * index as f32;
-        match atlas.glyph_boxes(line, [x, y], font, raster, false) {
+        if single && width > w {
+            // The end shows; while it is typed into, the caret does.
+            let at = typed.and_then(|typed| typed.caret).map(|(at, ..)| at);
+            let before: String = line.chars().take(at.unwrap_or(0)).collect();
+            let caret = atlas.measure(&before, font)[0];
+            x = (w - 1.0 - caret).min(0.0);
+        }
+        let count = line.chars().count();
+        placed.push((first, line, x));
+        // The space or the line break it was cut at.
+        first += count + 1;
+    }
+    if text.vertical_overflow == VerticalOverflow::Truncate && !single {
+        let fits = ((h + 0.01) / height.max(1e-4)).floor().max(0.0) as usize;
+        // The line with the caret stays in sight.
+        let at = typed.and_then(|typed| typed.caret).map_or(0, |(at, ..)| at);
+        let line = placed.iter().rposition(|(first, ..)| *first <= at);
+        let skip = line.map_or(0, |line| (line + 1).saturating_sub(fits.max(1)));
+        placed.drain(..skip);
+        placed.truncate(fits);
+    }
+    let total = height * placed.len() as f32;
+    Lines {
+        font,
+        height,
+        top: match vertical {
+            1 => (h - total) / 2.0,
+            2 => h - total,
+            _ => 0.0,
+        },
+        lines: placed,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_text(
+    painter: &mut Painter,
+    (atlas, texture): (&mut FontAtlas, u32),
+    frame: &Frame,
+    text: &TextSettings,
+    (content, typed): (&str, Option<Typed>),
+    color: [f32; 4],
+    clip: Option<[f32; 4]>,
+    raster_scale: f32,
+) {
+    let laid = lines_of(atlas, frame.size, text, content, typed);
+    let single = typed.is_some_and(|typed| !typed.multi_line);
+    let width = frame.size[0];
+    let none = [[0.0; 2]; 2];
+    if let Some((_, start, end)) = typed.and_then(|typed| typed.caret) {
+        for (index, (first, line, _)) in laid.lines.iter().enumerate() {
+            let last = first + line.chars().count();
+            let (from, to) = (start.max(*first), end.min(last));
+            if from >= to {
+                continue;
+            }
+            let edge = |at: usize| laid.place(atlas, at).map_or(0.0, |(_, x)| x);
+            // Of the place after the last letter only this line knows.
+            let before: String = line.chars().take(to - first).collect();
+            let right = laid.lines[index].2 + atlas.measure(&before, laid.font)[0];
+            let (left, right) = (edge(from).max(0.0), right.min(width));
+            let top = laid.top + laid.height * index as f32;
+            painter.quad(
+                frame,
+                [left, top, right - left, laid.height],
+                none,
+                [0.35, 0.6, 1.0, 0.45 * color[3]],
+                None,
+                clip,
+            );
+        }
+    }
+    let raster = (laid.font * raster_scale).clamp(6.0, 128.0);
+    for (index, (_, line, x)) in laid.lines.iter().enumerate() {
+        let y = laid.top + laid.height * index as f32;
+        match atlas.glyph_boxes(line, [*x, y], laid.font, raster, false) {
             Some(boxes) => {
                 for (rect, uv) in boxes {
-                    painter.quad(frame, rect, uv, color, Some(ATLAS), clip);
+                    // What is beyond a field is not seen.
+                    if single && (rect[0] < -1.0 || rect[0] + rect[2] > width + 1.0) {
+                        continue;
+                    }
+                    painter.quad(frame, rect, uv, color, Some(texture), clip);
                 }
             }
             None => painter.full = true,
         }
+    }
+    let caret = typed.filter(|typed| !typed.off);
+    if let Some((at, ..)) = caret.and_then(|typed| typed.caret) {
+        let (line, x) = laid.place(atlas, at).unwrap_or((0, 0.0));
+        let wide = (laid.font * 0.07).max(1.0);
+        let y = laid.top + laid.height * line as f32;
+        painter.quad(
+            frame,
+            [x.clamp(0.0, (width - wide).max(0.0)), y, wide, laid.height],
+            none,
+            color,
+            None,
+            clip,
+        );
     }
 }
 

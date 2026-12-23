@@ -1113,8 +1113,15 @@ fn is_window_tab(tab: EditorTab) -> bool {
 /// Whether a text field has keyboard focus (other focused widgets, such as
 /// the Scene View, still let editor shortcuts through).
 pub(crate) fn typing(ctx: &egui::Context) -> bool {
+    let game: Option<egui::Id> = ctx.data(|data| data.get_temp(game_typing())).flatten();
     ctx.memory(|memory| memory.focused())
-        .is_some_and(|id| egui::TextEdit::load_state(ctx, id).is_some())
+        .is_some_and(|id| game == Some(id) || egui::TextEdit::load_state(ctx, id).is_some())
+}
+
+/// Where the Game view keeps its own id while an Input Field of the game is
+/// typed into: Ctrl+V and Delete are then the game's.
+pub(crate) fn game_typing() -> egui::Id {
+    egui::Id::new("axiom game typing")
 }
 
 /// A real on/off switch; disabled controls do not mutate their value.

@@ -855,6 +855,8 @@ pub struct EventRuntime {
     nav_direction: [i8; 2],
     nav_next: f32,
     nav_repeats: u32,
+    /// A move from the selected object that nothing on it took.
+    free_move: Option<(u32, [i8; 2])>,
     time: f32,
     /// The UI object under the pointer (from the canvases' layout) and the
     /// canvases whose Graphic Raycaster hits UI instead of mesh boxes.
@@ -883,6 +885,7 @@ impl EventRuntime {
             nav_direction: [0; 2],
             nav_next: 0.0,
             nav_repeats: 0,
+            free_move: None,
             time: 0.0,
             ui_hit: None,
             ui_canvases: BTreeSet::new(),
@@ -970,6 +973,18 @@ impl EventRuntime {
 
     pub fn selected(&self) -> Option<u32> {
         self.selected
+    }
+
+    /// Whether the next step takes a press of the left button. The pointer
+    /// itself stays pressed for all the steps of a frame.
+    pub fn press_waits(&self) -> bool {
+        self.downs[0]
+    }
+
+    /// The move from the selected object no script took (right and up are
+    /// positive), for the controls.
+    pub fn take_move(&mut self) -> Option<(u32, [i8; 2])> {
+        self.free_move.take()
     }
 
     /// Select an object (`None`: nothing) at the next step.
@@ -1258,8 +1273,12 @@ impl EventRuntime {
                                 1.0 / module.actions_per_second
                             };
                         self.nav_repeats += 1;
+                        let taker = handler(selected, EventKind::Move);
+                        if taker.is_none() {
+                            self.free_move = Some((selected, direction));
+                        }
                         push(
-                            handler(selected, EventKind::Move),
+                            taker,
                             EventData {
                                 direction,
                                 ..EventData::new(EventKind::Move)

@@ -504,6 +504,9 @@ pub struct DesktopGame {
     lit: Option<(LightRig, ShadowSettings)>,
     /// The cursor as the window shows it.
     cursor: crate::Cursor,
+    /// The clipboard, once something was copied or pasted.
+    clipboard: Option<arboard::Clipboard>,
+    modifiers: winit::keyboard::ModifiersState,
     /// Starts another scene (`ctx.load_scene`).
     loader: Option<SceneLoader>,
     /// Where `ctx.save` values are kept.
@@ -584,6 +587,8 @@ impl DesktopGame {
         }
         let mut canvas = crate::ui_canvas::CanvasPainter::default();
         canvas.set_root(root);
+        let mut texts = crate::text_mesh::TextMeshPainter::default();
+        texts.set_root(root);
         // Objects that join later are read off the frame.
         if let Some(part) = settings.part {
             let folder = root.to_owned();
@@ -612,7 +617,7 @@ impl DesktopGame {
             videos,
             ui,
             canvas,
-            texts: Default::default(),
+            texts,
             meshes: Default::default(),
             mesh_instances: BTreeMap::new(),
             library: Arc::new(settings.surfaces.clone()),
@@ -635,6 +640,8 @@ impl DesktopGame {
             renderer: None,
             lit: None,
             cursor: crate::Cursor::default(),
+            clipboard: None,
+            modifiers: Default::default(),
             loader: None,
             saves: None,
             quit: false,
@@ -1273,6 +1280,15 @@ impl DesktopGame {
         self.runtime.advance(elapsed)?;
         self.serve_scripts()?;
         self.grow()?;
+        self.place_caret();
+        for error in self
+            .canvas
+            .take_errors()
+            .into_iter()
+            .chain(self.texts.take_errors())
+        {
+            eprintln!("{error}");
+        }
         #[cfg(feature = "device-audio")]
         self.sync_audio()?;
         let renderer = self.renderer.as_mut().expect("checked renderer");
@@ -1676,6 +1692,91 @@ impl DesktopGame {
         Ok(())
     }
 
+    /// A key pressed while an Input Field is typed into.
+    fn type_key(&mut self, event: &winit::event::KeyEvent) {
+        use crate::ui_edit::TextEdit;
+        // macOS: Command for the clipboard, Option for words.
+        let mac = cfg!(target_os = "macos");
+        let held = self.modifiers;
+        let command = if mac {
+            held.super_key()
+        } else {
+            held.control_key()
+        };
+        let word = if mac {
+            held.alt_key()
+        } else {
+            held.control_key()
+        };
+        let select = held.shift_key();
+        let code = match event.physical_key {
+            PhysicalKey::Code(code) => Some(code),
+            PhysicalKey::Unidentified(_) => None,
+        };
+        // Alt Gr types letters with Control held.
+        let edit = match code {
+            Some(KeyCode::KeyA) if command && !held.alt_key() => TextEdit::SelectAll,
+            Some(KeyCode::KeyC) if command && !held.alt_key() => TextEdit::Copy,
+            Some(KeyCode::KeyX) if command && !held.alt_key() => TextEdit::Cut,
+            Some(KeyCode::KeyV) if command && !held.alt_key() => {
+                let text = self
+                    .clipboard()
+                    .and_then(|clipboard| clipboard.get_text().ok());
+                TextEdit::Insert(text.unwrap_or_default().replace('\r', ""))
+            }
+            Some(KeyCode::ArrowLeft) => TextEdit::Left { word, select },
+            Some(KeyCode::ArrowRight) => TextEdit::Right { word, select },
+            Some(KeyCode::ArrowUp) => TextEdit::Up { select },
+            Some(KeyCode::ArrowDown) => TextEdit::Down { select },
+            Some(KeyCode::Home) => TextEdit::Home { select },
+            Some(KeyCode::End) => TextEdit::End { select },
+            Some(KeyCode::Backspace) => TextEdit::Backspace,
+            Some(KeyCode::Delete) => TextEdit::Delete,
+            Some(KeyCode::Enter | KeyCode::NumpadEnter) => TextEdit::Submit,
+            _ => match event.text.as_deref() {
+                Some(text) if !text.chars().all(char::is_control) => {
+                    TextEdit::Insert(text.to_owned())
+                }
+                _ => return,
+            },
+        };
+        self.runtime.edit_text(&edit);
+        if let Some(text) = self.runtime.take_copied() {
+            if let Some(clipboard) = self.clipboard() {
+                let _ = clipboard.set_text(text);
+            }
+        }
+    }
+
+    fn clipboard(&mut self) -> Option<&mut arboard::Clipboard> {
+        if self.clipboard.is_none() {
+            self.clipboard = arboard::Clipboard::new().ok();
+        }
+        self.clipboard.as_mut()
+    }
+
+    /// Put the caret where the pointer is.
+    fn place_caret(&mut self) {
+        let Some(request) = self.runtime.take_caret_request() else {
+            return;
+        };
+        let game = self.runtime.game();
+        let Some(components) = game.ui_components() else {
+            return;
+        };
+        let world = |id: u32| game.node_world(id);
+        let scene = crate::ui_canvas::CanvasScene {
+            components,
+            layout: game.ui_layout(),
+            widgets: game.widgets(),
+            parents: &self.settings.parents,
+            world: &world,
+        };
+        if let Some(at) = self.canvas.caret_at(&scene, &request) {
+            self.runtime.place_caret(at, request.select);
+        }
+    }
+
     fn key(&mut self, key: KeyCode, pressed: bool, repeat: bool) -> Result<()> {
         // Bound keys go to the game. Games run without a build have Space
         // (pause) and R (restart) for the keys they do not use.
@@ -1820,18 +1921,7 @@ impl ApplicationHandler for DesktopGame {
                 // Typing into a UI Input Field.
                 let typing = self.runtime.game().typing();
                 if event.state == ElementState::Pressed && typing {
-                    let backspace = event.physical_key == PhysicalKey::Code(KeyCode::Backspace);
-                    let enter = matches!(
-                        event.physical_key,
-                        PhysicalKey::Code(KeyCode::Enter | KeyCode::NumpadEnter)
-                    );
-                    let text = event
-                        .text
-                        .as_deref()
-                        .filter(|_| !backspace && !enter)
-                        .unwrap_or_default()
-                        .to_owned();
-                    self.runtime.type_text(&text, u32::from(backspace), enter);
+                    self.type_key(&event);
                 }
                 if let PhysicalKey::Code(key) = event.physical_key {
                     let pressed = event.state == ElementState::Pressed;
@@ -1851,6 +1941,10 @@ impl ApplicationHandler for DesktopGame {
                 } else {
                     Ok(())
                 }
+            }
+            WindowEvent::ModifiersChanged(modifiers) => {
+                self.modifiers = modifiers.state();
+                Ok(())
             }
             WindowEvent::CursorMoved { position, .. } => {
                 self.pointer.position = [position.x as f32, position.y as f32];

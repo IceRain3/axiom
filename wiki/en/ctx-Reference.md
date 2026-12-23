@@ -105,6 +105,12 @@ Functions: `go_to(where)`, `stop()`.
 | --- | --- | --- |
 | `ctx.text` | RW | the text of a Text or Text Mesh component |
 | `ctx.value` | RW | the value of a toggle, slider, scrollbar, dropdown or input field |
+| `ctx.color`, `ctx.alpha` | RW | the colour of an image or a text; how opaque it is, 0…1: itself, or with a Canvas Group all that is inside |
+| `ctx.picture`, `ctx.fill` | RW | the file of the image; what part of it shows, 0…1 (the Filled type) |
+| `ctx.interactable` | RW | whether the element can be pressed; with a Canvas Group all that is inside |
+| `ctx.font`, `ctx.font_size` | RW | a `.ttf` or `.otf` font file, `""` is the built-in one; the size |
+| `ctx.ui_position`, `ctx.ui_size`, `ctx.ui_scale`, `ctx.ui_rotation` | RW | the place from the anchors, the size, the scale (`[x, y]`), the turn in degrees |
+| `ctx.ui_anchors` | RW | the anchors `[left, bottom, right, top]`, 0…1 |
 | `ctx.ui_text`, `ctx.ui_show`, `ctx.ui_value` | W | a UI Document: `#{score: "10"}`, `#{menu: false}`, `#{health: 50}` |
 
 ## Script and time

@@ -2,7 +2,7 @@
 //! unlit. Glyphs are laid out when a text changes, not every frame. Hosts
 //! keep one [`TextMeshPainter`] per renderer.
 use crate::effects::{TextMeshSettings, MAX_TEXT_MESHES};
-use crate::ui_render::{FontAtlas, GlyphBox};
+use crate::ui_render::{FontAtlas, Fonts, GlyphBox};
 use axiom_core::Result;
 use axiom_render::effects::{sprite, EffectBlend, EffectVertex, SpriteBatch};
 use axiom_render::gpu3d::Renderer3d;
@@ -28,6 +28,7 @@ impl Laid {
         // Everything but the text itself, which a script may have changed.
         let TextMeshSettings {
             text: _,
+            font,
             size,
             color,
             alignment,
@@ -35,6 +36,7 @@ impl Laid {
             order_in_layer: _,
         } = settings;
         self.settings.text == text
+            && self.settings.font == *font
             && self.settings.size == *size
             && self.settings.color == *color
             && self.settings.alignment == *alignment
@@ -66,8 +68,7 @@ impl Laid {
 
 #[derive(Default)]
 pub struct TextMeshPainter {
-    atlas: Option<FontAtlas>,
-    atlas_handle: Option<u32>,
+    fonts: Fonts,
     raster: usize,
     laid: BTreeMap<u32, Laid>,
 }
@@ -95,6 +96,16 @@ fn lay_out(atlas: &mut FontAtlas, text: &TextMeshSettings, raster: f32) -> Optio
 }
 
 impl TextMeshPainter {
+    /// Project folder the fonts are read from.
+    pub fn set_root(&mut self, root: &std::path::Path) {
+        self.fonts.set_root(root);
+    }
+
+    /// Fonts that could not be read, since the last time.
+    pub fn take_errors(&mut self) -> Vec<String> {
+        self.fonts.take_errors()
+    }
+
     /// Lay out the texts that changed and turn them into triangles where
     /// their objects are. `world` gives the objects' matrices (objects it
     /// does not know are skipped), `live` the texts scripts changed.
@@ -113,8 +124,10 @@ impl TextMeshPainter {
             })
             .collect();
         self.laid.retain(|id, _| shown.contains_key(id));
+        if self.fonts.poll() {
+            self.laid.clear();
+        }
         for _ in RASTERS {
-            let atlas = self.atlas.get_or_insert_with(FontAtlas::new);
             let mut full = false;
             for (&id, &(settings, text, _)) in &shown {
                 if self
@@ -128,7 +141,8 @@ impl TextMeshPainter {
                     text: text.to_owned(),
                     ..settings.clone()
                 };
-                let glyphs = lay_out(atlas, &settings, RASTERS[self.raster]);
+                let slot = self.fonts.slot(&settings.font);
+                let glyphs = lay_out(self.fonts.atlas(slot), &settings, RASTERS[self.raster]);
                 full |= glyphs.is_none();
                 self.laid.insert(
                     id,
@@ -145,7 +159,7 @@ impl TextMeshPainter {
             }
             // Too many different letters for this size: all again, smaller.
             self.raster += 1;
-            atlas.reset();
+            self.fonts.reset();
             self.laid.clear();
         }
         for (id, (.., world)) in &shown {
@@ -169,14 +183,7 @@ impl TextMeshPainter {
             return Ok(());
         }
         self.lay(texts, world, live);
-        let atlas = self.atlas.get_or_insert_with(FontAtlas::new);
-        if atlas.take_dirty() {
-            match self.atlas_handle {
-                Some(handle) => renderer.replace_effect_texture(handle, atlas.texture())?,
-                None => self.atlas_handle = Some(renderer.upload_effect_texture(atlas.texture())?),
-            }
-        }
-        Ok(())
+        self.fonts.upload(renderer)
     }
 
     /// The triangles of the text on an object, to be drawn among the other
@@ -187,7 +194,7 @@ impl TextMeshPainter {
             .get(&id)
             .filter(|laid| !laid.vertices.is_empty())?;
         Some(SpriteBatch {
-            texture: self.atlas_handle,
+            texture: self.fonts.known(&laid.settings.font),
             blend: EffectBlend::Alpha,
             vertices: laid.vertices.clone(),
         })
@@ -195,12 +202,7 @@ impl TextMeshPainter {
 
     /// Forget the GPU texture (a new renderer).
     pub fn unload(&mut self, renderer: &mut Renderer3d) {
-        if let Some(handle) = self.atlas_handle.take() {
-            let _ = renderer.unload_effect_texture(handle);
-        }
-        if let Some(atlas) = &mut self.atlas {
-            atlas.mark_dirty();
-        }
+        self.fonts.unload(renderer);
     }
 }
 

@@ -2,10 +2,11 @@
 //! with Cyrillic) and the screen-space batches the renderer draws over
 //! the finished image. Hosts keep one [`UiDocuments`] per view.
 use crate::effects::{EffectComponents, PanelScale, UiDocumentSettings};
+use crate::jobs::Job;
 use crate::media::DocumentState;
 use crate::ui_document::beside;
 use crate::ui_document::{UiDraw, UiFrame, UiTree};
-use ab_glyph::{Font, FontRef, PxScale, ScaleFont};
+use ab_glyph::{Font, FontArc, PxScale, ScaleFont};
 use axiom_assets::Texture;
 use axiom_core::{Error, Result};
 use axiom_render::effects::{ScreenBatch, ScreenVertex};
@@ -27,8 +28,9 @@ struct Glyph {
 
 /// A glyph atlas filled on demand.
 pub struct FontAtlas {
-    font: FontRef<'static>,
-    fallback: FontRef<'static>,
+    font: FontArc,
+    /// For letters the font lacks, in this order.
+    fallbacks: Vec<FontArc>,
     texture: Texture,
     glyphs: BTreeMap<(char, u32), Glyph>,
     /// Shelf packing: cursor and current row height.
@@ -49,13 +51,29 @@ pub(crate) type GlyphBox = ([f32; 4], [[f32; 2]; 2]);
 
 impl FontAtlas {
     pub fn new() -> Self {
-        let font =
-            FontRef::try_from_slice(epaint_default_fonts::UBUNTU_LIGHT).expect("bundled font");
-        let fallback =
-            FontRef::try_from_slice(epaint_default_fonts::HACK_REGULAR).expect("bundled font");
+        let bundled = |bytes| FontArc::try_from_slice(bytes).expect("bundled font");
+        Self::with_fonts(
+            bundled(epaint_default_fonts::UBUNTU_LIGHT),
+            vec![bundled(epaint_default_fonts::HACK_REGULAR)],
+        )
+    }
+
+    /// The letters of a font of the project; the bundled ones stand in for
+    /// those it lacks.
+    fn with_font(font: FontArc) -> Self {
+        let Self {
+            font: own,
+            fallbacks: mut others,
+            ..
+        } = Self::new();
+        others.insert(0, own);
+        Self::with_fonts(font, others)
+    }
+
+    fn with_fonts(font: FontArc, fallbacks: Vec<FontArc>) -> Self {
         Self {
             font,
-            fallback,
+            fallbacks,
             texture: Texture {
                 width: ATLAS,
                 height: ATLAS,
@@ -68,12 +86,12 @@ impl FontAtlas {
         }
     }
 
-    fn font_for(&self, character: char) -> &FontRef<'static> {
-        if self.font.glyph_id(character).0 != 0 || self.fallback.glyph_id(character).0 == 0 {
-            &self.font
-        } else {
-            &self.fallback
-        }
+    fn font_for(&self, character: char) -> &FontArc {
+        let has = |font: &&FontArc| font.glyph_id(character).0 != 0;
+        std::iter::once(&self.font)
+            .chain(&self.fallbacks)
+            .find(has)
+            .unwrap_or(&self.font)
     }
 
     /// Width and line height of one line of text at `size` pixels.
@@ -241,6 +259,143 @@ impl FontAtlas {
 
     pub(crate) fn mark_dirty(&mut self) {
         self.dirty = true;
+    }
+}
+
+/// Largest font file and most fonts of a view.
+const MAX_FONT_BYTES: u64 = 32 * 1024 * 1024;
+const MAX_FONTS: usize = 16;
+
+struct FontSlot {
+    path: String,
+    atlas: FontAtlas,
+    handle: Option<u32>,
+    /// The file is being read; the bundled font stands in.
+    job: Option<Job<FontArc>>,
+}
+
+/// The fonts texts name, each with its atlas. Slot 0 is the bundled one.
+#[derive(Default)]
+pub(crate) struct Fonts {
+    root: PathBuf,
+    slots: Vec<FontSlot>,
+    errors: Vec<String>,
+}
+
+fn read_font(root: &Path, path: &str) -> Result<FontArc> {
+    let file = axiom_assets::resolve_file(root, Path::new(path))?;
+    let told = |error: std::io::Error| Error(error.to_string());
+    if std::fs::metadata(&file).map_err(told)?.len() > MAX_FONT_BYTES {
+        return Err(Error("the font file is too large".into()));
+    }
+    let bytes = std::fs::read(&file).map_err(told)?;
+    FontArc::try_from_vec(bytes).map_err(|_| Error("not a TTF or OTF font".into()))
+}
+
+impl Fonts {
+    pub fn set_root(&mut self, root: &Path) {
+        if self.root != root {
+            self.root = root.to_path_buf();
+            // Fonts of another project; their textures go with `unload`.
+            self.slots.truncate(1);
+        }
+    }
+
+    /// The slot of a font by its path (empty: the bundled one).
+    pub fn slot(&mut self, path: &str) -> usize {
+        if self.slots.is_empty() {
+            self.slots.push(FontSlot {
+                path: String::new(),
+                atlas: FontAtlas::new(),
+                handle: None,
+                job: None,
+            });
+        }
+        if let Some(known) = self.slots.iter().position(|slot| slot.path == path) {
+            return known;
+        }
+        if self.slots.len() >= MAX_FONTS {
+            return 0;
+        }
+        let (root, name) = (self.root.clone(), path.to_owned());
+        self.slots.push(FontSlot {
+            path: path.to_owned(),
+            atlas: FontAtlas::new(),
+            handle: None,
+            job: Some(Job::start(move || read_font(&root, &name))),
+        });
+        self.slots.len() - 1
+    }
+
+    pub fn atlas(&mut self, slot: usize) -> &mut FontAtlas {
+        &mut self.slots[slot].atlas
+    }
+
+    /// Take in fonts that were read. True: texts look different now.
+    pub fn poll(&mut self) -> bool {
+        let mut changed = false;
+        for slot in &mut self.slots {
+            let Some(done) = slot.job.as_ref().and_then(Job::take) else {
+                continue;
+            };
+            slot.job = None;
+            match done {
+                Ok(font) => {
+                    slot.atlas = FontAtlas::with_font(font);
+                    changed = true;
+                }
+                Err(error) => self.errors.push(format!("the font {}: {error}", slot.path)),
+            }
+        }
+        changed
+    }
+
+    /// Put the letters that are new on the graphics card.
+    pub fn upload(&mut self, renderer: &mut Renderer3d) -> Result<()> {
+        for slot in &mut self.slots {
+            if slot.atlas.take_dirty() {
+                match slot.handle {
+                    Some(handle) => {
+                        renderer.replace_effect_texture(handle, slot.atlas.texture())?
+                    }
+                    None => {
+                        let handle = renderer.upload_effect_texture(slot.atlas.texture())?;
+                        slot.handle = Some(handle);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The texture of a font that was used.
+    pub fn known(&self, path: &str) -> Option<u32> {
+        let mut slots = self.slots.iter();
+        let slot = slots.find(|slot| slot.path == path);
+        slot.or(self.slots.first())?.handle
+    }
+
+    pub fn handle(&self, slot: usize) -> Option<u32> {
+        self.slots.get(slot)?.handle
+    }
+
+    /// Every atlas empty again: one was full.
+    pub fn reset(&mut self) {
+        self.slots.iter_mut().for_each(|slot| slot.atlas.reset());
+    }
+
+    /// Forget the GPU textures (a new renderer).
+    pub fn unload(&mut self, renderer: &mut Renderer3d) {
+        for slot in &mut self.slots {
+            if let Some(handle) = slot.handle.take() {
+                let _ = renderer.unload_effect_texture(handle);
+            }
+            slot.atlas.mark_dirty();
+        }
+    }
+
+    pub fn take_errors(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.errors)
     }
 }
 

@@ -189,6 +189,7 @@ impl Project {
                             let kinds = [
                                 ".aprefab", ".ascene", ".amat", ".wasm", ".json", ".png", ".jpg",
                                 ".jpeg", ".webp", ".bmp", ".tga", ".wav", ".ogg", ".mp3", ".flac",
+                                ".ttf", ".otf",
                             ];
                             let lower = name.to_ascii_lowercase();
                             if kinds.iter().any(|kind| lower.ends_with(kind)) {

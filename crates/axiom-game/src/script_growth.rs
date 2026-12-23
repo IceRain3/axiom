@@ -608,9 +608,33 @@ impl Host {
                     }
                 }
             } else {
+                // What scripts changed on the other components of an
+                // element is not in the supplier's settings.
+                let before = (changed.kind == Kind::Ui)
+                    .then(|| {
+                        self.stage
+                            .ui
+                            .as_ref()
+                            .map(|ui| ui.rekey(|id| (id == node).then_some(id)))
+                    })
+                    .flatten();
                 self.stage
                     .graft(index, stage, changed.kind)
                     .or_else(|error| fail(format!("{name}: {}", error.0)))?;
+                if let (Some(before), Some(ui)) = (before, &mut self.stage.ui) {
+                    for &kind in &crate::ui::UiComponentKind::ALL {
+                        // A place without a Rect Transform is one all the same.
+                        let there = kind == crate::ui::UiComponentKind::RectTransform
+                            || ui.get(node, kind).is_some();
+                        if ui_name(kind).eq(plain_name(name)) || !there {
+                            continue;
+                        }
+                        if let Some(now) = before.get(node, kind) {
+                            ui.set(node, kind, Some(Some(now)))
+                                .or_else(|error| fail(error.0))?;
+                        }
+                    }
+                }
             }
         }
         if changed.kind == Kind::Script {
@@ -747,14 +771,25 @@ impl Host {
         {
             return Ok(Some(if changed { Settings::new() } else { all }));
         }
-        let plain: String = name
-            .chars()
-            .filter(|letter| letter.is_alphanumeric())
-            .flat_map(char::to_lowercase)
-            .collect();
+        let plain: String = plain_name(name).collect();
         let look = self.stage.looks.get(&node);
         let body = self.stage.body(index);
         let mut now = Settings::new();
+        // Elements of the interface are changed in place.
+        let kind = crate::ui::UiComponentKind::ALL
+            .iter()
+            .find(|kind| ui_name(**kind).eq(plain.chars()));
+        let element = kind
+            .zip(self.stage.ui.as_ref())
+            .and_then(|(kind, ui)| ui.get(node, *kind));
+        if let Some(Value::Object(element)) = element {
+            now = element;
+            if let Some(text) = self.stage.widgets.texts.get(&node) {
+                if now.contains_key("font_size") {
+                    now.insert("text".into(), json!(text));
+                }
+            }
+        }
         match plain.as_str() {
             "light" => {
                 if let Some(light) = look.and_then(|look| look.light) {
@@ -911,6 +946,17 @@ impl Host {
         }
         self.change_component(index, name, None, true)
     }
+}
+
+/// A component's name as names are compared: "Rect Transform",
+/// "rect_transform" and "RectTransform" are the same.
+fn plain_name(name: &str) -> impl Iterator<Item = char> + '_ {
+    let letters = name.chars().filter(|letter| letter.is_alphanumeric());
+    letters.flat_map(char::to_lowercase)
+}
+
+fn ui_name(kind: crate::ui::UiComponentKind) -> impl Iterator<Item = char> {
+    plain_name(kind.title())
 }
 
 type Settings = serde_json::Map<String, serde_json::Value>;

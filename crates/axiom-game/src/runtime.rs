@@ -357,6 +357,31 @@ impl GameRuntime {
             .place_node(node, local)
     }
 
+    /// See [`Game::edit_text`].
+    pub fn edit_text(&mut self, edit: &crate::ui_edit::TextEdit) {
+        if let Some(game) = self.app.engine_mut().services_mut().get_mut::<Game>() {
+            game.edit_text(edit);
+        }
+    }
+
+    /// See [`Game::take_caret_request`].
+    pub fn take_caret_request(&mut self) -> Option<crate::ui_edit::CaretRequest> {
+        let services = self.app.engine_mut().services_mut();
+        services.get_mut::<Game>()?.take_caret_request()
+    }
+
+    pub fn place_caret(&mut self, at: usize, select: bool) {
+        if let Some(game) = self.app.engine_mut().services_mut().get_mut::<Game>() {
+            game.place_caret(at, select);
+        }
+    }
+
+    /// See [`Game::take_copied`].
+    pub fn take_copied(&mut self) -> Option<String> {
+        let services = self.app.engine_mut().services_mut();
+        services.get_mut::<Game>()?.take_copied()
+    }
+
     /// Text typed into the focused Input Field (see [`Game::type_text`]).
     pub fn type_text(&mut self, text: &str, backspaces: u32, submit: bool) {
         if let Some(game) = self.app.engine_mut().services_mut().get_mut::<Game>() {
