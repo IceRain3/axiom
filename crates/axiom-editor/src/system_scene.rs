@@ -362,9 +362,7 @@ struct Viewport {
     base_post: axiom_render::postprocess::PostSettings,
     /// Seconds of Edit-mode particle simulation (wind gusts).
     edit_time: f32,
-    batches: BTreeMap<u32, Vec<Instance3d>>,
-    /// The object of each instance in `batches` (LOD Groups hide some).
-    batch_nodes: BTreeMap<u32, Vec<u32>>,
+    batches: DrawBatches,
     /// The main camera object and the colour behind the scene seen
     /// through it (None: its sky).
     main_camera_node: Option<u32>,
@@ -495,8 +493,7 @@ impl Viewport {
             nav_edges: None,
             base_post: Default::default(),
             edit_time: 0.0,
-            batches: BTreeMap::new(),
-            batch_nodes: BTreeMap::new(),
+            batches: DrawBatches::default(),
             main_camera_node: None,
             background: Some(axiom_render::scene3d::DEFAULT_BACKGROUND),
             objects: Vec::new(),
@@ -568,8 +565,7 @@ impl Viewport {
     }
 
     fn clear_instances(&mut self) {
-        self.batches.clear();
-        self.batch_nodes.clear();
+        self.batches.forget();
         self.objects.clear();
         self.collider_lines.clear();
         self.cameras.clear();
@@ -999,11 +995,9 @@ impl Viewport {
             let mut color = color;
             color[3] =
                 axiom_render::scene3d::shadow_alpha(draw.cast, draw.receive, draw.shadows_only);
-            self.batches.entry(handle).or_default().push(Instance3d {
-                model: matrix.to_cols_array_2d(),
-                color,
-            });
-            self.batch_nodes.entry(handle).or_default().push(node.id);
+            let model = matrix.to_cols_array_2d();
+            self.batches
+                .push(handle, node.id, Instance3d { model, color });
         }
         let worlds = &self.worlds;
         for slot in self.skins.values_mut() {
@@ -1270,9 +1264,7 @@ impl Viewport {
         };
         session.set_live_transforms(live_transforms(session, preview.runtime.game()));
         self.live_worlds = game_worlds(session, preview.runtime.game());
-        for batch in self.batches.values_mut() {
-            batch.clear();
-        }
+        self.batches.clear();
         // The game camera follows its node (and the node's parents).
         if let Some((node, fov_degrees)) = preview.camera_node {
             preview.camera.fov_degrees = fov_degrees;
@@ -1391,14 +1383,9 @@ impl Viewport {
             };
             color[3] =
                 axiom_render::scene3d::shadow_alpha(draw.cast, draw.receive, draw.shadows_only);
-            self.batches.entry(handle).or_default().push(Instance3d {
-                model: object.matrix.to_cols_array_2d(),
-                color,
-            });
-            self.batch_nodes
-                .entry(handle)
-                .or_default()
-                .push(object.node);
+            let model = object.matrix.to_cols_array_2d();
+            self.batches
+                .push(handle, object.node, Instance3d { model, color });
         }
         // Cloth meshes take the simulated vertices when they change.
         for (&id, (handle, _, drawn)) in &mut self.cloths {
@@ -2927,37 +2914,8 @@ impl SceneView for Viewport {
                     worlds.get(&id).copied()
                 })
         };
-        let filtered: BTreeMap<u32, Vec<Instance3d>> = if lod_hidden.is_empty() {
-            BTreeMap::new()
-        } else {
-            self.batches
-                .iter()
-                .filter_map(|(&handle, instances)| {
-                    let nodes = self.batch_nodes.get(&handle)?;
-                    nodes.iter().any(|node| lod_hidden.contains(node)).then(|| {
-                        let kept = instances
-                            .iter()
-                            .zip(nodes)
-                            .filter(|(_, node)| !lod_hidden.contains(node))
-                            .map(|(instance, _)| *instance)
-                            .collect();
-                        (handle, kept)
-                    })
-                })
-                .collect()
-        };
-        let batches: Vec<_> = self
-            .batches
-            .iter()
-            .map(|(&id, instances)| {
-                (
-                    id,
-                    filtered
-                        .get(&id)
-                        .map_or(instances.as_slice(), Vec::as_slice),
-                )
-            })
-            .collect();
+        let filtered = self.batches.without(&lod_hidden);
+        let batches: Vec<_> = self.batches.drawn(&filtered).collect();
         // The Scene view through the editor's own camera.
         let authoring =
             kind == ViewKind::Scene && !(self.camera_view && self.main_camera.is_some());
@@ -4000,6 +3958,62 @@ fn draw_selection(
     }
 }
 
+/// What the views draw: the instances of every mesh and whose they are.
+#[derive(Default)]
+struct DrawBatches {
+    /// By mesh handle: instances and, as many, their objects.
+    meshes: BTreeMap<u32, (Vec<Instance3d>, Vec<u32>)>,
+}
+
+impl DrawBatches {
+    fn push(&mut self, mesh: u32, node: u32, instance: Instance3d) {
+        let (instances, nodes) = self.meshes.entry(mesh).or_default();
+        instances.push(instance);
+        nodes.push(node);
+    }
+
+    /// Empty for the next frame; the memory is kept.
+    fn clear(&mut self) {
+        for (instances, nodes) in self.meshes.values_mut() {
+            instances.clear();
+            nodes.clear();
+        }
+    }
+
+    /// Empty, the meshes may be gone.
+    fn forget(&mut self) {
+        self.meshes.clear();
+    }
+
+    /// The meshes with an object of `hidden` among theirs: their other
+    /// instances.
+    fn without(&self, hidden: &std::collections::BTreeSet<u32>) -> BTreeMap<u32, Vec<Instance3d>> {
+        if hidden.is_empty() {
+            return BTreeMap::new();
+        }
+        self.meshes
+            .iter()
+            .filter(|(_, (_, nodes))| nodes.iter().any(|node| hidden.contains(node)))
+            .map(|(&mesh, (instances, nodes))| {
+                let kept = instances.iter().zip(nodes);
+                let kept = kept.filter(|(_, node)| !hidden.contains(node));
+                (mesh, kept.map(|(instance, _)| *instance).collect())
+            })
+            .collect()
+    }
+
+    /// Every mesh with its instances, those of `filtered` instead of its own.
+    fn drawn<'a>(
+        &'a self,
+        filtered: &'a BTreeMap<u32, Vec<Instance3d>>,
+    ) -> impl Iterator<Item = (u32, &'a [Instance3d])> {
+        self.meshes.iter().map(|(&mesh, (instances, _))| {
+            let shown = filtered.get(&mesh).unwrap_or(instances);
+            (mesh, shown.as_slice())
+        })
+    }
+}
+
 /// Tab, the arrows and Escape are the game's while its view has the focus:
 /// egui would move the focus to another widget with them, or drop it.
 fn keep_game_keys(ui: &egui::Ui, game: egui::Id) {
@@ -4185,6 +4199,51 @@ mod tests {
             )),
             egui::pos2(748.0, 56.0)
         );
+    }
+
+    #[test]
+    fn hidden_levels_stay_hidden_while_objects_come_and_go() {
+        let mut batches = DrawBatches::default();
+        let shown = |batches: &DrawBatches, hidden: &[u32]| {
+            let hidden = hidden.iter().copied().collect();
+            let filtered = batches.without(&hidden);
+            let mut ids: Vec<u32> = batches
+                .drawn(&filtered)
+                .flat_map(|(_, instances)| instances)
+                .map(|instance| instance.color[0] as u32)
+                .collect();
+            ids.sort_unstable();
+            ids
+        };
+        // Frames of a game: object 2 is switched off and on again.
+        for frame in 0..1000 {
+            batches.clear();
+            for node in 1..=5u32 {
+                if node == 2 && (300..600).contains(&frame) {
+                    continue;
+                }
+                let instance = Instance3d {
+                    model: Mat4::IDENTITY.to_cols_array_2d(),
+                    color: [node as f32, 0.0, 0.0, 1.0],
+                };
+                batches.push(node % 2, node, instance);
+            }
+            if [0, 299, 300, 599, 600, 999].contains(&frame) {
+                let on = (300..600).contains(&frame);
+                let all: Vec<u32> = (1..=5).filter(|&node| !(on && node == 2)).collect();
+                assert_eq!(shown(&batches, &[]), all);
+                let rest: Vec<u32> = all
+                    .into_iter()
+                    .filter(|node| ![3, 4].contains(node))
+                    .collect();
+                assert_eq!(shown(&batches, &[3, 4]), rest, "frame {frame}");
+            }
+        }
+        // The lists do not grow with the frames.
+        let nodes: usize = batches.meshes.values().map(|(_, nodes)| nodes.len()).sum();
+        assert_eq!(nodes, 5);
+        batches.forget();
+        assert!(shown(&batches, &[]).is_empty());
     }
 
     #[test]
