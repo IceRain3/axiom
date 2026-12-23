@@ -203,7 +203,7 @@ Hints for streaming textures for this camera: the mip bias and loading in advanc
 
 ## Text Mesh
 
-A text right in the world: signs, names, pointers. It needs no Canvas. It stands in the object's XY plane, without lighting, and reads from the +Z side. Size is the height of a line in meters, Pivot is the point of the text at the object's origin. Lines break only where you press Enter. A script on this object reads and changes ctx.text.
+A text right in the world: signs, names, pointers. It needs no Canvas. It stands in the object's XY plane, without lighting, and reads from the +Z side. Size is the height of a line in meters, Pivot is the point of the text at the object's origin. Lines break only where you press Enter. Order works as with sprites: higher is on top, and where it is equal the nearer one covers the farther. A script on this object reads and changes ctx.text.
 
 | Field | What it is | At first |
 | --- | --- | --- |
@@ -212,6 +212,7 @@ A text right in the world: signs, names, pointers. It needs no Canvas. It stands
 | Color | colour | 1, 1, 1, 1 |
 | Pivot | choice: Upper left, Upper center, Upper right, Left, Center, Right, Lower left, Lower center, Lower right | Center |
 | Spacing | number | 1 |
+| Order | number | 0 |
 
 ## URP Decal Projector
 
