@@ -1470,3 +1470,54 @@ fn friction_holds_objects_on_slopes() {
         }
     }
 }
+
+/// An agent, its room or the parent of both is switched off for a while.
+#[test]
+fn agents_stay_where_they_were_switched_off() {
+    for (off, moved) in [(3, 0.0), (1, 0.0), (3, 2.0)] {
+        let mut ground = body(2, false);
+        ground.half_extents = [10.0, 0.5, 10.0];
+        let mut components = navigation::NavComponents::default();
+        components.agents.insert(1, Default::default());
+        let source = format!(
+            r##"fn update(ctx) {{
+                let agent = 1; let off = {off};
+                if ctx.frame == 1 {{ agent.go_to(vec3(6, 0, 0)); }}
+                if ctx.frame == 90 {{ off.active = false; }}
+                if ctx.frame == 100 {{ off.z += {moved:?}; }}
+                if ctx.frame == 120 {{ off.active = true; }}
+                if ctx.frame == 180 {{ agent.go_to(vec3(6, 0, 0)); }}
+            }}"##
+        );
+        let mut game = game_with(
+            &scene(&[
+                (3, "Room", None, [1.0, 0.0, 0.0]),
+                (1, "Agent", Some(3), [-6.0, 0.0, 0.0]),
+                (2, "Ground", None, [0.0, -0.5, 0.0]),
+                (4, "Judge", None, [0.0, 0.0, 0.0]),
+            ]),
+            vec![ground],
+            &[script(4, "Judge", &source)],
+            |setup| {
+                let half = [Vec3::X * 10.0, Vec3::Y * 0.5, Vec3::Z * 10.0];
+                let ground = navigation::NavSolid::Box {
+                    center: Vec3::new(0.0, -0.5, 0.0),
+                    axes: half,
+                };
+                setup.set_navigation(components.clone(), &[ground])
+            },
+        );
+        steps(&mut game, 89);
+        let walked = at(&game, 1);
+        assert!(walked.x > -3.0, "walks: {walked}");
+        steps(&mut game, 60);
+        let now = at(&game, 1);
+        let expected = walked + Vec3::Z * moved;
+        assert!(
+            now.distance(expected) < 0.2,
+            "{off} off: {now}, was at {walked}"
+        );
+        steps(&mut game, 400);
+        assert!((at(&game, 1).x - 6.0).abs() < 0.2, "walks on");
+    }
+}

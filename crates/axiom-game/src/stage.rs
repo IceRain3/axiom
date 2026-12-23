@@ -493,6 +493,16 @@ impl Stage {
 
     fn refresh_activity(&mut self, root: usize) -> Result<(Vec<usize>, Vec<usize>)> {
         let (mut entered, mut left) = (Vec::new(), Vec::new());
+        // Agents that leave stay where they walked to, under their parent.
+        for index in self.subtree(root) {
+            let node = self.objects[index].node;
+            if self.walks(node) && self.alive(index) && !self.in_hierarchy(index) {
+                self.settle(index);
+                if let Some(navigation) = &mut self.navigation {
+                    navigation.restart_agent(node);
+                }
+            }
+        }
         for index in self.subtree(root) {
             let entity = self.objects[index].entity;
             let wanted = self.in_hierarchy(index);
