@@ -20,7 +20,7 @@ A body joined to the nearest articulation body above it in the hierarchy by one 
 
 ## Box Collider
 
-A box around the object. Center and Size are in world meters; “Fit to mesh” sets them from the mesh. A trigger does not push: it tells scripts about contact (on_enter / on_exit).
+A box around the object. Center and Size are in meters along the axes of the object: the box is turned with it; “Fit to mesh” sets them from the mesh. A trigger does not push: it tells scripts about contact (on_enter / on_exit).
 
 | Field | What it is | At first |
 | --- | --- | --- |
@@ -34,7 +34,7 @@ A box around the object. Center and Size are in world meters; “Fit to mesh” 
 
 ## Capsule Collider
 
-A capsule (a cylinder with spheres at the ends): its Radius, full Height and Direction. Good for characters and posts; with a Rigidbody that does not rotate it stands upright.
+A capsule (a cylinder with spheres at the ends): its Radius, full Height and Direction. Good for characters and posts; it is turned with its object, and with a Rigidbody that does not rotate it does not fall over.
 
 | Field | What it is | At first |
 | --- | --- | --- |

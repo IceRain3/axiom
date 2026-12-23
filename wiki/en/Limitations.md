@@ -24,6 +24,7 @@ Names work as in Unity, but this is not C#: a finished Unity script has to be re
 - If the numbers of one body still break down, only that body stops and the game goes on. An error with the name of the object appears in the **Console**.
 - A stack of up to ten crates stands still. Higher stacks and long chains wobble a little.
 - Fast boxes and capsules do not pass through fixed boxes. A sphere needs **Continuous** for that. A fast body may pass through a mesh or a terrain: put a box under a thin mesh.
+- A box and a capsule are turned with their object. Before, only the picture was turned, and “Fit to mesh” on a turned object made too big a box. If the outline of a collider in an old scene is bigger than its object, press **Fit to mesh** again.
 - A Mesh Collider with a Rigidbody collides as a box around the mesh.
 - A Character Controller does not push things.
 
