@@ -103,6 +103,7 @@ fn run(app: &mut Application) -> Result<()> {
         control,
         last: Instant::now(),
         error: None,
+        reported: None,
         title: String::new(),
     };
     event_loop
@@ -1547,6 +1548,8 @@ struct Desktop<'a> {
     control: Option<crate::control::Control>,
     last: Instant,
     error: Option<Error>,
+    /// The last error of a frame that was told about.
+    reported: Option<String>,
     /// Main window title (scene name and unsaved mark).
     title: String,
 }
@@ -1958,9 +1961,7 @@ impl Desktop<'_> {
 
     fn draw_tool(&mut self, tab: EditorTab) -> Result<()> {
         let now = Instant::now();
-        self.app
-            .advance(now.duration_since(self.last).as_secs_f64())?;
-        self.last = now;
+        self.advance(now);
         self.refresh_panels();
         let session = self
             .app
@@ -2109,11 +2110,29 @@ impl Desktop<'_> {
         }
     }
 
+    /// The engine's part of a frame. The interface is drawn whatever a part
+    /// of it makes of that.
+    fn advance(&mut self, now: Instant) {
+        let elapsed = now.duration_since(self.last).as_secs_f64();
+        self.last = now;
+        if let Err(error) = self.app.advance(elapsed) {
+            self.report(&error);
+        }
+    }
+
+    /// Tell about an error of a frame, once while it stays the same.
+    fn report(&mut self, error: &Error) {
+        let text = format!("Ошибка: {error}");
+        if self.reported.as_ref() != Some(&text) {
+            eprintln!("{text}");
+            self.ui.status = text.clone();
+            self.reported = Some(text);
+        }
+    }
+
     fn draw(&mut self, settings: bool, object: bool) -> Result<()> {
         let now = Instant::now();
-        self.app
-            .advance(now.duration_since(self.last).as_secs_f64())?;
-        self.last = now;
+        self.advance(now);
         self.refresh_panels();
         let (session, plugins) = self
             .app
@@ -2573,9 +2592,11 @@ impl ApplicationHandler<UiEvent> for Desktop<'_> {
                         main.window.request_redraw();
                     }
                 } else {
-                    self.error = Some(error);
-                    event_loop.exit();
-                    return;
+                    // Whatever broke, the scene is still here to be saved.
+                    self.report(&error);
+                    if let Some(main) = &mut self.main_window {
+                        main.schedule_repaint(Instant::now() + Duration::from_millis(250));
+                    }
                 }
             }
             self.sync_settings_window(event_loop);

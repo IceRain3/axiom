@@ -3877,7 +3877,11 @@ fn tree_rows(
     let spacing = ui.spacing().item_spacing.y;
     ui.spacing_mut().item_spacing.y = 0.0;
     // The whole height at once; only the rows in sight are drawn.
-    let count = tree.rows.len().min(MAX_ITEMS);
+    let count = if tree.scene.is_some() {
+        tree.rows.len()
+    } else {
+        tree.rows.len().min(MAX_ITEMS)
+    };
     let width = ui.available_width().max(80.0);
     let (area, _) = ui.allocate_exact_size(
         Vec2::new(width, TREE_ROW_HEIGHT * count as f32),

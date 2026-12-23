@@ -279,15 +279,13 @@ impl WasmHost {
         list
     }
 
-    /// Panels declared by active plugins: (namespace, panel).
+    /// Panels declared by the loaded plugins, faulted ones too (asking one
+    /// of those gives its error): (namespace, panel).
     pub fn panels(&self) -> Vec<(String, Panel)> {
         self.slots()
             .iter()
             .filter_map(|slot| {
                 let slot = slot.try_lock().ok()?;
-                if slot.faulted.is_some() {
-                    return None;
-                }
                 let namespace = slot.manifest.namespace().to_string();
                 Some(
                     slot.description

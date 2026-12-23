@@ -3,12 +3,14 @@
 //! and edits the project only through `project_session.*` commands, so the
 //! native hierarchy, this plugin and an agent all change the same data.
 use axiom_plugin_sdk::prelude::*;
-use axiom_plugin_sdk::ui::{tree_action, TreeAction};
+use axiom_plugin_sdk::ui::{tree_action, SceneRows, TreeAction};
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 
 const PANEL: &str = "hierarchy";
 const TREE: &str = "nodes";
+/// The scene without its objects: the editor lists those itself.
+const CONTEXT: &str = "project_session.scene";
 
 #[derive(Debug, Clone, Deserialize)]
 struct Node {
@@ -46,8 +48,9 @@ struct Snapshot {
     /// All selected objects; `selected` is the primary.
     #[serde(default)]
     selection: Vec<u32>,
+    /// None: the editor lists the objects itself (`Tree::scene`).
     #[serde(default)]
-    nodes: Vec<Node>,
+    nodes: Option<Vec<Node>>,
     /// The open scene's name and whether it has unsaved changes.
     #[serde(default)]
     scene: String,
@@ -81,15 +84,13 @@ fn id(text: &str) -> PluginResult<u32> {
 impl Hierarchy {
     /// Visible rows in display order: children follow their parent in
     /// document order; collapsed subtrees are hidden.
-    fn rows(&self, snapshot: &Snapshot) -> Vec<TreeRow> {
-        let known: BTreeSet<u32> = snapshot.nodes.iter().map(|node| node.id).collect();
-        let parents: BTreeMap<u32, Option<u32>> = snapshot
-            .nodes
+    fn rows(&self, nodes: &[Node]) -> Vec<TreeRow> {
+        let known: BTreeSet<u32> = nodes.iter().map(|node| node.id).collect();
+        let parents: BTreeMap<u32, Option<u32>> = nodes
             .iter()
             .map(|node| (node.id, node.parent.filter(|parent| known.contains(parent))))
             .collect();
-        let prefabs: BTreeSet<u32> = snapshot
-            .nodes
+        let prefabs: BTreeSet<u32> = nodes
             .iter()
             .filter(|node| node.prefab.is_some())
             .map(|node| node.id)
@@ -109,8 +110,7 @@ impl Hierarchy {
             false
         };
         // Switched off itself or under an object that is.
-        let off: BTreeSet<u32> = snapshot
-            .nodes
+        let off: BTreeSet<u32> = nodes
             .iter()
             .filter(|node| node.inactive)
             .map(|node| node.id)
@@ -151,15 +151,14 @@ impl Hierarchy {
         };
         let query = self.filter.trim().to_lowercase();
         if !query.is_empty() {
-            return snapshot
-                .nodes
+            return nodes
                 .iter()
                 .filter(|node| node.name.to_lowercase().contains(&query))
                 .map(|node| row_of(node, 0))
                 .collect();
         }
         let mut children: BTreeMap<Option<u32>, Vec<&Node>> = BTreeMap::new();
-        for node in &snapshot.nodes {
+        for node in nodes {
             let parent = node.parent.filter(|parent| known.contains(parent));
             children.entry(parent).or_default().push(node);
         }
@@ -193,7 +192,7 @@ impl Hierarchy {
         let Some(snapshot) = snapshot else {
             return Ui::label("Нет открытого проекта");
         };
-        let rows = self.rows(&snapshot);
+        let rows = self.rows(snapshot.nodes.as_deref().unwrap_or_default());
         self.visible = rows.iter().filter_map(|row| row.id.parse().ok()).collect();
         self.selected = snapshot.selected;
         self.selection = snapshot.selection.clone();
@@ -230,6 +229,9 @@ impl Hierarchy {
             ],
             // Rows are objects: the editor selects them itself.
             objects: true,
+            scene: snapshot.nodes.is_none().then(|| SceneRows {
+                collapsed: self.collapsed.iter().copied().collect(),
+            }),
             // Scripts dragged from the Project browser attach to objects.
             accept: vec![axiom_plugin_sdk::ui::ASSET.into()],
         })];
@@ -392,7 +394,7 @@ impl Hierarchy {
 
 impl Plugin for Hierarchy {
     fn describe() -> Description {
-        Description::new().panel(PANEL, "Иерархия (WASM)")
+        Description::new().panel_with_context(PANEL, "Иерархия (WASM)", CONTEXT)
     }
 
     fn invoke(&mut self, name: &str, mut input: Value) -> PluginResult {
@@ -747,6 +749,34 @@ mod tests {
                 json!({"id": 2, "name": "Tyre"})
             )
         );
+    }
+
+    #[test]
+    fn the_editor_lists_a_scene_given_without_objects() {
+        mock::install(|_, _| Ok(Value::Null));
+        let mut plugin = Hierarchy::default();
+        for action in [
+            TreeAction::Toggle("7".into()),
+            TreeAction::Filter("cub".into()),
+        ] {
+            let (action, value) = action.to_event(TREE);
+            plugin
+                .invoke(
+                    "ui_event",
+                    json!({"panel": PANEL, "action": action, "value": value}),
+                )
+                .unwrap();
+        }
+        let context = json!({"scene": "Level", "dirty": true, "count": 16000});
+        let panel = plugin
+            .invoke("ui_panel", json!({"panel": PANEL, "context": context}))
+            .unwrap();
+        let tree = &panel["children"][0];
+        assert_eq!(tree["scene"], json!({"collapsed": [7]}));
+        assert_eq!(tree["header"], "Level*");
+        assert_eq!(tree["filter"], "cub");
+        assert_eq!(tree["rows"], json!([]));
+        mock::clear();
     }
 
     #[test]

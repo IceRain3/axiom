@@ -68,11 +68,30 @@ pub(crate) fn enter<R>(
     }
 }
 
-/// Whether a running plugin has nothing to call: most plugins take no part
-/// in frames, and entering each of them every time would add up.
+/// Whether a plugin has nothing to call: most plugins take no part in
+/// frames, and entering each of them every time would add up. A faulted one
+/// waits for a restart.
 fn unused(slot: &SlotRef, none: impl FnOnce(&Loaded) -> bool) -> bool {
     slot.try_lock()
-        .is_ok_and(|slot| slot.faulted.is_none() && none(&slot.loaded))
+        .is_ok_and(|slot| slot.faulted.is_some() || none(&slot.loaded))
+}
+
+/// Run a lifecycle hook. What goes wrong in it, an error it returns too,
+/// stops this plugin only: `wasm.list` tells why, `wasm.restart` begins it
+/// again.
+fn contain(
+    slot: &SlotRef,
+    services: &mut Services,
+    hook: impl FnOnce(&mut Loaded) -> CallResult<()>,
+) {
+    if slot.try_lock().is_ok_and(|slot| slot.faulted.is_some()) {
+        return;
+    }
+    if let Err(error) = enter(slot, Some(services), hook) {
+        if let Ok(mut slot) = slot.try_lock() {
+            slot.faulted.get_or_insert(error.0);
+        }
+    }
 }
 
 pub(crate) struct WasmPlugin {
@@ -127,29 +146,32 @@ impl Plugin for WasmPlugin {
                 )?,
             }
         }
+        // A plugin that fails stops taking part; the application goes on.
         let slot = self.slot.clone();
         context.on_phase(Phase::Start, move |services, _| {
-            enter(&slot, Some(services), Loaded::start)
+            contain(&slot, services, Loaded::start);
+            Ok(())
         })?;
         let slot = self.slot.clone();
         context.on_phase(Phase::Fixed, move |services, context| {
-            if unused(&slot, |loaded| loaded.hooks.fixed.is_none()) {
-                return Ok(());
+            if !unused(&slot, |loaded| loaded.hooks.fixed.is_none()) {
+                contain(&slot, services, |loaded| loaded.fixed(context.tick));
             }
-            enter(&slot, Some(services), |loaded| loaded.fixed(context.tick))
+            Ok(())
         })?;
         let slot = self.slot.clone();
         context.on_phase(Phase::Frame, move |services, context| {
-            if unused(&slot, |loaded| loaded.hooks.frame.is_none()) {
-                return Ok(());
+            if !unused(&slot, |loaded| loaded.hooks.frame.is_none()) {
+                contain(&slot, services, |loaded| {
+                    loaded.frame(context.frame, context.delta_seconds)
+                });
             }
-            enter(&slot, Some(services), |loaded| {
-                loaded.frame(context.frame, context.delta_seconds)
-            })
+            Ok(())
         })?;
         let slot = self.slot.clone();
         context.on_phase(Phase::Stop, move |services, _| {
-            enter(&slot, Some(services), Loaded::stop)
+            contain(&slot, services, Loaded::stop);
+            Ok(())
         })
     }
 }

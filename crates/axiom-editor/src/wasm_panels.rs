@@ -1091,9 +1091,8 @@ pub(crate) fn panel_tab(ui: &mut egui::Ui, id: u16) {
     match &tree {
         Ok(tree) if fills(tree) => render(ui, tree, &key, &mut events, 0),
         Ok(tree) => scroll(ui, |ui| render(ui, tree, &key, &mut events, 0)),
-        Err(error) => {
-            ui.colored_label(ui.visuals().error_fg_color, t(error));
-        }
+        // An extension's namespace is its id.
+        Err(error) => broken_panel(ui, error, Some(&key.namespace), &mut events),
     }
     tools().borrow_mut().events.extend(events);
 }
@@ -1331,10 +1330,30 @@ fn draw_tree(ui: &mut egui::Ui, role: &'static str, subject: Option<u32>, tree: 
     ui.push_id(("wasm_tool", role, subject), |ui| match &tree {
         Ok(tree) => render(ui, tree, &key, &mut events, 0),
         Err(error) => {
-            ui.colored_label(ui.visuals().error_fg_color, error);
+            let provider = tools().borrow().providers.get(role).cloned();
+            broken_panel(ui, error, provider.as_deref(), &mut events);
         }
     });
     tools().borrow_mut().events.extend(events);
+}
+
+/// In the place of a panel whose plugin failed: why, and a new start. The
+/// rest of the editor goes on.
+fn broken_panel(ui: &mut egui::Ui, error: &str, plugin: Option<&str>, events: &mut Vec<Event>) {
+    ui.add(
+        egui::Label::new(egui::RichText::new(t(error)).color(ui.visuals().error_fg_color)).wrap(),
+    );
+    let Some(plugin) = plugin else {
+        return;
+    };
+    ui.small(t("Остальной редактор работает, сцену можно сохранить."));
+    if ui.button(t("Перезапустить плагин")).clicked() {
+        let host = PanelKey {
+            namespace: PLUGIN_COMMANDS.into(),
+            id: String::new(),
+        };
+        push(events, &host, "restart", json!({ "id": plugin }));
+    }
 }
 
 fn missing(ui: &mut egui::Ui, role: &str) {
@@ -2107,6 +2126,8 @@ const TREE_INTERVAL: std::time::Duration = std::time::Duration::from_millis(80);
 
 /// Namespace of the events that are commands of the project itself.
 pub(crate) const PROJECT_COMMANDS: &str = "project_session";
+/// And of those that manage plugins.
+const PLUGIN_COMMANDS: &str = "wasm";
 
 /// How often panels are asked while the project stays as it is: they also
 /// show the running game, the console, files and plugins' own state.
@@ -2215,6 +2236,28 @@ impl Renderer<'_> {
         tree
     }
 
+    /// Fill the rows of a tree that leaves them to the host
+    /// ([`axiom_plugin_sdk::ui::Tree::scene`]), with what is selected.
+    fn list_scene(
+        &mut self,
+        (namespace, panel, subject): (&str, &str, Option<u32>),
+        session: &ProjectSession,
+    ) -> Option<SharedTree> {
+        let key = (namespace.to_owned(), panel.to_owned(), subject);
+        let cached = self.trees.get_mut(&key)?;
+        let ui = cached.tree.as_mut().ok()?;
+        object_tree(ui)?.scene.as_ref()?;
+        let tree = object_tree_mut(Rc::make_mut(ui))?;
+        tree.rows = crate::project_commands::scene_rows(
+            session.project(),
+            &tree.scene.as_ref()?.collapsed,
+            tree.filter.as_deref().unwrap_or_default(),
+        );
+        tree.selection = session.selection().iter().map(u32::to_string).collect();
+        tree.selected = session.selected().map(|id| id.to_string());
+        Some(cached.tree.clone())
+    }
+
     /// The tree of a panel whose context is known to be the same.
     fn kept(
         &mut self,
@@ -2298,7 +2341,20 @@ impl WasmPanels {
 
     /// Take over what the loaded plugins offer: menus and panels.
     fn list_plugins(&mut self, host: &WasmHost, state: &mut ToolState) {
+        let faulted = |plugins: &[PluginStatus]| -> BTreeMap<String, String> {
+            plugins
+                .iter()
+                .filter(|plugin| plugin.state == State::Faulted)
+                .map(|plugin| (plugin.id.clone(), plugin.reason.clone().unwrap_or_default()))
+                .collect()
+        };
+        let known = faulted(&self.plugins);
         self.plugins = host.status();
+        for (id, reason) in faulted(&self.plugins) {
+            if !known.contains_key(&id) {
+                self.status = Some(format!("Ошибка: плагин {id} остановлен: {reason}"));
+            }
+        }
         state.menus = self
             .plugins
             .iter()
@@ -2444,7 +2500,8 @@ impl WasmPanels {
         let providers: BTreeMap<&str, &PluginStatus> = self
             .plugins
             .iter()
-            .filter(|plugin| plugin.state == State::Active)
+            // A faulted one shows its error in its place.
+            .filter(|plugin| plugin.state != State::Skipped)
             .filter_map(|plugin| Some((plugin.role.as_deref()?, plugin)))
             .collect();
         // The trees rendered longest ago get this frame's time first.
@@ -2494,6 +2551,13 @@ impl WasmPanels {
                 ToolKind::Catalog => continue,
             };
             let version = provider.state_version;
+            // A provider may name another context for its panel.
+            let command = provider
+                .panels
+                .iter()
+                .find(|panel| panel.id == tool.panel)
+                .and_then(|panel| panel.context.as_deref())
+                .unwrap_or(tool.context);
             let tree = if absent {
                 Ok(Rc::new(Ui::column([])))
             } else {
@@ -2502,13 +2566,16 @@ impl WasmPanels {
                     .then(|| renderer.kept(place, version, &selection, selected))
                     .flatten();
                 kept.unwrap_or_else(|| {
-                    let mut context = engine.observe(tool.context, input).unwrap_or(Value::Null);
+                    let mut context = engine.observe(command, input).unwrap_or(Value::Null);
                     if tool.role != HIERARCHY_TOOL {
                         return renderer.tree(place, version, context);
                     }
                     compact_nodes(&mut context);
                     let before = std::mem::take(&mut renderer.stale);
-                    let tree = renderer.tree(place, version, context);
+                    let mut tree = renderer.tree(place, version, context);
+                    if let (false, Some(session)) = (renderer.stale, session) {
+                        tree = renderer.list_scene(place, session).unwrap_or(tree);
+                    }
                     self.hierarchy = (!renderer.stale).then(|| stamp.clone());
                     renderer.stale |= before;
                     tree
@@ -2840,9 +2907,10 @@ impl WasmPanels {
                 }
             }
             // Trees of objects change the selection themselves.
-            let done = if key.namespace == PROJECT_COMMANDS {
+            let done = if [PROJECT_COMMANDS, PLUGIN_COMMANDS].contains(&&*key.namespace) {
+                self.asked = None;
                 engine
-                    .invoke(&format!("{PROJECT_COMMANDS}.{action}"), value)
+                    .invoke(&format!("{}.{action}", key.namespace), value)
                     .map(|_| ())
             } else {
                 axiom_wasm::panel_event(engine, &key.namespace, &key.id, &action, value).map(|_| ())
@@ -3966,6 +4034,256 @@ mod tests {
             std::thread::sleep(wait);
         }
         assert!(panels.asked.as_ref().unwrap().2.is_none(), "all caught up");
+    }
+
+    /// A scene of 16000 objects, half of them under one group.
+    fn huge_scene(root: &std::path::Path) -> PathBuf {
+        let node = |id: u32, asset: &Value| {
+            json!({"id": id, "name": format!("Cube {id}"),
+                "parent": (id > 8000 && id <= 15_999).then_some(8000),
+                "transform": {"translation": [id % 100, 0, id / 100], "rotation": [0, 0, 0], "scale": 1},
+                "asset": asset})
+        };
+        let mut session = ProjectSession::new(root).unwrap();
+        session.add_cube().unwrap();
+        let mut file = serde_json::to_value(session.project()).unwrap();
+        let count = 16_000;
+        let asset = file["scene"]["nodes"][0]["asset"].take();
+        let nodes: Vec<Value> = (1..=count).map(|id| node(id, &asset)).collect();
+        file["scene"]["nodes"] = nodes.into();
+        file["high_id"] = json!(count);
+        file["empty_nodes"] = json!([]);
+        file["rules"] = Value::Null;
+        file.as_object_mut().unwrap().remove("surfaces");
+        let path = root.join("Scenes/Huge.ascene");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, serde_json::to_string(&file).unwrap()).unwrap();
+        path
+    }
+
+    /// Scenes of any size are listed, searched and grown.
+    #[test]
+    fn sixteen_thousand_objects_are_listed_searched_and_duplicated() {
+        let Some(source) = std::env::var_os("AXIOM_TEST_PLUGINS") else {
+            eprintln!("skipped: AXIOM_TEST_PLUGINS not set");
+            return;
+        };
+        let root = std::env::temp_dir().join(format!("axiom-huge-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let mut app = crate::shell::build_with_wasm_plugins(
+            &root,
+            Vec::new(),
+            Vec::new(),
+            None,
+            Some(std::path::Path::new(&source)),
+        )
+        .unwrap();
+        app.start().unwrap();
+        let path = huge_scene(&root);
+        let engine = app.engine_mut();
+        let session = engine.services_mut().get_mut::<ProjectSession>().unwrap();
+        session.open(&path, &root).unwrap();
+        let mut panels = WasmPanels::default();
+        let rows = |panels: &mut WasmPanels, engine: &Engine| {
+            panels.refresh(engine);
+            let state = tools();
+            let state = state.borrow();
+            for (role, active) in &state.active {
+                assert!(active.tree.is_ok(), "{role}: {:?}", active.tree);
+            }
+            object_tree(state.active[HIERARCHY_TOOL].tree.as_deref().unwrap())
+                .unwrap()
+                .rows
+                .clone()
+        };
+        let all = rows(&mut panels, engine);
+        assert_eq!(all.len(), 16_000);
+        assert_eq!(
+            (all[7999].label.as_str(), all[7999].depth),
+            ("Cube 8000", 0)
+        );
+        assert_eq!(
+            (all[8000].label.as_str(), all[8000].depth),
+            ("Cube 8001", 1)
+        );
+        assert_eq!(all.last().unwrap().label, "Cube 16000");
+        let act = |panels: &mut WasmPanels, engine: &mut Engine, action: TreeAction| {
+            let (action, value) = action.to_event("nodes");
+            tool_event(HIERARCHY_TOOL, "hierarchy", action, value);
+            assert!(panels.apply(engine));
+            assert_eq!(panels.status, None);
+        };
+        act(&mut panels, engine, TreeAction::Toggle("8000".into()));
+        assert_eq!(rows(&mut panels, engine).len(), 8001);
+        act(&mut panels, engine, TreeAction::Filter("CUBE 1234".into()));
+        let found = rows(&mut panels, engine);
+        assert_eq!(found.len(), 11);
+        assert!(found[0].label == "Cube 1234" && found.iter().all(|row| row.depth == 0));
+        act(&mut panels, engine, TreeAction::Filter(String::new()));
+        engine
+            .invoke(
+                "project_session.delete",
+                json!({"ids": [16_000], "confirm": true}),
+            )
+            .ok();
+        // The group of 7999 objects once more would be too many: refused,
+        // and nothing changes. One more object is not.
+        engine
+            .invoke("project_session.select", json!({"id": 8000}))
+            .unwrap();
+        let before = engine.services().get::<ProjectSession>().unwrap();
+        let before = before.project().objects().count();
+        let refused = engine.invoke("project_session.duplicate", json!({}));
+        assert!(refused.is_err());
+        let count = |engine: &Engine| {
+            let session = engine.services().get::<ProjectSession>().unwrap();
+            session.project().objects().count()
+        };
+        assert_eq!(count(engine), before);
+        engine
+            .invoke("project_session.select", json!({"id": 5}))
+            .unwrap();
+        engine
+            .invoke("project_session.duplicate", json!({}))
+            .unwrap();
+        assert_eq!(count(engine), before + 1);
+        assert!(rows(&mut panels, engine).len() > 8000);
+        app.advance(0.02).unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// A panel that breaks down shows why and can be started again; nothing
+    /// else stops.
+    #[test]
+    fn a_broken_panel_shows_its_error_and_starts_again() {
+        let Some(source) = std::env::var_os("AXIOM_TEST_PLUGINS") else {
+            eprintln!("skipped: AXIOM_TEST_PLUGINS not set");
+            return;
+        };
+        let source = PathBuf::from(source);
+        let root = std::env::temp_dir().join(format!("axiom-broken-{}", std::process::id()));
+        let plugins = root.join("plugins");
+        // The Hierarchy with too little to work with, beside a sound tool.
+        for name in ["hierarchy_tree", "console_basic"] {
+            let (from, to) = (source.join(name), plugins.join(name));
+            std::fs::create_dir_all(&to).unwrap();
+            for file in ["axiom-plugin.json", "plugin.wasm"] {
+                std::fs::copy(from.join(file), to.join(file)).unwrap();
+            }
+        }
+        let contracts = root.join("contracts");
+        std::fs::create_dir_all(&contracts).unwrap();
+        for file in std::fs::read_dir(source.join("../contracts")).unwrap() {
+            let file = file.unwrap();
+            std::fs::copy(file.path(), contracts.join(file.file_name())).unwrap();
+        }
+        let manifest = plugins.join("hierarchy_tree/axiom-plugin.json");
+        let whole = std::fs::read_to_string(&manifest).unwrap();
+        let mut starved: Value = serde_json::from_str(&whole).unwrap();
+        starved["limits"] = json!({"fuel": 400_000});
+        std::fs::write(&manifest, starved.to_string()).unwrap();
+        for name in ["hierarchy_tree", "console_basic"] {
+            axiom_wasm::approve(&plugins, name).unwrap();
+        }
+        let mut app = crate::shell::build_with_wasm_plugins(
+            &root,
+            Vec::new(),
+            Vec::new(),
+            None,
+            Some(&plugins),
+        )
+        .unwrap();
+        app.start().unwrap();
+        let mut panels = WasmPanels::default();
+        panels.refresh(app.engine());
+        // More than it can read in one call.
+        let long = TreeAction::Filter("cube ".repeat(100_000));
+        let (action, value) = long.to_event("nodes");
+        tool_event(HIERARCHY_TOOL, "hierarchy", action, value);
+        assert!(panels.apply(app.engine_mut()));
+        panels.status = None;
+        for _ in 0..3 {
+            panels.refresh(app.engine());
+            app.advance(0.05).unwrap();
+        }
+        let host = app.engine().services().get::<WasmHost>().unwrap();
+        let states: Vec<_> = host
+            .status()
+            .into_iter()
+            .map(|p| (p.id, p.state, p.reason))
+            .collect();
+        let status = panels.status.take().unwrap_or_else(|| panic!("{states:?}"));
+        assert!(
+            status.contains("hierarchy_tree") && status.contains("fuel"),
+            "{status}"
+        );
+        let shown = |role: &str| {
+            let state = tools();
+            let state = state.borrow();
+            state.active[role].tree.clone()
+        };
+        assert!(shown(HIERARCHY_TOOL)
+            .unwrap_err()
+            .contains("fuel exhausted"));
+        assert!(shown(CONSOLE_TOOL).is_ok());
+        // The rest works: an object is added and the scene saved.
+        let session = app
+            .engine_mut()
+            .services_mut()
+            .get_mut::<ProjectSession>()
+            .unwrap();
+        session.add_cube().unwrap();
+        let saved = root.join("Kept.ascene");
+        session.save_as(&saved).unwrap();
+        assert!(saved.exists());
+        // Its button: drawn beside the error, starts the plugin again.
+        std::fs::write(&manifest, whole).unwrap();
+        let click = |pressed: Option<bool>| {
+            let at = egui::pos2(60.0, 92.0);
+            let mut events = vec![egui::Event::PointerMoved(at)];
+            events.extend(pressed.map(|pressed| egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            }));
+            events
+        };
+        let context = egui::Context::default();
+        let mut found = false;
+        for y in (0..300).step_by(6) {
+            for pressed in [None, Some(true), Some(false)] {
+                let mut events = click(pressed);
+                for event in &mut events {
+                    match event {
+                        egui::Event::PointerMoved(at) => at.y = y as f32,
+                        egui::Event::PointerButton { pos, .. } => pos.y = y as f32,
+                        _ => {}
+                    }
+                }
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(300.0, 300.0),
+                    )),
+                    events,
+                    ..Default::default()
+                };
+                let _ = context.run(input, |ctx| {
+                    egui::CentralPanel::default().show(ctx, hierarchy_tab);
+                });
+            }
+            if !tools().borrow().events.is_empty() {
+                found = true;
+                break;
+            }
+        }
+        assert!(found, "a button to start it again");
+        assert!(panels.apply(app.engine_mut()));
+        assert_eq!(panels.status, None);
+        panels.refresh(app.engine());
+        assert!(shown(HIERARCHY_TOOL).is_ok());
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     /// What a frame of the editor costs beside drawing. Run it in release:

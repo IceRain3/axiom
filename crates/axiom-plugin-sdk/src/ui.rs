@@ -952,6 +952,20 @@ pub struct Tree {
     /// `extend` events and without rendering the panel again.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub objects: bool,
+    /// The host makes the rows itself: the objects of the open scene,
+    /// children under their parents, or those whose names contain `filter`.
+    /// `rows` stays empty, so a scene of any size costs the plugin nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scene: Option<SceneRows>,
+}
+
+/// How the host lists the scene in a [`Tree`] (see [`Tree::scene`]).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SceneRows {
+    /// Objects whose children are hidden.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub collapsed: Vec<u32>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

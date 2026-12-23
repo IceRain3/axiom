@@ -7,10 +7,12 @@ use crate::shell::ProjectSession;
 use axiom_assets::surfaces::SurfaceMaterial;
 use axiom_core::{Error, PluginContext, Result, Services};
 use axiom_game::BodySpec;
+use axiom_plugin_sdk::ui::TreeRow;
 use axiom_project::{CameraSettings, Repeatable};
 use axiom_scene::Transform;
 use serde::Deserialize;
 use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 fn session(services: &Services) -> Result<&ProjectSession> {
@@ -51,8 +53,20 @@ pub fn nodes(session: &ProjectSession) -> Value {
             })
         })
         .collect();
-    // The scene's name: its file without extensions, or Untitled.
-    let scene = session
+    json!({
+        "generation": session.document_generation(),
+        "revision": session.revision(),
+        "selected": session.selected(),
+        "selection": session.selection(),
+        "scene": scene_name(session),
+        "dirty": session.is_dirty(),
+        "nodes": nodes,
+    })
+}
+
+/// The scene's name: its file without extensions, or Untitled.
+fn scene_name(session: &ProjectSession) -> String {
+    session
         .path()
         .and_then(|path| path.file_name())
         .map(|name| {
@@ -60,16 +74,98 @@ pub fn nodes(session: &ProjectSession) -> Value {
             let name = name.strip_suffix(".ascene").unwrap_or(&name);
             name.strip_suffix(".axiom.json").unwrap_or(name).to_owned()
         })
-        .unwrap_or_else(|| "Без имени".into());
-    json!({
-        "generation": session.document_generation(),
-        "revision": session.revision(),
-        "selected": session.selected(),
-        "selection": session.selection(),
-        "scene": scene,
-        "dirty": session.is_dirty(),
-        "nodes": nodes,
-    })
+        .unwrap_or_else(|| "Без имени".into())
+}
+
+/// The rows of the Hierarchy: children under their parents in document
+/// order, or, with a filter, the objects whose names contain it.
+pub(crate) fn scene_rows(
+    project: &axiom_project::Project,
+    collapsed: &[u32],
+    filter: &str,
+) -> Vec<TreeRow> {
+    let mut places: HashMap<u32, usize> = HashMap::new();
+    let nodes: Vec<_> = project.objects().collect();
+    places.extend(nodes.iter().enumerate().map(|(at, node)| (node.id, at)));
+    let parent = |at: usize| nodes[at].parent.and_then(|id| places.get(&id).copied());
+    let row = |at: usize, depth: u32, dim: bool, blue: bool| {
+        let node = nodes[at];
+        let id = node.id;
+        let icon = if project.prefabs.contains_key(&id) {
+            "prefab"
+        } else if let Some(light) = project.lights.components.get(&id) {
+            match light.kind {
+                axiom_project::LightKind::Directional => "directional_light",
+                axiom_project::LightKind::Point => "point_light",
+                axiom_project::LightKind::Spot => "spot_light",
+            }
+        } else if project.cameras.components.contains_key(&id) {
+            "camera"
+        } else if node.asset.is_some() {
+            "object"
+        } else if project.audio.components.contains_key(&id) {
+            "speaker"
+        } else if project.particles.components.contains_key(&id) {
+            "particles"
+        } else if project.animators.components.contains_key(&id) {
+            "animator"
+        } else {
+            "object"
+        };
+        let row = TreeRow::new(id.to_string(), node.name.clone(), depth).icon(icon);
+        let row = row.dim(dim);
+        if blue {
+            row.accent()
+        } else {
+            row
+        }
+    };
+    let off = |at: usize| project.inactive.contains(&nodes[at].id);
+    let prefab = |at: usize| project.prefabs.contains_key(&nodes[at].id);
+    let query = filter.trim().to_lowercase();
+    if !query.is_empty() {
+        // Whether something is so for the object or one above it.
+        let above = |at: usize, is: &dyn Fn(usize) -> bool| {
+            let mut current = Some(at);
+            for _ in 0..=nodes.len() {
+                match current {
+                    Some(at) if is(at) => return true,
+                    Some(at) => current = parent(at),
+                    None => return false,
+                }
+            }
+            false
+        };
+        return (0..nodes.len())
+            .filter(|&at| nodes[at].name.to_lowercase().contains(&query))
+            .map(|at| row(at, 0, above(at, &off), above(at, &prefab)))
+            .collect();
+    }
+    let mut children: Vec<Vec<usize>> = vec![Vec::new(); nodes.len()];
+    let mut stack: Vec<(usize, u32, bool, bool)> = Vec::new();
+    for at in 0..nodes.len() {
+        match parent(at) {
+            Some(parent) => children[parent].push(at),
+            None => stack.push((at, 0, false, false)),
+        }
+    }
+    stack.reverse();
+    let collapsed: HashSet<u32> = collapsed.iter().copied().collect();
+    let mut rows = Vec::with_capacity(nodes.len());
+    while let Some((at, depth, dim, blue)) = stack.pop() {
+        let (dim, blue) = (dim || off(at), blue || prefab(at));
+        let mut row = row(at, depth, dim, blue);
+        let kids = &children[at];
+        let expanded = !collapsed.contains(&nodes[at].id);
+        if !kids.is_empty() {
+            row = row.expandable(expanded);
+        }
+        rows.push(row);
+        if expanded {
+            stack.extend(kids.iter().rev().map(|&kid| (kid, depth + 1, dim, blue)));
+        }
+    }
+    rows
 }
 
 /// The object and, when it is part of a multi-selection, every selected
@@ -1764,7 +1860,7 @@ fn register_history(context: &mut PluginContext) -> Result<()> {
     context.command(
         "redo",
         "Redo the last undone project change. Returns {changed, can_undo, can_redo}.",
-        empty,
+        empty.clone(),
         result,
         move |services, _| {
             let session = session_mut(services)?;
@@ -3972,9 +4068,24 @@ pub(crate) fn register(context: &mut PluginContext) -> Result<()> {
     context.read_command(
         "nodes",
         "Scene objects in document order with parent, name, camera flag and asset, plus the selection and the generation/revision guards.",
-        empty,
+        empty.clone(),
         json!({"type":"object","properties":{"generation":{"type":"integer"},"revision":{"type":"integer"},"selected":{"type":["integer","null"]},"selection":{"type":"array","items":{"type":"integer"}},"scene":{"type":"string"},"dirty":{"type":"boolean"},"nodes":{"type":"array"}}}),
         |services, _| Ok(nodes(session(services)?)),
+    )?;
+    context.read_command(
+        "scene",
+        "The open scene without its objects: name (its file without extensions), dirty (unsaved changes) and the count of its objects.",
+        empty,
+        json!({"type":"object","properties":{"generation":{"type":"integer"},"scene":{"type":"string"},"dirty":{"type":"boolean"},"count":{"type":"integer"}}}),
+        |services, _| {
+            let session = session(services)?;
+            Ok(json!({
+                "generation": session.document_generation(),
+                "scene": scene_name(session),
+                "dirty": session.is_dirty(),
+                "count": session.project().objects().count(),
+            }))
+        },
     )?;
     context.command(
         "select",

@@ -534,6 +534,32 @@ fn lifecycle_hooks_run_inside_application() {
     application.shutdown().unwrap();
 }
 
+/// A plugin that breaks down stops alone; the application goes on, and the
+/// plugin can be started again.
+#[test]
+fn a_faulted_plugin_does_not_stop_the_application() {
+    let root = temp_dir("contained");
+    Guest::default().write(&root.join("plugins/demo"), manifest("demo", json!({})));
+    let mut engine = base().unwrap();
+    load(&mut engine, options(&root)).unwrap();
+    let mut application = Application::new(engine);
+    application.start().unwrap();
+    application.advance(1.0 / 60.0).unwrap();
+    let engine = application.engine_mut();
+    assert!(engine.invoke("demo.trap", json!({})).is_err());
+    for _ in 0..3 {
+        application.advance(1.0 / 60.0).unwrap();
+    }
+    assert_eq!(status(application.engine(), "demo")["state"], "faulted");
+    let engine = application.engine_mut();
+    engine
+        .invoke("wasm.restart", json!({"id": "demo"}))
+        .unwrap();
+    application.advance(1.0 / 60.0).unwrap();
+    assert_eq!(status(application.engine(), "demo")["state"], "active");
+    application.shutdown().unwrap();
+}
+
 #[test]
 fn plugin_data_is_scoped_persistent_and_preserved() {
     let root = temp_dir("data");
