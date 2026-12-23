@@ -160,6 +160,7 @@ pub(crate) fn register(engine: &mut Engine, cell: &Cell) {
     devices(engine, cell);
     hosting(engine, cell);
     random(engine, cell);
+    crate::script_mesh::register(engine, cell);
 }
 
 fn properties(engine: &mut Engine, cell: &Cell) {

@@ -363,6 +363,9 @@ struct Viewport {
     /// Seconds of Edit-mode particle simulation (wind gusts).
     edit_time: f32,
     batches: DrawBatches,
+    /// Meshes the running game's scripts made.
+    runtime_meshes: axiom_game::mesh_painter::MeshPainter,
+    library: std::sync::Arc<axiom_assets::surfaces::MaterialLibrary>,
     /// The main camera object and the colour behind the scene seen
     /// through it (None: its sky).
     main_camera_node: Option<u32>,
@@ -498,6 +501,8 @@ impl Viewport {
             base_post: Default::default(),
             edit_time: 0.0,
             batches: DrawBatches::default(),
+            runtime_meshes: Default::default(),
+            library: Default::default(),
             main_camera_node: None,
             background: Some(axiom_render::scene3d::DEFAULT_BACKGROUND),
             objects: Vec::new(),
@@ -1056,6 +1061,7 @@ impl Viewport {
             runtime.set_saves(saves);
         }
         self.live_lighting = None;
+        self.library = std::sync::Arc::new(project.surfaces.clone());
         self.preview = Some(Preview {
             runtime,
             placed,
@@ -1077,6 +1083,10 @@ impl Viewport {
 
     fn stop_preview(&mut self, session: &ProjectSession) {
         self.preview = None;
+        self.batches.clear();
+        if let Err(error) = self.runtime_meshes.unload(&mut self.renderer) {
+            self.notice = error.to_string();
+        }
         // The scene's own lights and background again.
         self.lighting = None;
         self.live_lighting = None;
@@ -1355,13 +1365,17 @@ impl Viewport {
             self.renderer
                 .step_visual_effects((dt as f32).min(0.25), &self.effect_steps)?;
         }
+        for error in self.runtime_meshes.finish(&mut self.renderer)? {
+            session.log(LogLevel::Warning, "play", error, None, None);
+        }
         // Picking in the Scene view follows the simulated objects.
         let mut moved = BTreeMap::new();
         for object in preview.runtime.game().render_objects() {
             if object.node != 0 {
                 moved.insert(object.node, object.matrix);
             }
-            if session.shown_project().empty_nodes.contains(&object.node) {
+            let empty = session.shown_project().empty_nodes.contains(&object.node);
+            if empty && object.mesh.is_none() {
                 continue;
             }
             let (handle, tint) = if let Some(slot) = self.skins.get(&object.node) {
@@ -1382,7 +1396,6 @@ impl Viewport {
                     None => (0, [1.0; 4]),
                 }
             };
-            let mut color: [f32; 4] = std::array::from_fn(|i| object.tint[i] * tint[i]);
             let draw = if object.asset.is_some() && object.node != 0 {
                 session
                     .shown_project()
@@ -1394,11 +1407,26 @@ impl Viewport {
             let Some(draw) = draw else {
                 continue;
             };
-            color[3] =
+            let alpha =
                 axiom_render::scene3d::shadow_alpha(draw.cast, draw.receive, draw.shadows_only);
             let model = object.matrix.to_cols_array_2d();
-            self.batches
-                .push(handle, object.node, Instance3d { model, color });
+            let own = [(handle, tint)];
+            let looks = match object.mesh {
+                Some(mesh) => self.runtime_meshes.draw(
+                    &mut self.renderer,
+                    session.root(),
+                    &self.library,
+                    mesh,
+                    own[0],
+                )?,
+                None => &own,
+            };
+            for &(handle, tint) in looks {
+                let mut color: [f32; 4] = std::array::from_fn(|i| object.tint[i] * tint[i]);
+                color[3] = alpha;
+                self.batches
+                    .push(handle, object.node, Instance3d { model, color });
+            }
         }
         // Cloth meshes take the simulated vertices when they change.
         for (&id, (handle, _, drawn)) in &mut self.cloths {
@@ -3982,10 +4010,13 @@ impl DrawBatches {
 
     /// Empty for the next frame; the memory is kept.
     fn clear(&mut self) {
-        for (instances, nodes) in self.meshes.values_mut() {
+        // Meshes of the last frame are likely those of the next.
+        self.meshes.retain(|_, (instances, nodes)| {
+            let used = !instances.is_empty();
             instances.clear();
             nodes.clear();
-        }
+            used
+        });
     }
 
     /// Empty, the meshes may be gone.
@@ -4015,7 +4046,9 @@ impl DrawBatches {
         &'a self,
         filtered: &'a BTreeMap<u32, Vec<Instance3d>>,
     ) -> impl Iterator<Item = (u32, &'a [Instance3d])> {
-        self.meshes.iter().map(|(&mesh, (instances, _))| {
+        // One without instances may be gone from the graphics card.
+        let used = self.meshes.iter().filter(|(_, (list, _))| !list.is_empty());
+        used.map(|(&mesh, (instances, _))| {
             let shown = filtered.get(&mesh).unwrap_or(instances);
             (mesh, shown.as_slice())
         })

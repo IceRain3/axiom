@@ -6,6 +6,7 @@ use crate::behaviors::{
     EventStatus, Instance, LogSink, Message, ParticleAction, ParticleRequest, SoundRequest,
     MAX_SOUND_REQUESTS,
 };
+use crate::dynamic_mesh::MeshRef;
 use crate::physics_runtime::PhysicsRequest;
 use crate::script_fields::json_to_dynamic;
 use crate::script_math::{
@@ -111,6 +112,8 @@ pub(crate) struct Host {
     /// A script that fails is switched off and the game goes on.
     pub forgiving: bool,
     pub log: LogSink,
+    /// What the lists and meshes of scripts take.
+    pub memory: crate::buffers::Memory,
 }
 
 /// Properties of any object: `ctx.x` is the script's own, `other.x` that
@@ -157,6 +160,9 @@ pub const OBJECT_KEYS: &[&str] = &[
     "freeze_rotation",
     "visible",
     "color",
+    "mesh",
+    "collider_mesh",
+    "collider_ready",
     "light_on",
     "light_color",
     "light_intensity",
@@ -570,6 +576,19 @@ impl Host {
                 )
             }),
             "visible" => Dynamic::from(!look.is_some_and(|look| look.hidden)),
+            "mesh" => maybe(stage.runtime_meshes.get(&node).cloned().map(Dynamic::from)),
+            "collider_mesh" => maybe(
+                stage
+                    .mesh_colliders
+                    .get(&node)
+                    .map(|feed| Dynamic::from(feed.mesh.clone())),
+            ),
+            "collider_ready" => Dynamic::from(
+                stage
+                    .mesh_colliders
+                    .get(&node)
+                    .is_none_or(|feed| !feed.waits()),
+            ),
             "color" => rgb(look.and_then(|look| look.color).unwrap_or([1.0; 3])),
             "light_on" | "light_color" | "light_intensity" | "light_range" | "light_angle" => {
                 maybe(look.and_then(|look| look.light).map(|light| match key {
@@ -911,6 +930,29 @@ impl Host {
             "visible" => {
                 let visible = want_flag(key, value)?;
                 self.stage.looks.entry(node).or_default().hidden = !visible;
+            }
+            "mesh" | "collider_mesh" => {
+                let mesh = value.read_lock::<MeshRef>().map(|mesh| mesh.clone());
+                if mesh.is_none() && !value.is_unit() {
+                    want(
+                        key,
+                        "a mesh of ctx.create_mesh, or () for none",
+                        value,
+                        None::<()>,
+                    )?;
+                }
+                match (key, mesh) {
+                    ("mesh", Some(mesh)) if mesh.data().is_none() => {
+                        return fail("the mesh was freed")
+                    }
+                    ("mesh", Some(mesh)) => {
+                        self.stage.runtime_meshes.insert(node, mesh);
+                    }
+                    ("mesh", None) => {
+                        self.stage.runtime_meshes.remove(&node);
+                    }
+                    (_, mesh) => told(self.stage.set_collider_mesh(index, mesh))?,
+                }
             }
             "color" => {
                 let color = want_color(key, value)?;

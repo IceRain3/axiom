@@ -50,6 +50,9 @@
 | --- | --- | --- |
 | `ctx.visible` | ЧМ | рисуется ли |
 | `ctx.color` | ЧМ | цвет поверх материала |
+| `ctx.mesh` | ЧМ | меш из `ctx.create_mesh`; `()` — меш объекта в сцене |
+| `ctx.collider_mesh` | ЧМ | меш, с которым объект сталкивается; `()` — ни с чем |
+| `ctx.collider_ready` | Ч | коллайдер уже такой, как меш сейчас |
 | `ctx.light_on`, `ctx.light_color`, `ctx.light_intensity`, `ctx.light_range`, `ctx.light_angle` | ЧМ | свет |
 | `ctx.fov`, `ctx.background` | ЧМ | камера: угол обзора; цвет фона, `()` — небо |
 | `ctx.volume`, `ctx.pitch` | ЧМ | источник звука: громкость 0…1, высота 0.1…3 |
@@ -168,6 +171,7 @@
 
 | | Что делает |
 | --- | --- |
+| `ctx.create_mesh(#{ vertices, indices, … })` | сделать меш: [[Меши из кода|Меши-из-кода]] |
 | `ctx.load_scene("Scenes/Level2")` | перейти на другую сцену проекта |
 | `ctx.save("имя", значение)`, `ctx.load("имя", запасное)` | записать на диск и прочитать |
 | `ctx.has_save("имя")`, `ctx.delete_save("имя")`, `ctx.delete_all_saves()` | есть ли; удалить |
@@ -177,6 +181,8 @@
 ## Без ctx
 
 `vec3`, `color`, `hsv`, `euler`, `angle_axis`, `look_rotation`, `lerp`, `slerp`, `inverse_lerp`, `remap`, `clamp`, `clamp01`, `move_towards`, `smooth_damp`, `smoothstep`, `delta_angle`, `lerp_angle`, `move_towards_angle`, `repeat`, `ping_pong`, `noise`, `distance`, `dot`, `cross`, `normalize`, `angle`, `reflect`, `project`, `project_on_plane`, `clamp_length`, `random`, `random_int`, `random_of`, `random_direction`, `random_in_sphere`, `random_in_circle`, `random_seed`: [[Векторы и математика|Векторы-и-математика]].
+
+Списки чисел `floats`, `ints`, `bytes`: `fill`, `append`, `write`, `slice`, `copy`, `resize`, `clear`, `to_array`, `kind`. Меш: `set`, `update`, `update_indices`, `free`, `vertex_count`, `index_count`, `bounds_min`, `bounds_max`, `freed`: [[Меши из кода|Меши-из-кода]].
 
 Списки: `len`, `push`, `pop`, `remove`, `contains`, `sort`, `map`, `filter`. Карты: `keys`, `values`, `contains`, `remove`. Текст: `len`, `to_upper`, `split`, `contains`, `replace`. Вектор в список: `to_array`.
 

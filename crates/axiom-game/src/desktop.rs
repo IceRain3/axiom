@@ -414,6 +414,10 @@ pub struct DesktopGame {
     /// Canvas (uGUI) objects drawn over (or in) the game.
     canvas: crate::ui_canvas::CanvasPainter,
     texts: crate::text_mesh::TextMeshPainter,
+    /// Meshes scripts made, and their instances of this frame.
+    meshes: crate::mesh_painter::MeshPainter,
+    mesh_instances: BTreeMap<u32, Vec<Instance3d>>,
+    library: Arc<axiom_assets::surfaces::MaterialLibrary>,
     /// Project folder (projector images are loaded from it).
     root: std::path::PathBuf,
     /// The mouse over the window and the camera of the last frame, for
@@ -517,6 +521,9 @@ impl DesktopGame {
             ui,
             canvas,
             texts: Default::default(),
+            meshes: Default::default(),
+            mesh_instances: BTreeMap::new(),
+            library: Arc::new(settings.surfaces.clone()),
             runtime,
             settings,
             presentation: Presentation::default(),
@@ -891,6 +898,8 @@ impl DesktopGame {
         self.ui.unload(&mut renderer);
         self.canvas.unload(&mut renderer);
         self.texts.unload(&mut renderer);
+        // It belongs to the renderer before this one.
+        self.meshes = Default::default();
         // New copies of the deformed meshes start in their authored shape.
         self.skin_stamp = None;
         self.cloth_stamps.clear();
@@ -1162,8 +1171,13 @@ impl DesktopGame {
                     worlds.get(&id).copied()
                 })
         };
+        self.mesh_instances.clear();
+        for error in self.meshes.finish(renderer)? {
+            eprintln!("{error}");
+        }
         for object in game.render_objects() {
-            if self.settings.hidden_nodes.contains(&object.node)
+            // An empty object is hidden, unless a script gave it a mesh.
+            if self.settings.hidden_nodes.contains(&object.node) && object.mesh.is_none()
                 || lod_hidden.contains(&object.node)
             {
                 continue;
@@ -1197,16 +1211,30 @@ impl DesktopGame {
                 .batches
                 .get_mut(key)
                 .ok_or_else(|| Error("missing render batch".into()))?;
-            let mut tint = object.tint;
-            for (value, material) in tint.iter_mut().zip(batch.settings.tint) {
-                *value *= material;
+            let instance = |look: [f32; 4]| {
+                let mut tint = object.tint;
+                for (value, material) in tint.iter_mut().zip(look) {
+                    *value *= material;
+                }
+                tint[3] =
+                    axiom_render::scene3d::shadow_alpha(draw.cast, draw.receive, draw.shadows_only);
+                Instance3d {
+                    model: object.matrix.to_cols_array_2d(),
+                    color: tint,
+                }
+            };
+            let Some(mesh) = object.mesh else {
+                batch.instances.push(instance(batch.settings.tint));
+                continue;
+            };
+            let own = (batch.handle, batch.settings.tint);
+            let looks = self
+                .meshes
+                .draw(renderer, &self.root, &self.library, mesh, own)?;
+            for &(handle, look) in looks {
+                let instances = self.mesh_instances.entry(handle).or_default();
+                instances.push(instance(look));
             }
-            tint[3] =
-                axiom_render::scene3d::shadow_alpha(draw.cast, draw.receive, draw.shadows_only);
-            batch.instances.push(Instance3d {
-                model: object.matrix.to_cols_array_2d(),
-                color: tint,
-            });
         }
         let camera = frame_camera(&self.settings, &self.presentation, game)?;
         self.last_camera = Some(camera);
@@ -1341,6 +1369,11 @@ impl DesktopGame {
             .batches
             .values()
             .map(|batch| (batch.handle, batch.instances.as_slice()))
+            .chain(
+                self.mesh_instances
+                    .iter()
+                    .map(|(handle, instances)| (*handle, instances.as_slice())),
+            )
             .collect();
         // Volumes near the camera change the post-processing.
         let volumes = &self.settings.effects.volumes;

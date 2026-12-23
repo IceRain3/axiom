@@ -213,7 +213,7 @@ impl ShadowMap {
                 let mesh = meshes.get(id).expect("validated mesh handle");
                 pass.set_vertex_buffer(0, mesh.vertices.slice(..));
                 pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
-                pass.draw_indexed(0..mesh.index_count, 0, first..end);
+                pass.draw_indexed(mesh.range(), 0, first..end);
                 draws += 1;
             }
         }

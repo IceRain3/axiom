@@ -136,14 +136,16 @@ impl Project {
             match Path::new(&path).extension().and_then(|ext| ext.to_str()) {
                 Some("rhai") => {
                     let source = Self::read_script(root, &path)?;
-                    // Prefabs and scenes a script names in its code.
+                    // What a script names in its code.
                     for text in source.split('"').filter(|text| text.len() <= 256) {
                         for name in [
                             text.to_owned(),
                             format!("{text}.aprefab"),
                             format!("{text}.ascene"),
                         ] {
-                            if name.ends_with(".aprefab") || name.ends_with(".ascene") {
+                            // Materials are for parts of meshes made in code.
+                            let kinds = [".aprefab", ".ascene", ".amat"];
+                            if kinds.iter().any(|kind| name.ends_with(kind)) {
                                 open.push((name, None));
                             }
                         }
@@ -167,6 +169,14 @@ impl Project {
                         open.extend(named.into_iter().map(|path| (path.to_owned(), None)));
                     }
                     open.push((asset.script, None));
+                }
+                Some("amat") => {
+                    let material = axiom_assets::surfaces::MaterialFile::load(root, &path)?;
+                    let value = serde_json::to_value(&material)
+                        .map_err(|error| Error(error.to_string()))?;
+                    let mut named = Vec::new();
+                    strings(&value, &mut named);
+                    open.extend(named.into_iter().map(|path| (path.to_owned(), None)));
                 }
                 Some("uxml" | "uss") => {
                     let source = axiom_assets::resolve_file(root, Path::new(&path))

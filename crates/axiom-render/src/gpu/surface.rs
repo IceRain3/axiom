@@ -40,6 +40,40 @@ impl GpuContext {
         Ok(Self::open(None).await?.0)
     }
 
+    /// The pixels of a texture that was drawn into (it needs `COPY_SRC` and
+    /// four bytes a pixel), row after row. Waits for the graphics card.
+    pub fn read_pixels(&self, texture: &wgpu::Texture) -> Vec<u8> {
+        let (width, height) = (texture.width(), texture.height());
+        let row = (width * 4).next_multiple_of(256);
+        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Axiom read back"),
+            size: u64::from(row) * u64::from(height),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        encoder.copy_texture_to_buffer(
+            texture.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(row),
+                    rows_per_image: Some(height),
+                },
+            },
+            texture.size(),
+        );
+        self.queue.submit([encoder.finish()]);
+        buffer.slice(..).map_async(wgpu::MapMode::Read, |_| {});
+        self.device.poll(wgpu::Maintain::Wait);
+        let bytes = buffer.slice(..).get_mapped_range();
+        let rows = bytes.chunks_exact(row as usize);
+        rows.flat_map(|line| &line[..width as usize * 4])
+            .copied()
+            .collect()
+    }
+
     /// A device of the first graphics API that works, with a surface for
     /// `window`. A processor drawing in place of a video card is taken only
     /// when no API has a real one.

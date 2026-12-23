@@ -329,7 +329,13 @@ fn the_reference_lists_everything_scripts_can_use() {
     };
     // Functions by the name they are registered under.
     let mut functions: Vec<String> = Vec::new();
-    let sources = ["script_api.rs", "script_math.rs", "script_fields.rs"].map(read);
+    let sources = [
+        "script_api.rs",
+        "script_math.rs",
+        "script_fields.rs",
+        "script_mesh.rs",
+    ]
+    .map(read);
     for text in &sources {
         for start in ["register_fn(", "method!(engine, cell, T, "] {
             for (index, found) in text.match_indices(start) {

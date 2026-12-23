@@ -50,6 +50,9 @@ Properties and functions of the **«Any object»** sections belong both to `ctx`
 | --- | --- | --- |
 | `ctx.visible` | RW | whether it is drawn |
 | `ctx.color` | RW | a colour over the material |
+| `ctx.mesh` | RW | a mesh of `ctx.create_mesh`; `()`: the object's mesh in the scene |
+| `ctx.collider_mesh` | RW | the mesh the object collides with; `()`: none |
+| `ctx.collider_ready` | R | the collider is already as the mesh is now |
 | `ctx.light_on`, `ctx.light_color`, `ctx.light_intensity`, `ctx.light_range`, `ctx.light_angle` | RW | a light |
 | `ctx.fov`, `ctx.background` | RW | a camera: field of view; background colour, `()` for the sky |
 | `ctx.volume`, `ctx.pitch` | RW | an Audio Source: volume 0…1, pitch 0.1…3 |
@@ -168,6 +171,7 @@ Functions: `ctx.key(name)`, `ctx.key_down(name)`, `ctx.key_up(name)`, `ctx.mouse
 
 | | What it does |
 | --- | --- |
+| `ctx.create_mesh(#{ vertices, indices, … })` | make a mesh: [[Meshes from Code|Meshes-from-Code]] |
 | `ctx.load_scene("Scenes/Level2")` | go to another scene of the project |
 | `ctx.save("name", value)`, `ctx.load("name", default)` | write to the disk and read |
 | `ctx.has_save("name")`, `ctx.delete_save("name")`, `ctx.delete_all_saves()` | whether it is there; delete |
@@ -177,6 +181,8 @@ Functions: `ctx.key(name)`, `ctx.key_down(name)`, `ctx.key_up(name)`, `ctx.mouse
 ## Without ctx
 
 `vec3`, `color`, `hsv`, `euler`, `angle_axis`, `look_rotation`, `lerp`, `slerp`, `inverse_lerp`, `remap`, `clamp`, `clamp01`, `move_towards`, `smooth_damp`, `smoothstep`, `delta_angle`, `lerp_angle`, `move_towards_angle`, `repeat`, `ping_pong`, `noise`, `distance`, `dot`, `cross`, `normalize`, `angle`, `reflect`, `project`, `project_on_plane`, `clamp_length`, `random`, `random_int`, `random_of`, `random_direction`, `random_in_sphere`, `random_in_circle`, `random_seed`: [[Vectors and Math|Vectors-and-Math]].
+
+Lists of numbers `floats`, `ints`, `bytes`: `fill`, `append`, `write`, `slice`, `copy`, `resize`, `clear`, `to_array`, `kind`. A mesh: `set`, `update`, `update_indices`, `free`, `vertex_count`, `index_count`, `bounds_min`, `bounds_max`, `freed`: [[Meshes from Code|Meshes-from-Code]].
 
 Lists: `len`, `push`, `pop`, `remove`, `contains`, `sort`, `map`, `filter`. Maps: `keys`, `values`, `contains`, `remove`. Text: `len`, `to_upper`, `split`, `contains`, `replace`. A vector to a list: `to_array`.
 

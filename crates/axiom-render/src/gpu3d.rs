@@ -1,6 +1,9 @@
 //! Instanced indexed mesh rendering with depth testing and directional lighting.
 use crate::gpu::surface::GpuSurface;
 pub use crate::gpu::GpuContext;
+/// For hosts that make their own targets in the format of theirs.
+pub use wgpu;
+mod dynamic;
 mod effects;
 mod environment;
 mod post;
@@ -42,10 +45,23 @@ const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
-struct Vertex {
-    position: [f32; 3],
-    normal: [f32; 3],
-    uv: [f32; 2],
+pub struct Vertex {
+    pub position: [f32; 3],
+    pub normal: [f32; 3],
+    pub uv: [f32; 2],
+    /// Multiplies the material's colour (its alpha does nothing).
+    pub color: [u8; 4],
+}
+
+impl From<&axiom_assets::Vertex> for Vertex {
+    fn from(vertex: &axiom_assets::Vertex) -> Self {
+        Self {
+            position: vertex.position,
+            normal: vertex.normal,
+            uv: vertex.uv,
+            color: [255; 4],
+        }
+    }
 }
 
 #[repr(C)]
@@ -189,6 +205,7 @@ fn cube() -> (Vec<Vertex>, Vec<u16>) {
             position,
             normal,
             uv,
+            color: [255; 4],
         }));
         indices.extend([0, 1, 2, 0, 2, 3].map(|i| start + i));
     }
@@ -228,13 +245,20 @@ struct GpuMesh {
     material_buffer: wgpu::Buffer,
     settings: MaterialSettings,
     has_normal: bool,
+    first_index: u32,
     index_count: u32,
     vertex_count: usize,
+    /// A part of a runtime mesh: whose material and shader it has.
+    like: Option<u32>,
     payload_bytes: usize,
     bounds: Bounds,
 }
 
 impl GpuMesh {
+    fn range(&self) -> std::ops::Range<u32> {
+        self.first_index..self.first_index + self.index_count
+    }
+
     fn new(
         gpu: &GpuSurface,
         pipeline: &wgpu::RenderPipeline,
@@ -248,16 +272,7 @@ impl GpuMesh {
         }
         let device = &gpu.device;
         let (vertices, indices) = if let Some(asset) = asset {
-            let vertices: Vec<_> = asset
-                .mesh
-                .vertices
-                .iter()
-                .map(|vertex| Vertex {
-                    position: vertex.position,
-                    normal: vertex.normal,
-                    uv: vertex.uv,
-                })
-                .collect();
+            let vertices: Vec<_> = asset.mesh.vertices.iter().map(Vertex::from).collect();
             (vertices, asset.mesh.indices.clone())
         } else {
             let (vertices, indices) = cube();
@@ -411,7 +426,9 @@ impl GpuMesh {
             material_buffer,
             settings,
             has_normal,
+            first_index: 0,
             index_count,
+            like: None,
             vertex_count,
             payload_bytes,
             bounds,
@@ -448,8 +465,9 @@ fn vertex_update_bounds(vertices: &[axiom_assets::Vertex]) -> Result<Bounds> {
 }
 
 fn mesh_layouts() -> [wgpu::VertexBufferLayout<'static>; 2] {
-    const VERTEX: [wgpu::VertexAttribute; 3] =
-        wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 7 => Float32x2];
+    const VERTEX: [wgpu::VertexAttribute; 4] = wgpu::vertex_attr_array![
+        0 => Float32x3, 1 => Float32x3, 7 => Float32x2, 8 => Unorm8x4
+    ];
     const INSTANCE: [wgpu::VertexAttribute; 5] = wgpu::vertex_attr_array![
         2 => Float32x4, 3 => Float32x4, 4 => Float32x4, 5 => Float32x4, 6 => Float32x4
     ];
@@ -576,6 +594,8 @@ fn mesh_pipeline(
 struct MeshPool<T> {
     entries: BTreeMap<u32, T>,
     next_id: u32,
+    /// How many of them are parts of runtime meshes.
+    parts: usize,
 }
 
 impl<T> MeshPool<T> {
@@ -583,6 +603,7 @@ impl<T> MeshPool<T> {
         Self {
             entries: BTreeMap::from([(0, default)]),
             next_id: 0,
+            parts: 0,
         }
     }
 
@@ -595,9 +616,14 @@ impl<T> MeshPool<T> {
     }
 
     fn insert_with(&mut self, create: impl FnOnce() -> Result<T>) -> Result<u32> {
-        if self.entries.len() > axiom_assets::MAX_ASSETS {
+        if self.entries.len() - self.parts > axiom_assets::MAX_ASSETS {
             return Err(Error("GPU mesh cache limit reached".into()));
         }
+        self.insert_any(create)
+    }
+
+    /// Without the limit of loaded assets.
+    fn insert_any(&mut self, create: impl FnOnce() -> Result<T>) -> Result<u32> {
         let id = self
             .next_id
             .checked_add(1)
@@ -642,6 +668,7 @@ pub struct Renderer3d {
     pipeline_layout: wgpu::PipelineLayout,
     custom_pipelines: Option<MeshPipelines>,
     surface_pipelines: BTreeMap<u32, MeshPipelines>,
+    geometries: dynamic::Geometries,
     post: Option<PostProcess>,
     post_settings: PostSettings,
     meshes: MeshPool<GpuMesh>,
@@ -868,6 +895,7 @@ impl Renderer3d {
             pipeline_layout,
             custom_pipelines: None,
             surface_pipelines: BTreeMap::new(),
+            geometries: Default::default(),
             post: None,
             post_settings: PostSettings::default(),
             meshes: MeshPool::new(mesh),
@@ -1261,12 +1289,7 @@ impl Renderer3d {
         }
         let bounds = vertex_update_bounds(vertices)?;
         self.vertex_upload.clear();
-        self.vertex_upload
-            .extend(vertices.iter().map(|vertex| Vertex {
-                position: vertex.position,
-                normal: vertex.normal,
-                uv: vertex.uv,
-            }));
+        self.vertex_upload.extend(vertices.iter().map(Vertex::from));
         self.gpu
             .queue
             .write_buffer(&mesh.vertices, 0, bytemuck::cast_slice(&self.vertex_upload));
@@ -1659,7 +1682,7 @@ impl Renderer3d {
                         for &(id, first, end, mirror) in &self.draws {
                             let pipelines = self
                                 .surface_pipelines
-                                .get(&id)
+                                .get(&self.meshes.get(id).and_then(|m| m.like).unwrap_or(id))
                                 .or(self.custom_pipelines.as_ref())
                                 .unwrap_or(&self.pipelines);
                             let mesh = self.meshes.get(id).expect("validated mesh handle");
@@ -1671,7 +1694,7 @@ impl Renderer3d {
                                 mesh.indices.slice(..),
                                 wgpu::IndexFormat::Uint32,
                             );
-                            pass.draw_indexed(0..mesh.index_count, 0, first..end);
+                            pass.draw_indexed(mesh.range(), 0, first..end);
                         }
                     }
                     if let Some(timer) = self.timer.as_ref().filter(|_| measure) {

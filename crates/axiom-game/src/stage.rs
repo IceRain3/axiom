@@ -340,6 +340,9 @@ pub(crate) struct Stage {
     pub frame: u64,
     pub cursor: Cursor,
     pub lines: Vec<DebugLine>,
+    /// Meshes scripts gave to objects, and those they collide with.
+    pub runtime_meshes: BTreeMap<u32, crate::dynamic_mesh::MeshRef>,
+    pub mesh_colliders: BTreeMap<u32, crate::mesh_collider::Feed>,
 }
 
 /// World matrices of all objects, by index.
@@ -690,6 +693,8 @@ impl Stage {
         (object.frozen, object.rotates) = (authored.frozen, authored.rotates);
         object.yaw = None;
         let node = object.node;
+        self.runtime_meshes.remove(&node);
+        self.mesh_colliders.remove(&node);
         match self.authored_looks.get(&node) {
             Some(look) => self.looks.insert(node, look.clone()),
             None => self.looks.remove(&node),
@@ -747,6 +752,8 @@ impl Stage {
                 self.world.discard_parked(entity);
             }
             self.looks.remove(&node);
+            self.runtime_meshes.remove(&node);
+            self.mesh_colliders.remove(&node);
             let returned = self.pools.iter().enumerate().find_map(|(pool, spawner)| {
                 let instance = spawner
                     .instances

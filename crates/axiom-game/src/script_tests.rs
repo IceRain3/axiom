@@ -5,9 +5,9 @@ use axiom_scene::{Document, Node, Transform};
 use rhai::Dynamic;
 
 /// (id, name, parent, position).
-type Place = (u32, &'static str, Option<u32>, [f32; 3]);
+pub(crate) type Place = (u32, &'static str, Option<u32>, [f32; 3]);
 
-fn scene(places: &[Place]) -> Scene {
+pub(crate) fn scene(places: &[Place]) -> Scene {
     Scene::new(Document {
         version: 1,
         nodes: places
@@ -27,7 +27,7 @@ fn scene(places: &[Place]) -> Scene {
     .unwrap()
 }
 
-fn body(node: u32, dynamic: bool) -> BodySpec {
+pub(crate) fn body(node: u32, dynamic: bool) -> BodySpec {
     BodySpec {
         node,
         half_extents: [0.5; 3],
@@ -39,7 +39,7 @@ fn body(node: u32, dynamic: bool) -> BodySpec {
     }
 }
 
-fn script(node: u32, name: &str, source: &str) -> ScriptSource {
+pub(crate) fn script(node: u32, name: &str, source: &str) -> ScriptSource {
     ScriptSource {
         node,
         path: format!("Scripts/{name}.rhai"),
@@ -48,7 +48,7 @@ fn script(node: u32, name: &str, source: &str) -> ScriptSource {
     }
 }
 
-fn game_with(
+pub(crate) fn game_with(
     scene: &Scene,
     bodies: Vec<BodySpec>,
     scripts: &[ScriptSource],
@@ -61,17 +61,17 @@ fn game_with(
     .unwrap()
 }
 
-fn game(places: &[Place], bodies: Vec<BodySpec>, scripts: &[ScriptSource]) -> Game {
+pub(crate) fn game(places: &[Place], bodies: Vec<BodySpec>, scripts: &[ScriptSource]) -> Game {
     game_with(&scene(places), bodies, scripts, |_| Ok(()))
 }
 
-fn steps(game: &mut Game, count: usize) {
+pub(crate) fn steps(game: &mut Game, count: usize) {
     for _ in 0..count {
         game.step(Input::default()).unwrap();
     }
 }
 
-fn state(game: &Game, node: u32, key: &str) -> Dynamic {
+pub(crate) fn state(game: &Game, node: u32, key: &str) -> Dynamic {
     game.behaviors
         .as_ref()
         .unwrap()
@@ -81,15 +81,15 @@ fn state(game: &Game, node: u32, key: &str) -> Dynamic {
         .map_or(Dynamic::UNIT, |script| script.state[key].clone())
 }
 
-fn text(game: &Game, node: u32, key: &str) -> String {
+pub(crate) fn text(game: &Game, node: u32, key: &str) -> String {
     state(game, node, key).to_string()
 }
 
-fn at(game: &Game, node: u32) -> Vec3 {
+pub(crate) fn at(game: &Game, node: u32) -> Vec3 {
     game.node_world(node).unwrap().w_axis.truncate()
 }
 
-fn lines(game: &Game) -> Vec<String> {
+pub(crate) fn lines(game: &Game) -> Vec<String> {
     game.drain_script_logs()
         .into_iter()
         .map(|line| line.text)

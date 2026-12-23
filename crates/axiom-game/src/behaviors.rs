@@ -768,6 +768,17 @@ impl Behaviors {
         }
     }
 
+    /// Bytes the lists and meshes of the scripts take.
+    pub(crate) fn used_memory(&self) -> usize {
+        lock(&self.cell).memory.used()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn tell(&self, name: &str, value: &'static str) {
+        let value = Dynamic::from(rhai::ImmutableString::from(value));
+        lock(&self.cell).globals.insert(name.into(), value);
+    }
+
     pub(crate) fn seed(&self, seed: u64) {
         lock(&self.cell).random = crate::script_math::Random::new(seed);
     }
@@ -817,6 +828,7 @@ impl Behaviors {
             saves: std::mem::take(&mut host.saves),
             saves_changed: host.saves_changed,
             forgiving: host.forgiving,
+            memory: host.memory.clone(),
             ..Host::default()
         };
         for instance in &mut self.instances {
@@ -1415,6 +1427,8 @@ fn bounded(value: &Dynamic, depth: usize, budget: &mut usize) -> std::result::Re
             || value.is::<INT>()
             || value.is::<rhai::FnPtr>()
             || value.is::<Color>()
+            || value.is::<crate::buffers::Buffer>()
+            || value.is::<crate::dynamic_mesh::MeshRef>()
             || value.is::<Quat>(),
     )
 }
@@ -1437,7 +1451,7 @@ pub(crate) fn state_map(key: &str, value: Dynamic) -> Outcome<Map> {
             ))
         }
         Err(Unfit::Value) => fail(format!(
-            "{key} holds at most {MAX_STATE_ENTRIES} entries and {MAX_STATE_VALUES} values: numbers, true/false, text, vec3, color, function pointers, and arrays and maps of them up to 8 deep"
+            "{key} holds at most {MAX_STATE_ENTRIES} entries and {MAX_STATE_VALUES} values: numbers, true/false, text, vec3, color, function pointers, lists of numbers, meshes, and arrays and maps of them up to 8 deep"
         )),
     }
 }

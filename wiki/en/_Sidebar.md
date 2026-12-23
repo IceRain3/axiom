@@ -10,6 +10,7 @@
 **Scripts**
 - [[Script Basics|Script-Basics]]
 - [[Objects from Scripts|Objects-from-Scripts]]
+- [[Meshes from Code|Meshes-from-Code]]
 - [[Scripts Together|Scripts-Together]]
 - [[Inspector Fields|Inspector-Fields]]
 - [[Vectors and Math|Vectors-and-Math]]

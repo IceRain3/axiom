@@ -54,6 +54,7 @@ fn vs_main(
     @location(5) d: vec4<f32>,
     @location(6) color: vec4<f32>,
     @location(7) uv: vec2<f32>,
+    @location(8) tint: vec4<f32>,
 ) -> VertexOut {
     let model = mat4x4<f32>(a, b, c, d);
     let world = model * vec4<f32>(position, 1.0);
@@ -69,7 +70,7 @@ fn vs_main(
     }
     out.world = world.xyz;
     out.normal = normalize(n);
-    out.color = color;
+    out.color = vec4<f32>(color.rgb * tint.rgb, color.a);
     out.uv = uv;
     return out;
 }

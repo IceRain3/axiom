@@ -5,14 +5,20 @@ pub mod animators;
 #[cfg(feature = "audio")]
 pub mod audio;
 pub mod behaviors;
+pub mod buffers;
 pub mod cloth;
 pub mod constraints;
 #[cfg(feature = "desktop")]
 pub mod desktop;
+pub mod dynamic_mesh;
 pub mod effects;
 pub mod events;
+pub mod jobs;
 pub mod lights;
 pub mod media;
+mod mesh_collider;
+#[cfg(feature = "render")]
+pub mod mesh_painter;
 pub mod meshes;
 pub mod native;
 pub mod navigation;
@@ -27,6 +33,7 @@ mod script_api;
 pub mod script_fields;
 mod script_host;
 mod script_math;
+mod script_mesh;
 mod session;
 #[cfg(feature = "render")]
 pub mod skinning;
@@ -254,6 +261,8 @@ pub struct RenderObject<'a> {
     pub asset: Option<&'a str>,
     pub matrix: Mat4,
     pub tint: [f32; 4],
+    /// A mesh made while the game runs, drawn instead of the asset's.
+    pub mesh: Option<&'a dynamic_mesh::MeshRef>,
 }
 
 /// Trusted additive setup for the actual playable world, before its reset
@@ -1316,6 +1325,12 @@ impl Game {
             .unwrap_or_default()
     }
 
+    /// Bytes the lists and meshes made by scripts take now (of at most
+    /// [`buffers::MAX_MEMORY`]).
+    pub fn script_memory_used(&self) -> usize {
+        self.behaviors.as_ref().map_or(0, Behaviors::used_memory)
+    }
+
     /// When a script fails, switch that script off, log its error
     /// ([`behaviors::LogKind::Fault`]) and go on, as players want it.
     /// Otherwise the step returns the error, as checks want it.
@@ -1690,6 +1705,7 @@ impl Game {
             return Ok(());
         }
         self.step_navigation()?;
+        self.step_mesh_colliders()?;
         let worlds = self.stage.carry_static_children()?;
         self.step_physics_before(worlds)?;
         let stage = &mut self.stage;
@@ -1728,6 +1744,25 @@ impl Game {
         }
         // Rules of the old kind may have moved bodies since.
         self.stage.hold(worlds.filter(|_| self.script.is_none()));
+        Ok(())
+    }
+
+    /// Colliders of runtime meshes; a mesh none can be made of is told
+    /// about, and the object keeps the collider it has.
+    fn step_mesh_colliders(&mut self) -> Result<()> {
+        for (node, error) in self.stage.step_mesh_colliders()? {
+            let name = self.stage.index.get(&node);
+            let name = name.map_or("?", |&index| self.stage.objects[index].name.as_str());
+            let fault = behaviors::ScriptLog {
+                kind: behaviors::LogKind::Error,
+                path: String::new(),
+                line: None,
+                text: format!("the collider of \"{name}\" was not built: {error}"),
+            };
+            if let Ok(mut faults) = self.faults.lock() {
+                faults.push(fault);
+            }
+        }
         Ok(())
     }
 
@@ -2465,9 +2500,11 @@ impl Game {
                 {
                     return None;
                 }
+                let mesh = self.stage.runtime_meshes.get(&object.node);
                 let body = bodies.get(object.entity);
                 if body.is_none()
                     && object.asset.is_none()
+                    && mesh.is_none()
                     && !object.pickup
                     && !object.render_proxy
                 {
@@ -2477,6 +2514,7 @@ impl Game {
                 let matrix = match body {
                     Some(body)
                         if object.asset.is_none()
+                            && mesh.is_none()
                             && matches!(body.shape, ColliderShape::Box | ColliderShape::Sphere) =>
                     {
                         Mat4::from_scale_rotation_translation(
@@ -2509,6 +2547,7 @@ impl Game {
                     asset: object.asset.as_deref(),
                     matrix,
                     tint,
+                    mesh,
                 })
             });
         let spawned = self
@@ -2545,12 +2584,15 @@ impl Game {
                     asset: visual.asset.as_deref(),
                     matrix,
                     tint: visual.tint,
+                    mesh: None,
                 })
             });
         authored.chain(spawned)
     }
 }
 
+#[cfg(test)]
+mod script_mesh_tests;
 #[cfg(test)]
 mod script_tests;
 
