@@ -228,6 +228,8 @@ impl Hierarchy {
                 MenuItem::new("Добавить объект", "add", false),
                 MenuItem::new("Удалить", "delete", true),
             ],
+            // Rows are objects: the editor selects them itself.
+            objects: true,
             // Scripts dragged from the Project browser attach to objects.
             accept: vec![axiom_plugin_sdk::ui::ASSET.into()],
         })];
@@ -236,8 +238,13 @@ impl Hierarchy {
 
     /// Delete the whole selection when `node` is part of it.
     fn delete(&self, node: u32) -> PluginResult<()> {
-        let ids = if self.selection.contains(&node) {
-            self.selection.clone()
+        // The panel is not rendered for every change of the selection.
+        let selection = host::call("project_session.selection", json!({}))
+            .ok()
+            .and_then(|now| parse::<Vec<u32>>(now.get("ids")?.clone()).ok())
+            .unwrap_or_else(|| self.selection.clone());
+        let ids = if selection.contains(&node) {
+            selection
         } else {
             vec![node]
         };
@@ -456,7 +463,9 @@ mod tests {
         let calls = Rc::new(RefCell::new(Vec::new()));
         let log = calls.clone();
         mock::install(move |name, input| {
-            log.borrow_mut().push((name.to_owned(), input));
+            if name != "project_session.selection" {
+                log.borrow_mut().push((name.to_owned(), input));
+            }
             Ok(Value::Null)
         });
         let mut plugin = Hierarchy::default();
@@ -613,7 +622,9 @@ mod tests {
         let calls = Rc::new(RefCell::new(Vec::new()));
         let log = calls.clone();
         mock::install(move |name, input| {
-            log.borrow_mut().push((name.to_owned(), input));
+            if name != "project_session.selection" {
+                log.borrow_mut().push((name.to_owned(), input));
+            }
             Ok(Value::Null)
         });
         let mut plugin = Hierarchy::default();
@@ -676,7 +687,9 @@ mod tests {
         let calls = Rc::new(RefCell::new(Vec::new()));
         let log = calls.clone();
         mock::install(move |name, input| {
-            log.borrow_mut().push((name.to_owned(), input));
+            if name != "project_session.selection" {
+                log.borrow_mut().push((name.to_owned(), input));
+            }
             Ok(Value::Null)
         });
         let mut context = snapshot();

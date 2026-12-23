@@ -973,8 +973,12 @@ struct ActiveTool {
     provider: String,
     /// Object the tree was rendered for (sections).
     subject: Option<u32>,
-    tree: std::result::Result<Ui, String>,
+    tree: SharedTree,
 }
+
+/// A rendered tree, or why there is none. Drawn every frame, so it is
+/// shared instead of copied.
+type SharedTree = std::result::Result<Rc<Ui>, String>;
 
 #[derive(Default)]
 struct ToolState {
@@ -999,7 +1003,7 @@ struct ToolState {
     /// Extension panels that can be opened as tabs: tab id → (key, title).
     panels: BTreeMap<u16, (PanelKey, String)>,
     /// Trees of the panel tabs open this frame.
-    panel_trees: BTreeMap<u16, std::result::Result<Ui, String>>,
+    panel_trees: BTreeMap<u16, SharedTree>,
 }
 
 thread_local! {
@@ -1299,7 +1303,7 @@ fn draw_tool(ui: &mut egui::Ui, role: &'static str, subject: Option<u32>) -> boo
         }
         // An object without this component: draw nothing, not even the
         // spacing an empty widget would add between its neighbours.
-        if matches!(&provider.tree, Ok(Ui::Column { children }) if children.is_empty()) {
+        if matches!(provider.tree.as_deref(), Ok(Ui::Column { children }) if children.is_empty()) {
             return true;
         }
         provider
@@ -1313,13 +1317,8 @@ fn draw_tool(ui: &mut egui::Ui, role: &'static str, subject: Option<u32>) -> boo
 
 /// Draw a tool's tree; `subject` tells a further component's section apart
 /// from the first one's.
-fn draw_tree(
-    ui: &mut egui::Ui,
-    role: &'static str,
-    subject: Option<u32>,
-    tree: std::result::Result<Ui, String>,
-) {
-    if matches!(&tree, Ok(Ui::Column { children }) if children.is_empty()) {
+fn draw_tree(ui: &mut egui::Ui, role: &'static str, subject: Option<u32>, tree: SharedTree) {
+    if matches!(tree.as_deref(), Ok(Ui::Column { children }) if children.is_empty()) {
         return;
     }
     let key = PanelKey {
@@ -1370,7 +1369,7 @@ fn tool_fills(role: &str) -> bool {
     state
         .active
         .get(role)
-        .and_then(|active| active.tree.as_ref().ok())
+        .and_then(|active| active.tree.as_deref().ok())
         .is_some_and(fills)
 }
 
@@ -1428,7 +1427,7 @@ pub(crate) fn inspector_tab(ui: &mut egui::Ui) {
                 state
                     .active
                     .get(INSPECTOR_TOOL)
-                    .and_then(|active| active.tree.as_ref().ok())
+                    .and_then(|active| active.tree.as_deref().ok())
                     .is_some_and(|tree| has_slot(tree, COMPONENTS_SLOT))
             };
             if !draw_tool(ui, INSPECTOR_TOOL, None) {
@@ -2048,6 +2047,43 @@ pub(crate) struct WasmPanels {
     urgent: std::collections::BTreeSet<String>,
     /// Refreshes so far (the age of cached trees).
     round: u64,
+    /// When every panel was last asked, of what, and how soon again if some
+    /// of them still show an older tree (see [`WasmPanels::refresh_frame`]).
+    asked: Option<(std::time::Instant, SceneStamp, Option<std::time::Duration>)>,
+    /// The scene the Hierarchy's tree was made from.
+    hierarchy: Option<SceneStamp>,
+    /// The last refresh ran out of time.
+    cut_short: bool,
+    /// What [`WasmHost::revision`] was when the plugins were listed.
+    listed: Option<u64>,
+}
+
+/// What of the project the panels show at once when it changes.
+#[derive(Clone, PartialEq)]
+struct SceneStamp {
+    revision: (u64, u64),
+    saved: bool,
+    path: Option<PathBuf>,
+    selection: Vec<u32>,
+    file: Option<PathBuf>,
+    catalog: bool,
+    tabs: std::collections::BTreeSet<u16>,
+}
+
+impl SceneStamp {
+    /// The same scene, whatever is selected or open.
+    fn same_scene(&self, other: &Self) -> bool {
+        (self.revision, self.saved, &self.path) == (other.revision, other.saved, &other.path)
+    }
+
+    /// The same but for edits of the scene.
+    fn same_view(&self, other: &Self) -> bool {
+        Self {
+            revision: other.revision,
+            saved: other.saved,
+            ..self.clone()
+        } == *other
+    }
 }
 
 /// Namespace, panel and subject (the object of a section).
@@ -2059,7 +2095,7 @@ type TreeKey = (String, String, Option<u32>);
 struct CachedTree {
     version: u64,
     context: Value,
-    tree: std::result::Result<Ui, String>,
+    tree: SharedTree,
     at: std::time::Instant,
     /// Refresh it was rendered in, and last used in.
     rendered: u64,
@@ -2068,6 +2104,16 @@ struct CachedTree {
 
 /// How often a panel follows a scene that changes every frame (a drag).
 const TREE_INTERVAL: std::time::Duration = std::time::Duration::from_millis(80);
+
+/// Namespace of the events that are commands of the project itself.
+pub(crate) const PROJECT_COMMANDS: &str = "project_session";
+
+/// How often panels are asked while the project stays as it is: they also
+/// show the running game, the console, files and plugins' own state.
+const ASK_INTERVAL: std::time::Duration = std::time::Duration::from_millis(125);
+
+/// How soon panels left out for lack of time are asked again.
+const CATCH_UP: std::time::Duration = std::time::Duration::from_millis(30);
 
 /// The scene as the Hierarchy tab gets it: without what most objects lack
 /// (null and false) and without the revision, which changes with edits the
@@ -2084,6 +2130,23 @@ fn compact_nodes(context: &mut Value) {
     }
 }
 
+/// The tree of scene objects of a panel ([`axiom_plugin_sdk::ui::Tree::objects`]).
+fn object_tree(ui: &Ui) -> Option<&axiom_plugin_sdk::ui::Tree> {
+    match ui {
+        Ui::Tree(tree) if tree.objects => Some(tree),
+        Ui::Column { children } => children.iter().find_map(object_tree),
+        _ => None,
+    }
+}
+
+fn object_tree_mut(ui: &mut Ui) -> Option<&mut axiom_plugin_sdk::ui::Tree> {
+    match ui {
+        Ui::Tree(tree) if tree.objects => Some(tree),
+        Ui::Column { children } => children.iter_mut().find_map(object_tree_mut),
+        _ => None,
+    }
+}
+
 /// Renders trees within one refresh.
 struct Renderer<'a> {
     engine: &'a Engine,
@@ -2094,6 +2157,11 @@ struct Renderer<'a> {
     budget: Option<std::time::Duration>,
     /// Trees left as they were for the next refresh.
     stale: bool,
+    /// Some of them for lack of time.
+    cut_short: bool,
+    /// A tree was rendered: however long asking takes, each refresh gets
+    /// one done.
+    worked: bool,
 }
 
 impl Renderer<'_> {
@@ -2103,7 +2171,7 @@ impl Renderer<'_> {
         (namespace, panel, subject): (&str, &str, Option<u32>),
         version: u64,
         context: Value,
-    ) -> std::result::Result<Ui, String> {
+    ) -> SharedTree {
         let key = (namespace.to_owned(), panel.to_owned(), subject);
         if let Some(cached) = self.trees.get_mut(&key) {
             cached.used = self.round;
@@ -2112,14 +2180,17 @@ impl Renderer<'_> {
             }
             // Out of time, or just rendered: a tree a few frames old will
             // do, unless the person is working in this very panel.
-            let late = self.budget.is_some_and(|budget| {
-                self.start.elapsed() > budget || cached.at.elapsed() < TREE_INTERVAL
-            });
+            let out_of_time = self
+                .budget
+                .is_some_and(|budget| self.worked && self.start.elapsed() > budget);
+            let late = out_of_time || self.budget.is_some() && cached.at.elapsed() < TREE_INTERVAL;
             if late && !self.urgent.contains(namespace) {
                 self.stale = true;
+                self.cut_short |= out_of_time;
                 return cached.tree.clone();
             }
         }
+        self.worked = true;
         let input = json!({"panel": panel, "context": context});
         let tree = self
             .engine
@@ -2127,6 +2198,7 @@ impl Renderer<'_> {
             .map_err(|error| error.0)
             .and_then(|value| {
                 serde_json::from_value::<Ui>(value)
+                    .map(Rc::new)
                     .map_err(|error| format!("invalid UI tree: {error}"))
             });
         self.trees.insert(
@@ -2141,6 +2213,35 @@ impl Renderer<'_> {
             },
         );
         tree
+    }
+
+    /// The tree of a panel whose context is known to be the same.
+    fn kept(
+        &mut self,
+        (namespace, panel, subject): (&str, &str, Option<u32>),
+        version: u64,
+        selection: &[u32],
+        selected: Option<u32>,
+    ) -> Option<SharedTree> {
+        let key = (namespace.to_owned(), panel.to_owned(), subject);
+        let cached = self
+            .trees
+            .get_mut(&key)
+            .filter(|cached| cached.version == version)?;
+        // Another selection is another tree, unless the rows are objects
+        // whose selection the host shows itself.
+        if let Ok(ui) = &mut cached.tree {
+            let selection: Vec<String> = selection.iter().map(ToString::to_string).collect();
+            let selected = selected.map(|id| id.to_string());
+            let tree = object_tree(ui)?;
+            if (&tree.selected, &tree.selection) != (&selected, &selection) {
+                if let Some(tree) = object_tree_mut(Rc::make_mut(ui)) {
+                    (tree.selected, tree.selection) = (selected, selection);
+                }
+            }
+        }
+        cached.used = self.round;
+        Some(cached.tree.clone())
     }
 
     /// When a panel was last rendered (0: never).
@@ -2161,35 +2262,42 @@ impl WasmPanels {
         self.refresh_within(engine, None);
     }
 
-    /// Read plugin status and render trees of open panels and active tool
-    /// providers. Read commands cannot change engine state, so this is safe
-    /// before every frame. About `budget` is spent on trees whose context
-    /// changed (a scene edited every frame changes most of them);
-    /// the others keep their last tree. Returns whether any did: refresh
-    /// again soon.
-    pub fn refresh_within(&mut self, engine: &Engine, budget: Option<std::time::Duration>) -> bool {
-        let shared = tools();
-        let mut state = shared.borrow_mut();
-        state.active.clear();
-        state.repeated.clear();
-        state.providers.clear();
-        let Some(host) = engine.services().get::<WasmHost>() else {
-            self.plugins.clear();
-            self.available.clear();
-            state.windows.clear();
-            self.panel_contexts.clear();
-            self.trees.clear();
-            return false;
-        };
-        if self.dir.is_none() {
-            self.dir = Some(host.dir().to_path_buf());
-        }
-        if self.config.is_none() {
-            match HostConfig::load(host.dir()) {
-                Ok(config) => self.config = Some(config),
-                Err(error) => self.config_error = error.0,
+    /// The refresh of one frame. Panels are asked when the project, the
+    /// selection or the tabs changed, right after an edit made in a panel,
+    /// and else a few times a second: asking all of them takes longer than
+    /// drawing a frame. Returns when to do it again, if something shown may
+    /// be older than what there is.
+    pub fn refresh_frame(
+        &mut self,
+        engine: &Engine,
+        budget: std::time::Duration,
+    ) -> Option<std::time::Duration> {
+        let stamp = self.stamp(engine);
+        if let Some((at, asked, stale)) = &self.asked {
+            let age = at.elapsed();
+            let wait = if *asked == stamp {
+                stale.unwrap_or(ASK_INTERVAL)
+            } else if asked.same_view(&stamp) {
+                TREE_INTERVAL
+            } else {
+                std::time::Duration::ZERO
+            };
+            if self.urgent.is_empty() && age < wait {
+                return Some(wait - age);
             }
         }
+        let stale = self.refresh_within(engine, Some(budget));
+        let again = stale.then_some(if self.cut_short {
+            CATCH_UP
+        } else {
+            TREE_INTERVAL
+        });
+        self.asked = Some((std::time::Instant::now(), stamp, again));
+        again
+    }
+
+    /// Take over what the loaded plugins offer: menus and panels.
+    fn list_plugins(&mut self, host: &WasmHost, state: &mut ToolState) {
         self.plugins = host.status();
         state.menus = self
             .plugins
@@ -2239,6 +2347,59 @@ impl WasmPanels {
                 )
             })
             .collect();
+    }
+
+    fn stamp(&self, engine: &Engine) -> SceneStamp {
+        let session = engine.services().get::<ProjectSession>();
+        SceneStamp {
+            revision: session.map_or((0, 0), |session| {
+                (session.document_generation(), session.revision())
+            }),
+            saved: session.is_some_and(|session| !session.is_dirty()),
+            path: session.and_then(|session| session.path().map(Into::into)),
+            selection: session.map_or_else(Vec::new, |session| session.selection().to_vec()),
+            file: session
+                .and_then(ProjectSession::selected_file)
+                .map(|file| file.relative_path.clone()),
+            catalog: session.is_some_and(|session| session.catalog_target().is_some()),
+            tabs: self.open_tabs.clone(),
+        }
+    }
+
+    /// Read plugin status and render trees of open panels and active tool
+    /// providers. Read commands cannot change engine state, so this is safe
+    /// before every frame. About `budget` is spent on trees whose context
+    /// changed (a scene edited every frame changes most of them);
+    /// the others keep their last tree. Returns whether any did: refresh
+    /// again soon.
+    pub fn refresh_within(&mut self, engine: &Engine, budget: Option<std::time::Duration>) -> bool {
+        let shared = tools();
+        let mut state = shared.borrow_mut();
+        state.active.clear();
+        state.repeated.clear();
+        state.providers.clear();
+        let Some(host) = engine.services().get::<WasmHost>() else {
+            self.plugins.clear();
+            self.available.clear();
+            state.windows.clear();
+            self.panel_contexts.clear();
+            self.trees.clear();
+            return false;
+        };
+        if self.dir.is_none() {
+            self.dir = Some(host.dir().to_path_buf());
+        }
+        if self.config.is_none() {
+            match HostConfig::load(host.dir()) {
+                Ok(config) => self.config = Some(config),
+                Err(error) => self.config_error = error.0,
+            }
+        }
+        let revision = host.revision();
+        if budget.is_none() || self.listed != Some(revision) {
+            self.listed = Some(revision);
+            self.list_plugins(host, &mut state);
+        }
         let session = engine.services().get::<ProjectSession>();
         crate::wasm_widgets::set_asset_root(session.map(|session| session.root().to_path_buf()));
         let selected = session.and_then(ProjectSession::selected);
@@ -2259,6 +2420,14 @@ impl WasmPanels {
             .filter(|_| selected.is_none())
             .and_then(ProjectSession::selected_file)
             .map(|file| file.relative_path.to_string_lossy().replace('\\', "/"));
+        // The Hierarchy shows nothing but the scene: a large one takes
+        // milliseconds to list.
+        let stamp = self.stamp(engine);
+        let same_scene = budget.is_some()
+            && self
+                .hierarchy
+                .as_ref()
+                .is_some_and(|shown| shown.same_scene(&stamp));
         self.round += 1;
         let urgent = std::mem::take(&mut self.urgent);
         let mut renderer = Renderer {
@@ -2269,6 +2438,8 @@ impl WasmPanels {
             start: std::time::Instant::now(),
             budget,
             stale: false,
+            cut_short: false,
+            worked: false,
         };
         let providers: BTreeMap<&str, &PluginStatus> = self
             .plugins
@@ -2324,13 +2495,24 @@ impl WasmPanels {
             };
             let version = provider.state_version;
             let tree = if absent {
-                Ok(Ui::column([]))
+                Ok(Rc::new(Ui::column([])))
             } else {
-                let mut context = engine.observe(tool.context, input).unwrap_or(Value::Null);
-                if tool.role == HIERARCHY_TOOL {
+                let place = (tool.role, tool.panel, subject);
+                let kept = (tool.role == HIERARCHY_TOOL && same_scene)
+                    .then(|| renderer.kept(place, version, &selection, selected))
+                    .flatten();
+                kept.unwrap_or_else(|| {
+                    let mut context = engine.observe(tool.context, input).unwrap_or(Value::Null);
+                    if tool.role != HIERARCHY_TOOL {
+                        return renderer.tree(place, version, context);
+                    }
                     compact_nodes(&mut context);
-                }
-                renderer.tree((tool.role, tool.panel, subject), version, context)
+                    let before = std::mem::take(&mut renderer.stale);
+                    let tree = renderer.tree(place, version, context);
+                    self.hierarchy = (!renderer.stale).then(|| stamp.clone());
+                    renderer.stale |= before;
+                    tree
+                })
             };
             for node in repeats
                 .iter()
@@ -2343,7 +2525,7 @@ impl WasmPanels {
                     .unwrap_or(Value::Null);
                 let mut tree = renderer.tree((tool.role, tool.panel, Some(node)), version, context);
                 if let Ok(tree) = &mut tree {
-                    number_components(tree, node);
+                    number_components(Rc::make_mut(tree), node);
                 }
                 state.repeated.push((
                     tool.role,
@@ -2392,12 +2574,14 @@ impl WasmPanels {
                     .map_err(|error| error.0)
                     .and_then(|value| {
                         serde_json::from_value::<Ui>(value)
+                            .map(Rc::new)
                             .map_err(|error| format!("invalid UI tree: {error}"))
                     }),
             };
             state.panel_trees.insert(id, tree);
         }
         let stale = renderer.stale;
+        self.cut_short = renderer.cut_short;
         // Trees of objects and panels no longer shown.
         let round = self.round;
         self.trees.retain(|_, cached| cached.used == round);
@@ -2590,6 +2774,7 @@ impl WasmPanels {
         let mut ran = false;
         if std::mem::take(&mut self.reload_requested) {
             ran = true;
+            self.asked = None;
             self.status = Some(match engine.invoke("wasm.reload_changed", json!({})) {
                 Ok(result) => {
                     let count = |key: &str| result[key].as_array().map_or(0, Vec::len);
@@ -2614,6 +2799,7 @@ impl WasmPanels {
         let menu_actions = std::mem::take(&mut tools().borrow_mut().menu_actions);
         for (namespace, action, pasted) in menu_actions {
             ran = true;
+            self.asked = None;
             let mut input = json!({ "action": action });
             if let Some(text) = pasted {
                 input["clipboard"] = Value::String(text);
@@ -2642,7 +2828,9 @@ impl WasmPanels {
         }
         for (key, action, value) in events {
             ran = true;
-            self.urgent.insert(key.namespace.clone());
+            if key.namespace != PROJECT_COMMANDS {
+                self.urgent.insert(key.namespace.clone());
+            }
             // Everything one event changes (an edit applied to several
             // selected objects) undoes as one step.
             let single = !self.grouping;
@@ -2651,9 +2839,15 @@ impl WasmPanels {
                     session.begin_edit_group();
                 }
             }
-            if let Err(error) =
-                axiom_wasm::panel_event(engine, &key.namespace, &key.id, &action, value)
-            {
+            // Trees of objects change the selection themselves.
+            let done = if key.namespace == PROJECT_COMMANDS {
+                engine
+                    .invoke(&format!("{PROJECT_COMMANDS}.{action}"), value)
+                    .map(|_| ())
+            } else {
+                axiom_wasm::panel_event(engine, &key.namespace, &key.id, &action, value).map(|_| ())
+            };
+            if let Err(error) = done {
                 self.status = Some(format!("{}: {error}", key.namespace));
             }
             if single {
@@ -3653,7 +3847,7 @@ mod tests {
                 let state = tools();
                 let state = state.borrow();
                 assert_eq!(
-                    serde_json::to_value(state.active[tool.role].tree.as_ref().unwrap()).unwrap(),
+                    serde_json::to_value(state.active[tool.role].tree.as_deref().unwrap()).unwrap(),
                     serde_json::to_value(serde_json::from_value::<Ui>(asked).unwrap()).unwrap(),
                     "{} of object {id}",
                     tool.role
@@ -3668,7 +3862,7 @@ mod tests {
         let shown = || {
             let state = tools();
             let state = state.borrow();
-            serde_json::to_string(state.active[INSPECTOR_TOOL].tree.as_ref().unwrap()).unwrap()
+            serde_json::to_string(state.active[INSPECTOR_TOOL].tree.as_deref().unwrap()).unwrap()
         };
         let before = shown();
         let nothing = Some(std::time::Duration::ZERO);
@@ -3694,6 +3888,84 @@ mod tests {
         assert!(shown().contains("7.25"));
         assert!(!panels.refresh_within(engine, None));
         assert!(!panels.refresh_within(engine, nothing), "all current");
+    }
+
+    /// Frames between changes ask no panel; a selection shows at once and
+    /// does not render the Hierarchy again; edits and the plugins' own
+    /// state follow shortly.
+    #[test]
+    fn panels_are_asked_when_something_changed() {
+        let Some(source) = std::env::var_os("AXIOM_TEST_PLUGINS") else {
+            eprintln!("skipped: AXIOM_TEST_PLUGINS not set");
+            return;
+        };
+        let assets =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/orb-run");
+        let mut app = crate::shell::build_with_wasm_plugins(
+            &assets,
+            Vec::new(),
+            Vec::new(),
+            None,
+            Some(std::path::Path::new(&source)),
+        )
+        .unwrap();
+        let engine = app.engine_mut();
+        let session = engine.services_mut().get_mut::<ProjectSession>().unwrap();
+        session
+            .open(&assets.join("Scenes/orb-run-scripted.ascene"), &assets)
+            .unwrap();
+        let budget = std::time::Duration::from_secs(5);
+        let mut panels = WasmPanels::default();
+        assert_eq!(panels.refresh_frame(engine, budget), None);
+        let round = panels.round;
+        let rendered = |panels: &WasmPanels| {
+            let key = (HIERARCHY_TOOL.to_owned(), "hierarchy".to_owned(), None);
+            panels.trees[&key].rendered
+        };
+        let first = rendered(&panels);
+        // Nothing changed: the frame says when to look again.
+        let wait = panels.refresh_frame(engine, budget).unwrap();
+        assert!(wait <= ASK_INTERVAL);
+        assert_eq!(panels.round, round);
+        // Clicks on rows: one object, then up to another with Shift.
+        let click = |panels: &mut WasmPanels, engine: &mut Engine, command: &str, input| {
+            tool_event(PROJECT_COMMANDS, "", command.into(), input);
+            assert!(panels.apply(engine));
+            panels.refresh_frame(engine, budget);
+        };
+        click(&mut panels, engine, "select", json!({"id": 3}));
+        let shown = || {
+            let state = tools();
+            let state = state.borrow();
+            let tree = object_tree(state.active[HIERARCHY_TOOL].tree.as_deref().unwrap()).unwrap();
+            (tree.selected.clone(), tree.selection.clone())
+        };
+        assert_eq!(shown(), (Some("3".into()), vec!["3".into()]));
+        click(
+            &mut panels,
+            engine,
+            "select_many",
+            json!({"ids": [3, 4, 5]}),
+        );
+        assert_eq!(shown().1, ["3", "4", "5"]);
+        assert_eq!(rendered(&panels), first, "not rendered for a selection");
+        // A renamed object shows after a moment at most.
+        engine
+            .invoke("project_session.rename", json!({"id": 3, "name": "Comet"}))
+            .unwrap();
+        let wait = panels.refresh_frame(engine, budget);
+        assert!(wait.is_some_and(|wait| wait <= TREE_INTERVAL));
+        std::thread::sleep(TREE_INTERVAL);
+        panels.refresh_frame(engine, budget);
+        assert!(rendered(&panels) > first);
+        // Out of time, every refresh still gets something done.
+        for _ in 0..200 {
+            let Some(wait) = panels.refresh_frame(engine, std::time::Duration::ZERO) else {
+                break;
+            };
+            std::thread::sleep(wait);
+        }
+        assert!(panels.asked.as_ref().unwrap().2.is_none(), "all caught up");
     }
 
     /// What a frame of the editor costs beside drawing. Run it in release:
@@ -4575,7 +4847,7 @@ mod tests {
                     .iter()
                     .filter(|(_, tool)| tool.subject == Some(node))
                     .filter(|(_, tool)| {
-                        serde_json::to_string(tool.tree.as_ref().unwrap())
+                        serde_json::to_string(tool.tree.as_deref().unwrap())
                             .unwrap()
                             .contains(&format!("/{node}"))
                     })
@@ -4762,7 +5034,7 @@ mod tests {
                 assert_eq!(active.provider, provider);
                 assert!(active.tree.is_ok(), "{role}: {:?}", active.tree);
             }
-            let Ok(Ui::Column { children }) = &state.active[HIERARCHY_TOOL].tree else {
+            let Ok(Ui::Column { children }) = state.active[HIERARCHY_TOOL].tree.as_deref() else {
                 panic!("hierarchy tree")
             };
             let Ui::Tree(rows) = &children[0] else {
@@ -4852,10 +5124,10 @@ mod tests {
         {
             let state = tools();
             let state = state.borrow();
-            let text =
-                serde_json::to_string(state.active[EXPLORER_TOOL].tree.as_ref().unwrap()).unwrap();
+            let text = serde_json::to_string(state.active[EXPLORER_TOOL].tree.as_deref().unwrap())
+                .unwrap();
             assert!(text.contains(r#""renaming":"New Folder""#), "{text}");
-            assert!(fills(state.active[EXPLORER_TOOL].tree.as_ref().unwrap()));
+            assert!(fills(state.active[EXPLORER_TOOL].tree.as_deref().unwrap()));
         }
         let (action, value) = AssetsAction::Rename {
             id: "New Folder".into(),
@@ -4960,10 +5232,12 @@ mod tests {
             let state = tools();
             let state = state.borrow();
             let inspector =
-                serde_json::to_string(state.active[INSPECTOR_TOOL].tree.as_ref().unwrap()).unwrap();
+                serde_json::to_string(state.active[INSPECTOR_TOOL].tree.as_deref().unwrap())
+                    .unwrap();
             assert!(inspector.contains(COMPONENTS_SLOT));
             for role in [BOX_COLLIDER_TOOL, SCRIPT_TOOL] {
-                let tree = serde_json::to_value(state.active[role].tree.as_ref().unwrap()).unwrap();
+                let tree =
+                    serde_json::to_value(state.active[role].tree.as_deref().unwrap()).unwrap();
                 assert_eq!(tree["type"], "component", "{role}");
             }
         }
@@ -4977,7 +5251,7 @@ mod tests {
         let save = {
             let state = tools();
             let state = state.borrow();
-            let Ok(tree) = &state.active[SCRIPT_TOOL].tree else {
+            let Ok(tree) = state.active[SCRIPT_TOOL].tree.as_deref() else {
                 panic!("script tree")
             };
             let text = serde_json::to_string(tree).unwrap();
@@ -5020,7 +5294,7 @@ mod tests {
             let state = tools();
             let state = state.borrow();
             let text =
-                serde_json::to_string(state.active[CONSOLE_TOOL].tree.as_ref().unwrap()).unwrap();
+                serde_json::to_string(state.active[CONSOLE_TOOL].tree.as_deref().unwrap()).unwrap();
             assert!(text.contains("boom (line 7)"), "{text}");
             assert!(text.contains("Scripts/a.rhai:7"), "{text}");
         }
@@ -5090,7 +5364,7 @@ mod tests {
             let state = tools();
             let state = state.borrow();
             let text =
-                serde_json::to_string(state.panel_trees[&lighting].as_ref().unwrap()).unwrap();
+                serde_json::to_string(state.panel_trees[&lighting].as_deref().unwrap()).unwrap();
             assert!(text.contains("Солнце по умолчанию"), "{text}");
         }
         tools().borrow_mut().events.push((
@@ -5132,10 +5406,10 @@ mod tests {
             let state = state.borrow();
             let active = &state.active[LIGHT_TOOL];
             assert_eq!(active.subject, Some(sun));
-            let text = serde_json::to_string(active.tree.as_ref().unwrap()).unwrap();
+            let text = serde_json::to_string(active.tree.as_deref().unwrap()).unwrap();
             assert!(text.contains(&format!("shadows/{sun}")), "{text}");
             let window =
-                serde_json::to_string(state.panel_trees[&lighting].as_ref().unwrap()).unwrap();
+                serde_json::to_string(state.panel_trees[&lighting].as_deref().unwrap()).unwrap();
             assert!(window.contains(&format!("select/{sun}")), "{window}");
             assert!(!window.contains("Солнце по умолчанию"), "{window}");
         }
@@ -5189,7 +5463,7 @@ mod tests {
             let state = state.borrow();
             let active = &state.active[AUDIO_TOOL];
             assert_eq!(active.subject, Some(car));
-            let text = serde_json::to_string(active.tree.as_ref().unwrap()).unwrap();
+            let text = serde_json::to_string(active.tree.as_deref().unwrap()).unwrap();
             assert!(
                 text.contains("Audio/chime.ogg") && text.contains(&format!("volume/{car}")),
                 "{text}"
@@ -5220,7 +5494,7 @@ mod tests {
             let state = state.borrow();
             assert_eq!(state.providers[CATALOG_TOOL], "object_catalog");
             let text =
-                serde_json::to_string(state.active[CATALOG_TOOL].tree.as_ref().unwrap()).unwrap();
+                serde_json::to_string(state.active[CATALOG_TOOL].tree.as_deref().unwrap()).unwrap();
             assert!(
                 text.contains("particle_system") && text.contains("внутрь"),
                 "{text}"
@@ -5283,8 +5557,8 @@ mod tests {
             let state = tools();
             let state = state.borrow();
             assert_eq!(state.providers[PARTICLES_TOOL], "particles_basic");
-            let text =
-                serde_json::to_string(state.active[PARTICLES_TOOL].tree.as_ref().unwrap()).unwrap();
+            let text = serde_json::to_string(state.active[PARTICLES_TOOL].tree.as_deref().unwrap())
+                .unwrap();
             assert!(text.contains(&format!("preset/{car}")), "{text}");
         }
         tool_event(
@@ -5350,7 +5624,7 @@ mod tests {
             let state = tools();
             let state = state.borrow();
             let text =
-                serde_json::to_string(state.active[PREFAB_TOOL].tree.as_ref().unwrap()).unwrap();
+                serde_json::to_string(state.active[PREFAB_TOOL].tree.as_deref().unwrap()).unwrap();
             assert!(text.contains(&format!("unpack/{car}")), "{text}");
         }
         tool_event(PREFAB_TOOL, "section", format!("unpack/{car}"), Value::Null);
@@ -5379,8 +5653,8 @@ mod tests {
             let state = tools();
             let state = state.borrow();
             assert_eq!(state.providers[RIGIDBODY_TOOL], "rigidbody_basic");
-            let text =
-                serde_json::to_string(state.active[RIGIDBODY_TOOL].tree.as_ref().unwrap()).unwrap();
+            let text = serde_json::to_string(state.active[RIGIDBODY_TOOL].tree.as_deref().unwrap())
+                .unwrap();
             assert!(text.contains(&format!("mass/{car}")), "{text}");
         }
         tool_event(RIGIDBODY_TOOL, "section", format!("mass/{car}"), json!(3.0));
@@ -5442,8 +5716,8 @@ mod tests {
         {
             let state = tools();
             let state = state.borrow();
-            let text =
-                serde_json::to_string(state.panel_trees[&settings_tab].as_ref().unwrap()).unwrap();
+            let text = serde_json::to_string(state.panel_trees[&settings_tab].as_deref().unwrap())
+                .unwrap();
             assert!(text.contains("add_key/2/positive"), "{text}");
         }
         tools()
@@ -5489,8 +5763,8 @@ mod tests {
         {
             let state = tools();
             let state = state.borrow();
-            let text =
-                serde_json::to_string(state.active[INSPECTOR_TOOL].tree.as_ref().unwrap()).unwrap();
+            let text = serde_json::to_string(state.active[INSPECTOR_TOOL].tree.as_deref().unwrap())
+                .unwrap();
             assert!(text.contains("2 объекта"), "{text}");
             assert!(state.active.contains_key(BOX_COLLIDER_TOOL));
             assert!(
@@ -5564,7 +5838,7 @@ mod tests {
             let state = state.borrow();
             assert_eq!(state.providers[ASSET_TOOL], "asset_inspector");
             let text =
-                serde_json::to_string(state.active[ASSET_TOOL].tree.as_ref().unwrap()).unwrap();
+                serde_json::to_string(state.active[ASSET_TOOL].tree.as_deref().unwrap()).unwrap();
             assert!(text.contains("(Material)"), "{text}");
         }
         tool_event(ASSET_TOOL, "section", "metallic".into(), json!(0.75));
@@ -5602,7 +5876,7 @@ mod tests {
             let state = tools();
             let state = state.borrow();
             let text =
-                serde_json::to_string(state.active[ASSET_TOOL].tree.as_ref().unwrap()).unwrap();
+                serde_json::to_string(state.active[ASSET_TOOL].tree.as_deref().unwrap()).unwrap();
             assert!(text.contains(r#""action":"import""#), "{text}");
         }
         tool_event(ASSET_TOOL, "section", "import".into(), Value::Null);
@@ -5972,7 +6246,7 @@ mod tests {
             let state = state.borrow();
             let active = &state.active[role];
             assert_eq!(active.subject, Some(id), "{role}");
-            let text = serde_json::to_string(active.tree.as_ref().unwrap()).unwrap();
+            let text = serde_json::to_string(active.tree.as_deref().unwrap()).unwrap();
             assert!(text.contains(&format!("remove/{id}")), "{role}: {text}");
         }
         tool_event(HALO_TOOL, "section", format!("size/{id}"), json!(3.0));
@@ -6465,7 +6739,7 @@ mod tests {
             let state = state.borrow();
             let active = &state.active[role];
             assert_eq!(active.subject, Some(button), "{role}");
-            let tree = active.tree.as_ref().expect(role);
+            let tree = active.tree.as_deref().expect(role);
             let text = serde_json::to_string(tree).unwrap();
             if role == RECT_TRANSFORM_TOOL {
                 assert!(text.contains("Horizontal Layout Group"), "{text}");
@@ -6680,7 +6954,7 @@ mod tests {
             let state = state.borrow();
             let active = &state.active[role];
             assert_eq!(active.subject, Some(button), "{role}");
-            let text = serde_json::to_string(active.tree.as_ref().expect(role)).unwrap();
+            let text = serde_json::to_string(active.tree.as_deref().expect(role)).unwrap();
             if role == UI_BUTTON_TOOL {
                 assert!(text.contains("on_click:add"), "{text}");
             }

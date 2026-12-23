@@ -27,6 +27,8 @@ use winit::{
 
 mod dialogs;
 mod docking;
+#[cfg(test)]
+mod frame_cost;
 use docking::EditorTab;
 
 const GITHUB: &str = "https://github.com/IceRain3/axiom";
@@ -1178,6 +1180,9 @@ struct NativeUiWindow {
     window: Arc<Window>,
     repaint: Option<Instant>,
     cursor: Option<PhysicalPosition<f64>>,
+    /// When the panels are to be asked again, whatever the frames drawn
+    /// until then want.
+    panels_due: Option<Instant>,
 }
 
 impl NativeUiWindow {
@@ -1262,6 +1267,7 @@ impl NativeUiWindow {
             window,
             repaint: None,
             cursor: None,
+            panels_due: None,
         })
     }
 
@@ -1414,13 +1420,16 @@ impl NativeUiWindow {
         now: Instant,
         proxy: &EventLoopProxy<UiEvent>,
     ) -> Option<Instant> {
-        if self.repaint.is_some_and(|time| time <= now) {
+        let due = [self.repaint, self.panels_due].into_iter().flatten().min();
+        if due.is_some_and(|time| time <= now) {
             self.repaint = None;
+            self.panels_due = None;
             // A user event wakes winit even when a redraw request made just
             // before sleeping would otherwise wait for another OS event.
             let _ = proxy.send_event(UiEvent::Wake(self.window.id()));
+            return None;
         }
-        self.repaint
+        due
     }
 }
 
@@ -1844,12 +1853,15 @@ impl Desktop<'_> {
         // Panels whose content changed get a few milliseconds of the frame;
         // the rest follow in the next ones.
         let budget = Duration::from_millis(3);
-        if self
-            .panels
-            .wasm
-            .refresh_within(self.app.engine(), Some(budget))
-        {
-            self.redraw_authoring();
+        if let Some(wait) = self.panels.wasm.refresh_frame(self.app.engine(), budget) {
+            let when = Instant::now() + wait;
+            for window in self
+                .main_window
+                .iter_mut()
+                .chain(self.tool_windows.values_mut())
+            {
+                window.panels_due = Some(earliest_repaint(window.panels_due, when));
+            }
         }
     }
 

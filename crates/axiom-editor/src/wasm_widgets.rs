@@ -3539,6 +3539,45 @@ fn tree_send(events: &mut Vec<Event>, key: &PanelKey, tree: &str, action: TreeAc
     push(events, key, name, value);
 }
 
+/// A click that changes what is selected. Rows of scene objects
+/// ([`Tree::objects`]) are selected with the project's own commands.
+fn tree_select(events: &mut Vec<Event>, key: &PanelKey, tree: &Tree, action: TreeAction) {
+    if !tree.objects {
+        return tree_send(events, key, &tree.id, action);
+    }
+    let number = |id: &str| id.parse::<u32>().ok();
+    let (command, input) = match &action {
+        TreeAction::Extend { id, range: true } => {
+            // Shift+click: the rows from the primary object to this one.
+            let place = |id: &str| tree.rows.iter().position(|row| row.id == id);
+            let anchor = tree.selected.as_deref().unwrap_or(id);
+            let (Some(from), Some(to)) = (place(anchor).or(place(id)), place(id)) else {
+                return;
+            };
+            let rows = &tree.rows[from.min(to)..=from.max(to)];
+            let mut ids: Vec<u32> = rows.iter().filter_map(|row| number(&row.id)).collect();
+            if from > to {
+                ids.reverse();
+            }
+            ("select_many", serde_json::json!({ "ids": ids }))
+        }
+        TreeAction::Extend { id, range: false } => (
+            "select",
+            serde_json::json!({"id": number(id), "mode": "toggle"}),
+        ),
+        TreeAction::Select(id) => (
+            "select",
+            serde_json::json!({"id": id.as_deref().and_then(number)}),
+        ),
+        _ => return tree_send(events, key, &tree.id, action),
+    };
+    let project = PanelKey {
+        namespace: crate::wasm_panels::PROJECT_COMMANDS.into(),
+        id: String::new(),
+    };
+    push(events, &project, command.into(), input);
+}
+
 fn tree_drop(
     events: &mut Vec<Event>,
     key: &PanelKey,
@@ -3817,6 +3856,10 @@ pub(crate) fn tree(ui: &mut egui::Ui, tree: &Tree, key: &PanelKey, events: &mut 
 /// Height of a tree row (Hierarchy, Project).
 const TREE_ROW_HEIGHT: f32 = 18.0;
 
+fn tree_row_id(ui: &egui::Ui, tree: &Tree, row: &axiom_plugin_sdk::ui::TreeRow) -> egui::Id {
+    ui.id().with(("wasm_tree_row", &tree.id, &row.id))
+}
+
 /// The rows of a tree (see [`tree`]).
 fn tree_rows(
     ui: &mut egui::Ui,
@@ -3833,18 +3876,40 @@ fn tree_rows(
     // Compact rows like Unity's Hierarchy: 18 px, no gap between them.
     let spacing = ui.spacing().item_spacing.y;
     ui.spacing_mut().item_spacing.y = 0.0;
-    for row in tree.rows.iter().take(MAX_ITEMS) {
+    // The whole height at once; only the rows in sight are drawn.
+    let count = tree.rows.len().min(MAX_ITEMS);
+    let width = ui.available_width().max(80.0);
+    let (area, _) = ui.allocate_exact_size(
+        Vec2::new(width, TREE_ROW_HEIGHT * count as f32),
+        Sense::hover(),
+    );
+    let clip = ui.clip_rect();
+    let seen = |y: f32| ((y - area.top()) / TREE_ROW_HEIGHT).clamp(0.0, count as f32);
+    let first = seen(clip.top()).floor() as usize;
+    let last = (seen(clip.bottom()).ceil() as usize).max(first);
+    // A focused row out of sight keeps the focus (Delete, F2): egui takes
+    // it from widgets that are not there.
+    if let Some(focused) = ui.memory(|memory| memory.focused()) {
+        let hidden = tree.rows[..count].iter().enumerate().find(|(index, row)| {
+            !(first..last).contains(index)
+                && tree.selected.as_deref() == Some(row.id.as_str())
+                && tree_row_id(ui, tree, row) == focused
+        });
+        if let Some((index, _)) = hidden {
+            let at = area.min + Vec2::new(0.0, index as f32 * TREE_ROW_HEIGHT);
+            let rect = Rect::from_min_size(at, Vec2::new(width, TREE_ROW_HEIGHT));
+            ui.interact(rect, focused, Sense::click_and_drag());
+        }
+    }
+    for (index, row) in tree.rows[..count].iter().enumerate().take(last).skip(first) {
         let selected =
             tree.selected.as_deref() == Some(row.id.as_str()) || tree.selection.contains(&row.id);
-        let height = TREE_ROW_HEIGHT;
-        let (rect, response) = ui.allocate_exact_size(
-            Vec2::new(ui.available_width().max(80.0), height),
-            Sense::click_and_drag(),
+        let rect = Rect::from_min_size(
+            area.min + Vec2::new(0.0, index as f32 * TREE_ROW_HEIGHT),
+            Vec2::new(width, TREE_ROW_HEIGHT),
         );
-        let row_id = ui.id().with(("wasm_tree_row", &tree.id, &row.id));
-        if !ui.is_rect_visible(rect) {
-            continue;
-        }
+        let row_id = tree_row_id(ui, tree, row);
+        let response = ui.interact(rect, row_id, Sense::click_and_drag());
         let hovered_drop = response
             .dnd_hover_payload::<ItemDrag>()
             .is_some_and(|payload| accept(&payload, key, &tree.id, &tree.accept).is_some());
@@ -3974,7 +4039,7 @@ fn tree_rows(
             } else {
                 TreeAction::Select(Some(row.id.clone()))
             };
-            tree_send(events, key, &tree.id, action);
+            tree_select(events, key, tree, action);
         }
         if response.double_clicked() && row.expandable {
             tree_send(events, key, &tree.id, TreeAction::Toggle(row.id.clone()));
@@ -3996,12 +4061,7 @@ fn tree_rows(
         // tools); right-clicking an unselected row selects it first.
         let hierarchy = key.namespace == crate::wasm_panels::HIERARCHY_TOOL;
         if hierarchy && response.secondary_clicked() && !selected {
-            tree_send(
-                events,
-                key,
-                &tree.id,
-                TreeAction::Select(Some(row.id.clone())),
-            );
+            tree_select(events, key, tree, TreeAction::Select(Some(row.id.clone())));
         }
         if !tree.menu.is_empty() || hierarchy || tree.rename {
             response.context_menu(|ui| {
@@ -4636,6 +4696,97 @@ mod tests {
             icon: String::new(),
             asset: asset.map(str::to_owned),
         }
+    }
+
+    /// Only the rows in sight cost anything, clicks on objects select them
+    /// without the plugin, and a focused row scrolled away keeps the focus.
+    #[test]
+    fn long_trees_draw_the_rows_in_sight() {
+        let rows = (1..=3000)
+            .map(|id| axiom_plugin_sdk::ui::TreeRow::new(id.to_string(), format!("Row {id}"), 0))
+            .collect();
+        let mut tree = Tree {
+            id: "nodes".into(),
+            rows,
+            filter: Some(String::new()),
+            objects: true,
+            ..Default::default()
+        };
+        let key = PanelKey {
+            namespace: "hierarchy_view".into(),
+            id: "hierarchy".into(),
+        };
+        let context = egui::Context::default();
+        let mut time = 0.0;
+        let mut frame = |tree: &Tree, input: Vec<egui::Event>| {
+            time += 0.1;
+            let mut events = Vec::new();
+            let output = context.run(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(300.0, 400.0))),
+                    time: Some(time),
+                    events: input,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default()
+                        .show(ctx, |ui| super::tree(ui, tree, &key, &mut events));
+                },
+            );
+            (output.shapes.len(), events)
+        };
+        let press = |pos: Pos2, pressed: bool, shift: bool| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers {
+                shift,
+                ..Default::default()
+            },
+        };
+        frame(&tree, Vec::new());
+        assert!(frame(&tree, Vec::new()).0 < 200, "3000 rows, 20 in sight");
+        let at = Pos2::new(120.0, 200.0);
+        frame(&tree, vec![egui::Event::PointerMoved(at)]);
+        frame(&tree, vec![press(at, true, false)]);
+        let (_, events) = frame(&tree, vec![press(at, false, false)]);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].0.namespace, "project_session");
+        assert_eq!(events[0].1, "select");
+        let id = events[0].2["id"].as_u64().unwrap();
+        assert!((2..20).contains(&id), "{id}");
+        tree.selected = Some(id.to_string());
+        tree.selection = vec![id.to_string()];
+        // The wheel moves the row out of sight; Delete still finds it.
+        for _ in 0..20 {
+            frame(
+                &tree,
+                vec![egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: Vec2::new(0.0, -200.0),
+                    modifiers: Default::default(),
+                }],
+            );
+        }
+        assert!(context.memory(|memory| memory.focused()).is_some());
+        // Shift+click selects from it to a row far below.
+        let mut select = Vec::new();
+        tree_select(
+            &mut select,
+            &key,
+            &tree,
+            TreeAction::Extend {
+                id: "1000".into(),
+                range: true,
+            },
+        );
+        let ids = select[0].2["ids"].as_array().unwrap();
+        assert_eq!(ids.len() as u64, 1000 - id + 1);
+        assert_eq!(ids.last().unwrap(), 1000);
+        // Other trees still ask their plugin.
+        tree.objects = false;
+        tree_select(&mut select, &key, &tree, TreeAction::Select(None));
+        assert_eq!(select[1].0, key);
     }
 
     #[test]

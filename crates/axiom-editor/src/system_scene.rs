@@ -18,7 +18,7 @@ use glam::{Mat4, Vec2, Vec3};
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 pub const SCENE_ROLE: &str = "scene_view";
 pub const SCENE_REVISION: u32 = 1;
@@ -390,6 +390,10 @@ struct Viewport {
     effect_worlds: BTreeMap<u32, Mat4>,
     effect_restarts: u64,
     effect_clock: Instant,
+    /// The document generation and revision the effects were taken from and
+    /// when their images were last looked for; those in the game.
+    effects_of: Option<((u64, u64), Instant)>,
+    effects_shown: Vec<u32>,
     /// Objects with effect components: world matrix and marker icon.
     effect_markers: Vec<(u32, Mat4, &'static str)>,
     /// The pointer over the Game tab this frame (Event System input).
@@ -510,6 +514,8 @@ impl Viewport {
             effect_worlds: BTreeMap::new(),
             effect_restarts: 0,
             effect_clock: Instant::now(),
+            effects_of: None,
+            effects_shown: Vec::new(),
             effect_markers: Vec::new(),
             game_pointer: Default::default(),
             ui_pointer: None,
@@ -3290,22 +3296,43 @@ impl Viewport {
             .as_secs_f32()
             .min(0.25);
         self.effect_clock = now;
-        if let Err(error) = self.effects.sync(&session.shown_project().effects) {
-            self.error = error.to_string();
-            return false;
+        // Going through every effect of a big scene is for its changes;
+        // image files that were missing are looked for twice a second.
+        let scene = (session.document_generation(), session.revision());
+        let changed = self.effects_of.is_none_or(|(known, _)| known != scene);
+        if changed {
+            if let Err(error) = self.effects.sync(&session.shown_project().effects) {
+                self.error = error.to_string();
+                return false;
+            }
+            let project = session.shown_project();
+            if !project.effects.tilemaps.is_empty() || !project.effects.sorting_groups.is_empty() {
+                self.effects.set_parents(project.parents());
+            }
+            let inactive = project.inactive_objects();
+            self.effects_shown = project
+                .effects
+                .objects()
+                .into_iter()
+                .filter(|id| !inactive.contains(id))
+                .collect();
         }
-        if !session.shown_project().effects.tilemaps.is_empty()
-            || !session.shown_project().effects.sorting_groups.is_empty()
+        if changed
+            || self
+                .effects_of
+                .is_none_or(|(_, at)| now.duration_since(at) > Duration::from_millis(500))
         {
-            self.effects.set_parents(session.shown_project().parents());
-        }
-        for message in self.effect_textures.sync(
-            &mut self.renderer,
-            session.root(),
-            self.effects.components(),
-            axiom_game::particles::images(session.shown_project().particles.components.values()),
-        ) {
-            session.log(LogLevel::Warning, "effects", message, None, None);
+            self.effects_of = Some((scene, now));
+            for message in self.effect_textures.sync(
+                &mut self.renderer,
+                session.root(),
+                self.effects.components(),
+                axiom_game::particles::images(
+                    session.shown_project().particles.components.values(),
+                ),
+            ) {
+                session.log(LogLevel::Warning, "effects", message, None, None);
+            }
         }
         if self.preview.is_some() || self.effects.is_empty() {
             if self.preview.is_none() {
@@ -3330,11 +3357,7 @@ impl Viewport {
         self.effects
             .restart_where(|id| project.effects.trails.contains_key(&id) && !trails.contains(&id));
         self.effect_worlds.clear();
-        let inactive = project.inactive_objects();
-        for id in project.effects.objects() {
-            if inactive.contains(&id) {
-                continue;
-            }
+        for &id in &self.effects_shown {
             if let Some(&matrix) = self.worlds.get(&id) {
                 self.effect_worlds.insert(id, matrix);
             }

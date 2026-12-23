@@ -246,6 +246,27 @@ impl WasmHost {
             .unwrap_or_default()
     }
 
+    /// A number that stays the same while [`Self::status`] and
+    /// [`Self::panels`] do, far cheaper to ask for every frame.
+    pub fn revision(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        if let Ok(slots) = self.0.slots.lock() {
+            for (id, slot) in slots.iter() {
+                let slot = slot.try_lock().ok();
+                (
+                    id,
+                    slot.map(|slot| (slot.faulted.is_some(), slot.reloads, slot.loaded.version)),
+                )
+                    .hash(&mut hasher);
+            }
+        }
+        if let Ok(skipped) = self.0.skipped.lock() {
+            skipped.len().hash(&mut hasher);
+        }
+        hasher.finish()
+    }
+
     /// Current status of every discovered plugin.
     pub fn status(&self) -> Vec<PluginStatus> {
         let mut list: Vec<_> = self

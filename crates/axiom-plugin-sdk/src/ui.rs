@@ -947,6 +947,11 @@ pub struct Tree {
     /// Shown instead of rows when there are none (e.g. «Ничего не найдено»).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub empty: String,
+    /// The rows are scene objects by id: the host shows the project's
+    /// selection and changes it on clicks itself, without `select` and
+    /// `extend` events and without rendering the panel again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub objects: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
