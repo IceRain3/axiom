@@ -1,5 +1,5 @@
 //! What lists, meshes and modules cost a tick. Run by hand with the module
-//! of `cells.module.rs`:
+//! of `cells/lib.rs`:
 //! `AXIOM_MODULE=cells.wasm cargo test --release -p axiom-game --features modules --test module_cost -- --ignored --nocapture`
 #![cfg(feature = "modules")]
 use axiom_game::behaviors::ScriptSource;

@@ -1,4 +1,7 @@
 {
+ "the material {} of a mesh: {}": "материал {} у меша: {}",
+ "the collider of \"{}\" was not built: {}": "коллайдер объекта «{}» не построен: {}",
+ "in the background: {}": "в фоне: {}",
  "+ {}": "+ {t}",
  "2D": "2D-объекты",
  "A Character Controller is already the object's capsule.": "«Контроллер персонажа» уже сам служит объекту капсулой.",
