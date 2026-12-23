@@ -49,6 +49,7 @@ mod host {
         );
         pub fn log(text: *const u8, len: i32);
         pub fn fail(text: *const u8, len: i32);
+        pub fn panic(text: *const u8, len: i32);
         pub fn object_get(id: i64, name: *const u8, len: i32) -> f64;
         pub fn object_set(id: i64, name: *const u8, len: i32, value: f64);
         pub fn object_get_vector(id: i64, name: *const u8, len: i32, to: *mut f32);
@@ -245,6 +246,27 @@ impl Mesh {
             )
         }
     }
+}
+
+/// The engine calls this first: a panic tells its text and its line from
+/// then on.
+#[cfg(target_arch = "wasm32")]
+#[no_mangle]
+pub extern "C" fn axiom_start() {
+    std::panic::set_hook(Box::new(|panic| {
+        let said = panic.payload();
+        let said = said
+            .downcast_ref::<&str>()
+            .copied()
+            .or_else(|| said.downcast_ref::<String>().map(String::as_str))
+            .unwrap_or("without a text");
+        let text = match panic.location() {
+            Some(place) => format!("{said} ({}:{})", place.file(), place.line()),
+            None => said.to_owned(),
+        };
+        // SAFETY: the host reads the text.
+        unsafe { host::panic(text.as_ptr(), text.len() as i32) }
+    }));
 }
 
 /// Write a line to the console.

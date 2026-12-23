@@ -386,3 +386,83 @@ fn long_calls_do_not_hold_up_colliders() {
     }
     assert!(begin.elapsed() < Duration::from_millis(1500));
 }
+
+/// Every function of a module tried once; the errors scripts get.
+fn errors(bytes: Vec<u8>, calls: &[&str]) -> Vec<String> {
+    let calls: String = calls
+        .iter()
+        .map(|call| {
+            format!(
+                "try {{ {call}; ctx.state.said.push(\"fine\"); }} \
+                 catch (error) {{ ctx.state.said.push(error); m.restart(); }}\n"
+            )
+        })
+        .collect();
+    let source = format!(
+        "fn start(ctx) {{ let m = ctx.get_module(\"m.wasm\"); ctx.state.said = []; {calls} }}"
+    );
+    let modules = [ModuleSource {
+        path: "m.wasm".into(),
+        bytes: Arc::new(bytes),
+        settings: ModuleSettings {
+            memory_mb: 4,
+            ..Default::default()
+        },
+    }];
+    let mut game = game_with(
+        &scene(&[(1, "A", None, [0.0; 3])]),
+        vec![],
+        &[script(1, "A", &source)],
+        |setup| setup.set_modules(&modules),
+    );
+    steps(&mut game, 1);
+    let said = state(&game, 1, "said").into_array().unwrap();
+    said.iter().map(ToString::to_string).collect()
+}
+
+#[test]
+fn a_module_that_breaks_down_says_why() {
+    let code = r#"(module
+        (import "axiom_game" "panic" (func $panic (param i32 i32)))
+        (memory (export "memory") 1)
+        (data (i32.const 0) "no start (src/lib.rs:7)")
+        (func (export "axiom_start") (i32.store (i32.const 100) (i32.const 1)))
+        (func (export "bad") (if (i32.load (i32.const 100))
+          (then (call $panic (i32.const 0) (i32.const 23)))) unreachable)
+        (func (export "eat") (if (i32.eq (memory.grow (i32.const 100)) (i32.const -1))
+          (then unreachable)))
+        (func (export "silent") unreachable))"#;
+    let calls = ["m.run(\"bad\")", "m.run(\"eat\")", "m.run(\"silent\")"];
+    let said = errors(wat::parse_str(code).unwrap(), &calls);
+    assert!(
+        said[0].contains("m.wasm: bad panicked: no start (src/lib.rs:7)"),
+        "{said:?}"
+    );
+    assert!(
+        said[1].contains("eat ran out of memory; it may take 4 MB (memory_mb"),
+        "{said:?}"
+    );
+    assert!(said[2].contains("silent broke down"), "{said:?}");
+    assert!(!said[2].contains("memory"), "{said:?}");
+}
+
+/// The same with a module of the SDK, given as `AXIOM_BOOM`.
+#[test]
+#[ignore = "needs a module built with the SDK"]
+fn a_rust_module_that_panics_says_where() {
+    let Some(path) = std::env::var_os("AXIOM_BOOM") else {
+        return;
+    };
+    let calls = [
+        "m.run(\"pick\", [floats(3), 5])",
+        "m.run(\"why\")",
+        "m.run(\"eat\", [16])",
+    ];
+    let said = errors(std::fs::read(path).unwrap(), &calls);
+    for (said, why) in said
+        .iter()
+        .zip(["index is 5 (src/lib.rs:", "panicked: ", "4 MB"])
+    {
+        assert!(said.contains(why), "{said}");
+    }
+}

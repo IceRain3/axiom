@@ -132,6 +132,8 @@ A module sees no files, network or clock. With the `scene` permission it reads a
 
 A module that hangs or breaks down is stopped. The script gets an error, `fast.stopped` becomes `true`, and the game goes on. `fast.restart()` starts it anew with fresh memory.
 
+When a Rust module panics, the error has the text of the panic and the line of the code: `pick panicked: index out of bounds: the len is 3 but the index is 5 (src/lib.rs:5)`. The module has to use `axiom-module-sdk` for it; build modules made before once more. When memory runs out, the error names the limit, `memory_mb`.
+
 ## Other languages
 
-Any language that builds WebAssembly without WASI will do. The engine's functions are imports of `axiom_game`: `list_len`, `list_kind`, `list_read`, `list_write`, `list_resize`, `mesh_set`, `log`, `fail`, `object_get`, `object_set`, `object_get_vector`, `object_set_vector`, `object_set_mesh`, `object_find`. Their parameters are in `crates/axiom-module-sdk/src/lib.rs`.
+Any language that builds WebAssembly without WASI will do. The engine's functions are imports of `axiom_game`: `list_len`, `list_kind`, `list_read`, `list_write`, `list_resize`, `mesh_set`, `log`, `fail`, `panic`, `object_get`, `object_set`, `object_get_vector`, `object_set_vector`, `object_set_mesh`, `object_find`. Their parameters are in `crates/axiom-module-sdk/src/lib.rs`.

@@ -20,8 +20,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 use wasmtime::{
-    Caller, Engine, Extern, ExternType, Instance, Linker, Module, Store, StoreLimits,
-    StoreLimitsBuilder, UpdateDeadline, Val, ValType,
+    Caller, Engine, Extern, ExternType, Instance, Linker, Module, ResourceLimiter, Store,
+    StoreLimits, StoreLimitsBuilder, UpdateDeadline, Val, ValType,
 };
 
 /// Largest module file.
@@ -101,6 +101,36 @@ enum Item {
     Mesh(MeshRef),
 }
 
+/// The limits of an instance, and whether it asked for more memory.
+struct Limits {
+    all: StoreLimits,
+    refused: bool,
+}
+
+impl ResourceLimiter for Limits {
+    fn memory_growing(&mut self, now: usize, wanted: usize, most: Option<usize>) -> Called<bool> {
+        let allowed = self.all.memory_growing(now, wanted, most)?;
+        self.refused |= !allowed;
+        Ok(allowed)
+    }
+
+    fn table_growing(&mut self, now: usize, wanted: usize, most: Option<usize>) -> Called<bool> {
+        self.all.table_growing(now, wanted, most)
+    }
+
+    fn instances(&self) -> usize {
+        self.all.instances()
+    }
+
+    fn memories(&self) -> usize {
+        self.all.memories()
+    }
+
+    fn tables(&self) -> usize {
+        self.all.tables()
+    }
+}
+
 /// What a running instance reaches.
 struct Guest {
     items: Vec<Item>,
@@ -108,7 +138,9 @@ struct Guest {
     written: Vec<bool>,
     /// The game, only during a call of a script.
     scene: Option<Cell>,
-    limits: StoreLimits,
+    limits: Limits,
+    /// What a panic said last, in modules that tell it.
+    panic: Option<String>,
     until: Instant,
     stop: Arc<AtomicBool>,
     log: Vec<String>,
@@ -432,6 +464,17 @@ fn link(linker: &mut Linker<Guest>) -> Called<()> {
             refuse(why)
         },
     )?;
+    // What a panic says, before the module stops.
+    linker.func_wrap(
+        SPACE,
+        "panic",
+        |mut caller: Caller<'_, Guest>, at: i32, len: i32| {
+            let len = len.min(MAX_LOG_LINE as i32);
+            let said = text(&mut caller, at, len)?;
+            caller.data_mut().panic = Some(said);
+            Ok(())
+        },
+    )?;
     // The scene, by the names scripts use: object_get(id, "yaw").
     linker.func_wrap(
         SPACE,
@@ -594,12 +637,16 @@ impl GameModule {
             items: Vec::new(),
             written: Vec::new(),
             scene: None,
-            limits: StoreLimitsBuilder::new()
-                .memory_size(self.settings.memory_mb as usize * 1024 * 1024)
-                .table_elements(100_000)
-                .instances(1)
-                .memories(1)
-                .build(),
+            limits: Limits {
+                all: StoreLimitsBuilder::new()
+                    .memory_size(self.settings.memory_mb as usize * 1024 * 1024)
+                    .table_elements(100_000)
+                    .instances(1)
+                    .memories(1)
+                    .build(),
+                refused: false,
+            },
+            panic: None,
             until,
             stop: stop.unwrap_or_default(),
             log: Vec::new(),
@@ -620,9 +667,12 @@ impl GameModule {
         let instance = linker
             .instantiate(&mut store, &self.module)
             .map_err(failed)?;
-        // Modules of some languages prepare themselves here.
-        if let Ok(prepare) = instance.get_typed_func::<(), ()>(&mut store, "_initialize") {
-            prepare.call(&mut store, ()).map_err(failed)?;
+        // Modules of some languages prepare themselves here; the SDK tells
+        // of panics from then on.
+        for name in ["_initialize", "axiom_start"] {
+            if let Ok(prepare) = instance.get_typed_func::<(), ()>(&mut store, name) {
+                prepare.call(&mut store, ()).map_err(failed)?;
+            }
         }
         Ok(Running { store, instance })
     }
@@ -718,13 +768,15 @@ impl GameModule {
         values: &[Val],
         items: Vec<Item>,
         scene: Option<Cell>,
-        longest: Duration,
+        (longest, memory_mb): (Duration, u32),
     ) -> std::result::Result<Finished, Failure> {
         let guest = running.store.data_mut();
         guest.written = vec![false; items.len()];
         guest.items = items;
         guest.scene = scene;
         guest.until = Instant::now() + longest;
+        guest.panic = None;
+        guest.limits.refused = false;
         running.store.set_epoch_deadline(1);
         let failed = |text: String, broken: bool| Failure { text, broken };
         let Some(function) = running.instance.get_func(&mut running.store, name) else {
@@ -750,7 +802,18 @@ impl GameModule {
                     ),
                     true,
                 ),
-                None => failed(format!("{name} broke down: {}", error.root_cause()), true),
+                None => {
+                    let mut why = match guest.panic.take() {
+                        Some(said) => format!("{name} panicked: {said}"),
+                        None if guest.limits.refused => format!("{name} ran out of memory"),
+                        None => format!("{name} broke down: {}", error.root_cause()),
+                    };
+                    if guest.limits.refused {
+                        why +=
+                            &format!("; it may take {memory_mb} MB (memory_mb in its .wasm.json)");
+                    }
+                    failed(why, true)
+                }
             });
         }
         let value = match results.first() {
@@ -785,7 +848,14 @@ impl GameModule {
             .contains(&Permission::Scene)
             .then(|| cell.clone());
         let longest = self.longest(false);
-        let result = Self::call(instance, name, &values, items, scene, longest);
+        let result = Self::call(
+            instance,
+            name,
+            &values,
+            items,
+            scene,
+            (longest, self.settings.memory_mb),
+        );
         match result {
             Ok(finished) => {
                 self.say(cell, finished.log);
@@ -921,8 +991,15 @@ pub(crate) fn start(
     let job = Job::start_for_game(move || {
         let longest = work.longest(true);
         let mut running = work.begin(Some(stop), Instant::now() + longest)?;
-        let finished = GameModule::call(&mut running, &name, &values, items, None, longest)
-            .map_err(|failure| Error(format!("{}: {}", work.path, failure.text)))?;
+        let finished = GameModule::call(
+            &mut running,
+            &name,
+            &values,
+            items,
+            None,
+            (longest, work.settings.memory_mb),
+        )
+        .map_err(|failure| Error(format!("{}: {}", work.path, failure.text)))?;
         let guest = running.store.data();
         let written = guest.items.iter().zip(&guest.written).enumerate();
         let lists = written
