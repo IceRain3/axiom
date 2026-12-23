@@ -5,7 +5,7 @@ use crate::cloth::{self, ClothSim};
 use crate::effects::WindZoneSettings;
 use crate::physics::{
     ArticulationSettings, ArticulationType, CharacterControllerSettings, ConstantForceSettings,
-    JointSettings, PhysicsComponents, PhysicsKind, WheelSettings,
+    Friction, JointSettings, PhysicsComponents, PhysicsKind, WheelSettings,
 };
 use axiom_core::{Error, Result};
 use axiom_physics::joint3d::{self, DistanceRange, Drive, Joint3d, Motion};
@@ -782,11 +782,13 @@ impl PhysicsRuntime {
                 *grounded.entry(wheel.vehicle_entity).or_default() += 1.0;
             }
         }
+        // What the ground does to the vehicles, from their state now.
+        let mut vehicles: BTreeMap<u32, (Body3d, Vec<Tire>)> = BTreeMap::new();
         for wheel in &mut self.wheels {
             let Some(pose) = worlds(wheel.node) else {
                 continue;
             };
-            let Some(mut vehicle) = body(world, wheel.vehicle_entity) else {
+            let Some(vehicle) = body(world, wheel.vehicle_entity) else {
                 continue;
             };
             let settings = wheel.settings.clone();
@@ -851,16 +853,14 @@ impl PhysicsRuntime {
                 0.0
             };
             // Longitudinal: motor drives, brakes stop (never reverse).
-            let mut longitudinal = wheel.motor_torque / settings.radius;
-            if wheel.brake_torque > 0.0 {
-                let stop = speed_forward.abs() * mass / dt;
-                longitudinal -=
-                    speed_forward.signum() * (wheel.brake_torque / settings.radius).min(stop);
-            }
+            let motor = wheel.motor_torque / settings.radius;
+            let brake = wheel.brake_torque.max(0.0) / settings.radius;
+            let stop = speed_forward.abs() * mass / dt;
+            let wanted = motor - speed_forward.signum() * brake.min(stop);
             let slip = if wheel.motor_torque != 0.0 && speed_forward.abs() < 1.0 {
                 settings.forward.extremum_slip
             } else {
-                (longitudinal / (suspension.max(1.0)))
+                (wanted / (suspension.max(1.0)))
                     .abs()
                     .min(settings.forward.asymptote_slip)
             };
@@ -868,16 +868,42 @@ impl PhysicsRuntime {
                 .forward
                 .at(slip.max(settings.forward.extremum_slip))
                 * suspension;
-            let longitudinal = longitudinal.clamp(-grip_forward, grip_forward);
             // Lateral: stop sliding sideways, within the tire's grip.
             let side_slip = speed_side.abs() / speed_forward.abs().max(1.0);
-            let grip_side = settings.sideways.at(side_slip.max(0.05)) * suspension;
-            let lateral = (-speed_side * mass / dt).clamp(-grip_side, grip_side);
-            let impulse = (normal * suspension + forward * longitudinal + side * lateral) * dt;
-            vehicle.apply_impulse_at(impulse, point.lerp(contact, 0.5));
-            put(world, wheel.vehicle_entity, vehicle)?;
+            let grip_side = settings
+                .sideways
+                .at(side_slip.max(settings.sideways.extremum_slip))
+                * suspension;
+            // A tire gives its most at some slip; less slip, less force.
+            let rolling = velocity.length().max(CREEP);
+            let give = |curve: &Friction, grip: f32| {
+                0.5 * curve.extremum_slip * rolling / (grip * dt).max(1e-6)
+            };
+            let motor = motor.clamp(-grip_forward, grip_forward);
+            let (_, tires) = vehicles
+                .entry(wheel.vehicle_entity)
+                .or_insert_with(|| (vehicle, Vec::new()));
+            tires.push(Tire {
+                point: point.lerp(contact, 0.5),
+                push: (normal * suspension + forward * motor) * dt,
+                forward,
+                brake: [
+                    (-grip_forward - motor).max(-brake) * dt,
+                    (grip_forward - motor).min(brake) * dt,
+                ],
+                side,
+                grip: grip_side * dt,
+                give: [
+                    give(&settings.sideways, grip_side),
+                    give(&settings.forward, grip_forward),
+                ],
+            });
             wheel.angular_speed = speed_forward / settings.radius;
             wheel.spin += wheel.angular_speed * dt;
+        }
+        for (entity, (mut vehicle, tires)) in vehicles {
+            push_vehicle(&mut vehicle, &tires, dt);
+            put(world, entity, vehicle)?;
         }
         Ok(())
     }
@@ -933,6 +959,120 @@ impl PhysicsRuntime {
     pub fn cloths(&self) -> impl Iterator<Item = &ClothSim> {
         self.cloths.iter()
     }
+}
+
+/// A wheel on the ground in one tick (impulses, N·s).
+struct Tire {
+    /// Where the ground pushes the vehicle.
+    point: Vec3,
+    /// By the suspension and the motor.
+    push: Vec3,
+    forward: Vec3,
+    /// Least and most the brake may give along `forward`.
+    brake: [f32; 2],
+    side: Vec3,
+    /// Most the tire may give along `side`, either way.
+    grip: f32,
+    /// How fast the tire still slides while it gives 1 N·s along `side` and
+    /// along `forward`.
+    give: [f32; 2],
+}
+
+/// Slower than this (m/s) a tire does not get any softer: a parked car
+/// slides less than this fast.
+const CREEP: f32 = 0.004;
+
+/// One tick of a vehicle's wheels.
+///
+/// All wheels push from the same state of the body, and what stops them
+/// (tires sideways, brakes along) is found for all of them together, within
+/// the grip of each. Taking
+/// one wheel after the other, each would answer the sway the one before it
+/// made, and a parked car would creep away.
+fn push_vehicle(vehicle: &mut Body3d, tires: &[Tire], dt: f32) {
+    for tire in tires {
+        vehicle.apply_impulse_at(tire.push, tire.point);
+    }
+    // The step after this adds the weight: hold it too, or a car on a slope
+    // would slip down a little every tick.
+    let speed_at = |body: &Body3d, point: Vec3| {
+        let turning = body
+            .angular
+            .map_or(Vec3::ZERO, |angular| Vec3::from_array(angular.velocity));
+        Vec3::from_array(body.velocity) + turning.cross(point - Vec3::from_array(body.position))
+    };
+    let weight = Vec3::Y * axiom_physics::GRAVITY * vehicle.gravity_scale * dt;
+    // (point, direction, least and most impulse, give)
+    let holds: Vec<(Vec3, Vec3, [f32; 2], f32)> = tires
+        .iter()
+        .flat_map(|tire| {
+            [
+                (tire.point, tire.side, [-tire.grip, tire.grip], tire.give[0]),
+                (tire.point, tire.forward, tire.brake, tire.give[1]),
+            ]
+        })
+        .filter(|(_, _, [least, most], _)| most > least)
+        .collect();
+    let slide: Vec<f64> = holds
+        .iter()
+        .map(|(point, along, ..)| f64::from((speed_at(vehicle, *point) + weight).dot(*along)))
+        .collect();
+    // How fast one N·s at a hold makes the body go at every other.
+    let mut still = *vehicle;
+    still.velocity = [0.0; 3];
+    if let Some(angular) = &mut still.angular {
+        angular.velocity = [0.0; 3];
+    }
+    let trial = 0.01 / vehicle.inverse_mass;
+    let answers: Vec<Vec<f64>> = holds
+        .iter()
+        .map(|(point, along, ..)| {
+            let mut pushed = still;
+            pushed.apply_impulse_at(*along * trial, *point);
+            holds
+                .iter()
+                .map(|(at, way, ..)| f64::from(speed_at(&pushed, *at).dot(*way) / trial))
+                .collect()
+        })
+        .collect();
+    let tires: Vec<([f64; 2], f64)> = holds
+        .iter()
+        .map(|(_, _, limits, give)| (limits.map(f64::from), f64::from(*give)))
+        .collect();
+    let impulses = hold_still(&answers, &slide, &tires);
+    for ((point, along, ..), impulse) in holds.iter().zip(impulses) {
+        vehicle.apply_impulse_at(*along * impulse as f32, *point);
+    }
+}
+
+/// Impulses `x` that stop `slide`: `answers`·x + give·x = −`slide`, each
+/// within its limits (`tires`: limits and give). As every tire gives a
+/// little, there is one answer, whatever the order; the passes come to it.
+fn hold_still(answers: &[Vec<f64>], slide: &[f64], tires: &[([f64; 2], f64)]) -> Vec<f64> {
+    const PASSES: usize = 400;
+    let mut found = vec![0.0f64; slide.len()];
+    // The speed left at every hold.
+    let mut left = slide.to_vec();
+    for _ in 0..PASSES {
+        let mut changed = 0.0f64;
+        for (at, &([least, most], give)) in tires.iter().enumerate() {
+            let answer = answers[at][at] + give;
+            if answer.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
+                continue;
+            }
+            let wanted = found[at] - (left[at] + give * found[at]) / answer;
+            let change = wanted.clamp(least, most) - found[at];
+            found[at] += change;
+            for (speed, answer) in left.iter_mut().zip(&answers[at]) {
+                *speed += answer * change;
+            }
+            changed = changed.max((change * answer).abs());
+        }
+        if changed < 1e-7 {
+            break;
+        }
+    }
+    found
 }
 
 /// Add an angular impulse to a body that can turn.
@@ -1192,5 +1332,165 @@ mod tests {
         .err()
         .unwrap();
         assert!(error.0.contains("Rigidbody"), "{}", error.0);
+    }
+
+    /// A car of 400 kg on four wheels, at first turned and lifted with the
+    /// floor; `order` tells which corner each wheel object has.
+    fn car(order: [usize; 4], slope: f32, script: &str) -> Game {
+        let corners = [[-0.8, 0.9], [0.8, 0.9], [-0.8, -0.9], [0.8, -0.9]];
+        let tilt = Quat::from_euler(EulerRot::XYZ, slope.to_radians(), 0.0, 0.0);
+        let turned = |id: u32, at: Vec3| {
+            let mut node = node(id, None, (tilt * at).to_array());
+            node.transform.rotation = [slope.to_radians(), 0.0, 0.0];
+            node
+        };
+        let mut nodes = vec![
+            turned(1, Vec3::new(0.0, -0.5, 0.0)),
+            turned(2, Vec3::new(0.0, 0.65, 0.0)),
+        ];
+        let mut components = PhysicsComponents::default();
+        for (index, corner) in order.into_iter().enumerate() {
+            let id = 3 + index as u32;
+            let [x, z] = corners[corner];
+            nodes.push(node(id, Some(2), [x, -0.1, z]));
+            components.wheels.insert(
+                id,
+                WheelSettings {
+                    radius: 0.32,
+                    mass: 15.0,
+                    suspension_distance: 0.25,
+                    spring: 14_000.0,
+                    damper: 1_600.0,
+                    motor: true,
+                    steer: z > 0.0,
+                    ..Default::default()
+                },
+            );
+        }
+        let scene = Scene::new(Document { version: 1, nodes }).unwrap();
+        let mut floor = spec(1, ColliderShape::Box, [100.0, 0.5, 100.0], false, 1.0);
+        floor.physics.rotate = true;
+        let mut body = spec(2, ColliderShape::Box, [0.7, 0.22, 1.3], true, 400.0);
+        body.physics.rotate = true;
+        body.physics.angular_damping = 0.3;
+        let script = ScriptSource {
+            node: 2,
+            path: "Scripts/car.rhai".into(),
+            source: script.into(),
+            ..Default::default()
+        };
+        Game::with_setup(&scene, &Rules::physics_only(vec![floor, body]), |setup| {
+            setup.enable_body_rotation(1, [0.0; 3])?;
+            setup.enable_body_rotation(2, [0.0; 3])?;
+            setup.set_behaviors(std::slice::from_ref(&script))?;
+            setup.set_physics(&components, &BTreeMap::new(), Vec::new())
+        })
+        .unwrap()
+    }
+
+    fn drive(game: &mut Game, seconds: f32) {
+        for _ in 0..(seconds * 60.0) as usize {
+            game.step(Input::default()).unwrap();
+        }
+    }
+
+    /// Where the car is, and its course (radians, 0: along +Z).
+    fn pose(game: &Game) -> (Vec3, f32) {
+        let world = game.node_world(2).unwrap();
+        let ahead = world.z_axis;
+        (world.w_axis.truncate(), ahead.x.atan2(ahead.z))
+    }
+
+    const ORDERS: [[usize; 4]; 4] = [[0, 1, 2, 3], [1, 0, 3, 2], [2, 3, 0, 1], [3, 1, 0, 2]];
+
+    #[test]
+    fn a_parked_car_stays_where_it_is() {
+        for slope in [0.0, 8.0, -8.0] {
+            for order in ORDERS {
+                let mut game = car(order, slope, "fn update(ctx) { ctx.brake_torque = 600.0; }");
+                drive(&mut game, 2.0);
+                let (start, course) = pose(&game);
+                drive(&mut game, 10.0);
+                let (end, turned) = pose(&game);
+                let slid = end.distance(start);
+                assert!(slid < 0.01, "slope {slope}, {order:?}: slid {slid} m");
+                assert!((turned - course).abs() < 0.001, "slope {slope}: {turned}");
+                let wheels = game.physics().unwrap();
+                assert!((3..7).all(|id| wheels.status(id).unwrap().wheel_grounded));
+            }
+        }
+        // Without brakes it stands on a flat floor and rolls down a slope.
+        let mut game = car(ORDERS[0], 0.0, "fn update(ctx) { }");
+        drive(&mut game, 12.0);
+        let (end, turned) = pose(&game);
+        assert!(
+            Vec3::new(end.x, 0.0, end.z).length() < 0.01 && turned.abs() < 0.001,
+            "{end}"
+        );
+        let mut game = car(ORDERS[0], 8.0, "fn update(ctx) { }");
+        drive(&mut game, 3.0);
+        assert!(pose(&game).0.z > 2.0, "{}", pose(&game).0);
+    }
+
+    #[test]
+    fn a_car_drives_straight_and_turns_where_its_wheels_look() {
+        let mut first = None;
+        for order in ORDERS {
+            let mut game = car(order, 0.0, "fn update(ctx) { ctx.motor_torque = 500.0; }");
+            drive(&mut game, 2.0);
+            let (end, course) = pose(&game);
+            assert!(end.z > 3.0, "{end}");
+            assert!(
+                course.abs() < 0.002 && end.x.abs() < 0.01,
+                "{order:?}: {end} {course}"
+            );
+            let known: Vec3 = *first.get_or_insert(end);
+            assert!(end.distance(known) < 0.01, "{order:?}: {end} {known}");
+        }
+        for angle in [28.0f32, -28.0] {
+            let script = format!(
+                "fn update(ctx) {{ ctx.steer_angle = {angle:?}; ctx.motor_torque = if ctx.time < 0.5 {{ 120.0 }} else {{ 0.0 }}; }}"
+            );
+            let mut game = car(ORDERS[0], 0.0, &script);
+            drive(&mut game, 1.0);
+            let before = game.node_world(4).unwrap().w_axis.truncate();
+            let (_, course) = pose(&game);
+            drive(&mut game, 0.1);
+            // Slow enough not to skid.
+            // To the right (−X when looking along +Z) for a positive angle.
+            assert_eq!(course < -0.05, angle > 0.0, "{course}");
+            assert!(course.abs() > 0.05, "{course}");
+            // A steered wheel rolls where it looks on the screen: across its
+            // axle.
+            let wheel = game.node_world(4).unwrap();
+            let rolled = (wheel.w_axis.truncate() - before).normalize();
+            let looks = wheel.x_axis.truncate().cross(Vec3::Y).normalize();
+            assert!(
+                rolled.dot(looks) > 0.99,
+                "{angle}: rolls {rolled}, looks {looks}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_fast_car_turns_and_stops_on_its_wheels() {
+        let mut game = car(
+            ORDERS[3],
+            0.0,
+            "fn update(ctx) {
+                ctx.motor_torque = if ctx.time < 3.0 { 400.0 } else { 0.0 };
+                ctx.steer_angle = if ctx.time > 2.0 { -8.0 } else { 0.0 };
+                ctx.brake_torque = if ctx.time > 4.0 { 900.0 } else { 0.0 };
+            }",
+        );
+        drive(&mut game, 4.0);
+        let (_, course) = pose(&game);
+        assert!(course > 0.3, "turned left: {course}");
+        drive(&mut game, 6.0);
+        let (stopped, _) = pose(&game);
+        let up = game.node_world(2).unwrap().y_axis.y;
+        assert!(up > 0.999 && stopped.y > 0.5, "{up} {stopped}");
+        drive(&mut game, 2.0);
+        assert!(pose(&game).0.distance(stopped) < 0.01);
     }
 }

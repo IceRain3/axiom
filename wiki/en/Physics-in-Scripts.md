@@ -132,6 +132,6 @@ fn update(ctx) {
 }
 ```
 
-The motor turns the wheels with **Driven** checked, the steering turns those with **Steered** checked.
+The motor turns the wheels with **Driven** checked, the steering turns those with **Steered** checked: more than zero is to the right. The car drives forward along its own +Z axis. The brake holds it on a slope too, as long as the tires grip; without it the car rolls down.
 
 What each collider and joint can do: [[Physics Components|Components-Physics]].
