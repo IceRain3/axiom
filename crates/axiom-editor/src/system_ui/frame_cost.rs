@@ -18,6 +18,8 @@ fn worked(start: Instant) -> f64 {
 }
 
 const ROOMS: u32 = 25;
+/// The second room, an empty object.
+const SCROLLBAR: u32 = 45;
 const IN_ROOM: u32 = 40;
 
 const SCRIPT: &str = "fn update(ctx) { ctx.position.y += 0.001; }";
@@ -73,7 +75,7 @@ fn write_scene(root: &Path) -> PathBuf {
             nodes.push(node);
         }
     }
-    bodies.push(json!({"node": 3, "half_extents": [500, 0.5, 500], "dynamic": false}));
+    bodies.push(json!({"node": 3, "half_extents": [40, 0.5, 40], "dynamic": false}));
     let material = json!({"tint": [1, 1, 1, 1], "pbr": {"metallic": 0, "roughness": 0.8, "emissive": [0, 0, 0]}, "normal_strength": 0, "normal_flip_y": false});
     let sample = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../testdata/orb-run/Scenes/orb-run-scripted.ascene");
@@ -103,6 +105,21 @@ fn write_scene(root: &Path) -> PathBuf {
             .set(id, EffectKind::SpriteRenderer, Some(None))
             .unwrap();
     }
+    // A Scrollbar with a call: its section lists the scene's objects.
+    use axiom_project::UiComponentKind;
+    let call = json!({"on_value_changed": [{"target": 10, "function": "moved"}]});
+    for (kind, settings) in [
+        (UiComponentKind::RectTransform, json!({})),
+        (UiComponentKind::Image, json!({})),
+        (UiComponentKind::Scrollbar, call),
+    ] {
+        project
+            .ui
+            .set(SCROLLBAR, kind, Some(Some(settings)))
+            .unwrap();
+    }
+    // A walker: the Scene view shows the floors it walks on.
+    project.navigation.agents.insert(20, Default::default());
     let path = root.join("Scenes/Rooms.ascene");
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path, serde_json::to_string(&project).unwrap()).unwrap();
@@ -252,6 +269,13 @@ fn whole_frame_cost() {
     }
     eprintln!("the slowest frame after a click: {worst:.2} ms");
     select(&mut editor, json!(null));
+    editor.frame();
+    select(&mut editor, json!(SCROLLBAR));
+    let before = worked(editor.start);
+    editor.frame();
+    let cost = (worked(editor.start) - before) * 1000.0;
+    eprintln!("the frame after a click on a Scrollbar: {cost:.2} ms");
+    select(&mut editor, json!(null));
     let session = editor
         .app
         .engine_mut()
@@ -263,5 +287,7 @@ fn whole_frame_cost() {
     editor.measure("play");
     select(&mut editor, json!(9));
     editor.measure("play, selected");
-    let _ = std::fs::remove_dir_all(&root);
+    if std::env::var_os("AXIOM_KEEP_SCENE").is_none() {
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }
