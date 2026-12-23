@@ -174,6 +174,7 @@ Functions: `ctx.key(name)`, `ctx.key_down(name)`, `ctx.key_up(name)`, `ctx.mouse
 | `ctx.get_module("Modules/a.wasm")` | a fast module: `run`, `start`, `restart`, `stopped`: [[Fast Code|Fast-Code]] |
 | `ctx.in_background(fast, "function", [values], "ready")` | work in the background; work of `start` has `done`, `result`, `error`, `cancel` |
 | `ctx.create_mesh(#{ vertices, indices, … })` | make a mesh: [[Meshes from Code|Meshes-from-Code]] |
+| `ctx.build_nav_mesh()`, `ctx.build_nav_mesh(centre, size)` | build the navigation mesh again in the background; a function to call may come last; the work has `done`: [[Physics in Scripts|Physics-in-Scripts]] |
 | `ctx.load_scene("Scenes/Level2")` | go to another scene of the project |
 | `ctx.save("name", value)`, `ctx.load("name", default)` | write to the disk and read |
 | `ctx.has_save("name")`, `ctx.delete_save("name")`, `ctx.delete_all_saves()` | whether it is there; delete |

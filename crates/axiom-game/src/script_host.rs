@@ -118,6 +118,8 @@ pub(crate) struct Host {
     /// background.
     #[cfg(feature = "modules")]
     pub modules: BTreeMap<String, Arc<crate::modules::GameModule>>,
+    /// Functions to call when floors are baked.
+    pub nav_calls: Vec<(crate::nav_build::NavBuild, usize, String)>,
     #[cfg(feature = "modules")]
     pub jobs: Vec<crate::modules::Waiting>,
 }

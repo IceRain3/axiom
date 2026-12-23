@@ -67,6 +67,9 @@ fn on_dig(ctx, hole) {
         }
     }
     rebuild(ctx);
+    // Navigation agents go around a hole with steep sides.
+    let wide = radius * 2.0 + 2.0;
+    ctx.build_nav_mesh(hole.point, vec3(wide, wide, wide));
 }
 ```
 
@@ -212,6 +215,8 @@ fn start(ctx) {
     ctx.mesh = ctx.create_mesh(mesh);
     ctx.collider_mesh = ctx.mesh;
     ctx.state.rooms = rooms;
+    // So that enemies with a NavMesh Agent walk the rooms.
+    ctx.build_nav_mesh();
 }
 ```
 

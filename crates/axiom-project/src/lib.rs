@@ -602,10 +602,17 @@ impl Project {
                 }
                 if !self.navigation.is_empty() {
                     let bounds = self.mesh_bounds(root)?;
-                    let solids = self.nav_solids_with(
+                    let sources = self.nav_sources(
                         |path| bounds.get(path).copied(),
                         |id| self.terrain_heights(root, id),
                     )?;
+                    let inactive = self.inactive_objects();
+                    let solids: Vec<_> = sources
+                        .iter()
+                        .filter(|(node, _)| !inactive.contains(node))
+                        .map(|(_, solid)| solid.clone())
+                        .collect();
+                    setup.set_nav_sources(sources);
                     setup.set_navigation(self.navigation.clone(), &solids)?;
                 }
                 if !self.events.is_empty() {

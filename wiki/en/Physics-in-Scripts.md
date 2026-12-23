@@ -120,6 +120,35 @@ fn update(ctx) {
 
 `ctx.destination` takes an object's id, a point, or `()` to stop. `ctx.go_to(player)` and `ctx.stop()` do the same.
 
+### When the level changes during the game
+
+The mesh agents walk on does not change by itself. When a script built the level, moved a wall or dug a hole, build it again:
+
+```rust
+fn start(ctx) {
+    ctx.build_nav_mesh("on_ready");                            // all of it
+}
+
+fn on_ready(ctx, done) {
+    ctx.destination = vec3(5, 0, 5);
+}
+
+fn open_gate(ctx, gate) {
+    gate.active = false;
+    ctx.build_nav_mesh(gate.position, vec3(6, 4, 6));          // only around the gate
+}
+```
+
+| Call | What it does |
+| --- | --- |
+| `ctx.build_nav_mesh()` | build the whole mesh again |
+| `ctx.build_nav_mesh(centre, size)` | only inside a box; its height does not matter |
+| `"function"` as the last | call it when the mesh is ready |
+
+The mesh is built in the background, and agents walk on the old one until it is ready. Those on their way find a new one by themselves. The call returns the work: `build.done` becomes `true` when it is over.
+
+It takes colliders that stand still where they are now, meshes from `ctx.collider_mesh` among them: there is no need to wait for `ctx.collider_ready`. The front of triangles is floor, a steep one of either side is a wall. A mesh of a script without a collider does not count. A passage has to be about a third wider than two radii of the agent.
+
 ## A car
 
 A body with a Rigidbody, and inside it four empty objects with a **Wheel Collider**. The script is on the body:

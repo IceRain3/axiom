@@ -384,8 +384,8 @@ fn the_mesh_examples_do_what_they_say() {
         }
         let helper = |code: &str| std::fs::write(root.join("Helper.rhai"), code).unwrap();
         // A ball at `ball` and a helper; the script stands where the scene
-        // begins.
-        let play = |script: &str, ball: [f32; 3]| {
+        // begins. In place of the ball there may be an agent.
+        let play_with = |script: &str, ball: [f32; 3], agent: bool| {
             let node = |id: u32, name: &str, translation: [f32; 3]| Node {
                 id,
                 name: name.into(),
@@ -426,9 +426,17 @@ fn the_mesh_examples_do_what_they_say() {
                     .fields
                     .insert("brick".into(), brick);
             }
+            if agent {
+                project = project.stage_collider(2, None).unwrap();
+                let settings: axiom_game::navigation::NavMeshAgentSettings =
+                    serde_json::from_value(serde_json::json!({"radius": 0.3, "speed": 8.0}))
+                        .unwrap();
+                project.navigation.agents.insert(2, settings);
+            }
             let playable = project.for_play(&root).unwrap();
             playable.project.start_project_game(&root, &input).unwrap()
         };
+        let play = |script: &str, ball: [f32; 3]| play_with(script, ball, false);
         let until = |game: &mut GameRuntime, what: &str, ready: &dyn Fn(&GameRuntime) -> bool| {
             let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
             while !ready(game) {
@@ -453,6 +461,26 @@ fn the_mesh_examples_do_what_they_say() {
         until(&mut game, "the ball in the hole", &|game| {
             place(game, 2).y < -1.0
         });
+
+        // An agent goes around a hole dug in its way, over ground there was
+        // none of when the game began.
+        helper("fn start(ctx) { ctx.after(0.5, \"dig\"); }
+                fn dig(ctx) { ctx.find(\"It\").send(\"on_dig\", #{ point: vec3(16, 0, 16), radius: 5.0, depth: 9.0 }); ctx.after(0.5, \"all\"); }
+                fn all(ctx) { ctx.build_nav_mesh(\"walk\"); }
+                fn walk(ctx, done) { ctx.find(\"Ball\").go_to(vec3(16, 0, 28)); }");
+        let mut game = play_with("Digging.rhai", [16.0, 0.0, 4.0], true);
+        let mut aside = 0.0f32;
+        let mut lowest = 0.0f32;
+        for _ in 0..1200 {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            game.advance(axiom_game::FIXED_DT).unwrap();
+            let at = place(&game, 2);
+            aside = aside.max((at.x - 16.0).abs());
+            lowest = lowest.min(at.y);
+        }
+        let end = place(&game, 2);
+        assert!((end.z - 28.0).abs() < 0.5, "{page}: across: {end}");
+        assert!(aside > 3.0 && lowest > -1.5, "{page}: {aside} {lowest}");
 
         // The road goes through its points, with curbs beside it.
         helper("");
@@ -521,6 +549,32 @@ fn the_mesh_examples_do_what_they_say() {
             }
         }
 
+        // An agent walks from the first room to each of the others.
+        for seed in [7, 8, 9] {
+            let code = std::fs::read_to_string(root.join("Dungeon.rhai")).unwrap();
+            assert!(code.contains("seed: 7"));
+            std::fs::write(
+                root.join("Rooms.rhai"),
+                code.replace("seed: 7", &format!("seed: {seed}")),
+            )
+            .unwrap();
+            helper("fn start(ctx) { ctx.state.room = 0; ctx.after(0.5, \"next\"); }
+                fn place(ctx) { let rooms = ctx.find(\"It\").component(\"Rooms\").rooms; let room = rooms[ctx.state.room]; vec3(room[0] + 0.5, 0, room[1] + 0.5) }
+                fn next(ctx) { let agent = ctx.find(\"Ball\"); agent.position = ctx.invoke(\"place\"); }
+                fn update(ctx) {
+                    if ctx.state.room == 6 { return; }
+                    let agent = ctx.find(\"Ball\");
+                    if !agent.on_navmesh { return; }
+                    let to = ctx.invoke(\"place\");
+                    if distance(vec3(agent.x, 0, agent.z), to) < 0.5 { ctx.state.room += 1; ctx.save(\"rooms\", ctx.state.room); if ctx.state.room < 6 { agent.destination = ctx.invoke(\"place\"); } }
+                }");
+            let mut game = play_with("Rooms.rhai", [0.0, 0.0, -20.0], true);
+            until(&mut game, &format!("the rooms of {seed}"), &|game| {
+                let saves = game.game().take_changed_saves();
+                saves.is_some_and(|saves| saves.get("rooms") == Some(&serde_json::json!(6)))
+            });
+        }
+
         // The ball knocks a hole into the wall, bricks fly out.
         helper("fn on_go(ctx, x) { let ball = ctx.find(\"Ball\"); ball.velocity = vec3(0, 1, 15); }
                 fn start(ctx) { let ball = ctx.find(\"Ball\"); ball.gravity_scale = 0.0; ball.mass = 5.0; ctx.after(1.0, \"on_go\", 1); }");
@@ -578,6 +632,7 @@ fn the_reference_lists_everything_scripts_can_use() {
         "script_fields.rs",
         "script_mesh.rs",
         "script_modules.rs",
+        "nav_build.rs",
     ]
     .map(read);
     for text in &sources {

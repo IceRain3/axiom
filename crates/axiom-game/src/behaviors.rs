@@ -909,6 +909,7 @@ impl Behaviors {
         }
         #[cfg(feature = "modules")]
         crate::script_modules::finish_jobs(&self.cell);
+        crate::nav_build::finish_builds(&self.cell);
         let result = run_phases(&self.engine, &self.cell, calls, running);
         let mut host = lock(&self.cell);
         std::mem::swap(&mut host.stage, stage);
@@ -1456,6 +1457,7 @@ fn bounded(value: &Dynamic, depth: usize, budget: &mut usize) -> std::result::Re
             || value.is::<crate::buffers::Buffer>()
             || value.is::<crate::dynamic_mesh::MeshRef>()
             || module_value(value)
+            || value.is::<crate::nav_build::NavBuild>()
             || value.is::<Quat>(),
     )
 }

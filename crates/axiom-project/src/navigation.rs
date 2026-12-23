@@ -48,6 +48,22 @@ impl Project {
         bounds: impl Fn(&str) -> Option<(Vec3, Vec3)>,
         terrain: impl Fn(u32) -> Option<Vec<f32>>,
     ) -> Result<Vec<NavSolid>> {
+        // Objects out of the game at the start are not part of the floors.
+        let inactive = self.inactive_objects();
+        let all = self.nav_sources(bounds, terrain)?.into_iter();
+        Ok(all
+            .filter(|(node, _)| !inactive.contains(node))
+            .map(|(_, solid)| solid)
+            .collect())
+    }
+
+    /// What agents walk on or around, by object, with those that are out of
+    /// the game now.
+    pub(crate) fn nav_sources(
+        &self,
+        bounds: impl Fn(&str) -> Option<(Vec3, Vec3)>,
+        terrain: impl Fn(u32) -> Option<Vec<f32>>,
+    ) -> Result<Vec<(u32, NavSolid)>> {
         let scene = Scene::new(self.scene.clone())?;
         let parents: BTreeMap<u32, Option<u32>> = self
             .scene
@@ -75,13 +91,8 @@ impl Project {
             .chain(self.navigation.obstacles.keys())
             .copied()
             .collect();
-        // Objects out of the game at the start are not part of the floors.
-        let inactive = self.inactive_objects();
         let mut solids = Vec::new();
         for (node, matrix) in scene.iter() {
-            if inactive.contains(&node.id) {
-                continue;
-            }
             let owner = self.owner_of(node.id);
             if skip.contains(&node.id) || skip.contains(&owner) || under_canvas(node.id) {
                 continue;
@@ -102,7 +113,7 @@ impl Project {
                     let center =
                         matrix.w_axis.truncate() + turn * Vec3::from_array(body.collider.center);
                     let mut half = Vec3::from_array(body.half_extents);
-                    solids.push(match body.shape {
+                    let solid = match body.shape {
                         axiom_physics::ColliderShape::Sphere => NavSolid::Sphere {
                             center,
                             radius: half.x,
@@ -125,7 +136,8 @@ impl Project {
                                 ],
                             }
                         }
-                    });
+                    };
+                    solids.push((node.id, solid));
                 }
                 continue;
             }
@@ -133,21 +145,22 @@ impl Project {
                 if let Some(heights) = terrain(node.id) {
                     let n = settings.resolution as usize;
                     if heights.len() == n * n {
-                        solids.push(NavSolid::Heightfield {
+                        let solid = NavSolid::Heightfield {
                             world: *matrix,
                             size: [settings.size[0], settings.size[2]],
                             n,
                             heights: std::sync::Arc::new(
                                 heights.iter().map(|h| h * settings.size[1]).collect(),
                             ),
-                        });
+                        };
+                        solids.push((node.id, solid));
                         continue;
                     }
                 }
             }
             if let Some((min, max)) = node.asset.as_deref().and_then(&bounds) {
                 if !self.meshes.without_renderer.contains(&node.id) {
-                    solids.push(NavSolid::transformed_box(*matrix, min, max));
+                    solids.push((node.id, NavSolid::transformed_box(*matrix, min, max)));
                 }
             }
         }

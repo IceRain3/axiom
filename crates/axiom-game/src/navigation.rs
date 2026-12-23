@@ -9,6 +9,9 @@
 //! braking, avoid each other and non-carving obstacles, and carry their
 //! objects. Carving obstacles block the floors they cover. All of it is
 //! plain arithmetic on the fixed step, without JSON.
+mod rebuild;
+pub use rebuild::{NavGeometry, NavTriangles, Triangles};
+
 use axiom_core::{Error, Result};
 use glam::{Mat4, Quat, Vec2, Vec3};
 use serde::{Deserialize, Serialize};
@@ -456,6 +459,31 @@ impl NavSolid {
         }
     }
 
+    /// The solid where a movement of its object has brought it.
+    pub fn moved(&self, by: Mat4) -> Self {
+        match self {
+            Self::Box { center, axes } => Self::Box {
+                center: by.transform_point3(*center),
+                axes: axes.map(|axis| by.transform_vector3(axis)),
+            },
+            Self::Sphere { center, radius } => Self::Sphere {
+                center: by.transform_point3(*center),
+                radius: radius * by.x_axis.truncate().length(),
+            },
+            Self::Heightfield {
+                world,
+                size,
+                n,
+                heights,
+            } => Self::Heightfield {
+                world: by * *world,
+                size: *size,
+                n: *n,
+                heights: heights.clone(),
+            },
+        }
+    }
+
     fn valid(&self) -> bool {
         match self {
             Self::Box { center, axes } => {
@@ -658,7 +686,11 @@ pub struct NavMesh {
     heights: Vec<f32>,
     cells: Vec<u32>,
     walkable: Vec<bool>,
+    /// Sides of nodes a wall of triangles stands at (`rebuild::side`);
+    /// empty when there are none.
+    closed: Vec<u8>,
     step: f32,
+    baked_for: Option<BakeSettings>,
 }
 
 const DIRECTIONS: [(i32, i32); 8] = [
@@ -675,93 +707,11 @@ const DIRECTIONS: [(i32, i32); 8] = [
 impl NavMesh {
     /// Bake the floors of `solids` for `settings`.
     pub fn bake(solids: &[NavSolid], settings: BakeSettings) -> Self {
-        let solids: Vec<&NavSolid> = solids.iter().filter(|solid| solid.valid()).collect();
-        if solids.is_empty() {
-            return Self::default();
-        }
-        let (mut min, mut max) = (Vec2::splat(f32::INFINITY), Vec2::splat(f32::NEG_INFINITY));
-        for solid in &solids {
-            let (low, high) = solid.footprint();
-            min = min.min(low);
-            max = max.max(high);
-        }
-        let extent = (max - min).max(Vec2::splat(1e-3));
-        let cell = (settings.radius / 2.0)
-            .max(0.05)
-            .max(extent.max_element() / MAX_GRID as f32);
-        let size = [
-            ((extent.x / cell).ceil() as usize).clamp(1, MAX_GRID),
-            ((extent.y / cell).ceil() as usize).clamp(1, MAX_GRID),
-        ];
-        let count = size[0] * size[1];
-        // Solid spans of every cell column: (bottom, top, top normal y).
-        let mut spans: Vec<Vec<(f32, f32, f32)>> = vec![Vec::new(); count];
-        for solid in &solids {
-            let (low, high) = solid.footprint();
-            let range = |a: f32, b: f32, n: usize| {
-                let first = (((a - 0.0) / cell).floor().max(0.0) as usize).min(n - 1);
-                let last = (((b - 0.0) / cell).ceil().max(0.0) as usize).min(n - 1);
-                (first, last)
-            };
-            let (x0, x1) = range(low.x - min.x, high.x - min.x, size[0]);
-            let (z0, z1) = range(low.y - min.y, high.y - min.y, size[1]);
-            for j in z0..=z1 {
-                for i in x0..=x1 {
-                    let x = min.x + (i as f32 + 0.5) * cell;
-                    let z = min.y + (j as f32 + 0.5) * cell;
-                    if let Some(span) = solid.column(x, z) {
-                        spans[j * size[0] + i].push(span);
-                    }
-                }
-            }
-        }
-        let slope = settings.max_slope.clamp(0.0, 89.0).to_radians().cos() - 1e-4;
-        let mut starts = Vec::with_capacity(count + 1);
-        let mut heights = Vec::new();
-        let mut cells = Vec::new();
-        for (index, column) in spans.iter_mut().enumerate() {
-            starts.push(heights.len() as u32);
-            column.sort_by(|a, b| a.0.total_cmp(&b.0));
-            // Merge overlapping spans; a merged span's top is its highest.
-            let mut merged: Vec<(f32, f32, f32)> = Vec::new();
-            for &(bottom, top, normal) in column.iter() {
-                match merged.last_mut() {
-                    Some(last) if bottom <= last.1 + 0.01 => {
-                        if top > last.1 {
-                            last.1 = top;
-                            last.2 = normal;
-                        }
-                    }
-                    _ => merged.push((bottom, top, normal)),
-                }
-            }
-            let mut floors = Vec::new();
-            for (k, &(_, top, normal)) in merged.iter().enumerate() {
-                let ceiling = merged.get(k + 1).map_or(f32::INFINITY, |next| next.0);
-                if ceiling - top >= settings.height && normal >= slope {
-                    floors.push(top);
-                }
-            }
-            // The highest floors when there are too many.
-            let skip = floors.len().saturating_sub(MAX_LAYERS);
-            for top in &floors[skip..] {
-                heights.push(*top);
-                cells.push(index as u32);
-            }
-        }
-        starts.push(heights.len() as u32);
-        let mut mesh = Self {
-            origin: min,
-            cell,
-            size,
-            starts,
-            walkable: vec![true; heights.len()],
-            heights,
-            cells,
-            step: settings.step_height,
+        let geometry = NavGeometry {
+            solids: solids.to_vec(),
+            ..Default::default()
         };
-        mesh.erode(settings.radius);
-        mesh
+        Self::bake_all(&geometry, settings)
     }
 
     pub fn is_empty(&self) -> bool {
@@ -830,8 +780,22 @@ impl NavMesh {
             return None;
         }
         let height = self.heights[node];
+        // A wall between them; past a corner none may stand on either way.
+        let closed = |node: usize, dx: i32, dz: i32| {
+            let sides = rebuild::side(dx, 0) | rebuild::side(0, dz);
+            self.closed
+                .get(node)
+                .is_some_and(|closed| closed & sides != 0)
+        };
+        if closed(node, dx, dz) {
+            return None;
+        }
         self.nodes_of(ni as usize, nj as usize)
-            .filter(|&other| open(other) && (self.heights[other] - height).abs() <= self.step)
+            .filter(|&other| {
+                open(other)
+                    && (self.heights[other] - height).abs() <= self.step
+                    && !closed(other, -dx, -dz)
+            })
             .min_by(|a, b| {
                 (self.heights[*a] - height)
                     .abs()
@@ -965,15 +929,38 @@ impl NavMesh {
         let delta = Vec2::new(b.x - a.x, b.z - a.z);
         let samples = ((delta.length() / (self.cell * 0.5)).ceil() as usize).max(1);
         let mut height = a.y;
+        let mut last = None;
         for k in 1..=samples {
             let t = k as f32 / samples as f32;
             let point = Vec2::new(a.x, a.z) + delta * t;
             match self.floor_at(point, height, blocked) {
-                Some(node) => height = self.heights[node],
+                Some(node) => {
+                    // With thin walls about, the way between the cells
+                    // counts too.
+                    if let Some(last) = last.filter(|last| !self.closed.is_empty() && *last != node)
+                    {
+                        if !self.beside_each_other(last, node, blocked) {
+                            return false;
+                        }
+                    }
+                    last = Some(node);
+                    height = self.heights[node];
+                }
                 None => return false,
             }
         }
         (height - b.y).abs() <= self.step + 1e-3
+    }
+
+    fn beside_each_other(&self, a: usize, b: usize, blocked: &[bool]) -> bool {
+        let place = |node: usize| {
+            let cell = self.cells[node] as usize;
+            ((cell % self.size[0]) as i32, (cell / self.size[0]) as i32)
+        };
+        let ((ai, aj), (bi, bj)) = (place(a), place(b));
+        let open =
+            |node: usize| self.walkable[node] && !blocked.get(node).copied().unwrap_or(false);
+        self.neighbour(a, bi - ai, bj - aj, &open) == Some(b)
     }
 
     /// Lines along the outer edges of the walkable floors (editor drawing),
@@ -1389,6 +1376,8 @@ struct Link {
 /// Agents, obstacles and links of a running game over its baked floors.
 pub struct NavRuntime {
     mesh: NavMesh,
+    /// The floors of the start, once others took their place.
+    first: Option<NavMesh>,
     radius: f32,
     agents: Vec<Agent>,
     obstacles: Vec<Obstacle>,
@@ -1419,6 +1408,7 @@ impl NavRuntime {
         Self {
             blocked: vec![false; mesh.heights.len()],
             mesh,
+            first: None,
             search: Search::default(),
             next_planned: 0,
             radius: settings.radius,
@@ -1477,8 +1467,62 @@ impl NavRuntime {
         &self.mesh
     }
 
+    /// What floors have to be baked for: the agents there are.
+    pub fn bake_settings(&self) -> BakeSettings {
+        BakeSettings::for_agents(self.agents.iter().map(|agent| &agent.settings))
+    }
+
+    /// Walk on other floors from now on. Agents keep where they go to and
+    /// look for a new way there.
+    pub fn replace_mesh(&mut self, mesh: NavMesh) {
+        let old = std::mem::replace(&mut self.mesh, mesh);
+        self.first.get_or_insert(old);
+        self.settle();
+    }
+
+    /// Everything that knows places of the old floors finds its new ones.
+    fn settle(&mut self) {
+        if let Some(settings) = self.mesh.baked_for {
+            self.radius = settings.radius;
+        }
+        self.blocked = vec![false; self.mesh.heights.len()];
+        for obstacle in &mut self.obstacles {
+            obstacle.carved_at = None;
+        }
+        for link in &mut self.links {
+            link.started = false;
+            link.edge = None;
+        }
+        for agent in &mut self.agents {
+            if !agent.started {
+                continue;
+            }
+            agent.path.clear();
+            agent.corner = 0;
+            agent.crossing = None;
+            agent.held_up = 0.0;
+            agent.repath = agent.destination.is_some();
+            if !agent.on_navmesh {
+                // It had no floor: it looks again, and still wants to go.
+                agent.started = false;
+                continue;
+            }
+            match self.mesh.nearest(agent.position, 2.0, &[]) {
+                Some(node) => agent.position = self.mesh.reachable(node, agent.position),
+                None => {
+                    agent.on_navmesh = false;
+                    agent.velocity = Vec3::ZERO;
+                }
+            }
+        }
+    }
+
     /// Back to the start (game reset): agents start again at their objects.
     pub fn reset(&mut self) {
+        if let Some(first) = self.first.take() {
+            self.mesh = first;
+            self.settle();
+        }
         self.next_planned = 0;
         for agent in &mut self.agents {
             agent.restart();
@@ -1512,6 +1556,10 @@ impl NavRuntime {
         if let Some(agent) = self.agents.iter_mut().find(|agent| agent.node == node) {
             agent.yaw = yaw_of(world);
         }
+    }
+
+    pub fn is_obstacle(&self, node: u32) -> bool {
+        self.obstacles.iter().any(|obstacle| obstacle.node == node)
     }
 
     pub fn is_agent(&self, node: u32) -> bool {
@@ -2029,7 +2077,10 @@ impl NavRuntime {
             }
             if !moved {
                 agent.velocity = Vec3::ZERO;
-                agent.repath = agent.destination.is_some() && agent.since_repath > 0.25;
+            }
+            if held && agent.since_repath > 0.25 {
+                // Carried past a corner it needs another way from there.
+                agent.repath = agent.destination.is_some();
             }
             agent.held_up = if held { agent.held_up + dt } else { 0.0 };
             if agent.held_up > HELD_UP {

@@ -340,6 +340,9 @@ pub(crate) struct Stage {
     pub frame: u64,
     pub cursor: Cursor,
     pub lines: Vec<DebugLine>,
+    /// Floors that no collider makes, by object: meshes and terrains.
+    pub nav_sources: BTreeMap<u32, crate::navigation::NavSolid>,
+    pub nav_build: crate::nav_build::NavBuilds,
     /// Speeds of the moving bodies before the last physics step.
     pub approach: std::collections::HashMap<u32, Vec3>,
     /// Meshes scripts gave to objects, and those they collide with.
@@ -806,6 +809,7 @@ impl Stage {
 
     /// Everything as at the start (the world was rolled back).
     pub fn reset(&mut self) {
+        self.nav_build = Default::default();
         for index in 0..self.objects.len() {
             self.restore(index);
             self.incarnations[index] = self.incarnations[index].wrapping_add(1);

@@ -161,6 +161,7 @@ pub(crate) fn register(engine: &mut Engine, cell: &Cell) {
     hosting(engine, cell);
     random(engine, cell);
     crate::script_mesh::register(engine, cell);
+    crate::nav_build::register(engine, cell);
     #[cfg(feature = "modules")]
     crate::script_modules::register(engine, cell);
 }

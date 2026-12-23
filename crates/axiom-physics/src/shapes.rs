@@ -44,6 +44,12 @@ pub struct TriMesh {
 }
 
 impl TriMesh {
+    /// The corners of every triangle, around the middle of the mesh.
+    pub fn corners(&self) -> impl Iterator<Item = [Vec3; 3]> + '_ {
+        let triangles = self.triangles.iter();
+        triangles.map(|corners| corners.map(|at| self.vertices[at as usize]))
+    }
+
     /// Build a mesh; degenerate triangles are dropped. `one_sided` meshes
     /// (terrains) always push shapes out along their faces' winding normal.
     pub fn new(vertices: Vec<[f32; 3]>, triangles: Vec<[u32; 3]>, one_sided: bool) -> Result<Self> {

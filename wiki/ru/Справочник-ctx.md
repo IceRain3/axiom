@@ -174,6 +174,7 @@
 | `ctx.get_module("Modules/a.wasm")` | быстрый модуль: `run`, `start`, `restart`, `stopped`: [[Быстрый код|Быстрый-код]] |
 | `ctx.in_background(fast, "функция", [значения], "готово")` | работа в фоне; работа из `start` имеет `done`, `result`, `error`, `cancel` |
 | `ctx.create_mesh(#{ vertices, indices, … })` | сделать меш: [[Меши из кода|Меши-из-кода]] |
+| `ctx.build_nav_mesh()`, `ctx.build_nav_mesh(центр, размер)` | перестроить сетку навигации в фоне; последним можно дать функцию, которую вызвать; у работы есть `done`: [[Физика в скриптах|Физика-в-скриптах]] |
 | `ctx.load_scene("Scenes/Level2")` | перейти на другую сцену проекта |
 | `ctx.save("имя", значение)`, `ctx.load("имя", запасное)` | записать на диск и прочитать |
 | `ctx.has_save("имя")`, `ctx.delete_save("имя")`, `ctx.delete_all_saves()` | есть ли; удалить |

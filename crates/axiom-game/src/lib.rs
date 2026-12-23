@@ -23,6 +23,7 @@ pub mod meshes;
 #[cfg(feature = "modules")]
 pub mod modules;
 pub mod native;
+mod nav_build;
 pub mod navigation;
 pub mod particles;
 pub mod physics;
@@ -307,6 +308,7 @@ pub struct GameSetup<'a> {
 /// Object settings installed after the setup.
 #[derive(Default)]
 struct SceneSetup {
+    nav_sources: BTreeMap<u32, navigation::NavSolid>,
     pools: Vec<Pool>,
     inactive: BTreeSet<u32>,
     tags: BTreeMap<u32, String>,
@@ -611,6 +613,12 @@ impl GameSetup<'_> {
         components.validate(|id| self.entities.contains_key(&id))?;
         *self.navigation = Some(navigation::NavRuntime::new(&components, solids));
         Ok(())
+    }
+
+    /// What of the objects without a collider agents walk on or around,
+    /// for floors baked again while the game runs (`ctx.build_nav_mesh`).
+    pub fn set_nav_sources(&mut self, sources: Vec<(u32, navigation::NavSolid)>) {
+        self.scene_setup.nav_sources = sources.into_iter().collect();
     }
 
     /// Install the scene's canvases and layout components.
@@ -1177,6 +1185,7 @@ impl Game {
             dt: FIXED_DT as f32,
             ..Stage::default()
         };
+        stage.nav_sources = scene_setup.nav_sources;
         stage.index_objects();
         stage.set_looks(scene_setup.looks);
         stage.set_texts(scene_setup.texts);
@@ -1993,6 +2002,7 @@ impl Game {
     /// Apply scripts' destinations, then move the agents; bodies of agents
     /// follow them.
     fn step_navigation(&mut self) -> Result<()> {
+        self.stage.step_nav_builds();
         let Some(mut navigation) = self.stage.navigation.take() else {
             return Ok(());
         };
