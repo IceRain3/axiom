@@ -1,6 +1,7 @@
 //! The wiki (`wiki/`, published by .github/workflows/wiki.yml) tells the
 //! truth: every script example runs in the engine, and the reference lists
 //! everything scripts can use.
+use axiom_game::runtime::GameRuntime;
 use axiom_game::{BodySpec, ColliderShape, CollisionFilter};
 use axiom_project::{
     NavComponentKind, PhysicsKind, Project, ProjectSettings, UiComponentKind as Ui,
@@ -337,6 +338,196 @@ fn every_script_example_runs() {
     let _ = std::fs::remove_dir_all(&root);
     assert!(failures.is_empty(), "\n{}", failures.join("\n"));
     assert!(count >= 30, "{count} examples");
+}
+
+/// Terrain that is dug, a road, a dungeon and a wall that breaks do what the
+/// page says, all through the same means of scripts.
+#[test]
+fn the_mesh_examples_do_what_they_say() {
+    use axiom_physics::queries::{raycast, Ray};
+    let pages: BTreeMap<String, String> = pages().into_iter().collect();
+    let input = ProjectSettings::default().compile_input().unwrap();
+    let ray = |game: &GameRuntime, origin: [f32; 3], direction: [f32; 3]| {
+        let ray: Ray = serde_json::from_value(serde_json::json!({
+            "origin": origin, "direction": direction, "distance": 40.0,
+            "filter": {"kind": "static"}
+        }))
+        .unwrap();
+        raycast(game.game().world(), ray).unwrap()
+    };
+    let down = |game: &GameRuntime, x: f32, z: f32| {
+        ray(game, [x, 20.0, z], [0.0, -1.0, 0.0]).map(|hit| hit.position[1] as f32)
+    };
+    for page in ["Примеры-мешей", "Mesh-Examples"] {
+        let root = std::env::temp_dir().join(format!("axiom-meshes-{}-{page}", std::process::id()));
+        prefabs(&root).unwrap();
+        let sources = examples(page, &pages[page]);
+        assert_eq!(sources.len(), 4);
+        for example in &sources {
+            std::fs::write(root.join(&example.path), &example.source).unwrap();
+        }
+        let helper = |code: &str| std::fs::write(root.join("Helper.rhai"), code).unwrap();
+        // A ball at `ball` and a helper; the script stands where the scene
+        // begins.
+        let play = |script: &str, ball: [f32; 3]| {
+            let node = |id: u32, name: &str, translation: [f32; 3]| Node {
+                id,
+                name: name.into(),
+                parent: None,
+                transform: Transform {
+                    translation,
+                    ..Transform::default()
+                },
+                asset: None,
+            };
+            let scene = Scene::new(Document {
+                version: 1,
+                nodes: vec![
+                    node(1, "It", [0.0; 3]),
+                    node(2, "Ball", ball),
+                    node(3, "Helper", [0.0; 3]),
+                ],
+            });
+            let mut project = Project::from_scene(&root, &scene.unwrap(), None, None).unwrap();
+            project.empty_nodes.extend(1..=3);
+            let sphere = BodySpec {
+                node: 2,
+                half_extents: [0.3; 3],
+                shape: ColliderShape::Sphere,
+                collision: CollisionFilter::default(),
+                dynamic: true,
+                physics: Default::default(),
+                collider: Default::default(),
+            };
+            let mut project = project
+                .stage_collider(2, Some(sphere))
+                .and_then(|project| project.stage_script(1, Some(script.into())))
+                .and_then(|project| project.stage_script(3, Some("Helper.rhai".into())))
+                .unwrap();
+            if script == "Wall.rhai" {
+                let brick = "Prefabs/Bullet.aprefab".into();
+                project.scripts.get_mut(&1).unwrap()[0]
+                    .fields
+                    .insert("brick".into(), brick);
+            }
+            let playable = project.for_play(&root).unwrap();
+            playable.project.start_project_game(&root, &input).unwrap()
+        };
+        let until = |game: &mut GameRuntime, what: &str, ready: &dyn Fn(&GameRuntime) -> bool| {
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            while !ready(game) {
+                assert!(std::time::Instant::now() < end, "{page}: {what}");
+                std::thread::sleep(std::time::Duration::from_millis(1));
+                game.advance(axiom_game::FIXED_DT).unwrap();
+            }
+        };
+        let place = |game: &GameRuntime, node: u32| game.game().node_world(node).unwrap().w_axis;
+
+        // The ground is flat, then has a hole the ball falls into.
+        helper("fn on_go(ctx, x) { ctx.find(\"It\").send(\"on_dig\", #{ point: vec3(10, 0, 10), radius: 4.0, depth: 2.0 }); }
+                fn start(ctx) { ctx.after(1.0, \"on_go\", 1); }");
+        let mut game = play("Digging.rhai", [10.2, 0.6, 10.0]);
+        until(&mut game, "the ground", &|game| {
+            down(game, 20.0, 20.0) == Some(0.0)
+        });
+        until(&mut game, "the hole", &|game| {
+            down(game, 10.0, 10.0).is_some_and(|y| (y + 2.0).abs() < 0.01)
+        });
+        assert_eq!(down(&game, 20.0, 20.0), Some(0.0));
+        until(&mut game, "the ball in the hole", &|game| {
+            place(game, 2).y < -1.0
+        });
+
+        // The road goes through its points, with curbs beside it.
+        helper("");
+        let mut game = play("Road.rhai", [0.0, 9.0, 5.0]);
+        until(&mut game, "the road", &|game| {
+            down(game, 0.0, 5.0).is_some()
+        });
+        let near = |found: Option<f32>, y: f32| found.is_some_and(|found| (found - y).abs() < 0.12);
+        assert!(
+            near(down(&game, 0.0, 9.9), 0.0),
+            "{:?}",
+            down(&game, 0.0, 9.9)
+        );
+        assert!(
+            near(down(&game, 6.0, 20.0), 1.0),
+            "{:?}",
+            down(&game, 6.0, 20.0)
+        );
+        assert!(near(down(&game, 16.0, 24.0), 2.0));
+        let middle = down(&game, 0.0, 3.0).unwrap();
+        let side = (10..30).filter_map(|x| down(&game, x as f32 * 0.1, 3.0));
+        let curb = side.fold(f32::MIN, f32::max) - middle;
+        assert!((curb - 0.15).abs() < 0.02, "the curb: {curb}");
+        assert_eq!(down(&game, 10.0, 5.0), None);
+        until(&mut game, "the ball on the road", &|game| {
+            game.game().world().tick() > 120
+        });
+        assert!((place(&game, 2).y - 0.3).abs() < 0.2, "{}", place(&game, 2));
+
+        // Every room of the dungeon is walled and can be walked to.
+        let mut game = play("Dungeon.rhai", [0.0, 9.0, -20.0]);
+        until(&mut game, "the dungeon", &|game| {
+            (0..32).any(|at| down(game, at as f32 + 0.5, 16.5).is_some())
+        });
+        let open: Vec<bool> = (0..32 * 32)
+            .map(|at| {
+                let (x, z) = ((at % 32) as f32 + 0.5, (at / 32) as f32 + 0.5);
+                down(&game, x, z) == Some(0.0)
+            })
+            .collect();
+        let first = open.iter().position(|open| *open).unwrap();
+        let mut seen = std::collections::BTreeSet::from([first]);
+        let mut way = vec![first];
+        while let Some(at) = way.pop() {
+            for next in [at.wrapping_sub(1), at + 1, at.wrapping_sub(32), at + 32] {
+                if open.get(next) == Some(&true) && seen.insert(next) {
+                    way.push(next);
+                }
+            }
+        }
+        let count = open.iter().filter(|open| **open).count();
+        assert!(count > 60, "{count}");
+        assert_eq!(seen.len(), count, "all of it hangs together");
+        for at in &seen {
+            let from = [(at % 32) as f32 + 0.5, 1.0, (at / 32) as f32 + 0.5];
+            for direction in [
+                [1.0, 0.0, 0.0],
+                [-1.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0],
+                [0.0, 0.0, -1.0],
+            ] {
+                assert!(
+                    ray(&game, from, direction).is_some(),
+                    "a wall from {from:?}"
+                );
+            }
+        }
+
+        // The ball knocks a hole into the wall, bricks fly out.
+        helper("fn on_go(ctx, x) { let ball = ctx.find(\"Ball\"); ball.velocity = vec3(0, 2, 12); }
+                fn start(ctx) { let ball = ctx.find(\"Ball\"); ball.gravity_scale = 0.0; ctx.after(1.0, \"on_go\", 1); }");
+        let mut game = play("Wall.rhai", [2.5, 0.4, -4.0]);
+        let through = |game: &GameRuntime, x: f32| ray(game, [x, 1.1, -3.0], [0.0, 0.0, 1.0]);
+        until(&mut game, "the wall", &|game| through(game, 2.4).is_some());
+        let bodies = |game: &GameRuntime| {
+            let bodies = game.game().world().components();
+            let bodies = bodies.column::<axiom_physics::Body3d>(axiom_physics::BODY_COMPONENT);
+            bodies
+                .unwrap()
+                .iter()
+                .filter(|(_, body)| body.inverse_mass > 0.0)
+                .count()
+        };
+        assert_eq!(bodies(&game), 1);
+        until(&mut game, "a hole in the wall", &|game| {
+            through(game, 2.4).is_none()
+        });
+        assert!(through(&game, 4.8).is_some(), "the rest stands");
+        assert!(bodies(&game) > 3, "bricks fell out");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 }
 
 /// Every name a script can use is on the reference page of each language.
