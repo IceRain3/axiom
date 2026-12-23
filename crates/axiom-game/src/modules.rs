@@ -918,7 +918,7 @@ pub(crate) fn start(
         stop: stop.clone(),
     }));
     let (work, name) = (module.clone(), name.to_owned());
-    let job = Job::start(move || {
+    let job = Job::start_for_game(move || {
         let longest = work.longest(true);
         let mut running = work.begin(Some(stop), Instant::now() + longest)?;
         let finished = GameModule::call(&mut running, &name, &values, items, None, longest)

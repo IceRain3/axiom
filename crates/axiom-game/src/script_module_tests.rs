@@ -362,3 +362,27 @@ fn cancelled_work_ends_and_a_reset_forgets_it() {
     until(&mut game, "why");
     assert!(text(&game, 1, "why").contains("was cancelled"));
 }
+
+#[test]
+fn long_calls_do_not_hold_up_colliders() {
+    let settings = ModuleSettings {
+        background_ms: 2000,
+        ..Default::default()
+    };
+    let mut game = play(
+        r#"fn start(ctx) {
+            for at in 0..6 { tools(ctx).start("forever", []); }
+            ctx.collider_mesh = ctx.create_mesh(#{ vertices: [0.0, 0, 0, 0, 0, 1, 1, 0, 0] });
+        }
+        fn update(ctx) { ctx.state.ready = ctx.collider_ready; }"#,
+        settings,
+        "(module (func (export \"forever\") (loop (br 0))))",
+    );
+    let begin = std::time::Instant::now();
+    while text(&game, 1, "ready") != "true" {
+        steps(&mut game, 1);
+        std::thread::sleep(Duration::from_millis(1));
+        assert!(begin.elapsed().as_secs() < 60);
+    }
+    assert!(begin.elapsed() < Duration::from_millis(1500));
+}

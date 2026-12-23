@@ -1,5 +1,8 @@
 //! Work off the game's thread: a few threads shared by all games of the
 //! process. Whoever starts a job asks for its result between two ticks.
+//! The work of games (background calls of modules, as long as they like)
+//! and that of the engine (colliders, materials) have threads of their own:
+//! neither waits for the other.
 use axiom_core::{Error, Result};
 use std::collections::VecDeque;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -17,9 +20,21 @@ fn held<T>(lock: &Mutex<T>) -> MutexGuard<'_, T> {
     lock.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-fn pool() -> &'static Pool {
-    static POOL: OnceLock<&'static Pool> = OnceLock::new();
-    POOL.get_or_init(|| {
+/// Whose work it is.
+#[derive(Clone, Copy)]
+enum Lane {
+    Engine,
+    Game,
+}
+
+fn pool(lane: Lane) -> &'static Pool {
+    static ENGINE: OnceLock<&'static Pool> = OnceLock::new();
+    static GAME: OnceLock<&'static Pool> = OnceLock::new();
+    let (pool, name) = match lane {
+        Lane::Engine => (&ENGINE, "engine"),
+        Lane::Game => (&GAME, "game"),
+    };
+    pool.get_or_init(|| {
         let pool: &'static Pool = Box::leak(Box::new(Pool {
             waiting: Mutex::default(),
             more: Condvar::new(),
@@ -27,7 +42,7 @@ fn pool() -> &'static Pool {
         // One core is left to the game itself.
         let cores = std::thread::available_parallelism().map_or(2, usize::from);
         for at in 0..cores.saturating_sub(1).clamp(1, 4) {
-            let thread = std::thread::Builder::new().name(format!("axiom-job-{at}"));
+            let thread = std::thread::Builder::new().name(format!("axiom-{name}-{at}"));
             let started = thread.spawn(move || loop {
                 let work = {
                     let mut waiting = held(&pool.waiting);
@@ -60,7 +75,17 @@ struct Slot<T> {
 pub struct Job<T>(Arc<Slot<T>>);
 
 impl<T: Send + 'static> Job<T> {
+    /// Work of the engine, short.
     pub fn start(work: impl FnOnce() -> Result<T> + Send + 'static) -> Self {
+        Self::on(Lane::Engine, work)
+    }
+
+    /// Work a game asked for, of any length.
+    pub fn start_for_game(work: impl FnOnce() -> Result<T> + Send + 'static) -> Self {
+        Self::on(Lane::Game, work)
+    }
+
+    fn on(lane: Lane, work: impl FnOnce() -> Result<T> + Send + 'static) -> Self {
         let slot = Arc::new(Slot {
             result: Mutex::new(None),
             done: Condvar::new(),
@@ -78,7 +103,7 @@ impl<T: Send + 'static> Job<T> {
                 slot.done.notify_all();
             }
         };
-        let pool = pool();
+        let pool = pool(lane);
         held(&pool.waiting).push_back(Box::new(run));
         pool.more.notify_one();
         Self(slot)
@@ -116,7 +141,22 @@ mod tests {
         let broken: Job<()> = Job::start(|| panic!("on purpose"));
         let error = broken.wait(Duration::from_secs(20)).unwrap().unwrap_err();
         assert!(error.0.contains("broke down"));
+        // Work of games takes all its threads; the engine's goes on.
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let long: Vec<_> = (0..64)
+            .map(|_| {
+                let stop = stop.clone();
+                Job::start_for_game(move || {
+                    while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                    Ok(())
+                })
+            })
+            .collect();
         let after = Job::start(|| Ok(1));
         assert_eq!(after.wait(Duration::from_secs(20)).unwrap().unwrap(), 1);
+        assert!(long.iter().all(|job| job.take().is_none()));
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
     }
 }
