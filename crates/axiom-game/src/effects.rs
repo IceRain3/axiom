@@ -306,6 +306,18 @@ impl ProjectorSettings {
     }
 }
 
+/// The kinds of flat things sorted together; at the same place the first
+/// ones are drawn first.
+#[cfg(feature = "render")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Flat {
+    Billboard,
+    Shape,
+    Map,
+    Sprite,
+    Group,
+}
+
 /// A project-relative path without parent steps, drive letters or roots.
 pub(crate) fn axiom_assets_path(path: &str) -> Result<()> {
     use std::path::{Component, Path};
@@ -3520,16 +3532,24 @@ impl SceneEffects {
         }
     }
 
-    /// Sorting order of a 2D renderer: the orders of its enclosing Sorting
-    /// Groups (outermost first), then its own.
+    /// What a 2D renderer is sorted by: its enclosing Sorting Groups (the
+    /// outermost first), then itself. Each by its order, then how near it is
+    /// (`nearness`), so that far ones are drawn first, then `kind` and id to
+    /// tell equal ones apart.
     #[cfg(feature = "render")]
-    fn sorting_key(&self, id: u32, own: i32) -> Vec<i32> {
-        let mut chain = Vec::new();
+    fn sorting_key(
+        &self,
+        id: u32,
+        order: i32,
+        kind: Flat,
+        nearness: &mut impl FnMut(u32) -> i64,
+    ) -> Vec<(i32, i64, Flat, u32)> {
+        let mut chain = vec![(order, nearness(id), kind, id)];
         let mut current = Some(id);
         let mut steps = 0;
         while let Some(node) = current {
             if let Some(group) = self.components.sorting_groups.get(&node) {
-                chain.push(group.order_in_layer);
+                chain.push((group.order_in_layer, nearness(node), Flat::Group, node));
                 if group.sort_at_root {
                     break;
                 }
@@ -3541,7 +3561,6 @@ impl SceneEffects {
             current = self.parents.get(&node).copied();
         }
         chain.reverse();
-        chain.push(own);
         chain
     }
 
@@ -4120,167 +4139,185 @@ impl SceneEffects {
             }
         }
         let mut budget = axiom_render::effects::MAX_EFFECT_VERTICES;
-        for (&id, billboard) in &self.components.billboards {
-            let Some(matrix) = world(id) else { continue };
-            if budget < 6 {
-                break;
-            }
-            let (scale, _, origin) = matrix.to_scale_rotation_translation();
-            let (right, up) = match billboard.mode {
-                BillboardMode::Facing => (axes[0], axes[1]),
-                BillboardMode::Upright => (
-                    Vec3::new(axes[0].x, 0.0, axes[0].z)
-                        .try_normalize()
-                        .unwrap_or(Vec3::X),
-                    Vec3::Y,
-                ),
-            };
-            let (width, height) = (
-                billboard.size[0] * scale.x.abs(),
-                billboard.size[1] * scale.y.abs(),
-            );
-            let center = if billboard.bottom_pivot {
-                origin + up * height * 0.5
-            } else {
-                origin
-            };
-            let corner = |dx: f32, dy: f32, uv: [f32; 2]| EffectVertex {
-                position: (center + right * width * 0.5 * dx + up * height * 0.5 * dy).to_array(),
-                shape: sprite::NO_MASK,
-                color: billboard.color,
-                uv,
-            };
-            let [a, b, c, d] = [
-                corner(-1.0, -1.0, [0.0, 1.0]),
-                corner(1.0, -1.0, [1.0, 1.0]),
-                corner(1.0, 1.0, [1.0, 0.0]),
-                corner(-1.0, 1.0, [0.0, 0.0]),
-            ];
-            budget -= 6;
-            frame.sprites.push(SpriteBatch {
-                texture: image(&billboard.texture),
-                blend: blend(billboard.blend),
-                vertices: vec![a, b, c, a, c, d],
-            });
-        }
-        for (&id, shape) in &self.components.sprite_shapes {
-            let (Some(matrix), Some((fill, edge))) = (world(id), self.shapes.get(&id)) else {
-                continue;
-            };
-            let interaction = match shape.mask_interaction {
-                MaskInteraction::None => sprite::NO_MASK,
-                MaskInteraction::VisibleInsideMask => sprite::VISIBLE_INSIDE,
-                MaskInteraction::VisibleOutsideMask => sprite::VISIBLE_OUTSIDE,
-            };
-            let place = |point: glam::Vec2| matrix.transform_point3(point.extend(0.0)).to_array();
-            if shape.fill && !fill.is_empty() && budget >= fill.len() {
-                budget -= fill.len();
-                frame.sprites.push(SpriteBatch {
-                    texture: image(&shape.fill_texture),
-                    blend: EffectBlend::Alpha,
-                    vertices: fill
-                        .iter()
-                        .map(|point| EffectVertex {
-                            position: place(*point),
-                            shape: interaction + sprite::REPEAT,
-                            color: shape.fill_color,
-                            uv: [point.x / shape.tiling, -point.y / shape.tiling],
-                        })
-                        .collect(),
-                });
-            }
-            if shape.edge_width > 0.0 && !edge.is_empty() && budget >= edge.len() {
-                budget -= edge.len();
-                frame.sprites.push(SpriteBatch {
-                    texture: None,
-                    blend: EffectBlend::Alpha,
-                    vertices: edge
-                        .iter()
-                        .map(|point| EffectVertex {
-                            position: place(*point),
-                            shape: interaction,
-                            color: shape.edge_color,
-                            uv: [0.5, 0.5],
-                        })
-                        .collect(),
-                });
-            }
-        }
-        // Tilemaps with a renderer and Sprite Renderers, lower orders (and
-        // Sorting Groups) first; one batch per image.
-        let mut items: Vec<(Vec<i32>, u32, bool)> = self
-            .components
+        // Everything flat in one list, far ones first where the orders are
+        // the same.
+        let back = axes[0].cross(axes[1]);
+        let mut places: BTreeMap<u32, Option<Mat4>> = BTreeMap::new();
+        let mut place = |id: u32| *places.entry(id).or_insert_with(|| world(id));
+        // In millimetres: what is on one plane stays equal.
+        let mut nearness = |id: u32| {
+            place(id).map_or(0, |matrix| {
+                (matrix.w_axis.truncate().dot(back) * 1000.0).round() as i64
+            })
+        };
+        let components = &self.components;
+        let billboards = components.billboards.keys();
+        let shapes = components.sprite_shapes.keys();
+        let maps = components
             .tilemap_renderers
             .iter()
-            .filter(|(id, _)| self.components.tilemaps.contains_key(id))
-            .map(|(&id, renderer)| (self.sorting_key(id, renderer.order_in_layer), id, true))
-            .chain(
-                self.components
-                    .sprite_renderers
-                    .iter()
-                    .map(|(&id, sprite)| (self.sorting_key(id, sprite.order_in_layer), id, false)),
-            )
+            .filter(|(id, _)| components.tilemaps.contains_key(id));
+        let sprites = components.sprite_renderers.iter();
+        let mut items: Vec<_> = billboards
+            .map(|&id| (0, Flat::Billboard, id))
+            .chain(shapes.map(|&id| (0, Flat::Shape, id)))
+            .chain(maps.map(|(&id, map)| (map.order_in_layer, Flat::Map, id)))
+            .chain(sprites.map(|(&id, sprite)| (sprite.order_in_layer, Flat::Sprite, id)))
+            .map(|(order, kind, id)| (self.sorting_key(id, order, kind, &mut nearness), kind, id))
             .collect();
         items.sort();
-        for (_, id, is_map) in items {
-            if !is_map {
-                if budget < 6 {
-                    break;
-                }
-                let Some(matrix) = world(id) else { continue };
-                let sprite = &self.components.sprite_renderers[&id];
-                if let Some(batch) = self.sprite_quad(sprite, matrix, image(&sprite.image)) {
-                    budget -= 6;
-                    frame.sprites.push(batch);
-                }
-                continue;
-            }
-            let map = &self.components.tilemaps[&id];
-            let renderer = self.components.tilemap_renderers[&id];
-            let (grid_object, grid) = self.tilemap_grid(id);
-            let Some(matrix) = world(grid_object.unwrap_or(id)) else {
-                continue;
-            };
-            let interaction = match renderer.mask_interaction {
-                MaskInteraction::None => sprite::NO_MASK,
-                MaskInteraction::VisibleInsideMask => sprite::VISIBLE_INSIDE,
-                MaskInteraction::VisibleOutsideMask => sprite::VISIBLE_OUTSIDE,
-            };
-            for (index, tile) in map.palette.iter().enumerate() {
-                let quads: Vec<[i32; 3]> = map
-                    .tiles
-                    .iter()
-                    .filter(|cell| cell[2] == index as i32)
-                    .copied()
-                    .collect();
-                if quads.is_empty() || budget < quads.len() * 6 {
-                    continue;
-                }
-                budget -= quads.len() * 6;
-                let ([u0, v0], [u1, v1]) = tile.uv();
-                let color = std::array::from_fn(|k| tile.color[k] * map.color[k]);
-                let mut vertices = Vec::with_capacity(quads.len() * 6);
-                for [x, y, _] in quads {
-                    let [a, b, c, d] = tile_corners(&grid, map.anchor, x, y);
-                    let vertex = |point: Vec3, uv: [f32; 2]| EffectVertex {
-                        position: matrix.transform_point3(point).to_array(),
-                        shape: interaction,
-                        color,
+        for (_, kind, id) in items {
+            match kind {
+                Flat::Group => {}
+                Flat::Billboard => {
+                    let billboard = &self.components.billboards[&id];
+                    let Some(matrix) = place(id).filter(|_| budget >= 6) else {
+                        continue;
+                    };
+                    let (scale, _, origin) = matrix.to_scale_rotation_translation();
+                    let (right, up) = match billboard.mode {
+                        BillboardMode::Facing => (axes[0], axes[1]),
+                        BillboardMode::Upright => (
+                            Vec3::new(axes[0].x, 0.0, axes[0].z)
+                                .try_normalize()
+                                .unwrap_or(Vec3::X),
+                            Vec3::Y,
+                        ),
+                    };
+                    let (width, height) = (
+                        billboard.size[0] * scale.x.abs(),
+                        billboard.size[1] * scale.y.abs(),
+                    );
+                    let center = if billboard.bottom_pivot {
+                        origin + up * height * 0.5
+                    } else {
+                        origin
+                    };
+                    let corner = |dx: f32, dy: f32, uv: [f32; 2]| EffectVertex {
+                        position: (center + right * width * 0.5 * dx + up * height * 0.5 * dy)
+                            .to_array(),
+                        shape: sprite::NO_MASK,
+                        color: billboard.color,
                         uv,
                     };
-                    let (a, b, c, d) = (
-                        vertex(a, [u0, v1]),
-                        vertex(b, [u1, v1]),
-                        vertex(c, [u1, v0]),
-                        vertex(d, [u0, v0]),
-                    );
-                    vertices.extend([a, b, c, a, c, d]);
+                    let [a, b, c, d] = [
+                        corner(-1.0, -1.0, [0.0, 1.0]),
+                        corner(1.0, -1.0, [1.0, 1.0]),
+                        corner(1.0, 1.0, [1.0, 0.0]),
+                        corner(-1.0, 1.0, [0.0, 0.0]),
+                    ];
+                    budget -= 6;
+                    frame.sprites.push(SpriteBatch {
+                        texture: image(&billboard.texture),
+                        blend: blend(billboard.blend),
+                        vertices: vec![a, b, c, a, c, d],
+                    });
                 }
-                frame.sprites.push(SpriteBatch {
-                    texture: image(&tile.image),
-                    blend: EffectBlend::Alpha,
-                    vertices,
-                });
+                Flat::Shape => {
+                    let shape = &self.components.sprite_shapes[&id];
+                    let (Some(matrix), Some((fill, edge))) = (place(id), self.shapes.get(&id))
+                    else {
+                        continue;
+                    };
+                    let interaction = match shape.mask_interaction {
+                        MaskInteraction::None => sprite::NO_MASK,
+                        MaskInteraction::VisibleInsideMask => sprite::VISIBLE_INSIDE,
+                        MaskInteraction::VisibleOutsideMask => sprite::VISIBLE_OUTSIDE,
+                    };
+                    let at =
+                        |point: glam::Vec2| matrix.transform_point3(point.extend(0.0)).to_array();
+                    if shape.fill && !fill.is_empty() && budget >= fill.len() {
+                        budget -= fill.len();
+                        frame.sprites.push(SpriteBatch {
+                            texture: image(&shape.fill_texture),
+                            blend: EffectBlend::Alpha,
+                            vertices: fill
+                                .iter()
+                                .map(|point| EffectVertex {
+                                    position: at(*point),
+                                    shape: interaction + sprite::REPEAT,
+                                    color: shape.fill_color,
+                                    uv: [point.x / shape.tiling, -point.y / shape.tiling],
+                                })
+                                .collect(),
+                        });
+                    }
+                    if shape.edge_width > 0.0 && !edge.is_empty() && budget >= edge.len() {
+                        budget -= edge.len();
+                        frame.sprites.push(SpriteBatch {
+                            texture: None,
+                            blend: EffectBlend::Alpha,
+                            vertices: edge
+                                .iter()
+                                .map(|point| EffectVertex {
+                                    position: at(*point),
+                                    shape: interaction,
+                                    color: shape.edge_color,
+                                    uv: [0.5, 0.5],
+                                })
+                                .collect(),
+                        });
+                    }
+                }
+                Flat::Sprite => {
+                    let sprite = &self.components.sprite_renderers[&id];
+                    let Some(matrix) = place(id).filter(|_| budget >= 6) else {
+                        continue;
+                    };
+                    if let Some(batch) = self.sprite_quad(sprite, matrix, image(&sprite.image)) {
+                        budget -= 6;
+                        frame.sprites.push(batch);
+                    }
+                }
+                Flat::Map => {
+                    let map = &self.components.tilemaps[&id];
+                    let renderer = self.components.tilemap_renderers[&id];
+                    let (grid_object, grid) = self.tilemap_grid(id);
+                    let Some(matrix) = place(grid_object.unwrap_or(id)) else {
+                        continue;
+                    };
+                    let interaction = match renderer.mask_interaction {
+                        MaskInteraction::None => sprite::NO_MASK,
+                        MaskInteraction::VisibleInsideMask => sprite::VISIBLE_INSIDE,
+                        MaskInteraction::VisibleOutsideMask => sprite::VISIBLE_OUTSIDE,
+                    };
+                    for (index, tile) in map.palette.iter().enumerate() {
+                        let quads: Vec<[i32; 3]> = map
+                            .tiles
+                            .iter()
+                            .filter(|cell| cell[2] == index as i32)
+                            .copied()
+                            .collect();
+                        if quads.is_empty() || budget < quads.len() * 6 {
+                            continue;
+                        }
+                        budget -= quads.len() * 6;
+                        let ([u0, v0], [u1, v1]) = tile.uv();
+                        let color = std::array::from_fn(|k| tile.color[k] * map.color[k]);
+                        let mut vertices = Vec::with_capacity(quads.len() * 6);
+                        for [x, y, _] in quads {
+                            let [a, b, c, d] = tile_corners(&grid, map.anchor, x, y);
+                            let vertex = |point: Vec3, uv: [f32; 2]| EffectVertex {
+                                position: matrix.transform_point3(point).to_array(),
+                                shape: interaction,
+                                color,
+                                uv,
+                            };
+                            let (a, b, c, d) = (
+                                vertex(a, [u0, v1]),
+                                vertex(b, [u1, v1]),
+                                vertex(c, [u1, v0]),
+                                vertex(d, [u0, v0]),
+                            );
+                            vertices.extend([a, b, c, a, c, d]);
+                        }
+                        frame.sprites.push(SpriteBatch {
+                            texture: image(&tile.image),
+                            blend: EffectBlend::Alpha,
+                            vertices,
+                        });
+                    }
+                }
             }
         }
     }
@@ -5082,5 +5119,66 @@ mod tests {
         };
         let center = hexes.cell_center([1, 1, 0]);
         assert_eq!(hexes.cell_of(center), [1, 1, 0]);
+    }
+
+    #[cfg(feature = "render")]
+    #[test]
+    fn flat_things_are_drawn_by_group_order_and_distance_whatever_they_are() {
+        let mut components = EffectComponents::default();
+        // The red part of each one's colour tells which it is.
+        let color = |id: u32| [id as f32 / 100.0, 1.0, 1.0, 1.0];
+        let mut add = |id: u32, kind: EffectKind, mut settings: serde_json::Value| {
+            let key = match kind {
+                EffectKind::SpriteShape => "fill_color",
+                _ => "color",
+            };
+            if !matches!(kind, EffectKind::TilemapRenderer | EffectKind::SortingGroup) {
+                settings[key] = json!(color(id));
+            }
+            components.set(id, kind, Some(Some(settings))).unwrap();
+        };
+        let shape = json!({"edge_width": 0.0});
+        add(1, EffectKind::SpriteRenderer, json!({}));
+        add(2, EffectKind::Billboard, json!({}));
+        add(3, EffectKind::SpriteShape, shape.clone());
+        add(
+            4,
+            EffectKind::Tilemap,
+            json!({"palette": [{"image": "", "color": [1.0, 1.0, 1.0, 1.0]}], "tiles": [[0, 0, 0]]}),
+        );
+        add(4, EffectKind::TilemapRenderer, json!({}));
+        add(5, EffectKind::SpriteRenderer, json!({"order_in_layer": -1}));
+        add(6, EffectKind::SortingGroup, json!({"order_in_layer": 0}));
+        add(7, EffectKind::SpriteRenderer, json!({}));
+        add(8, EffectKind::SpriteShape, shape);
+        let mut effects = SceneEffects::default();
+        effects.sync(&components).unwrap();
+        effects.set_parents(BTreeMap::from([(7, 6), (8, 6)]));
+        // Where each is along the way the camera looks (−Z).
+        let drawn = |effects: &SceneEffects, z: [f32; 8], eye: f32| {
+            let mut frame = axiom_render::effects::EffectFrame::default();
+            effects.fill(
+                &mut frame,
+                Vec3::new(0.0, 0.0, eye),
+                Vec3::new(0.0, 0.0, eye - eye.signum()),
+                |id| Some(Mat4::from_translation(Vec3::Z * *z.get(id as usize - 1)?)),
+                |_| None,
+            );
+            let ids = frame.sprites.iter();
+            ids.map(|batch| (batch.vertices[0].color[0] * 100.0).round() as u32)
+                .collect::<Vec<_>>()
+        };
+        let mut z = [0.0, 1.0, 2.0, 3.0, 9.0, 1.5, 8.0, -8.0];
+        // 5 has the lowest order; the group goes as one, by its own place.
+        assert_eq!(drawn(&effects, z, 20.0), [5, 1, 2, 8, 7, 3, 4]);
+        // From behind the other way round.
+        assert_eq!(drawn(&effects, z, -20.0), [5, 4, 3, 7, 8, 2, 1]);
+        z[0] = 5.0;
+        assert_eq!(drawn(&effects, z, 20.0), [5, 2, 8, 7, 3, 4, 1]);
+        // On one plane: always the same order, wherever the camera is.
+        z = [0.0; 8];
+        let flat = drawn(&effects, z, 20.0);
+        assert_eq!(flat, drawn(&effects, z, 33.3));
+        assert_eq!(flat, [5, 2, 3, 4, 1, 8, 7]);
     }
 }
