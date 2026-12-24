@@ -14,8 +14,16 @@ const TOOLS: &str = r#"(module
   (import "axiom_game" "log" (func $log (param i32 i32)))
   (import "axiom_game" "mesh_set"
     (func $mesh (param i32 i32 i32 i32 i32 i32 i32 i32)))
+  (import "axiom_game" "mesh_parts" (func $parts (param i32 i32 i32 i32 i32)))
   (memory (export "memory") 2)
   (data (i32.const 8) "hello")
+  ;; Two parts: a triangle of Red and none of the object's own.
+  (data (i32.const 200) "\00\00\00\00\03\00\00\00\08\00\00\00\03\00\00\00\00\00\00\00\00\00\00\00")
+  (data (i32.const 240) "Red.amat")
+  (func (export "parts") (param $mesh i32) (param $count i32) (param $size i32)
+    (call $parts (local.get $mesh) (i32.const 200) (local.get $count) (i32.const 240) (local.get $size))
+    (call $mesh (local.get $mesh) (i32.const 64) (i32.const 3)
+      (i32.const 0) (i32.const 0) (i32.const 0) (i32.const 128) (i32.const 3)))
   (data (i32.const 64) "\00\00\00\00\00\00\00\00\00\00\00\00\00\00\80\3f\00\00\00\00\00\00\00\00\00\00\00\00\00\00\80\3f\00\00\00\00")
   (data (i32.const 128) "\00\00\00\00\01\00\00\00\02\00\00\00")
   (global $calls (mut i32) (i32.const 0))
@@ -465,4 +473,44 @@ fn a_rust_module_that_panics_says_where() {
     {
         assert!(said.contains(why), "{said}");
     }
+}
+
+#[test]
+fn a_module_gives_the_parts_of_a_mesh_their_materials() {
+    let mut game = tools(
+        r#"fn start(ctx) {
+            let m = tools(ctx);
+            let mesh = ctx.create_mesh(#{});
+            m.run("parts", [mesh, 2, 8]);
+            ctx.mesh = mesh;
+            ctx.state.why = "";
+            for wrong in [[mesh, 99, 8], [mesh, 1, 3], [mesh, -1, 8]] {
+                try { m.run("parts", wrong); } catch (error) { ctx.state.why += error + "; "; }
+            }
+            // What a module set aside does not reach another mesh.
+            let plain = ctx.create_mesh(#{});
+            m.run("triangle", [plain]);
+            let door = ctx.find("Door");
+            door.mesh = plain;
+        }"#,
+    );
+    steps(&mut game, 1);
+    let parts = |node: u32| {
+        let mut all = game.render_objects();
+        let object = all.find(|object| object.node == node).unwrap();
+        object.mesh.unwrap().data().unwrap().parts.clone()
+    };
+    let found = parts(1);
+    assert_eq!(found.len(), 2);
+    assert_eq!(
+        (found[0].count, found[0].material.as_str()),
+        (3, "Red.amat")
+    );
+    assert_eq!((found[1].start, found[1].material.as_str()), (3, ""));
+    assert_eq!(parts(2).len(), 1);
+    let why = text(&game, 1, "why");
+    assert!(
+        why.contains("at most 32 parts") && why.contains("no text"),
+        "{why}"
+    );
 }

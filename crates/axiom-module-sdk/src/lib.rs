@@ -47,6 +47,7 @@ mod host {
             indices: *const i32,
             index_count: i32,
         );
+        pub fn mesh_parts(mesh: i32, parts: *const i32, count: i32, names: *const u8, size: i32);
         pub fn log(text: *const u8, len: i32);
         pub fn fail(text: *const u8, len: i32);
         pub fn panic(text: *const u8, len: i32);
@@ -95,6 +96,7 @@ mod host {
         list_write(i32, i32, i32, *const u8);
         list_resize(i32, i32);
         mesh_set(i32, *const f32, i32, *const f32, *const f32, *const u8, *const i32, i32);
+        mesh_parts(i32, *const i32, i32, *const u8, i32);
         log(*const u8, i32);
         fail(*const u8, i32);
         object_get(i64, *const u8, i32) -> f64;
@@ -229,9 +231,57 @@ pub struct MeshData {
     pub colors: Vec<[u8; 4]>,
     /// Three a triangle, counter-clockwise seen from outside.
     pub indices: Vec<i32>,
+    /// Which triangles have which material, as `parts` of
+    /// `ctx.create_mesh`. Without any, all have the object's own.
+    pub parts: Vec<Part>,
+}
+
+/// Triangles of a mesh with a material of their own.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Part {
+    /// The first of its `indices` and how many there are.
+    pub start: usize,
+    pub count: usize,
+    /// `"Materials/Water.amat"`; empty: the material of the object.
+    pub material: String,
 }
 
 impl MeshData {
+    /// The triangles added from now on have this material:
+    ///
+    /// ```
+    /// # let mut data = axiom_module_sdk::MeshData::default();
+    /// # let side = [[0.0; 3]; 4];
+    /// data.part("Materials/Ground.amat");
+    /// data.face(side, [0.0, 1.0, 0.0], [255; 4]);
+    /// data.part("Materials/Water.amat");
+    /// data.face(side, [0.0, 1.0, 0.0], [255; 4]);
+    /// ```
+    pub fn part(&mut self, material: &str) {
+        self.end_part();
+        if self.parts.is_empty() && !self.indices.is_empty() {
+            // What was there before has the object's own.
+            self.parts.push(Part {
+                count: self.indices.len(),
+                ..Part::default()
+            });
+        }
+        self.parts.push(Part {
+            start: self.indices.len(),
+            count: 0,
+            material: material.to_owned(),
+        });
+    }
+
+    /// The last part goes up to the triangles there are now.
+    fn end_part(&mut self) {
+        if let Some(last) = self.parts.last_mut() {
+            if last.count == 0 {
+                last.count = self.indices.len() - last.start;
+            }
+        }
+    }
+
     /// Add a flat four-cornered face, its corners counter-clockwise seen
     /// from outside.
     pub fn face(&mut self, corners: [[f32; 3]; 4], normal: [f32; 3], color: [u8; 4]) {
@@ -260,6 +310,30 @@ impl Mesh {
     /// Replace all of the mesh.
     pub fn set(self, data: &MeshData) {
         let count = data.vertices.len();
+        if !data.parts.is_empty() {
+            let (mut numbers, mut names) = (Vec::new(), String::new());
+            for (at, part) in data.parts.iter().enumerate() {
+                // The last one of `part` is still open.
+                let open = at + 1 == data.parts.len() && part.count == 0;
+                let count = if open {
+                    data.indices.len().saturating_sub(part.start)
+                } else {
+                    part.count
+                };
+                numbers.extend([part.start, count, part.material.len()].map(|n| n as i32));
+                names.push_str(&part.material);
+            }
+            // SAFETY: three numbers a part, and the names one after another.
+            unsafe {
+                host::mesh_parts(
+                    self.0,
+                    numbers.as_ptr(),
+                    data.parts.len() as i32,
+                    names.as_ptr(),
+                    names.len() as i32,
+                )
+            }
+        }
         // SAFETY: every list has as many entries as told, or is null.
         unsafe {
             host::mesh_set(
@@ -481,6 +555,26 @@ impl Scene<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parts_go_up_to_the_next_one() {
+        let mut data = MeshData::default();
+        let side = [[0.0; 3]; 4];
+        data.face(side, [0.0, 1.0, 0.0], [255; 4]);
+        data.part("Water");
+        data.face(side, [0.0, 1.0, 0.0], [255; 4]);
+        data.face(side, [0.0, 1.0, 0.0], [255; 4]);
+        data.part("Ice");
+        let part = |start, count, material: &str| Part {
+            start,
+            count,
+            material: material.into(),
+        };
+        assert_eq!(
+            data.parts,
+            [part(0, 6, ""), part(6, 12, "Water"), part(18, 0, "Ice")]
+        );
+    }
 
     #[test]
     fn faces_make_two_triangles_each() {

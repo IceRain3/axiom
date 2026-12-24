@@ -8,7 +8,7 @@
 //! meshes arrive as i32 handles, valid until the function returns, for the
 //! imports of `axiom_game` (see [`link`]).
 use crate::buffers::{Buffer, Kind, Memory, Values};
-use crate::dynamic_mesh::{Colors, MeshData, MeshRef, MeshSource};
+use crate::dynamic_mesh::{Colors, MeshData, MeshPart, MeshRef, MeshSource};
 use crate::growth::Wanted;
 use crate::jobs::Job;
 use crate::script_host::{lock, Cell};
@@ -137,6 +137,8 @@ struct Guest {
     items: Vec<Item>,
     /// Lists the call wrote into, by handle.
     written: Vec<bool>,
+    /// The parts of the mesh that is set next, by its handle.
+    parts: Option<(i32, Vec<MeshPart>)>,
     /// The game, only during a call of a script.
     scene: Option<Cell>,
     limits: Limits,
@@ -438,6 +440,39 @@ fn link(linker: &mut Linker<Guest>) -> Called<()> {
     )?;
     linker.func_wrap(
         SPACE,
+        "mesh_parts",
+        |mut caller: Caller<'_, Guest>, of: i32, parts: i32, count: i32, names: i32, size: i32| {
+            let most = crate::dynamic_mesh::MAX_PARTS as i32;
+            if !(0..=most).contains(&count) {
+                return refuse(format!("a mesh has at most {most} parts, not {count}"));
+            }
+            let numbers = memory(&mut caller, parts, count * 3, 4)?;
+            let numbers = self::numbers(numbers, i32::from_le_bytes);
+            let names = memory(&mut caller, names, size, 1)?;
+            let names = String::from_utf8_lossy(names).into_owned();
+            let mut rest = names.as_str();
+            let mut parts = Vec::with_capacity(numbers.len() / 3);
+            for (at, part) in numbers.as_chunks::<3>().0.iter().enumerate() {
+                let sizes = part.map(usize::try_from);
+                let [Ok(start), Ok(count), Ok(name)] = sizes else {
+                    return refuse(format!("part {at} has a number below 0"));
+                };
+                let Some((name, after)) = rest.split_at_checked(name) else {
+                    return refuse(format!("part {at} has a name that is no text"));
+                };
+                rest = after;
+                parts.push(MeshPart {
+                    start,
+                    count,
+                    material: name.to_owned(),
+                });
+            }
+            caller.data_mut().parts = Some((of, parts));
+            Ok(())
+        },
+    )?;
+    linker.func_wrap(
+        SPACE,
         "mesh_set",
         |mut caller: Caller<'_, Guest>,
          of: i32,
@@ -451,6 +486,9 @@ fn link(linker: &mut Linker<Guest>) -> Called<()> {
             let Item::Mesh(mesh) = item(&caller, of)? else {
                 return refuse(format!("{of} is a list, not a mesh"));
             };
+            let parts = caller.data_mut().parts.take();
+            let parts = parts.filter(|(mesh, _)| *mesh == of);
+            let parts = parts.map(|(_, parts)| parts).unwrap_or_default();
             let mut floats = |at: i32, each: i32| -> Called<Vec<f32>> {
                 let count = vertex_count.saturating_mul(each);
                 Ok(numbers(
@@ -475,7 +513,7 @@ fn link(linker: &mut Linker<Guest>) -> Called<()> {
                 uvs: uvs.as_deref(),
                 colors: colors.as_deref().map(Colors::Bytes),
                 indices: &indices,
-                parts: Vec::new(),
+                parts,
             };
             told(MeshData::new(&source).and_then(|data| mesh.set(data)))
         },
@@ -829,6 +867,7 @@ impl GameModule {
         let guest = Guest {
             items: Vec::new(),
             written: Vec::new(),
+            parts: None,
             scene: None,
             limits: Limits {
                 all: StoreLimitsBuilder::new()
