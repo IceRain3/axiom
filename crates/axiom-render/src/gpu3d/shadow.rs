@@ -1,7 +1,7 @@
 //! Depth-only passes of the sun's shadow maps, one for each slice of the
 //! view (see [`crate::shadows`]), with caster instances of their own.
 use super::{GpuMesh, Instance3d, MeshPool, DEPTH_FORMAT};
-use crate::scene3d::{NO_SHADOWS, NO_SHADOW_CAST, UNLIT};
+use crate::scene3d::{opacity, NO_SHADOWS, NO_SHADOW_CAST, UNLIT};
 use crate::shadows::{Cascade, SHADOW_CASCADES, SHADOW_RESOLUTION};
 use crate::visibility::Frustum;
 use glam::Mat4;
@@ -27,7 +27,11 @@ pub(super) struct ShadowMap {
 
 fn casts(instance: &Instance3d) -> bool {
     let flag = instance.color[3].round();
-    flag != UNLIT && flag != NO_SHADOW_CAST && flag != NO_SHADOWS
+    // What is more air than thing throws no shadow.
+    opacity(instance.color[3]) >= 0.5
+        && flag != UNLIT
+        && flag != NO_SHADOW_CAST
+        && flag != NO_SHADOWS
 }
 
 fn maps(device: &wgpu::Device, resolution: u32) -> wgpu::Texture {
@@ -172,7 +176,11 @@ impl ShadowMap {
             let volume = Frustum::new(matrix);
             slice.draws.clear();
             for &(id, instances) in batches {
-                let bounds = meshes.get(id).expect("validated mesh handle").bounds;
+                let mesh = meshes.get(id).expect("validated mesh handle");
+                if !mesh.settings.blend.is_opaque() {
+                    continue;
+                }
+                let bounds = mesh.bounds;
                 let first = self.casters.len() as u32;
                 self.casters
                     .extend(instances.iter().copied().filter(|instance| {

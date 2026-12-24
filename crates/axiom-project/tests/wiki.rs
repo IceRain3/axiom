@@ -294,6 +294,27 @@ fn driver(source: &str) -> String {
     format!("fn update(ctx) {{ if ctx.time > 0.5 && ctx.time < 0.53 {{ {calls} }} ctx }}\n")
 }
 
+/// The shaders on the pages compile with what the engine gives them.
+#[test]
+fn every_shader_example_compiles() {
+    let wiki = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../wiki");
+    let mut found = 0;
+    for language in ["ru", "en"] {
+        for entry in std::fs::read_dir(wiki.join(language)).unwrap() {
+            let path = entry.unwrap().path();
+            let text = std::fs::read_to_string(&path).unwrap();
+            for part in text.split("```wgsl\n").skip(1) {
+                let source = part.split("```").next().unwrap();
+                if let Err(error) = axiom_render::shader::CustomShader::new(source) {
+                    panic!("{}: {error}", path.display());
+                }
+                found += 1;
+            }
+        }
+    }
+    assert!(found >= 2);
+}
+
 #[test]
 fn every_script_example_runs() {
     let root = std::env::temp_dir().join(format!("axiom-wiki-{}", std::process::id()));

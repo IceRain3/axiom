@@ -123,6 +123,8 @@ impl Primitive {
                 normal_map: None,
                 skin: None,
                 sides: Default::default(),
+                blend: Default::default(),
+                values: Default::default(),
             },
         };
         asset.validate()?;

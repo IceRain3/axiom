@@ -24,7 +24,7 @@ use crate::scene3d::{Camera3d, Frame3d, Instance3d};
 use crate::shader::{CustomShader, BUILTIN};
 use crate::shadows::{ShadowSettings, SHADOW_CASCADES};
 use crate::visibility::{Bounds, Frustum};
-use axiom_assets::{Asset, MaterialSettings, Sides, Texture};
+use axiom_assets::{Asset, Blend, MaterialSettings, Sides, Texture};
 use axiom_core::{Error, Result};
 use axiom_runtime::MAX_ENTITIES;
 use bytemuck::{Pod, Zeroable};
@@ -115,8 +115,9 @@ impl From<LocalLight> for LightUniform {
 struct MaterialUniform {
     parameters: [f32; 4],
     emissive: [f32; 4],
-    /// 1 when both sides show.
+    /// 1 when both sides show, 1 when it is transparent, the tint's alpha.
     sides: [f32; 4],
+    values: [f32; 4],
 }
 
 impl From<MaterialSettings> for MaterialUniform {
@@ -129,7 +130,13 @@ impl From<MaterialSettings> for MaterialUniform {
                 0.0,
                 if settings.normal_flip_y { -1.0 } else { 1.0 },
             ],
-            sides: [f32::from(u8::from(settings.sides == Sides::Both)); 4],
+            sides: [
+                f32::from(u8::from(settings.sides == Sides::Both)),
+                f32::from(u8::from(settings.blend == Blend::Alpha)),
+                settings.tint[3],
+                0.0,
+            ],
+            values: settings.values,
         };
         if let Some(pbr) = settings.pbr {
             uniform.parameters[..3].copy_from_slice(&[1.0, pbr.metallic, pbr.roughness]);
@@ -468,8 +475,9 @@ fn mesh_layouts() -> [wgpu::VertexBufferLayout<'static>; 2] {
     const VERTEX: [wgpu::VertexAttribute; 4] = wgpu::vertex_attr_array![
         0 => Float32x3, 1 => Float32x3, 7 => Float32x2, 8 => Unorm8x4
     ];
-    const INSTANCE: [wgpu::VertexAttribute; 5] = wgpu::vertex_attr_array![
-        2 => Float32x4, 3 => Float32x4, 4 => Float32x4, 5 => Float32x4, 6 => Float32x4
+    const INSTANCE: [wgpu::VertexAttribute; 6] = wgpu::vertex_attr_array![
+        2 => Float32x4, 3 => Float32x4, 4 => Float32x4, 5 => Float32x4, 6 => Float32x4,
+        9 => Float32x4
     ];
     [
         wgpu::VertexBufferLayout {
@@ -496,6 +504,9 @@ struct MeshPipelines {
     /// Without culling, for materials that show both sides.
     direct_both: wgpu::RenderPipeline,
     hdr_both: wgpu::RenderPipeline,
+    /// What lets through what is behind it: front faces, then back faces,
+    /// each direct and HDR.
+    blended: [[wgpu::RenderPipeline; 2]; 2],
 }
 
 impl MeshPipelines {
@@ -506,8 +517,12 @@ impl MeshPipelines {
         format: wgpu::TextureFormat,
         [direct, hdr]: [&str; 2],
     ) -> Self {
-        let build =
-            |format, entry, cull| mesh_pipeline(device, layout, shader, format, entry, cull);
+        let build = |format, entry, cull| {
+            mesh_pipeline(device, layout, shader, format, entry, cull, Blend::Opaque)
+        };
+        let blend = |format, entry, cull| {
+            mesh_pipeline(device, layout, shader, format, entry, cull, Blend::Alpha)
+        };
         Self {
             direct: build(format, direct, Some(wgpu::Face::Back)),
             hdr: build(HDR_FORMAT, hdr, Some(wgpu::Face::Back)),
@@ -515,6 +530,12 @@ impl MeshPipelines {
             hdr_mirrored: build(HDR_FORMAT, hdr, Some(wgpu::Face::Front)),
             direct_both: build(format, direct, None),
             hdr_both: build(HDR_FORMAT, hdr, None),
+            blended: [wgpu::Face::Back, wgpu::Face::Front].map(|cull| {
+                [
+                    blend(format, direct, Some(cull)),
+                    blend(HDR_FORMAT, hdr, Some(cull)),
+                ]
+            }),
         }
     }
 
@@ -535,6 +556,12 @@ impl MeshPipelines {
     }
 }
 
+/// Whether an instance is drawn over what is behind it.
+fn is_blended(instance: &Instance3d, material: &MaterialSettings) -> bool {
+    let alpha = instance.color[3];
+    material.blend == Blend::Alpha || alpha.round() - alpha > 1e-3
+}
+
 /// Whether an instance's model matrix mirrors (negative determinant).
 fn mirrored(instance: &Instance3d) -> bool {
     let [a, b, c, _] = instance.model;
@@ -544,6 +571,7 @@ fn mirrored(instance: &Instance3d) -> bool {
     x.cross(y).dot(z) < 0.0
 }
 
+#[allow(clippy::too_many_arguments)]
 fn mesh_pipeline(
     device: &wgpu::Device,
     layout: &wgpu::PipelineLayout,
@@ -551,6 +579,7 @@ fn mesh_pipeline(
     format: wgpu::TextureFormat,
     entry_point: &str,
     cull: Option<wgpu::Face>,
+    blend: Blend,
 ) -> wgpu::RenderPipeline {
     let layouts = mesh_layouts();
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -568,7 +597,8 @@ fn mesh_pipeline(
         },
         depth_stencil: Some(wgpu::DepthStencilState {
             format: DEPTH_FORMAT,
-            depth_write_enabled: true,
+            // Transparent ones hide nothing.
+            depth_write_enabled: blend == Blend::Opaque,
             depth_compare: wgpu::CompareFunction::Less,
             stencil: Default::default(),
             bias: Default::default(),
@@ -580,7 +610,7 @@ fn mesh_pipeline(
             compilation_options: Default::default(),
             targets: &[Some(wgpu::ColorTargetState {
                 format,
-                blend: None,
+                blend: (blend == Blend::Alpha).then_some(wgpu::BlendState::ALPHA_BLENDING),
                 write_mask: wgpu::ColorWrites::ALL,
             })],
         }),
@@ -677,6 +707,9 @@ pub struct Renderer3d {
     camera: wgpu::Buffer,
     camera_group: wgpu::BindGroup,
     visible: Vec<Instance3d>,
+    /// Instances that let something through: how far, mesh, instance.
+    see_through: Vec<(f32, u32, Instance3d)>,
+    time: f32,
     /// (mesh, first instance, end, mirrored)
     draws: Vec<(u32, u32, u32, bool)>,
     culling: bool,
@@ -923,6 +956,8 @@ impl Renderer3d {
             camera,
             camera_group,
             visible: Vec::new(),
+            see_through: Vec::new(),
+            time: 0.0,
             draws: Vec::new(),
             culling: true,
             lighting: Lighting::default(),
@@ -1029,6 +1064,11 @@ impl Renderer3d {
     /// Built-in pipelines remain resident, so reset does not compile shaders.
     pub fn reset_custom_shader(&mut self) {
         self.custom_pipelines = None;
+    }
+
+    /// Seconds of the game, for custom shaders (`game_time()`).
+    pub fn set_time(&mut self, seconds: f32) {
+        self.time = if seconds.is_finite() { seconds } else { 0.0 };
     }
 
     pub fn set_normal_mapping(&mut self, enabled: bool) {
@@ -1529,12 +1569,33 @@ impl Renderer3d {
         // Mirrored instances are drawn separately, culling the other face.
         // With culling off and nothing mirrored, the batches are uploaded
         // as they are.
+        self.see_through.clear();
+        let eye = Vec3::from_array(camera.eye);
+        let forward = Vec3::from_array(camera.target) - eye;
+        for &(id, instances) in batches {
+            let mesh = self.meshes.get(id).expect("validated mesh handle");
+            let middle = mesh.bounds.center;
+            for instance in instances {
+                if !is_blended(instance, &mesh.settings) {
+                    continue;
+                }
+                let model = Mat4::from_cols_array_2d(&instance.model);
+                if !self.culling || frustum.visible(model, mesh.bounds) {
+                    let far = (model.transform_point3(middle) - eye).dot(forward);
+                    self.see_through.push((far, id, *instance));
+                }
+            }
+        }
+        // Far ones first; those as far as each other in the order given.
+        self.see_through.sort_by(|a, b| b.0.total_cmp(&a.0));
         let pack = self.culling
+            || !self.see_through.is_empty()
             || batches
                 .iter()
                 .any(|(_, instances)| instances.iter().any(mirrored));
         for &(id, instances) in batches {
-            let bounds = self.meshes.get(id).expect("validated mesh handle").bounds;
+            let mesh = self.meshes.get(id).expect("validated mesh handle");
+            let (bounds, settings) = (mesh.bounds, mesh.settings);
             for mirror in [false, true] {
                 let first = visible_count as u32;
                 if pack {
@@ -1542,6 +1603,7 @@ impl Renderer3d {
                     self.visible
                         .extend(instances.iter().copied().filter(|instance| {
                             mirrored(instance) == mirror
+                                && !is_blended(instance, &settings)
                                 && (!culling
                                     || frustum
                                         .visible(Mat4::from_cols_array_2d(&instance.model), bounds))
@@ -1554,6 +1616,23 @@ impl Renderer3d {
                 if end != first {
                     self.draws.push((id, first, end, mirror));
                 }
+            }
+        }
+        let opaque_draws = self.draws.len();
+        for &(_, id, instance) in &self.see_through {
+            let (at, mirror) = (visible_count as u32, mirrored(&instance));
+            self.visible.push(instance);
+            visible_count += 1;
+            // Neighbours in the order that are alike are one draw, unless
+            // each has a back to draw before its front.
+            let both = self
+                .meshes
+                .get(id)
+                .is_some_and(|m| m.settings.sides == Sides::Both);
+            let after = self.draws.len() > opaque_draws && !both;
+            match self.draws.last_mut().filter(|_| after) {
+                Some(last) if last.0 == id && last.3 == mirror => last.2 = at + 1,
+                _ => self.draws.push((id, at, at + 1, mirror)),
             }
         }
         let cull_ms = start.elapsed().as_secs_f64() * 1000.0;
@@ -1603,7 +1682,7 @@ impl Renderer3d {
                 RADIANCE_SCALE,
                 (SPECULAR_LEVELS - 1) as f32,
                 if self.normal_mapping { 1.0 } else { 0.0 },
-                0.0,
+                self.time,
             ],
         };
         self.gpu
@@ -1714,7 +1793,7 @@ impl Renderer3d {
                         pass.set_scissor_rect(x, y, width, height);
                         pass.set_bind_group(0, &self.camera_group, &[]);
                         pass.set_vertex_buffer(1, self.instances.slice(..));
-                        for &(id, first, end, mirror) in &self.draws {
+                        for (at, &(id, first, end, mirror)) in self.draws.iter().enumerate() {
                             let pipelines = self
                                 .surface_pipelines
                                 .get(&self.meshes.get(id).and_then(|m| m.like).unwrap_or(id))
@@ -1722,13 +1801,29 @@ impl Renderer3d {
                                 .unwrap_or(&self.pipelines);
                             let mesh = self.meshes.get(id).expect("validated mesh handle");
                             let sides = mesh.settings.sides;
-                            pass.set_pipeline(pipelines.pick(post.is_some(), mirror, sides));
+                            let hdr = post.is_some();
+                            if at < opaque_draws {
+                                pass.set_pipeline(pipelines.pick(hdr, mirror, sides));
+                            }
                             pass.set_bind_group(1, &mesh.material_group, &[]);
                             pass.set_vertex_buffer(0, mesh.vertices.slice(..));
                             pass.set_index_buffer(
                                 mesh.indices.slice(..),
                                 wgpu::IndexFormat::Uint32,
                             );
+                            if at < opaque_draws {
+                                pass.draw_indexed(mesh.range(), 0, first..end);
+                                continue;
+                            }
+                            let pipelines = &pipelines.blended;
+                            if sides == Sides::Both {
+                                // What is behind the front is seen through it.
+                                pass.set_pipeline(
+                                    &pipelines[usize::from(!mirror)][usize::from(hdr)],
+                                );
+                                pass.draw_indexed(mesh.range(), 0, first..end);
+                            }
+                            pass.set_pipeline(&pipelines[usize::from(mirror)][usize::from(hdr)]);
                             pass.draw_indexed(mesh.range(), 0, first..end);
                         }
                     }
@@ -1888,6 +1983,7 @@ mod tests {
         let cube = [Instance3d {
             model: Mat4::from_translation(Vec3::new(0.0, 0.5, -10.0)).to_cols_array_2d(),
             color: [1.0, 0.0, 0.0, 1.0],
+            values: [0.0; 4],
         }];
         let mut target = None;
         let mut draw = |renderer: &mut Renderer3d, cubes: &[Instance3d]| {
@@ -1924,6 +2020,164 @@ mod tests {
         assert!(renderer.render_to(&mut None, [8, 8], &[], &camera).is_err());
     }
 
+    /// Red and blue panes before a green wall: they mix by their alpha, the
+    /// far one first in whatever order they are given, and behind an opaque
+    /// thing they are not seen.
+    #[test]
+    fn transparent_things_mix_by_their_distance() {
+        use crate::scene3d::faded;
+        let Ok(context) = pollster::block_on(GpuContext::headless()) else {
+            eprintln!("no GPU adapter; skipped");
+            return;
+        };
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let mut renderer = pollster::block_on(Renderer3d::offscreen(&context, format)).unwrap();
+        let asset = axiom_assets::builtin::Primitive::Cube.asset().unwrap();
+        let glass = renderer.upload_asset(&asset).unwrap();
+        let settings = |blend, sides, alpha| MaterialSettings {
+            tint: [1.0, 1.0, 1.0, alpha],
+            blend,
+            sides,
+            ..Default::default()
+        };
+        let flat = |z: f32, color: [f32; 3], alpha: f32| Instance3d {
+            model: (Mat4::from_translation(Vec3::Z * z)
+                * Mat4::from_scale(Vec3::new(4.0, 4.0, 0.1)))
+            .to_cols_array_2d(),
+            color: [color[0], color[1], color[2], alpha],
+            values: [0.25, 0.0, 0.0, 0.0],
+        };
+        let unlit = crate::scene3d::UNLIT;
+        let (red, green, blue) = ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]);
+        let camera = Camera3d {
+            eye: [0.0, 0.0, 6.0],
+            target: [0.0; 3],
+            fov_degrees: 40.0,
+            ..Default::default()
+        };
+        let mut target = None;
+        let mut draw = |renderer: &mut Renderer3d, panes: &[Instance3d], z: f32| {
+            let wall = [flat(z, green, unlit)];
+            renderer
+                .render_to(
+                    &mut target,
+                    [32, 32],
+                    &[(glass, panes), (0, &wall)],
+                    &camera,
+                )
+                .unwrap();
+            read_pixel(&context, target.as_ref().unwrap(), [16, 16])
+        };
+        let near = |got: [u8; 4], want: [f32; 3]| {
+            for (got, want) in got.iter().zip(want) {
+                // A little fog, and the rounding of the picture.
+                assert!((f32::from(*got) / 255.0 - want).abs() < 0.1, "{got} {want}");
+            }
+        };
+        let both = [flat(0.0, red, unlit), flat(2.0, blue, unlit)];
+        let turned = [both[1], both[0]];
+        for post in [false, true] {
+            renderer
+                .set_post_settings(PostSettings {
+                    enabled: post,
+                    ..Default::default()
+                })
+                .unwrap();
+            if post {
+                // The picture is graded there: only the order has to hold.
+                renderer
+                    .set_material(glass, settings(Blend::Alpha, Sides::Front, 0.5))
+                    .unwrap();
+                let first = draw(&mut renderer, &both, -2.0);
+                assert_eq!(first, draw(&mut renderer, &turned, -2.0));
+                assert!(
+                    first[2] > first[0] && first[0] > 20 && first[1] > 20,
+                    "{first:?}"
+                );
+                continue;
+            }
+            // Opaque: what is nearest, whatever its alpha says.
+            renderer
+                .set_material(glass, settings(Blend::Opaque, Sides::Front, 0.5))
+                .unwrap();
+            near(draw(&mut renderer, &both, -2.0), blue);
+            // An object that fades is seen through all the same.
+            let ghost = [flat(0.0, red, faded(unlit, 0.25))];
+            near(draw(&mut renderer, &ghost, -2.0), [0.25, 0.75, 0.0]);
+            for sides in [Sides::Front, Sides::Both] {
+                renderer
+                    .set_material(glass, settings(Blend::Alpha, sides, 0.5))
+                    .unwrap();
+                let mixed = draw(&mut renderer, &both, -2.0);
+                assert_eq!(mixed, draw(&mut renderer, &turned, -2.0));
+                // The backs of the panes count too when both sides show.
+                near(
+                    mixed,
+                    match sides {
+                        Sides::Front => [0.25, 0.25, 0.5],
+                        Sides::Both => [0.1875, 0.0625, 0.75],
+                    },
+                );
+                // The wall is before them.
+                near(draw(&mut renderer, &both, 4.0), green);
+            }
+        }
+    }
+
+    /// A shader of the project sees the time and the numbers of the object
+    /// and the material, and its alpha counts.
+    #[test]
+    fn custom_shaders_get_time_numbers_and_give_alpha() {
+        let Ok(context) = pollster::block_on(GpuContext::headless()) else {
+            eprintln!("no GPU adapter; skipped");
+            return;
+        };
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let mut renderer = pollster::block_on(Renderer3d::offscreen(&context, format)).unwrap();
+        renderer.set_background([0.0; 3]).unwrap();
+        let mesh = renderer
+            .upload_asset(&axiom_assets::builtin::Primitive::Cube.asset().unwrap())
+            .unwrap();
+        let shader = CustomShader::new(
+            "fn custom_shade(in: VertexOut, hdr: bool) -> vec4<f32> {
+                return vec4<f32>(game_time(), in.values.y, material.values.z, in.values.x);
+            }",
+        )
+        .unwrap();
+        pollster::block_on(renderer.set_surface_shader(mesh, &shader)).unwrap();
+        renderer.set_time(0.5);
+        let cube = [Instance3d {
+            model: Mat4::IDENTITY.to_cols_array_2d(),
+            color: [1.0; 4],
+            values: [0.5, 0.25, 0.0, 0.0],
+        }];
+        let camera = Camera3d {
+            eye: [0.0, 0.0, 4.0],
+            target: [0.0; 3],
+            ..Default::default()
+        };
+        for (blend, part) in [(Blend::Opaque, 1.0), (Blend::Alpha, 0.5)] {
+            let settings = MaterialSettings {
+                blend,
+                values: [0.0, 0.0, 1.0, 0.0],
+                ..Default::default()
+            };
+            renderer.set_material(mesh, settings).unwrap();
+            let mut target = None;
+            renderer
+                .render_to(&mut target, [32, 32], &[(mesh, &cube)], &camera)
+                .unwrap();
+            let got = read_pixel(&context, target.as_ref().unwrap(), [16, 16]);
+            for (got, want) in got.iter().zip([0.5, 0.25, 1.0]) {
+                let want = want * part * 255.0;
+                assert!(
+                    (f32::from(*got) - want).abs() < 2.0,
+                    "{blend:?}: {got} {want}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn offscreen_targets_render_independent_views_and_resize() {
         let Ok(context) = pollster::block_on(GpuContext::headless()) else {
@@ -1938,6 +2192,7 @@ mod tests {
         let cube = [Instance3d {
             model: glam::Mat4::IDENTITY.to_cols_array_2d(),
             color: [1.0; 4],
+            values: [0.0; 4],
         }];
         let looking = Camera3d {
             eye: [0.0, 0.0, 4.0],
@@ -2002,6 +2257,7 @@ mod tests {
             let instance = Instance3d {
                 model: glam::Mat4::from_scale(Vec3::new(8.0 * mirror, 8.0, 8.0)).to_cols_array_2d(),
                 color: [0.5, 0.5, 0.5, 1.0],
+                values: [0.0; 4],
             };
             let camera = Camera3d {
                 eye: [0.0, 0.0, eye],
@@ -2059,6 +2315,7 @@ mod tests {
                 model: (glam::Mat4::from_translation(at + center) * glam::Mat4::from_scale(size))
                     .to_cols_array_2d(),
                 color: [0.6, 0.6, 0.6, 1.0],
+                values: [0.0; 4],
             };
             let instances = [
                 boxed(Vec3::Y * -0.5, Vec3::new(400.0, 1.0, 400.0)),
@@ -2151,6 +2408,7 @@ mod tests {
                 * glam::Mat4::from_scale(Vec3::new(20.0, 20.0, 0.1)))
             .to_cols_array_2d(),
             color: [0.5, 0.5, 0.5, 2.0],
+            values: [0.0; 4],
         }];
         let mut target = None;
         // Pixels of the middle and near a corner of the 2 m quads.
@@ -2256,6 +2514,7 @@ mod tests {
                 * glam::Mat4::from_scale(Vec3::new(20.0, 20.0, 0.1)))
             .to_cols_array_2d(),
             color: [0.5, 0.5, 0.5, 2.0],
+            values: [0.0; 4],
         }];
         let mut target = None;
         let mut draw = |renderer: &mut Renderer3d| {
@@ -2514,7 +2773,7 @@ mod tests {
             ..Default::default()
         };
         let uniform = MaterialUniform::from(settings);
-        assert_eq!(std::mem::size_of::<MaterialUniform>(), 48);
+        assert_eq!(std::mem::size_of::<MaterialUniform>(), 64);
         assert_eq!(uniform.parameters, [1.0, 0.7, 0.2, 1.5]);
         assert_eq!(uniform.emissive, [2.0, 0.5, 0.0, -1.0]);
         assert_eq!(

@@ -1511,9 +1511,11 @@ impl DesktopGame {
                 }
                 tint[3] =
                     axiom_render::scene3d::shadow_alpha(draw.cast, draw.receive, draw.shadows_only);
+                tint[3] = axiom_render::scene3d::faded(tint[3], object.opacity);
                 Instance3d {
                     model: object.matrix.to_cols_array_2d(),
                     color: tint,
+                    values: object.values,
                 }
             };
             let mut own = (batch.handle, batch.settings.tint);
@@ -1594,6 +1596,7 @@ impl DesktopGame {
         self.effects.follow_epoch(game.reset_epoch());
         self.effects.follow_objects(|id| game.incarnation(id));
         self.effects.set_image_sizes(self.effect_textures.sizes());
+        renderer.set_time(game.time() as f32);
         let hidden = game.hidden_nodes();
         self.particles.set_hidden(hidden.clone());
         self.effects.set_hidden(hidden);

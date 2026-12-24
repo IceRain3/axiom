@@ -1054,8 +1054,15 @@ impl Viewport {
             color[3] =
                 axiom_render::scene3d::shadow_alpha(draw.cast, draw.receive, draw.shadows_only);
             let model = matrix.to_cols_array_2d();
-            self.batches
-                .push(handle, node.id, Instance3d { model, color });
+            self.batches.push(
+                handle,
+                node.id,
+                Instance3d {
+                    model,
+                    color,
+                    values: [0.0; 4],
+                },
+            );
         }
         let worlds = &self.worlds;
         for slot in self.skins.values_mut() {
@@ -1131,6 +1138,7 @@ impl Viewport {
 
     fn stop_preview(&mut self, session: &ProjectSession) {
         self.preview = None;
+        self.renderer.set_time(0.0);
         self.particles.set_hidden(Default::default());
         self.effects.set_hidden(Default::default());
         self.batches.clear();
@@ -1513,6 +1521,7 @@ impl Viewport {
                 self.live_lighting = Some(lit);
             }
         }
+        self.renderer.set_time(game.time() as f32);
         let hidden = game.hidden_nodes();
         self.particles.set_hidden(hidden.clone());
         self.effects.set_hidden(hidden);
@@ -1595,9 +1604,14 @@ impl Viewport {
             };
             for &(handle, tint) in looks {
                 let mut color: [f32; 4] = std::array::from_fn(|i| object.tint[i] * tint[i]);
-                color[3] = alpha;
-                self.batches
-                    .push(handle, object.node, Instance3d { model, color });
+                color[3] = axiom_render::scene3d::faded(alpha, object.opacity);
+                let values = object.values;
+                let instance = Instance3d {
+                    model,
+                    color,
+                    values,
+                };
+                self.batches.push(handle, object.node, instance);
             }
         }
         // Cloth meshes take the simulated vertices when they change.
@@ -4670,6 +4684,7 @@ mod tests {
         let wall = [Instance3d {
             model: Mat4::from_scale(Vec3::new(20.0, 20.0, 0.1)).to_cols_array_2d(),
             color: [0.3, 0.3, 0.3, 1.0],
+            values: [0.0; 4],
         }];
         let mut red = |z: f32| {
             let lines = [line([-90.0, 0.03, z], [90.0, 0.03, z])];
@@ -4727,6 +4742,7 @@ mod tests {
                 let instance = Instance3d {
                     model: Mat4::IDENTITY.to_cols_array_2d(),
                     color: [node as f32, 0.0, 0.0, 1.0],
+                    values: [0.0; 4],
                 };
                 batches.push(node % 2, node, instance);
             }

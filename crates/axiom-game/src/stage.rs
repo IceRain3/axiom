@@ -124,6 +124,10 @@ pub(crate) struct Spawner {
 pub struct Look {
     /// Multiplies the material's colour.
     pub color: Option<[f32; 3]>,
+    /// How opaque the mesh is; none: wholly.
+    pub opacity: Option<f32>,
+    /// Numbers for custom shaders.
+    pub values: [f32; 4],
     /// The mesh is not drawn (Unity's `renderer.enabled = false`).
     pub hidden: bool,
     /// The asset and the material a script gave it instead of its own.

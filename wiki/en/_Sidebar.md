@@ -13,6 +13,7 @@
 - [[Meshes from Code|Meshes-from-Code]]
 - [[Object Examples|Object-Examples]]
 - [[Mesh Examples|Mesh-Examples]]
+- [[Materials and Shaders|Materials-and-Shaders]]
 - [[Fast Code|Fast-Code]]
 - [[Scripts Together|Scripts-Together]]
 - [[Inspector Fields|Inspector-Fields]]

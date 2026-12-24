@@ -183,6 +183,33 @@ pub struct Manifest {
     pub skin: Option<String>,
     #[serde(default, skip_serializing_if = "Sides::is_front")]
     pub sides: Sides,
+    #[serde(default, skip_serializing_if = "Blend::is_opaque")]
+    pub blend: Blend,
+    /// Numbers for a shader of the project (`material.values`).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub values: [f32; 4],
+}
+
+fn is_zero(values: &[f32; 4]) -> bool {
+    *values == [0.0; 4]
+}
+
+/// How a surface covers what is behind it.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Blend {
+    /// Whatever its alpha is.
+    #[default]
+    Opaque,
+    /// By its alpha: glass, water, ghosts. Drawn after the opaque ones,
+    /// far ones first, and without a shadow.
+    Alpha,
+}
+
+impl Blend {
+    pub fn is_opaque(&self) -> bool {
+        *self == Self::Opaque
+    }
 }
 
 /// Which sides of its triangles a material shows.
@@ -212,6 +239,11 @@ pub struct MaterialSettings {
     pub normal_flip_y: bool,
     #[serde(default, skip_serializing_if = "Sides::is_front")]
     pub sides: Sides,
+    #[serde(default, skip_serializing_if = "Blend::is_opaque")]
+    pub blend: Blend,
+    /// Numbers for a shader of the project (`material.values`).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub values: [f32; 4],
 }
 
 impl Default for MaterialSettings {
@@ -222,6 +254,8 @@ impl Default for MaterialSettings {
             normal_strength: 0.0,
             normal_flip_y: false,
             sides: Sides::Front,
+            blend: Blend::Opaque,
+            values: [0.0; 4],
         }
     }
 }
@@ -234,12 +268,15 @@ impl MaterialSettings {
             normal_strength: manifest.normal_map.as_ref().map_or(0.0, |m| m.strength),
             normal_flip_y: manifest.normal_map.as_ref().is_some_and(|m| m.flip_y),
             sides: manifest.sides,
+            blend: manifest.blend,
+            values: manifest.values,
         }
     }
 
     pub fn validate(&self, has_normal: bool) -> Result<()> {
         if self.tint.iter().any(|v| !(0.0..=1.0).contains(v))
             || !(0.0..=2.0).contains(&self.normal_strength)
+            || self.values.iter().any(|value| !value.is_finite())
             || (!has_normal && (self.normal_strength != 0.0 || self.normal_flip_y))
         {
             return Err(Error(
@@ -542,6 +579,8 @@ mod tests {
                 normal_map: None,
                 skin: None,
                 sides: Default::default(),
+                blend: Default::default(),
+                values: Default::default(),
             },
         };
         assert!(asset.validate().is_ok());

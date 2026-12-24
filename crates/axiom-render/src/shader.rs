@@ -9,13 +9,13 @@ pub(crate) const BUILTIN: &str = include_str!("mesh.wgsl");
 const WRAPPERS: &str = r#"
 @fragment
 fn fs_custom_main(in: VertexOut) -> @location(0) vec4<f32> {
-    return custom_shade(in, false);
+    return covered(in, custom_shade(in, false));
 }
 
 @fragment
 fn fs_custom_hdr(in: VertexOut) -> @location(0) vec4<f32> {
-    let color = custom_shade(in, true);
-    return vec4<f32>(clamp(color.rgb, vec3<f32>(0.0), vec3<f32>(65000.0)), 1.0);
+    let color = covered(in, custom_shade(in, true));
+    return vec4<f32>(clamp(color.rgb, vec3<f32>(0.0), vec3<f32>(65000.0)), color.a);
 }
 "#;
 
@@ -84,7 +84,7 @@ pub fn surface_shader(root: &Path, material: &SurfaceMaterial) -> Result<Option<
     match material.shader {
         SurfaceShader::Standard | SurfaceShader::Legacy => Ok(None),
         SurfaceShader::Unlit => CustomShader::new(
-            "fn custom_shade(in: VertexOut, hdr: bool) -> vec4<f32> { return vec4<f32>(textureSample(base_color, base_sampler, in.uv).rgb * in.color.rgb, 1.0); }"
+            "fn custom_shade(in: VertexOut, hdr: bool) -> vec4<f32> { return vec4<f32>(textureSample(base_color, base_sampler, in.uv).rgb * in.color.rgb, surface_alpha(in)); }"
         ).map(Some),
         SurfaceShader::Custom => {
             let path = material.custom_shader.as_deref().ok_or_else(|| Error("missing custom shader".into()))?;

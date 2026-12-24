@@ -1887,3 +1887,37 @@ fn a_camera_tilts_and_what_is_invisible_is_told_to_the_host() {
     near(look(&game), (-Vec3::Y, -Vec3::Z));
     assert!(game.hidden_nodes().is_empty());
 }
+
+#[test]
+fn objects_fade_and_give_numbers_to_shaders() {
+    let source = r#"fn start(ctx) {
+        let ghost = ctx.find("Ghost");
+        ctx.state.was = [ghost.alpha, ghost.shader_values];
+        ghost.alpha = 0.5;
+        ghost.shader_values = [1, 2.5];
+        ctx.state.now = [ghost.alpha, ghost.shader_values];
+        ctx.state.why = "";
+        for change in [|g| g.alpha = 2, |g| g.shader_values = [], |g| g.shader_values = [1, 2, 3, 4, 5],
+            |g| g.shader_values = ["a"]] {
+            try { change.call(ghost); } catch (error) { ctx.state.why += error + "; "; }
+        }
+    }"#;
+    let nodes = [(1, "Main", None, [0.0; 3]), (2, "Ghost", None, [0.0; 3])];
+    let bodies = vec![body(2, false)];
+    let scripts = [script(1, "Main", source)];
+    let mut game = game_with(&scene(&nodes), bodies, &scripts, |_| Ok(()));
+    steps(&mut game, 1);
+    assert_eq!(text(&game, 1, "was"), "[1.0, [0.0, 0.0, 0.0, 0.0]]");
+    assert_eq!(text(&game, 1, "now"), "[0.5, [1.0, 2.5, 0.0, 0.0]]");
+    let why = text(&game, 1, "why");
+    assert!(why.contains("alpha is out of range"), "{why}");
+    assert_eq!(why.matches("shader_values must be").count(), 3, "{why}");
+    let look = |game: &Game| {
+        let mut all = game.render_objects();
+        all.find(|object| object.node == 2)
+            .map(|object| (object.opacity, object.values))
+    };
+    assert_eq!(look(&game), Some((0.5, [1.0, 2.5, 0.0, 0.0])));
+    game.reset().unwrap();
+    assert_eq!(look(&game), Some((1.0, [0.0; 4])));
+}

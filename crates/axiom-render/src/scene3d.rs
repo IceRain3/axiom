@@ -146,8 +146,21 @@ pub struct Instance3d {
     pub model: [[f32; 4]; 4],
     /// Tint. An alpha of [`UNLIT`] draws the instance unlit (its colour
     /// as is, values above 1 bloom) and keeps it out of shadow maps:
-    /// particles and other effects.
+    /// particles and other effects. [`faded`] adds how opaque it is.
     pub color: [f32; 4],
+    /// Numbers of the object for custom shaders (`in.values`).
+    pub values: [f32; 4],
+}
+
+/// An alpha of an [`Instance3d`] colour with how opaque the instance is,
+/// 0 to 1. One that lets something through is drawn after the opaque ones.
+pub fn faded(alpha: f32, opacity: f32) -> f32 {
+    alpha - 0.49 * (1.0 - opacity.clamp(0.0, 1.0))
+}
+
+/// How opaque an instance is (see [`faded`]).
+pub fn opacity(alpha: f32) -> f32 {
+    1.0 - (alpha.round() - alpha) / 0.49
 }
 
 /// Alpha of an [`Instance3d`] colour that marks an unlit, shadowless instance.
@@ -209,6 +222,7 @@ impl Frame3d {
             self.instances.push(Instance3d {
                 model: mesh.matrix().to_cols_array_2d(),
                 color: mesh.color,
+                values: [0.0; 4],
             });
         }
         Ok(())

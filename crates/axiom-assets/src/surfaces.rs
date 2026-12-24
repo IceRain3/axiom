@@ -1,6 +1,7 @@
 //! Mesh-independent, named surface materials shared by editor and player.
 use super::{
-    import, Asset, MaterialSettings, Mesh, NormalMap, PbrMaterial, Sides, Texture, MAX_ASSETS,
+    import, Asset, Blend, MaterialSettings, Mesh, NormalMap, PbrMaterial, Sides, Texture,
+    MAX_ASSETS,
 };
 use axiom_core::{Error, Result};
 use serde::{Deserialize, Serialize};
@@ -33,6 +34,11 @@ pub struct SurfaceMaterial {
     pub normal_flip_y: bool,
     #[serde(default, skip_serializing_if = "Sides::is_front")]
     pub sides: Sides,
+    #[serde(default, skip_serializing_if = "Blend::is_opaque")]
+    pub blend: Blend,
+    /// Numbers for a custom shader (`material.values`).
+    #[serde(default, skip_serializing_if = "super::is_zero")]
+    pub values: [f32; 4],
 }
 
 impl Default for SurfaceMaterial {
@@ -53,6 +59,8 @@ impl Default for SurfaceMaterial {
             normal_strength: 1.0,
             normal_flip_y: false,
             sides: Sides::Front,
+            blend: Blend::Opaque,
+            values: [0.0; 4],
         }
     }
 }
@@ -187,6 +195,8 @@ impl SurfaceMaterial {
             },
             normal_flip_y: self.normal.is_some() && self.normal_flip_y,
             sides: self.sides,
+            blend: self.blend,
+            values: self.values,
         }
     }
 
@@ -265,6 +275,8 @@ impl SurfaceMaterial {
                 }),
                 skin: mesh_asset.material.skin.clone(),
                 sides: self.sides,
+                blend: self.blend,
+                values: self.values,
             },
         };
         asset.validate()?;

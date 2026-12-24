@@ -1,0 +1,63 @@
+**English** · [[Русский|Материалы-и-шейдеры]]
+
+A material is an `.amat` file: colour, pictures, shine. An object gets it in the Inspector or from a script: `ctx.material = "Materials/Glass.amat"`.
+
+## Transparency
+
+Choose **Surface › Transparent** in the material and set its **Opacity**. Transparent places of the picture (the alpha of a `.png`) let things through too. That is how glass, water, smoke and ghosts are made.
+
+- Transparent surfaces are drawn after the opaque ones, far ones before near ones. The order goes by the middle of an object: a big water with things floating in it is better made of several pieces.
+- A transparent material throws no shadow.
+- To see the back of a thing through its front, choose **Sides › Both**.
+- Particles, sprites and texts in the world are drawn over transparent meshes, even when they are behind them.
+
+## Fading an object
+
+`alpha` works with any material, it does not have to be transparent for that:
+
+```rust
+// A ghost comes and goes
+fn update(ctx) {
+    ctx.alpha = 0.5 + 0.5 * sin(ctx.time);
+}
+```
+
+When `alpha` is under a half, the shadow of the object disappears.
+
+## A shader of your own
+
+Choose the `custom` shader and a `.wgsl` file in the material. The file has one function that must be there: it gives the colour of a point, and the fourth number tells how opaque the point is. That counts when the surface is transparent.
+
+```wgsl
+// Water: waves run with time
+fn custom_shade(in: VertexOut, hdr: bool) -> vec4<f32> {
+    let strength = in.values.x;
+    let wave = sin(in.world.x * 3.0 + game_time() * 2.0) * strength;
+    let lit = shade(in, hdr);
+    let deep = material.values.x;
+    return vec4<f32>(lit.rgb + vec3<f32>(wave * 0.1), clamp(deep + wave * 0.2, 0.0, 1.0));
+}
+```
+
+| What a shader has | |
+| --- | --- |
+| `in.world`, `in.normal`, `in.uv`, `in.color.rgb` | the place of the point in the world, its normal, its place on the picture, the colour |
+| `shade(in, hdr)` | the usual colour of the material with light and shadows |
+| `game_time()` | the seconds of the game, as `ctx.time`: they stand still in a pause; in the editor before Play it is 0 |
+| `in.values` | four numbers of the object from a script |
+| `material.values` | four numbers of the material, the fields **Number 1…4** |
+| `surface_alpha(in)` | the opacity from the picture and the colour of the material |
+| `camera.eye.xyz` | where the camera is |
+
+A script gives the numbers of an object, each object has its own:
+
+```rust
+fn update(ctx) {
+    let player = ctx.find("Player");
+    if player == -1 { return; }
+    let far = distance(ctx.position, player.position);
+    ctx.shader_values = [clamp(1.0 - far / 10.0, 0.0, 1.0), ctx.time];
+}
+```
+
+The editor tells of a mistake in a shader when the material is assigned; the file takes up to 64 KiB.

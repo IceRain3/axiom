@@ -472,7 +472,14 @@ mod tests {
                 .map(|(handle, color)| {
                     let model = glam::Mat4::IDENTITY.to_cols_array_2d();
                     let color = [color[0], color[1], color[2], 1.0];
-                    (*handle, [Instance3d { model, color }])
+                    (
+                        *handle,
+                        [Instance3d {
+                            model,
+                            color,
+                            values: [0.0; 4],
+                        }],
+                    )
                 })
                 .collect();
             let batches: Vec<_> = batches.iter().map(|(at, list)| (*at, &list[..])).collect();

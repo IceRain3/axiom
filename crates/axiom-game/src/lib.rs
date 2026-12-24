@@ -278,6 +278,9 @@ pub struct RenderObject<'a> {
     /// The asset and the material a script gave it instead of its own.
     pub model: Option<&'a str>,
     pub material: Option<&'a str>,
+    /// How opaque it is, and its numbers for custom shaders.
+    pub opacity: f32,
+    pub values: [f32; 4],
 }
 
 /// Trusted additive setup for the actual playable world, before its reset
@@ -2740,6 +2743,8 @@ impl Game {
                     mesh,
                     model,
                     material: look.and_then(|look| look.material.as_deref()),
+                    opacity: look.and_then(|look| look.opacity).unwrap_or(1.0),
+                    values: look.map_or([0.0; 4], |look| look.values),
                 })
             });
         let spawned = self
@@ -2779,6 +2784,8 @@ impl Game {
                     mesh: None,
                     model: None,
                     material: None,
+                    opacity: 1.0,
+                    values: [0.0; 4],
                 })
             });
         authored.chain(spawned)

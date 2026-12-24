@@ -105,6 +105,7 @@ Functions: `go_to(where)`, `stop()`.
 | --- | --- | --- |
 | `ctx.text` | RW | the text of a Text or Text Mesh component |
 | `ctx.value` | RW | the value of a toggle, slider, scrollbar, dropdown or input field |
+| `ctx.alpha`, `ctx.shader_values` | RW | of a mesh: how opaque it is, 0…1; up to four numbers for [[a shader of your own|Materials-and-Shaders]] |
 | `ctx.color`, `ctx.alpha` | RW | the colour of an image or a text; how opaque it is, 0…1: itself, or with a Canvas Group all that is inside |
 | `ctx.picture`, `ctx.fill` | RW | the file of the image; what part of it shows, 0…1 (the Filled type) |
 | `ctx.interactable` | RW | whether the element can be pressed; with a Canvas Group all that is inside |

@@ -201,6 +201,7 @@ pub const OBJECT_KEYS: &[&str] = &[
     "layers",
     "freeze_rotation",
     "visible",
+    "shader_values",
     "color",
     "alpha",
     "picture",
@@ -646,6 +647,7 @@ impl Host {
                 )
             }),
             "visible" => Dynamic::from(!look.is_some_and(|look| look.hidden)),
+            "shader_values" => array(&look.map_or([0.0; 4], |look| look.values)),
             "mesh" => maybe(stage.runtime_meshes.get(&node).cloned().map(Dynamic::from)),
             "model" => maybe(
                 look.and_then(|look| look.model.clone())
@@ -674,6 +676,9 @@ impl Host {
             ),
             "color" if crate::script_ui::draws(stage.ui.as_ref(), node) => {
                 crate::script_ui::get(stage.ui.as_ref(), node, key)
+            }
+            "alpha" if !crate::script_ui::fades(stage.ui.as_ref(), node) => {
+                Dynamic::from(look.and_then(|look| look.opacity).unwrap_or(1.0))
             }
             _ if crate::script_ui::UI_KEYS.contains(&key) => {
                 crate::script_ui::get(stage.ui.as_ref(), node, key)
@@ -1016,6 +1021,18 @@ impl Host {
                     }
                 }))?;
             }
+            "shader_values" => {
+                let list = value.read_lock::<Array>();
+                let list = list.as_deref().map(Vec::as_slice).unwrap_or(&[]);
+                let mut values = [0.0; 4];
+                if list.is_empty() || list.len() > 4 {
+                    return fail("shader_values must be a list of 1 to 4 numbers");
+                }
+                for (own, item) in values.iter_mut().zip(list) {
+                    *own = want_number(key, item)?;
+                }
+                self.stage.looks.entry(node).or_default().values = values;
+            }
             "visible" => {
                 let visible = want_flag(key, value)?;
                 self.stage.looks.entry(node).or_default().hidden = !visible;
@@ -1045,6 +1062,13 @@ impl Host {
             }
             "color" if crate::script_ui::draws(self.stage.ui.as_ref(), node) => {
                 self.ui_set(node, key, value)?
+            }
+            "alpha" if !crate::script_ui::fades(self.stage.ui.as_ref(), node) => {
+                let alpha = want_number(key, value)?;
+                if !(0.0..=1.0).contains(&alpha) {
+                    return fail("alpha is out of range");
+                }
+                self.stage.looks.entry(node).or_default().opacity = Some(alpha);
             }
             _ if crate::script_ui::UI_KEYS.contains(&key) => self.ui_set(node, key, value)?,
             "color" => {

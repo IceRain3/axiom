@@ -45,6 +45,11 @@ pub(crate) fn draws(ui: Option<&UiComponents>, node: u32) -> bool {
     ui.is_some_and(|ui| graphic(ui, node).is_some())
 }
 
+/// Whether `alpha` of an object is that of its element.
+pub(crate) fn fades(ui: Option<&UiComponents>, node: u32) -> bool {
+    draws(ui, node) || ui.is_some_and(|ui| ui.canvas_groups.contains_key(&node))
+}
+
 fn pair([x, y]: [f32; 2]) -> Dynamic {
     Dynamic::from(glam::Vec3::new(x, y, 0.0))
 }
@@ -157,10 +162,6 @@ impl Host {
             }
             "alpha" => {
                 let alpha = one(0.0, 1.0)?;
-                let group = has(&|ui| ui.canvas_groups.contains_key(&node));
-                if !group && !draws(self.stage.ui.as_ref(), node) {
-                    return none("Canvas Group, Image or Text");
-                }
                 let ui = self.ui_edit(node);
                 if let Some(group) = ui.canvas_groups.get_mut(&node) {
                     group.alpha = alpha;
@@ -373,7 +374,7 @@ mod tests {
                 c.alpha = 0.5;
                 ctx.state.now = [a.color.r, a.alpha, a.picture, a.fill, a.interactable,
                     a.ui_position.y, a.ui_size.x, a.ui_scale.x, words.font_size, ctx.find("C").alpha];
-                ctx.state.none = ctx.alpha == ();
+                ctx.state.none = ctx.fill == ();
                 ctx.state.why = "";
                 for change in [|x| x.fill = 2, |x| x.picture = 5, |x| x.ui_size = "big"] {
                     try { change.call(a); } catch (error) { ctx.state.why += error + "; "; }

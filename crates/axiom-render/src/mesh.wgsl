@@ -28,8 +28,11 @@ struct Camera {
 struct Material {
     parameters: vec4<f32>,
     emissive: vec4<f32>,
-    // x: 1 when both sides show.
+    // x: 1 when both sides show, y: 1 when it lets through what is behind
+    // it, z: the alpha of its colour.
     sides: vec4<f32>,
+    // Its own numbers for custom shaders.
+    values: vec4<f32>,
 }
 @group(1) @binding(2) var<uniform> material: Material;
 @group(1) @binding(3) var normal_texture: texture_2d<f32>;
@@ -42,6 +45,15 @@ struct VertexOut {
     @location(1) normal: vec3<f32>,
     @location(2) color: vec4<f32>,
     @location(3) uv: vec2<f32>,
+    // How opaque the object is, and the vertex.
+    @location(4) alpha: vec2<f32>,
+    // The object's numbers (ctx.shader_values).
+    @location(5) values: vec4<f32>,
+}
+
+// Seconds of the game, for custom shaders.
+fn game_time() -> f32 {
+    return camera.environment_params.w;
 }
 
 @vertex
@@ -55,6 +67,7 @@ fn vs_main(
     @location(6) color: vec4<f32>,
     @location(7) uv: vec2<f32>,
     @location(8) tint: vec4<f32>,
+    @location(9) values: vec4<f32>,
 ) -> VertexOut {
     let model = mat4x4<f32>(a, b, c, d);
     let world = model * vec4<f32>(position, 1.0);
@@ -70,7 +83,11 @@ fn vs_main(
     }
     out.world = world.xyz;
     out.normal = normalize(n);
-    out.color = vec4<f32>(color.rgb * tint.rgb, color.a);
+    // See `faded` in scene3d.rs.
+    let flag = round(color.a);
+    out.color = vec4<f32>(color.rgb * tint.rgb, flag);
+    out.alpha = vec2<f32>(clamp(1.0 - (flag - color.a) / 0.49, 0.0, 1.0), tint.a);
+    out.values = values;
     out.uv = uv;
     return out;
 }
@@ -232,7 +249,21 @@ fn surface_normal(in: VertexOut) -> vec3<f32> {
     return select(n, -n, dot(face, n) * toward < 0.0);
 }
 
+// How much of the surface is there: 1 unless the material is transparent.
+// Of the object itself (ctx.alpha) the entry points take care.
+fn surface_alpha(in: VertexOut) -> f32 {
+    let alpha = textureSample(base_color, base_sampler, in.uv).a;
+    return select(1.0, alpha * material.sides.z * in.alpha.y, material.sides.y > 0.5);
+}
+
+// The colour of the surface; an opaque material has no holes.
+fn covered(in: VertexOut, color: vec4<f32>) -> vec4<f32> {
+    let alpha = select(1.0, clamp(color.a, 0.0, 1.0), material.sides.y > 0.5);
+    return vec4<f32>(color.rgb, alpha * in.alpha.x);
+}
+
 fn shade(in: VertexOut, hdr: bool) -> vec4<f32> {
+    let alpha = surface_alpha(in);
     let geometric_normal = surface_normal(in);
     let n = mapped_normal(in, geometric_normal);
     let light = safe_normalize(camera.light_direction_intensity.xyz);
@@ -242,7 +273,7 @@ fn shade(in: VertexOut, hdr: bool) -> vec4<f32> {
     // Alpha 2 (UNLIT in scene3d.rs): effects such as particles.
     let flag = round(in.color.a);
     if flag == 2.0 {
-        return vec4<f32>(mix(albedo, vec3<f32>(0.012, 0.018, 0.032), fog), 1.0);
+        return vec4<f32>(mix(albedo, vec3<f32>(0.012, 0.018, 0.032), fog), alpha);
     }
     // Alphas 4 and 5: a Mesh Renderer that receives no shadows.
     var visibility = 1.0;
@@ -285,16 +316,16 @@ fn shade(in: VertexOut, hdr: bool) -> vec4<f32> {
     if pbr && !hdr {
         linear = linear / (vec3<f32>(1.0) + linear);
     }
-    return vec4<f32>(mix(linear, vec3<f32>(0.012, 0.018, 0.032), fog), 1.0);
+    return vec4<f32>(mix(linear, vec3<f32>(0.012, 0.018, 0.032), fog), alpha);
 }
 
 @fragment
 fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
-    return shade(in, false);
+    return covered(in, shade(in, false));
 }
 
 @fragment
 fn fs_hdr(in: VertexOut) -> @location(0) vec4<f32> {
-    let color = shade(in, true);
-    return vec4<f32>(clamp(color.rgb, vec3<f32>(0.0), vec3<f32>(65000.0)), 1.0);
+    let color = covered(in, shade(in, true));
+    return vec4<f32>(clamp(color.rgb, vec3<f32>(0.0), vec3<f32>(65000.0)), color.a);
 }

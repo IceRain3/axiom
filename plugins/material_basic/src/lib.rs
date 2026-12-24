@@ -7,6 +7,7 @@ use axiom_plugin_sdk::prelude::*;
 const PANEL: &str = "section";
 const SHADERS: [&str; 4] = ["standard", "legacy", "unlit", "custom"];
 const SIDES: [(&str, &str); 2] = [("front", "Передняя"), ("both", "Обе")];
+const BLENDS: [(&str, &str); 2] = [("opaque", "Непрозрачная"), ("alpha", "Прозрачная")];
 const MAPS: [(&str, &str); 4] = [
     ("albedo", "Альбедо"),
     ("normal", "Нормали"),
@@ -143,6 +144,44 @@ impl MaterialSection {
                 &field("sides"),
             )],
         ));
+        let blend = definition["blend"].as_str().unwrap_or("opaque");
+        children.push(Ui::property(
+            "Поверхность",
+            [Ui::select(
+                "",
+                BLENDS
+                    .iter()
+                    .find(|(key, _)| *key == blend)
+                    .map_or(BLENDS[0].1, |(_, label)| label),
+                BLENDS.iter().map(|(_, label)| label.to_string()),
+                &field("blend"),
+            )],
+        ));
+        if blend == "alpha" {
+            children.push(Ui::property(
+                "Непрозрачность",
+                [Ui::slider(
+                    "",
+                    f64::from(tint(3)),
+                    0.0,
+                    1.0,
+                    &field("opacity"),
+                )],
+            ));
+        }
+        if shader == "custom" {
+            for index in 0..4 {
+                children.push(Ui::property(
+                    format!("Число {}", index + 1),
+                    [Ui::number(
+                        "",
+                        number(definition, &format!("/values/{index}"), 0.0),
+                        0.01,
+                        &field(&format!("value{index}")),
+                    )],
+                ));
+            }
+        }
         for (key, label) in MAPS {
             children.push(Ui::property(
                 label,
@@ -347,6 +386,26 @@ impl MaterialSection {
                             .ok_or_else(|| PluginError::invalid("unknown sides"))?;
                         draft["sides"] = json!(key);
                     }
+                    "blend" => {
+                        let (key, _) = BLENDS
+                            .iter()
+                            .find(|(_, label)| value.as_str() == Some(*label))
+                            .ok_or_else(|| PluginError::invalid("unknown surface"))?;
+                        draft["blend"] = json!(key);
+                    }
+                    "opacity" => {
+                        if draft["tint"].is_null() {
+                            draft["tint"] = json!([1.0, 1.0, 1.0, 1.0]);
+                        }
+                        draft["tint"][3] = json!(float()?.clamp(0.0, 1.0));
+                    }
+                    "value0" | "value1" | "value2" | "value3" => {
+                        let index: usize = field["value".len()..].parse().unwrap_or(0);
+                        if draft["values"].is_null() {
+                            draft["values"] = json!([0.0, 0.0, 0.0, 0.0]);
+                        }
+                        draft["values"][index] = json!(float()?);
+                    }
                     "normal_strength" => draft["normal_strength"] = json!(float()?),
                     "normal_flip_y" => {
                         draft["normal_flip_y"] = json!(value
@@ -482,6 +541,10 @@ mod tests {
         };
         let wrong = json!({"panel": PANEL, "action": "edit/2/sides", "value": "Ни одной"});
         assert!(plugin.invoke("ui_event", wrong).is_err());
+        send(&mut plugin, "edit/2/blend", json!("Прозрачная"));
+        send(&mut plugin, "edit/2/opacity", json!(0.25));
+        send(&mut plugin, "edit/2/shader", json!("custom"));
+        send(&mut plugin, "edit/2/value2", json!(1.5));
         send(&mut plugin, "edit/2/roughness", json!(0.9));
         send(&mut plugin, "edit/2/albedo", json!("T/a.png"));
         send(&mut plugin, "edit/2/emissive1", json!(2.0));
@@ -495,6 +558,7 @@ mod tests {
             .unwrap();
         let text = tree.to_string();
         assert!(text.contains("apply/2"));
+        assert!(text.contains("edit/2/opacity") && text.contains("edit/2/value3"));
         assert!(text.contains("T/a.png"));
         send(&mut plugin, "apply/2", Value::Null);
         let applied = applied.borrow();
@@ -503,6 +567,9 @@ mod tests {
         assert_eq!(material["pbr"]["roughness"], 0.9);
         assert_eq!(material["albedo"], "T/a.png");
         assert_eq!(material["sides"], "both");
+        assert_eq!(material["blend"], "alpha");
+        assert_eq!(material["tint"][3], 0.25);
+        assert_eq!(material["values"], json!([0.0, 0.0, 1.5, 0.0]));
         assert_eq!(material["pbr"]["emissive"], json!([0.0, 2.0, 0.0]));
         mock::clear();
     }
