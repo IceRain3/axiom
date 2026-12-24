@@ -17,7 +17,6 @@ use std::sync::Arc;
 /// refers to it through `Body3d::mesh` (the entity holding this component).
 pub const MESH_COMPONENT: &str = "collider_mesh";
 pub const MAX_TRIANGLES: usize = 262_144;
-const MAX_GRID: usize = 128;
 
 /// One contact: the normal points from the first body toward the second.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -27,8 +26,27 @@ pub struct Contact {
     pub point: Vec3,
 }
 
-/// Static triangles relative to their body's position, with a grid over X
-/// and Z for finding the triangles near a shape.
+/// A box over less than this (m) of a triangle only touches its rim.
+const SLIVER: f32 = 0.005;
+/// Most triangles of a leaf of the tree.
+const LEAF: usize = 4;
+
+/// A box around some triangles. Nodes stand in the order they are visited
+/// in: the first half of a node follows it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Branch {
+    min: Vec3,
+    max: Vec3,
+    /// The node to go on with when this one is of no interest.
+    next: u32,
+    /// Its triangles in `items`; none when it only has halves.
+    start: u32,
+    count: u32,
+}
+
+/// Static triangles relative to their body's position, with a tree of boxes
+/// for finding the triangles near a shape: a tall wall is found as fast as
+/// a wide floor.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TriMesh {
     vertices: Vec<Vec3>,
@@ -37,9 +55,7 @@ pub struct TriMesh {
     one_sided: bool,
     min: Vec3,
     max: Vec3,
-    cell: [f32; 2],
-    dims: [usize; 2],
-    starts: Vec<u32>,
+    tree: Vec<Branch>,
     items: Vec<u32>,
 }
 
@@ -86,55 +102,20 @@ impl TriMesh {
                 max = max.max(vertices[i as usize]);
             }
         }
-        let size = (max - min).max(Vec3::splat(1e-3));
-        let side = ((kept.len() as f32).sqrt().ceil() as usize).clamp(1, MAX_GRID);
-        let aspect = size.x / size.z;
-        let dims = [
-            ((side as f32 * aspect.sqrt()).round() as usize).clamp(1, MAX_GRID),
-            ((side as f32 / aspect.sqrt()).round() as usize).clamp(1, MAX_GRID),
-        ];
-        let cell = [size.x / dims[0] as f32, size.z / dims[1] as f32];
         let mut mesh = Self {
             vertices,
             triangles: kept,
             one_sided,
             min,
             max,
-            cell,
-            dims,
-            starts: Vec::new(),
+            tree: Vec::new(),
             items: Vec::new(),
         };
-        // Counting sort of triangles into the cells their boxes overlap.
-        let mut counts = vec![0u32; dims[0] * dims[1] + 1];
-        let ranges: Vec<_> = (0..mesh.triangles.len())
-            .map(|index| {
-                let (lo, hi) = mesh.triangle_bounds(index);
-                mesh.cells(lo, hi)
-            })
+        let boxes: Vec<(Vec3, Vec3)> = (0..mesh.triangles.len())
+            .map(|index| mesh.triangle_bounds(index))
             .collect();
-        for &([x0, z0], [x1, z1]) in &ranges {
-            for z in z0..=z1 {
-                for x in x0..=x1 {
-                    counts[z * dims[0] + x + 1] += 1;
-                }
-            }
-        }
-        for index in 1..counts.len() {
-            counts[index] += counts[index - 1];
-        }
-        let mut items = vec![0u32; counts[counts.len() - 1] as usize];
-        let mut fill = counts.clone();
-        for (triangle, &([x0, z0], [x1, z1])) in ranges.iter().enumerate() {
-            for z in z0..=z1 {
-                for x in x0..=x1 {
-                    let slot = &mut fill[z * dims[0] + x];
-                    items[*slot as usize] = triangle as u32;
-                    *slot += 1;
-                }
-            }
-        }
-        mesh.starts = counts;
+        let mut items: Vec<u32> = (0..boxes.len() as u32).collect();
+        plant(&mut mesh.tree, &boxes, &mut items, 0);
         mesh.items = items;
         Ok(mesh)
     }
@@ -156,6 +137,13 @@ impl TriMesh {
         self.triangles[index].map(|i| self.vertices[i as usize])
     }
 
+    /// Whether a triangle lies across a direction.
+    pub(crate) fn faces(&self, index: u32, normal: Vec3) -> bool {
+        let [a, b, c] = self.triangle(index as usize);
+        let face = (b - a).cross(c - a);
+        face.dot(normal).powi(2) > 0.998 * face.length_squared()
+    }
+
     /// Every triangle as line segments (for debug drawing), at most `limit`.
     pub fn edges(&self, limit: usize) -> Vec<[Vec3; 2]> {
         let mut lines = Vec::new();
@@ -174,22 +162,6 @@ impl TriMesh {
         (a.min(b).min(c), a.max(b).max(c))
     }
 
-    fn cells(&self, lo: Vec3, hi: Vec3) -> ([usize; 2], [usize; 2]) {
-        let cell = |value: f32, origin: f32, size: f32, count: usize| {
-            (((value - origin) / size).floor().max(0.0) as usize).min(count - 1)
-        };
-        (
-            [
-                cell(lo.x, self.min.x, self.cell[0], self.dims[0]),
-                cell(lo.z, self.min.z, self.cell[1], self.dims[1]),
-            ],
-            [
-                cell(hi.x, self.min.x, self.cell[0], self.dims[0]),
-                cell(hi.z, self.min.z, self.cell[1], self.dims[1]),
-            ],
-        )
-    }
-
     /// Triangles whose boxes may overlap the local box `lo..hi`, sorted and
     /// without duplicates, written into `out`.
     pub fn query(&self, lo: Vec3, hi: Vec3, out: &mut Vec<u32>) {
@@ -197,28 +169,53 @@ impl TriMesh {
         if hi.cmplt(self.min).any() || lo.cmpgt(self.max).any() {
             return;
         }
-        let ([x0, z0], [x1, z1]) = self.cells(lo, hi);
-        for z in z0..=z1 {
-            for x in x0..=x1 {
-                let cell = z * self.dims[0] + x;
-                let range = self.starts[cell] as usize..self.starts[cell + 1] as usize;
-                for &triangle in &self.items[range] {
-                    let (a, b) = self.triangle_bounds(triangle as usize);
-                    if !(b.cmplt(lo).any() || a.cmpgt(hi).any()) {
-                        out.push(triangle);
-                    }
+        self.visit(
+            |min, max| !(max.cmplt(lo).any() || min.cmpgt(hi).any()),
+            |triangle| {
+                let (a, b) = self.triangle_bounds(triangle as usize);
+                if !(b.cmplt(lo).any() || a.cmpgt(hi).any()) {
+                    out.push(triangle);
                 }
-            }
-        }
+            },
+        );
         out.sort_unstable();
-        out.dedup();
+    }
+
+    /// Go through the triangles of the boxes that are of interest.
+    fn visit(&self, wanted: impl Fn(Vec3, Vec3) -> bool, mut each: impl FnMut(u32)) {
+        let mut at = 0;
+        while let Some(branch) = self.tree.get(at) {
+            if !wanted(branch.min, branch.max) {
+                at = branch.next as usize;
+                continue;
+            }
+            let start = branch.start as usize;
+            for &triangle in &self.items[start..start + branch.count as usize] {
+                each(triangle);
+            }
+            at += 1;
+        }
     }
 
     /// Closest hit of a local ray (unit `dir`) within `distance`: (t, normal).
     pub fn raycast(&self, origin: Vec3, dir: Vec3, distance: f32) -> Option<(f32, Vec3)> {
-        let end = origin + dir * distance;
         let mut candidates = Vec::new();
-        self.query(origin.min(end), origin.max(end), &mut candidates);
+        // Where the ray is inside a box, with room for rounding.
+        let turned = dir.recip();
+        let passes = |min: Vec3, max: Vec3| {
+            let room = Vec3::splat(1e-3);
+            let (a, b) = (
+                (min - room - origin) * turned,
+                (max + room - origin) * turned,
+            );
+            // Along an axis the ray does not go: NaN on a side, and `min`
+            // and `max` take the other number.
+            let from = a.min(b).max_element().max(0.0);
+            let to = a.max(b).min_element().min(distance);
+            from <= to
+        };
+        self.visit(passes, |triangle| candidates.push(triangle));
+        candidates.sort_unstable();
         let mut best: Option<(f32, Vec3)> = None;
         for &index in &candidates {
             let [a, b, c] = self.triangle(index as usize);
@@ -234,6 +231,46 @@ impl TriMesh {
         }
         best
     }
+}
+
+/// Grow the tree over `items`, which start at `first` of all: they are
+/// halved across their longest side until few are left.
+fn plant(tree: &mut Vec<Branch>, boxes: &[(Vec3, Vec3)], items: &mut [u32], first: usize) {
+    let (mut min, mut max) = (Vec3::INFINITY, Vec3::NEG_INFINITY);
+    for &item in items.iter() {
+        let (lo, hi) = boxes[item as usize];
+        (min, max) = (min.min(lo), max.max(hi));
+    }
+    let at = tree.len();
+    let leaf = items.len() <= LEAF;
+    tree.push(Branch {
+        min,
+        max,
+        next: 0,
+        start: first as u32,
+        count: if leaf { items.len() as u32 } else { 0 },
+    });
+    if !leaf {
+        let size = max - min;
+        let axis = if size.x >= size.y && size.x >= size.z {
+            0
+        } else if size.y >= size.z {
+            1
+        } else {
+            2
+        };
+        let middle = |item: &u32| {
+            let (lo, hi) = boxes[*item as usize];
+            lo[axis] + hi[axis]
+        };
+        let half = items.len() / 2;
+        // The number decides between equal ones: the same tree every time.
+        items.select_nth_unstable_by(half, |a, b| middle(a).total_cmp(&middle(b)).then(a.cmp(b)));
+        let (left, right) = items.split_at_mut(half);
+        plant(tree, boxes, left, first);
+        plant(tree, boxes, right, first + half);
+    }
+    tree[at].next = tree.len() as u32;
 }
 
 /// The triangles of a Mesh or Terrain collider as a component.
@@ -634,6 +671,8 @@ fn box_triangle(
     let e = Vec3::from_array(body.half_extents);
     let face = (b - a).cross(c - a).normalize_or_zero();
     let mut best = (face, f32::INFINITY);
+    // How far the box reaches over the triangle, seen along its face.
+    let mut aside = f32::INFINITY;
     let mut test = |axis: Vec3, prefer: bool| -> bool {
         let length = axis.length();
         if length < 1e-6 {
@@ -661,6 +700,9 @@ fn box_triangle(
         } else {
             (-axis, down)
         };
+        if !prefer && axis.dot(face).abs() < 0.05 {
+            aside = aside.min(overlap);
+        }
         // Favour the face normal when it is nearly as shallow.
         let overlap_score = if prefer { overlap - 1e-4 } else { overlap };
         if overlap_score < best.1 {
@@ -684,6 +726,13 @@ fn box_triangle(
         }
     }
     let (normal, depth) = best;
+    // A box that slides past the end of a face only touches its rim: the
+    // face does not hold it. In a mesh of blocks the faces of the blocks
+    // beside a hole would keep in it what lies there.
+    let rim = SLIVER.min(e.min_element() * 0.1);
+    if !one_sided && aside < rim && normal.dot(face).abs() > 0.999 {
+        return None;
+    }
     // The box corner deepest along -normal, lifted halfway out.
     let mut support = center;
     for (axis, extent) in axes.iter().zip(e.to_array()) {
@@ -920,6 +969,61 @@ mod tests {
             true,
         )
         .unwrap()
+    }
+
+    /// The tree finds exactly what looking at every triangle finds.
+    #[test]
+    fn the_tree_misses_no_triangle_and_no_ray() {
+        let mut dice = 1u32;
+        let mut roll = || {
+            dice = dice.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            ((dice >> 16) % 1000) as f32 / 100.0 - 5.0
+        };
+        let mut vertices = Vec::new();
+        for _ in 0..400 {
+            let at = [roll(), roll() * 4.0, roll() * 0.2];
+            for _ in 0..3 {
+                vertices.push([
+                    at[0] + roll() * 0.1,
+                    at[1] + roll() * 0.1,
+                    at[2] + roll() * 0.1,
+                ]);
+            }
+        }
+        let triangles = (0..400)
+            .map(|at| [at * 3, at * 3 + 1, at * 3 + 2])
+            .collect();
+        let mesh = TriMesh::new(vertices, triangles, false).unwrap();
+        let mut found = Vec::new();
+        for _ in 0..500 {
+            let middle = Vec3::new(roll(), roll() * 4.0, roll());
+            let half = Vec3::new(roll(), roll(), roll()).abs() * 0.2;
+            let (lo, hi) = (middle - half, middle + half);
+            mesh.query(lo, hi, &mut found);
+            let all: Vec<u32> = (0..mesh.triangle_count() as u32)
+                .filter(|at| {
+                    let (a, b) = mesh.triangle_bounds(*at as usize);
+                    !(b.cmplt(lo).any() || a.cmpgt(hi).any())
+                })
+                .collect();
+            assert_eq!(found, all);
+            // Rays along an axis too.
+            let ways = [
+                Vec3::new(roll(), roll(), roll()),
+                Vec3::X,
+                -Vec3::Y,
+                Vec3::Z,
+            ];
+            for dir in ways.map(|way| way.normalize_or(Vec3::X)) {
+                let near = (0..mesh.triangle_count())
+                    .filter_map(|at| {
+                        let [a, b, c] = mesh.triangle(at);
+                        ray_triangle(middle, dir, a, b, c).filter(|t| *t <= 30.0)
+                    })
+                    .min_by(f32::total_cmp);
+                assert_eq!(mesh.raycast(middle, dir, 30.0).map(|hit| hit.0), near);
+            }
+        }
     }
 
     #[test]

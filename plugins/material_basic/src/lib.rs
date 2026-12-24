@@ -14,6 +14,7 @@ const MAPS: [(&str, &str); 4] = [
     ("metallic_map", "Карта металличности"),
     ("roughness_map", "Карта шероховатости"),
 ];
+const NUMBERS: [&str; 4] = ["Число 1", "Число 2", "Число 3", "Число 4"];
 const NONE: &str = "—";
 
 #[derive(Default)]
@@ -170,9 +171,9 @@ impl MaterialSection {
             ));
         }
         if shader == "custom" {
-            for index in 0..4 {
+            for (index, label) in NUMBERS.into_iter().enumerate() {
                 children.push(Ui::property(
-                    format!("Число {}", index + 1),
+                    label,
                     [Ui::number(
                         "",
                         number(definition, &format!("/values/{index}"), 0.0),

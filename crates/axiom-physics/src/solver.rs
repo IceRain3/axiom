@@ -8,7 +8,7 @@ use crate::{
     ccd, joint3d, Body3d, ColliderShape, ASLEEP, GRAVITY, MAX_ANGULAR_SPEED, MAX_POSITION,
     MAX_SPEED,
 };
-use glam::{Quat, Vec2, Vec3};
+use glam::{Mat3, Quat, Vec2, Vec3};
 
 const ITERATIONS: usize = 4;
 /// Joint passes per iteration: joints converge slower than contacts.
@@ -464,8 +464,45 @@ struct Push {
     /// Speed along the normal wanted at the point, at least.
     target: f32,
     effective: f32,
+    /// How a push of 1 along the normal turns the bodies.
+    turn_a: Vec3,
+    turn_b: Vec3,
     normal: f32,
     tangent: Vec3,
+}
+
+/// The speeds of a body while its contacts are solved.
+#[derive(Clone, Copy)]
+struct Motion {
+    velocity: Vec3,
+    turning: Vec3,
+}
+
+impl Motion {
+    fn of(body: &Body3d) -> Self {
+        let turning = body.angular.map(|angular| angular.velocity);
+        Self {
+            velocity: Vec3::from_array(body.velocity),
+            turning: Vec3::from_array(turning.unwrap_or_default()),
+        }
+    }
+
+    fn give(self, body: &mut Body3d) {
+        body.velocity = clamp_velocity(self.velocity).to_array();
+        if let Some(angular) = &mut body.angular {
+            let most = Vec3::splat(MAX_ANGULAR_SPEED);
+            angular.velocity = self.turning.clamp(-most, most).to_array();
+        }
+    }
+
+    fn at(&self, offset: Vec3) -> Vec3 {
+        self.velocity + self.turning.cross(offset)
+    }
+}
+
+/// How a body with this share of the weight answers to a torque.
+fn inertia(body: &Body3d, weight: f32) -> Mat3 {
+    Mat3::from_cols_array_2d(&Vec3::AXES.map(|axis| body.angular_response(axis, weight).to_array()))
 }
 
 /// The points where two bodies touch, with what pushes them there.
@@ -475,6 +512,8 @@ struct Touching {
     normal: Vec3,
     wa: f32,
     wb: f32,
+    inertia_a: Mat3,
+    inertia_b: Mat3,
     friction: f32,
 }
 
@@ -490,6 +529,7 @@ impl Touching {
         let (wa, wb) = (a.inverse_mass / mass, b.inverse_mass / mass);
         let (pa, pb) = (Vec3::from_array(a.position), Vec3::from_array(b.position));
         let restitution = a.restitution.min(b.restitution);
+        let (inertia_a, inertia_b) = (inertia(a, wa), inertia(b, wb));
         let mut pushes = [Push::default(); geometry::MAX_POINTS];
         for (push, &(point, deep)) in pushes.iter_mut().zip(points) {
             let (ra, rb) = (point - pa, point - pb);
@@ -505,13 +545,17 @@ impl Touching {
                 // that scripts hear of the collision and of its speed.
                 (false, true) => f32::MIN,
             };
+            let turn_a = inertia_a * ra.cross(normal);
+            let turn_b = inertia_b * rb.cross(normal);
             *push = Push {
                 ra,
                 rb,
                 target,
                 effective: 1.0
-                    + angular_effect(a, ra, normal, wa)
-                    + angular_effect(b, rb, normal, wb),
+                    + turn_a.cross(ra).dot(normal).max(0.0)
+                    + turn_b.cross(rb).dot(normal).max(0.0),
+                turn_a,
+                turn_b,
                 ..Default::default()
             };
         }
@@ -521,6 +565,8 @@ impl Touching {
             normal,
             wa,
             wb,
+            inertia_a,
+            inertia_b,
             friction: (a.friction * b.friction).sqrt(),
         }
     }
@@ -582,25 +628,27 @@ impl Touching {
     }
 
     /// Correct the push at every point once; returns the largest change.
-    fn pass(&mut self, a: &mut Body3d, b: &mut Body3d) -> f32 {
+    fn pass(&mut self, a: &mut Motion, b: &mut Motion) -> f32 {
         let (normal, wa, wb) = (self.normal, self.wa, self.wb);
         let mut changed = 0.0f32;
         for push in &mut self.pushes[..self.count] {
-            let relative = surface_velocity(b, push.rb) - surface_velocity(a, push.ra);
-            let change = (push.target - relative.dot(normal)) / push.effective;
+            let speed = (b.at(push.rb) - a.at(push.ra)).dot(normal);
+            let change = (push.target - speed) / push.effective;
             let total = (push.normal + change).max(0.0);
             let change = total - push.normal;
-            push.normal = total;
-            changed = changed.max(change.abs());
             if change != 0.0 {
-                apply_change(a, push.ra, -normal * change, wa);
-                apply_change(b, push.rb, normal * change, wb);
+                push.normal = total;
+                changed = changed.max(change.abs());
+                a.velocity -= normal * (change * wa);
+                a.turning -= push.turn_a * change;
+                b.velocity += normal * (change * wb);
+                b.turning += push.turn_b * change;
             }
             // Friction, within what the point carries now.
             if push.normal == 0.0 && push.tangent == Vec3::ZERO {
                 continue;
             }
-            let relative = surface_velocity(b, push.rb) - surface_velocity(a, push.ra);
+            let relative = b.at(push.rb) - a.at(push.ra);
             let slip = relative - normal * relative.dot(normal);
             let speed = slip.length();
             let along = if speed > 1e-6 {
@@ -608,15 +656,21 @@ impl Touching {
             } else {
                 Vec3::ZERO
             };
+            let effect = |offset: Vec3, inertia: &Mat3| {
+                let turn = *inertia * offset.cross(along);
+                turn.cross(offset).dot(along).max(0.0)
+            };
             let effective =
-                1.0 + angular_effect(a, push.ra, along, wa) + angular_effect(b, push.rb, along, wb);
+                1.0 + effect(push.ra, &self.inertia_a) + effect(push.rb, &self.inertia_b);
             let total =
                 (push.tangent - slip / effective).clamp_length_max(push.normal * self.friction);
             let change = total - push.tangent;
             push.tangent = total;
             changed = changed.max(change.length());
-            apply_change(a, push.ra, -change, wa);
-            apply_change(b, push.rb, change, wb);
+            a.velocity -= change * wa;
+            a.turning -= self.inertia_a * push.ra.cross(change);
+            b.velocity += change * wb;
+            b.turning += self.inertia_b * push.rb.cross(change);
         }
         changed
     }
@@ -680,6 +734,108 @@ const REST_SPEED: f32 = 0.02;
 
 /// Most passes over the contacts of turning boxes in a step.
 const SETTLE_PASSES: usize = 40;
+
+/// Contacts by the bodies they are of: what does not touch each other is
+/// settled by itself, and need not wait for the worst.
+struct Heaps {
+    /// The heap of each contact.
+    of: Vec<u32>,
+    changed: Vec<f32>,
+    done: Vec<bool>,
+}
+
+impl Heaps {
+    fn new(piles: &[(f32, usize, usize, Touching)], bodies: &[Body3d], one: bool) -> Self {
+        if one {
+            // Joints tie bodies together that do not touch.
+            return Self {
+                of: vec![0; piles.len()],
+                changed: vec![0.0],
+                done: vec![false],
+            };
+        }
+        fn root(above: &mut [u32], mut at: u32) -> u32 {
+            while above[at as usize] != at {
+                above[at as usize] = above[above[at as usize] as usize];
+                at = above[at as usize];
+            }
+            at
+        }
+        let mut above: Vec<u32> = (0..bodies.len() as u32).collect();
+        // Fixed bodies pass nothing on.
+        let moves = |at: usize| bodies[at].inverse_mass > 0.0;
+        for (_, first, second, _) in piles {
+            if moves(*first) && moves(*second) {
+                let a = root(&mut above, *first as u32);
+                let b = root(&mut above, *second as u32);
+                above[a.max(b) as usize] = a.min(b);
+            }
+        }
+        let mut names = vec![u32::MAX; bodies.len()];
+        let mut count = 0;
+        let of = piles.iter().map(|(_, first, second, _)| {
+            let body = if moves(*first) { *first } else { *second };
+            let name = &mut names[root(&mut above, body as u32) as usize];
+            if *name == u32::MAX {
+                *name = count;
+                count += 1;
+            }
+            *name
+        });
+        let of: Vec<u32> = of.collect();
+        Self {
+            of,
+            changed: vec![0.0; count as usize],
+            done: vec![false; count as usize],
+        }
+    }
+
+    /// Mark what changed little in this pass; whether that is all.
+    fn settled(&mut self) -> bool {
+        for (done, changed) in self.done.iter_mut().zip(&self.changed) {
+            *done |= *changed < 1e-4;
+        }
+        self.done.iter().all(|done| *done)
+    }
+}
+
+/// Where a box touches triangles of one plane of a mesh.
+#[derive(Default)]
+struct Plane {
+    normal: Vec3,
+    points: Vec<(Vec3, f32)>,
+    /// A face of the mesh is this way, not only an edge.
+    face: bool,
+}
+
+/// Leave out what pushes along an edge between two faces that hold the box
+/// already: what keeps it from both keeps it from the edge. Meshes of
+/// blocks have many such edges, and each would be one more contact to
+/// solve.
+fn drop_edges(planes: &mut Vec<Plane>) {
+    let faces: Vec<Vec3> = planes
+        .iter()
+        .filter(|plane| plane.face)
+        .map(|plane| plane.normal)
+        .collect();
+    let between = |normal: Vec3| {
+        faces.iter().enumerate().any(|(at, &a)| {
+            faces[at + 1..].iter().any(|&b| {
+                // normal = a * x + b * y with neither below zero.
+                let along = a.dot(b);
+                let area = 1.0 - along * along;
+                if area < 1e-3 {
+                    return false;
+                }
+                let (to_a, to_b) = (normal.dot(a), normal.dot(b));
+                let x = (to_a - along * to_b) / area;
+                let y = (to_b - along * to_a) / area;
+                x > 0.0 && y > 0.0 && (a * x + b * y - normal).length_squared() < 1e-3
+            })
+        })
+    };
+    planes.retain(|plane| plane.face || !between(plane.normal));
+}
 
 /// The speeds of turning boxes that lie on something, before they move.
 ///
@@ -759,7 +915,7 @@ fn settle(
             };
             shapes::mesh_candidates(shape, mesh_body, mesh, CONTACT_GAP, scratch);
             // Triangles of one plane are one contact.
-            let mut planes: Vec<(Vec3, Vec<(Vec3, f32)>)> = Vec::new();
+            let mut planes: Vec<Plane> = Vec::new();
             for &triangle in scratch.iter() {
                 let Some(contact) =
                     shapes::mesh_triangle_contact(shape, mesh_body, mesh, triangle, CONTACT_GAP)
@@ -768,11 +924,15 @@ fn settle(
                 };
                 let known = planes
                     .iter()
-                    .position(|(normal, _)| normal.dot(contact.normal) > 0.9999);
+                    .position(|plane| plane.normal.dot(contact.normal) > 0.9999);
                 let at = known.unwrap_or_else(|| {
-                    planes.push((contact.normal, Vec::new()));
+                    planes.push(Plane {
+                        normal: contact.normal,
+                        ..Default::default()
+                    });
                     planes.len() - 1
                 });
+                planes[at].face |= mesh.faces(triangle, contact.normal);
                 shapes::box_triangle_points(
                     shape,
                     mesh_body,
@@ -780,12 +940,13 @@ fn settle(
                     triangle,
                     &contact,
                     CONTACT_GAP,
-                    &mut planes[at].1,
+                    &mut planes[at].points,
                 );
             }
-            for (normal, mut points) in planes {
-                outermost(normal, &mut points);
-                keep(normal * sign, &points);
+            drop_edges(&mut planes);
+            for mut plane in planes {
+                outermost(plane.normal, &mut plane.points);
+                keep(plane.normal * sign, &plane.points);
             }
         } else if let Some((normal, depth)) = geometry::oriented_contact(own_a, own_b, CONTACT_GAP)
         {
@@ -810,26 +971,32 @@ fn settle(
         }
     }
     let mut holds = joint3d::holds(joints, bodies, &mut touched, dt);
+    let mut heaps = Heaps::new(&piles, bodies, !holds.is_empty());
     for pass in 0..SETTLE_PASSES {
-        let mut changed = 0.0f32;
+        heaps.changed.fill(0.0);
         for step in 0..count {
             let at = if pass % 2 == 0 {
                 step
             } else {
                 count - 1 - step
             };
+            let heap = heaps.of[at] as usize;
+            if heaps.done[heap] {
+                continue;
+            }
             let (_, first, second, touching) = &mut piles[at];
-            let (mut a, mut b) = (bodies[*first], bodies[*second]);
-            changed = changed.max(touching.pass(&mut a, &mut b));
-            bodies[*first].velocity = a.velocity;
-            bodies[*first].angular = a.angular;
-            bodies[*second].velocity = b.velocity;
-            bodies[*second].angular = b.angular;
+            let (mut a, mut b) = (Motion::of(&bodies[*first]), Motion::of(&bodies[*second]));
+            let changed = touching.pass(&mut a, &mut b);
+            heaps.changed[heap] = heaps.changed[heap].max(changed);
+            if changed > 0.0 {
+                a.give(&mut bodies[*first]);
+                b.give(&mut bodies[*second]);
+            }
         }
         for hold in &mut holds {
-            changed = changed.max(hold.pass(bodies));
+            heaps.changed[0] = heaps.changed[0].max(hold.pass(bodies));
         }
-        if changed < 1e-4 {
+        if heaps.settled() {
             break;
         }
     }
