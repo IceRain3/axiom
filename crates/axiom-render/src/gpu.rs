@@ -171,6 +171,25 @@ impl WindowSurface {
         self.gpu.resize(width, height);
     }
 
+    /// [`Self::paint`], with how long the window waited for a frame.
+    pub fn paint_timed(
+        &mut self,
+        paint: impl FnOnce(
+            &wgpu::Device,
+            &wgpu::Queue,
+            &mut wgpu::CommandEncoder,
+            &wgpu::TextureView,
+        ) -> Result<()>,
+    ) -> Result<(bool, std::time::Duration)> {
+        let start = std::time::Instant::now();
+        let mut waited = None;
+        let painted = self.paint(|device, queue, encoder, view| {
+            waited = Some(start.elapsed());
+            paint(device, queue, encoder, view)
+        })?;
+        Ok((painted, waited.unwrap_or_else(|| start.elapsed())))
+    }
+
     /// Acquire before invoking paint, so skipped surface frames never consume
     /// the provider's texture updates. Present only after successful encoding.
     pub fn paint(

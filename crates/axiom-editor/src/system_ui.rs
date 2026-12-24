@@ -1177,6 +1177,50 @@ fn earliest_repaint(previous: Option<Instant>, when: Instant) -> Instant {
     previous.map_or(when, |previous| previous.min(when))
 }
 
+/// When a window is drawn. The system tells of windows to draw one by one, and
+/// on Windows always of the same one first while it wants more: each beat of
+/// the editor draws every window that wants it once instead.
+#[derive(Debug, Default)]
+struct FrameTurn {
+    wanted: std::cell::Cell<bool>,
+    /// A window whose screen takes no frames (locked, asleep) holds up the
+    /// others no more than now and then.
+    rests_until: Option<Instant>,
+}
+
+impl FrameTurn {
+    const STALL: Duration = Duration::from_millis(250);
+    const REST: Duration = Duration::from_secs(3);
+
+    fn wanted() -> Self {
+        let turn = Self::default();
+        turn.wanted.set(true);
+        turn
+    }
+
+    /// Whether it is drawn in the beat that begins now.
+    fn take(&mut self, now: Instant) -> bool {
+        if self.rests_until.is_some_and(|until| now < until) {
+            return false;
+        }
+        self.rests_until = None;
+        self.wanted.replace(false)
+    }
+
+    /// Its frame waited so long for the screen.
+    fn waited(&mut self, now: Instant, waited: Duration) {
+        self.rests_until = (waited >= Self::STALL).then(|| now + Self::REST);
+    }
+
+    /// When a resting window is to be looked at again.
+    fn due(&self) -> Option<Instant> {
+        self.rests_until.filter(|_| self.wanted.get())
+    }
+}
+
+/// The game goes on this long after its last beat when no window is drawn.
+const LONGEST_BEAT: Duration = Duration::from_millis(33);
+
 /// Independent top-level OS window. Each surface has its own painter, input
 /// and repaint deadline. The authoring services remain shared by the host.
 struct NativeUiWindow {
@@ -1190,6 +1234,7 @@ struct NativeUiWindow {
     window: Arc<Window>,
     repaint: Option<Instant>,
     cursor: Option<PhysicalPosition<f64>>,
+    turn: FrameTurn,
     /// When the panels are to be asked again, whatever the frames drawn
     /// until then want.
     panels_due: Option<Instant>,
@@ -1277,8 +1322,15 @@ impl NativeUiWindow {
             window,
             repaint: None,
             cursor: None,
+            turn: FrameTurn::wanted(),
             panels_due: None,
         })
+    }
+
+    /// Draw it in the next beat.
+    fn want(&self) {
+        self.turn.wanted.set(true);
+        self.window.request_redraw();
     }
 
     fn apply_appearance(&self, dark: bool, zoom: f32) {
@@ -1288,7 +1340,7 @@ impl NativeUiWindow {
             egui::Visuals::light()
         });
         self.context.set_zoom_factor(zoom);
-        self.window.request_redraw();
+        self.want();
     }
 
     /// Run the UI, render the Scene/Game views it showed, then paint.
@@ -1364,7 +1416,7 @@ impl NativeUiWindow {
         for (id, delta) in &output.textures_delta.set {
             painter.update_texture(surface.device(), surface.queue(), *id, delta);
         }
-        let presented = surface.paint(|device, queue, encoder, view| {
+        let (presented, waited) = surface.paint_timed(|device, queue, encoder, view| {
             let extra = painter.update_buffers(device, queue, encoder, &jobs, &screen);
             queue.submit(extra);
             let pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -1387,6 +1439,7 @@ impl NativeUiWindow {
         for id in &output.textures_delta.free {
             painter.free_texture(id);
         }
+        self.turn.waited(Instant::now(), waited);
         self.repaint = if presented {
             repaint
         } else {
@@ -1415,9 +1468,9 @@ impl NativeUiWindow {
         ) {
             let size = self.window.inner_size();
             self.surface.resize(size.width, size.height);
-            self.window.request_redraw();
+            self.want();
         } else if response.repaint {
-            self.window.request_redraw();
+            self.want();
         }
     }
 
@@ -1430,10 +1483,14 @@ impl NativeUiWindow {
         now: Instant,
         proxy: &EventLoopProxy<UiEvent>,
     ) -> Option<Instant> {
-        let due = [self.repaint, self.panels_due].into_iter().flatten().min();
+        let due = [self.repaint, self.panels_due, self.turn.due()]
+            .into_iter()
+            .flatten()
+            .min();
         if due.is_some_and(|time| time <= now) {
             self.repaint = None;
             self.panels_due = None;
+            self.turn.rests_until = None;
             // A user event wakes winit even when a redraw request made just
             // before sleeping would otherwise wait for another OS event.
             let _ = proxy.send_event(UiEvent::Wake(self.window.id()));
@@ -1942,36 +1999,111 @@ impl Desktop<'_> {
         }
     }
 
+    /// Draw one of the editor's own windows and open those it asked for.
+    fn redraw(&mut self, event_loop: &ActiveEventLoop, settings: bool, object: bool) {
+        let result = self.draw(settings, object);
+        if let Err(error) = result {
+            if object {
+                self.object_catalog = None;
+                self.ui.status = format!("Ошибка каталога объектов: {error}");
+                if let Some(main) = &self.main_window {
+                    main.want();
+                }
+            } else if settings {
+                self.ui.settings = false;
+                self.ui.status = format!("Ошибка окна настроек: {error}");
+                if let Some(main) = &self.main_window {
+                    main.want();
+                }
+            } else {
+                // Whatever broke, the scene is still here to be saved.
+                self.report(&error);
+                if let Some(main) = &mut self.main_window {
+                    main.schedule_repaint(Instant::now() + Duration::from_millis(250));
+                }
+            }
+        }
+        self.sync_settings_window(event_loop);
+        self.sync_tool_windows(event_loop);
+        // Do not request perpetual redraws of the catalog on its own frames.
+        if !object || self.object_catalog.is_none() {
+            self.sync_object_window(event_loop);
+        }
+    }
+
+    fn playing(&self) -> bool {
+        let view = self.scene.as_ref();
+        view.is_some_and(|view| view.play_state() != PlayState::Stopped)
+    }
+
+    /// One frame of the editor: the engine and the running game once, then
+    /// every window that wants it, each once.
+    fn beat(&mut self, event_loop: &ActiveEventLoop) {
+        let now = Instant::now();
+        self.advance(now);
+        let session = self.app.engine_mut().services_mut();
+        if let (Some(scene), Some(session)) = (&mut self.scene, session.get_mut::<ProjectSession>())
+        {
+            if scene.tick(session).is_err() {
+                self.panels.workspace.focus(EditorTab::Console);
+            }
+        }
+        let turn = |window: &mut Option<NativeUiWindow>| {
+            window.as_mut().is_some_and(|window| window.turn.take(now))
+        };
+        let main = turn(&mut self.main_window);
+        let settings = turn(&mut self.settings_window);
+        let object = turn(&mut self.object_window);
+        let tools: Vec<EditorTab> = self
+            .tool_windows
+            .iter_mut()
+            .filter_map(|(tab, window)| window.turn.take(now).then_some(*tab))
+            .collect();
+        for (drawn, settings, object) in [
+            (main, false, false),
+            (settings, true, false),
+            (object, false, true),
+        ] {
+            if drawn {
+                self.redraw(event_loop, settings, object);
+            }
+        }
+        for tab in tools {
+            if let Err(error) = self.draw_tool(tab) {
+                self.dock_tool(tab, None);
+                self.ui.status = format!("Ошибка окна {}: {error}", tab.title());
+            }
+            self.sync_object_window(event_loop);
+        }
+        self.keep_moving();
+    }
+
     /// Keep a running game's views moving and bring raised tabs forward.
-    fn after_main_frame(&mut self) {
-        let playing = self
-            .scene
-            .as_ref()
-            .is_some_and(|view| view.play_state() != PlayState::Stopped);
-        if playing {
+    fn keep_moving(&mut self) {
+        if self.playing() {
             if let Some(main) = &self.main_window {
-                main.window.request_redraw();
+                main.want();
             }
             for tab in [EditorTab::Scene, EditorTab::Game] {
                 if let Some(window) = self.tool_windows.get(&tab) {
-                    window.window.request_redraw();
+                    window.want();
                 }
             }
         }
         if let Some(tab) = self.panels.workspace.take_raise() {
             if let Some(window) = self.tool_windows.get(&tab) {
                 window.window.focus_window();
-                window.window.request_redraw();
+                window.want();
             }
         }
     }
 
     fn redraw_authoring(&self) {
         if let Some(main) = &self.main_window {
-            main.window.request_redraw();
+            main.want();
         }
         for window in self.tool_windows.values() {
-            window.window.request_redraw();
+            window.want();
         }
     }
 
@@ -2034,8 +2166,6 @@ impl Desktop<'_> {
     }
 
     fn draw_tool(&mut self, tab: EditorTab) -> Result<()> {
-        let now = Instant::now();
-        self.advance(now);
         self.refresh_panels();
         let session = self
             .app
@@ -2145,7 +2275,7 @@ impl Desktop<'_> {
                     self.ui.settings = false;
                     self.ui.status = format!("Ошибка открытия настроек: {error}");
                     if let Some(main) = &self.main_window {
-                        main.window.request_redraw();
+                        main.want();
                     }
                 }
             }
@@ -2158,7 +2288,7 @@ impl Desktop<'_> {
             return;
         }
         if let Some(window) = &self.object_window {
-            window.window.request_redraw();
+            window.want();
             return;
         }
         let gpu = self.gpu();
@@ -2179,7 +2309,7 @@ impl Desktop<'_> {
                 self.object_catalog = None;
                 self.ui.status = format!("Ошибка открытия каталога: {error}");
                 if let Some(main) = &self.main_window {
-                    main.window.request_redraw();
+                    main.want();
                 }
             }
         }
@@ -2206,8 +2336,6 @@ impl Desktop<'_> {
     }
 
     fn draw(&mut self, settings: bool, object: bool) -> Result<()> {
-        let now = Instant::now();
-        self.advance(now);
         self.refresh_panels();
         let (session, plugins) = self
             .app
@@ -2219,15 +2347,6 @@ impl Desktop<'_> {
         // However the Add Object window closed, its provider sees it.
         if self.object_catalog.is_none() && session.catalog_target().is_some() {
             session.set_catalog_target(None);
-        }
-        // The game advances once per main-window frame, whichever tabs
-        // (or windows) show it.
-        if !settings && !object {
-            if let Some(scene) = &mut self.scene {
-                if scene.tick(session).is_err() {
-                    self.panels.workspace.focus(EditorTab::Console);
-                }
-            }
         }
         if self.ui.status != self.ui.logged_status {
             self.ui.logged_status = self.ui.status.clone();
@@ -2299,7 +2418,7 @@ impl Desktop<'_> {
             if close {
                 self.object_catalog = None;
                 if let Some(main) = &self.main_window {
-                    main.window.request_redraw();
+                    main.want();
                 }
             }
         } else if settings {
@@ -2332,7 +2451,7 @@ impl Desktop<'_> {
                 window
                     .window
                     .set_title(&format!("AXIOM Engine — {}", t("Настройки")));
-                window.window.request_redraw();
+                window.want();
             }
             for (tab, window) in &self.tool_windows {
                 window.window.set_title(&tool_window_title(*tab));
@@ -2343,22 +2462,19 @@ impl Desktop<'_> {
         if renamed || deleted || requested || previous != session_stamp(session) {
             self.redraw_authoring();
         }
-        if !settings && !object {
-            self.after_main_frame();
-        }
         if let Some(path) = self.ui.open_now.take() {
             self.opening = Some(path);
             let _ = self.proxy.send_event(UiEvent::OpenScene);
         }
         if self.panels.wasm.apply(self.app.engine_mut()) {
             if let Some(main) = &self.main_window {
-                main.window.request_redraw();
+                main.want();
             }
         }
         // The built-in agent's replies are applied here, on the UI frame.
         if crate::system_agent::pump(self.app.engine_mut().services_mut()) {
             if let Some(main) = &self.main_window {
-                main.window.request_redraw();
+                main.want();
             }
         }
         if let Some(status) = self.panels.wasm.status.take() {
@@ -2457,7 +2573,7 @@ impl ApplicationHandler<UiEvent> for Desktop<'_> {
                     .values()
                     .find(|window| window.window.id() == id)
                 {
-                    window.window.request_redraw();
+                    window.want();
                     return;
                 }
                 for window in [
@@ -2469,7 +2585,7 @@ impl ApplicationHandler<UiEvent> for Desktop<'_> {
                 .flatten()
                 {
                     if window.window.id() == id {
-                        window.window.request_redraw();
+                        window.want();
                         break;
                     }
                 }
@@ -2550,11 +2666,10 @@ impl ApplicationHandler<UiEvent> for Desktop<'_> {
                 window.process_event(&event);
             }
             if matches!(event, WindowEvent::RedrawRequested) {
-                if let Err(error) = self.draw_tool(tab) {
-                    self.dock_tool(tab, None);
-                    self.ui.status = format!("Ошибка окна {}: {error}", tab.title());
+                if let Some(window) = self.tool_windows.get(&tab) {
+                    window.turn.wanted.set(true);
                 }
-                self.sync_object_window(event_loop);
+                self.beat(event_loop);
             }
             return;
         }
@@ -2627,43 +2742,31 @@ impl ApplicationHandler<UiEvent> for Desktop<'_> {
                 if let Some(point) = window.cursor_point() {
                     self.panels.workspace.note_release(point);
                 }
-                window.window.request_redraw();
+                window.want();
             }
         }
         if matches!(event, WindowEvent::RedrawRequested) {
-            let result = self.draw(settings, object);
-            if let Err(error) = result {
-                if object {
-                    self.object_catalog = None;
-                    self.ui.status = format!("Ошибка каталога объектов: {error}");
-                    if let Some(main) = &self.main_window {
-                        main.window.request_redraw();
-                    }
-                } else if settings {
-                    self.ui.settings = false;
-                    self.ui.status = format!("Ошибка окна настроек: {error}");
-                    if let Some(main) = &self.main_window {
-                        main.window.request_redraw();
-                    }
-                } else {
-                    // Whatever broke, the scene is still here to be saved.
-                    self.report(&error);
-                    if let Some(main) = &mut self.main_window {
-                        main.schedule_repaint(Instant::now() + Duration::from_millis(250));
-                    }
-                }
+            let window = if object {
+                &self.object_window
+            } else if settings {
+                &self.settings_window
+            } else {
+                &self.main_window
+            };
+            if let Some(window) = window {
+                window.turn.wanted.set(true);
             }
-            self.sync_settings_window(event_loop);
-            self.sync_tool_windows(event_loop);
-            // Do not request perpetual redraws of the catalog on its own frames.
-            if !object || self.object_catalog.is_none() {
-                self.sync_object_window(event_loop);
-            }
+            self.beat(event_loop);
         }
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        // Nothing may be there to draw: windows are minimized or rest.
+        if self.playing() && self.last.elapsed() >= LONGEST_BEAT {
+            self.beat(event_loop);
+        }
         let now = Instant::now();
+        let beat = self.playing().then(|| self.last + LONGEST_BEAT);
         let next = [
             &mut self.main_window,
             &mut self.settings_window,
@@ -2673,6 +2776,7 @@ impl ApplicationHandler<UiEvent> for Desktop<'_> {
         .flatten()
         .chain(self.tool_windows.values_mut())
         .filter_map(|window| window.repaint_deadline(now, &self.proxy))
+        .chain(beat)
         .min();
         event_loop.set_control_flow(next.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
     }
@@ -2681,6 +2785,36 @@ impl ApplicationHandler<UiEvent> for Desktop<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A window that always wants a frame leaves the others theirs, and one
+    /// whose screen takes none holds them up once in a while only.
+    #[test]
+    fn every_window_gets_its_turn() {
+        let start = Instant::now();
+        let mut windows = [(); 3].map(|()| FrameTurn::wanted());
+        let mut drawn = [0; 3];
+        let mut now = start;
+        while now < start + Duration::from_secs(9) {
+            now += Duration::from_millis(16);
+            for (index, window) in windows.iter_mut().enumerate() {
+                if window.take(now) {
+                    drawn[index] += 1;
+                    let stalled = index == 2;
+                    let waited = Duration::from_millis(if stalled { 1000 } else { 1 });
+                    now += waited;
+                    window.waited(now, waited);
+                    window.wanted.set(true);
+                }
+            }
+        }
+        assert_eq!(drawn[0], drawn[1]);
+        assert!(drawn[0] > 300, "{drawn:?}");
+        assert!((2..=3).contains(&drawn[2]), "{drawn:?}");
+        // What nobody wants is not drawn, a resting one is not forgotten.
+        let mut idle = FrameTurn::default();
+        assert!(!idle.take(now));
+        assert!(windows[2].due().is_some() && windows[0].due().is_none());
+    }
 
     /// A game that starts before its scene is open would be ended by it.
     #[test]
