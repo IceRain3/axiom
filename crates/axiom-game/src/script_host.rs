@@ -202,6 +202,7 @@ pub const OBJECT_KEYS: &[&str] = &[
     "freeze_rotation",
     "visible",
     "shader_values",
+    "typing",
     "color",
     "alpha",
     "picture",
@@ -326,6 +327,7 @@ pub const CTX_KEYS: &[&str] = &[
     "date",
     "unix_time",
     "net",
+    "typed",
 ];
 
 fn array(values: &[f32]) -> Dynamic {
@@ -647,6 +649,11 @@ impl Host {
                 )
             }),
             "visible" => Dynamic::from(!look.is_some_and(|look| look.hidden)),
+            "typing" => {
+                let ui = stage.ui.as_ref();
+                let field = ui.is_some_and(|ui| ui.input_fields.contains_key(&node));
+                maybe(field.then(|| Dynamic::from(stage.widgets.focused == Some(node))))
+            }
             "shader_values" => array(&look.map_or([0.0; 4], |look| look.values)),
             "mesh" => maybe(stage.runtime_meshes.get(&node).cloned().map(Dynamic::from)),
             "model" => maybe(
@@ -1020,6 +1027,21 @@ impl Host {
                         body.angular.get_or_insert_with(Default::default);
                     }
                 }))?;
+            }
+            "typing" => {
+                let on = want_flag(key, value)?;
+                let Stage { ui, widgets, .. } = &mut self.stage;
+                let fields = ui.as_ref().filter(|ui| ui.input_fields.contains_key(&node));
+                let Some(ui) = fields else {
+                    return fail("typing: the object has no Input Field");
+                };
+                if on && widgets.focused != Some(node) {
+                    // The field before it is done, as with a click.
+                    widgets.end_edit(ui);
+                    widgets.focus(ui, node);
+                } else if !on && widgets.focused == Some(node) {
+                    widgets.focused = None;
+                }
             }
             "shader_values" => {
                 let list = value.read_lock::<Array>();
@@ -1677,6 +1699,7 @@ impl Host {
             "frame" => Dynamic::from(stage.frame as INT),
             "time_scale" => Dynamic::from(stage.time_scale),
             "net" => self.net_state(),
+            "typed" => Dynamic::from(ImmutableString::from(devices.typed.as_str())),
             _ if crate::app::APP_KEYS.contains(&key) => {
                 stage.app.get(key, stage.frame as f64 * crate::FIXED_DT)
             }

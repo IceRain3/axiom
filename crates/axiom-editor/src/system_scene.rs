@@ -2184,8 +2184,9 @@ impl Viewport {
             (events, input.modifiers)
         });
         for (key, pressed) in events {
-            // Letters typed into an Input Field are not the game's.
-            if !(typing && pressed) {
+            // Letters typed into an Input Field are not the game's; Escape
+            // types nothing.
+            if !(typing && pressed) || key == egui::Key::Escape {
                 preview.runtime.set_key(&format!("{key:?}"), pressed);
             }
         }
@@ -2296,6 +2297,15 @@ impl Viewport {
                 if let Some(text) = preview.runtime.take_copied() {
                     ui.ctx().copy_text(text);
                 }
+            } else {
+                let typed: String = ui.input(|input| {
+                    let letters = input.events.iter().filter_map(|event| match event {
+                        egui::Event::Text(text) => Some(text.as_str()),
+                        _ => None,
+                    });
+                    letters.collect()
+                });
+                preview.runtime.type_letters(&typed);
             }
         }
         // Keys typed into an Input Field do not reach the game's controls.

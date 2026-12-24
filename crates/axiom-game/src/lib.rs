@@ -1504,6 +1504,11 @@ impl Game {
         self.stage.devices.set_key(name, down);
     }
 
+    /// Letters typed while no Input Field takes them (`ctx.typed`).
+    pub fn type_letters(&mut self, text: &str) {
+        self.stage.devices.type_text(text);
+    }
+
     /// Whether scripts read the Escape key: then hosts leave it to them
     /// instead of closing the game.
     pub fn uses_escape(&self) -> bool {

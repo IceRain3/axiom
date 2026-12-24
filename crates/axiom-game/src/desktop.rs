@@ -1981,6 +1981,13 @@ impl ApplicationHandler for DesktopGame {
                 let typing = self.runtime.game().typing();
                 if event.state == ElementState::Pressed && typing {
                     self.type_key(&event);
+                } else if event.state == ElementState::Pressed {
+                    // Ctrl+C is no letter; Alt Gr makes some with both.
+                    let held = self.modifiers;
+                    let letters = held.control_key() == held.alt_key() && !held.super_key();
+                    if let Some(text) = event.text.as_deref().filter(|_| letters) {
+                        self.runtime.type_letters(text);
+                    }
                 }
                 if let PhysicalKey::Code(key) = event.physical_key {
                     let pressed = event.state == ElementState::Pressed;
@@ -1989,8 +1996,9 @@ impl ApplicationHandler for DesktopGame {
                         return;
                     }
                     // Keys typed into an Input Field do not reach the
-                    // game's controls (releases still do).
-                    if typing && pressed {
+                    // game's controls (releases still do, and Escape: it
+                    // types nothing).
+                    if typing && pressed && key != KeyCode::Escape {
                         return;
                     }
                     if !event.repeat {

@@ -106,6 +106,7 @@ Functions: `go_to(where)`, `stop()`.
 | `ctx.text` | RW | the text of a Text or Text Mesh component |
 | `ctx.value` | RW | the value of a toggle, slider, scrollbar, dropdown or input field |
 | `ctx.alpha`, `ctx.shader_values` | RW | of a mesh: how opaque it is, 0…1; up to four numbers for [[a shader of your own|Materials-and-Shaders]] |
+| `ctx.typing` | RW | an input field: whether it is typed into now; `true` starts typing without a click, `false` ends it |
 | `ctx.color`, `ctx.alpha` | RW | the colour of an image or a text; how opaque it is, 0…1: itself, or with a Canvas Group all that is inside |
 | `ctx.picture`, `ctx.fill` | RW | the file of the image; what part of it shows, 0…1 (the Filled type) |
 | `ctx.interactable` | RW | whether the element can be pressed; with a Canvas Group all that is inside |
@@ -188,6 +189,7 @@ Functions: `ctx.contact_with(id)`, `ctx.raycast(…)`, `ctx.raycast_all(…)`, `
 | --- | --- | --- |
 | `ctx.input_x`, `ctx.input_z` | R | movement, from −1 to 1 |
 | `ctx.input`, `ctx.pressed`, `ctx.released` | R | actions: `ctx.pressed.fire` |
+| `ctx.typed` | R | letters typed since the last tick, in the layout of the player; empty while an input field is typed into |
 | `ctx.mouse`, `ctx.mouse_x`, `ctx.mouse_y` | R | the mouse in pixels from the top left corner |
 | `ctx.mouse_dx`, `ctx.mouse_dy`, `ctx.scroll` | R | mouse movement and wheel in this tick |
 | `ctx.cursor_visible`, `ctx.cursor_locked` | RW | whether the cursor shows; is held in the window |

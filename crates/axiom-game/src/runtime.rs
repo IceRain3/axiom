@@ -368,6 +368,11 @@ impl GameRuntime {
         self.change(|own| own.allow_network(access, game));
     }
 
+    /// See [`Game::type_letters`].
+    pub fn type_letters(&mut self, text: &str) {
+        self.change(|game| game.type_letters(text));
+    }
+
     /// See [`Game::set_app_choices`].
     pub fn set_app_choices(&mut self, chosen: crate::app::AppChoices) {
         self.change(|game| game.set_app_choices(chosen));

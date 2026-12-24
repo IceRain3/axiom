@@ -206,6 +206,9 @@ pub(crate) struct Devices {
     pub released: [bool; 3],
     pub keys: BTreeSet<String>,
     pub keys_down: BTreeSet<String>,
+    /// Letters typed since the last tick, as the keyboard layout gives
+    /// them.
+    pub typed: String,
     /// A script asked for Escape: it does not close the game.
     pub escape_used: bool,
     pub keys_up: BTreeSet<String>,
@@ -258,6 +261,14 @@ impl Devices {
         }
     }
 
+    pub fn type_text(&mut self, text: &str) {
+        for letter in text.chars().filter(|letter| !letter.is_control()) {
+            if self.typed.len() < 1024 {
+                self.typed.push(letter);
+            }
+        }
+    }
+
     /// Release everything (the window lost the focus).
     pub fn clear_keys(&mut self) {
         self.keys_up.append(&mut self.keys);
@@ -271,6 +282,7 @@ impl Devices {
         self.released = [false; 3];
         self.keys_down.clear();
         self.keys_up.clear();
+        self.typed.clear();
     }
 }
 

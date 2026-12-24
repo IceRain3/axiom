@@ -116,6 +116,21 @@ While nothing is selected the keys belong to the game alone. After that a click 
 
 The arrows, Home, End, Delete, selecting with Shift and the mouse, Ctrl+A, C, X and V, and whole words with Ctrl all work. A password is not copied. A click puts the caret, Enter ends typing, and in a field of several lines starts a new one.
 
+A script can start typing without a click. Escape reaches scripts while a field is typed into:
+
+```rust
+fn fields() { #{ chat: object() } }
+
+fn update(ctx) {
+    let chat = ctx.fields.chat;
+    if chat == -1 || chat.typing == () { return; }
+    if ctx.key_down("T") { chat.value = ""; chat.typing = true; }
+    if ctx.key_down("Escape") { chat.typing = false; }
+}
+```
+
+`typing = false` only closes the field, the functions of “On end edit” are not called. Without an input field `ctx.typed` gives the letters typed: for a console of your own, for one.
+
 ## The place on the screen
 
 `ctx.screen` is the size of the screen `[width, height]`, `ctx.rect` the element's place `[x, y, width, height]` in pixels. `ctx.to_screen(point)` tells where a point of the world is on the screen.

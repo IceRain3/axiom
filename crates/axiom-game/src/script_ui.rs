@@ -512,6 +512,41 @@ mod tests {
     }
 
     #[test]
+    fn scripts_read_letters_and_start_typing_themselves() {
+        let mut game = play(
+            r#"fn start(ctx) { ctx.state.said = ""; ctx.state.out = 0; }
+            fn update(ctx) {
+                ctx.state.said += ctx.typed;
+                let field = ctx.find("Field");
+                if ctx.typed == "/" { field.typing = true; field.value = ""; }
+                if ctx.key_down("Escape") { ctx.state.out += 1; field.typing = false; }
+                ctx.state.here = [field.typing, field.value, ctx.find("A").typing];
+                ctx.state.why = "";
+                let a = ctx.find("A");
+                try { a.typing = true; } catch (error) { ctx.state.why = error; }
+            }"#,
+        );
+        steps(&mut game, 1);
+        // What the keyboard layout gives, no control characters.
+        game.type_letters("Привет\u{8}\r");
+        steps(&mut game, 2);
+        assert_eq!(text(&game, 1, "said"), "Привет");
+        game.type_letters("/");
+        steps(&mut game, 1);
+        assert!(game.typing());
+        game.type_text("го", 0, false);
+        steps(&mut game, 2);
+        assert_eq!(text(&game, 1, "here"), "[true, \"го\", ()]");
+        assert!(text(&game, 1, "why").contains("no Input Field"));
+        assert!(game.uses_escape());
+        game.set_key("Escape", true);
+        steps(&mut game, 1);
+        assert!(!game.typing());
+        assert_eq!(text(&game, 1, "out"), "1");
+        assert_eq!(text(&game, 1, "here"), "[false, \"го\", ()]");
+    }
+
+    #[test]
     fn fields_are_edited_with_caret_selection_and_clipboard() {
         let mut game = play("fn update(ctx) { ctx.state.text = ctx.find(\"Field\").value; }");
         steps(&mut game, 1);

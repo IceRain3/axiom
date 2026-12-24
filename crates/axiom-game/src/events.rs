@@ -1369,7 +1369,7 @@ impl EventRuntime {
         }
         if let Some(camera) = self.pointer.camera {
             let eye = Vec3::from_array(camera.eye);
-            let [forward, right, up] = camera.axes();
+            let [forward, _, up] = camera.axes();
             let direction = ray_direction(forward, up, camera.fov_degrees, aspect, ndc);
             for (&root, settings) in &self.components.graphic_raycasters {
                 // A Canvas's raycaster hits its UI rectangles (set_ui_hit).
@@ -1413,7 +1413,7 @@ impl EventRuntime {
             if scene.alive(node) {
                 let point = self.pointer.camera.map_or(Vec3::ZERO, |camera| {
                     let eye = Vec3::from_array(camera.eye);
-                    let [forward, right, up] = camera.axes();
+                    let [forward, _, up] = camera.axes();
                     eye + ray_direction(forward, up, camera.fov_degrees, aspect, ndc) * distance
                 });
                 let hit = Hit {
@@ -1450,7 +1450,7 @@ impl PointerInput {
             1.0 - position[1] / height * 2.0,
         );
         let eye = Vec3::from_array(camera.eye);
-        let [forward, right, up] = camera.axes();
+        let [forward, _, up] = camera.axes();
         Some((
             eye,
             ray_direction(forward, up, camera.fov_degrees, width / height, ndc),
