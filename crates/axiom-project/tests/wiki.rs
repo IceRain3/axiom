@@ -303,6 +303,8 @@ fn every_shader_example_compiles() {
         for entry in std::fs::read_dir(wiki.join(language)).unwrap() {
             let path = entry.unwrap().path();
             let text = std::fs::read_to_string(&path).unwrap();
+            // Windows checks files out with ends of lines of its own.
+            let text = text.replace("\r\n", "\n");
             for part in text.split("```wgsl\n").skip(1) {
                 let source = part.split("```").next().unwrap();
                 if let Err(error) = axiom_render::shader::CustomShader::new(source) {
