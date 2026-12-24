@@ -697,6 +697,18 @@ pub struct ViewCamera {
     pub eye: [f32; 3],
     pub target: [f32; 3],
     pub fov_degrees: f32,
+    /// What is up in the picture, about.
+    pub up: [f32; 3],
+}
+
+impl ViewCamera {
+    /// Forward, right and up of the picture.
+    fn axes(&self) -> [Vec3; 3] {
+        let away = Vec3::from_array(self.target) - Vec3::from_array(self.eye);
+        let forward = away.normalize_or_zero();
+        let right = forward.cross(Vec3::from_array(self.up)).normalize_or_zero();
+        [forward, right, right.cross(forward)]
+    }
 }
 
 /// The pointer over a game view, given by the host every frame.
@@ -1357,9 +1369,7 @@ impl EventRuntime {
         }
         if let Some(camera) = self.pointer.camera {
             let eye = Vec3::from_array(camera.eye);
-            let forward = (Vec3::from_array(camera.target) - eye).normalize_or_zero();
-            let right = forward.cross(Vec3::Y).normalize_or_zero();
-            let up = right.cross(forward);
+            let [forward, right, up] = camera.axes();
             let direction = ray_direction(forward, up, camera.fov_degrees, aspect, ndc);
             for (&root, settings) in &self.components.graphic_raycasters {
                 // A Canvas's raycaster hits its UI rectangles (set_ui_hit).
@@ -1403,15 +1413,8 @@ impl EventRuntime {
             if scene.alive(node) {
                 let point = self.pointer.camera.map_or(Vec3::ZERO, |camera| {
                     let eye = Vec3::from_array(camera.eye);
-                    let forward = (Vec3::from_array(camera.target) - eye).normalize_or_zero();
-                    let right = forward.cross(Vec3::Y).normalize_or_zero();
-                    eye + ray_direction(
-                        forward,
-                        right.cross(forward),
-                        camera.fov_degrees,
-                        aspect,
-                        ndc,
-                    ) * distance
+                    let [forward, right, up] = camera.axes();
+                    eye + ray_direction(forward, up, camera.fov_degrees, aspect, ndc) * distance
                 });
                 let hit = Hit {
                     node,
@@ -1447,17 +1450,10 @@ impl PointerInput {
             1.0 - position[1] / height * 2.0,
         );
         let eye = Vec3::from_array(camera.eye);
-        let forward = (Vec3::from_array(camera.target) - eye).normalize_or_zero();
-        let right = forward.cross(Vec3::Y).normalize_or_zero();
+        let [forward, right, up] = camera.axes();
         Some((
             eye,
-            ray_direction(
-                forward,
-                right.cross(forward),
-                camera.fov_degrees,
-                width / height,
-                ndc,
-            ),
+            ray_direction(forward, up, camera.fov_degrees, width / height, ndc),
         ))
     }
 
@@ -1470,9 +1466,7 @@ impl PointerInput {
             return None;
         }
         let eye = Vec3::from_array(camera.eye);
-        let forward = (Vec3::from_array(camera.target) - eye).normalize_or_zero();
-        let right = forward.cross(Vec3::Y).normalize_or_zero();
-        let up = right.cross(forward);
+        let [forward, right, up] = camera.axes();
         let to = point - eye;
         let depth = to.dot(forward);
         let scale = (camera.fov_degrees.to_radians() * 0.5).tan() * depth.abs().max(1e-4);
@@ -1570,6 +1564,7 @@ mod tests {
                 eye: [0.0, 0.0, 10.0],
                 target: [0.0; 3],
                 fov_degrees: 60.0,
+                up: [0.0, 1.0, 0.0],
             }),
             ..PointerInput::default()
         }
@@ -1763,6 +1758,28 @@ mod tests {
         let submit = |name: &str| (name == "jump").then_some((1.0, true));
         let events = runtime.step(0.02, &objects[..], |_, _, _, _| None, handles, submit);
         assert!(kinds(&events).contains(&(3, EventKind::Submit)));
+    }
+
+    #[test]
+    fn a_tilted_camera_sees_and_points_the_same_way() {
+        let turn = glam::Quat::from_rotation_y(0.4) * glam::Quat::from_rotation_z(0.6);
+        let eye = Vec3::new(1.0, 2.0, 3.0);
+        let pointer = PointerInput {
+            size: [800.0, 600.0],
+            camera: Some(ViewCamera {
+                eye: eye.to_array(),
+                target: (eye - turn * Vec3::Z).to_array(),
+                fov_degrees: 60.0,
+                up: (turn * Vec3::Y).to_array(),
+            }),
+            ..Default::default()
+        };
+        // Up on the screen is the camera's own up.
+        let point = eye + turn * Vec3::new(0.0, 1.0, -5.0);
+        let at = pointer.project(point).unwrap();
+        assert!((at.x - 400.0).abs() < 0.01 && at.y < 250.0, "{at}");
+        let (from, way) = pointer.ray([at.x, at.y]).unwrap();
+        assert!(way.dot((point - from).normalize()) > 0.99999);
     }
 
     #[test]

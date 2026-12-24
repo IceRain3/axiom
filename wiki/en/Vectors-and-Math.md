@@ -27,6 +27,8 @@ fn update(ctx) {
 
 `ctx.forward`, `ctx.right`, `ctx.up` are the ways the object faces. The front is the Z axis (the blue arrow); for cameras and lights it is the opposite way: where they look and shine. `ctx.forward = vec3(…)` turns the object.
 
+Turning a camera around its own Z axis tilts the picture: `camera.rotate(vec3(0, 0, 5))`.
+
 `ctx.to_world(point)` takes a point of the object to the world, `ctx.to_local(point)` back. For directions there are `ctx.direction_to_world` and `ctx.direction_to_local`.
 
 ## Rotations

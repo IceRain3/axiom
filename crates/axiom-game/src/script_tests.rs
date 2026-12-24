@@ -748,6 +748,7 @@ fn keys_mouse_and_cursor_reach_scripts_once_per_press() {
             eye: [0.0; 3],
             target: [0.0, 0.0, -1.0],
             fov_degrees: 60.0,
+            up: [0.0, 1.0, 0.0],
         }),
         ..Default::default()
     };
@@ -1848,4 +1849,41 @@ fn zones_cloth_and_fast_boxes_meet_turned_colliders() {
         on > 0.15 && off < on - 0.3,
         "on the beam {on}, beside {off}"
     );
+}
+
+#[test]
+#[cfg(feature = "render")]
+fn a_camera_tilts_and_what_is_invisible_is_told_to_the_host() {
+    let source = r#"fn update(ctx) {
+        let camera = ctx.find("Camera");
+        let sprite = ctx.find("Sprite");
+        if ctx.frame == 1 { camera.rotation = vec3(0, 0, 90); sprite.visible = false; }
+        if ctx.frame == 3 { camera.rotation = vec3(-90, 0, 0); sprite.visible = true; }
+    }"#;
+    let places = [
+        (1, "Main", None, [0.0; 3]),
+        (2, "Camera", None, [0.0; 3]),
+        (3, "Sprite", None, [0.0; 3]),
+    ];
+    let scripts = [script(1, "Main", source)];
+    let mut game = game_with(&scene(&places), vec![], &scripts, |_| Ok(()));
+    let look = |game: &Game| {
+        let mut camera = axiom_render::scene3d::Camera3d::default();
+        game.follow_camera(2, &mut camera);
+        (Vec3::from_array(camera.target), Vec3::from_array(camera.up))
+    };
+    let near = |a: (Vec3, Vec3), b: (Vec3, Vec3)| {
+        assert!(
+            a.0.distance(b.0) < 1e-4 && a.1.distance(b.1) < 1e-4,
+            "{a:?}"
+        );
+    };
+    near(look(&game), (-Vec3::Z, Vec3::Y));
+    steps(&mut game, 1);
+    near(look(&game), (-Vec3::Z, -Vec3::X));
+    assert_eq!(game.hidden_nodes(), [3].into());
+    // Straight down, which had no picture of its own before.
+    steps(&mut game, 2);
+    near(look(&game), (-Vec3::Y, -Vec3::Z));
+    assert!(game.hidden_nodes().is_empty());
 }

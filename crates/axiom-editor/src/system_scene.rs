@@ -190,6 +190,7 @@ impl Orbit {
             eye: (self.target + direction * self.distance).to_array(),
             target: self.target.to_array(),
             fov_degrees: 50.0,
+            ..Camera3d::default()
         }
     }
 
@@ -1130,6 +1131,8 @@ impl Viewport {
 
     fn stop_preview(&mut self, session: &ProjectSession) {
         self.preview = None;
+        self.particles.set_hidden(Default::default());
+        self.effects.set_hidden(Default::default());
         self.batches.clear();
         if let Err(error) = self.runtime_meshes.unload(&mut self.renderer) {
             self.notice = error.to_string();
@@ -1510,6 +1513,9 @@ impl Viewport {
                 self.live_lighting = Some(lit);
             }
         }
+        let hidden = game.hidden_nodes();
+        self.particles.set_hidden(hidden.clone());
+        self.effects.set_hidden(hidden);
         self.effect_worlds.clear();
         if !self.effects.is_empty() {
             self.effect_worlds
@@ -2250,6 +2256,7 @@ impl Viewport {
                         eye: camera.eye,
                         target: camera.target,
                         fov_degrees: camera.fov_degrees,
+                        up: camera.up,
                     }),
                 }
             });
@@ -3141,8 +3148,7 @@ impl SceneView for Viewport {
         )?;
         effects.fill_with_texts(
             self.renderer.effects_mut(),
-            Vec3::from_array(camera.eye),
-            Vec3::from_array(camera.target),
+            &camera,
             |id| worlds.get(&id).copied(),
             |path| textures.get(path),
             |id| self.texts.batch(id),
@@ -4091,8 +4097,7 @@ fn draw_camera_marker(
     );
     if selected {
         let forward = (Vec3::from_array(camera.target) - eye).normalize();
-        let right = forward.cross(Vec3::Y).normalize();
-        let up = right.cross(forward);
+        let [right, up] = camera.axes();
         let height = (camera.fov_degrees.to_radians() * 0.5).tan() * 2.0;
         let target = eye + forward * 2.0;
         let corners = [
@@ -4653,6 +4658,7 @@ mod tests {
             eye: [0.0, 0.0, 10.0],
             target: [0.0; 3],
             fov_degrees: 45.0,
+            ..Default::default()
         };
         let line = |from: [f32; 3], to: [f32; 3]| axiom_game::DebugLine {
             from,

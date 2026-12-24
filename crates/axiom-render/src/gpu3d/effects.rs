@@ -3,9 +3,9 @@
 //! Pipelines are built on first use for each target format.
 use super::DEPTH_FORMAT;
 use crate::effects::{
-    camera_axes, shape, EffectBlend, EffectFrame, EffectVertex, FlareDraw, ParticleQuad,
-    ProjectorBlend, ProjectorShape, SpriteBatch, VfxShape, VisualEffectDraw, MAX_EFFECT_TEXTURES,
-    MAX_FLARES, MAX_PROJECTORS, MAX_VISUAL_EFFECTS,
+    shape, EffectBlend, EffectFrame, EffectVertex, FlareDraw, ParticleQuad, ProjectorBlend,
+    ProjectorShape, SpriteBatch, VfxShape, VisualEffectDraw, MAX_EFFECT_TEXTURES, MAX_FLARES,
+    MAX_PROJECTORS, MAX_VISUAL_EFFECTS,
 };
 use crate::scene3d::Camera3d;
 use axiom_assets::Texture;
@@ -840,7 +840,7 @@ impl EffectRenderer {
         }
         let [x, y, width, height] = viewport;
         let eye = Vec3::from_array(camera.eye);
-        let [right, up] = camera_axes(eye, Vec3::from_array(camera.target));
+        let [right, up] = camera.axes();
         let uniform = EffectCamera {
             view_projection: view_projection.to_cols_array_2d(),
             inverse_view_projection: view_projection.inverse().to_cols_array_2d(),
@@ -1407,6 +1407,7 @@ mod tests {
             eye: [0.0, 0.0, 5.0],
             target: [0.0; 3],
             fov_degrees: 60.0,
+            ..Default::default()
         };
         let view_projection = camera.view_projection(1.0).unwrap();
         let eye = Vec3::from_array(camera.eye);

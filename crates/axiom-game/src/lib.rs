@@ -2034,6 +2034,19 @@ impl Game {
             .collect()
     }
 
+    /// Objects in the game that are not drawn: a script made them
+    /// invisible or an Activation track hides them.
+    pub fn hidden_nodes(&self) -> BTreeSet<u32> {
+        let looks = self.stage.looks.iter();
+        let mut hidden: BTreeSet<u32> = looks
+            .filter(|(_, look)| look.hidden)
+            .map(|(id, _)| *id)
+            .collect();
+        let by_time = self.timeline_hidden();
+        hidden.extend(by_time.into_iter().map(|at| self.stage.objects[at].node));
+        hidden
+    }
+
     /// Script physics requests, Constant Forces, Wheel Colliders and
     /// Character Controllers, before the physics step.
     /// `worlds` are the world matrices when they are known.
@@ -2615,6 +2628,7 @@ impl Game {
         let followed = axiom_render::scene3d::Camera3d {
             eye: eye.to_array(),
             target: (eye + direction).to_array(),
+            up: matrix.y_axis.truncate().normalize_or(Vec3::Y).to_array(),
             ..*camera
         };
         if direction != Vec3::ZERO && followed.view_projection(1.0).is_ok() {
@@ -3816,6 +3830,7 @@ mod tests {
                         eye: [0.0, 1.6, 0.0],
                         target: [0.0, 1.6, -1.0],
                         fov_degrees: 60.0,
+                        up: [0.0, 1.0, 0.0],
                     }),
                     ..PointerInput::default()
                 });

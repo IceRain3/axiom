@@ -73,6 +73,13 @@ pub struct Camera3d {
     pub eye: [f32; 3],
     pub target: [f32; 3],
     pub fov_degrees: f32,
+    /// What is up on the screen, about: a camera that is tilted has its own.
+    #[serde(default = "world_up")]
+    pub up: [f32; 3],
+}
+
+fn world_up() -> [f32; 3] {
+    [0.0, 1.0, 0.0]
 }
 
 impl Default for Camera3d {
@@ -81,14 +88,27 @@ impl Default for Camera3d {
             eye: [12.0, 9.0, 15.0],
             target: [0.0, 0.5, 0.0],
             fov_degrees: 50.0,
+            up: world_up(),
         }
     }
 }
 
 impl Camera3d {
+    /// The right and up axes of the picture.
+    pub fn axes(&self) -> [Vec3; 2] {
+        let forward =
+            (Vec3::from_array(self.target) - Vec3::from_array(self.eye)).normalize_or_zero();
+        let mut right = forward.cross(Vec3::from_array(self.up)).normalize_or_zero();
+        if right == Vec3::ZERO {
+            right = Vec3::X;
+        }
+        [right, right.cross(forward).normalize_or_zero()]
+    }
+
     pub fn view_projection(&self, aspect: f32) -> Result<Mat4> {
         let eye = Vec3::from_array(self.eye);
         let target = Vec3::from_array(self.target);
+        let up = Vec3::from_array(self.up);
         let direction = target - eye;
         if !eye.is_finite()
             || !target.is_finite()
@@ -97,13 +117,15 @@ impl Camera3d {
             || !(0.001..=1000.0).contains(&aspect)
             || !(10.0..=120.0).contains(&self.fov_degrees)
             || direction.length_squared() < 1e-6
-            || direction.normalize().cross(Vec3::Y).length_squared() < 1e-6
+            || !up.is_finite()
+            || !(1e-6..=1e6).contains(&up.length_squared())
+            || direction.normalize().cross(up.normalize()).length_squared() < 1e-6
         {
             return Err(Error("invalid 3D camera".into()));
         }
         Ok(
             Mat4::perspective_rh(self.fov_degrees.to_radians(), aspect, 0.1, 2000.0)
-                * Mat4::look_at_rh(eye, target, Vec3::Y),
+                * Mat4::look_at_rh(eye, target, up.normalize()),
         )
     }
 

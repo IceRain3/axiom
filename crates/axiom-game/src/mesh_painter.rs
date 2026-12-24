@@ -459,6 +459,7 @@ mod tests {
             eye: [0.0, 0.0, 3.0],
             target: [0.0; 3],
             fov_degrees: 45.0,
+            ..Default::default()
         };
         let mut painter = MeshPainter::default();
         let mut target = None;

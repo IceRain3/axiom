@@ -1883,6 +1883,7 @@ mod tests {
             eye: [0.0, 2.0, 0.0],
             target: [0.0, 2.0, -1.0],
             fov_degrees: 60.0,
+            ..Default::default()
         };
         let cube = [Instance3d {
             model: Mat4::from_translation(Vec3::new(0.0, 0.5, -10.0)).to_cols_array_2d(),
@@ -1942,6 +1943,7 @@ mod tests {
             eye: [0.0, 0.0, 4.0],
             target: [0.0; 3],
             fov_degrees: 45.0,
+            ..Default::default()
         };
         let away = Camera3d {
             target: [0.0, 0.0, 8.0],
@@ -2005,6 +2007,7 @@ mod tests {
                 eye: [0.0, 0.0, eye],
                 target: [0.0; 3],
                 fov_degrees: 45.0,
+                ..Default::default()
             };
             // A point inside the triangle, beside the centre.
             renderer
@@ -2066,6 +2069,7 @@ mod tests {
                 eye: (at + Vec3::new(away, away * 0.2 + 0.2, 0.0)).to_array(),
                 target: at.to_array(),
                 fov_degrees: 20.0,
+                ..Default::default()
             };
             renderer
                 .render_to(&mut target, [64, 64], &[(0, &instances)], &camera)
@@ -2140,6 +2144,7 @@ mod tests {
             eye: [0.0, 0.0, 6.0],
             target: [0.0; 3],
             fov_degrees: 45.0,
+            ..Default::default()
         };
         let wall = [Instance3d {
             model: (glam::Mat4::from_translation(Vec3::new(0.0, 0.0, -2.0))
@@ -2243,6 +2248,7 @@ mod tests {
             eye: [0.0, 0.0, 6.0],
             target: [0.0; 3],
             fov_degrees: 45.0,
+            ..Default::default()
         };
         // A grey wall (a flattened cube) behind everything.
         let wall = [Instance3d {

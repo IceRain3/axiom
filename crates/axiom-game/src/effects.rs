@@ -3464,9 +3464,20 @@ pub struct SceneEffects {
     view_camera: Option<u32>,
     /// Pixel sizes of images (Sprite Renderers).
     image_sizes: BTreeMap<String, [u32; 2]>,
+    /// Objects that are not drawn now (`ctx.visible = false`).
+    hidden: std::collections::BTreeSet<u32>,
 }
 
 impl SceneEffects {
+    /// Objects the next frames leave out; time goes on for them.
+    pub fn set_hidden(&mut self, hidden: std::collections::BTreeSet<u32>) {
+        self.hidden = hidden;
+    }
+
+    fn seen(&self, id: u32) -> bool {
+        !self.hidden.contains(&id)
+    }
+
     /// The camera object the next frames are drawn for (None: the editor's
     /// scene camera).
     pub fn set_view_camera(&mut self, camera: Option<u32>) {
@@ -3880,12 +3891,11 @@ impl SceneEffects {
     pub fn fill(
         &self,
         frame: &mut axiom_render::effects::EffectFrame,
-        eye: Vec3,
-        target: Vec3,
+        camera: &axiom_render::scene3d::Camera3d,
         world: impl FnMut(u32) -> Option<Mat4>,
         texture: impl Fn(&str) -> Option<u32>,
     ) {
-        self.fill_with_texts(frame, eye, target, world, texture, |_| None);
+        self.fill_with_texts(frame, camera, world, texture, |_| None);
     }
 
     #[cfg(feature = "render")]
@@ -3894,14 +3904,13 @@ impl SceneEffects {
     pub fn fill_with_texts(
         &self,
         frame: &mut axiom_render::effects::EffectFrame,
-        eye: Vec3,
-        target: Vec3,
+        camera: &axiom_render::scene3d::Camera3d,
         mut world: impl FnMut(u32) -> Option<Mat4>,
         texture: impl Fn(&str) -> Option<u32>,
         text: impl Fn(u32) -> Option<axiom_render::effects::SpriteBatch>,
     ) {
         use axiom_render::effects::{
-            camera_axes, projector_matrix, shape, EffectBlend, FlareDraw, ProjectorDraw,
+            projector_matrix, shape, EffectBlend, FlareDraw, ProjectorDraw,
         };
         let blend = |blend: Blend| match blend {
             Blend::Alpha => EffectBlend::Alpha,
@@ -3923,8 +3932,12 @@ impl SceneEffects {
                 a[3] + (b[3] - a[3]) * t,
             ]
         };
-        let axes = camera_axes(eye, target);
+        let eye = Vec3::from_array(camera.eye);
+        let axes = camera.axes();
         for (&id, halo) in &self.components.halos {
+            if !self.seen(id) {
+                continue;
+            }
             let Some(matrix) = world(id) else { continue };
             let centre = matrix.w_axis.truncate();
             // Drawn a little in front so the object does not cut it in half.
@@ -3948,6 +3961,9 @@ impl SceneEffects {
             Default::default()
         };
         for (&id, flare) in flares {
+            if !self.seen(id) {
+                continue;
+            }
             if frame.flares.len() >= axiom_render::effects::MAX_FLARES {
                 break;
             }
@@ -3965,6 +3981,9 @@ impl SceneEffects {
             });
         }
         for (&id, line) in &self.components.lines {
+            if !self.seen(id) {
+                continue;
+            }
             let matrix = if line.world_space {
                 Mat4::IDENTITY
             } else {
@@ -4001,6 +4020,9 @@ impl SceneEffects {
             );
         }
         for (&id, settings) in &self.components.trails {
+            if !self.seen(id) {
+                continue;
+            }
             let Some(trail) = self.trails.get(&id) else {
                 continue;
             };
@@ -4038,6 +4060,9 @@ impl SceneEffects {
             );
         }
         for (&id, projector) in &self.components.projectors {
+            if !self.seen(id) {
+                continue;
+            }
             if frame.projectors.len() >= axiom_render::effects::MAX_PROJECTORS {
                 break;
             }
@@ -4078,6 +4103,9 @@ impl SceneEffects {
         }
         // Decal Projectors: an orthographic box along the object's -Z.
         for (&id, decal) in &self.components.decal_projectors {
+            if !self.seen(id) {
+                continue;
+            }
             if frame.projectors.len() >= axiom_render::effects::MAX_PROJECTORS {
                 break;
             }
@@ -4127,7 +4155,10 @@ impl SceneEffects {
                 ],
             });
         }
-        frame.visual_effects.extend(self.running.iter().copied());
+        let running = self.running.iter().copied();
+        frame
+            .visual_effects
+            .extend(running.filter(|id| self.seen(*id)));
         self.fill_sprites(frame, axes, &mut world, &texture, &text);
     }
 
@@ -4150,6 +4181,9 @@ impl SceneEffects {
         };
         let image = |path: &str| (!path.is_empty()).then(|| texture(path)).flatten();
         for (&id, mask) in &self.components.sprite_masks {
+            if !self.seen(id) {
+                continue;
+            }
             if frame.masks.len() >= axiom_render::effects::MAX_SPRITE_MASKS {
                 break;
             }
@@ -4190,6 +4224,7 @@ impl SceneEffects {
             .chain(maps.map(|(&id, map)| (map.order_in_layer, Flat::Map, id)))
             .chain(sprites.map(|(&id, sprite)| (sprite.order_in_layer, Flat::Sprite, id)))
             .chain(texts.map(|(&id, text)| (text.order_in_layer, Flat::Text, id)))
+            .filter(|(.., id)| self.seen(*id))
             .map(|(order, kind, id)| (self.sorting_key(id, order, kind, &mut nearness), kind, id))
             .collect();
         items.sort();
@@ -4758,6 +4793,16 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    /// A camera on the Z axis that looks along it.
+    #[cfg(feature = "render")]
+    fn view(eye: f32, target: f32) -> axiom_render::scene3d::Camera3d {
+        axiom_render::scene3d::Camera3d {
+            eye: [0.0, 0.0, eye],
+            target: [0.0, 0.0, target],
+            ..Default::default()
+        }
+    }
+
     #[test]
     fn too_many_different_images_are_refused_by_checks() {
         let mut components = EffectComponents::default();
@@ -4896,8 +4941,7 @@ mod tests {
         let mut frame = axiom_render::effects::EffectFrame::default();
         effects.fill(
             &mut frame,
-            Vec3::new(0.0, 0.0, 10.0),
-            Vec3::ZERO,
+            &view(10.0, 0.0),
             |id| Some(at(id as f32)),
             |_| None,
         );
@@ -4992,8 +5036,7 @@ mod tests {
             frame.clear();
             effects.fill(
                 frame,
-                Vec3::new(0.0, 0.0, 10.0),
-                Vec3::ZERO,
+                &view(10.0, 0.0),
                 |id| Some(at(id as f32)),
                 |_| Some(7),
             );
@@ -5193,8 +5236,7 @@ mod tests {
             let mut frame = axiom_render::effects::EffectFrame::default();
             effects.fill_with_texts(
                 &mut frame,
-                Vec3::new(0.0, 0.0, eye),
-                Vec3::new(0.0, 0.0, eye - eye.signum()),
+                &view(eye, eye - eye.signum()),
                 |id| Some(Mat4::from_translation(Vec3::Z * *z.get(id as usize - 1)?)),
                 |_| None,
                 |id| {
@@ -5222,6 +5264,10 @@ mod tests {
         assert_eq!(drawn(&effects, z, -20.0), [5, 4, 9, 3, 7, 8, 2, 1]);
         z[0] = 5.0;
         assert_eq!(drawn(&effects, z, 20.0), [5, 2, 8, 7, 3, 9, 4, 1]);
+        // Those that are not drawn now are left out, one of a group too.
+        effects.set_hidden([1, 4, 8, 9].into());
+        assert_eq!(drawn(&effects, z, 20.0), [5, 2, 7, 3]);
+        effects.set_hidden(Default::default());
         // On one plane: always the same order, wherever the camera is.
         z = [0.0; 9];
         let flat = drawn(&effects, z, 20.0);

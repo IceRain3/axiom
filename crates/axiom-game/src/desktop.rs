@@ -341,6 +341,7 @@ impl Default for DesktopSettings {
                 eye: [10.0, 17.0, 19.0],
                 target: [0.0; 3],
                 fov_degrees: 44.0,
+                ..Default::default()
             },
             hidden_nodes: BTreeSet::new(),
             culling: true,
@@ -1318,6 +1319,7 @@ impl DesktopGame {
             eye: camera.eye,
             target: camera.target,
             fov_degrees: camera.fov_degrees,
+            up: camera.up,
         });
         self.runtime.set_pointer(self.pointer);
         self.pointer.scroll = 0.0;
@@ -1592,6 +1594,9 @@ impl DesktopGame {
         self.effects.follow_epoch(game.reset_epoch());
         self.effects.follow_objects(|id| game.incarnation(id));
         self.effects.set_image_sizes(self.effect_textures.sizes());
+        let hidden = game.hidden_nodes();
+        self.particles.set_hidden(hidden.clone());
+        self.effects.set_hidden(hidden);
         renderer.effects_mut().clear();
         // The camera's background: a colour, or its sky.
         let background = self
@@ -1623,8 +1628,7 @@ impl DesktopGame {
                 .prepare(renderer, texts, find, |id| game.text_mesh(id))?;
             self.effects.fill_with_texts(
                 renderer.effects_mut(),
-                glam::Vec3::from_array(camera.eye),
-                glam::Vec3::from_array(camera.target),
+                &camera,
                 find,
                 |path| textures.get(path),
                 |id| self.texts.batch(id),

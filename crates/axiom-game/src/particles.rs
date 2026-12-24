@@ -361,9 +361,16 @@ pub struct SceneParticles {
     /// Game reset epoch the systems belong to.
     epoch: Option<u64>,
     incarnations: BTreeMap<u32, u32>,
+    /// Objects that are not drawn now (`ctx.visible = false`).
+    hidden: std::collections::BTreeSet<u32>,
 }
 
 impl SceneParticles {
+    /// Objects the next frames leave out; their particles fly on.
+    pub fn set_hidden(&mut self, hidden: std::collections::BTreeSet<u32>) {
+        self.hidden = hidden;
+    }
+
     /// Force Fields and Wind Zones for the next updates.
     pub fn set_forces(&mut self, forces: ExternalForces) {
         self.forces = forces;
@@ -520,7 +527,10 @@ impl SceneParticles {
         };
         // (how far, image, quad)
         let mut quads: Vec<(f32, Option<u32>, ParticleQuad)> = Vec::new();
-        for system in self.systems.values() {
+        for (id, system) in &self.systems {
+            if self.hidden.contains(id) {
+                continue;
+            }
             let settings = system.settings();
             let billboard = settings.shape == ParticleShape::Billboard;
             let image = (billboard && !settings.texture.is_empty())
@@ -719,6 +729,11 @@ mod tests {
         assert!(frame.particles.iter().all(|quad| quad.color[3] == 0.5));
         assert!((frame.particles[0].center[2] + 5.0).abs() < 0.01);
         assert!((frame.particles[4].center[2] - 1.0).abs() < 0.01);
+        // An object that is not drawn takes its particles along.
+        scene.set_hidden([1].into());
+        let mut frame = axiom_render::effects::EffectFrame::default();
+        scene.fill(&mut frame, Vec3::new(2.0, 3.0, 10.0), |_| Some(7));
+        assert_eq!(frame.particle_runs.iter().map(|run| run.1).sum::<u32>(), 4);
     }
 
     #[test]

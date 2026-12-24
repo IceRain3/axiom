@@ -152,6 +152,7 @@ mod tests {
             eye: eye.to_array(),
             target: (eye + forward).to_array(),
             fov_degrees: 60.0,
+            ..Default::default()
         }
     }
 

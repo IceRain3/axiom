@@ -48,7 +48,7 @@ Properties and functions of the **«Any object»** sections belong both to `ctx`
 
 | Property | | What it is |
 | --- | --- | --- |
-| `ctx.visible` | RW | whether it is drawn |
+| `ctx.visible` | RW | whether the object itself is drawn: mesh, sprite, tiles, text in the world, particles, lines and other effects. Not its children, collider or light; `active` switches all off. |
 | `ctx.color` | RW | a colour over the material |
 | `ctx.mesh` | RW | a mesh of `ctx.create_mesh`; `()`: the object's mesh in the scene |
 | `ctx.collider_mesh` | RW | the mesh the object collides with; `()`: none |

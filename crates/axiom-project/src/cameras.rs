@@ -70,7 +70,7 @@ impl CameraRig {
     }
 
     /// Camera looks down local -Z; inherited world transform determines its pose.
-    /// The existing perspective renderer uses a fixed world-up vector.
+    /// Its own Y axis is up on the screen, so a roll tilts the picture.
     pub fn resolve(&self, scene: &Scene, id: u32) -> Result<Camera3d> {
         let settings = self
             .components
@@ -83,6 +83,7 @@ impl CameraRig {
             eye: eye.to_array(),
             target: (eye + direction).to_array(),
             fov_degrees: settings.fov_degrees,
+            up: matrix.y_axis.truncate().normalize().to_array(),
         };
         camera.view_projection(1.0)?;
         Ok(camera)
