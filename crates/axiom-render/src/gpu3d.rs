@@ -262,6 +262,13 @@ struct GpuMesh {
 }
 
 impl GpuMesh {
+    fn draw(&self, pass: &mut wgpu::RenderPass<'_>, instances: std::ops::Range<u32>) {
+        pass.set_bind_group(1, &self.material_group, &[]);
+        pass.set_vertex_buffer(0, self.vertices.slice(..));
+        pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
+        pass.draw_indexed(self.range(), 0, instances);
+    }
+
     fn range(&self) -> std::ops::Range<u32> {
         self.first_index..self.first_index + self.index_count
     }
@@ -1729,7 +1736,8 @@ impl Renderer3d {
         let mut post_draw_calls = 0;
         let mut extension_passes = 0;
         let mut effect_draw_calls = 0;
-        let keep_depth = self.effect_gpu.active(&self.effect_frame);
+        let keep_depth =
+            self.effect_gpu.active(&self.effect_frame) || self.draws.len() > opaque_draws;
         let mut overlay = overlay;
         for &kind in self.frame_plan.passes() {
             match kind {
@@ -1793,38 +1801,16 @@ impl Renderer3d {
                         pass.set_scissor_rect(x, y, width, height);
                         pass.set_bind_group(0, &self.camera_group, &[]);
                         pass.set_vertex_buffer(1, self.instances.slice(..));
-                        for (at, &(id, first, end, mirror)) in self.draws.iter().enumerate() {
+                        for &(id, first, end, mirror) in &self.draws[..opaque_draws] {
+                            let mesh = self.meshes.get(id).expect("validated mesh handle");
                             let pipelines = self
                                 .surface_pipelines
-                                .get(&self.meshes.get(id).and_then(|m| m.like).unwrap_or(id))
+                                .get(&mesh.like.unwrap_or(id))
                                 .or(self.custom_pipelines.as_ref())
                                 .unwrap_or(&self.pipelines);
-                            let mesh = self.meshes.get(id).expect("validated mesh handle");
                             let sides = mesh.settings.sides;
-                            let hdr = post.is_some();
-                            if at < opaque_draws {
-                                pass.set_pipeline(pipelines.pick(hdr, mirror, sides));
-                            }
-                            pass.set_bind_group(1, &mesh.material_group, &[]);
-                            pass.set_vertex_buffer(0, mesh.vertices.slice(..));
-                            pass.set_index_buffer(
-                                mesh.indices.slice(..),
-                                wgpu::IndexFormat::Uint32,
-                            );
-                            if at < opaque_draws {
-                                pass.draw_indexed(mesh.range(), 0, first..end);
-                                continue;
-                            }
-                            let pipelines = &pipelines.blended;
-                            if sides == Sides::Both {
-                                // What is behind the front is seen through it.
-                                pass.set_pipeline(
-                                    &pipelines[usize::from(!mirror)][usize::from(hdr)],
-                                );
-                                pass.draw_indexed(mesh.range(), 0, first..end);
-                            }
-                            pass.set_pipeline(&pipelines[usize::from(mirror)][usize::from(hdr)]);
-                            pass.draw_indexed(mesh.range(), 0, first..end);
+                            pass.set_pipeline(pipelines.pick(post.is_some(), mirror, sides));
+                            mesh.draw(&mut pass, first..end);
                         }
                     }
                     if let Some(timer) = self.timer.as_ref().filter(|_| measure) {
@@ -1846,6 +1832,59 @@ impl Renderer3d {
                         camera,
                         view_projection,
                         &self.effect_frame,
+                        |encoder| {
+                            let draws = &self.draws[opaque_draws..];
+                            if draws.is_empty() {
+                                return;
+                            }
+                            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                                label: Some("Axiom transparent meshes"),
+                                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                                    view: color_view,
+                                    resolve_target: None,
+                                    ops: wgpu::Operations {
+                                        load: wgpu::LoadOp::Load,
+                                        store: wgpu::StoreOp::Store,
+                                    },
+                                })],
+                                depth_stencil_attachment: Some(
+                                    wgpu::RenderPassDepthStencilAttachment {
+                                        view: depth,
+                                        depth_ops: Some(wgpu::Operations {
+                                            load: wgpu::LoadOp::Load,
+                                            store: wgpu::StoreOp::Store,
+                                        }),
+                                        stencil_ops: None,
+                                    },
+                                ),
+                                timestamp_writes: None,
+                                occlusion_query_set: None,
+                            });
+                            let [x, y, width, height] = viewport.map(|side| side as f32);
+                            pass.set_viewport(x, y, width, height, 0.0, 1.0);
+                            let [x, y, width, height] = viewport;
+                            pass.set_scissor_rect(x, y, width, height);
+                            pass.set_bind_group(0, &self.camera_group, &[]);
+                            pass.set_vertex_buffer(1, self.instances.slice(..));
+                            let hdr = usize::from(post.is_some());
+                            for &(id, first, end, mirror) in draws {
+                                let mesh = self.meshes.get(id).expect("validated mesh handle");
+                                let pipelines = self
+                                    .surface_pipelines
+                                    .get(&mesh.like.unwrap_or(id))
+                                    .or(self.custom_pipelines.as_ref())
+                                    .unwrap_or(&self.pipelines);
+                                if mesh.settings.sides == Sides::Both {
+                                    // What is behind the front is seen through it.
+                                    pass.set_pipeline(
+                                        &pipelines.blended[usize::from(!mirror)][hdr],
+                                    );
+                                    mesh.draw(&mut pass, first..end);
+                                }
+                                pass.set_pipeline(&pipelines.blended[usize::from(mirror)][hdr]);
+                                mesh.draw(&mut pass, first..end);
+                            }
+                        },
                     )?;
                 }
                 FramePass::BloomExtract
@@ -2120,6 +2159,18 @@ mod tests {
                 );
                 // The wall is before them.
                 near(draw(&mut renderer, &both, 4.0), green);
+                // Before nothing but the sky they are seen as well.
+                renderer.effects_mut().sky = Some(crate::effects::SkyDraw {
+                    top: green,
+                    horizon: green,
+                    bottom: green,
+                    tint: [1.0; 3],
+                    exposure: 1.0,
+                    rotation: 0.0,
+                    texture: None,
+                });
+                assert!(draw(&mut renderer, &both, -5000.0)[2] > 60);
+                renderer.effects_mut().sky = None;
             }
         }
     }

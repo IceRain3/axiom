@@ -834,8 +834,12 @@ impl EffectRenderer {
         camera: &Camera3d,
         view_projection: Mat4,
         frame: &EffectFrame,
+        // Draws the transparent meshes: over the sky and what lies on the
+        // ground, under sprites and particles.
+        see_through: impl FnOnce(&mut wgpu::CommandEncoder),
     ) -> Result<usize> {
         if !self.active(frame) {
+            see_through(encoder);
             return Ok(0);
         }
         let [x, y, width, height] = viewport;
@@ -1073,6 +1077,7 @@ impl EffectRenderer {
                 draws += 1;
             }
         }
+        see_through(encoder);
         let transparent = !frame.alpha.is_empty()
             || !frame.additive.is_empty()
             || !sprite_vertices.is_empty()
