@@ -529,6 +529,9 @@ pub struct DesktopGame {
     active: bool,
     log: Option<screen::FrameLog>,
     proxy: Option<EventLoopProxy<FrameReady>>,
+    /// Since when the shaders of a new scene are compiled: its game begins
+    /// when they are there.
+    loading: Option<Instant>,
     /// When a frame was last drawn: effects go on by the time since.
     shown_at: Instant,
     /// Since when no picture could be drawn, and what was told of it.
@@ -557,6 +560,12 @@ const MOST_DARK: Duration = Duration::from_secs(10);
 
 /// A game goes on after this long when the screen gives no frame.
 const LONGEST_BEAT: Duration = Duration::from_millis(50);
+
+/// A game begins after this long also without all of its shaders.
+const LONGEST_LOADING: Duration = Duration::from_secs(20);
+
+/// What a window shows until there is a picture, linear.
+const OPENING_COLOR: [f64; 3] = [0.011, 0.012, 0.016];
 
 /// The thread that waits for the screen has a frame.
 struct FrameReady;
@@ -693,6 +702,7 @@ impl DesktopGame {
             active: true,
             log: None,
             proxy: None,
+            loading: None,
             shown_at: Instant::now(),
             dark: None,
             quit: false,
@@ -1018,21 +1028,13 @@ impl DesktopGame {
     }
 
     /// Run the native desktop event loop on the calling thread.
-    pub fn run(mut self) -> Result<()> {
-        self.log = screen::FrameLog::from_env();
-        let result = EventLoop::with_user_event()
-            .build()
-            .and_then(|event_loop| {
-                self.proxy = Some(event_loop.create_proxy());
-                event_loop.run_app(&mut self)
-            })
-            .map_err(|error| Error(error.to_string()));
-        let shutdown = self.runtime.shutdown();
-        result?;
-        if let Some(error) = self.error {
-            return Err(error);
-        }
-        shutdown
+    pub fn run(self) -> Result<()> {
+        run_host(Host {
+            opening: None,
+            game: Some(self),
+            proxy: None,
+            error: None,
+        })
     }
 
     /// A renderer for the window with the scene's assets uploaded.
@@ -1042,6 +1044,14 @@ impl DesktopGame {
         } else {
             pollster::block_on(Renderer3d::new_without(window.clone(), self.failed))?
         };
+        if let Some(proxy) = self.proxy.clone() {
+            wait_apart(&mut renderer, proxy)?;
+        }
+        self.dress(renderer)
+    }
+
+    /// The scene's assets in a renderer that has none.
+    fn dress(&mut self, mut renderer: Renderer3d) -> Result<Renderer3d> {
         self.settings.apply(&mut renderer)?;
         // What the renderer before this one had.
         self.lit = None;
@@ -1070,11 +1080,7 @@ impl DesktopGame {
             batch.upload(&mut renderer)?;
         }
         renderer.set_vsync(self.chosen.vsync.unwrap_or(true));
-        if let Some(proxy) = self.proxy.clone() {
-            renderer.wait_apart(Arc::new(move || {
-                let _ = proxy.send_event(FrameReady);
-            }))?;
-        }
+        self.loading = Some(Instant::now());
         self.guard.restart();
         self.monitor_seen = None;
         Ok(renderer)
@@ -1221,6 +1227,14 @@ impl DesktopGame {
         Ok(())
     }
 
+    /// The event loop begins with this game.
+    fn enter(&mut self, proxy: Option<EventLoopProxy<FrameReady>>) {
+        self.proxy = proxy;
+        if self.log.is_none() {
+            self.log = screen::FrameLog::from_env();
+        }
+    }
+
     /// Start other scenes with `loader` when scripts ask for them.
     pub fn with_scene_loader(mut self, loader: SceneLoader) -> Self {
         self.loader = Some(loader);
@@ -1356,10 +1370,10 @@ impl DesktopGame {
         {
             next.focused = self.focused;
         }
-        // The window has one renderer: the old one goes first.
-        self.renderer = None;
-        if let Some(window) = next.window.clone() {
-            next.renderer = Some(next.create_renderer(&window)?);
+        // The renderer goes on with its compiled shaders.
+        if let Some(mut renderer) = self.renderer.take() {
+            renderer.start_over()?;
+            next.renderer = Some(next.dress(renderer)?);
         }
         next.last = Instant::now();
         next.shown_at = next.last;
@@ -1577,6 +1591,14 @@ impl DesktopGame {
             return Ok(());
         }
         let now = Instant::now();
+        if let Some(since) = self.loading {
+            if renderer.compiling() && now.duration_since(since) < LONGEST_LOADING {
+                return Ok(());
+            }
+            self.loading = None;
+            self.last = now;
+            self.shown_at = now;
+        }
         let acquire = renderer.screen_times().acquire;
         self.stall.came(now, acquire);
         let tick = self.runtime.tick();
@@ -1746,6 +1768,9 @@ impl DesktopGame {
         for error in self.meshes.finish(renderer)? {
             eprintln!("{error}");
         }
+        let ready =
+            self.meshes
+                .prepare(renderer, &self.root, &self.library, game.wanted_materials());
         for object in game.render_objects() {
             // An empty object is hidden, unless a script gave it a mesh.
             if self.settings.hidden_nodes.contains(&object.node)
@@ -1981,6 +2006,8 @@ impl DesktopGame {
             renderer.set_post_settings(post)?;
         }
         renderer.render_batches(&batches, &camera)?;
+        self.runtime.set_ready_materials(ready);
+        let game = self.runtime.game();
         if let Some(window) = &self.window {
             let status = if game.won() {
                 "YOU WIN!"
@@ -2139,6 +2166,154 @@ pub fn write_saves(
     crate::save_file(path, saves)
 }
 
+fn open_window(
+    event_loop: &ActiveEventLoop,
+    settings: &DesktopWindow,
+    chosen: &crate::app::AppChoices,
+) -> Result<Arc<Window>> {
+    let title = settings.title.clone();
+    let size = match chosen.window_size {
+        Some([width, height]) => {
+            winit::dpi::Size::from(winit::dpi::PhysicalSize::new(width, height))
+        }
+        None => LogicalSize::new(f64::from(settings.size[0]), f64::from(settings.size[1])).into(),
+    };
+    let full = chosen.fullscreen.unwrap_or(settings.fullscreen);
+    let attributes = Window::default_attributes()
+        .with_title(title.unwrap_or_else(|| "AXIOM | Game".into()))
+        .with_inner_size(size)
+        .with_fullscreen(full.then_some(winit::window::Fullscreen::Borderless(None)));
+    let window = event_loop.create_window(attributes);
+    window
+        .map(Arc::new)
+        .map_err(|error| Error(error.to_string()))
+}
+
+/// Frames come from a thread and shaders are compiled by others.
+fn wait_apart(renderer: &mut Renderer3d, proxy: EventLoopProxy<FrameReady>) -> Result<()> {
+    renderer.compile_apart();
+    renderer.wait_apart(Arc::new(move || {
+        let _ = proxy.send_event(FrameReady);
+    }))
+}
+
+/// A game that is loaded once its window is open.
+pub struct Opening {
+    pub window: DesktopWindow,
+    /// Where the saved values are; what the player chose lies beside them.
+    pub saves: Option<std::path::PathBuf>,
+    pub load: Box<dyn FnOnce() -> Result<DesktopGame>>,
+}
+
+/// Open a window, load the game while it shows a colour, and play.
+pub fn open(opening: Opening) -> Result<()> {
+    run_host(Host {
+        opening: Some(opening),
+        game: None,
+        proxy: None,
+        error: None,
+    })
+}
+
+fn run_host(mut host: Host) -> Result<()> {
+    let result = EventLoop::with_user_event()
+        .build()
+        .and_then(|event_loop| {
+            host.proxy = Some(event_loop.create_proxy());
+            event_loop.run_app(&mut host)
+        })
+        .map_err(|error| Error(error.to_string()));
+    let (mut shutdown, mut error) = (Ok(()), host.error);
+    if let Some(mut game) = host.game {
+        shutdown = game.runtime.shutdown();
+        error = error.or(game.error.take());
+    }
+    result?;
+    match error {
+        Some(error) => Err(error),
+        None => shutdown,
+    }
+}
+
+/// What the event loop drives: the game, or its window before there is one.
+struct Host {
+    opening: Option<Opening>,
+    game: Option<DesktopGame>,
+    proxy: Option<EventLoopProxy<FrameReady>>,
+    error: Option<Error>,
+}
+
+impl Host {
+    fn open(&mut self, event_loop: &ActiveEventLoop, opening: Opening) -> Result<()> {
+        let saves = opening.saves.as_deref();
+        let chosen = saves.map(crate::app::AppChoices::load).unwrap_or_default();
+        let window = open_window(event_loop, &opening.window, &chosen)?;
+        let mut renderer = create_renderer(window.clone())?;
+        renderer.show_color(OPENING_COLOR)?;
+        if let Some(proxy) = self.proxy.clone() {
+            wait_apart(&mut renderer, proxy)?;
+        }
+        eprintln!("GPU: {}", renderer.adapter_name());
+        let mut game = (opening.load)()?;
+        game.enter(self.proxy.clone());
+        match game.dress(renderer) {
+            Ok(renderer) => game.renderer = Some(renderer),
+            Err(error) => {
+                let _ = game.runtime.shutdown();
+                return Err(error);
+            }
+        }
+        game.window = Some(window);
+        game.last = Instant::now();
+        game.shown_at = game.last;
+        self.game = Some(game);
+        Ok(())
+    }
+}
+
+impl ApplicationHandler<FrameReady> for Host {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        if let Some(opening) = self.opening.take() {
+            if let Err(error) = self.open(event_loop, opening) {
+                self.error = Some(error);
+                event_loop.exit();
+            }
+        } else if let Some(game) = &mut self.game {
+            game.enter(self.proxy.clone());
+            game.resumed(event_loop);
+        }
+    }
+
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        if let Some(game) = &mut self.game {
+            game.window_event(event_loop, id, event);
+        }
+    }
+
+    fn device_event(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        id: winit::event::DeviceId,
+        event: winit::event::DeviceEvent,
+    ) {
+        if let Some(game) = &mut self.game {
+            game.device_event(event_loop, id, event);
+        }
+    }
+
+    fn user_event(&mut self, event_loop: &ActiveEventLoop, event: FrameReady) {
+        if let Some(game) = &mut self.game {
+            game.user_event(event_loop, event);
+        }
+    }
+
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        if let Some(game) = &mut self.game {
+            game.about_to_wait(event_loop);
+        }
+    }
+}
+
 impl ApplicationHandler<FrameReady> for DesktopGame {
     fn user_event(&mut self, _: &ActiveEventLoop, _: FrameReady) {
         // Drawn once the input that waits has been read.
@@ -2149,6 +2324,22 @@ impl ApplicationHandler<FrameReady> for DesktopGame {
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         if self.renderer.is_none() {
+            return;
+        }
+        if self.loading.is_some() {
+            if let Some(window) = &self.window {
+                window.request_redraw();
+            }
+            let soon = Instant::now() + Duration::from_millis(4);
+            event_loop.set_control_flow(ControlFlow::WaitUntil(soon));
+            let asked = self
+                .renderer
+                .as_mut()
+                .map(|renderer| renderer.ask_frame(Instant::now()));
+            if let Some(Err(error)) = asked {
+                self.error = Some(error);
+                event_loop.exit();
+            }
             return;
         }
         let mut result = Ok(());
@@ -2193,36 +2384,7 @@ impl ApplicationHandler<FrameReady> for DesktopGame {
             return;
         }
         let result = (|| -> Result<_> {
-            let window = Arc::new(
-                event_loop
-                    .create_window(
-                        Window::default_attributes()
-                            .with_title(
-                                self.settings
-                                    .window
-                                    .title
-                                    .clone()
-                                    .unwrap_or_else(|| "AXIOM | Game".into()),
-                            )
-                            .with_inner_size(match self.chosen.window_size {
-                                Some([width, height]) => winit::dpi::Size::from(
-                                    winit::dpi::PhysicalSize::new(width, height),
-                                ),
-                                None => LogicalSize::new(
-                                    f64::from(self.settings.window.size[0]),
-                                    f64::from(self.settings.window.size[1]),
-                                )
-                                .into(),
-                            })
-                            .with_fullscreen(
-                                self.chosen
-                                    .fullscreen
-                                    .unwrap_or(self.settings.window.fullscreen)
-                                    .then_some(winit::window::Fullscreen::Borderless(None)),
-                            ),
-                    )
-                    .map_err(|error| Error(error.to_string()))?,
-            );
+            let window = open_window(event_loop, &self.settings.window, &self.chosen)?;
             let renderer = self.create_renderer(&window)?;
             Ok((window, renderer))
         })();

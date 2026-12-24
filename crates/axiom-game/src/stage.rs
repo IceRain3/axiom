@@ -306,8 +306,17 @@ pub(crate) fn key_name(name: &str) -> String {
     }
 }
 
+/// Materials scripts asked for ahead of time.
+#[derive(Default)]
+pub(crate) struct Prepared {
+    pub wanted: std::collections::BTreeSet<String>,
+    /// Told by a host that draws.
+    pub ready: Option<std::collections::BTreeSet<String>>,
+}
+
 #[derive(Default)]
 pub(crate) struct Stage {
+    pub materials: Prepared,
     pub world: World,
     pub objects: Vec<Object>,
     /// Object indices by node and by entity.
@@ -983,6 +992,20 @@ impl Stage {
             }
             None => Arc::new(self.world_matrices()),
         }
+    }
+
+    /// A script wants this material before anything wears it. Whether it is
+    /// there; always so in a game that is not drawn.
+    pub fn prepare_material(&mut self, name: &str) -> Result<bool> {
+        const MOST: usize = 256;
+        if self.materials.wanted.len() >= MOST && !self.materials.wanted.contains(name) {
+            return Err(Error(format!("at most {MOST} materials are prepared")));
+        }
+        if !self.materials.wanted.contains(name) {
+            self.materials.wanted.insert(name.to_owned());
+        }
+        let ready = self.materials.ready.as_ref();
+        Ok(ready.is_none_or(|ready| ready.contains(name)))
     }
 
     /// The current world matrix of one object.

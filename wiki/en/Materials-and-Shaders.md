@@ -61,3 +61,18 @@ fn update(ctx) {
 ```
 
 The editor tells of a mistake in a shader when the material is assigned; the file takes up to 64 KiB.
+
+## Ahead of time
+
+A shader is compiled in the background: the game does not stop, and until it is ready the object looks as it did. To have the new look at once, prepare the material before, for example while a level is loaded:
+
+```rust
+fn update(ctx) {
+    // true when the material is loaded and its shader is compiled.
+    if ctx.prepare_material("Materials/Ice.amat") && ctx.key_down("F") {
+        ctx.material = "Materials/Ice.amat";
+    }
+}
+```
+
+A shader that several materials share is compiled once. Materials that are in the scene from the start need no preparing: the game begins when their shaders are ready.

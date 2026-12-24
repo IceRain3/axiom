@@ -124,6 +124,10 @@ pub trait SceneView {
     fn tick(&mut self, _session: &mut ProjectSession) -> Result<()> {
         Ok(())
     }
+    /// Shaders are being compiled: the views look different when they are.
+    fn compiling(&self) -> bool {
+        false
+    }
     /// Render `kind` at `size` pixels; the texture lives until the next call.
     fn render_view(&mut self, kind: ViewKind, size: [u32; 2]) -> Result<&wgpu::TextureView>;
 }
@@ -602,7 +606,9 @@ fn text_edit(event: &egui::Event) -> Option<axiom_game::ui_edit::TextEdit> {
 
 impl Viewport {
     fn new(context: &GpuContext, format: wgpu::TextureFormat) -> Result<Self> {
-        let renderer = pollster::block_on(Renderer3d::offscreen(context, format))?;
+        let mut renderer = pollster::block_on(Renderer3d::offscreen(context, format))?;
+        // A new material is seen when its shader is there; no frame waits.
+        renderer.compile_apart();
         Ok(Self {
             renderer,
             orbit: Orbit::default(),
@@ -1616,6 +1622,13 @@ impl Viewport {
             self.renderer
                 .step_visual_effects(axiom_game::effects::frame_step(dt), &self.effect_steps)?;
         }
+        let library = self.library.clone();
+        let ready = self.runtime_meshes.prepare(
+            &mut self.renderer,
+            session.root(),
+            &library,
+            preview.runtime.game().wanted_materials(),
+        );
         for error in self.runtime_meshes.finish(&mut self.renderer)? {
             session.log(LogLevel::Warning, "play", error, None, None);
         }
@@ -1731,6 +1744,9 @@ impl Viewport {
             if let Some(world) = moved.get(id) {
                 *matrix = *world;
             }
+        }
+        if let Some(preview) = &mut self.preview {
+            preview.runtime.set_ready_materials(ready);
         }
         Ok(())
     }
@@ -3145,6 +3161,9 @@ impl SceneView for Viewport {
     fn tick(&mut self, session: &mut ProjectSession) -> Result<()> {
         self.record_frame(session);
         if self.preview.is_none() {
+            for error in self.renderer.take_shader_errors() {
+                session.log(LogLevel::Warning, "scene", error, None, None);
+            }
             return Ok(());
         }
         session.follow_edits();
@@ -3164,6 +3183,10 @@ impl SceneView for Viewport {
         self.error = text.clone();
         self.stop_play(session);
         Err(Error(text))
+    }
+
+    fn compiling(&self) -> bool {
+        self.renderer.compiling()
     }
 
     fn render_view(&mut self, kind: ViewKind, size: [u32; 2]) -> Result<&wgpu::TextureView> {

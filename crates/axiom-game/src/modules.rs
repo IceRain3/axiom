@@ -17,6 +17,7 @@ use glam::Vec3;
 use rhai::{Dynamic, ImmutableString, FLOAT, INT};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
@@ -174,11 +175,32 @@ fn told<T>(result: Result<T>) -> Called<T> {
     result.or_else(|error| refuse(error.0))
 }
 
+static CACHE: OnceLock<PathBuf> = OnceLock::new();
+
+/// Keep compiled modules in this folder, for the next start. Call it before
+/// the first module is read.
+pub fn keep_compiled_in(folder: PathBuf) {
+    let _ = CACHE.set(folder);
+}
+
+pub(crate) fn cache(folder: &Path) -> Option<wasmtime::Cache> {
+    let mut config = wasmtime::CacheConfig::new();
+    config.with_directory(folder);
+    match wasmtime::Cache::new(config) {
+        Ok(cache) => Some(cache),
+        Err(error) => {
+            eprintln!("compiled modules are not kept: {error:#}");
+            None
+        }
+    }
+}
+
 fn engine() -> &'static Engine {
     static ENGINE: OnceLock<Engine> = OnceLock::new();
     ENGINE.get_or_init(|| {
         let mut config = wasmtime::Config::new();
         config.epoch_interruption(true);
+        config.cache(CACHE.get().and_then(|folder| cache(folder)));
         let engine = Engine::new(&config).unwrap_or_default();
         // Modules look at the time when this moves on.
         let clock = engine.clone();

@@ -1367,6 +1367,17 @@ fn hosting(engine: &mut Engine, cell: &Cell) {
             Ok(())
         },
     );
+    let shared = cell.clone();
+    engine.register_fn(
+        "prepare_material",
+        move |_: &mut Ctx, path: ImmutableString| -> Outcome<bool> {
+            let path = Dynamic::from(path);
+            match crate::script_host::file("prepare_material", &path)? {
+                Some(path) if !path.is_empty() => crate::script_host::told(lock(&shared).stage.prepare_material(&path)),
+                _ => fail("prepare_material expects a material, like \"Materials/Water.amat\""),
+            }
+        },
+    );
     // Saves (Unity's PlayerPrefs).
     let shared = cell.clone();
     engine.register_fn(

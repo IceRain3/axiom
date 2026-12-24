@@ -135,6 +135,8 @@ impl GpuContext {
             .request_device(&descriptor, None)
             .await
             .map_err(|error| Error(error.to_string()))?;
+        #[cfg(feature = "gpu")]
+        device.on_uncaptured_error(Box::new(crate::gpu3d::uncaptured));
         let context = Self {
             instance,
             adapter,

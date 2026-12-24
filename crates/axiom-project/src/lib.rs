@@ -81,7 +81,7 @@ pub use lights::{LightKind, LightSettings, Lights, ResolvedLights};
 pub use particles::{ParticleSettings, ParticleShape, Particles, MAX_PARTICLES, MAX_SYSTEMS};
 pub use play::Playable;
 pub use prefab::{check_prefab_path, Prefab, PREFAB_EXTENSION, PREFAB_VERSION};
-pub use resources::{saves_file, scene_file};
+pub use resources::{cache_folder, saves_file, scene_file};
 pub use scripts::{object_ref, ScriptComponent};
 pub use settings::{
     default_actions, BuildSettings, CompiledInput, InputAction, ProjectSettings, WindowSettings,

@@ -1,4 +1,5 @@
 //! Lazy scene-linear HDR target, quarter-resolution bloom and final composition.
+use super::building::{Building, Module, Recipe};
 use crate::postprocess::PostSettings;
 
 pub(super) const HDR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
@@ -19,10 +20,10 @@ pub(super) struct PostProcess {
     layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     uniform: wgpu::Buffer,
-    extract: wgpu::RenderPipeline,
-    blur_x: wgpu::RenderPipeline,
-    blur_y: wgpu::RenderPipeline,
-    composite: wgpu::RenderPipeline,
+    extract: Building,
+    blur_x: Building,
+    blur_y: Building,
+    composite: Building,
     targets: Option<Targets>,
     surface_srgb: bool,
 }
@@ -67,35 +68,24 @@ impl PostProcess {
             bind_group_layouts: &[&layout],
             push_constant_ranges: &[],
         });
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("Axiom post shader"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("../post.wgsl").into()),
-        });
-        let pipeline = |entry_point, format| {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("Axiom fullscreen pipeline"),
-                layout: Some(&pipeline_layout),
-                vertex: wgpu::VertexState {
-                    module: &shader,
-                    entry_point: Some("vs_screen"),
-                    compilation_options: Default::default(),
-                    buffers: &[],
-                },
-                primitive: wgpu::PrimitiveState::default(),
-                depth_stencil: None,
-                multisample: wgpu::MultisampleState::default(),
-                fragment: Some(wgpu::FragmentState {
-                    module: &shader,
-                    entry_point: Some(entry_point),
-                    compilation_options: Default::default(),
-                    targets: &[Some(wgpu::ColorTargetState {
+        let module = Module::new(device, "Axiom post shader", include_str!("../post.wgsl"));
+        let pipeline = |entry, format| {
+            Building::begun(Recipe {
+                label: "Axiom fullscreen pipeline",
+                module: module.clone(),
+                layout: pipeline_layout.clone(),
+                vertex: "vs_screen",
+                buffers: Vec::new(),
+                cull: None,
+                depth: None,
+                fragment: Some((
+                    entry,
+                    wgpu::ColorTargetState {
                         format,
                         blend: None,
                         write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                }),
-                multiview: None,
-                cache: None,
+                    },
+                )),
             })
         };
         let extract = pipeline("fs_bright", HDR_FORMAT);
@@ -125,6 +115,12 @@ impl PostProcess {
             targets: None,
             surface_srgb: format.is_srgb(),
         }
+    }
+
+    pub(super) fn pending(&self) -> bool {
+        [&self.extract, &self.blur_x, &self.blur_y, &self.composite]
+            .iter()
+            .any(|pipeline| pipeline.pending())
     }
 
     pub(super) fn prepare(

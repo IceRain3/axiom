@@ -2076,6 +2076,16 @@ impl Desktop<'_> {
             self.sync_object_window(event_loop);
         }
         self.keep_moving();
+        if self.scene.as_ref().is_some_and(|scene| scene.compiling()) {
+            let soon = Instant::now() + Duration::from_millis(30);
+            for window in self
+                .main_window
+                .iter_mut()
+                .chain(self.tool_windows.values_mut())
+            {
+                window.schedule_repaint(soon);
+            }
+        }
     }
 
     /// Keep a running game's views moving and bring raised tabs forward.

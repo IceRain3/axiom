@@ -518,3 +518,37 @@ fn a_module_gives_the_parts_of_a_mesh_their_materials() {
         "{why}"
     );
 }
+
+/// Compiled modules are kept on the disk; without a folder nothing is.
+#[test]
+fn compiled_modules_are_kept_for_the_next_start() {
+    let folder = std::env::temp_dir().join(format!("axiom-module-cache-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    let bytes = wat::parse_str(TOOLS).unwrap();
+    let engine = |folder: &std::path::Path| {
+        let mut config = wasmtime::Config::new();
+        config.cache(crate::modules::cache(folder));
+        wasmtime::Engine::new(&config).unwrap()
+    };
+    let files = || {
+        let mut found = 0;
+        let mut folders = vec![folder.clone()];
+        while let Some(next) = folders.pop() {
+            for entry in std::fs::read_dir(next).into_iter().flatten().flatten() {
+                if entry.path().is_dir() {
+                    folders.push(entry.path());
+                } else {
+                    found += 1;
+                }
+            }
+        }
+        found
+    };
+    wasmtime::Module::from_binary(&engine(&folder), &bytes).unwrap();
+    assert!(files() > 0);
+    let kept = files();
+    wasmtime::Module::from_binary(&engine(&folder), &bytes).unwrap();
+    assert_eq!(files(), kept, "found, not made again");
+    let _ = std::fs::remove_dir_all(folder);
+    assert!(crate::modules::cache(std::path::Path::new("not/from/the/root")).is_none());
+}

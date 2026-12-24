@@ -1,5 +1,6 @@
 //! Screen-space UI (UI Documents, video overlays) drawn after
 //! post-processing, before any host overlay.
+use super::building::{Building, Module, Recipe};
 use super::effects::EffectRenderer;
 use crate::effects::{ScreenBatch, ScreenVertex};
 
@@ -7,7 +8,7 @@ pub(super) struct ScreenRenderer {
     uniform: wgpu::Buffer,
     group: wgpu::BindGroup,
     layout: wgpu::BindGroupLayout,
-    pipelines: Vec<(wgpu::TextureFormat, wgpu::RenderPipeline)>,
+    pipelines: Vec<(wgpu::TextureFormat, Building)>,
     vertices: Option<(wgpu::Buffer, usize)>,
 }
 
@@ -49,52 +50,44 @@ impl ScreenRenderer {
         }
     }
 
-    fn pipeline(
+    pub(super) fn pipeline(
         &mut self,
         device: &wgpu::Device,
         format: wgpu::TextureFormat,
         textures: &wgpu::BindGroupLayout,
-    ) -> &wgpu::RenderPipeline {
+    ) -> &Building {
         if let Some(index) = self.pipelines.iter().position(|(f, _)| *f == format) {
             return &self.pipelines[index].1;
         }
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("Axiom screen shader"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("../screen.wgsl").into()),
-        });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("Axiom screen pipeline layout"),
             bind_group_layouts: &[&self.layout, textures],
             push_constant_ranges: &[],
         });
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("Axiom screen pipeline"),
-            layout: Some(&layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_screen"),
-                compilation_options: Default::default(),
-                buffers: &[wgpu::VertexBufferLayout {
-                    array_stride: std::mem::size_of::<ScreenVertex>() as u64,
-                    step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Float32x4],
-                }],
-            },
-            primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_screen"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
+        let pipeline = Building::begun(Recipe {
+            label: "Axiom screen pipeline",
+            module: Module::new(
+                device,
+                "Axiom screen shader",
+                include_str!("../screen.wgsl"),
+            ),
+            layout,
+            vertex: "vs_screen",
+            buffers: vec![(
+                std::mem::size_of::<ScreenVertex>() as u64,
+                wgpu::VertexStepMode::Vertex,
+                wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Float32x4].to_vec(),
+            )],
+            cull: None,
+            depth: None,
+            fragment: Some((
+                "fs_screen",
+                wgpu::ColorTargetState {
                     format,
                     blend: Some(wgpu::BlendState::ALPHA_BLENDING),
                     write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            multiview: None,
-            cache: None,
+                },
+            )),
         });
         self.pipelines.push((format, pipeline));
         &self.pipelines.last().expect("screen pipeline").1

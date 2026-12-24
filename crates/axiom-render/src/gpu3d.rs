@@ -1,8 +1,11 @@
 //! Instanced indexed mesh rendering with depth testing and directional lighting.
+pub(crate) use self::building::uncaptured;
+use self::building::{BufferLayout, Building, Module, Recipe};
 use crate::gpu::surface::GpuSurface;
 pub use crate::gpu::GpuContext;
 /// For hosts that make their own targets in the format of theirs.
 pub use wgpu;
+mod building;
 mod dynamic;
 mod effects;
 mod environment;
@@ -275,7 +278,7 @@ impl GpuMesh {
 
     fn new(
         gpu: &GpuSurface,
-        pipeline: &wgpu::RenderPipeline,
+        material_layout: &wgpu::BindGroupLayout,
         asset: Option<&Asset>,
         maps: [Option<&Texture>; 2],
     ) -> Result<Self> {
@@ -403,7 +406,7 @@ impl GpuMesh {
         });
         let material_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Axiom material group"),
-            layout: &pipeline.get_bind_group_layout(1),
+            layout: material_layout,
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
@@ -500,66 +503,171 @@ fn mesh_layouts() -> [wgpu::VertexBufferLayout<'static>; 2] {
     ]
 }
 
-/// The mesh pipelines of one shader: direct and HDR output, each for
-/// ordinary instances and for mirrored ones (negative scale flips the
-/// triangle winding, so those cull the other face).
-struct MeshPipelines {
-    direct: wgpu::RenderPipeline,
-    hdr: wgpu::RenderPipeline,
-    direct_mirrored: wgpu::RenderPipeline,
-    hdr_mirrored: wgpu::RenderPipeline,
-    /// Without culling, for materials that show both sides.
-    direct_both: wgpu::RenderPipeline,
-    hdr_both: wgpu::RenderPipeline,
-    /// What lets through what is behind it: front faces, then back faces,
-    /// each direct and HDR.
-    blended: [[wgpu::RenderPipeline; 2]; 2],
+fn mesh_buffers() -> Vec<BufferLayout> {
+    mesh_layouts()
+        .iter()
+        .map(|layout| {
+            (
+                layout.array_stride,
+                layout.step_mode,
+                layout.attributes.to_vec(),
+            )
+        })
+        .collect()
 }
 
-impl MeshPipelines {
-    fn new(
-        device: &wgpu::Device,
-        layout: &wgpu::PipelineLayout,
-        shader: &wgpu::ShaderModule,
-        format: wgpu::TextureFormat,
-        [direct, hdr]: [&str; 2],
-    ) -> Self {
-        let build = |format, entry, cull| {
-            mesh_pipeline(device, layout, shader, format, entry, cull, Blend::Opaque)
-        };
-        let blend = |format, entry, cull| {
-            mesh_pipeline(device, layout, shader, format, entry, cull, Blend::Alpha)
-        };
-        Self {
-            direct: build(format, direct, Some(wgpu::Face::Back)),
-            hdr: build(HDR_FORMAT, hdr, Some(wgpu::Face::Back)),
-            direct_mirrored: build(format, direct, Some(wgpu::Face::Front)),
-            hdr_mirrored: build(HDR_FORMAT, hdr, Some(wgpu::Face::Front)),
-            direct_both: build(format, direct, None),
-            hdr_both: build(HDR_FORMAT, hdr, None),
-            blended: [wgpu::Face::Back, wgpu::Face::Front].map(|cull| {
-                [
-                    blend(format, direct, Some(cull)),
-                    blend(HDR_FORMAT, hdr, Some(cull)),
-                ]
-            }),
+/// The kinds of mesh pipelines: what is culled, and whether it blends.
+/// Negative scale flips the triangle winding, so mirrored instances cull the
+/// other face.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Plain,
+    Mirrored,
+    /// Without culling, for materials that show both sides.
+    Both,
+    /// Front faces of what lets through what is behind it.
+    ThroughFront,
+    ThroughBack,
+}
+
+impl Kind {
+    const ALL: [Self; 5] = [
+        Self::Plain,
+        Self::Mirrored,
+        Self::Both,
+        Self::ThroughFront,
+        Self::ThroughBack,
+    ];
+
+    fn opaque(mirrored: bool, sides: Sides) -> Self {
+        match (sides, mirrored) {
+            (Sides::Both, _) => Self::Both,
+            (_, false) => Self::Plain,
+            (_, true) => Self::Mirrored,
         }
     }
 
-    fn pick(&self, hdr: bool, mirrored: bool, sides: Sides) -> &wgpu::RenderPipeline {
-        if sides == Sides::Both {
-            return if hdr {
-                &self.hdr_both
-            } else {
-                &self.direct_both
-            };
+    fn through(back: bool) -> Self {
+        if back {
+            Self::ThroughBack
+        } else {
+            Self::ThroughFront
         }
-        match (hdr, mirrored) {
-            (false, false) => &self.direct,
-            (true, false) => &self.hdr,
-            (false, true) => &self.direct_mirrored,
-            (true, true) => &self.hdr_mirrored,
+    }
+
+    fn cull(self) -> Option<wgpu::Face> {
+        match self {
+            Self::Plain | Self::ThroughFront => Some(wgpu::Face::Back),
+            Self::Mirrored | Self::ThroughBack => Some(wgpu::Face::Front),
+            Self::Both => None,
         }
+    }
+}
+
+/// The mesh pipelines of one shader, each kind for direct and for HDR
+/// output. Built when somebody wants them.
+struct MeshPipelines([[Building; 2]; 5]);
+
+impl MeshPipelines {
+    fn new(
+        module: Module,
+        layout: &wgpu::PipelineLayout,
+        format: wgpu::TextureFormat,
+        entries: [&'static str; 2],
+    ) -> Self {
+        Self(Kind::ALL.map(|kind| {
+            [(format, entries[0]), (HDR_FORMAT, entries[1])].map(|(format, entry)| {
+                let through = matches!(kind, Kind::ThroughFront | Kind::ThroughBack);
+                Building::new(Recipe {
+                    label: "Axiom 3D pipeline",
+                    module: module.clone(),
+                    layout: layout.clone(),
+                    vertex: "vs_main",
+                    buffers: mesh_buffers(),
+                    cull: kind.cull(),
+                    depth: Some(wgpu::DepthStencilState {
+                        format: DEPTH_FORMAT,
+                        // Transparent ones hide nothing.
+                        depth_write_enabled: !through,
+                        depth_compare: wgpu::CompareFunction::Less,
+                        stencil: Default::default(),
+                        bias: Default::default(),
+                    }),
+                    fragment: Some((
+                        entry,
+                        wgpu::ColorTargetState {
+                            format,
+                            blend: through.then_some(wgpu::BlendState::ALPHA_BLENDING),
+                            write_mask: wgpu::ColorWrites::ALL,
+                        },
+                    )),
+                })
+            })
+        }))
+    }
+
+    fn of(&self, kind: Kind, hdr: bool) -> &Building {
+        &self.0[kind as usize][usize::from(hdr)]
+    }
+
+    fn all(&self) -> impl Iterator<Item = &Building> {
+        self.0.iter().flatten()
+    }
+
+    /// The first error of a pipeline that has been built.
+    fn error(&self) -> Option<&str> {
+        self.all()
+            .find_map(|built| built.done()?.as_ref().err().map(String::as_str))
+    }
+}
+
+/// A custom shader, shared by all that wear it.
+struct Worn {
+    pipelines: Arc<MeshPipelines>,
+    /// Its error has been told.
+    told: bool,
+}
+
+/// Compiled shaders kept for when they are needed again.
+const KEPT_SHADERS: usize = 64;
+
+/// What meshes are drawn with in a frame.
+struct Wardrobe<'a> {
+    builtin: &'a MeshPipelines,
+    custom: Option<&'a Arc<MeshPipelines>>,
+    surfaces: &'a BTreeMap<u32, Arc<MeshPipelines>>,
+    patient: bool,
+}
+
+impl Wardrobe<'_> {
+    /// The mesh's own shader, or the engine's while that is not there.
+    fn pipeline(&self, id: u32, mesh: &GpuMesh, kind: Kind, hdr: bool) -> &wgpu::RenderPipeline {
+        let own = self
+            .surfaces
+            .get(&mesh.like.unwrap_or(id))
+            .or(self.custom)
+            .map(|pipelines| pipelines.of(kind, hdr));
+        let own = own.and_then(|own| {
+            if self.patient {
+                return own.wait().as_ref().ok();
+            }
+            own.begin();
+            own.done()?.as_ref().ok()
+        });
+        match own {
+            Some(own) => own,
+            None => self.builtin.of(kind, hdr),
+        }
+    }
+}
+
+/// Wait for a pipeline of a custom shader.
+fn compiled(pipeline: &Building) -> Result<()> {
+    match pipeline.wait() {
+        Ok(_) => Ok(()),
+        Err(error) => Err(Error(format!(
+            "custom mesh pipeline validation failed: {error}"
+        ))),
     }
 }
 
@@ -576,54 +684,6 @@ fn mirrored(instance: &Instance3d) -> bool {
     let y = Vec3::new(b[0], b[1], b[2]);
     let z = Vec3::new(c[0], c[1], c[2]);
     x.cross(y).dot(z) < 0.0
-}
-
-#[allow(clippy::too_many_arguments)]
-fn mesh_pipeline(
-    device: &wgpu::Device,
-    layout: &wgpu::PipelineLayout,
-    shader: &wgpu::ShaderModule,
-    format: wgpu::TextureFormat,
-    entry_point: &str,
-    cull: Option<wgpu::Face>,
-    blend: Blend,
-) -> wgpu::RenderPipeline {
-    let layouts = mesh_layouts();
-    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some("Axiom 3D pipeline"),
-        layout: Some(layout),
-        vertex: wgpu::VertexState {
-            module: shader,
-            entry_point: Some("vs_main"),
-            compilation_options: Default::default(),
-            buffers: &layouts,
-        },
-        primitive: wgpu::PrimitiveState {
-            cull_mode: cull,
-            ..Default::default()
-        },
-        depth_stencil: Some(wgpu::DepthStencilState {
-            format: DEPTH_FORMAT,
-            // Transparent ones hide nothing.
-            depth_write_enabled: blend == Blend::Opaque,
-            depth_compare: wgpu::CompareFunction::Less,
-            stencil: Default::default(),
-            bias: Default::default(),
-        }),
-        multisample: wgpu::MultisampleState::default(),
-        fragment: Some(wgpu::FragmentState {
-            module: shader,
-            entry_point: Some(entry_point),
-            compilation_options: Default::default(),
-            targets: &[Some(wgpu::ColorTargetState {
-                format,
-                blend: (blend == Blend::Alpha).then_some(wgpu::BlendState::ALPHA_BLENDING),
-                write_mask: wgpu::ColorWrites::ALL,
-            })],
-        }),
-        multiview: None,
-        cache: None,
-    })
 }
 
 // A bounded map avoids tombstones growing with repeated unloads. Handles
@@ -703,8 +763,14 @@ pub struct Renderer3d {
     depth: wgpu::TextureView,
     pipelines: MeshPipelines,
     pipeline_layout: wgpu::PipelineLayout,
-    custom_pipelines: Option<MeshPipelines>,
-    surface_pipelines: BTreeMap<u32, MeshPipelines>,
+    material_layout: wgpu::BindGroupLayout,
+    camera_layout: wgpu::BindGroupLayout,
+    custom_pipelines: Option<Arc<MeshPipelines>>,
+    surface_pipelines: BTreeMap<u32, Arc<MeshPipelines>>,
+    /// Every custom shader by its text: compiled once.
+    shaders: BTreeMap<Arc<str>, Worn>,
+    /// Wait for a shader that is needed rather than draw without it.
+    patient: bool,
     geometries: dynamic::Geometries,
     post: Option<PostProcess>,
     post_settings: PostSettings,
@@ -876,11 +942,6 @@ impl Renderer3d {
 
     async fn new_inner(gpu: GpuSurface, asset: Option<&Asset>) -> Result<Self> {
         let device = &gpu.device;
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("Axiom 3D shader"),
-            source: wgpu::ShaderSource::Wgsl(BUILTIN.into()),
-        });
-        let layouts = mesh_layouts();
         // Explicit shared layouts keep mesh bind groups compatible with both paths.
         let uniform = |binding, visibility| wgpu::BindGroupLayoutEntry {
             binding,
@@ -955,13 +1016,15 @@ impl Renderer3d {
             push_constant_ranges: &[],
         });
         let pipelines = MeshPipelines::new(
-            device,
+            Module::new(device, "Axiom 3D shader", BUILTIN),
             &pipeline_layout,
-            &shader,
             gpu.config.format,
             ["fs_main", "fs_hdr"],
         );
-        let pipeline = &pipelines.direct;
+        // What nearly every scene needs first.
+        for hdr in [true, false] {
+            pipelines.of(Kind::Plain, hdr).begin();
+        }
         let instances = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Axiom mesh instances"),
             size: (MAX_ENTITIES * std::mem::size_of::<Instance3d>()) as u64,
@@ -974,27 +1037,37 @@ impl Renderer3d {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let shadow_map = ShadowMap::new(device, &layouts);
+        let shadow_map = ShadowMap::new(device, mesh_buffers());
         let environment_maps = EnvironmentMaps::new(device, &gpu.queue)?;
         let camera_group = camera_group(
             device,
-            &pipeline.get_bind_group_layout(0),
+            &camera_layout,
             &camera,
             &shadow_map,
             &environment_maps,
         );
-        let mesh = GpuMesh::new(&gpu, pipeline, asset, [None; 2])?;
+        let mesh = GpuMesh::new(&gpu, &material_layout, asset, [None; 2])?;
         let depth = depth(&gpu);
         let timer = GpuTimer::new(&gpu.device, &gpu.queue);
-        let effect_gpu = effects::EffectRenderer::new(&gpu.device, &gpu.queue);
-        let screen = screen::ScreenRenderer::new(&gpu.device);
+        let mut effect_gpu = effects::EffectRenderer::new(&gpu.device, &gpu.queue);
+        let mut screen = screen::ScreenRenderer::new(&gpu.device);
+        // A renderer without a window is told its formats when it draws.
+        if gpu.surface.is_some() {
+            effect_gpu.pipelines(&gpu.device, HDR_FORMAT);
+            screen.pipeline(&gpu.device, gpu.config.format, effect_gpu.texture_layout());
+        }
+        pipelines.all().for_each(Building::begin);
         Ok(Self {
             gpu,
             depth,
             pipelines,
             pipeline_layout,
+            material_layout,
+            camera_layout,
             custom_pipelines: None,
             surface_pipelines: BTreeMap::new(),
+            shaders: BTreeMap::new(),
+            patient: true,
             geometries: Default::default(),
             post: None,
             post_settings: PostSettings::default(),
@@ -1065,44 +1138,174 @@ impl Renderer3d {
         )
     }
 
-    /// Compile both opaque variants before publishing either one. Validation
-    /// failures leave the previous custom or built-in pair active. Call from
-    /// an explicit host-controlled compilation boundary, not the frame loop.
+    /// Every mesh without a shader of its own gets this one. Compiled
+    /// before it is published: failures leave the previous custom or
+    /// built-in shader active. Call from an explicit host-controlled
+    /// compilation boundary, not the frame loop.
     pub async fn set_custom_shader(&mut self, shader: &CustomShader) -> Result<()> {
-        self.custom_pipelines = Some(self.compile_shader(shader).await?);
+        let pipelines = self.shared_shader(shader);
+        for hdr in [false, true] {
+            compiled(pipelines.of(Kind::Plain, hdr))?;
+        }
+        self.custom_pipelines = Some(pipelines);
         Ok(())
     }
 
-    async fn compile_shader(&self, shader: &CustomShader) -> Result<MeshPipelines> {
-        let device = &self.gpu.device;
-        device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("Axiom custom mesh shader"),
-            source: wgpu::ShaderSource::Wgsl(shader.source().into()),
-        });
-        let pipelines = MeshPipelines::new(
-            device,
+    /// The pipelines of a shader; the same text has the same ones.
+    fn shared_shader(&mut self, shader: &CustomShader) -> Arc<MeshPipelines> {
+        if let Some(known) = self.shaders.get(shader.source()) {
+            return known.pipelines.clone();
+        }
+        if self.shaders.len() >= KEPT_SHADERS {
+            self.shaders
+                .retain(|_, worn| Arc::strong_count(&worn.pipelines) > 1);
+        }
+        let source: Arc<str> = shader.source().into();
+        let module = Module::new(
+            &self.gpu.device,
+            "Axiom custom mesh shader",
+            shader.source().to_owned(),
+        );
+        let pipelines = Arc::new(MeshPipelines::new(
+            module,
             &self.pipeline_layout,
-            &module,
             self.gpu.config.format,
             ["fs_custom_main", "fs_custom_hdr"],
-        );
-        if let Some(error) = device.pop_error_scope().await {
-            return Err(Error(format!(
-                "custom mesh pipeline validation failed: {error}"
-            )));
-        }
-        Ok(pipelines)
+        ));
+        let worn = Worn {
+            pipelines: pipelines.clone(),
+            told: false,
+        };
+        self.shaders.insert(source, worn);
+        pipelines
     }
 
-    /// Assign a validated shader only to this mesh/material batch.
+    /// The pipelines a mesh with this material is likely to be drawn with.
+    fn likely(&self, settings: &MaterialSettings) -> Vec<(Kind, bool)> {
+        let kinds: &[Kind] = match (settings.blend, settings.sides) {
+            (Blend::Alpha, Sides::Both) => &[Kind::ThroughFront, Kind::ThroughBack],
+            (Blend::Alpha, _) => &[Kind::ThroughFront],
+            (_, Sides::Both) => &[Kind::Both],
+            _ => &[Kind::Plain],
+        };
+        let hdr = self.post_settings.enabled;
+        kinds.iter().map(|kind| (*kind, hdr)).collect()
+    }
+
+    /// Assign a validated shader only to this mesh/material batch. Set the
+    /// material first: its blending says what is compiled.
     pub async fn set_surface_shader(&mut self, handle: u32, shader: &CustomShader) -> Result<()> {
-        if handle == 0 || self.meshes.get(handle).is_none() {
+        let Some(settings) = self.meshes.get(handle).map(|mesh| mesh.settings) else {
+            return Err(Error("unknown surface shader batch".into()));
+        };
+        if handle == 0 {
             return Err(Error("unknown surface shader batch".into()));
         }
-        let pipelines = self.compile_shader(shader).await?;
+        let pipelines = self.shared_shader(shader);
+        for (kind, hdr) in self.likely(&settings) {
+            let pipeline = pipelines.of(kind, hdr);
+            if self.patient {
+                compiled(pipeline)?;
+            } else {
+                pipeline.begin();
+            }
+        }
         self.surface_pipelines.insert(handle, pipelines);
         Ok(())
+    }
+
+    /// Frames do not wait for shaders that are not compiled yet: meshes are
+    /// drawn with the engine's own meanwhile. Without this, which suits
+    /// tests and single pictures, what is drawn is complete.
+    pub fn compile_apart(&mut self) {
+        self.patient = false;
+    }
+
+    /// Whether a mesh can be drawn with its shader as its material stands.
+    /// Also true when the shader has an error: it will not get better.
+    pub fn shader_ready(&self, handle: u32) -> bool {
+        let Some(mesh) = self.meshes.get(handle) else {
+            return true;
+        };
+        self.surface_pipelines.get(&handle).is_none_or(|pipelines| {
+            let likely = self.likely(&mesh.settings);
+            let mut needed = likely.iter().map(|(kind, hdr)| pipelines.of(*kind, *hdr));
+            needed.all(|pipeline| pipeline.done().is_some())
+        })
+    }
+
+    /// Forget the scene, for another one in the same window: its meshes,
+    /// textures and settings. Compiled shaders stay.
+    pub fn start_over(&mut self) -> Result<()> {
+        let mesh = GpuMesh::new(&self.gpu, &self.material_layout, None, [None; 2])?;
+        self.meshes = MeshPool::new(mesh);
+        self.surface_pipelines.clear();
+        self.custom_pipelines = None;
+        self.geometries = Default::default();
+        self.effect_gpu.forget_scene();
+        self.effect_frame = EffectFrame::default();
+        self.post_settings = PostSettings::default();
+        self.lighting = Lighting::default();
+        self.environment = EnvironmentSettings::default();
+        self.local_lights.clear();
+        self.background = DEFAULT_BACKGROUND;
+        self.normal_mapping = true;
+        self.culling = true;
+        self.time = 0.0;
+        self.extension_specs.clear();
+        self.extensions.clear();
+        self.set_shadows(ShadowSettings::default())
+    }
+
+    /// Fill the window with one colour, while there is nothing else to show.
+    pub fn show_color(&mut self, [r, g, b]: [f64; 3]) -> Result<bool> {
+        let Some(output) = self.gpu.acquire()? else {
+            return Ok(false);
+        };
+        let view = output.texture.create_view(&Default::default());
+        let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
+        encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("Axiom opening"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &view,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color { r, g, b, a: 1.0 }),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+        });
+        self.gpu.queue.submit([encoder.finish()]);
+        self.gpu.present(output)?;
+        Ok(true)
+    }
+
+    /// Whether something the first picture needs is still being compiled.
+    pub fn compiling(&self) -> bool {
+        let hdr = self.post_settings.enabled;
+        self.pipelines.of(Kind::Plain, hdr).pending()
+            || self.shadow_map.pipeline.pending()
+            || self.effect_gpu.compiling_sky()
+            || self.post.as_ref().is_some_and(PostProcess::pending)
+            || self
+                .surface_pipelines
+                .values()
+                .any(|pipelines| pipelines.all().any(Building::pending))
+    }
+
+    /// Errors of custom shaders found while they were compiled apart.
+    pub fn take_shader_errors(&mut self) -> Vec<String> {
+        let mut errors = Vec::new();
+        for worn in self.shaders.values_mut().filter(|worn| !worn.told) {
+            if let Some(error) = worn.pipelines.error() {
+                errors.push(format!("a custom shader does not compile: {error}"));
+                worn.told = true;
+            }
+        }
+        errors
     }
 
     pub fn has_custom_shader(&self) -> bool {
@@ -1172,7 +1375,7 @@ impl Renderer3d {
         if settings.enabled && self.shadow_map.resize(&self.gpu.device, resolution) {
             self.camera_group = camera_group(
                 &self.gpu.device,
-                &self.pipelines.direct.get_bind_group_layout(0),
+                &self.camera_layout,
                 &self.camera,
                 &self.shadow_map,
                 &self.environment_maps,
@@ -1318,9 +1521,9 @@ impl Renderer3d {
 
     pub fn upload_asset(&mut self, asset: &Asset) -> Result<u32> {
         let gpu = &self.gpu;
-        let pipeline = &self.pipelines.direct;
+        let layout = &self.material_layout;
         self.meshes
-            .insert_with(|| GpuMesh::new(gpu, pipeline, Some(asset), [None; 2]))
+            .insert_with(|| GpuMesh::new(gpu, layout, Some(asset), [None; 2]))
     }
 
     pub fn upload_surface(
@@ -1335,9 +1538,9 @@ impl Renderer3d {
 
     pub fn upload_asset_maps(&mut self, asset: &Asset, maps: [Option<&Texture>; 2]) -> Result<u32> {
         let gpu = &self.gpu;
-        let pipeline = &self.pipelines.direct;
+        let layout = &self.material_layout;
         self.meshes
-            .insert_with(|| GpuMesh::new(gpu, pipeline, Some(asset), maps))
+            .insert_with(|| GpuMesh::new(gpu, layout, Some(asset), maps))
     }
 
     /// Drop renderer ownership of a nondefault mesh. Previously submitted
@@ -1355,7 +1558,7 @@ impl Renderer3d {
             .meshes
             .get_mut(handle)
             .ok_or_else(|| Error("unknown GPU mesh handle".into()))?;
-        let replacement = GpuMesh::new(&self.gpu, &self.pipelines.direct, Some(asset), [None; 2])?;
+        let replacement = GpuMesh::new(&self.gpu, &self.material_layout, Some(asset), [None; 2])?;
         *mesh = replacement;
         self.surface_pipelines.remove(&handle);
         Ok(())
@@ -1591,6 +1794,12 @@ impl Renderer3d {
             impl FnOnce(&wgpu::Device, &wgpu::Queue, &mut wgpu::CommandEncoder, &wgpu::TextureView),
         >,
     ) -> Result<()> {
+        let wardrobe = Wardrobe {
+            builtin: &self.pipelines,
+            custom: self.custom_pipelines.as_ref(),
+            surfaces: &self.surface_pipelines,
+            patient: self.patient,
+        };
         let FrameTarget {
             view,
             depth,
@@ -1845,13 +2054,8 @@ impl Renderer3d {
                         pass.set_vertex_buffer(1, self.instances.slice(..));
                         for &(id, first, end, mirror) in &self.draws[..opaque_draws] {
                             let mesh = self.meshes.get(id).expect("validated mesh handle");
-                            let pipelines = self
-                                .surface_pipelines
-                                .get(&mesh.like.unwrap_or(id))
-                                .or(self.custom_pipelines.as_ref())
-                                .unwrap_or(&self.pipelines);
-                            let sides = mesh.settings.sides;
-                            pass.set_pipeline(pipelines.pick(post.is_some(), mirror, sides));
+                            let kind = Kind::opaque(mirror, mesh.settings.sides);
+                            pass.set_pipeline(wardrobe.pipeline(id, mesh, kind, post.is_some()));
                             mesh.draw(&mut pass, first..end);
                         }
                     }
@@ -1908,22 +2112,17 @@ impl Renderer3d {
                             pass.set_scissor_rect(x, y, width, height);
                             pass.set_bind_group(0, &self.camera_group, &[]);
                             pass.set_vertex_buffer(1, self.instances.slice(..));
-                            let hdr = usize::from(post.is_some());
+                            let hdr = post.is_some();
                             for &(id, first, end, mirror) in draws {
                                 let mesh = self.meshes.get(id).expect("validated mesh handle");
-                                let pipelines = self
-                                    .surface_pipelines
-                                    .get(&mesh.like.unwrap_or(id))
-                                    .or(self.custom_pipelines.as_ref())
-                                    .unwrap_or(&self.pipelines);
                                 if mesh.settings.sides == Sides::Both {
                                     // What is behind the front is seen through it.
-                                    pass.set_pipeline(
-                                        &pipelines.blended[usize::from(!mirror)][hdr],
-                                    );
+                                    let kind = Kind::through(!mirror);
+                                    pass.set_pipeline(wardrobe.pipeline(id, mesh, kind, hdr));
                                     mesh.draw(&mut pass, first..end);
                                 }
-                                pass.set_pipeline(&pipelines.blended[usize::from(mirror)][hdr]);
+                                let kind = Kind::through(mirror);
+                                pass.set_pipeline(wardrobe.pipeline(id, mesh, kind, hdr));
                                 mesh.draw(&mut pass, first..end);
                             }
                         },
@@ -2892,6 +3091,137 @@ mod tests {
                 .map(|index| Vec3::from_array(vertices[index as usize].position));
             let normal = Vec3::from_array(vertices[triangle[0] as usize].normal);
             assert!((b - a).cross(c - a).dot(normal) > 0.0);
+        }
+    }
+
+    fn plain_shader(color: &str) -> CustomShader {
+        CustomShader::new(&format!(
+            "fn custom_shade(in: VertexOut, hdr: bool) -> vec4<f32> {{ return vec4<f32>({color}, 1.0); }}"
+        ))
+        .unwrap()
+    }
+
+    /// The same text is compiled once, and only what is drawn.
+    #[test]
+    fn a_shader_is_compiled_once_and_no_more_of_it_than_is_needed() {
+        let Ok(context) = pollster::block_on(GpuContext::headless()) else {
+            eprintln!("no GPU adapter; skipped");
+            return;
+        };
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let mut renderer = pollster::block_on(Renderer3d::offscreen(&context, format)).unwrap();
+        let asset = axiom_assets::builtin::Primitive::Cube.asset().unwrap();
+        let mut meshes = Vec::new();
+        for _ in 0..3 {
+            let mesh = renderer.upload_asset(&asset).unwrap();
+            let shader = plain_shader("0.0, 1.0, 0.0");
+            pollster::block_on(renderer.set_surface_shader(mesh, &shader)).unwrap();
+            meshes.push(mesh);
+        }
+        let other = plain_shader("1.0, 0.0, 0.0");
+        pollster::block_on(renderer.set_surface_shader(meshes[2], &other)).unwrap();
+        assert_eq!(renderer.shaders.len(), 2);
+        let [a, b, c] = [0, 1, 2].map(|at| renderer.surface_pipelines[&meshes[at]].clone());
+        assert!(Arc::ptr_eq(&a, &b) && !Arc::ptr_eq(&a, &c));
+        let built = |pipelines: &MeshPipelines| {
+            let done = pipelines.all().filter(|pipeline| pipeline.done().is_some());
+            done.count()
+        };
+        assert_eq!((built(&a), built(&c)), (1, 1), "of ten");
+        // Another scene in the same window needs no compiling.
+        renderer.start_over().unwrap();
+        assert_eq!(renderer.loaded_mesh_count(), 1);
+        let mesh = renderer.upload_asset(&asset).unwrap();
+        renderer.compile_apart();
+        pollster::block_on(renderer.set_surface_shader(mesh, &plain_shader("0.0, 1.0, 0.0")))
+            .unwrap();
+        assert!(renderer.shader_ready(mesh));
+    }
+
+    /// Frames go on while a shader is compiled, and show it afterwards.
+    #[test]
+    fn frames_do_not_wait_for_a_shader_that_is_compiled_apart() {
+        let Ok(context) = pollster::block_on(GpuContext::headless()) else {
+            eprintln!("no GPU adapter; skipped");
+            return;
+        };
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let mut renderer = pollster::block_on(Renderer3d::offscreen(&context, format)).unwrap();
+        renderer.compile_apart();
+        let asset = axiom_assets::builtin::Primitive::Cube.asset().unwrap();
+        let mesh = renderer.upload_asset(&asset).unwrap();
+        let shader = plain_shader("0.0, 1.0, 0.0");
+        pollster::block_on(renderer.set_surface_shader(mesh, &shader)).unwrap();
+        let camera = Camera3d {
+            eye: [0.0, 0.0, 2.0],
+            target: [0.0; 3],
+            ..Default::default()
+        };
+        let cube = Instance3d {
+            model: Mat4::IDENTITY.to_cols_array_2d(),
+            color: [1.0; 4],
+            values: [0.0; 4],
+        };
+        let mut target = None;
+        let end = Instant::now() + std::time::Duration::from_secs(20);
+        loop {
+            let ready = renderer.shader_ready(mesh);
+            renderer
+                .render_to(&mut target, [16, 16], &[(mesh, &[cube])], &camera)
+                .unwrap();
+            let pixel = read_pixel(&context, target.as_ref().unwrap(), [8, 8]);
+            if ready {
+                assert_eq!(pixel, [0, 255, 0, 255]);
+                break;
+            }
+            assert!(Instant::now() < end, "the shader never came");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert!(renderer.take_shader_errors().is_empty());
+    }
+
+    /// What the graphics card has against a shader is told, not fatal.
+    #[test]
+    fn an_error_of_the_card_belongs_to_its_shader() {
+        let Ok(context) = pollster::block_on(GpuContext::headless()) else {
+            eprintln!("no GPU adapter; skipped");
+            return;
+        };
+        let device = context.device();
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: None,
+            bind_group_layouts: &[],
+            push_constant_ranges: &[],
+        });
+        let recipe = |source: &'static str| Recipe {
+            label: "test",
+            module: Module::new(device, "test", source),
+            layout: layout.clone(),
+            vertex: "main",
+            buffers: Vec::new(),
+            cull: None,
+            depth: Some(wgpu::DepthStencilState {
+                format: DEPTH_FORMAT,
+                depth_write_enabled: true,
+                depth_compare: wgpu::CompareFunction::Less,
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            fragment: None,
+        };
+        let good = "@vertex fn main() -> @builtin(position) vec4<f32> { return vec4<f32>(); }";
+        let pairs: Vec<_> = (0..8)
+            .map(|_| {
+                (
+                    Building::begun(recipe(good)),
+                    Building::begun(recipe("oops")),
+                )
+            })
+            .collect();
+        for (good, bad) in &pairs {
+            assert!(good.wait().is_ok());
+            let error = bad.wait().as_ref().unwrap_err();
+            assert!(error.contains("oops"), "{error}");
         }
     }
 }

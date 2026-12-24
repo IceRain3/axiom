@@ -24,6 +24,8 @@ struct Loaded {
 
 enum Material {
     Loading(Job<Loaded>),
+    /// Uploaded; its shader is being compiled.
+    Compiling(Look),
     Ready(Look),
     /// It was told about; the object's own look is used.
     Broken,
@@ -291,6 +293,25 @@ impl MeshPainter {
         Ok(())
     }
 
+    /// Load materials before anything wears them. Returns those that are
+    /// ready, and those that never will be: an error was told.
+    pub fn prepare<'a>(
+        &mut self,
+        renderer: &mut Renderer3d,
+        root: &Path,
+        library: &Arc<MaterialLibrary>,
+        names: impl IntoIterator<Item = &'a str>,
+    ) -> Vec<String> {
+        let mut ready = Vec::new();
+        for name in names {
+            let known = self.material(renderer, root, library, name).is_some();
+            if known || matches!(self.materials.get(name), Some(Material::Broken)) {
+                ready.push(name.to_owned());
+            }
+        }
+        ready
+    }
+
     /// The look of a material by name, None while there is none.
     fn material(
         &mut self,
@@ -302,6 +323,15 @@ impl MeshPainter {
         let job = match self.materials.get(name) {
             Some(Material::Ready(look)) => return Some(*look),
             Some(Material::Broken) => return None,
+            Some(Material::Compiling(look)) => {
+                let look = *look;
+                if !renderer.shader_ready(look.0) {
+                    return None;
+                }
+                self.materials
+                    .insert(name.to_owned(), Material::Ready(look));
+                return Some(look);
+            }
             Some(Material::Loading(job)) => job,
             None => {
                 let (path, library, wanted): (PathBuf, _, _) =
@@ -317,6 +347,7 @@ impl MeshPainter {
             Err(error) => Err(error),
         };
         let (material, look) = match ready {
+            Ok(look) if !renderer.shader_ready(look.0) => (Material::Compiling(look), None),
             Ok(look) => (Material::Ready(look), Some(look)),
             Err(error) => {
                 self.errors
@@ -346,6 +377,7 @@ impl MeshPainter {
     /// After a frame: let go of meshes that are gone. Returns what went
     /// wrong since the last time, for the console.
     pub fn finish(&mut self, renderer: &mut Renderer3d) -> Result<Vec<String>> {
+        self.errors.extend(renderer.take_shader_errors());
         let gone = self.meshes.iter().filter(|(_, drawn)| drawn.watch.gone());
         let gone: Vec<u64> = gone.map(|(id, _)| *id).collect();
         for id in gone {
@@ -381,7 +413,7 @@ impl MeshPainter {
     pub fn loading(&self) -> bool {
         self.materials
             .values()
-            .any(|material| matches!(material, Material::Loading(_)))
+            .any(|material| matches!(material, Material::Loading(_) | Material::Compiling(_)))
             || self
                 .models
                 .values()

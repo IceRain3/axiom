@@ -3594,6 +3594,9 @@ pub fn run_project(
     preferences: &Path,
     wasm: &Path,
 ) -> Result<()> {
+    if let Some(folder) = axiom_project::cache_folder() {
+        axiom_game::modules::keep_compiled_in(folder);
+    }
     let mut app =
         build_with_wasm_plugins(&root, Vec::new(), optional, Some(preferences), Some(wasm))?;
     if let (Some(config), Some(session)) = (

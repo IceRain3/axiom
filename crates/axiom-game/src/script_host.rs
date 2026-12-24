@@ -419,7 +419,7 @@ fn read_only(key: &str, value: &Dynamic, now: Option<&Dynamic>) -> Outcome<()> {
 }
 
 /// An engine error inside a script.
-fn told<T>(result: axiom_core::Result<T>) -> Outcome<T> {
+pub(crate) fn told<T>(result: axiom_core::Result<T>) -> Outcome<T> {
     result.or_else(|error| fail(error.to_string()))
 }
 

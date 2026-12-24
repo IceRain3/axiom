@@ -2112,3 +2112,29 @@ fn saving_costs() {
     }
     let _ = std::fs::remove_dir_all(folder);
 }
+
+#[test]
+fn materials_are_prepared_before_they_are_worn() {
+    let source = r#"fn update(ctx) {
+        ctx.state.ready = ctx.prepare_material("Materials/Water.amat");
+        ctx.state.why = "";
+        for wrong in ["", "../x.amat"] {
+            try { ctx.prepare_material(wrong); } catch (error) { ctx.state.why += error + "; "; }
+        }
+    }"#;
+    let places = [(1, "A", None, [0.0; 3])];
+    let scripts = [script(1, "A", source)];
+    let mut game = game_with(&scene(&places), vec![], &scripts, |_| Ok(()));
+    steps(&mut game, 1);
+    assert_eq!(text(&game, 1, "ready"), "true", "nothing is drawn");
+    assert_eq!(text(&game, 1, "why").matches("prepare_material").count(), 2);
+    let wanted: Vec<_> = game.wanted_materials().collect();
+    assert_eq!(wanted, ["Materials/Water.amat"]);
+    // A host that draws says when.
+    game.set_ready_materials([]);
+    steps(&mut game, 1);
+    assert_eq!(text(&game, 1, "ready"), "false");
+    game.set_ready_materials(["Materials/Water.amat".to_owned()]);
+    steps(&mut game, 1);
+    assert_eq!(text(&game, 1, "ready"), "true");
+}

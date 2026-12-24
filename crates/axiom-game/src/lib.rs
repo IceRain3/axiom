@@ -1394,6 +1394,18 @@ impl Game {
         self.behaviors.as_ref().map_or(0, Behaviors::used_memory)
     }
 
+    /// Materials that scripts want before they are worn
+    /// (`ctx.prepare_material`).
+    pub fn wanted_materials(&self) -> impl Iterator<Item = &str> {
+        self.stage.materials.wanted.iter().map(String::as_str)
+    }
+
+    /// Which of them can be drawn now. A host that never calls this draws
+    /// nothing, and all count as ready.
+    pub fn set_ready_materials(&mut self, ready: impl IntoIterator<Item = String>) {
+        self.stage.materials.ready = Some(ready.into_iter().collect());
+    }
+
     /// Most bytes they may take ([`buffers::MAX_MEMORY`] at first).
     pub fn set_script_memory_limit(&mut self, bytes: usize) {
         if let Some(behaviors) = &self.behaviors {

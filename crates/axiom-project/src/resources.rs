@@ -38,6 +38,26 @@ pub fn scene_file(name: &str) -> String {
     }
 }
 
+/// Where compiled modules are kept between starts: only on this computer,
+/// and made anew when they are gone.
+pub fn cache_folder() -> Option<std::path::PathBuf> {
+    let variable = |name: &str| {
+        std::env::var_os(name)
+            .filter(|value| !value.is_empty())
+            .map(std::path::PathBuf::from)
+    };
+    let caches = if cfg!(windows) {
+        variable("LOCALAPPDATA")
+    } else if cfg!(target_os = "macos") {
+        variable("HOME").map(|home| home.join("Library/Caches"))
+    } else {
+        variable("XDG_CACHE_HOME").or_else(|| Some(variable("HOME")?.join(".cache")))
+    }?;
+    // The cache wants a path from the root.
+    let folder = caches.join("Axiom").join("modules");
+    folder.is_absolute().then_some(folder)
+}
+
 /// Where a game keeps the values its scripts save: the user's data folder,
 /// by the game's name. None when the system names no such folder.
 pub fn saves_file(product_name: &str) -> Option<std::path::PathBuf> {

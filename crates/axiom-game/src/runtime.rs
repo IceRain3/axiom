@@ -363,6 +363,11 @@ impl GameRuntime {
         }
     }
 
+    /// See [`Game::set_ready_materials`].
+    pub fn set_ready_materials(&mut self, ready: Vec<String>) {
+        self.change(|game| game.set_ready_materials(ready));
+    }
+
     /// See [`Game::set_script_memory_limit`].
     pub fn set_script_memory_limit(&mut self, bytes: usize) {
         self.change(|game| game.set_script_memory_limit(bytes));

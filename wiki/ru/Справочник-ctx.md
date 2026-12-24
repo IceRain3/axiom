@@ -206,6 +206,7 @@
 | | Что делает |
 | --- | --- |
 | `ctx.get_module("Modules/a.wasm")` | быстрый модуль: `run`, `start`, `restart`, `stopped`: [[Быстрый код|Быстрый-код]] |
+| `ctx.prepare_material("Materials/Water.amat")` | загрузить материал и собрать его шейдер заранее, в фоне; `true`, когда готов: [[Материалы и шейдеры|Материалы-и-шейдеры]] |
 | `ctx.memory_used`, `ctx.memory_limit` | сколько байт заняли списки и меши; сколько можно: [[Меши из кода|Меши-из-кода]] |
 | `ctx.in_background(fast, "функция", [значения], "готово")` | работа в фоне; работа из `start` имеет `done`, `result`, `error`, `cancel` |
 | `ctx.create_mesh(#{ vertices, indices, … })` | сделать меш: [[Меши из кода|Меши-из-кода]] |

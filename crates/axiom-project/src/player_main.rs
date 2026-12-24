@@ -1,6 +1,6 @@
 //! Generic shipping player. No editor or authoring dependencies.
 use axiom_core::{Error, Result};
-use axiom_game::desktop::{DesktopGame, Presentation};
+use axiom_game::desktop::{DesktopGame, DesktopWindow, Opening, Presentation};
 use axiom_game::runtime::GameRuntime;
 use axiom_project::{CompiledInput, Project, ProjectSettings};
 use std::path::{Path, PathBuf};
@@ -9,6 +9,7 @@ use std::sync::Arc;
 /// Everything a scene of the package is played with.
 #[derive(Clone)]
 struct Package {
+    directory: PathBuf,
     root: PathBuf,
     settings: ProjectSettings,
     input: CompiledInput,
@@ -69,20 +70,54 @@ fn first_scene(directory: &Path) -> Result<Project> {
     })
 }
 
+/// The whole game of a package, ready to be played.
+fn play(package: &Package, saves: Option<PathBuf>) -> Result<DesktopGame> {
+    let project = first_scene(&package.directory)?;
+    let mut game = package.desktop(&project)?;
+    if let Some(saves) = saves {
+        game = game.with_saves(saves);
+    }
+    let others = package.clone();
+    Ok(game
+        .with_scene_loader(Arc::new(move |name| {
+            others.desktop(&Project::load_named_scene(&others.root, name)?)
+        }))
+        .with_presentation(Presentation {
+            camera: None,
+            title: Some(|game| {
+                if game.native_mode() {
+                    return format!(
+                        "AXIOM Game | {} | R: reset | Space: pause | Esc: quit",
+                        game.behavior_status().unwrap_or_else(|| "Playing".into())
+                    );
+                }
+                let status = if game.won() { "Victory" } else { "Playing" };
+                format!(
+                    "AXIOM Game | {status} | {}/{} | WASD | R: reset | Space: pause | Esc: quit",
+                    game.score(),
+                    game.target()
+                )
+            }),
+        }))
+}
+
 fn main() -> Result<()> {
     let exe = std::env::current_exe().map_err(|error| Error(error.to_string()))?;
     let directory = exe
         .parent()
         .ok_or_else(|| Error("missing executable directory".into()))?;
     let root = directory.join("assets");
-    let project = first_scene(directory)?;
     // Input actions, title and window from ProjectSettings.json (defaults
     // when the package has none).
     let settings = ProjectSettings::load(&root)?;
     let input = settings.compile_input()?;
     let saves = axiom_project::saves_file(&settings.product_name);
     let checks = std::env::args_os().len() > 1;
+    if let Some(folder) = axiom_project::cache_folder() {
+        axiom_game::modules::keep_compiled_in(folder);
+    }
     let package = Package {
+        directory: directory.to_owned(),
         root,
         settings,
         input,
@@ -90,35 +125,25 @@ fn main() -> Result<()> {
     };
     match std::env::args_os().skip(1).collect::<Vec<_>>().as_slice() {
         [] => {
-            let mut game = package.desktop(&project)?;
-            if let Some(saves) = saves {
-                game = game.with_saves(saves);
-            }
-            let others = package.clone();
-            game.with_scene_loader(Arc::new(move |name| {
-                others.desktop(&Project::load_named_scene(&others.root, name)?)
-            }))
-            .with_presentation(Presentation {
-                camera: None,
-                title: Some(|game| {
-                    if game.native_mode() {
-                        return format!(
-                            "AXIOM Game | {} | R: reset | Space: pause | Esc: quit",
-                            game.behavior_status().unwrap_or_else(|| "Playing".into())
-                        );
-                    }
-                    let status = if game.won() { "Victory" } else { "Playing" };
-                    format!(
-                        "AXIOM Game | {status} | {}/{} | WASD | R: reset | Space: pause | Esc: quit",
-                        game.score(),
-                        game.target()
-                    )
-                }),
+            // The window is there while the scene is read and compiled.
+            let window = DesktopWindow {
+                title: Some(package.settings.product_name.clone()),
+                size: [
+                    package.settings.window.width,
+                    package.settings.window.height,
+                ],
+                fullscreen: package.settings.window.fullscreen,
+            };
+            let kept = saves.clone();
+            axiom_game::desktop::open(Opening {
+                window,
+                saves,
+                load: Box::new(move || play(&package, kept)),
             })
-            .run()
         }
         [flag] if flag == "--verify" => {
             // Every scene the game can reach starts and runs a tick.
+            let project = first_scene(directory)?;
             let scenes = project.linked_scenes(&package.root)?;
             for project in std::iter::once(&project).chain(scenes.values()) {
                 let (playable, mut runtime) = package.start(project)?;

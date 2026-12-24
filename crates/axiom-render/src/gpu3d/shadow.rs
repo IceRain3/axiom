@@ -1,5 +1,6 @@
 //! Depth-only passes of the sun's shadow maps, one for each slice of the
 //! view (see [`crate::shadows`]), with caster instances of their own.
+use super::building::{BufferLayout, Building, Module, Recipe};
 use super::{GpuMesh, Instance3d, MeshPool, DEPTH_FORMAT};
 use crate::scene3d::{opacity, NO_SHADOWS, NO_SHADOW_CAST, UNLIT};
 use crate::shadows::{Cascade, SHADOW_CASCADES, SHADOW_RESOLUTION};
@@ -18,7 +19,7 @@ pub(super) struct ShadowMap {
     pub(super) view: wgpu::TextureView,
     resolution: u32,
     pub(super) sampler: wgpu::Sampler,
-    pipeline: wgpu::RenderPipeline,
+    pub(super) pipeline: Building,
     slices: Vec<Slice>,
     /// Casters of all slices, one slice after the other.
     casters: Vec<Instance3d>,
@@ -82,7 +83,7 @@ impl ShadowMap {
         true
     }
 
-    pub(super) fn new(device: &wgpu::Device, layouts: &[wgpu::VertexBufferLayout<'_>]) -> Self {
+    pub(super) fn new(device: &wgpu::Device, buffers: Vec<BufferLayout>) -> Self {
         let texture = maps(device, SHADOW_RESOLUTION);
         let view = all_maps(&texture);
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
@@ -90,21 +91,35 @@ impl ShadowMap {
             compare: Some(wgpu::CompareFunction::LessEqual),
             ..Default::default()
         });
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("Axiom shadow shader"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("../shadow.wgsl").into()),
+        let camera_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("Axiom shadow camera layout"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            }],
         });
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("Axiom shadow depth pipeline"),
-            layout: None,
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_shadow"),
-                compilation_options: Default::default(),
-                buffers: layouts,
-            },
-            primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: Some(wgpu::DepthStencilState {
+        let pipeline = Building::begun(Recipe {
+            label: "Axiom shadow depth pipeline",
+            module: Module::new(
+                device,
+                "Axiom shadow shader",
+                include_str!("../shadow.wgsl"),
+            ),
+            layout: device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("Axiom shadow layout"),
+                bind_group_layouts: &[&camera_layout],
+                push_constant_ranges: &[],
+            }),
+            vertex: "vs_shadow",
+            buffers,
+            cull: None,
+            depth: Some(wgpu::DepthStencilState {
                 format: DEPTH_FORMAT,
                 depth_write_enabled: true,
                 depth_compare: wgpu::CompareFunction::Less,
@@ -115,10 +130,7 @@ impl ShadowMap {
                     clamp: 0.0,
                 },
             }),
-            multisample: wgpu::MultisampleState::default(),
             fragment: None,
-            multiview: None,
-            cache: None,
         });
         let slices = (0..SHADOW_CASCADES as u32)
             .map(|layer| {
@@ -130,7 +142,7 @@ impl ShadowMap {
                 });
                 let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("Axiom shadow camera group"),
-                    layout: &pipeline.get_bind_group_layout(0),
+                    layout: &camera_layout,
                     entries: &[wgpu::BindGroupEntry {
                         binding: 0,
                         resource: camera.as_entire_binding(),

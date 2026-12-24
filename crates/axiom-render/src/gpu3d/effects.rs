@@ -1,6 +1,7 @@
 //! GPU side of [`crate::effects`]: projector (decal), transparent and lens
 //! flare passes after the opaque pass, and Visual Effect simulation.
 //! Pipelines are built on first use for each target format.
+use super::building::{BufferLayout, Building, Module, Recipe};
 use super::DEPTH_FORMAT;
 use crate::effects::{
     shape, EffectBlend, EffectFrame, EffectVertex, FlareDraw, ParticleQuad, ProjectorBlend,
@@ -101,20 +102,20 @@ struct VfxParams {
 /// Bytes of one simulated particle (see vfx_types.wgsl).
 const PARTICLE_BYTES: u64 = 32;
 
-struct Pipelines {
+pub(super) struct Pipelines {
     format: wgpu::TextureFormat,
-    alpha: wgpu::RenderPipeline,
-    additive: wgpu::RenderPipeline,
-    vfx_alpha: wgpu::RenderPipeline,
-    vfx_additive: wgpu::RenderPipeline,
-    flare: wgpu::RenderPipeline,
-    sprite_alpha: wgpu::RenderPipeline,
-    sprite_additive: wgpu::RenderPipeline,
-    particles: wgpu::RenderPipeline,
+    alpha: Building,
+    additive: Building,
+    vfx_alpha: Building,
+    vfx_additive: Building,
+    flare: Building,
+    sprite_alpha: Building,
+    sprite_additive: Building,
+    particles: Building,
     /// Multiply, additive, alpha.
-    projector: [wgpu::RenderPipeline; 3],
-    sky: wgpu::RenderPipeline,
-    grid: wgpu::RenderPipeline,
+    projector: [Building; 3],
+    sky: Building,
+    grid: Building,
 }
 
 struct GpuVisualEffect {
@@ -412,6 +413,18 @@ impl EffectRenderer {
         Ok(())
     }
 
+    /// Let go of what a scene uploaded; the pipelines stay.
+    pub(super) fn forget_scene(&mut self) {
+        self.textures.clear();
+        self.effects.clear();
+        self.time = 0.0;
+    }
+
+    /// Whether the sky of a set that was asked for is not there yet.
+    pub(super) fn compiling_sky(&self) -> bool {
+        self.pipelines.iter().any(|set| set.sky.pending())
+    }
+
     pub(super) fn visual_effect_count(&self) -> usize {
         self.effects.len()
     }
@@ -430,15 +443,19 @@ impl EffectRenderer {
         })
     }
 
-    fn pipelines(&mut self, device: &wgpu::Device, format: wgpu::TextureFormat) -> &Pipelines {
+    pub(super) fn pipelines(
+        &mut self,
+        device: &wgpu::Device,
+        format: wgpu::TextureFormat,
+    ) -> &Pipelines {
         if let Some(index) = self.pipelines.iter().position(|set| set.format == format) {
             return &self.pipelines[index];
         }
         let [effects_source, vfx_source, _, sprites_source, particles_source] = shader_sources();
-        let effects = Self::shader(device, "Axiom effects", effects_source);
-        let sprites = Self::shader(device, "Axiom sprites", sprites_source);
-        let vfx = Self::shader(device, "Axiom visual effects", vfx_source);
-        let particles = Self::shader(device, "Axiom particles", particles_source);
+        let effects = Module::new(device, "Axiom effects", effects_source);
+        let sprites = Module::new(device, "Axiom sprites", sprites_source);
+        let vfx = Module::new(device, "Axiom visual effects", vfx_source);
+        let particles = Module::new(device, "Axiom particles", particles_source);
         let layout = |groups: &[&wgpu::BindGroupLayout]| {
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: None,
@@ -511,21 +528,21 @@ impl EffectRenderer {
                 shader_location: 5,
             },
         ];
-        let particle_buffer = [wgpu::VertexBufferLayout {
-            array_stride: std::mem::size_of::<ParticleQuad>() as u64,
-            step_mode: wgpu::VertexStepMode::Instance,
-            attributes: &particle_attributes,
-        }];
-        let effect_buffer = [wgpu::VertexBufferLayout {
-            array_stride: std::mem::size_of::<EffectVertex>() as u64,
-            step_mode: wgpu::VertexStepMode::Vertex,
-            attributes: &effect_attributes,
-        }];
-        let flare_buffer = [wgpu::VertexBufferLayout {
-            array_stride: std::mem::size_of::<FlareVertex>() as u64,
-            step_mode: wgpu::VertexStepMode::Vertex,
-            attributes: &flare_attributes,
-        }];
+        let particle_buffer = [(
+            std::mem::size_of::<ParticleQuad>() as u64,
+            wgpu::VertexStepMode::Instance,
+            particle_attributes.to_vec(),
+        )];
+        let effect_buffer = [(
+            std::mem::size_of::<EffectVertex>() as u64,
+            wgpu::VertexStepMode::Vertex,
+            effect_attributes.to_vec(),
+        )];
+        let flare_buffer = [(
+            std::mem::size_of::<FlareVertex>() as u64,
+            wgpu::VertexStepMode::Vertex,
+            flare_attributes.to_vec(),
+        )];
         let depth_test = Some(wgpu::DepthStencilState {
             format: DEPTH_FORMAT,
             depth_write_enabled: false,
@@ -533,38 +550,30 @@ impl EffectRenderer {
             stencil: Default::default(),
             bias: Default::default(),
         });
-        let pipeline = |label: &str,
+        let pipeline = |label: &'static str,
                         layout: &wgpu::PipelineLayout,
-                        module: &wgpu::ShaderModule,
-                        vertex: &str,
-                        buffers: &[wgpu::VertexBufferLayout],
-                        fragment: &str,
+                        module: &Module,
+                        vertex: &'static str,
+                        buffers: &[BufferLayout],
+                        fragment: &'static str,
                         blend: wgpu::BlendState,
                         depth: Option<wgpu::DepthStencilState>| {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some(label),
-                layout: Some(layout),
-                vertex: wgpu::VertexState {
-                    module,
-                    entry_point: Some(vertex),
-                    compilation_options: Default::default(),
-                    buffers,
-                },
-                primitive: wgpu::PrimitiveState::default(),
-                depth_stencil: depth,
-                multisample: wgpu::MultisampleState::default(),
-                fragment: Some(wgpu::FragmentState {
-                    module,
-                    entry_point: Some(fragment),
-                    compilation_options: Default::default(),
-                    targets: &[Some(wgpu::ColorTargetState {
+            Building::new(Recipe {
+                label,
+                module: module.clone(),
+                layout: layout.clone(),
+                vertex,
+                buffers: buffers.to_vec(),
+                cull: None,
+                depth,
+                fragment: Some((
+                    fragment,
+                    wgpu::ColorTargetState {
                         format,
                         blend: Some(blend),
                         write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                }),
-                multiview: None,
-                cache: None,
+                    },
+                )),
             })
         };
         let set = Pipelines {
@@ -682,6 +691,24 @@ impl EffectRenderer {
                 )
             }),
         };
+        // The sky is in most scenes; the others come after it.
+        set.sky.begin();
+        for later in [
+            &set.alpha,
+            &set.sprite_alpha,
+            &set.particles,
+            &set.additive,
+            &set.sprite_additive,
+            &set.projector[2],
+            &set.projector[0],
+            &set.projector[1],
+            &set.flare,
+            &set.vfx_alpha,
+            &set.vfx_additive,
+            &set.grid,
+        ] {
+            later.begin();
+        }
         self.pipelines.push(set);
         self.pipelines.last().expect("pipelines")
     }
