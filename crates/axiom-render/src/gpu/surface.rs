@@ -1,5 +1,7 @@
+use super::frames::{Display, Frames, ScreenTimes, Wake};
 use axiom_core::{Error, Result};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use winit::window::Window;
 
 /// One GPU device shared by several windows and offscreen views. Textures
@@ -37,7 +39,7 @@ fn fast_present(modes: &[wgpu::PresentMode]) -> Option<wgpu::PresentMode> {
 impl GpuContext {
     /// A device without any window, for offscreen rendering and tests.
     pub async fn headless() -> Result<Self> {
-        Ok(Self::open(None).await?.0)
+        Ok(Self::open(None, wgpu::Backends::empty()).await?.0)
     }
 
     /// The pixels of a texture that was drawn into (it needs `COPY_SRC` and
@@ -77,10 +79,18 @@ impl GpuContext {
     /// A device of the first graphics API that works, with a surface for
     /// `window`. A processor drawing in place of a video card is taken only
     /// when no API has a real one.
-    async fn open(window: Option<&Arc<Window>>) -> Result<(Self, Option<wgpu::Surface<'static>>)> {
+    /// Those in `without` are not tried.
+    async fn open(
+        window: Option<&Arc<Window>>,
+        without: wgpu::Backends,
+    ) -> Result<(Self, Option<wgpu::Surface<'static>>)> {
         let mut software = None;
         let mut failure = Error("no compatible GPU adapter".into());
         for backends in backend_order(wgpu::Backends::from_env(), cfg!(windows)) {
+            let backends = backends - without;
+            if backends.is_empty() {
+                continue;
+            }
             match Self::open_with(backends, window).await {
                 Ok(opened) if opened.0.is_software() => {
                     software.get_or_insert(opened);
@@ -146,8 +156,53 @@ impl GpuContext {
         &self.queue
     }
 
+    /// The graphics API in use, as [`wgpu::Backends`] name it.
+    pub fn backend(&self) -> wgpu::Backends {
+        self.adapter.get_info().backend.into()
+    }
+
     pub fn adapter_name(&self) -> String {
         self.adapter.get_info().name
+    }
+}
+
+/// The surface of a window, on the thread that waits for it.
+pub(crate) struct WindowScreen {
+    surface: wgpu::Surface<'static>,
+    device: wgpu::Device,
+    configured: wgpu::SurfaceConfiguration,
+}
+
+impl Display for WindowScreen {
+    type Settings = wgpu::SurfaceConfiguration;
+    type Picture = wgpu::SurfaceTexture;
+
+    fn next(&mut self, wanted: &wgpu::SurfaceConfiguration) -> Result<Option<Self::Picture>> {
+        if self.configured != *wanted {
+            self.surface.configure(&self.device, wanted);
+            self.configured = wanted.clone();
+        }
+        next_picture(&self.surface, &self.device, &self.configured)
+    }
+
+    fn show(&mut self, picture: Self::Picture) {
+        picture.present();
+    }
+}
+
+fn next_picture(
+    surface: &wgpu::Surface<'static>,
+    device: &wgpu::Device,
+    config: &wgpu::SurfaceConfiguration,
+) -> Result<Option<wgpu::SurfaceTexture>> {
+    match surface.get_current_texture() {
+        Ok(output) => Ok(Some(output)),
+        Err(wgpu::SurfaceError::Lost | wgpu::SurfaceError::Outdated) => {
+            surface.configure(device, config);
+            Ok(None)
+        }
+        Err(wgpu::SurfaceError::Timeout) => Ok(None),
+        Err(error) => Err(Error(error.to_string())),
     }
 }
 
@@ -162,11 +217,18 @@ pub(crate) struct GpuSurface {
     pub(crate) suspended: bool,
     pub(crate) adapter_name: String,
     fast_present: Option<wgpu::PresentMode>,
+    /// The surface on a thread of its own, after [`Self::wait_apart`].
+    frames: Option<Frames<WindowScreen>>,
+    wake: Option<Wake>,
 }
 
 impl GpuSurface {
     pub(crate) async fn new(window: Arc<Window>) -> Result<Self> {
-        let (context, surface) = GpuContext::open(Some(&window)).await?;
+        Self::new_without(window, wgpu::Backends::empty()).await
+    }
+
+    pub(crate) async fn new_without(window: Arc<Window>, without: wgpu::Backends) -> Result<Self> {
+        let (context, surface) = GpuContext::open(Some(&window), without).await?;
         let surface = surface.ok_or_else(|| Error("no surface for the window".into()))?;
         Self::with_surface(&context, surface, window)
     }
@@ -203,6 +265,8 @@ impl GpuSurface {
             suspended: size.width == 0 || size.height == 0,
             adapter_name: context.adapter_name(),
             fast_present,
+            frames: None,
+            wake: None,
         })
     }
 
@@ -226,6 +290,8 @@ impl GpuSurface {
             suspended: false,
             adapter_name: context.adapter_name(),
             fast_present: None,
+            frames: None,
+            wake: None,
         }
     }
 
@@ -235,6 +301,7 @@ impl GpuSurface {
         } else {
             self.fast_present.unwrap_or(VSYNC)
         };
+        // The thread that waits for the screen takes the change up itself.
         if mode != self.config.present_mode {
             self.config.present_mode = mode;
             if let (false, Some(surface)) = (self.suspended, &self.surface) {
@@ -254,22 +321,99 @@ impl GpuSurface {
         }
     }
 
-    pub(crate) fn acquire(&self) -> Result<Option<wgpu::SurfaceTexture>> {
+    /// From now on a thread waits for the screen: pictures are asked for
+    /// ([`Self::ask_frame`]), `wake` is called when one is there, and
+    /// [`Self::acquire`] gives it or nothing. No more than one frame waits
+    /// to be shown.
+    pub(crate) fn wait_apart(&mut self, wake: Wake) -> Result<()> {
+        let Some(surface) = self.surface.take() else {
+            return Err(Error("there is no window to wait for".into()));
+        };
+        let configured = self.config.clone();
+        self.config.desired_maximum_frame_latency = 1;
+        let screen = WindowScreen {
+            surface,
+            device: self.device.clone(),
+            configured,
+        };
+        self.frames = Some(Frames::start(screen, wake.clone())?);
+        self.wake = Some(wake);
+        Ok(())
+    }
+
+    pub(crate) fn ask_frame(&mut self, from: Instant) -> Result<()> {
+        match &mut self.frames {
+            Some(frames) if !self.suspended => frames.ask(&self.config, from),
+            _ => Ok(()),
+        }
+    }
+
+    pub(crate) fn frame_ready(&mut self) -> Result<bool> {
+        match &mut self.frames {
+            Some(frames) if self.suspended => {
+                frames.take();
+                Ok(false)
+            }
+            Some(frames) => frames.ready(&self.config),
+            None => Ok(!self.suspended && self.surface.is_some()),
+        }
+    }
+
+    pub(crate) fn drop_frame(&mut self) {
+        if let Some(frames) = &mut self.frames {
+            frames.take();
+        }
+    }
+
+    pub(crate) fn frame_waits(&self, now: Instant) -> Option<Duration> {
+        self.frames.as_ref()?.waits(now)
+    }
+
+    pub(crate) fn screen_times(&self) -> ScreenTimes {
+        self.frames.as_ref().map(Frames::times).unwrap_or_default()
+    }
+
+    /// Begin again with the window. False while the old surface is still
+    /// waited for: a window has one at a time.
+    pub(crate) fn reopen(&mut self, window: &Arc<Window>) -> Result<bool> {
+        if self.frames.as_mut().is_some_and(|frames| !frames.close()) {
+            return Ok(false);
+        }
+        self.frames = None;
+        let surface = self.context.instance.create_surface(window.clone());
+        let surface = surface.map_err(|error| Error(error.to_string()))?;
+        surface.configure(&self.device, &self.config);
+        self.surface = Some(surface);
+        if let Some(wake) = self.wake.take() {
+            self.wait_apart(wake)?;
+        }
+        Ok(true)
+    }
+
+    /// Show a picture that was drawn into.
+    pub(crate) fn present(&mut self, picture: wgpu::SurfaceTexture) -> Result<()> {
+        match &mut self.frames {
+            Some(frames) => frames.show(picture),
+            None => {
+                picture.present();
+                Ok(())
+            }
+        }
+    }
+
+    pub(crate) fn acquire(&mut self) -> Result<Option<wgpu::SurfaceTexture>> {
+        if self.frames.is_some() {
+            let ready = self.frame_ready()?;
+            let held = self.frames.as_mut().and_then(Frames::take);
+            return Ok(held.filter(|_| ready));
+        }
         let Some(surface) = &self.surface else {
             return Ok(None);
         };
         if self.suspended {
             return Ok(None);
         }
-        match surface.get_current_texture() {
-            Ok(output) => Ok(Some(output)),
-            Err(wgpu::SurfaceError::Lost | wgpu::SurfaceError::Outdated) => {
-                surface.configure(&self.device, &self.config);
-                Ok(None)
-            }
-            Err(wgpu::SurfaceError::Timeout) => Ok(None),
-            Err(error) => Err(Error(error.to_string())),
-        }
+        next_picture(surface, &self.device, &self.config)
     }
 }
 

@@ -1,6 +1,7 @@
 //! Optional desktop player for the shared native game runtime.
 #[cfg(feature = "gamepad")]
 mod gamepad;
+mod screen;
 use crate::growth::Growth;
 use crate::{create_renderer, runtime::GameRuntime};
 use axiom_animation::{
@@ -12,7 +13,7 @@ use axiom_core::{ApplicationState, Error, Result};
 use axiom_render::shader::{surface_shader, CustomShader};
 use axiom_render::{
     environment::EnvironmentSettings,
-    gpu3d::Renderer3d,
+    gpu3d::{wgpu, Renderer3d},
     lighting::LightRig,
     postprocess::PostSettings,
     scene3d::{Camera3d, Instance3d},
@@ -23,12 +24,12 @@ pub use gamepad::{GamepadControls, GamepadDevices};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
 pub use winit::event::MouseButton;
 use winit::event::{ElementState, WindowEvent};
-use winit::event_loop::{ActiveEventLoop, EventLoop};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Window, WindowId};
 
@@ -516,6 +517,20 @@ pub struct DesktopGame {
     /// What the player chose, as far as the window and the file know.
     chosen: crate::app::AppChoices,
     pace: crate::app::Pace,
+    guard: screen::SyncGuard,
+    /// When the monitor was last asked for its rate.
+    monitor_seen: Option<Instant>,
+    stall: screen::StallWatch,
+    remedy: Option<screen::Remedy>,
+    /// Graphics APIs whose screen took no frames.
+    failed: wgpu::Backends,
+    input_at: Option<Instant>,
+    /// Whether the window has the focus.
+    active: bool,
+    log: Option<screen::FrameLog>,
+    proxy: Option<EventLoopProxy<FrameReady>>,
+    /// When a frame was last drawn: effects go on by the time since.
+    shown_at: Instant,
     /// Since when no picture could be drawn, and what was told of it.
     dark: Option<(Instant, String)>,
     /// A script ended the game.
@@ -537,11 +552,17 @@ pub struct DesktopGame {
     scene_audio: Option<crate::audio::DeviceSceneAudio>,
 }
 
+/// How long a game goes on without a picture.
+const MOST_DARK: Duration = Duration::from_secs(10);
+
+/// A game goes on after this long when the screen gives no frame.
+const LONGEST_BEAT: Duration = Duration::from_millis(50);
+
+/// The thread that waits for the screen has a frame.
+struct FrameReady;
+
 /// The camera of this frame: the main camera object where the game has it
 /// now, then the host's own changes.
-/// How long a game goes on without a picture.
-const MOST_DARK: std::time::Duration = std::time::Duration::from_secs(10);
-
 fn frame_camera(
     settings: &DesktopSettings,
     presentation: &Presentation,
@@ -663,6 +684,16 @@ impl DesktopGame {
             save_files: None,
             chosen: Default::default(),
             pace: Default::default(),
+            guard: Default::default(),
+            monitor_seen: None,
+            stall: Default::default(),
+            remedy: None,
+            failed: wgpu::Backends::empty(),
+            input_at: None,
+            active: true,
+            log: None,
+            proxy: None,
+            shown_at: Instant::now(),
             dark: None,
             quit: false,
             last: Instant::now(),
@@ -988,8 +1019,13 @@ impl DesktopGame {
 
     /// Run the native desktop event loop on the calling thread.
     pub fn run(mut self) -> Result<()> {
-        let result = EventLoop::new()
-            .and_then(|event_loop| event_loop.run_app(&mut self))
+        self.log = screen::FrameLog::from_env();
+        let result = EventLoop::with_user_event()
+            .build()
+            .and_then(|event_loop| {
+                self.proxy = Some(event_loop.create_proxy());
+                event_loop.run_app(&mut self)
+            })
             .map_err(|error| Error(error.to_string()));
         let shutdown = self.runtime.shutdown();
         result?;
@@ -1001,8 +1037,15 @@ impl DesktopGame {
 
     /// A renderer for the window with the scene's assets uploaded.
     fn create_renderer(&mut self, window: &Arc<Window>) -> Result<Renderer3d> {
-        let mut renderer = create_renderer(window.clone())?;
+        let mut renderer = if self.failed.is_empty() {
+            create_renderer(window.clone())?
+        } else {
+            pollster::block_on(Renderer3d::new_without(window.clone(), self.failed))?
+        };
         self.settings.apply(&mut renderer)?;
+        // What the renderer before this one had.
+        self.lit = None;
+        self.effect_textures = Default::default();
         for error in self.effect_textures.sync(
             &mut renderer,
             &self.root,
@@ -1027,6 +1070,13 @@ impl DesktopGame {
             batch.upload(&mut renderer)?;
         }
         renderer.set_vsync(self.chosen.vsync.unwrap_or(true));
+        if let Some(proxy) = self.proxy.clone() {
+            renderer.wait_apart(Arc::new(move || {
+                let _ = proxy.send_event(FrameReady);
+            }))?;
+        }
+        self.guard.restart();
+        self.monitor_seen = None;
         Ok(renderer)
     }
 
@@ -1268,6 +1318,8 @@ impl DesktopGame {
         }
         if let (Some(renderer), true) = (&mut self.renderer, old.vsync != new.vsync) {
             renderer.set_vsync(new.vsync.unwrap_or(true));
+            self.guard.restart();
+            self.monitor_seen = None;
         }
         if let Some(saves) = &self.saves {
             if let Err(error) = crate::save_file(&crate::app::AppChoices::file(saves), new) {
@@ -1295,6 +1347,11 @@ impl DesktopGame {
         next.quit = self.quit;
         next.cursor = self.cursor;
         next.window = self.window.take();
+        next.proxy = self.proxy.clone();
+        next.log = self.log.take();
+        next.failed = self.failed;
+        next.input_at = self.input_at;
+        next.active = self.active;
         #[cfg(feature = "gamepad")]
         {
             next.focused = self.focused;
@@ -1305,14 +1362,13 @@ impl DesktopGame {
             next.renderer = Some(next.create_renderer(&window)?);
         }
         next.last = Instant::now();
+        next.shown_at = next.last;
         let mut old = std::mem::replace(self, next);
         old.runtime.shutdown()
     }
 
-    fn draw(&mut self) -> Result<()> {
-        if self.renderer.is_none() {
-            return Ok(());
-        }
+    /// The game up to now, whether or not there is a frame to draw.
+    fn beat(&mut self, seen: bool) -> Result<()> {
         let now = Instant::now();
         let elapsed = now.duration_since(self.last).as_secs_f64();
         self.last = now;
@@ -1339,7 +1395,11 @@ impl DesktopGame {
         self.pointer.motion = [0.0; 2];
         self.pointer.pressed = [false; 3];
         self.pointer.released = [false; 3];
-        self.runtime.advance(elapsed)?;
+        if seen {
+            self.runtime.advance(elapsed)?;
+        } else {
+            self.runtime.advance_unseen(elapsed)?;
+        }
         self.serve_choices();
         self.serve_scripts()?;
         self.grow()?;
@@ -1354,8 +1414,183 @@ impl DesktopGame {
         }
         #[cfg(feature = "device-audio")]
         self.sync_audio()?;
-        match self.show(elapsed) {
-            Ok(()) => self.dark = None,
+        #[cfg(feature = "device-audio")]
+        self.hear();
+        Ok(())
+    }
+
+    /// What the scene sounds like where the camera is.
+    #[cfg(feature = "device-audio")]
+    fn hear(&mut self) {
+        let camera = self.last_camera.unwrap_or(self.settings.camera);
+        let Some(audio) = &mut self.scene_audio else {
+            return;
+        };
+        audio.set_paused(self.runtime.state() == ApplicationState::Paused);
+        let listener = crate::audio::camera_listener(camera.eye, camera.target);
+        // A lost device mutes the game; it never stops it.
+        if !audio.failed() && audio.update(self.runtime.game(), listener).is_err() {
+            self.scene_audio = None;
+        } else {
+            for error in audio.take_errors() {
+                eprintln!("sound: {error}");
+            }
+        }
+    }
+
+    /// Go on without a frame: the screen takes none, or the window is not
+    /// to be seen.
+    fn go_on(&mut self) -> Result<()> {
+        let tick = self.runtime.tick();
+        let start = Instant::now();
+        self.beat(false)?;
+        self.note(screen::FrameTimes {
+            ticks: self.runtime.tick() - tick,
+            tick: start.elapsed(),
+            ..Default::default()
+        });
+        self.watch_screen()
+    }
+
+    fn note(&mut self, mut times: screen::FrameTimes) {
+        let Some(renderer) = self.renderer.as_ref().filter(|_| self.log.is_some()) else {
+            return;
+        };
+        let screen = renderer.screen_times();
+        let waits = renderer.frame_waits(Instant::now());
+        times.acquire = match waits {
+            Some(waits) if !times.drawn => waits,
+            _ => screen.acquire,
+        };
+        times.present = screen.present;
+        if let Some(log) = &mut self.log {
+            log.write(&times);
+        }
+    }
+
+    /// See whether frames come and do something about it when they do not.
+    fn watch_screen(&mut self) -> Result<()> {
+        let (Some(renderer), Some(window)) = (&mut self.renderer, self.window.clone()) else {
+            return Ok(());
+        };
+        let now = Instant::now();
+        let waits = renderer.frame_waits(now);
+        if self.stall.tell(waits) {
+            let times = renderer.screen_times();
+            eprintln!(
+                "the screen takes no frames ({:.1} s; the last one was waited for {:.0} ms and shown in {:.0} ms); the game goes on",
+                waits.unwrap_or_default().as_secs_f64(),
+                times.acquire.as_secs_f64() * 1000.0,
+                times.present.as_secs_f64() * 1000.0,
+            );
+        }
+        let seen = self.active && window.is_minimized() != Some(true);
+        if self.remedy.is_none() {
+            self.remedy = self.stall.look(now, waits, seen, self.input_at);
+        }
+        match self.remedy {
+            // The old surface has to be let go of first.
+            Some(screen::Remedy::Reopen) => match renderer.reopen_screen(&window) {
+                Ok(false) => {}
+                Ok(true) => {
+                    self.remedy = None;
+                    eprintln!("the window was opened anew for the graphics card");
+                    self.ask_frame()?;
+                }
+                Err(error) => {
+                    eprintln!("the window could not be opened anew: {error}");
+                    self.remedy = Some(screen::Remedy::OtherApi);
+                }
+            },
+            Some(screen::Remedy::OtherApi) => {
+                self.remedy = None;
+                let context = renderer.context();
+                let failed = self.failed | context.backend();
+                eprintln!(
+                    "no frames through {:?}; trying another graphics API",
+                    context.backend()
+                );
+                let before = std::mem::replace(&mut self.failed, failed);
+                self.renderer = None;
+                let renderer = match self.create_renderer(&window) {
+                    Ok(renderer) => renderer,
+                    Err(error) => {
+                        eprintln!("there is no other: {error}");
+                        self.failed = before;
+                        self.create_renderer(&window)?
+                    }
+                };
+                eprintln!("GPU: {}", renderer.adapter_name());
+                self.renderer = Some(renderer);
+                self.ask_frame()?;
+            }
+            None => {}
+        }
+        Ok(())
+    }
+
+    /// Ask the screen for the next frame, no sooner than the player and the
+    /// monitor want one.
+    fn ask_frame(&mut self) -> Result<()> {
+        let now = Instant::now();
+        let limits = [self.chosen.fps_limit.map(f64::from), self.guard.limit()];
+        let limit = limits.into_iter().flatten().reduce(f64::min);
+        let wait = self.pace.wait_at(now, limit);
+        match &mut self.renderer {
+            Some(renderer) => renderer.ask_frame(now + wait),
+            None => Ok(()),
+        }
+    }
+
+    /// Vertical sync that does not wait is made up for.
+    fn guard_sync(&mut self) {
+        let Some(window) = self
+            .window
+            .as_ref()
+            .filter(|_| self.chosen.vsync.unwrap_or(true))
+        else {
+            return;
+        };
+        let now = Instant::now();
+        let old = |seen: Instant| now.duration_since(seen) >= Duration::from_secs(1);
+        if self.monitor_seen.is_none_or(old) {
+            self.monitor_seen = Some(now);
+            let monitor = window.current_monitor();
+            let rate = monitor.and_then(|monitor| monitor.refresh_rate_millihertz());
+            self.guard.set_monitor(rate.and_then(screen::true_rate));
+        }
+        if self.guard.shown(now) {
+            eprintln!(
+                "vertical sync does not hold frames back here; they are kept at {:.2} a second",
+                self.guard.limit().unwrap_or_default()
+            );
+        }
+    }
+
+    /// A frame is here: the newest input, the game up to now, its picture.
+    fn draw(&mut self) -> Result<()> {
+        let Some(renderer) = &mut self.renderer else {
+            return Ok(());
+        };
+        let ready = renderer.frame_ready();
+        if matches!(ready, Ok(false)) {
+            return Ok(());
+        }
+        let now = Instant::now();
+        let acquire = renderer.screen_times().acquire;
+        self.stall.came(now, acquire);
+        let tick = self.runtime.tick();
+        self.beat(true)?;
+        let ticks = now.elapsed();
+        let ticked = self.runtime.tick().saturating_sub(tick);
+        let elapsed = now.duration_since(self.shown_at).as_secs_f64();
+        self.shown_at = now;
+        let start = Instant::now();
+        match ready.and_then(|_| self.show(elapsed)) {
+            Ok(()) => {
+                self.dark = None;
+                self.guard_sync();
+            }
             // One picture that fails does not end the game: the next may be
             // right. Nothing but failures for long is no game any more.
             Err(error) => {
@@ -1368,9 +1603,20 @@ impl DesktopGame {
                     eprintln!("the picture could not be drawn: {text}");
                     *told = text;
                 }
+                if let Some(renderer) = &mut self.renderer {
+                    renderer.drop_frame();
+                }
             }
         }
-        Ok(())
+        self.note(screen::FrameTimes {
+            ticks: ticked,
+            tick: ticks,
+            submit: start.elapsed(),
+            drawn: true,
+            ..Default::default()
+        });
+        self.watch_screen()?;
+        self.ask_frame()
     }
 
     /// Draw the game as it is after its ticks.
@@ -1609,7 +1855,7 @@ impl DesktopGame {
         let dt = if self.runtime.state() == ApplicationState::Paused {
             0.0
         } else {
-            elapsed as f32
+            crate::effects::frame_step(elapsed)
         };
         if !self.particles.is_empty() {
             let emitters = game.node_worlds(self.particles.ids());
@@ -1735,19 +1981,6 @@ impl DesktopGame {
             renderer.set_post_settings(post)?;
         }
         renderer.render_batches(&batches, &camera)?;
-        #[cfg(feature = "device-audio")]
-        if let Some(audio) = &mut self.scene_audio {
-            audio.set_paused(self.runtime.state() == ApplicationState::Paused);
-            let listener = crate::audio::camera_listener(camera.eye, camera.target);
-            // A lost device mutes the game; it never stops it.
-            if !audio.failed() && audio.update(game, listener).is_err() {
-                self.scene_audio = None;
-            } else {
-                for error in audio.take_errors() {
-                    eprintln!("sound: {error}");
-                }
-            }
-        }
         if let Some(window) = &self.window {
             let status = if game.won() {
                 "YOU WIN!"
@@ -1906,7 +2139,40 @@ pub fn write_saves(
     crate::save_file(path, saves)
 }
 
-impl ApplicationHandler for DesktopGame {
+impl ApplicationHandler<FrameReady> for DesktopGame {
+    fn user_event(&mut self, _: &ActiveEventLoop, _: FrameReady) {
+        // Drawn once the input that waits has been read.
+        if let Some(window) = &self.window {
+            window.request_redraw();
+        }
+    }
+
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        if self.renderer.is_none() {
+            return;
+        }
+        let mut result = Ok(());
+        if self.last.elapsed() >= LONGEST_BEAT {
+            result = self.go_on();
+        }
+        // After the window was minimized or a frame failed none is asked for.
+        let result = result.and_then(|()| {
+            self.renderer.as_mut().map_or(Ok(()), |renderer| {
+                match renderer.frame_waits(Instant::now()) {
+                    None => renderer.ask_frame(Instant::now()),
+                    Some(_) => Ok(()),
+                }
+            })
+        });
+        if let Err(error) = result {
+            self.error = Some(error);
+            event_loop.exit();
+        } else if self.quit {
+            event_loop.exit();
+        }
+        event_loop.set_control_flow(ControlFlow::WaitUntil(self.last + LONGEST_BEAT));
+    }
+
     fn device_event(
         &mut self,
         _: &ActiveEventLoop,
@@ -1965,7 +2231,7 @@ impl ApplicationHandler for DesktopGame {
                 eprintln!("GPU: {}", renderer.adapter_name());
                 self.renderer = Some(renderer);
                 self.last = Instant::now();
-                window.request_redraw();
+                self.shown_at = self.last;
                 self.window = Some(window);
             }
             Err(error) => {
@@ -1984,12 +2250,22 @@ impl ApplicationHandler for DesktopGame {
         else {
             return;
         };
+        if matches!(
+            event,
+            WindowEvent::KeyboardInput { .. }
+                | WindowEvent::CursorMoved { .. }
+                | WindowEvent::MouseInput { .. }
+                | WindowEvent::MouseWheel { .. }
+        ) {
+            self.input_at = Some(Instant::now());
+        }
         let result = match event {
             WindowEvent::CloseRequested => {
                 event_loop.exit();
                 return;
             }
             WindowEvent::Focused(focused) => {
+                self.active = focused;
                 #[cfg(feature = "gamepad")]
                 {
                     self.focused = focused;
@@ -2007,7 +2283,8 @@ impl ApplicationHandler for DesktopGame {
                 if let Some(renderer) = &mut self.renderer {
                     renderer.resize(size.width, size.height);
                 }
-                self.last = Instant::now();
+                // A frame may have come while there was no room to draw.
+                window.request_redraw();
                 Ok(())
             }
             WindowEvent::KeyboardInput { event, .. } => {
@@ -2106,10 +2383,6 @@ impl ApplicationHandler for DesktopGame {
                 if size.width == 0 || size.height == 0 {
                     return;
                 }
-                let wait = self.pace.wait(Instant::now(), self.chosen.fps_limit);
-                if !wait.is_zero() {
-                    std::thread::sleep(wait);
-                }
                 self.draw()
             }
             _ => Ok(()),
@@ -2117,14 +2390,8 @@ impl ApplicationHandler for DesktopGame {
         if let Err(error) = result {
             self.error = Some(error);
             event_loop.exit();
-            return;
-        }
-        if self.quit {
+        } else if self.quit {
             event_loop.exit();
-            return;
-        }
-        if window.inner_size().width > 0 && window.inner_size().height > 0 {
-            window.request_redraw();
         }
     }
 }

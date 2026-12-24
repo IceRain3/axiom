@@ -35,6 +35,12 @@ One scene can be named after the folder: `Villa`. Without `--seconds` 5 seconds 
 
 The build window shows the lines with the reason first and then the end of the log. `LNK1181` or `LNK1104` on Windows mostly mean that a path is too long: move the engine and the project to a shorter folder, such as `C:\axiom`.
 
+## A game that stutters
+
+Start it with the variable `AXIOM_FRAME_LOG=C:\frames.csv`. The file gets a line for each frame: how many ticks there were (`ticks`) and how many milliseconds went to the ticks, to waiting for the screen (`acquire`), to handing the work to the graphics card (`submit`) and to showing it (`present`). `drawn` is 0 when the screen gave no frame and the game went on without a picture.
+
+`WGPU_BACKEND` (`dx12`, `vulkan`, `gl`) names the graphics API. When the screen takes no frames for long, the game opens its window anew by itself, then tries another API, and says so.
+
 ## Good to know
 
 - The computer that builds needs the engine's sources and Rust.

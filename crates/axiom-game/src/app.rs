@@ -133,14 +133,14 @@ const FIXED_START: i64 = 1_767_268_800;
 
 impl App {
     /// A frame came this long after the one before it.
-    pub fn count_frame(&mut self, elapsed: f64) {
+    pub fn count_frame(&mut self, elapsed: f64, seen: bool) {
         if !(elapsed.is_finite() && elapsed > 0.0) {
             return;
         }
-        self.counted.0 += 1;
+        self.counted.0 += u32::from(seen);
         self.counted.1 += elapsed;
         let (frames, seconds) = self.counted;
-        if seconds >= 0.5 || self.fps == 0.0 {
+        if seconds >= 0.5 || (self.fps == 0.0 && seen) {
             self.fps = (f64::from(frames) / seconds) as f32;
             if seconds >= 0.5 {
                 self.counted = (0, 0.0);
@@ -276,11 +276,16 @@ impl Pace {
     /// How long to wait at `now` before the next frame. A late frame does
     /// not make the ones after it come faster.
     pub fn wait(&mut self, now: std::time::Instant, limit: Option<u32>) -> Duration {
-        let Some(limit) = limit.filter(|limit| *limit > 0) else {
+        self.wait_at(now, limit.map(f64::from))
+    }
+
+    /// [`Self::wait`] with a rate that need not be whole.
+    pub fn wait_at(&mut self, now: std::time::Instant, limit: Option<f64>) -> Duration {
+        let Some(limit) = limit.filter(|limit| *limit > 0.0) else {
             self.next = None;
             return Duration::ZERO;
         };
-        let step = Duration::from_secs_f64(1.0 / f64::from(limit));
+        let step = Duration::from_secs_f64(1.0 / limit);
         let due = self.next.filter(|due| *due + step > now).unwrap_or(now);
         self.next = Some(due + step);
         due.saturating_duration_since(now)
@@ -376,7 +381,7 @@ mod tests {
     fn frames_are_counted_and_kept_apart() {
         let mut app = App::default();
         for _ in 0..120 {
-            app.count_frame(0.01);
+            app.count_frame(0.01, true);
         }
         assert!((app.fps - 100.0).abs() < 1.0, "{}", app.fps);
         let start = std::time::Instant::now();

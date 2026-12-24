@@ -3468,6 +3468,19 @@ pub struct SceneEffects {
     hidden: std::collections::BTreeSet<u32>,
 }
 
+/// Effects go on by this much at once at most, seconds: after a frame that
+/// took longer they are where they would be after this.
+pub const LONGEST_STEP: f32 = 0.25;
+
+/// The time of a frame for effects and everything else that is only seen.
+pub fn frame_step(elapsed: f64) -> f32 {
+    if elapsed.is_finite() {
+        (elapsed as f32).clamp(0.0, LONGEST_STEP)
+    } else {
+        0.0
+    }
+}
+
 impl SceneEffects {
     /// Objects the next frames leave out; time goes on for them.
     pub fn set_hidden(&mut self, hidden: std::collections::BTreeSet<u32>) {
@@ -3764,7 +3777,7 @@ impl SceneEffects {
         filter: impl Fn(u32) -> bool,
     ) {
         let dt = if dt.is_finite() {
-            dt.clamp(0.0, 0.25)
+            dt.clamp(0.0, LONGEST_STEP)
         } else {
             0.0
         };
@@ -4792,6 +4805,20 @@ impl EffectTextures {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A frame that took seconds is one step like others, in every host.
+    #[test]
+    fn a_long_frame_is_a_step_every_effect_takes() {
+        for (elapsed, step) in [
+            (0.016, 0.016),
+            (1.5, LONGEST_STEP),
+            (1e300, LONGEST_STEP),
+            (f64::NAN, 0.0),
+            (-1.0, 0.0),
+        ] {
+            assert_eq!(frame_step(elapsed), step);
+        }
+    }
     use serde_json::json;
 
     /// A camera on the Z axis that looks along it.

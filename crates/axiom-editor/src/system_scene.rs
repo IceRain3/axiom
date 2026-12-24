@@ -1614,7 +1614,7 @@ impl Viewport {
             self.effects
                 .visual_effect_steps(|id| worlds.get(&id).copied(), &mut self.effect_steps);
             self.renderer
-                .step_visual_effects((dt as f32).min(0.25), &self.effect_steps)?;
+                .step_visual_effects(axiom_game::effects::frame_step(dt), &self.effect_steps)?;
         }
         for error in self.runtime_meshes.finish(&mut self.renderer)? {
             session.log(LogLevel::Warning, "play", error, None, None);

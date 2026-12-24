@@ -1459,8 +1459,8 @@ impl Game {
     }
 
     /// A frame came `elapsed` seconds after the one before it (`ctx.fps`).
-    pub fn count_frame(&mut self, elapsed: f64) {
-        self.stage.app.count_frame(elapsed);
+    pub fn count_frame(&mut self, elapsed: f64, seen: bool) {
+        self.stage.app.count_frame(elapsed, seen);
     }
 
     /// Objects the game holds, in it and waiting.

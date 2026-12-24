@@ -227,7 +227,7 @@ impl ParticleSystem {
 
     /// Like [`ParticleSystem::update`], with Force Fields and Wind Zones.
     pub fn update_with(&mut self, dt: f32, emitter: Mat4, forces: &ExternalForces) {
-        let dt = dt.clamp(0.0, 0.25);
+        let dt = dt.clamp(0.0, crate::effects::LONGEST_STEP);
         let settings = self.settings.clone();
         // Local-space particles move with the emitter.
         if !settings.world_space {

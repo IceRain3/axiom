@@ -1,6 +1,8 @@
 //! Desktop GPU backend. The surface and device are owned by the window host.
+pub(crate) mod frames;
 pub(crate) mod surface;
 
+pub use self::frames::{ScreenTimes, Wake};
 pub use self::surface::GpuContext;
 use self::surface::GpuSurface;
 use crate::{Frame, Instance};

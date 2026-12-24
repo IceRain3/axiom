@@ -819,6 +819,47 @@ impl Renderer3d {
         Self::new_inner(GpuSurface::new(window).await?, None).await
     }
 
+    /// [`Self::new`] through another graphics API than those in `without`.
+    pub async fn new_without(window: Arc<Window>, without: wgpu::Backends) -> Result<Self> {
+        Self::new_inner(GpuSurface::new_without(window, without).await?, None).await
+    }
+
+    /// Wait for the screen on a thread of its own: after this a frame is
+    /// asked for with [`Self::ask_frame`], `wake` is called from that thread
+    /// when it is there, and rendering without one draws nothing.
+    pub fn wait_apart(&mut self, wake: crate::gpu::Wake) -> Result<()> {
+        self.gpu.wait_apart(wake)
+    }
+
+    /// Ask for the next frame, not before `from`.
+    pub fn ask_frame(&mut self, from: Instant) -> Result<()> {
+        self.gpu.ask_frame(from)
+    }
+
+    pub fn frame_ready(&mut self) -> Result<bool> {
+        self.gpu.frame_ready()
+    }
+
+    /// Let go of a frame that will not be drawn into.
+    pub fn drop_frame(&mut self) {
+        self.gpu.drop_frame();
+    }
+
+    /// How long the frame that was asked for has been waited for.
+    pub fn frame_waits(&self, now: Instant) -> Option<std::time::Duration> {
+        self.gpu.frame_waits(now)
+    }
+
+    pub fn screen_times(&self) -> crate::gpu::ScreenTimes {
+        self.gpu.screen_times()
+    }
+
+    /// Begin again with the window, whose screen takes no more frames.
+    /// False while the old try still waits: call again later.
+    pub fn reopen_screen(&mut self, window: &Arc<Window>) -> Result<bool> {
+        self.gpu.reopen(window)
+    }
+
     pub async fn new_with_asset(window: Arc<Window>, asset: &Asset) -> Result<Self> {
         Self::new_inner(GpuSurface::new(window).await?, Some(asset)).await
     }
@@ -1467,7 +1508,7 @@ impl Renderer3d {
         );
         self.post = post;
         result?;
-        output.present();
+        self.gpu.present(output)?;
         Ok(true)
     }
 

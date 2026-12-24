@@ -437,8 +437,20 @@ impl GameRuntime {
     }
 
     pub fn advance(&mut self, elapsed_seconds: f64) -> Result<FrameReport> {
-        self.change(|game| game.count_frame(elapsed_seconds));
+        self.change(|game| game.count_frame(elapsed_seconds, true));
         self.app.advance(elapsed_seconds)
+    }
+
+    /// [`Self::advance`] by a host that draws nothing this time: `ctx.fps`
+    /// counts what is seen.
+    pub fn advance_unseen(&mut self, elapsed_seconds: f64) -> Result<FrameReport> {
+        self.change(|game| game.count_frame(elapsed_seconds, false));
+        self.app.advance(elapsed_seconds)
+    }
+
+    /// Ticks since the start.
+    pub fn tick(&self) -> u64 {
+        self.app.tick()
     }
 
     pub fn pause(&mut self) -> Result<()> {
