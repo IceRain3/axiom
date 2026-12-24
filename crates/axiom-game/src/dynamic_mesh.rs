@@ -329,6 +329,21 @@ impl MeshData {
         };
     }
 
+    /// The box around the triangles of a part.
+    pub fn part_box(&self, part: &MeshPart) -> [Vec3; 2] {
+        if self.parts.len() < 2 {
+            return [self.min, self.max];
+        }
+        let corners = &self.indices[part.start..part.start + part.count];
+        let at = |index: &u32| Vec3::from_array(self.vertices[*index as usize].position);
+        let mut corners = corners.iter().map(at);
+        let Some(first) = corners.next() else {
+            return [Vec3::ZERO; 2];
+        };
+        let grow = |[min, max]: [Vec3; 2], point: Vec3| [min.min(point), max.max(point)];
+        corners.fold([first; 2], grow)
+    }
+
     pub fn bytes(&self) -> usize {
         self.vertices.len() * std::mem::size_of::<MeshVertex>() + self.indices.len() * 4
     }

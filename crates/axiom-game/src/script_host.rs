@@ -1128,7 +1128,7 @@ impl Host {
                     return fail(format!("{key}: the object has no camera"));
                 };
                 if key == "fov" {
-                    camera.fov = want_number(key, value)?.clamp(1.0, 170.0);
+                    camera.fov = want_number(key, value)?.clamp(1.0, 179.0);
                 } else {
                     camera.background = if value.is_unit() {
                         None

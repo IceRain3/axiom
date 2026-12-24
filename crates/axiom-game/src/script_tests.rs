@@ -1921,3 +1921,109 @@ fn objects_fade_and_give_numbers_to_shaders() {
     game.reset().unwrap();
     assert_eq!(look(&game), Some((1.0, [0.0; 4])));
 }
+
+/// Whatever numbers a script gives, there is a picture afterwards: they are
+/// refused or brought within what can be drawn.
+#[test]
+#[cfg(feature = "render")]
+fn no_number_of_a_script_spoils_the_picture() {
+    use axiom_render::gpu3d::{wgpu, GpuContext, Renderer3d};
+    use axiom_render::scene3d::{faded, Camera3d, Instance3d};
+    let source = r#"fn update(ctx) {
+        let numbers = [125.0, 0.0, -5.0, 1e9, 99999.0, 1.0 / 0.0, 0.0 / 0.0, 179.9, 0.0001];
+        let keys = ["fov", "light_intensity", "light_range", "light_angle", "alpha", "x", "yaw"];
+        let at = ctx.frame - 1;
+        if at < numbers.len() * keys.len() {
+            let key = keys[at / numbers.len()];
+            let value = numbers[at % numbers.len()];
+            let it = ctx.find("Eye");
+            try { switch key {
+                "fov" => it.fov = value, "light_intensity" => it.light_intensity = value,
+                "light_range" => it.light_range = value, "light_angle" => it.light_angle = value,
+                "alpha" => it.alpha = value, "x" => it.x = value, "yaw" => it.yaw = value,
+            } } catch (error) { ctx.state.told = (ctx.state.told ?? 0) + 1; }
+            let color = [value, 1.0, 0.0];
+            try { it.background = color; } catch {}
+            try { it.light_color = color; } catch {}
+            try { it.color = color; } catch {}
+            try { it.shader_values = [value]; } catch {}
+            try { it.scale = vec3(value, 1, 1); } catch {}
+            try { it.forward = vec3(0, value, 0); } catch {}
+            ctx.state.fov = it.fov;
+        }
+    }"#;
+    let Ok(context) = pollster::block_on(GpuContext::headless()) else {
+        eprintln!("no GPU adapter; skipped");
+        return;
+    };
+    let format = wgpu::TextureFormat::Rgba8Unorm;
+    let mut renderer = pollster::block_on(Renderer3d::offscreen(&context, format)).unwrap();
+    let places = [(1, "Main", None, [0.0; 3]), (2, "Eye", None, [0.0; 3])];
+    let scripts = [script(1, "Main", source)];
+    let mut game = game_with(&scene(&places), vec![body(2, false)], &scripts, |setup| {
+        let look = Look {
+            light: Some(LightLook {
+                on: true,
+                color: [1.0; 3],
+                intensity: 1.0,
+                range: 5.0,
+                spot_angle: 30.0,
+            }),
+            camera: Some(CameraLook {
+                fov: 60.0,
+                background: None,
+            }),
+            ..Default::default()
+        };
+        setup.set_looks([(2, look)].into())
+    });
+    let kinds = [
+        lights::SceneLightKind::Spot,
+        lights::SceneLightKind::Directional,
+    ];
+    let mut target = None;
+    let mut camera = Camera3d::default();
+    for tick in 0..70 {
+        steps(&mut game, 1);
+        if tick == 0 {
+            // More than the 120 there was a picture for.
+            assert_eq!(text(&game, 1, "fov"), "125.0");
+        }
+        game.follow_camera(2, &mut camera);
+        let look = game.look(2).and_then(|look| look.camera).unwrap();
+        camera.fov_degrees = look.fov;
+        renderer
+            .set_background(look.background.unwrap_or_default())
+            .unwrap();
+        for kind in kinds {
+            let light = lights::SceneLight {
+                node: 2,
+                kind,
+                shadows: true,
+                shadow_distance: 80.0,
+            };
+            let live = game.live_lights(&[light]);
+            let eye = Vec3::from_array(camera.eye);
+            let (rig, shadows) = lights::light_rig(&live, eye);
+            renderer.set_lighting(rig.directional).unwrap();
+            renderer.set_local_lights(&rig.local).unwrap();
+            renderer.set_shadows(shadows).unwrap();
+        }
+        let instances: Vec<Instance3d> = game
+            .render_objects()
+            .map(|object| Instance3d {
+                model: object.matrix.to_cols_array_2d(),
+                color: [
+                    object.tint[0],
+                    object.tint[1],
+                    object.tint[2],
+                    faded(1.0, object.opacity),
+                ],
+                values: object.values,
+            })
+            .collect();
+        renderer
+            .render_to(&mut target, [16, 16], &[(0, &instances)], &camera)
+            .unwrap_or_else(|error| panic!("tick {tick}: {error}"));
+    }
+}

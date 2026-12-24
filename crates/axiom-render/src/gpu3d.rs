@@ -1578,7 +1578,6 @@ impl Renderer3d {
         // as they are.
         self.see_through.clear();
         let eye = Vec3::from_array(camera.eye);
-        let forward = Vec3::from_array(camera.target) - eye;
         for &(id, instances) in batches {
             let mesh = self.meshes.get(id).expect("validated mesh handle");
             let middle = mesh.bounds.center;
@@ -1588,7 +1587,9 @@ impl Renderer3d {
                 }
                 let model = Mat4::from_cols_array_2d(&instance.model);
                 if !self.culling || frustum.visible(model, mesh.bounds) {
-                    let far = (model.transform_point3(middle) - eye).dot(forward);
+                    // By the way there, not along the view: a layer over
+                    // another stays before it wherever the camera turns.
+                    let far = model.transform_point3(middle).distance_squared(eye);
                     self.see_through.push((far, id, *instance));
                 }
             }

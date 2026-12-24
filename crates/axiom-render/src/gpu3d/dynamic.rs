@@ -3,6 +3,7 @@
 //! drawn as meshes of their own, each with the material of an uploaded one.
 //! Thousands of them thus share the textures of a few materials.
 use super::{Bounds, Error, GpuMesh, Renderer3d, Result, Vertex};
+use glam::Vec3;
 use std::collections::BTreeMap;
 use std::ops::Range;
 
@@ -194,6 +195,7 @@ impl Renderer3d {
         &mut self,
         geometry: u32,
         range: Range<usize>,
+        around: [Vec3; 2],
         like: u32,
     ) -> Result<u32> {
         if self.meshes.parts >= MAX_PARTS {
@@ -219,7 +221,7 @@ impl Renderer3d {
             payload_bytes: 0,
             bounds: from.bounds,
         };
-        place(&mut part, from, range)?;
+        place(&mut part, from, range, around)?;
         let id = self.meshes.insert_any(|| Ok(part))?;
         self.meshes.parts += 1;
         Ok(id)
@@ -264,14 +266,20 @@ impl Renderer3d {
     }
 
     /// Point a part at a geometry as it is now.
-    pub fn set_mesh_part(&mut self, part: u32, geometry: u32, range: Range<usize>) -> Result<()> {
+    pub fn set_mesh_part(
+        &mut self,
+        part: u32,
+        geometry: u32,
+        range: Range<usize>,
+        around: [Vec3; 2],
+    ) -> Result<()> {
         let from = self.geometries.entries.get(&geometry).ok_or_else(unknown)?;
         let mesh = self
             .meshes
             .get_mut(part)
             .filter(|mesh| mesh.like.is_some())
             .ok_or_else(|| Error("unknown part of a runtime mesh".into()))?;
-        place(mesh, from, range)
+        place(mesh, from, range, around)
     }
 
     pub fn remove_mesh_part(&mut self, part: u32) -> Result<()> {
@@ -294,7 +302,14 @@ impl Renderer3d {
     }
 }
 
-fn place(part: &mut GpuMesh, from: &Geometry, range: Range<usize>) -> Result<()> {
+/// `around` is the box of the triangles of the part: each part is culled, and
+/// sorted when it is transparent, by its own.
+fn place(
+    part: &mut GpuMesh,
+    from: &Geometry,
+    range: Range<usize>,
+    [min, max]: [Vec3; 2],
+) -> Result<()> {
     if range.start > range.end || range.end > from.index_count {
         return Err(Error("a part is outside its runtime mesh".into()));
     }
@@ -303,6 +318,9 @@ fn place(part: &mut GpuMesh, from: &Geometry, range: Range<usize>) -> Result<()>
     part.first_index = range.start as u32;
     part.index_count = range.len() as u32;
     part.vertex_count = from.vertex_count;
-    part.bounds = from.bounds;
+    part.bounds = Bounds {
+        center: (min + max) * 0.5,
+        half_extent: (max - min) * 0.5,
+    };
     Ok(())
 }

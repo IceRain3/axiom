@@ -169,8 +169,8 @@ pub fn view_light_rig(
             .map(|light| LocalLight {
                 position: light.position.to_array(),
                 color: light.color,
-                intensity: light.intensity,
-                range: light.range,
+                intensity: light.intensity.min(128.0),
+                range: light.range.clamp(0.1, 1000.0),
                 cone: (light.kind == SceneLightKind::Spot).then(|| {
                     let (inner_degrees, outer_degrees) = cone_degrees(light.spot_angle);
                     SpotCone {
@@ -180,6 +180,8 @@ pub fn view_light_rig(
                     }
                 }),
             })
+            // One that is lost far outside of the world lights nothing.
+            .filter(|light| light.validate().is_ok())
             .collect(),
     };
     let shadows = sun.map_or(ShadowSettings::default(), |sun| ShadowSettings {

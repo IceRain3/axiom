@@ -515,6 +515,8 @@ pub struct DesktopGame {
     /// What the player chose, as far as the window and the file know.
     chosen: crate::app::AppChoices,
     pace: crate::app::Pace,
+    /// Since when no picture could be drawn, and what was told of it.
+    dark: Option<(Instant, String)>,
     /// A script ended the game.
     quit: bool,
     last: Instant,
@@ -536,12 +538,16 @@ pub struct DesktopGame {
 
 /// The camera of this frame: the main camera object where the game has it
 /// now, then the host's own changes.
+/// How long a game goes on without a picture.
+const MOST_DARK: std::time::Duration = std::time::Duration::from_secs(10);
+
 fn frame_camera(
     settings: &DesktopSettings,
     presentation: &Presentation,
     game: &crate::Game,
 ) -> Result<Camera3d> {
     let mut camera = settings.camera;
+    let start = camera;
     if let Some(node) = settings.view_camera {
         game.follow_camera(node, &mut camera);
         if let Some(look) = game.look(node).and_then(|look| look.camera) {
@@ -551,7 +557,12 @@ fn frame_camera(
     if let Some(update) = presentation.camera {
         update(game, &mut camera)?;
     }
-    Ok(camera)
+    // A picture from the start is better than none.
+    Ok(if camera.view_projection(1.0).is_ok() {
+        camera
+    } else {
+        start
+    })
 }
 
 impl DesktopGame {
@@ -650,6 +661,7 @@ impl DesktopGame {
             saves: None,
             chosen: Default::default(),
             pace: Default::default(),
+            dark: None,
             quit: false,
             last: Instant::now(),
             error: None,
@@ -1341,6 +1353,27 @@ impl DesktopGame {
         }
         #[cfg(feature = "device-audio")]
         self.sync_audio()?;
+        match self.show(elapsed) {
+            Ok(()) => self.dark = None,
+            // One picture that fails does not end the game: the next may be
+            // right. Nothing but failures for long is no game any more.
+            Err(error) => {
+                let (since, told) = self.dark.get_or_insert((now, String::new()));
+                if now.duration_since(*since) > MOST_DARK {
+                    return Err(error);
+                }
+                let text = error.to_string();
+                if *told != text {
+                    eprintln!("the picture could not be drawn: {text}");
+                    *told = text;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Draw the game as it is after its ticks.
+    fn show(&mut self, elapsed: f64) -> Result<()> {
         let renderer = self.renderer.as_mut().expect("checked renderer");
         let game = self.runtime.game();
         if !self.videos.is_empty() {

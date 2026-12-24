@@ -124,7 +124,12 @@ impl MeshPainter {
                 Some(handle) => *handle,
                 None => {
                     let range = part.start..part.start + part.count;
-                    let handle = renderer.create_mesh_part(drawn.geometry, range, look.0)?;
+                    let handle = renderer.create_mesh_part(
+                        drawn.geometry,
+                        range,
+                        data.part_box(part),
+                        look.0,
+                    )?;
                     drawn.parts.insert((at, look.0), handle);
                     handle
                 }
@@ -266,6 +271,7 @@ impl MeshPainter {
                         handle,
                         drawn.geometry,
                         part.start..part.start + part.count,
+                        data.part_box(part),
                     )?,
                     None => left.push((at, look, handle)),
                 }
@@ -279,7 +285,7 @@ impl MeshPainter {
             for (&(at, _), &handle) in &drawn.parts {
                 let part = &data.parts[at];
                 let range = part.start..part.start + part.count;
-                renderer.set_mesh_part(handle, drawn.geometry, range)?;
+                renderer.set_mesh_part(handle, drawn.geometry, range, data.part_box(part))?;
             }
         }
         Ok(())
@@ -435,6 +441,120 @@ mod tests {
             ..Default::default()
         })
         .unwrap()
+    }
+
+    /// Neighbours of ice over water look the same at their border as inside.
+    #[test]
+    fn layers_of_neighbours_show_through_each_other() {
+        let Ok(context) = pollster::block_on(GpuContext::headless()) else {
+            eprintln!("no GPU adapter; skipped");
+            return;
+        };
+        let root = std::env::temp_dir().join(format!("axiom-layers-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        for (name, tint) in [
+            ("Ice.amat", [0.8, 0.9, 1.0, 0.4]),
+            ("Water.amat", [0.0, 0.1, 0.9, 0.7]),
+        ] {
+            let file = MaterialFile::new(axiom_assets::surfaces::SurfaceMaterial {
+                shader: axiom_assets::surfaces::SurfaceShader::Unlit,
+                tint,
+                blend: axiom_assets::Blend::Alpha,
+                ..Default::default()
+            });
+            std::fs::write(root.join(name), serde_json::to_vec(&file).unwrap()).unwrap();
+        }
+        let library = Arc::default();
+        let memory = Memory::default();
+        // A square of 8 m at x, ice at 1 m and water at 0, in this order or
+        // the other one.
+        let block = |x: f32, ice_first: bool| {
+            let mut vertices = Vec::new();
+            for y in if ice_first { [1.0, 0.0] } else { [0.0, 1.0] } {
+                for (dx, z) in [(0.0, 4.0), (8.0, 4.0), (8.0, -4.0), (0.0, -4.0)] {
+                    vertices.extend([x + dx, y, z]);
+                }
+            }
+            let names = if ice_first {
+                ["Ice.amat", "Water.amat"]
+            } else {
+                ["Water.amat", "Ice.amat"]
+            };
+            let part = |at: usize| MeshPart {
+                start: at * 6,
+                count: 6,
+                material: names[at].into(),
+            };
+            let data = MeshData::new(&MeshSource {
+                vertices: &vertices,
+                indices: &[0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7],
+                parts: vec![part(0), part(1)],
+                ..Default::default()
+            });
+            MeshRef::new(&memory, data.unwrap()).unwrap()
+        };
+        for ice_first in [true, false] {
+            for eye in [[-6.0f32, 3.0, 0.0], [6.0, 3.0, 0.0], [-1.0, 2.0, 1.0]] {
+                let mut renderer = offscreen(&context);
+                renderer.set_background([1.0; 3]).unwrap();
+                let mut painter = MeshPainter::default();
+                let meshes = [block(-8.0, ice_first), block(0.0, ice_first)];
+                let camera = Camera3d {
+                    eye,
+                    target: [0.0, 0.5, 0.0],
+                    fov_degrees: 40.0,
+                    ..Default::default()
+                };
+                let mut target = None;
+                loop {
+                    let waits = painter.loading() || target.is_none();
+                    let mut batches: Vec<(u32, [Instance3d; 1])> = Vec::new();
+                    for mesh in &meshes {
+                        let looks = painter
+                            .draw(&mut renderer, &root, &library, mesh, (0, [1.0; 4]))
+                            .unwrap();
+                        batches.extend(looks.iter().map(|(handle, color)| {
+                            let model = glam::Mat4::IDENTITY.to_cols_array_2d();
+                            let color = [color[0], color[1], color[2], 1.0];
+                            let values = [0.0; 4];
+                            (
+                                *handle,
+                                [Instance3d {
+                                    model,
+                                    color,
+                                    values,
+                                }],
+                            )
+                        }));
+                    }
+                    batches.sort_by_key(|(handle, _)| *handle);
+                    // A round after the last material came.
+                    if !painter.loading() {
+                        let list: Vec<_> =
+                            batches.iter().map(|(at, one)| (*at, &one[..])).collect();
+                        renderer
+                            .render_to(&mut target, [64, 64], &list, &camera)
+                            .unwrap();
+                        if !waits {
+                            break;
+                        }
+                    }
+                }
+                let pixels = context.read_pixels(target.as_ref().unwrap().texture());
+                for y in 0..64 {
+                    let at = (y * 64 + 32) * 4;
+                    let [r, g, b] = [pixels[at], pixels[at + 1], pixels[at + 2]];
+                    // Nothing, ice alone at its far rim, or ice over water;
+                    // water over ice is darker.
+                    assert!(
+                        r > 110,
+                        "{ice_first} {eye:?}, row {y}: {r} {g} {b}: water over ice"
+                    );
+                }
+                let middle = (40 * 64 + 32) * 4;
+                assert!(pixels[middle] < 160, "both are seen");
+            }
+        }
     }
 
     #[test]

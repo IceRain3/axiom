@@ -6,7 +6,7 @@ A material is an `.amat` file: colour, pictures, shine. An object gets it in the
 
 Choose **Surface › Transparent** in the material and set its **Opacity**. Transparent places of the picture (the alpha of a `.png`) let things through too. That is how glass, water, smoke and ghosts are made.
 
-- Transparent surfaces are drawn after the opaque ones, far ones before near ones. The order goes by the middle of an object: a big water with things floating in it is better made of several pieces.
+- Transparent surfaces are drawn after the opaque ones, far ones before near ones. The order goes by the middle of an object, and in a mesh of several parts by the middle of each part: a big water with things floating in it is better made of several pieces.
 - A transparent material throws no shadow.
 - To see the back of a thing through its front, choose **Sides › Both**.
 - Particles, sprites and texts in the world are drawn over transparent meshes, even when they are behind them.

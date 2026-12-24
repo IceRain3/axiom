@@ -54,7 +54,7 @@ Properties and functions of the **«Any object»** sections belong both to `ctx`
 | `ctx.collider_mesh` | RW | the mesh the object collides with; `()`: none |
 | `ctx.collider_ready` | R | the collider is already as the mesh is now |
 | `ctx.light_on`, `ctx.light_color`, `ctx.light_intensity`, `ctx.light_range`, `ctx.light_angle` | RW | a light |
-| `ctx.fov`, `ctx.background` | RW | a camera: field of view; background colour, `()` for the sky |
+| `ctx.fov`, `ctx.background` | RW | a camera: field of view, 1…179 degrees (what is beyond becomes the nearest of these); background colour, `()` for the sky |
 | `ctx.model`, `ctx.material` | RW | a model and a material in place of its own; `()`: its own |
 | `ctx.clip` | RW | the sound file of the source in place of its own |
 | `ctx.volume`, `ctx.pitch` | RW | an Audio Source: volume 0…1, pitch 0.1…3 |

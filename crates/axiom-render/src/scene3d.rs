@@ -94,6 +94,9 @@ impl Default for Camera3d {
 }
 
 impl Camera3d {
+    /// Angles a camera may see, up and down together.
+    pub const FOV: std::ops::RangeInclusive<f32> = 1.0..=179.0;
+
     /// The right and up axes of the picture.
     pub fn axes(&self) -> [Vec3; 2] {
         let forward =
@@ -115,7 +118,7 @@ impl Camera3d {
             || eye.abs().max_element() > 1e6
             || target.abs().max_element() > 1e6
             || !(0.001..=1000.0).contains(&aspect)
-            || !(10.0..=120.0).contains(&self.fov_degrees)
+            || !Self::FOV.contains(&self.fov_degrees)
             || direction.length_squared() < 1e-6
             || !up.is_finite()
             || !(1e-6..=1e6).contains(&up.length_squared())
@@ -135,7 +138,7 @@ impl Camera3d {
         json!({"type": "object", "additionalProperties": false,
             "required": ["eye", "target", "fov_degrees"],
             "properties": {"eye": vector, "target": vector,
-                "fov_degrees": {"type": "number", "minimum": 10, "maximum": 120}}})
+                "fov_degrees": {"type": "number", "minimum": 1, "maximum": 179}}})
     }
 }
 

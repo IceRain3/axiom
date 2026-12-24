@@ -1456,6 +1456,7 @@ impl Viewport {
         self.live_worlds = game_worlds(session, preview.runtime.game());
         self.batches.clear();
         // The game camera follows its node (and the node's parents).
+        let before = preview.camera;
         if let Some((node, fov_degrees)) = preview.camera_node {
             preview.camera.fov_degrees = fov_degrees;
             preview
@@ -1471,6 +1472,9 @@ impl Viewport {
                 preview.camera.fov_degrees = look.fov;
                 self.background = look.background;
             }
+        }
+        if preview.camera.view_projection(1.0).is_err() {
+            preview.camera = before;
         }
         // Sound follows the game camera (the listener).
         let listener =
