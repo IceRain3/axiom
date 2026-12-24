@@ -157,21 +157,64 @@ pub(crate) fn stage(project: &Project, root: &Path, directory: &Path) -> Result<
     project.save_new(&directory.join("project.ascene"), &validated)
 }
 
+/// A log for a person: the lines that name the reason first, then the end.
+fn failure(log: &str) -> String {
+    const LINES: usize = 12;
+    // A linker's whole command line is one of them.
+    let short = |line: &str| {
+        let line = line.trim();
+        match line.char_indices().nth(400) {
+            Some((end, _)) => format!("{}…", &line[..end]),
+            None => line.to_owned(),
+        }
+    };
+    let names = |line: &str| {
+        let line = line.trim_start();
+        let step = ["Compiling ", "Checking ", "Downloading ", "Downloaded "];
+        if step.iter().any(|step| line.starts_with(step)) {
+            return false;
+        }
+        let mut words = line.split(|c: char| !c.is_alphanumeric() && c != '_' && c != '-');
+        words.any(|word| ["error", "panicked"].contains(&word.to_lowercase().as_str()))
+    };
+    let mut reasons: Vec<String> = Vec::new();
+    for line in log.lines().filter(|line| names(line)).map(short) {
+        if !reasons.contains(&line) {
+            reasons.push(line);
+        }
+    }
+    // The code of a linker says more than that something failed.
+    reasons.sort_by_key(|line| !line.contains("LNK"));
+    reasons.truncate(LINES);
+    let from = log.char_indices().rev().nth(3999).map_or(0, |(at, _)| at);
+    let end = log[from..].trim();
+    if reasons.is_empty() {
+        return end.to_owned();
+    }
+    format!("{}\n\n…\n{end}", reasons.join("\n"))
+}
+
+/// Whether a build may have failed because a path is too long for the
+/// tools of Windows.
+pub(crate) fn path_too_long(error: &str) -> bool {
+    [
+        "LNK1181",
+        "LNK1104",
+        "os error 206",
+        "File name too long",
+        "filename or extension is too long",
+    ]
+    .iter()
+    .any(|sign| error.contains(sign))
+}
+
 fn run_command(command: &mut Command, label: &str) -> Result<()> {
     let output = command.output().map_err(io)?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         let stdout = String::from_utf8_lossy(&output.stdout);
-        let log = format!("{stderr}\n{stdout}");
-        let tail: String = log
-            .chars()
-            .rev()
-            .take(4000)
-            .collect::<Vec<_>>()
-            .into_iter()
-            .rev()
-            .collect();
-        return Err(Error(format!("{label}: {}\n{tail}", output.status)));
+        let log = failure(&format!("{stdout}\n{stderr}"));
+        return Err(Error(format!("{label}: {}\n{log}", output.status)));
     }
     Ok(())
 }
@@ -267,6 +310,27 @@ fn build(project: &Project, root: &Path, options: axiom_project::BuildSettings) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_build_tells_the_reason_first() {
+        let noise = "   Compiling error-chain v0.12\n   Compiling glam v0.29\n".repeat(200);
+        let log = format!(
+            "{noise}error: linking with `link.exe` failed: exit code: 1181\n  |\n  = note: \"C:\\\\link.exe\" {}\n  = note: LINK : fatal error LNK1181: cannot open input file 'C:\\\\very\\\\long.o'\n\nerror: could not compile `axiom-project` (bin \"axiom-player\") due to 1 previous error\n",
+            "\"x.o\" ".repeat(3000)
+        );
+        let text = failure(&log);
+        let lines: Vec<&str> = text.lines().take(3).collect();
+        assert!(lines[0].contains("LNK1181"), "{text}");
+        assert!(lines[1].starts_with("error: linking with"));
+        assert!(text.chars().count() < 10_000);
+        assert!(path_too_long(&text));
+        // Of a script or the engine itself, and one that names nothing.
+        let text = failure(&format!("{noise}error[E0425]: cannot find value `x`\n"));
+        assert!(text.starts_with("error[E0425]") && !path_too_long(&text));
+        assert_eq!(failure("killed\n"), "killed");
+        assert!(failure(&"ж".repeat(9000)).chars().count() == 4000);
+    }
+
     #[test]
     fn package_stages_empty_and_rule_free_cube_projects() {
         use crate::object_catalog::ObjectType;

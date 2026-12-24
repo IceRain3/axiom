@@ -31,10 +31,14 @@ cargo run -p axiom-cli --features project --release -- project check D:/Games/My
 
 One scene can be named after the folder: `Villa`. Without `--seconds` 5 seconds of the game pass, in less time than that. Every tick waits for the work started in the background: colliders of meshes, the navigation mesh, calls of modules. So the result is the same every time. Nobody is at the controls: what happens on a button or a key is not seen by this check.
 
+## A build that failed
+
+The build window shows the lines with the reason first and then the end of the log. `LNK1181` or `LNK1104` on Windows mostly mean that a path is too long: move the engine and the project to a shorter folder, such as `C:\axiom`.
+
 ## Good to know
 
 - The computer that builds needs the engine's sources and Rust.
 - The game is built for the system you work on. For Windows, build on Windows.
 - The game begins with the **open** scene. Other levels get into the build by themselves if a script names them: `ctx.load_scene("Scenes/Level2")`. The name must stand whole in the code or in a field.
-- The player's saves lie apart from the game: `%APPDATA%\<game name>\saves.json` on Windows, `~/.local/share/<game name>/` on Linux, `~/Library/Application Support/<game name>/` on macOS.
+- The player's saves lie apart from the game: `%APPDATA%\<game name>\saves.json` on Windows, `~/.local/share/<game name>/` on Linux, `~/Library/Application Support/<game name>/` on macOS. Big lists lie beside them, in the folder `saves.lists`.
 - **Esc** closes the game unless its scripts read this key themselves.

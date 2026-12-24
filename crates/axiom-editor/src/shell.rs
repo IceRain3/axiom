@@ -1661,6 +1661,11 @@ impl ProjectSession {
             LogLevel::Info
         };
         self.log(level, "build", message, None, None);
+        let long = |error: &String| crate::system_builder::path_too_long(error);
+        if outcome.error.as_ref().is_some_and(long) {
+            let hint = "Похоже, путь слишком длинный для сборки в Windows. Перенесите движок и проект в папку покороче, например C:\\axiom, и соберите снова.";
+            self.log(LogLevel::Warning, "build", hint, None, None);
+        }
         self.build.last = Some(outcome.clone());
         Some(outcome)
     }
@@ -4126,7 +4131,7 @@ mod tests {
             .edit_camera(
                 camera,
                 CameraSettings {
-                    fov_degrees: 1.0,
+                    fov_degrees: 0.5,
                     ..Default::default()
                 },
                 true

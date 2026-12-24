@@ -61,7 +61,8 @@ enum UiEvent {
         exit: bool,
     },
     /// Open a scene file the user chose in the Project browser.
-    OpenScene(PathBuf),
+    /// Open the scene in `Desktop::opening`.
+    OpenScene,
     /// A request from the `--control-stdio` bridge is waiting.
     Control,
     /// A system dialog made progress (it may have been answered).
@@ -87,6 +88,7 @@ fn run(app: &mut Application) -> Result<()> {
         app,
         proxy,
         dialog: None,
+        opening: None,
         after_save: None,
         dialog_waker,
         ui: Menu::with_preferences(),
@@ -1525,6 +1527,24 @@ fn apply_file_requests(session: &mut ProjectSession, menu: &mut Menu) -> bool {
     changed
 }
 
+/// The scene that was asked for and is not open yet; an error while the
+/// editor asks about unsaved changes.
+fn asked_scene(
+    session: &mut ProjectSession,
+    menu: &mut Menu,
+    opening: &mut Option<PathBuf>,
+) -> Result<Option<PathBuf>> {
+    apply_file_requests(session, menu);
+    if menu.pending_open.is_some() {
+        return Err(Error(
+            "the editor asks whether to open another scene and lose the changes; answer it first"
+                .into(),
+        ));
+    }
+    let before = opening.take();
+    Ok(menu.open_now.take().or(before))
+}
+
 fn session_stamp(session: &ProjectSession) -> (u64, Vec<u32>, Option<PathBuf>) {
     (
         session.revision(),
@@ -1540,6 +1560,8 @@ struct Desktop<'a> {
     proxy: EventLoopProxy<UiEvent>,
     /// The system dialog being shown; the editor keeps running meanwhile.
     dialog: Option<dialogs::Pending>,
+    /// The scene to open next.
+    opening: Option<PathBuf>,
     /// What follows once a never-saved scene has been named and saved.
     after_save: Option<AfterSave>,
     dialog_waker: std::task::Waker,
@@ -1769,6 +1791,48 @@ impl Desktop<'_> {
         }
     }
 
+    /// Open a scene of the project; a running game ends first.
+    fn open_scene(&mut self, path: &Path) -> Result<()> {
+        self.stop_play();
+        let engine = self.app.engine_mut();
+        let mut result = Ok(());
+        if let Some(session) = engine.services_mut().get_mut::<ProjectSession>() {
+            let root = session.root().to_path_buf();
+            result = session.open(path, &root);
+            self.ui.status = match &result {
+                Ok(()) => {
+                    remember_project(session);
+                    let name = path.file_name().unwrap_or_default().to_string_lossy();
+                    format!("Открыта сцена {name}")
+                }
+                Err(error) => format!("Ошибка открытия сцены: {error}"),
+            };
+            let opened = result.is_ok().then(|| session.plugin_data().clone());
+            if let Some(data) = opened {
+                if let Some(message) = crate::wasm_panels::import_data(engine, &data) {
+                    self.ui.status = message;
+                }
+            }
+        }
+        self.redraw_authoring();
+        result
+    }
+
+    /// Open the scene that was asked for and is not open yet, so that the
+    /// game starts in it and is not ended by it a moment later.
+    fn settle_scene(&mut self) -> Result<()> {
+        let services = self.app.engine_mut().services_mut();
+        let Some(session) = services.get_mut::<ProjectSession>() else {
+            return Ok(());
+        };
+        match asked_scene(session, &mut self.ui, &mut self.opening)? {
+            Some(path) => self.open_scene(&path).map_err(|error| {
+                Error(format!("the scene {} is not open: {error}", path.display()))
+            }),
+            None => Ok(()),
+        }
+    }
+
     /// Do what a command of the control channel asked of the window.
     fn window_request(&mut self, request: WindowRequest) -> Result<serde_json::Value> {
         let command = match request {
@@ -1776,6 +1840,9 @@ impl Desktop<'_> {
             WindowRequest::Play => PlayCommand::Play,
             WindowRequest::Stop => PlayCommand::Stop,
         };
+        if command == PlayCommand::Play {
+            self.settle_scene()?;
+        }
         let session = self
             .app
             .engine_mut()
@@ -2021,7 +2088,8 @@ impl Desktop<'_> {
         let requested = apply_file_requests(session, &mut self.ui);
         let changed = deleted || requested || previous != session_stamp(session);
         if let Some(path) = self.ui.open_now.take() {
-            let _ = self.proxy.send_event(UiEvent::OpenScene(path));
+            self.opening = Some(path);
+            let _ = self.proxy.send_event(UiEvent::OpenScene);
         }
         if requested && (self.ui.pending_file_delete.is_some() || self.ui.pending_open.is_some()) {
             if let Some(main) = &self.main_window {
@@ -2279,7 +2347,8 @@ impl Desktop<'_> {
             self.after_main_frame();
         }
         if let Some(path) = self.ui.open_now.take() {
-            let _ = self.proxy.send_event(UiEvent::OpenScene(path));
+            self.opening = Some(path);
+            let _ = self.proxy.send_event(UiEvent::OpenScene);
         }
         if self.panels.wasm.apply(self.app.engine_mut()) {
             if let Some(main) = &self.main_window {
@@ -2334,10 +2403,6 @@ impl ApplicationHandler<UiEvent> for Desktop<'_> {
     }
 
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UiEvent) {
-        // Opening a scene or saving ends Play mode first.
-        if matches!(event, UiEvent::OpenScene(_)) {
-            self.stop_play();
-        }
         match event {
             UiEvent::Control => {
                 if let Some(control) = self.control.take() {
@@ -2357,29 +2422,11 @@ impl ApplicationHandler<UiEvent> for Desktop<'_> {
                 }
                 self.redraw_authoring();
             }
-            UiEvent::OpenScene(path) => {
-                let engine = self.app.engine_mut();
-                let mut opened = None;
-                if let Some(session) = engine.services_mut().get_mut::<ProjectSession>() {
-                    let root = session.root().to_path_buf();
-                    self.ui.status = match session.open(&path, &root) {
-                        Ok(()) => {
-                            remember_project(session);
-                            opened = Some(session.plugin_data().clone());
-                            format!(
-                                "Открыта сцена {}",
-                                path.file_name().unwrap_or_default().to_string_lossy()
-                            )
-                        }
-                        Err(error) => format!("Ошибка открытия сцены: {error}"),
-                    };
+            UiEvent::OpenScene => {
+                if let Some(path) = self.opening.take() {
+                    // The status bar tells of an error.
+                    let _ = self.open_scene(&path);
                 }
-                if let Some(data) = opened {
-                    if let Some(message) = crate::wasm_panels::import_data(engine, &data) {
-                        self.ui.status = message;
-                    }
-                }
-                self.redraw_authoring();
             }
             UiEvent::Repaint(id, when) => {
                 if let Some(window) = self
@@ -2634,6 +2681,35 @@ impl ApplicationHandler<UiEvent> for Desktop<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A game that starts before its scene is open would be ended by it.
+    #[test]
+    fn a_game_waits_for_the_scene_that_was_asked_for() {
+        let root = std::env::temp_dir().join(format!("axiom-asked-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("Main.ascene"), "{}").unwrap();
+        let mut session = ProjectSession::new(&root).unwrap();
+        let (mut menu, mut opening) = (Menu::default(), None);
+        assert_eq!(asked_scene(&mut session, &mut menu, &mut opening), Ok(None));
+        // Not seen by the window yet, and seen by it already.
+        session.request_open("Main.ascene").unwrap();
+        let found = asked_scene(&mut session, &mut menu, &mut opening).unwrap();
+        assert!(found.unwrap().ends_with("Main.ascene"));
+        opening = Some(root.join("Main.ascene"));
+        let found = asked_scene(&mut session, &mut menu, &mut opening).unwrap();
+        assert!(found.is_some() && opening.is_none(), "once");
+        // The changes of the open scene are not lost for it.
+        session.request_add_object(None);
+        let request = session.take_add_request().unwrap();
+        session
+            .add_object(request, crate::object_catalog::ObjectType::Empty)
+            .unwrap();
+        session.request_open("Main.ascene").unwrap();
+        let error = asked_scene(&mut session, &mut menu, &mut opening).unwrap_err();
+        assert!(error.0.contains("answer it first"));
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn later_repaint_requests_do_not_postpone_pending_frames() {
