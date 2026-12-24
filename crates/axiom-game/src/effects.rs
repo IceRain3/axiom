@@ -3474,6 +3474,7 @@ impl SceneEffects {
         self.hidden = hidden;
     }
 
+    #[cfg(feature = "render")]
     fn seen(&self, id: u32) -> bool {
         !self.hidden.contains(&id)
     }
