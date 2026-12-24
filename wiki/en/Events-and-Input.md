@@ -50,7 +50,8 @@ fn update(ctx) {
 }
 
 fn start(ctx) {
-    ctx.cursor_locked = true;                // for first-person games
+    ctx.cursor_locked = true;                // for first-person games: holds the cursor in its place
+    ctx.cursor_visible = false;              // and hides it
 }
 ```
 

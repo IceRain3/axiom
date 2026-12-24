@@ -1,7 +1,10 @@
 //! Values scripts save (`ctx.save`) and their files. Small values are one
 //! JSON file; every list of bytes, ints or floats is a binary file of its
 //! own, so that a big one costs no text and the others are not written
-//! again for it. A thread writes; a crash leaves the old file or the new.
+//! again for it. The JSON file names the files of the lists: a change
+//! writes new ones beside the old and then replaces the JSON file, so that
+//! what was saved together is found together after a crash. A thread
+//! writes; lists are read when a script loads them.
 use crate::buffers::Values;
 use axiom_core::{Error, Result};
 use std::collections::{BTreeMap, BTreeSet};
@@ -17,8 +20,39 @@ pub const MAX_LIST_BYTES: usize = 512 * 1024 * 1024;
 #[derive(Clone, Debug, PartialEq)]
 pub enum Saved {
     Json(Arc<serde_json::Value>),
+    /// Just saved; only until it is on the disk.
     List(Arc<Values>),
+    /// On the disk.
+    Stored(Arc<Stored>),
 }
+
+/// A list that is in its file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Stored {
+    path: PathBuf,
+    key: String,
+    /// Bytes of its numbers.
+    bytes: usize,
+}
+
+impl Stored {
+    /// Read the numbers, whole or not at all.
+    pub fn read(&self) -> Result<Values> {
+        let bytes = std::fs::read(&self.path)
+            .map_err(|error| Error(format!("the saved list {} is lost: {error}", self.key)))?;
+        match decode(&bytes) {
+            Some((key, values)) if key == self.key => Ok(values),
+            _ => Err(Error(format!(
+                "the saved list {} is damaged ({})",
+                self.key,
+                self.path.display()
+            ))),
+        }
+    }
+}
+
+/// A list that has got to the disk: its name, what was saved, where it is.
+pub type Written = (String, Arc<Values>, Arc<Stored>);
 
 /// A value by its name; none: it was deleted.
 pub type Change = (String, Option<Saved>);
@@ -44,6 +78,7 @@ impl Saves {
             let held: usize = others
                 .map(|(_, value)| match value {
                     Saved::List(list) => list_bytes(list),
+                    Saved::Stored(stored) => stored.bytes,
                     Saved::Json(_) => 0,
                 })
                 .sum();
@@ -68,6 +103,17 @@ impl Saves {
     pub fn clear(&mut self) {
         self.changed
             .extend(std::mem::take(&mut self.values).into_keys());
+    }
+
+    /// Lists that are on the disk now need no room here.
+    pub fn settle(&mut self, written: Vec<Written>) {
+        for (key, list, stored) in written {
+            // Another one may have been saved meanwhile.
+            let now = self.values.get(&key);
+            if matches!(now, Some(Saved::List(now)) if Arc::ptr_eq(now, &list)) {
+                self.values.insert(key, Saved::Stored(stored));
+            }
+        }
     }
 
     pub fn has_changed(&self) -> bool {
@@ -104,9 +150,25 @@ fn folder(file: &Path) -> PathBuf {
     file.with_extension("lists")
 }
 
-fn list_file(file: &Path, key: &str) -> PathBuf {
+/// The names of a list's files begin with this.
+fn list_name(key: &str) -> String {
     let [a, b] = [0xcbf2_9ce4_8422_2325, 0x9e37_79b9_7f4a_7c15].map(|at| hash(key.as_bytes(), at));
-    folder(file).join(format!("{a:016x}{b:016x}.bin"))
+    format!("{a:016x}{b:016x}")
+}
+
+/// A JSON value that names the file of a list.
+const LIST: &str = "$list";
+
+fn named(value: &serde_json::Value) -> Option<(&str, usize)> {
+    let [name, bytes] = value.as_object()?.get(LIST)?.as_array()?.as_slice() else {
+        return None;
+    };
+    let name = name.as_str()?;
+    // Only files of the folder itself.
+    let plain = name
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.');
+    plain.then_some((name, usize::try_from(bytes.as_u64()?).ok()?))
 }
 
 /// The kind, the name, the numbers and a sum over all of them.
@@ -177,6 +239,7 @@ pub struct SaveFiles {
     orders: Option<Sender<Order>>,
     thread: Option<std::thread::JoinHandle<()>>,
     errors: Arc<Mutex<Vec<String>>>,
+    written: Arc<Mutex<Vec<Written>>>,
 }
 
 impl SaveFiles {
@@ -198,35 +261,83 @@ impl SaveFiles {
                 }
             }
         }
-        let mut values: BTreeMap<String, Saved> = texts
-            .iter()
-            .map(|(key, value)| (key.clone(), Saved::Json(Arc::new(value.clone()))))
-            .collect();
+        let mut next = 0;
+        let mut found: BTreeMap<String, u64> = BTreeMap::new();
         let lists = std::fs::read_dir(folder(&file)).into_iter().flatten();
-        for path in lists.flatten().map(|entry| entry.path()) {
-            if path.extension().is_none_or(|kind| kind != "bin") {
-                continue;
+        for entry in lists.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let number = name
+                .split_once('-')
+                .and_then(|(_, rest)| rest.strip_suffix(".bin")?.parse::<u64>().ok());
+            next = next.max(number.unwrap_or_default() + 1);
+            found.insert(name, entry.metadata().map_or(0, |data| data.len()));
+        }
+        // Lists from before the JSON file named them.
+        for name in found
+            .keys()
+            .filter(|name| name.len() == 36 && name.ends_with(".bin"))
+        {
+            let path = folder(&file).join(name);
+            let known = texts
+                .values()
+                .filter_map(named)
+                .any(|(used, _)| used == name);
+            let old = (!known).then(|| std::fs::read(&path).ok()).flatten();
+            if let Some((key, list)) = old.and_then(|bytes| decode(&bytes)) {
+                let value = serde_json::json!({ LIST: [name, list_bytes(&list)] });
+                texts.entry(key).or_insert(value);
             }
-            match std::fs::read(&path).ok().and_then(|bytes| decode(&bytes)) {
-                Some((key, list)) if list_file(&file, &key) == path => {
-                    values.insert(key, Saved::List(Arc::new(list)));
+        }
+        let mut values: BTreeMap<String, Saved> = BTreeMap::new();
+        for (key, value) in &texts {
+            let saved = match named(value) {
+                Some((name, bytes)) => {
+                    if !found.contains_key(name) {
+                        errors.push(format!("the saved list {key} is lost"));
+                        continue;
+                    }
+                    Saved::Stored(Arc::new(Stored {
+                        path: folder(&file).join(name),
+                        key: key.clone(),
+                        bytes,
+                    }))
                 }
-                _ => {
-                    let _ = std::fs::rename(&path, path.with_extension("broken"));
-                    errors.push(format!("the saved list {} is damaged", path.display()));
-                }
+                None => Saved::Json(Arc::new(value.clone())),
+            };
+            values.insert(key.clone(), saved);
+        }
+        // What a crash left behind, or nobody names any more.
+        let used: BTreeSet<&str> = texts
+            .values()
+            .filter_map(named)
+            .map(|(name, _)| name)
+            .collect();
+        for name in found.keys().filter(|name| !used.contains(name.as_str())) {
+            if name.ends_with(".tmp") || name.contains('-') {
+                let _ = std::fs::remove_file(folder(&file).join(name));
             }
         }
         let errors = Arc::new(Mutex::new(errors));
         let (orders, waiting) = std::sync::mpsc::channel();
         let told = errors.clone();
+        let written = Arc::new(Mutex::new(Vec::new()));
+        let done = written.clone();
         let thread = std::thread::Builder::new()
             .name("axiom-saves".into())
-            .spawn(move || work(&file, texts, &waiting, &told));
+            .spawn(move || {
+                let mut writer = Writer {
+                    file,
+                    texts,
+                    next,
+                    pending: BTreeMap::new(),
+                };
+                writer.work(&waiting, &told, &done);
+            });
         let files = Self {
             orders: Some(orders),
             thread: thread.ok(),
             errors,
+            written,
         };
         (files, values)
     }
@@ -253,6 +364,11 @@ impl SaveFiles {
         }
     }
 
+    /// Lists that got to the disk since the last call.
+    pub fn take_written(&self) -> Vec<Written> {
+        std::mem::take(&mut hold(&self.written))
+    }
+
     /// What went wrong since the last call.
     pub fn take_errors(&self) -> Vec<String> {
         std::mem::take(&mut hold(&self.errors))
@@ -271,61 +387,109 @@ impl Drop for SaveFiles {
     }
 }
 
-fn hold(errors: &Mutex<Vec<String>>) -> std::sync::MutexGuard<'_, Vec<String>> {
-    errors.lock().unwrap_or_else(PoisonError::into_inner)
+fn hold<T>(list: &Mutex<Vec<T>>) -> std::sync::MutexGuard<'_, Vec<T>> {
+    list.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-fn work(
-    file: &Path,
-    mut texts: BTreeMap<String, serde_json::Value>,
-    waiting: &Receiver<Order>,
-    errors: &Mutex<Vec<String>>,
-) {
-    while let Ok(first) = waiting.recv() {
-        // Of a value that changes all the time only the last is written.
-        let (mut changes, mut tell) = (BTreeMap::new(), Vec::new());
-        for order in std::iter::once(first).chain(waiting.try_iter()) {
-            match order {
-                Order::Write(list) => changes.extend(list),
-                Order::Tell(whom) => tell.push(whom),
+struct Writer {
+    file: PathBuf,
+    /// The JSON file as it is on the disk.
+    texts: BTreeMap<String, serde_json::Value>,
+    /// The number of the next file of a list.
+    next: u64,
+    /// Changes that are not on the disk yet.
+    pending: BTreeMap<String, Option<Saved>>,
+}
+
+impl Writer {
+    fn work(
+        &mut self,
+        waiting: &Receiver<Order>,
+        errors: &Mutex<Vec<String>>,
+        done: &Mutex<Vec<Written>>,
+    ) {
+        while let Ok(first) = waiting.recv() {
+            // Of a value that changes all the time only the last is written.
+            let mut tell = Vec::new();
+            for order in std::iter::once(first).chain(waiting.try_iter()) {
+                match order {
+                    Order::Write(list) => self.pending.extend(list),
+                    Order::Tell(whom) => tell.push(whom),
+                }
+            }
+            if !self.pending.is_empty() {
+                match self.commit() {
+                    Ok(written) => hold(done).extend(written),
+                    // The changes stay and are tried again with the next.
+                    Err(error) => hold(errors).push(error),
+                }
+            }
+            for whom in tell {
+                let _ = whom.send(());
             }
         }
-        let told = |what: &str, result: std::io::Result<()>| {
-            if let Err(error) = result {
-                hold(errors).push(format!("{what} could not be saved: {error}"));
-            }
-        };
-        // The new files come first, then the old ones go: a crash between
-        // leaves the one or the other of a value.
-        let (mut text, mut old) = (false, Vec::new());
-        for (key, value) in changes {
-            let list = list_file(file, &key);
-            text |= match value {
+    }
+
+    /// Put all pending changes on the disk, or none of them.
+    fn commit(&mut self) -> std::result::Result<Vec<Written>, String> {
+        let mut texts = self.texts.clone();
+        let (mut written, mut made) = (Vec::new(), Vec::new());
+        let mut result = Ok(());
+        for (key, value) in &self.pending {
+            match value {
+                None => drop(texts.remove(key)),
                 Some(Saved::Json(value)) => {
-                    old.push(list);
-                    texts.insert(key, Arc::unwrap_or_clone(value));
-                    true
+                    texts.insert(key.clone(), (**value).clone());
                 }
+                // It is there already.
+                Some(Saved::Stored(_)) => {}
                 Some(Saved::List(values)) => {
-                    told(&key, write(&list, &encode(&key, &values)));
-                    texts.remove(&key).is_some()
+                    let name = format!("{}-{}.bin", list_name(key), self.next);
+                    self.next += 1;
+                    let path = folder(&self.file).join(&name);
+                    if let Err(error) = write(&path, &encode(key, values)) {
+                        result = Err(format!("{key} could not be saved: {error}"));
+                        break;
+                    }
+                    made.push(path.clone());
+                    let bytes = list_bytes(values);
+                    texts.insert(key.clone(), serde_json::json!({ LIST: [name, bytes] }));
+                    let stored = Stored {
+                        path,
+                        key: key.clone(),
+                        bytes,
+                    };
+                    written.push((key.clone(), values.clone(), Arc::new(stored)));
                 }
-                None => {
-                    old.push(list);
-                    texts.remove(&key).is_some()
-                }
-            };
+            }
         }
-        if text {
-            let bytes = serde_json::to_vec_pretty(&texts).map_err(std::io::Error::from);
-            told("the values", bytes.and_then(|bytes| write(file, &bytes)));
+        // From here on the new ones count.
+        let result = result.and_then(|()| {
+            serde_json::to_vec_pretty(&texts)
+                .map_err(std::io::Error::from)
+                .and_then(|bytes| write(&self.file, &bytes))
+                .map_err(|error| format!("the values could not be saved: {error}"))
+        });
+        if let Err(error) = result {
+            for path in made {
+                let _ = std::fs::remove_file(path);
+            }
+            return Err(error);
         }
-        for list in old.iter().filter(|list| list.exists()) {
-            told("a deleted list", std::fs::remove_file(list));
+        let used: BTreeSet<&str> = texts
+            .values()
+            .filter_map(named)
+            .map(|(name, _)| name)
+            .collect();
+        for (name, _) in self.texts.values().filter_map(named) {
+            if !used.contains(name) {
+                let _ = std::fs::remove_file(folder(&self.file).join(name));
+            }
         }
-        for whom in tell {
-            let _ = whom.send(());
-        }
+        drop(used);
+        self.texts = texts;
+        self.pending.clear();
+        Ok(written)
     }
 }
 
@@ -349,6 +513,21 @@ mod tests {
         Some(Saved::List(Arc::new(values)))
     }
 
+    /// What a list says when it is read.
+    fn read(values: &BTreeMap<String, Saved>, key: &str) -> Option<Values> {
+        match values.get(key)? {
+            Saved::Stored(stored) => stored.read().ok(),
+            other => panic!("{other:?} is in memory"),
+        }
+    }
+
+    fn files(file: &Path) -> Vec<String> {
+        let found = std::fs::read_dir(folder(file)).unwrap().flatten();
+        found
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .collect()
+    }
+
     #[test]
     fn values_and_lists_come_back_changed_and_deleted_ones_too() {
         let file = place("back");
@@ -370,9 +549,10 @@ mod tests {
         drop(files);
         let (files, values) = SaveFiles::open(file.clone());
         assert_eq!(values.len(), 3);
-        assert_eq!(values.get("score").cloned(), list(Values::Bytes(vec![9])));
+        assert_eq!(read(&values, "score"), Some(Values::Bytes(vec![9])));
         assert_eq!(values.get("ids").cloned(), json(json!("none")));
-        assert_eq!(values.get("map").cloned(), list(floats));
+        assert_eq!(read(&values, "map"), Some(floats));
+        assert_eq!(self::files(&file).len(), 2, "old ones are gone");
         assert!(files.take_errors().is_empty());
         drop(files);
         std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
@@ -387,31 +567,108 @@ mod tests {
             ("b".into(), list(Values::Ints(vec![4]))),
             ("c".into(), json(json!(1))),
         ]);
-        files.flush();
         drop(files);
-        // One bit, the end missing, and a write that was cut off.
-        let a = list_file(&file, "a");
-        let mut bytes = std::fs::read(&a).unwrap();
+        let (files, values) = SaveFiles::open(file.clone());
+        let Some(Saved::Stored(a)) = values.get("a") else {
+            panic!("not stored");
+        };
+        let mut bytes = std::fs::read(&a.path).unwrap();
         bytes[30] ^= 1;
-        std::fs::write(&a, &bytes).unwrap();
-        std::fs::write(a.with_extension("tmp"), &bytes[..9]).unwrap();
-        std::fs::write(&file, "{\"c\": ").unwrap();
-        let (files, values) = SaveFiles::open(file.clone());
-        assert_eq!(values.keys().collect::<Vec<_>>(), ["b"]);
-        let told = files.take_errors().join(" ");
-        assert!(
-            told.contains("damaged") && told.contains("broken.json"),
-            "{told}"
-        );
-        assert!(file.with_extension("broken.json").exists());
-        files.store(vec![("a".into(), list(Values::Ints(vec![5])))]);
-        drop(files);
-        let (files, values) = SaveFiles::open(file.clone());
-        assert_eq!(values.get("a").cloned(), list(Values::Ints(vec![5])));
-        assert!(files.take_errors().is_empty());
+        std::fs::write(&a.path, &bytes).unwrap();
+        assert!(a.read().unwrap_err().0.contains("damaged"));
+        assert_eq!(read(&values, "b"), Some(Values::Ints(vec![4])));
+        std::fs::remove_file(&a.path).unwrap();
+        assert!(a.read().unwrap_err().0.contains("lost"));
         for cut in 0..bytes.len() {
             assert!(decode(&bytes[..cut]).is_none());
         }
+        drop(files);
+        let (files, values) = SaveFiles::open(file.clone());
+        assert_eq!(values.keys().collect::<Vec<_>>(), ["b", "c"]);
+        assert!(files.take_errors()[0].contains("a is lost"));
+        drop(files);
+        std::fs::write(&file, "{\"c\": ").unwrap();
+        let (files, _) = SaveFiles::open(file.clone());
+        assert!(files.take_errors()[0].contains("broken.json"));
+        assert!(file.with_extension("broken.json").exists());
+        drop(files);
+        std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+    }
+
+    /// Lists saved in one tick are found together, wherever a crash comes.
+    #[test]
+    fn what_was_saved_together_is_found_together() {
+        let file = place("together");
+        let both = |number: i32| {
+            vec![
+                ("a".into(), list(Values::Ints(vec![number; 3]))),
+                ("b".into(), list(Values::Ints(vec![number; 5]))),
+                ("n".into(), json(json!(number))),
+            ]
+        };
+        let (files, _) = SaveFiles::open(file.clone());
+        files.store(both(1));
+        files.flush();
+        let old = std::fs::read(&file).unwrap();
+        let first: Vec<_> = self::files(&file)
+            .into_iter()
+            .map(|name| {
+                (
+                    name.clone(),
+                    std::fs::read(folder(&file).join(&name)).unwrap(),
+                )
+            })
+            .collect();
+        files.store(both(2));
+        drop(files);
+        // The new lists are there and the JSON file is still the old one.
+        std::fs::write(&file, old).unwrap();
+        for (name, bytes) in first {
+            std::fs::write(folder(&file).join(name), bytes).unwrap();
+        }
+        std::fs::write(folder(&file).join("half.tmp"), "x").unwrap();
+        assert_eq!(self::files(&file).len(), 5);
+        let (files, values) = SaveFiles::open(file.clone());
+        assert_eq!(read(&values, "a"), Some(Values::Ints(vec![1; 3])));
+        assert_eq!(read(&values, "b"), Some(Values::Ints(vec![1; 5])));
+        assert_eq!(values.get("n").cloned(), json(json!(1)));
+        assert_eq!(self::files(&file).len(), 2, "the rest is swept up");
+        drop(files);
+        std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+    }
+
+    /// Lists take no memory once they are written, and those of the version
+    /// before are found.
+    #[test]
+    fn lists_are_let_go_when_they_are_written() {
+        let file = place("lazy");
+        let (files, _) = SaveFiles::open(file.clone());
+        let mut saves = Saves::default();
+        let big = list(Values::Floats(vec![1.5; 1000])).unwrap();
+        saves.set("big", big.clone()).unwrap();
+        files.store(saves.take_changes());
+        files.flush();
+        // Changed meanwhile: the new one is not lost.
+        let other = list(Values::Ints(vec![7])).unwrap();
+        let written = files.take_written();
+        assert_eq!(written.len(), 1);
+        let mut later = saves.clone();
+        later.set("big", other.clone()).unwrap();
+        later.settle(written.clone());
+        assert_eq!(later.values.get("big"), Some(&other));
+        saves.settle(written);
+        assert_eq!(
+            read(&saves.values, "big"),
+            Some(Values::Floats(vec![1.5; 1000]))
+        );
+        assert!(!saves.has_changed());
+        drop(files);
+        std::fs::remove_file(&file).unwrap();
+        std::fs::remove_dir_all(folder(&file)).unwrap();
+        let old = folder(&file).join(format!("{}.bin", list_name("map")));
+        write(&old, &encode("map", &Values::Bytes(vec![1, 2]))).unwrap();
+        let (files, values) = SaveFiles::open(file.clone());
+        assert_eq!(read(&values, "map"), Some(Values::Bytes(vec![1, 2])));
         drop(files);
         std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
     }
@@ -427,6 +684,12 @@ mod tests {
         files.flush();
         let told = files.take_errors();
         assert!(told[0].starts_with("map could not be saved"), "{told:?}");
+        // It is tried again with the next change.
+        std::fs::remove_file(folder(&file)).unwrap();
+        files.store(vec![("n".into(), json(json!(1)))]);
+        files.flush();
+        assert!(files.take_errors().is_empty());
+        assert_eq!(files.take_written().len(), 1);
         drop(files);
         std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
     }

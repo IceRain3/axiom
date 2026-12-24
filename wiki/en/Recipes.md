@@ -61,15 +61,22 @@ fn fields() { #{ speed: 5.0, mouse: 0.15 } }
 
 fn start(ctx) {
     ctx.cursor_locked = true;
+    ctx.cursor_visible = false;
     ctx.state.pitch = 0.0;
 }
 
-fn update(ctx) {
+// Looking around in every frame: the mouse answers at once.
+fn frame_update(ctx) {
     ctx.yaw -= ctx.mouse_dx * ctx.fields.mouse;
+    ctx.state.pitch = clamp(ctx.state.pitch - ctx.mouse_dy * ctx.fields.mouse, -80, 80);
+    let camera = ctx.child("Camera");
+    if camera != -1 { camera.local_rotation = vec3(ctx.state.pitch, 0, 0); }
+}
+
+// Walking in every tick, with the physics.
+fn update(ctx) {
     let camera = ctx.child("Camera");
     if camera != -1 {
-        ctx.state.pitch = clamp(ctx.state.pitch - ctx.mouse_dy * ctx.fields.mouse, -80, 80);
-        camera.local_rotation = vec3(ctx.state.pitch, 0, 0);
         // Forward is where the camera looks.
         let way = camera.right * ctx.input_x - camera.forward.flat * ctx.input_z;
         ctx.simple_move = way * ctx.fields.speed;
@@ -256,7 +263,7 @@ fn start(ctx) {
 fn on_click(ctx) { ctx.save("map", ctx.state.map); }
 ```
 
-Lists of `bytes`, `ints` and `floats` are saved whole, each to a binary file of its own in the folder `saves.lists`. The writing is done in the background. If the computer goes off in the middle, the file before stays. Give the list itself: inside a map or an ordinary list it cannot be saved.
+Lists of `bytes`, `ints` and `floats` are saved whole, each to a binary file of its own in the folder `saves.lists`. The writing is done in the background. Lists and numbers saved in one tick get to the disk together: if the computer goes off in the middle, all stays as it was. A list is read from the disk when it is asked for and takes no memory until then. Give the list itself: inside a map or an ordinary list it cannot be saved.
 
 ### The next level
 

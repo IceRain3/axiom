@@ -214,16 +214,18 @@ pub(crate) struct Hooks {
     pub fixed_update: bool,
     pub update: bool,
     pub late_update: bool,
+    pub frame_update: bool,
 }
 
 /// Lifecycle functions called with (ctx), in the order a tick runs them.
-pub const LIFECYCLE: [&str; 8] = [
+pub const LIFECYCLE: [&str; 9] = [
     "awake",
     "on_enable",
     "start",
     "fixed_update",
     "update",
     "late_update",
+    "frame_update",
     "on_disable",
     "on_destroy",
 ];
@@ -406,6 +408,7 @@ fn compile_with(engine: &Engine, source: &str, libraries: &[(String, String)]) -
         fixed_update: has("fixed_update", 1),
         update: has("update", 1),
         late_update: has("late_update", 1),
+        frame_update: has("frame_update", 1),
     };
     // Top-level statements never run (no side effects at load).
     ast.clear_statements();
@@ -926,6 +929,10 @@ impl Behaviors {
         lock(&self.cell).saves.values = values;
     }
 
+    pub(crate) fn settle_saves(&self, written: Vec<crate::saves::Written>) {
+        lock(&self.cell).saves.settle(written);
+    }
+
     pub(crate) fn save_changes(&self) -> Vec<crate::saves::Change> {
         lock(&self.cell).saves.take_changes()
     }
@@ -940,7 +947,7 @@ impl Behaviors {
         let values = host.saves.values.iter();
         let texts = values.filter_map(|(key, value)| match value {
             crate::saves::Saved::Json(value) => Some((key.clone(), (**value).clone())),
-            crate::saves::Saved::List(_) => None,
+            _ => None,
         });
         Some(texts.collect())
     }
@@ -1061,6 +1068,66 @@ impl Behaviors {
             host.owed.clear();
             host.failed = None;
         }
+        result.map_err(|error| Error(error_text(&error)))
+    }
+
+    /// Whether a script wants to be called in every frame.
+    pub(crate) fn has_frames(&self) -> bool {
+        self.instances
+            .iter()
+            .any(|script| script.hooks.frame_update && script.active)
+    }
+
+    /// Call `frame_update` of the running scripts, `dt` seconds after the
+    /// frame before. Presses, the wheel and the mouse are those since then.
+    pub(crate) fn frame(&mut self, stage: &mut Stage, dt: f32) -> Result<()> {
+        let tick = std::mem::replace(&mut stage.dt, dt);
+        stage.devices.swap_frame();
+        let cell = &self.cell;
+        {
+            let mut host = lock(cell);
+            // Edges of actions belong to ticks.
+            host.frame.pressed.clear();
+            host.frame.released.clear();
+            std::mem::swap(&mut host.stage, stage);
+            std::mem::swap(&mut host.scripts, &mut self.instances);
+        }
+        let run = || -> Outcome<()> {
+            let order = lock(cell).running_order();
+            for &index in order.iter() {
+                let wanted = {
+                    let host = lock(cell);
+                    let script = &host.scripts[index];
+                    script.hooks.frame_update
+                        && script.enabled
+                        && script.active
+                        && script.started
+                        && !script.destroyed
+                        && !script.faulted
+                        && host.stage.live(script.node).is_some()
+                };
+                if !wanted {
+                    continue;
+                }
+                let called = invoke(&self.engine, cell, index, "frame_update", Vec::new(), None);
+                if let Err(error) = called {
+                    fault(cell, index, error)?;
+                }
+            }
+            finish_destroyed(&self.engine, cell)
+        };
+        let result = run();
+        let mut host = lock(cell);
+        std::mem::swap(&mut host.stage, stage);
+        std::mem::swap(&mut host.scripts, &mut self.instances);
+        if result.is_err() {
+            host.depth = 0;
+            host.owed.clear();
+            host.failed = None;
+        }
+        drop(host);
+        stage.dt = tick;
+        stage.devices.swap_frame();
         result.map_err(|error| Error(error_text(&error)))
     }
 

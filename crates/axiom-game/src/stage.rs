@@ -212,9 +212,36 @@ pub(crate) struct Devices {
     /// A script asked for Escape: it does not close the game.
     pub escape_used: bool,
     pub keys_up: BTreeSet<String>,
+    /// The same since the last frame, for scripts that run in each.
+    pub frame: Edges,
+}
+
+/// What happened, not what is.
+#[derive(Default)]
+pub(crate) struct Edges {
+    motion: [f32; 2],
+    scroll: f32,
+    pressed: [bool; 3],
+    released: [bool; 3],
+    keys_down: BTreeSet<String>,
+    keys_up: BTreeSet<String>,
+    typed: String,
 }
 
 impl Devices {
+    /// Scripts read what happened since the last frame, or again since the
+    /// last tick.
+    pub fn swap_frame(&mut self) {
+        let frame = &mut self.frame;
+        std::mem::swap(&mut self.motion, &mut frame.motion);
+        std::mem::swap(&mut self.scroll, &mut frame.scroll);
+        std::mem::swap(&mut self.pressed, &mut frame.pressed);
+        std::mem::swap(&mut self.released, &mut frame.released);
+        std::mem::swap(&mut self.keys_down, &mut frame.keys_down);
+        std::mem::swap(&mut self.keys_up, &mut frame.keys_up);
+        std::mem::swap(&mut self.typed, &mut frame.typed);
+    }
+
     pub fn set_pointer(&mut self, pointer: PointerInput) {
         let finite = pointer
             .position
@@ -228,8 +255,12 @@ impl Devices {
         for button in 0..3 {
             let was = self.pointer.buttons[button];
             let down = pointer.buttons[button];
-            self.pressed[button] |= pointer.pressed[button] || (down && !was);
-            self.released[button] |= pointer.released[button] || (!down && was);
+            let pressed = pointer.pressed[button] || (down && !was);
+            let released = pointer.released[button] || (!down && was);
+            self.pressed[button] |= pressed;
+            self.released[button] |= released;
+            self.frame.pressed[button] |= pressed;
+            self.frame.released[button] |= released;
         }
         let moved = if pointer.motion != [0.0; 2] {
             pointer.motion
@@ -241,9 +272,12 @@ impl Devices {
         } else {
             [0.0; 2]
         };
-        self.motion[0] += moved[0];
-        self.motion[1] += moved[1];
+        for (at, moved) in moved.into_iter().enumerate() {
+            self.motion[at] += moved;
+            self.frame.motion[at] += moved;
+        }
         self.scroll += pointer.scroll;
+        self.frame.scroll += pointer.scroll;
         self.pointer = pointer;
     }
 
@@ -255,9 +289,11 @@ impl Devices {
         if down {
             if self.keys.len() < 128 && self.keys.insert(name.to_owned()) {
                 self.keys_down.insert(name.to_owned());
+                self.frame.keys_down.insert(name.to_owned());
             }
         } else if self.keys.remove(name) {
             self.keys_up.insert(name.to_owned());
+            self.frame.keys_up.insert(name.to_owned());
         }
     }
 
@@ -265,12 +301,14 @@ impl Devices {
         for letter in text.chars().filter(|letter| !letter.is_control()) {
             if self.typed.len() < 1024 {
                 self.typed.push(letter);
+                self.frame.typed.push(letter);
             }
         }
     }
 
     /// Release everything (the window lost the focus).
     pub fn clear_keys(&mut self) {
+        self.frame.keys_up.extend(self.keys.iter().cloned());
         self.keys_up.append(&mut self.keys);
     }
 
@@ -317,6 +355,7 @@ pub(crate) struct Prepared {
 #[derive(Default)]
 pub(crate) struct Stage {
     pub materials: Prepared,
+    pub smooth: crate::smooth::Smooth,
     pub world: World,
     pub objects: Vec<Object>,
     /// Object indices by node and by entity.
@@ -788,8 +827,10 @@ impl Stage {
         if parent.is_some_and(|parent| self.subtree(index).contains(&parent)) {
             return Err(Error("an object cannot be its own parent".into()));
         }
-        let world = self.world_of(index);
-        let parent_world = parent.map(|parent| self.world_of(parent));
+        let (world, parent_world) = self.in_tick(|stage| {
+            let above = parent.map(|parent| stage.world_of(parent));
+            (stage.world_of(index), above)
+        });
         self.attach(index, parent);
         let object = &mut self.objects[index];
         object.matrix = world;
@@ -974,6 +1015,7 @@ impl Stage {
     /// read them many times between two ticks. Everything that may move an
     /// object outside a tick holds again, which forgets the old ones.
     pub fn hold(&mut self, known: Option<Matrices>) {
+        self.forget_shown();
         self.held = Some(known.map_or_else(OnceLock::new, OnceLock::from));
     }
 
@@ -1010,6 +1052,9 @@ impl Stage {
 
     /// The current world matrix of one object.
     pub fn world_of(&self, index: usize) -> Mat4 {
+        if let Some(seen) = self.seen_world(index) {
+            return seen;
+        }
         if let Some(known) = self.held.as_ref().and_then(OnceLock::get) {
             return known[index];
         }
@@ -1119,6 +1164,9 @@ impl Stage {
     /// Put an object at a world matrix: its body follows (keeping its
     /// velocity) and its children come along.
     pub fn set_world(&mut self, index: usize, world: Mat4) -> Result<()> {
+        if self.seen_world(index).is_some() {
+            return self.place_seen(index, world);
+        }
         check_matrix(world)?;
         let parent = self.objects[index]
             .parent
@@ -1140,6 +1188,10 @@ impl Stage {
     /// Remember where the object is now, before another thing begins to
     /// place it: its parent instead of physics, or the other way round.
     pub fn settle(&mut self, index: usize) {
+        self.in_tick(|stage| stage.settle_now(index));
+    }
+
+    fn settle_now(&mut self, index: usize) {
         let world = self.world_of(index);
         let parent = self.objects[index]
             .parent

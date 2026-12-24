@@ -15,9 +15,11 @@ const TOOLS: &str = r#"(module
   (import "axiom_game" "mesh_set"
     (func $mesh (param i32 i32 i32 i32 i32 i32 i32 i32)))
   (import "axiom_game" "mesh_parts" (func $parts (param i32 i32 i32 i32 i32)))
+  (import "axiom_game" "mesh_fitted" (func $fitted (result i32)))
   (import "axiom_game" "memory_limit" (func $limit (result i64)))
   (import "axiom_game" "memory_used" (func $used (result i64)))
   (func (export "left") (result i64) (i64.sub (call $limit) (call $used)))
+  (func (export "fitted") (result i32) (call $fitted))
   (memory (export "memory") 2)
   (data (i32.const 8) "hello")
   ;; Two parts: a triangle of Red and none of the object's own.
@@ -537,7 +539,8 @@ fn compiled_modules_are_kept_for_the_next_start() {
             for entry in std::fs::read_dir(next).into_iter().flatten().flatten() {
                 if entry.path().is_dir() {
                     folders.push(entry.path());
-                } else {
+                } else if entry.path().extension().is_none() {
+                    // The others count how often one was used.
                     found += 1;
                 }
             }
@@ -551,4 +554,27 @@ fn compiled_modules_are_kept_for_the_next_start() {
     assert_eq!(files(), kept, "found, not made again");
     let _ = std::fs::remove_dir_all(folder);
     assert!(crate::modules::cache(std::path::Path::new("not/from/the/root")).is_none());
+}
+
+/// A module is told that a mesh found no room; one that does not ask goes on
+/// as it did.
+#[test]
+fn a_module_knows_whether_its_mesh_fitted() {
+    let mut game = tools(
+        r#"fn start(ctx) {
+            let m = tools(ctx);
+            let mesh = ctx.create_mesh(#{});
+            m.run("triangle", [mesh]);
+            ctx.state.first = m.run("fitted");
+            ctx.state.rest = bytes(ctx.memory_limit - ctx.memory_used - 10);
+            let other = ctx.create_mesh(#{});
+            m.run("triangle", [other]);
+            ctx.state.second = m.run("fitted");
+            ctx.state.corners = `${mesh.vertex_count} ${other.vertex_count}`;
+        }"#,
+    );
+    game.set_script_memory_limit(1024 * 1024);
+    steps(&mut game, 1);
+    let told = ["first", "second", "corners"].map(|key| text(&game, 1, key));
+    assert_eq!(told, ["1", "0", "3 0"]);
 }

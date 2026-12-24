@@ -142,6 +142,8 @@ struct Guest {
     memory: Memory,
     /// The parts of the mesh that is set next, by its handle.
     parts: Option<(i32, Vec<MeshPart>)>,
+    /// Whether there was room for the last mesh.
+    fitted: bool,
     /// The game, only during a call of a script.
     scene: Option<Cell>,
     limits: Limits,
@@ -548,9 +550,14 @@ fn link(linker: &mut Linker<Guest>) -> Called<()> {
                 parts,
             };
             let set = MeshData::new(&source).and_then(|data| mesh.set_or_keep(data));
+            caller.data_mut().fitted = !matches!(set, Ok(false));
             told(set.map(|_| ()))
         },
     )?;
+    // `mesh_set` answers nothing: modules built before rely on that.
+    linker.func_wrap(SPACE, "mesh_fitted", |caller: Caller<'_, Guest>| {
+        i32::from(caller.data().fitted)
+    })?;
     linker.func_wrap(
         SPACE,
         "log",
@@ -902,6 +909,7 @@ impl GameModule {
             written: Vec::new(),
             memory: self.memory.clone(),
             parts: None,
+            fitted: true,
             scene: None,
             limits: Limits {
                 all: StoreLimitsBuilder::new()

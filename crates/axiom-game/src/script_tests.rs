@@ -2060,6 +2060,10 @@ fn lists_are_saved_whole_and_come_back_as_they_were() {
         files.store(game.take_save_changes());
         eprintln!("handed over in {:?}", started.elapsed());
         assert!(game.take_save_changes().is_empty(), "told once");
+        files.flush();
+        let written = files.take_written();
+        assert_eq!(written.len(), 3);
+        game.settle_saves(written);
         game
     };
     let first = run();

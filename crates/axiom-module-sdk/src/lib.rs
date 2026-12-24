@@ -48,6 +48,7 @@ mod host {
             index_count: i32,
         );
         pub fn mesh_parts(mesh: i32, parts: *const i32, count: i32, names: *const u8, size: i32);
+        pub fn mesh_fitted() -> i32;
         pub fn memory_used() -> i64;
         pub fn memory_limit() -> i64;
         pub fn log(text: *const u8, len: i32);
@@ -99,6 +100,7 @@ mod host {
         list_resize(i32, i32);
         mesh_set(i32, *const f32, i32, *const f32, *const f32, *const u8, *const i32, i32);
         mesh_parts(i32, *const i32, i32, *const u8, i32);
+        mesh_fitted() -> i32;
         memory_used() -> i64;
         memory_limit() -> i64;
         log(*const u8, i32);
@@ -312,7 +314,9 @@ fn or_none<T>(list: &[T], vertices: usize, name: &str) -> *const T {
 
 impl Mesh {
     /// Replace all of the mesh.
-    pub fn set(self, data: &MeshData) {
+    /// False when the memory of the game has no room for it: the mesh is as
+    /// it was, and the console tells.
+    pub fn set(self, data: &MeshData) -> bool {
         let count = data.vertices.len();
         if !data.parts.is_empty() {
             let (mut numbers, mut names) = (Vec::new(), String::new());
@@ -351,6 +355,8 @@ impl Mesh {
                 data.indices.len() as i32,
             )
         }
+        // SAFETY: a number and nothing else.
+        unsafe { host::mesh_fitted() != 0 }
     }
 }
 

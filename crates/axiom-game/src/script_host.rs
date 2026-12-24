@@ -181,6 +181,7 @@ pub const OBJECT_KEYS: &[&str] = &[
     "name",
     "tag",
     "active",
+    "smooth",
     "in_game",
     "parent",
     "root",
@@ -597,6 +598,7 @@ impl Host {
             "name" => Dynamic::from(ImmutableString::from(object.name.as_str())),
             "tag" => Dynamic::from(ImmutableString::from(object.tag.as_str())),
             "active" => Dynamic::from(object.active),
+            "smooth" => Dynamic::from(!stage.smooth.rough.contains(&node)),
             "in_game" => Dynamic::from(stage.alive(index)),
             "parent" => id(object.parent.map(|parent| stage.objects[parent].node)),
             "root" => {
@@ -887,6 +889,13 @@ impl Host {
                     object.name = text;
                 } else {
                     object.tag = text;
+                }
+            }
+            "smooth" => {
+                if want_flag(key, value)? {
+                    self.stage.smooth.rough.remove(&node);
+                } else {
+                    self.stage.smooth.rough.insert(node);
                 }
             }
             "active" => {
@@ -1931,15 +1940,23 @@ impl Host {
         told(self.saves.set(key, Saved::Json(Arc::new(json))))
     }
 
-    pub fn load(&self, key: &str, default: Dynamic) -> Outcome<Dynamic> {
-        match self.saves.values.get(key) {
-            Some(Saved::Json(value)) => Ok(from_json(value)),
-            Some(Saved::List(values)) => {
-                let list = crate::buffers::Buffer::new(&self.memory, (**values).clone());
-                told(list.map(Dynamic::from))
-            }
-            None => Ok(default),
-        }
+    pub fn load(&mut self, key: &str, default: Dynamic) -> Outcome<Dynamic> {
+        let list = match self.saves.values.get(key) {
+            Some(Saved::Json(value)) => return Ok(from_json(value)),
+            Some(Saved::List(values)) => (**values).clone(),
+            Some(Saved::Stored(stored)) => match stored.read() {
+                Ok(values) => values,
+                Err(error) => {
+                    // The game goes on as if nothing had been saved.
+                    self.log
+                        .push_as(crate::behaviors::LogKind::Error, None, &error.to_string());
+                    return Ok(default);
+                }
+            },
+            None => return Ok(default),
+        };
+        let list = crate::buffers::Buffer::new(&self.memory, list);
+        told(list.map(Dynamic::from))
     }
 
     /// The first live object with a name or tag, and all of them.

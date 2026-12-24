@@ -602,6 +602,7 @@ impl DesktopGame {
         // A mistake in one script does not end a person's game.
         runtime.set_script_errors_stop(false);
         runtime.set_real_time(true);
+        runtime.set_smooth(true);
         let result = Self::prepare(root, runtime.game(), &settings);
         let mut particles = crate::particles::SceneParticles::default();
         let mut effects = crate::effects::SceneEffects::default();
@@ -1271,6 +1272,7 @@ impl DesktopGame {
         }
         if let Some(files) = &self.save_files {
             files.store(self.runtime.game().take_save_changes());
+            self.runtime.game().settle_saves(files.take_written());
             for error in files.take_errors() {
                 eprintln!("{error}");
             }
@@ -1901,7 +1903,7 @@ impl DesktopGame {
         self.effects.follow_epoch(game.reset_epoch());
         self.effects.follow_objects(|id| game.incarnation(id));
         self.effects.set_image_sizes(self.effect_textures.sizes());
-        renderer.set_time(game.time() as f32);
+        renderer.set_time(game.shown_time() as f32);
         let hidden = game.hidden_nodes();
         self.particles.set_hidden(hidden.clone());
         self.effects.set_hidden(hidden);

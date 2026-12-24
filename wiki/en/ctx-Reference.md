@@ -20,6 +20,7 @@ Properties and functions of the **«Any object»** sections belong both to `ctx`
 | --- | --- |
 | `translate(v)`, `translate_local(v)` | move along the world's axes; along its own |
 | `rotate(angles)`, `rotate_around(point, axis, degrees)` | turn |
+| `teleport(point)` | be somewhere else at once, without the way being smoothed |
 | `look_at(who or point)` | turn toward |
 | `distance_to(who or point)`, `direction_to(…)` | distance and direction |
 | `to_world(point)`, `to_local(point)`, `direction_to_world(v)`, `direction_to_local(v)` | change of coordinates |
@@ -30,6 +31,7 @@ Properties and functions of the **«Any object»** sections belong both to `ctx`
 | --- | --- | --- |
 | `ctx.id` | R | the id |
 | `ctx.name`, `ctx.tag` | RW | name and tag |
+| `ctx.smooth` | RW | whether the object is shown on its way between ticks; `true` at first |
 | `ctx.active` | RW | whether its own switch is on |
 | `ctx.in_game` | R | whether it is in the game now: it and all its parents are on |
 | `ctx.parent` | RW | the parent's id or `-1` |

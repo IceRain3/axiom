@@ -1168,6 +1168,7 @@ impl Viewport {
         settings.apply(&mut runtime, false);
         runtime.set_script_errors_stop(false);
         runtime.set_real_time(true);
+        runtime.set_smooth(true);
         let camera = project.game_camera()?;
         let camera_node = project
             .cameras
@@ -1309,6 +1310,7 @@ impl Viewport {
         let game = preview.runtime.game();
         if let Some(files) = &self.save_files {
             files.store(game.take_save_changes());
+            game.settle_saves(files.take_written());
             for error in files.take_errors() {
                 let text = format!("Сохранение не записано: {error}");
                 session.log(LogLevel::Warning, "play", text, None, None);
@@ -1606,7 +1608,7 @@ impl Viewport {
                 self.live_lighting = Some(lit);
             }
         }
-        self.renderer.set_time(game.time() as f32);
+        self.renderer.set_time(game.shown_time() as f32);
         let hidden = game.hidden_nodes();
         self.particles.set_hidden(hidden.clone());
         self.effects.set_hidden(hidden);

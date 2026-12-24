@@ -58,6 +58,24 @@ Every function is optional. One tick of the game is 1/60 of a second, and in it,
 
 Physics comes next. When an object goes away, `on_destroy(ctx)` is called.
 
+### In every frame
+
+There may be more frames than ticks: a 144 Hz monitor shows two or three between two ticks. The engine shows objects on their way from the last tick to the new one by itself, so movement is even, though the picture is up to one tick behind the simulation.
+
+`frame_update(ctx)` is called once in every frame, after its ticks. It is for the camera and the mouse:
+
+```rust
+fn frame_update(ctx) {
+    ctx.yaw -= ctx.mouse_dx * 0.15;
+}
+```
+
+- `ctx.dt` is the time since the last frame here, and `ctx.mouse_dx`, `ctx.scroll` and `ctx.key_down` tell what happened since then. Read the mouse either in `frame_update` or in `update`: both see the same movement.
+- Objects are where they are seen here. A camera that puts itself beside the player does not tremble.
+- Leave walking, forces and the rules of the game in `update`: it runs exactly 60 times a second on every computer.
+
+Jump to another place with `ctx.teleport(point)`: the object is there at once and does not travel the way. The engine knows long jumps by itself. `ctx.smooth = false` switches the smoothing off for an object.
+
 Each step runs for **all** scripts before the next one begins. So `start` can look for objects another `awake` prepared, and in `late_update` everything is already in place.
 
 Here `fixed_update` and `update` run at the same rate, unlike Unity.

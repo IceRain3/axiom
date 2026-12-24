@@ -307,6 +307,15 @@ fn object_methods<T: Target>(engine: &mut Engine, cell: &Cell) {
         host.set_position(at, center + by * (from - center))?;
         host.set_rotation(at, turn)
     });
+    method!(engine, cell, T, "teleport", |host,
+                                          at,
+                                          target: Dynamic|
+     -> Outcome<()> {
+        let point = host.point("teleport", &target)?;
+        host.set_position(at, point)?;
+        host.stage.smooth.teleported.insert(at);
+        Ok(())
+    });
     method!(engine, cell, T, "look_at", |host,
                                          at,
                                          target: Dynamic|
@@ -1373,7 +1382,9 @@ fn hosting(engine: &mut Engine, cell: &Cell) {
         move |_: &mut Ctx, path: ImmutableString| -> Outcome<bool> {
             let path = Dynamic::from(path);
             match crate::script_host::file("prepare_material", &path)? {
-                Some(path) if !path.is_empty() => crate::script_host::told(lock(&shared).stage.prepare_material(&path)),
+                Some(path) if !path.is_empty() => {
+                    crate::script_host::told(lock(&shared).stage.prepare_material(&path))
+                }
                 _ => fail("prepare_material expects a material, like \"Materials/Water.amat\""),
             }
         },

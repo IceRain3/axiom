@@ -443,14 +443,29 @@ impl GameRuntime {
 
     pub fn advance(&mut self, elapsed_seconds: f64) -> Result<FrameReport> {
         self.change(|game| game.count_frame(elapsed_seconds, true));
-        self.app.advance(elapsed_seconds)
+        self.go(elapsed_seconds)
+    }
+
+    fn go(&mut self, elapsed_seconds: f64) -> Result<FrameReport> {
+        let report = self.app.advance(elapsed_seconds)?;
+        if !report.paused {
+            if let Some(game) = self.app.engine_mut().services_mut().get_mut::<Game>() {
+                game.frame(report.alpha as f32, report.delta_seconds as f32)?;
+            }
+        }
+        Ok(report)
+    }
+
+    /// See [`Game::set_smooth`].
+    pub fn set_smooth(&mut self, on: bool) {
+        self.change(|game| game.set_smooth(on));
     }
 
     /// [`Self::advance`] by a host that draws nothing this time: `ctx.fps`
     /// counts what is seen.
     pub fn advance_unseen(&mut self, elapsed_seconds: f64) -> Result<FrameReport> {
         self.change(|game| game.count_frame(elapsed_seconds, false));
-        self.app.advance(elapsed_seconds)
+        self.go(elapsed_seconds)
     }
 
     /// Ticks since the start.

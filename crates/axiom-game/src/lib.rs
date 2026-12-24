@@ -48,6 +48,7 @@ mod script_ui;
 mod session;
 #[cfg(feature = "render")]
 pub mod skinning;
+mod smooth;
 mod stage;
 #[cfg(feature = "render")]
 pub mod text_mesh;
@@ -1508,6 +1509,14 @@ impl Game {
         }
     }
 
+    /// Lists that [`saves::SaveFiles`] has written: the game lets go of
+    /// them and reads them when a script asks.
+    pub fn settle_saves(&self, written: Vec<saves::Written>) {
+        if let Some(behaviors) = self.behaviors.as_ref().filter(|_| !written.is_empty()) {
+            behaviors.settle_saves(written);
+        }
+    }
+
     /// The saved values scripts changed since the last call, for
     /// [`saves::SaveFiles::store`].
     pub fn take_save_changes(&self) -> Vec<saves::Change> {
@@ -1803,6 +1812,7 @@ impl Game {
             self.tick(direction, input, dt)?;
             self.stage.devices.consume();
         }
+        self.stage.remember();
         Ok(())
     }
 
@@ -2647,16 +2657,63 @@ impl Game {
     /// World matrices of the listed authored nodes, computed once (unknown
     /// nodes and objects out of the game are left out).
     pub fn node_worlds(&self, nodes: impl IntoIterator<Item = u32>) -> Vec<(u32, Mat4)> {
-        let worlds = self.stage.matrices();
+        let worlds = self.stage.shown();
         nodes
             .into_iter()
             .filter_map(|node| Some((node, *worlds.get(self.stage.live(node)?)?)))
             .collect()
     }
 
+    /// Whether frames show objects on their way between two ticks
+    /// ([`Self::frame`]). Off at first, as checks want it.
+    pub fn set_smooth(&mut self, on: bool) {
+        self.stage.smooth.on = on;
+        self.stage.forget_shown();
+        self.stage.remember();
+        // Nothing is on its way yet.
+        self.stage.remember();
+    }
+
+    /// A frame comes, `share` of a tick after the last one and `dt` seconds
+    /// after the frame before: run `frame_update` of the scripts and work
+    /// out where everything is seen.
+    pub fn frame(&mut self, share: f32, dt: f32) -> Result<()> {
+        self.stage.begin_frame(share);
+        let mut result = Ok(());
+        let dt = dt * self.stage.time_scale;
+        let (mut ran, over) = (false, self.won());
+        if let (Some(behaviors), true) = (&mut self.behaviors, dt > 0.0 && !over) {
+            if behaviors.has_frames() {
+                ran = true;
+                // Without smoothing the matrices of the tick are held.
+                self.stage.held = None;
+                result = behaviors.frame(&mut self.stage, dt);
+            }
+        }
+        self.stage.devices.frame = Default::default();
+        let moved = self.stage.end_frame();
+        if ran || moved {
+            // What is shown was worked out with the changes.
+            let shown = self.stage.smooth_shown();
+            self.stage.hold(None);
+            self.stage.set_smooth_shown(shown);
+        }
+        result
+    }
+
+    /// Seconds of the game as the last frame shows it, for shaders.
+    pub fn shown_time(&self) -> f64 {
+        if !self.stage.smooth.on {
+            return self.stage.time;
+        }
+        let behind =
+            f64::from(1.0 - self.stage.smooth.share) * FIXED_DT * f64::from(self.stage.time_scale);
+        (self.stage.time - behind).max(0.0)
+    }
+
     /// The current world matrix of an object in the game.
     pub fn node_world(&self, node: u32) -> Option<Mat4> {
-        Some(self.stage.world_of(self.stage.live(node)?))
+        self.stage.shown().get(self.stage.live(node)?).copied()
     }
 
     /// Put `camera` where camera object `node` is now: it follows its
@@ -2713,7 +2770,8 @@ impl Game {
             .components()
             .column::<Body3d>(BODY_COMPONENT)
             .expect("initialized physics");
-        let worlds = self.stage.matrices();
+        let worlds = self.stage.shown();
+        let ticked = self.stage.matrices();
         let hidden = self.timeline_hidden();
         let authored = self
             .stage
@@ -2750,11 +2808,15 @@ impl Game {
                             && model.is_none()
                             && matches!(body.shape, ColliderShape::Box | ColliderShape::Sphere) =>
                     {
-                        Mat4::from_scale_rotation_translation(
+                        let boxed = Mat4::from_scale_rotation_translation(
                             Vec3::from_array(body.half_extents) * 2.0,
                             body.orientation(),
                             Vec3::from_array(body.position),
-                        )
+                        );
+                        match ticked[index] == matrix {
+                            true => boxed,
+                            false => matrix * ticked[index].inverse() * boxed,
+                        }
                     }
                     _ => matrix,
                 };
