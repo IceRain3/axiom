@@ -1,4 +1,5 @@
 //! Meshes and lists of numbers in scripts of a running game.
+use crate::behaviors::LogKind;
 use crate::script_tests::{at, body, game, lines, script, state, steps, text};
 use crate::*;
 use axiom_physics::queries::{raycast, Ray};
@@ -254,4 +255,59 @@ fn memory_of_meshes_and_lists_goes_back() {
     assert_eq!(used(&game), one);
     game.reset().unwrap();
     assert_eq!(used(&game), 0);
+}
+
+/// What finds no room is left out and told; the script goes on.
+#[test]
+fn a_mesh_without_room_ends_no_script() {
+    let mut game = game(
+        &[(1, "A", None, [0.0; 3])],
+        vec![],
+        &[script(
+            1,
+            "A",
+            r#"fn start(ctx) { ctx.state.log = ""; ctx.state.ticks = 0; ctx.state.kept = []; }
+        fn grid(count) {
+            let v = floats(count * 3);
+            v[3] = 1.0;
+            v[7] = 1.0;
+            #{ vertices: v, indices: ints([0, 1, 2]) }
+        }
+        fn update(ctx) {
+            ctx.state.ticks += 1;
+            if ctx.state.ticks == 1 {
+                let small = ctx.create_mesh(grid(10));
+                let big = ctx.create_mesh(grid(26000));
+                let grown = small.set(grid(26000));
+                ctx.state.log = `${small.vertex_count} ${big.vertex_count} ${grown}`;
+                ctx.state.log += ` ${small.set(grid(20))} ${small.vertex_count}`;
+                ctx.state.log += ` ${ctx.memory_limit} ${ctx.memory_used > 0}`;
+                try { floats(10000000); } catch (error) { ctx.state.log += " caught"; }
+            }
+            if ctx.state.ticks == 2 { ctx.state.kept.push(bytes(850000)); }
+        }"#,
+        )],
+    );
+    game.set_script_errors_stop(false);
+    game.set_script_memory_limit(1024 * 1024);
+    steps(&mut game, 5);
+    let logs = game.drain_script_logs();
+    assert_eq!(
+        text(&game, 1, "log"),
+        "10 0 false true 20 1048576 true caught",
+        "{logs:?}"
+    );
+    assert_eq!(text(&game, 1, "ticks"), "5");
+    let of = |kind| logs.iter().filter(move |line| line.kind == kind);
+    let errors: Vec<_> = of(LogKind::Error).collect();
+    assert!(errors[0]
+        .text
+        .contains("a mesh of 26000 vertices is left out"));
+    assert!(errors[0].text.contains("1 MiB"), "{}", errors[0].text);
+    assert_eq!(
+        of(LogKind::Warning).count(),
+        1,
+        "told once, before it is full"
+    );
+    assert_eq!(of(LogKind::Fault).count(), 0);
 }

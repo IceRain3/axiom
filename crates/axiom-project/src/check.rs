@@ -73,7 +73,7 @@ impl SceneCheck {
             add(&mut self.errors, None, None, error.to_string());
         }
         let mut runtime = playable.project.start_project_game(root, &input)?;
-        settings.allow_network(&mut runtime, true);
+        settings.apply(&mut runtime, true);
         // Every script with a mistake is told, not only the first.
         runtime.set_script_errors_stop(false);
         // Ticks go faster than the clock: work in the background would come

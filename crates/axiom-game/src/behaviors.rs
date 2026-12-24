@@ -658,7 +658,7 @@ const PHASES: [Phase; 9] = [
 #[derive(Clone, Default)]
 pub struct ScriptMemory {
     globals: Map,
-    saves: BTreeMap<String, serde_json::Value>,
+    saves: crate::saves::Saves,
     net: crate::script_net::Net,
 }
 
@@ -872,6 +872,10 @@ impl Behaviors {
         }
     }
 
+    pub(crate) fn set_memory_limit(&self, bytes: usize) {
+        lock(&self.cell).memory.set_limit(bytes);
+    }
+
     /// Bytes the lists and meshes of the scripts take.
     pub(crate) fn used_memory(&self) -> usize {
         lock(&self.cell).memory.used()
@@ -910,13 +914,35 @@ impl Behaviors {
     }
 
     pub(crate) fn set_saves(&self, saves: BTreeMap<String, serde_json::Value>) {
-        lock(&self.cell).saves = saves;
+        let saves = saves.into_iter();
+        self.set_saved(
+            saves
+                .map(|(key, value)| (key, crate::saves::Saved::Json(Arc::new(value))))
+                .collect(),
+        );
+    }
+
+    pub(crate) fn set_saved(&self, values: BTreeMap<String, crate::saves::Saved>) {
+        lock(&self.cell).saves.values = values;
+    }
+
+    pub(crate) fn save_changes(&self) -> Vec<crate::saves::Change> {
+        lock(&self.cell).saves.take_changes()
     }
 
     /// The saved values when they changed since the last call.
     pub(crate) fn changed_saves(&self) -> Option<BTreeMap<String, serde_json::Value>> {
         let mut host = lock(&self.cell);
-        std::mem::take(&mut host.saves_changed).then(|| host.saves.clone())
+        if !host.saves.has_changed() {
+            return None;
+        }
+        host.saves.take_changes();
+        let values = host.saves.values.iter();
+        let texts = values.filter_map(|(key, value)| match value {
+            crate::saves::Saved::Json(value) => Some((key.clone(), (**value).clone())),
+            crate::saves::Saved::List(_) => None,
+        });
+        Some(texts.collect())
     }
 
     pub(crate) fn status(&self) -> Option<String> {
@@ -938,7 +964,6 @@ impl Behaviors {
             log: host.log.clone(),
             random: host.random,
             saves: std::mem::take(&mut host.saves),
-            saves_changed: host.saves_changed,
             // Off the network; whether it is allowed stays.
             net: crate::script_net::Net::fresh(&host.net),
             forgiving: host.forgiving,
@@ -1018,6 +1043,17 @@ impl Behaviors {
             .and_then(|()| run_phases(&self.engine, &self.cell, calls, running));
         let mut host = lock(&self.cell);
         host.net_flush();
+        if let Some(text) = host.memory.warning() {
+            host.log.push_as(LogKind::Warning, None, &text);
+        }
+        for text in host.memory.take_refused() {
+            // Told once a second, however often a script tries.
+            let now = host.stage.frame;
+            if host.refused_at.is_none_or(|at| now < at || now >= at + 60) {
+                host.refused_at = Some(now);
+                host.log.push_as(LogKind::Error, None, &text);
+            }
+        }
         std::mem::swap(&mut host.stage, stage);
         std::mem::swap(&mut host.scripts, &mut self.instances);
         if result.is_err() {

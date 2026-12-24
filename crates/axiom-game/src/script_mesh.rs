@@ -344,11 +344,11 @@ pub(crate) fn register(engine: &mut Engine, cell: &Cell) {
         move |_: &mut Ctx, map: Map| -> Outcome<MeshRef> {
             let data = data(&map)?;
             let memory = lock(&shared).memory.clone();
-            told(MeshRef::new(&memory, data))
+            told(MeshRef::new_or_empty(&memory, data))
         },
     );
-    engine.register_fn("set", |mesh: &mut MeshRef, map: Map| -> Outcome<()> {
-        told(mesh.set(data(&map)?))
+    engine.register_fn("set", |mesh: &mut MeshRef, map: Map| -> Outcome<bool> {
+        told(mesh.set_or_keep(data(&map)?))
     });
     engine.register_fn(
         "update",

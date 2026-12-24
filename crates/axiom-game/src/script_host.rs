@@ -8,6 +8,7 @@ use crate::behaviors::{
 };
 use crate::dynamic_mesh::MeshRef;
 use crate::physics_runtime::PhysicsRequest;
+use crate::saves::Saved;
 use crate::script_fields::json_to_dynamic;
 use crate::script_math::{
     color, fail, from_degrees, look_rotation, number, rotation, to_degrees, vector, Color, Outcome,
@@ -102,8 +103,7 @@ pub(crate) struct Host {
     pub select_request: Option<Option<u32>>,
     pub join_requests: Vec<usize>,
     pub random: Random,
-    pub saves: BTreeMap<String, serde_json::Value>,
-    pub saves_changed: bool,
+    pub saves: crate::saves::Saves,
     pub net: crate::script_net::Net,
     pub requests: Vec<HostRequest>,
     /// Script calls inside script calls now.
@@ -115,6 +115,8 @@ pub(crate) struct Host {
     pub log: LogSink,
     /// What the lists and meshes of scripts take.
     pub memory: crate::buffers::Memory,
+    /// The tick it was told that a mesh found no room.
+    pub refused_at: Option<u64>,
     /// The game's modules by the path scripts name, and what runs in the
     /// background.
     #[cfg(feature = "modules")]
@@ -328,6 +330,8 @@ pub const CTX_KEYS: &[&str] = &[
     "unix_time",
     "net",
     "typed",
+    "memory_used",
+    "memory_limit",
 ];
 
 fn array(values: &[f32]) -> Dynamic {
@@ -1699,6 +1703,8 @@ impl Host {
             "frame" => Dynamic::from(stage.frame as INT),
             "time_scale" => Dynamic::from(stage.time_scale),
             "net" => self.net_state(),
+            "memory_used" => Dynamic::from(self.memory.used() as INT),
+            "memory_limit" => Dynamic::from(self.memory.limit() as INT),
             "typed" => Dynamic::from(ImmutableString::from(devices.typed.as_str())),
             _ if crate::app::APP_KEYS.contains(&key) => {
                 stage.app.get(key, stage.frame as f64 * crate::FIXED_DT)
@@ -1904,27 +1910,36 @@ impl Host {
         if key.is_empty() || key.len() > 128 {
             return fail("a save name has 1…128 characters");
         }
+        if self.saves.values.len() >= MAX_SAVES && !self.saves.values.contains_key(key) {
+            return fail(format!("at most {MAX_SAVES} values are saved"));
+        }
+        if let Some(list) = value.read_lock::<crate::buffers::Buffer>() {
+            let values = Arc::new(list.read().clone());
+            return told(self.saves.set(key, Saved::List(values)));
+        }
         let json = want(
             "a saved value",
-            "a number, true/false, text, vec3, color or a list or map of them",
+            "a number, true/false, text, vec3, color, a list or map of them, or bytes, ints or floats by themselves",
             value,
             to_json(value, 0),
         )?;
         if json.to_string().len() > MAX_SAVE_BYTES {
-            return fail(format!("save {key}: more than {MAX_SAVE_BYTES} bytes"));
+            return fail(format!(
+                "save {key}: more than {MAX_SAVE_BYTES} bytes; save big lists as bytes, ints or floats, each by a name of its own"
+            ));
         }
-        if self.saves.len() >= MAX_SAVES && !self.saves.contains_key(key) {
-            return fail(format!("at most {MAX_SAVES} values are saved"));
-        }
-        if self.saves.get(key) != Some(&json) {
-            self.saves.insert(key.to_owned(), json);
-            self.saves_changed = true;
-        }
-        Ok(())
+        told(self.saves.set(key, Saved::Json(Arc::new(json))))
     }
 
-    pub fn load(&self, key: &str, default: Dynamic) -> Dynamic {
-        self.saves.get(key).map_or(default, from_json)
+    pub fn load(&self, key: &str, default: Dynamic) -> Outcome<Dynamic> {
+        match self.saves.values.get(key) {
+            Some(Saved::Json(value)) => Ok(from_json(value)),
+            Some(Saved::List(values)) => {
+                let list = crate::buffers::Buffer::new(&self.memory, (**values).clone());
+                told(list.map(Dynamic::from))
+            }
+            None => Ok(default),
+        }
     }
 
     /// The first live object with a name or tag, and all of them.

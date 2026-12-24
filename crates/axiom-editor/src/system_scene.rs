@@ -258,7 +258,7 @@ impl Orbit {
 
 /// Whether the key or mouse button named in project input settings is
 /// held; mouse buttons count only over the Game view.
-fn key_held(input: &egui::InputState, name: &str, over: bool) -> bool {
+fn key_held(input: &egui::InputState, keys: &GameKeys, name: &str, over: bool) -> bool {
     use egui::PointerButton;
     match name {
         "Shift" => input.modifiers.shift,
@@ -267,8 +267,81 @@ fn key_held(input: &egui::InputState, name: &str, over: bool) -> bool {
         "MouseLeft" => over && input.pointer.button_down(PointerButton::Primary),
         "MouseRight" => over && input.pointer.button_down(PointerButton::Secondary),
         "MouseMiddle" => over && input.pointer.button_down(PointerButton::Middle),
-        _ => egui_key(name).is_some_and(|key| input.key_down(key)),
+        _ => egui_key(name).is_some_and(|key| keys.held.contains(&key)),
     }
+}
+
+/// The keys held for the game, by their place on the keyboard as in a built
+/// game: Shift and the layout change what a key types, not which one it is.
+#[derive(Default)]
+struct GameKeys {
+    held: std::collections::BTreeSet<egui::Key>,
+}
+
+impl GameKeys {
+    /// What was pressed and released since the frame before, once each.
+    fn follow(&mut self, input: &egui::InputState) -> Vec<(egui::Key, bool)> {
+        let mut changed = Vec::new();
+        for event in &input.events {
+            let egui::Event::Key {
+                key,
+                physical_key,
+                pressed,
+                ..
+            } = event
+            else {
+                continue;
+            };
+            let key = physical_key.unwrap_or(*key);
+            let new = if *pressed {
+                self.held.insert(key)
+            } else {
+                self.held.remove(&key)
+            };
+            if new {
+                changed.push((key, *pressed));
+            }
+        }
+        // A window without the focus hears of no release.
+        if !input.focused {
+            changed.extend(
+                std::mem::take(&mut self.held)
+                    .into_iter()
+                    .map(|key| (key, false)),
+            );
+        }
+        changed
+    }
+}
+
+/// Lines the wheel turned this frame, as in a built game. egui turns it into
+/// scrolling sideways with Shift and into zooming with Ctrl; a game reads
+/// those keys itself.
+fn wheel_lines(input: &egui::InputState, pixels_per_point: f32) -> f32 {
+    let events = input.events.iter();
+    events
+        .map(|event| {
+            let egui::Event::MouseWheel {
+                unit,
+                delta,
+                modifiers,
+            } = event
+            else {
+                return 0.0;
+            };
+            // macOS turns it sideways itself.
+            let turned = if modifiers.shift && delta.y == 0.0 {
+                delta.x
+            } else {
+                delta.y
+            };
+            match unit {
+                egui::MouseWheelUnit::Line => turned,
+                egui::MouseWheelUnit::Point => turned * pixels_per_point / 40.0,
+                egui::MouseWheelUnit::Page => turned * 10.0,
+            }
+        })
+        .sum()
 }
 
 /// The egui key of a portable key name (`axiom_project::KEY_NAMES`).
@@ -483,6 +556,9 @@ struct Viewport {
     live_lighting: Option<(axiom_render::lighting::LightRig, ShadowSettings)>,
     /// What scripts of the running game chose (`ctx.shadow_quality`).
     app_choices: axiom_game::app::AppChoices,
+    game_keys: GameKeys,
+    /// Where the values it saves go; closing it waits for the last ones.
+    save_files: Option<axiom_game::saves::SaveFiles>,
     hovered: Option<Handle>,
     /// The right button is held over the view: look and WASD fly.
     flying: bool,
@@ -606,6 +682,8 @@ impl Viewport {
             lighting: None,
             live_lighting: None,
             app_choices: Default::default(),
+            save_files: None,
+            game_keys: GameKeys::default(),
             hovered: None,
             flying: false,
             rect: egui::Rect::NOTHING,
@@ -1081,7 +1159,7 @@ impl Viewport {
         let settings = session.project_settings()?;
         let input = settings.compile_input()?;
         let mut runtime = project.start_project_game(session.root(), &input)?;
-        settings.allow_network(&mut runtime, false);
+        settings.apply(&mut runtime, false);
         runtime.set_script_errors_stop(false);
         runtime.set_real_time(true);
         let camera = project.game_camera()?;
@@ -1104,13 +1182,13 @@ impl Viewport {
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(1, |time| time.as_nanos() as u64),
         );
-        let saved = session
-            .saves_file()
-            .and_then(|path| std::fs::read(path).ok())
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok());
-        if let Some(saves) = saved {
-            runtime.set_saves(saves);
-        }
+        // Those of the scene before are written first.
+        self.save_files = None;
+        self.save_files = session.saves_file().map(|path| {
+            let (files, saved) = axiom_game::saves::SaveFiles::open(path);
+            runtime.set_saved(saved);
+            files
+        });
         if let Some(path) = session.saves_file() {
             self.app_choices = axiom_game::app::AppChoices::load(&path);
             runtime.set_app_choices(self.app_choices.clone());
@@ -1138,6 +1216,7 @@ impl Viewport {
 
     fn stop_preview(&mut self, session: &ProjectSession) {
         self.preview = None;
+        self.save_files = None;
         self.renderer.set_time(0.0);
         self.particles.set_hidden(Default::default());
         self.effects.set_hidden(Default::default());
@@ -1222,15 +1301,11 @@ impl Viewport {
             return Ok(true);
         };
         let game = preview.runtime.game();
-        if let (Some(saves), Some(path)) = (game.take_changed_saves(), session.saves_file()) {
-            if let Err(error) = axiom_game::desktop::write_saves(&path, &saves) {
-                session.log(
-                    LogLevel::Warning,
-                    "play",
-                    format!("Сохранение не записано: {error}"),
-                    None,
-                    None,
-                );
+        if let Some(files) = &self.save_files {
+            files.store(game.take_save_changes());
+            for error in files.take_errors() {
+                let text = format!("Сохранение не записано: {error}");
+                session.log(LogLevel::Warning, "play", text, None, None);
             }
         }
         // The window is the editor's: only shadows are done here, the rest
@@ -2163,6 +2238,8 @@ impl Viewport {
 
     /// Keys for `ctx.key("W")` while the Game tab has the focus.
     fn script_keys(&mut self, ui: &egui::Ui, active: bool) {
+        // Also without the focus: what is released then is not held later.
+        let (events, modifiers) = ui.input(|input| (self.game_keys.follow(input), input.modifiers));
         let Some(preview) = &mut self.preview else {
             return;
         };
@@ -2171,22 +2248,6 @@ impl Viewport {
             return;
         }
         let typing = preview.runtime.game().typing();
-        let (events, modifiers) = ui.input(|input| {
-            let events: Vec<(egui::Key, bool)> = input
-                .events
-                .iter()
-                .filter_map(|event| match event {
-                    egui::Event::Key {
-                        key,
-                        pressed,
-                        repeat: false,
-                        ..
-                    } => Some((*key, *pressed)),
-                    _ => None,
-                })
-                .collect();
-            (events, input.modifiers)
-        });
         for (key, pressed) in events {
             // Letters typed into an Input Field are not the game's; Escape
             // types nothing.
@@ -2259,9 +2320,8 @@ impl Viewport {
                     buttons: buttons.map(|button| input.pointer.button_down(button)),
                     pressed: buttons.map(|button| input.pointer.button_pressed(button)),
                     released: buttons.map(|button| input.pointer.button_released(button)),
-                    // egui scrolls 50 points per wheel line.
                     scroll: if response.hovered() {
-                        input.raw_scroll_delta.y / 50.0
+                        wheel_lines(input, ppp)
                     } else {
                         0.0
                     },
@@ -2329,7 +2389,7 @@ impl Viewport {
             let over = response.hovered();
             ui.input(|input| {
                 for (held, name) in self.controls.iter_mut().zip(slots) {
-                    *held |= key_held(input, name, over);
+                    *held |= key_held(input, &self.game_keys, name, over);
                 }
             });
         }
@@ -4776,6 +4836,67 @@ mod tests {
         assert_eq!(nodes, 5);
         batches.forget();
         assert!(shown(&batches, &[]).is_empty());
+    }
+
+    #[test]
+    fn the_game_reads_places_of_keys_and_the_wheel_with_any_modifier() {
+        use egui::{Event, Key, Modifiers};
+        let context = egui::Context::default();
+        let mut keys = GameKeys::default();
+        let mut frame = |events: Vec<Event>, focused: bool| {
+            let mut heard = (Vec::new(), 0.0, false);
+            let input = egui::RawInput {
+                events,
+                focused,
+                ..Default::default()
+            };
+            let _ = context.run(input, |ctx| {
+                heard = ctx.input(|input| {
+                    let changed = keys.follow(input);
+                    let held = key_held(input, &keys, "1", false);
+                    (changed, wheel_lines(input, 1.0), held)
+                });
+            });
+            heard
+        };
+        let key = |key, physical, pressed| Event::Key {
+            key,
+            physical_key: Some(physical),
+            pressed,
+            repeat: false,
+            modifiers: Modifiers::default(),
+        };
+        // Shift+1 on an English keyboard and Shift+4 on a Russian one.
+        let pressed = vec![
+            key(Key::Exclamationmark, Key::Num1, true),
+            key(Key::Semicolon, Key::Num4, true),
+        ];
+        let (changed, _, held) = frame(pressed, true);
+        assert_eq!(changed, [(Key::Num1, true), (Key::Num4, true)]);
+        assert!(held, "actions read the same");
+        // Shift goes first: the key repeats and is released as another.
+        let (changed, _, _) = frame(vec![key(Key::Num1, Key::Num1, true)], true);
+        assert!(changed.is_empty(), "{changed:?}");
+        let (changed, _, held) = frame(vec![key(Key::Num1, Key::Num1, false)], true);
+        assert_eq!(changed, [(Key::Num1, false)]);
+        assert!(!held);
+        let (changed, _, _) = frame(vec![], false);
+        assert_eq!(changed, [(Key::Num4, false)], "nothing stays held");
+        for modifiers in [
+            Modifiers::NONE,
+            Modifiers::SHIFT,
+            Modifiers::CTRL,
+            Modifiers::ALT,
+        ] {
+            let wheel = |x, y| Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Line,
+                delta: egui::vec2(x, y),
+                modifiers,
+            };
+            assert_eq!(frame(vec![wheel(0.0, -2.0)], true).1, -2.0, "{modifiers:?}");
+            let sideways = frame(vec![wheel(1.0, 0.0)], true).1;
+            assert_eq!(sideways, if modifiers.shift { 1.0 } else { 0.0 });
+        }
     }
 
     #[test]

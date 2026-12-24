@@ -72,7 +72,7 @@ Write the whole path in the script: by it the module is loaded before the game s
 
 A list is copied into the module and back in one piece. Read it once (`to_vec()`), work, and write it once: `write(at, &values)`, or `set(&values)` for another length. The module replaces a mesh itself: `mesh.set(&data)`, where `data` is a `MeshData`. `data.part("Materials/Water.amat")` begins a part with a material of its own: all that is added after it has that material.
 
-A `static` in the module keeps its value between calls. `fail("why")` gives the script an error, `log("…")` writes a line to the console.
+A `static` in the module keeps its value between calls. `fail("why")` gives the script an error, `log("…")` writes a line to the console. `memory_used()` and `memory_limit()` tell how many bytes lists and meshes take and may take.
 
 ## In the background
 

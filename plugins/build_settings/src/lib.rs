@@ -16,15 +16,6 @@ const OPTIONS: [(&str, &str); 3] = [
 #[derive(Default)]
 struct BuildSettings;
 
-/// The last lines of a long build log.
-fn tail(text: &str, lines: usize) -> String {
-    let all: Vec<&str> = text
-        .lines()
-        .filter(|line| !line.trim().is_empty())
-        .collect();
-    all[all.len().saturating_sub(lines)..].join("\n")
-}
-
 fn panel(context: &Value) -> Ui {
     if context.is_null() {
         return Ui::hint("Нет данных сборки.");
@@ -77,6 +68,16 @@ fn panel(context: &Value) -> Ui {
                 "network",
             )],
         ),
+        Ui::property(
+            "Память скриптов, МБ",
+            [Ui::number(
+                "",
+                context["script_memory_mb"].as_f64().unwrap_or(512.0),
+                16.0,
+                "script_memory_mb",
+            )],
+        ),
+        Ui::hint("Память скриптов — сколько занимают их списки и меши вместе, от 64 до 8192. Что не поместилось, пропускается с ошибкой в консоли."),
         Ui::hint("Название — заголовок окна и имя файла собранной игры. Сеть нужна скриптам, которые соединяют игроков: ctx.net_host и ctx.net_connect."),
         Ui::heading("Сборка"),
     ];
@@ -119,14 +120,8 @@ fn panel(context: &Value) -> Ui {
             (None, error) => {
                 rows.push(Ui::label(format!("Ошибка сборки ({seconds:.0} с):")));
                 rows.push(
-                    Ui::text_area(
-                        "",
-                        tail(error.unwrap_or("неизвестная ошибка"), 12),
-                        8,
-                        true,
-                        "log",
-                    )
-                    .read_only(),
+                    Ui::text_area("", error.unwrap_or("неизвестная ошибка"), 8, true, "log")
+                        .read_only(),
                 );
             }
         }
@@ -191,6 +186,9 @@ fn player_edit(settings: &mut Value, action: &str, value: &Value) -> PluginResul
                 .as_bool()
                 .ok_or_else(|| PluginError::invalid("expected true or false"))?)
         }
+        "script_memory_mb" => {
+            settings["script_memory_mb"] = json!(float()?.round().clamp(64.0, 8192.0) as u32)
+        }
         "network" => {
             settings["network"]["enabled"] = json!(value
                 .as_bool()
@@ -224,7 +222,14 @@ impl Plugin for BuildSettings {
                 if event.panel != PANEL {
                     return Err(PluginError::invalid(format!("no panel {}", event.panel)));
                 }
-                let player = ["product_name", "width", "height", "fullscreen", "network"];
+                let player = [
+                    "product_name",
+                    "width",
+                    "height",
+                    "fullscreen",
+                    "network",
+                    "script_memory_mb",
+                ];
                 match event.action.split_once('/') {
                     Some(("option", key)) if OPTIONS.iter().any(|(known, _)| *known == key) => {
                         let value = event
@@ -308,7 +313,6 @@ mod tests {
             "seconds": 3.0, "launched": true});
         let text = serde_json::to_string(&panel(&done)).unwrap();
         assert!(text.contains("игра запущена") && text.contains("open_folder"));
-        assert_eq!(tail("a\n\nb\nc\n", 2), "b\nc");
     }
 
     #[test]
@@ -332,6 +336,7 @@ mod tests {
             ("product_name", json!("  Orb Run 2 ")),
             ("width", json!(100.0)),
             ("network", json!(true)),
+            ("script_memory_mb", json!(9999.0)),
             ("build_run", Value::Null),
             ("open_folder", Value::Null),
         ] {
@@ -348,11 +353,12 @@ mod tests {
         assert_eq!(sent[3].1["settings"]["product_name"], "Orb Run 2");
         assert_eq!(sent[5].1["settings"]["window"]["width"], 320);
         assert_eq!(sent[7].1["settings"]["network"]["enabled"], true);
+        assert_eq!(sent[9].1["settings"]["script_memory_mb"], 8192);
         assert_eq!(
-            sent[8],
+            sent[10],
             ("project_session.build".into(), json!({"run": true}))
         );
-        assert_eq!(sent[9].0, "project_session.open_build_folder");
+        assert_eq!(sent[11].0, "project_session.open_build_folder");
         let description = BuildSettings::describe();
         assert!(description.panels[0].window);
         assert_eq!(description.menus[0].opens.as_deref(), Some(PANEL));

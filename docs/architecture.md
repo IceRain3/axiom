@@ -53,6 +53,7 @@ Hosts play `Project::for_play(root)`, which adds the prefab instances scripts ma
 - Between two ticks the world matrices of all objects are worked out once (`Stage::hold`); what may move an object outside a tick has to hold again. Debug builds check that.
 - `cargo test --release -p axiom-game --test tick_cost -- --ignored --nocapture` measures a tick of a big scene. The sums it prints change only when the simulation does.
 - `World` keeps entities densely and each component type in its own column. Ids are never reused. Systems run one after another in a compiled order; there is no parallel scheduler.
+- Saved values (`saves.rs`) leave the tick as changes, big lists by reference; a thread writes them, each list a binary file with a sum over it, by a temporary neighbour and a rename.
 - A checkpoint copies the world. Reset restores the one taken at the start. A session can be written to a file and read back into the same scene, except for games with scripts.
 
 ## Physics
@@ -71,7 +72,7 @@ Windows present with vertical sync (`Fifo`) and at most two frames in flight. On
 
 `axiom_game::dynamic_mesh` holds and checks the numbers, so scripts and tests need no graphics card. A `MeshRef` tells what changed since a stamp; `mesh_painter` (the window and the editor's Game view share it) copies just that into one pair of buffers a mesh, and draws its parts with the material of an uploaded mesh, so many meshes share the textures of few materials. Material files are read on a background thread (`jobs`), never in a frame. `mesh_collider` prepares triangles on the same threads and swaps them in between two ticks: the tick a new collider appears in depends on the computer.
 
-Limits: 250,000 vertices and 750,000 indices in a mesh, 2048 pixels on a texture side, 512 MiB for all lists and meshes scripts make.
+Limits: 250,000 vertices and 750,000 indices in a mesh, 2048 pixels on a texture side, 512 MiB (`script_memory_mb` of the project) for all lists and meshes scripts make; a mesh that finds no room is left out, the script goes on.
 
 ## Sound
 

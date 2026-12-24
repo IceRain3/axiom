@@ -512,6 +512,7 @@ pub struct DesktopGame {
     loader: Option<SceneLoader>,
     /// Where `ctx.save` values are kept.
     saves: Option<std::path::PathBuf>,
+    save_files: Option<Arc<crate::saves::SaveFiles>>,
     /// What the player chose, as far as the window and the file know.
     chosen: crate::app::AppChoices,
     pace: crate::app::Pace,
@@ -659,6 +660,7 @@ impl DesktopGame {
             modifiers: Default::default(),
             loader: None,
             saves: None,
+            save_files: None,
             chosen: Default::default(),
             pace: Default::default(),
             dark: None,
@@ -1177,12 +1179,9 @@ impl DesktopGame {
 
     /// Keep the values scripts save in this file.
     pub fn with_saves(mut self, path: std::path::PathBuf) -> Self {
-        let saved = std::fs::read(&path)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok());
-        if let Some(saves) = saved {
-            self.runtime.set_saves(saves);
-        }
+        let (files, saved) = crate::saves::SaveFiles::open(path.clone());
+        self.runtime.set_saved(saved);
+        self.save_files = Some(Arc::new(files));
         self.chosen = crate::app::AppChoices::load(&path);
         self.runtime.set_app_choices(self.chosen.clone());
         self.saves = Some(path);
@@ -1206,9 +1205,10 @@ impl DesktopGame {
             };
             eprintln!("{path}{kind}{}", line.text);
         }
-        if let (Some(path), Some(saves)) = (&self.saves, self.runtime.game().take_changed_saves()) {
-            if let Err(error) = write_saves(path, &saves) {
-                eprintln!("the game could not be saved: {error}");
+        if let Some(files) = &self.save_files {
+            files.store(self.runtime.game().take_save_changes());
+            for error in files.take_errors() {
+                eprintln!("{error}");
             }
         }
         let cursor = self.runtime.game().cursor();
@@ -1287,6 +1287,7 @@ impl DesktopGame {
             .restore_script_memory(self.runtime.game().script_memory());
         next.loader = Some(loader);
         next.saves = self.saves.clone();
+        next.save_files = self.save_files.clone();
         next.chosen = self.chosen.clone();
         next.runtime.set_app_choices(self.chosen.clone());
         next.presentation = self.presentation;

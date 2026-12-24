@@ -423,6 +423,24 @@ impl MeshRef {
         })))
     }
 
+    /// [`Self::new`]; without room for it an empty mesh, and the game is
+    /// told. What a mesh is short of must not end the script.
+    pub(crate) fn new_or_empty(memory: &Memory, data: MeshData) -> Result<Self> {
+        let what = format!("a mesh of {} vertices", data.vertices.len());
+        match memory.without(&what, Self::new(memory, data))? {
+            Some(mesh) => Ok(mesh),
+            None => Self::new(memory, MeshData::default()),
+        }
+    }
+
+    /// [`Self::set`]; without room for it the mesh stays as it was and the
+    /// game is told. Whether it changed.
+    pub(crate) fn set_or_keep(&self, data: MeshData) -> Result<bool> {
+        let memory = self.state().room.memory().clone();
+        let what = format!("a change to a mesh of {} vertices", data.vertices.len());
+        Ok(memory.without(&what, self.set(data))?.is_some())
+    }
+
     fn state(&self) -> MutexGuard<'_, State> {
         self.0.state.lock().unwrap_or_else(PoisonError::into_inner)
     }

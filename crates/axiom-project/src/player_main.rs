@@ -26,7 +26,7 @@ impl Package {
         let mut runtime = playable
             .project
             .start_project_game(&self.root, &self.input)?;
-        self.settings.allow_network(&mut runtime, self.checks);
+        self.settings.apply(&mut runtime, self.checks);
         Ok((playable.project, runtime))
     }
 

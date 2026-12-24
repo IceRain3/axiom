@@ -109,6 +109,15 @@ pub struct ProjectSettings {
     pub build: BuildSettings,
     #[serde(skip_serializing_if = "NetworkSettings::is_default")]
     pub network: NetworkSettings,
+    /// Most MiB the lists and meshes of scripts and modules take, 64…8192.
+    #[serde(skip_serializing_if = "is_usual_memory")]
+    pub script_memory_mb: u32,
+}
+
+const SCRIPT_MEMORY_MB: u32 = (axiom_game::buffers::MAX_MEMORY >> 20) as u32;
+
+fn is_usual_memory(mb: &u32) -> bool {
+    *mb == SCRIPT_MEMORY_MB
 }
 
 impl Default for ProjectSettings {
@@ -120,6 +129,7 @@ impl Default for ProjectSettings {
             input: default_actions(),
             build: BuildSettings::default(),
             network: NetworkSettings::default(),
+            script_memory_mb: SCRIPT_MEMORY_MB,
         }
     }
 }
@@ -172,12 +182,15 @@ impl ProjectSettings {
         {
             return Err(Error("window size must be 320x240 to 7680x4320".into()));
         }
+        if !(64..=8192).contains(&self.script_memory_mb) {
+            return Err(Error("script_memory_mb must be 64 to 8192".into()));
+        }
         self.compile_input().map(|_| ())
     }
 
-    /// Tell a started game what it may do on the network. A `check` has
-    /// nobody to talk to.
-    pub fn allow_network(&self, game: &mut axiom_game::runtime::GameRuntime, check: bool) {
+    /// Tell a started game what the project allows: the network and the
+    /// memory of scripts. A `check` has nobody to talk to.
+    pub fn apply(&self, game: &mut axiom_game::runtime::GameRuntime, check: bool) {
         use axiom_game::NetworkAccess::{Alone, Forbidden, Open};
         let access = match (self.network.enabled, check) {
             (false, _) => Forbidden,
@@ -185,6 +198,7 @@ impl ProjectSettings {
             (true, false) => Open,
         };
         game.allow_network(access, &self.product_name);
+        game.set_script_memory_limit(self.script_memory_mb as usize * 1024 * 1024);
     }
 
     /// Assign one control slot per distinct key and build the action map.
@@ -320,6 +334,22 @@ mod tests {
                 .enabled
         );
         assert!(parse(r#"{"network": {"enabled": 1}}"#).is_err());
+    }
+
+    #[test]
+    fn the_memory_of_scripts_is_set_within_reason() {
+        let parse = |text| serde_json::from_str::<ProjectSettings>(text).unwrap();
+        let usual = ProjectSettings::default();
+        assert_eq!(usual.script_memory_mb, 512);
+        assert!(!serde_json::to_string(&usual).unwrap().contains("memory"));
+        assert!(parse(r#"{"script_memory_mb": 2048}"#).validate().is_ok());
+        for wrong in [0, 63, 8193] {
+            let settings = ProjectSettings {
+                script_memory_mb: wrong,
+                ..Default::default()
+            };
+            assert!(settings.validate().is_err(), "{wrong}");
+        }
     }
 
     #[test]

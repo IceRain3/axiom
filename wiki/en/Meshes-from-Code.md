@@ -114,6 +114,27 @@ Such a collider does not move: give an object with a Rigidbody a box, a sphere o
 | Triangles in a collider | 262,144 |
 | Pieces with materials | 32 |
 | Values in one list | 16,777,216 |
-| Memory of all lists and meshes together | 512 MiB |
+| Memory of all lists and meshes together | 512 MiB, set in the settings |
+
+### When memory runs out
+
+**File › Build Settings › Script memory** sets the limit, from 64 to 8192 MiB. The console warns when four fifths are taken. A script sees the same by itself: `ctx.memory_used` and `ctx.memory_limit`, in bytes.
+
+A mesh there is no room for does not stop the game:
+
+- `ctx.create_mesh` gives an empty mesh, its `vertex_count` is 0;
+- `mesh.set` leaves the mesh as it was and returns `false`;
+- the console shows an error with the size of the mesh.
+
+For a list without room `floats(…)` gives an error, which `try` catches.
+
+```rust
+fn update(ctx) {
+    // Far pieces go before memory runs out.
+    if ctx.memory_used > ctx.memory_limit / 4 * 3 { ctx.send("free_far"); }
+}
+
+fn free_far(ctx) { print("freeing the far pieces"); }
+```
 
 A Rhai script fills about 500 numbers in a millisecond. Work large meshes out piece by piece, some rows a tick, or in a [[module|Fast-Code]], which is a hundred times faster.

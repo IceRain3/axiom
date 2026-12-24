@@ -245,6 +245,19 @@ fn on_death(ctx, who) {
 
 The file lies in the user's data folder, one for each game. The editor has its own, so trying things out does not spoil records.
 
+### Keeping a big map
+
+```rust
+fn start(ctx) {
+    ctx.state.map = ctx.load("map");
+    if ctx.state.map == () { ctx.state.map = floats(200000); }
+}
+
+fn on_click(ctx) { ctx.save("map", ctx.state.map); }
+```
+
+Lists of `bytes`, `ints` and `floats` are saved whole, each to a binary file of its own in the folder `saves.lists`. The writing is done in the background. If the computer goes off in the middle, the file before stays. Give the list itself: inside a map or an ordinary list it cannot be saved.
+
 ### The next level
 
 ```rust

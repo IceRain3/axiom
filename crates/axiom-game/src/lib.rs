@@ -33,6 +33,7 @@ pub mod physics_runtime;
 pub mod players;
 pub mod probe;
 pub mod runtime;
+pub mod saves;
 pub mod script;
 mod script_api;
 pub mod script_fields;
@@ -1393,6 +1394,13 @@ impl Game {
         self.behaviors.as_ref().map_or(0, Behaviors::used_memory)
     }
 
+    /// Most bytes they may take ([`buffers::MAX_MEMORY`] at first).
+    pub fn set_script_memory_limit(&mut self, bytes: usize) {
+        if let Some(behaviors) = &self.behaviors {
+            behaviors.set_memory_limit(bytes);
+        }
+    }
+
     /// When a script fails, switch that script off, log its error
     /// ([`behaviors::LogKind::Fault`]) and go on, as players want it.
     /// Otherwise the step returns the error, as checks want it.
@@ -1481,6 +1489,21 @@ impl Game {
         }
     }
 
+    /// Saved values as their files gave them ([`saves::SaveFiles::open`]).
+    pub fn set_saved(&mut self, values: BTreeMap<String, saves::Saved>) {
+        if let Some(behaviors) = &self.behaviors {
+            behaviors.set_saved(values);
+        }
+    }
+
+    /// The saved values scripts changed since the last call, for
+    /// [`saves::SaveFiles::store`].
+    pub fn take_save_changes(&self) -> Vec<saves::Change> {
+        let behaviors = self.behaviors.as_ref();
+        behaviors.map_or_else(Vec::new, Behaviors::save_changes)
+    }
+
+    /// The same without the lists, all of them:
     /// Every saved value when scripts changed one since the last call: the
     /// host keeps them on disk.
     pub fn take_changed_saves(&self) -> Option<BTreeMap<String, serde_json::Value>> {

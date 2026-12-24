@@ -1386,20 +1386,15 @@ fn hosting(engine: &mut Engine, cell: &Cell) {
     );
     let shared = cell.clone();
     engine.register_fn("has_save", move |_: &mut Ctx, key: ImmutableString| {
-        lock(&shared).saves.contains_key(key.as_str())
+        lock(&shared).saves.values.contains_key(key.as_str())
     });
     let shared = cell.clone();
     engine.register_fn("delete_save", move |_: &mut Ctx, key: ImmutableString| {
-        let mut host = lock(&shared);
-        if host.saves.remove(key.as_str()).is_some() {
-            host.saves_changed = true;
-        }
+        lock(&shared).saves.remove(key.as_str());
     });
     let shared = cell.clone();
     engine.register_fn("delete_all_saves", move |_: &mut Ctx| {
-        let mut host = lock(&shared);
-        host.saves_changed |= !host.saves.is_empty();
-        host.saves.clear();
+        lock(&shared).saves.clear();
     });
     // Console warnings and errors (`print` is a plain line).
     for (name, kind) in [("warn", LogKind::Warning), ("error", LogKind::Error)] {

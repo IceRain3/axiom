@@ -3,21 +3,56 @@
 //! through the values one by one. Copies of a [`Buffer`] share its content.
 use axiom_core::{Error, Result};
 use std::ops::Deref;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 /// Most values in one buffer.
 pub const MAX_VALUES: usize = 16 * 1024 * 1024;
-/// Most bytes that the buffers and meshes of a game take together.
+/// Most bytes that the buffers and meshes of a game take together, unless
+/// the project says otherwise.
 pub const MAX_MEMORY: usize = 512 * 1024 * 1024;
 
+#[derive(Debug)]
+struct Counted {
+    used: AtomicUsize,
+    most: AtomicUsize,
+    /// It was told that little is left.
+    warned: AtomicBool,
+    /// Meshes there was no room for, to be told.
+    refused: Mutex<Vec<String>>,
+}
+
 /// The bytes that the buffers and meshes of one game take.
-#[derive(Clone, Debug, Default)]
-pub struct Memory(Arc<AtomicUsize>);
+#[derive(Clone, Debug)]
+pub struct Memory(Arc<Counted>);
+
+impl Default for Memory {
+    fn default() -> Self {
+        Self(Arc::new(Counted {
+            used: AtomicUsize::new(0),
+            most: AtomicUsize::new(MAX_MEMORY),
+            warned: AtomicBool::new(false),
+            refused: Mutex::default(),
+        }))
+    }
+}
+
+/// How an error for want of room begins.
+const FULL: &str = "the lists and meshes of the game take more than";
 
 impl Memory {
     pub fn used(&self) -> usize {
-        self.0.load(Ordering::Relaxed)
+        self.0.used.load(Ordering::Relaxed)
+    }
+
+    /// Most bytes there may be.
+    pub fn limit(&self) -> usize {
+        self.0.most.load(Ordering::Relaxed)
+    }
+
+    /// What is there stays, also when it is more.
+    pub fn set_limit(&self, bytes: usize) {
+        self.0.most.store(bytes, Ordering::Relaxed);
     }
 
     /// Room for `bytes`, given back when the result is dropped.
@@ -29,6 +64,51 @@ impl Memory {
         room.resize(bytes)?;
         Ok(room)
     }
+
+    /// A thing that found no room is left out and told of; other errors go
+    /// on.
+    pub(crate) fn without<T>(&self, what: &str, result: Result<T>) -> Result<Option<T>> {
+        match result {
+            Ok(value) => Ok(Some(value)),
+            Err(error) if error.0.starts_with(FULL) => {
+                let mut refused = self
+                    .0
+                    .refused
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                if refused.len() < 4 {
+                    refused.push(format!("{what} is left out: {error}"));
+                }
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    pub(crate) fn take_refused(&self) -> Vec<String> {
+        let mut refused = self
+            .0
+            .refused
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        std::mem::take(&mut refused)
+    }
+
+    /// A warning, once each time four fifths are taken.
+    pub(crate) fn warning(&self) -> Option<String> {
+        let (used, most) = (self.used(), self.limit());
+        if used < most / 10 * 7 {
+            self.0.warned.store(false, Ordering::Relaxed);
+        }
+        if used < most / 10 * 8 || self.0.warned.swap(true, Ordering::Relaxed) {
+            return None;
+        }
+        Some(format!(
+            "the lists and meshes of the game take {} of {} MiB; free those that are not needed or raise the limit in File › Build settings",
+            used >> 20,
+            most >> 20
+        ))
+    }
 }
 
 /// A part of the game's [`Memory`].
@@ -39,21 +119,25 @@ pub struct Room {
 }
 
 impl Room {
+    pub(crate) fn memory(&self) -> &Memory {
+        &self.memory
+    }
+
     pub fn resize(&mut self, bytes: usize) -> Result<()> {
+        let used = &self.memory.0.used;
         if bytes > self.bytes {
             let more = bytes - self.bytes;
-            let before = self.memory.0.fetch_add(more, Ordering::Relaxed);
-            if before.saturating_add(more) > MAX_MEMORY {
-                self.memory.0.fetch_sub(more, Ordering::Relaxed);
+            let before = used.fetch_add(more, Ordering::Relaxed);
+            let most = self.memory.limit();
+            if before.saturating_add(more) > most {
+                used.fetch_sub(more, Ordering::Relaxed);
                 return Err(Error(format!(
-                    "the lists and meshes of the game take more than {} MiB",
-                    MAX_MEMORY >> 20
+                    "{FULL} {} MiB (the limit is in File › Build settings)",
+                    most >> 20
                 )));
             }
         } else {
-            self.memory
-                .0
-                .fetch_sub(self.bytes - bytes, Ordering::Relaxed);
+            used.fetch_sub(self.bytes - bytes, Ordering::Relaxed);
         }
         self.bytes = bytes;
         Ok(())
@@ -62,7 +146,7 @@ impl Room {
 
 impl Drop for Room {
     fn drop(&mut self) {
-        self.memory.0.fetch_sub(self.bytes, Ordering::Relaxed);
+        self.memory.0.used.fetch_sub(self.bytes, Ordering::Relaxed);
     }
 }
 

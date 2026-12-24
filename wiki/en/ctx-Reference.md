@@ -206,12 +206,13 @@ Functions: `ctx.key(name)`, `ctx.key_down(name)`, `ctx.key_up(name)`, `ctx.mouse
 | | What it does |
 | --- | --- |
 | `ctx.get_module("Modules/a.wasm")` | a fast module: `run`, `start`, `restart`, `stopped`: [[Fast Code|Fast-Code]] |
+| `ctx.memory_used`, `ctx.memory_limit` | bytes that lists and meshes take; how many they may: [[Meshes from Code|Meshes-from-Code]] |
 | `ctx.in_background(fast, "function", [values], "ready")` | work in the background; work of `start` has `done`, `result`, `error`, `cancel` |
 | `ctx.create_mesh(#{ vertices, indices, … })` | make a mesh: [[Meshes from Code|Meshes-from-Code]] |
 | `ctx.build_nav_mesh()`, `ctx.build_nav_mesh(centre, size)` | build the navigation mesh again in the background; a function to call may come last; the work has `done`: [[Physics in Scripts|Physics-in-Scripts]] |
 | `ctx.add_scene("Scenes/Cave", point, "function")` | load a scene on top of this one; it has `progress`, `ready`, `root`, `error`, `unload` |
 | `ctx.load_scene("Scenes/Level2")` | go to another scene of the project |
-| `ctx.save("name", value)`, `ctx.load("name", default)` | write to the disk and read |
+| `ctx.save("name", value)`, `ctx.load("name", default)` | write to the disk and read; lists of `bytes`, `ints`, `floats` of any size, in the background |
 | `ctx.has_save("name")`, `ctx.delete_save("name")`, `ctx.delete_all_saves()` | whether it is there; delete |
 | `ctx.quit()` | end the game |
 | `ctx.destroy` | W: `true` destroys the script's object |
@@ -236,4 +237,4 @@ Lists: `len`, `push`, `pop`, `remove`, `contains`, `sort`, `map`, `filter`. Maps
 | A name in `ctx.state`, `ctx.fields`, `ctx.globals` and in the maps inside them | 64 letters of any alphabet |
 | Timers / messages waiting | 4096 / 4096 |
 | Instances of one prefab | 2000 |
-| Saved values / size of one | 1024 / 64 KB |
+| Saved values / size of one | 1024 / 64 KB; lists of `bytes`, `ints`, `floats` up to 512 MiB together |

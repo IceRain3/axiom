@@ -15,6 +15,9 @@ const TOOLS: &str = r#"(module
   (import "axiom_game" "mesh_set"
     (func $mesh (param i32 i32 i32 i32 i32 i32 i32 i32)))
   (import "axiom_game" "mesh_parts" (func $parts (param i32 i32 i32 i32 i32)))
+  (import "axiom_game" "memory_limit" (func $limit (result i64)))
+  (import "axiom_game" "memory_used" (func $used (result i64)))
+  (func (export "left") (result i64) (i64.sub (call $limit) (call $used)))
   (memory (export "memory") 2)
   (data (i32.const 8) "hello")
   ;; Two parts: a triangle of Red and none of the object's own.
@@ -482,6 +485,7 @@ fn a_module_gives_the_parts_of_a_mesh_their_materials() {
             let m = tools(ctx);
             let mesh = ctx.create_mesh(#{});
             m.run("parts", [mesh, 2, 8]);
+            ctx.state.left = m.run("left") == ctx.memory_limit - ctx.memory_used;
             ctx.mesh = mesh;
             ctx.state.why = "";
             for wrong in [[mesh, 99, 8], [mesh, 1, 3], [mesh, -1, 8]] {

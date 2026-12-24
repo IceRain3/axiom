@@ -2027,3 +2027,88 @@ fn no_number_of_a_script_spoils_the_picture() {
             .unwrap_or_else(|error| panic!("tick {tick}: {error}"));
     }
 }
+
+#[test]
+fn lists_are_saved_whole_and_come_back_as_they_were() {
+    use crate::saves::SaveFiles;
+    let folder = std::env::temp_dir().join(format!("axiom-list-saves-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    let source = r#"fn start(ctx) {
+        let old = ctx.load("map");
+        ctx.state.before = if old == () { "none" } else {
+            `${old.len()} ${old[199999]} ${ctx.load("raw").to_array()} ${ctx.load("ids")[0]} ${ctx.load("score")}`
+        };
+        let map = floats(200000);
+        map[199999] = 2.5;
+        ctx.save("map", map);
+        map[199999] = 3.5;
+        ctx.save("raw", bytes([1, 255]));
+        ctx.save("ids", ints([-7]));
+        ctx.save("score", 4);
+        ctx.state.own = ctx.load("map")[199999];
+        ctx.state.why = "";
+        try { ctx.save("deep", [bytes([1])]); } catch (error) { ctx.state.why = "" + error; }
+    }"#;
+    let run = || {
+        let (files, values) = SaveFiles::open(folder.join("saves.json"));
+        let scripts = [script(1, "A", source)];
+        let places = [(1, "A", None, [0.0; 3])];
+        let mut game = game_with(&scene(&places), vec![], &scripts, |_| Ok(()));
+        game.set_saved(values);
+        steps(&mut game, 1);
+        let started = std::time::Instant::now();
+        files.store(game.take_save_changes());
+        eprintln!("handed over in {:?}", started.elapsed());
+        assert!(game.take_save_changes().is_empty(), "told once");
+        game
+    };
+    let first = run();
+    assert_eq!(text(&first, 1, "before"), "none");
+    assert_eq!(text(&first, 1, "own"), "2.5", "as it was when saved");
+    assert!(text(&first, 1, "why").contains("by themselves"));
+    // The files are closed: everything is on the disk.
+    assert_eq!(text(&run(), 1, "before"), "200000 2.5 [1, 255] -7 4");
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+/// `cargo test --release -p axiom-game --lib saving_costs -- --ignored --nocapture`
+#[test]
+#[ignore = "measures"]
+fn saving_costs() {
+    use crate::saves::SaveFiles;
+    let folder = std::env::temp_dir().join(format!("axiom-save-cost-{}", std::process::id()));
+    let source = r#"fn start(ctx) {
+        ctx.state.map = floats(200000);
+        ctx.state.part = floats(5000);
+        for at in 0..5000 { ctx.state.part[at] = at * 0.37; }
+    }
+    fn update(ctx) {
+        ctx.state.map[0] = ctx.frame;
+        ctx.state.part[0] = ctx.frame;
+        // As before there were binary lists.
+        if WAY == 1 { for part in 0..40 { ctx.save("m" + part, ctx.state.part.to_array()); } }
+        if WAY == 2 { ctx.save("map", ctx.state.map); }
+    }"#;
+    for (way, what) in ["nothing", "text in 40 parts", "one list"]
+        .iter()
+        .enumerate()
+    {
+        let source = source.replace("WAY", &way.to_string());
+        let scripts = [script(1, "A", &source)];
+        let places = [(1, "A", None, [0.0; 3])];
+        let mut game = game_with(&scene(&places), vec![], &scripts, |_| Ok(()));
+        let (files, _) = SaveFiles::open(folder.join("saves.json"));
+        steps(&mut game, 1);
+        let mut times: Vec<_> = (0..30)
+            .map(|_| {
+                let started = std::time::Instant::now();
+                steps(&mut game, 1);
+                files.store(game.take_save_changes());
+                started.elapsed()
+            })
+            .collect();
+        times.sort();
+        eprintln!("{what}: median {:?}, worst {:?}", times[15], times[29]);
+    }
+    let _ = std::fs::remove_dir_all(folder);
+}

@@ -48,6 +48,8 @@ mod host {
             index_count: i32,
         );
         pub fn mesh_parts(mesh: i32, parts: *const i32, count: i32, names: *const u8, size: i32);
+        pub fn memory_used() -> i64;
+        pub fn memory_limit() -> i64;
         pub fn log(text: *const u8, len: i32);
         pub fn fail(text: *const u8, len: i32);
         pub fn panic(text: *const u8, len: i32);
@@ -97,6 +99,8 @@ mod host {
         list_resize(i32, i32);
         mesh_set(i32, *const f32, i32, *const f32, *const f32, *const u8, *const i32, i32);
         mesh_parts(i32, *const i32, i32, *const u8, i32);
+        memory_used() -> i64;
+        memory_limit() -> i64;
         log(*const u8, i32);
         fail(*const u8, i32);
         object_get(i64, *const u8, i32) -> f64;
@@ -369,6 +373,18 @@ pub extern "C" fn axiom_start() {
         // SAFETY: the host reads the text.
         unsafe { host::panic(text.as_ptr(), text.len() as i32) }
     }));
+}
+
+/// Bytes that the lists and meshes of the game take now.
+pub fn memory_used() -> u64 {
+    // SAFETY: a number and nothing else.
+    unsafe { host::memory_used() as u64 }
+}
+
+/// Most bytes they may take. A mesh there is no room for stays as it was.
+pub fn memory_limit() -> u64 {
+    // SAFETY: a number and nothing else.
+    unsafe { host::memory_limit() as u64 }
 }
 
 /// Write a line to the console.

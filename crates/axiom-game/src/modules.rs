@@ -137,6 +137,8 @@ struct Guest {
     items: Vec<Item>,
     /// Lists the call wrote into, by handle.
     written: Vec<bool>,
+    /// What the lists and meshes of the game take.
+    memory: Memory,
     /// The parts of the mesh that is set next, by its handle.
     parts: Option<(i32, Vec<MeshPart>)>,
     /// The game, only during a call of a script.
@@ -438,6 +440,14 @@ fn link(linker: &mut Linker<Guest>) -> Called<()> {
             Ok(())
         },
     )?;
+    for (name, read) in [
+        ("memory_used", Memory::used as fn(&Memory) -> usize),
+        ("memory_limit", Memory::limit),
+    ] {
+        linker.func_wrap(SPACE, name, move |caller: Caller<'_, Guest>| -> i64 {
+            read(&caller.data().memory) as i64
+        })?;
+    }
     linker.func_wrap(
         SPACE,
         "mesh_parts",
@@ -515,7 +525,8 @@ fn link(linker: &mut Linker<Guest>) -> Called<()> {
                 indices: &indices,
                 parts,
             };
-            told(MeshData::new(&source).and_then(|data| mesh.set(data)))
+            let set = MeshData::new(&source).and_then(|data| mesh.set_or_keep(data));
+            told(set.map(|_| ()))
         },
     )?;
     linker.func_wrap(
@@ -867,6 +878,7 @@ impl GameModule {
         let guest = Guest {
             items: Vec::new(),
             written: Vec::new(),
+            memory: self.memory.clone(),
             parts: None,
             scene: None,
             limits: Limits {

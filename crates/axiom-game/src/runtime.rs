@@ -363,6 +363,11 @@ impl GameRuntime {
         }
     }
 
+    /// See [`Game::set_script_memory_limit`].
+    pub fn set_script_memory_limit(&mut self, bytes: usize) {
+        self.change(|game| game.set_script_memory_limit(bytes));
+    }
+
     /// See [`Game::allow_network`].
     pub fn allow_network(&mut self, access: crate::NetworkAccess, game: &str) {
         self.change(|own| own.allow_network(access, game));
@@ -371,6 +376,11 @@ impl GameRuntime {
     /// See [`Game::type_letters`].
     pub fn type_letters(&mut self, text: &str) {
         self.change(|game| game.type_letters(text));
+    }
+
+    /// See [`Game::set_saved`].
+    pub fn set_saved(&mut self, values: std::collections::BTreeMap<String, crate::saves::Saved>) {
+        self.change(|game| game.set_saved(values));
     }
 
     /// See [`Game::set_app_choices`].
