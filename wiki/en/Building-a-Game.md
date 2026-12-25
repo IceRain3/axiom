@@ -16,7 +16,7 @@ Send the whole folder. The other computer needs no editor, plugins or Rust.
 ## What happens during a build
 
 1. The engine runs the game for one tick without a window. If a script has an error, the build stops here.
-2. It gathers the list of files: what components and scripts name, prefabs, other scenes, script libraries, data assets, pictures and interface styles.
+2. It gathers the list of files: what components and scripts name, prefabs, other scenes, script libraries, data assets, pictures and interface styles. Texts of licences from the same folders and the folders above go with them: `.txt`, `.md`, `.html`, `.pdf` files and files without an extension with the word OFL, LICENSE, COPYING, COPYRIGHT or NOTICE in the name. Put the licence of a font beside it, such as `Fonts/Inter-OFL.txt`.
 3. It copies them and checks the game again, now from the new folder.
 4. It compiles `axiom-player`, a small program that can only play.
 5. It runs the finished game with the `--verify` key. Only then does the build count as done.

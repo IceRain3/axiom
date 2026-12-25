@@ -103,6 +103,47 @@ fn dependencies(project: &Project, root: &Path) -> Result<BTreeSet<PathBuf>> {
     Ok(paths)
 }
 
+/// Texts of licences that go with the files of a game: those in the same
+/// folders as the files and in the folders above, such as
+/// `Fonts/Inter-OFL.txt` with `Fonts/Inter.ttf`.
+fn licences(root: &Path, files: &BTreeSet<PathBuf>) -> Result<Vec<PathBuf>> {
+    const SIGNS: [&str; 6] = [
+        "license",
+        "licence",
+        "ofl",
+        "copying",
+        "copyright",
+        "notice",
+    ];
+    let folders: BTreeSet<&Path> = files
+        .iter()
+        .flat_map(|file| file.ancestors().skip(1))
+        .collect();
+    let mut found = Vec::new();
+    for folder in folders {
+        let Ok(entries) = std::fs::read_dir(root.join(folder)) else {
+            continue;
+        };
+        for entry in entries {
+            let entry = entry.map_err(io)?;
+            let name = entry.file_name();
+            let Some(name) = name.to_str().map(str::to_lowercase) else {
+                continue;
+            };
+            let (stem, extension) = name.rsplit_once('.').unwrap_or((&name, ""));
+            let mut words = stem.split(|c: char| !c.is_alphanumeric());
+            let licence = words.any(|word| SIGNS.contains(&word))
+                && ["", "txt", "md", "html", "pdf", "rtf"].contains(&extension);
+            let plain = entry.file_type().is_ok_and(|kind| kind.is_file());
+            let small = entry.metadata().is_ok_and(|meta| meta.len() <= 4 << 20);
+            if licence && plain && small {
+                found.push(folder.join(entry.file_name()));
+            }
+        }
+    }
+    Ok(found)
+}
+
 /// Copy only the validated asset dependencies; no arbitrary directory copy.
 pub(crate) fn stage(project: &Project, root: &Path, directory: &Path) -> Result<()> {
     let settings = axiom_project::ProjectSettings::load(root)?;
@@ -124,6 +165,7 @@ pub(crate) fn stage(project: &Project, root: &Path, directory: &Path) -> Result<
         paths.extend(checked.map_err(|error| Error(format!("{name}: {error}")))?);
     }
     paths.extend(scenes.keys().map(PathBuf::from));
+    paths.extend(licences(&root, &paths)?);
     let dest = directory.join("assets");
     std::fs::create_dir(&dest).map_err(io)?;
     for path in paths {
@@ -310,6 +352,39 @@ fn build(project: &Project, root: &Path, options: axiom_project::BuildSettings) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The licence of a font asks for its text beside it.
+    #[test]
+    fn licences_go_with_the_files_beside_them() {
+        let root = std::env::temp_dir().join(format!("axiom-licences-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for file in [
+            "Fonts/Inter.ttf",
+            "Fonts/Inter-OFL.txt",
+            "Fonts/notes.txt",
+            "Fonts/shuffle.txt",
+            "Models/Town/house.json",
+            "Models/LICENSE",
+            "Models/license.md",
+            "Models/Unused/COPYING.txt",
+            "Copyright (c).txt",
+        ] {
+            let path = root.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "text").unwrap();
+        }
+        let files = ["Fonts/Inter.ttf", "Models/Town/house.json"].map(PathBuf::from);
+        let mut found = licences(&root, &files.into()).unwrap();
+        found.sort();
+        let wanted = [
+            "Copyright (c).txt",
+            "Fonts/Inter-OFL.txt",
+            "Models/LICENSE",
+            "Models/license.md",
+        ];
+        assert_eq!(found, wanted.map(PathBuf::from));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 
     #[test]
     fn a_failed_build_tells_the_reason_first() {
