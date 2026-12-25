@@ -9,6 +9,7 @@ mod building;
 mod dynamic;
 mod effects;
 mod environment;
+mod lamps;
 mod post;
 mod screen;
 mod shadow;
@@ -21,7 +22,7 @@ use self::timing::GpuTimer;
 use crate::effects::{EffectFrame, VisualEffectDraw};
 use crate::environment::{EnvironmentSettings, RADIANCE_SCALE, SPECULAR_LEVELS};
 use crate::graph::{ExtensionSpec, ExtensionStage, FrameConfig, FramePass, FramePlan};
-use crate::lighting::{validate_local_lights, LightRig, Lighting, LocalLight, MAX_LOCAL_LIGHTS};
+use crate::lighting::{validate_local_lights, LightRig, Lighting, LocalLight, UNIFORM_LIGHTS};
 use crate::postprocess::PostSettings;
 use crate::scene3d::{Camera3d, Frame3d, Instance3d};
 use crate::shader::{CustomShader, BUILTIN};
@@ -80,9 +81,11 @@ struct CameraUniform {
     /// Enabled, distance.
     shadow_params: [f32; 4],
     local_count: [u32; 4],
-    local_lights: [LightUniform; MAX_LOCAL_LIGHTS],
+    local_lights: [LightUniform; UNIFORM_LIGHTS],
     environment: [f32; 4],
     environment_params: [f32; 4],
+    lamp_grid: [u32; 4],
+    lamp_layers: [f32; 4],
 }
 
 #[repr(C)]
@@ -810,6 +813,7 @@ pub struct Renderer3d {
     environment: EnvironmentSettings,
     normal_mapping: bool,
     local_lights: Vec<LocalLight>,
+    lamps: lamps::LampBuffers,
     shadows: ShadowSettings,
     shadow_map: ShadowMap,
     environment_maps: EnvironmentMaps,
@@ -867,6 +871,7 @@ fn camera_group(
     camera: &wgpu::Buffer,
     shadow_map: &ShadowMap,
     environment_maps: &EnvironmentMaps,
+    lamps: &lamps::LampBuffers,
 ) -> wgpu::BindGroup {
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("Axiom camera bind group"),
@@ -895,6 +900,14 @@ fn camera_group(
             wgpu::BindGroupEntry {
                 binding: 5,
                 resource: wgpu::BindingResource::Sampler(&environment_maps.sampler),
+            },
+            wgpu::BindGroupEntry {
+                binding: 6,
+                resource: lamps.lamps.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 7,
+                resource: lamps.cells.as_entire_binding(),
             },
         ],
     })
@@ -1022,6 +1035,16 @@ impl Renderer3d {
             },
             count: None,
         };
+        let lamps = |binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Storage { read_only: true },
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        };
         let camera_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("Axiom shared camera layout"),
             entries: &[
@@ -1040,6 +1063,8 @@ impl Renderer3d {
                 cube(3),
                 cube(4),
                 sampler(5, wgpu::SamplerBindingType::Filtering),
+                lamps(6),
+                lamps(7),
             ],
         });
         let material_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -1075,12 +1100,14 @@ impl Renderer3d {
         });
         let shadow_map = ShadowMap::new(device, mesh_buffers());
         let environment_maps = EnvironmentMaps::new(device, &gpu.queue);
+        let lamps = lamps::LampBuffers::new(device);
         let camera_group = camera_group(
             device,
             &camera_layout,
             &camera,
             &shadow_map,
             &environment_maps,
+            &lamps,
         );
         let mesh = GpuMesh::new(&gpu, &material_layout, asset, [None; 2])?;
         let depth = depth(&gpu);
@@ -1122,6 +1149,7 @@ impl Renderer3d {
             environment: EnvironmentSettings::default(),
             normal_mapping: true,
             local_lights: Vec::new(),
+            lamps,
             shadows: ShadowSettings::default(),
             shadow_map,
             environment_maps,
@@ -1430,6 +1458,7 @@ impl Renderer3d {
                 &self.camera,
                 &self.shadow_map,
                 &self.environment_maps,
+                &self.lamps,
             );
         }
         self.shadows = ShadowSettings {
@@ -1962,9 +1991,21 @@ impl Renderer3d {
             None
         };
         let slice = |index: usize| cascades.as_ref().map(|cascades| cascades[index]);
-        let mut local_lights = [LightUniform::zeroed(); MAX_LOCAL_LIGHTS];
-        for (target, &light) in local_lights.iter_mut().zip(&self.local_lights) {
-            *target = light.into();
+        let eye = Vec3::from_array(camera.eye);
+        let ahead = (Vec3::from_array(camera.target) - eye).normalize();
+        let cells = self
+            .lamps
+            .cells(&self.local_lights, view_projection, eye, ahead);
+        let (device, queue) = (&self.gpu.device, &self.gpu.queue);
+        if self.lamps.write(device, queue, &self.local_lights, &cells) {
+            self.camera_group = camera_group(
+                device,
+                &self.camera_layout,
+                &self.camera,
+                &self.shadow_map,
+                &self.environment_maps,
+                &self.lamps,
+            );
         }
         let (sin, cos) = self.environment.rotation_degrees.to_radians().sin_cos();
         let uniform = CameraUniform {
@@ -1986,8 +2027,8 @@ impl Renderer3d {
                 0.0,
                 0.0,
             ],
-            local_count: [self.local_lights.len() as u32, 0, 0, 0],
-            local_lights,
+            local_count: [self.local_lights.len().min(UNIFORM_LIGHTS) as u32, 0, 0, 0],
+            local_lights: lamps::first(&self.local_lights),
             environment: [
                 if self.environment.enabled { 1.0 } else { 0.0 },
                 self.environment.intensity,
@@ -2000,6 +2041,8 @@ impl Renderer3d {
                 if self.normal_mapping { 1.0 } else { 0.0 },
                 self.time,
             ],
+            lamp_grid: cells.grid,
+            lamp_layers: cells.layers,
         };
         self.gpu
             .queue
@@ -2272,10 +2315,25 @@ mod tests {
     use glam::Vec3;
 
     fn read_pixel(context: &GpuContext, target: &RenderTarget, [x, y]: [u32; 2]) -> [u8; 4] {
+        read(context, target, [x, y], [1, 1])[0]
+    }
+
+    fn read_pixels(context: &GpuContext, target: &RenderTarget) -> Vec<[u8; 4]> {
+        let size = target.texture().size();
+        read(context, target, [0, 0], [size.width, size.height])
+    }
+
+    fn read(
+        context: &GpuContext,
+        target: &RenderTarget,
+        [x, y]: [u32; 2],
+        [width, height]: [u32; 2],
+    ) -> Vec<[u8; 4]> {
+        let row = (width * 4).next_multiple_of(256);
         let device = context.device();
         let buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: None,
-            size: 256,
+            size: u64::from(row * height),
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
@@ -2291,13 +2349,13 @@ mod tests {
                 buffer: &buffer,
                 layout: wgpu::TexelCopyBufferLayout {
                     offset: 0,
-                    bytes_per_row: Some(256),
-                    rows_per_image: Some(1),
+                    bytes_per_row: Some(row),
+                    rows_per_image: Some(height),
                 },
             },
             wgpu::Extent3d {
-                width: 1,
-                height: 1,
+                width,
+                height,
                 depth_or_array_layers: 1,
             },
         );
@@ -2305,7 +2363,9 @@ mod tests {
         buffer.slice(..).map_async(wgpu::MapMode::Read, |_| {});
         device.poll(wgpu::Maintain::Wait);
         let bytes = buffer.slice(..).get_mapped_range();
-        [bytes[0], bytes[1], bytes[2], bytes[3]]
+        let rows = bytes.chunks(row as usize);
+        rows.flat_map(|row| row[..width as usize * 4].as_chunks::<4>().0.to_vec())
+            .collect()
     }
 
     #[test]
@@ -3143,7 +3203,7 @@ mod tests {
     #[test]
     fn light_uniform_matches_wgsl_layout() {
         assert_eq!(std::mem::size_of::<LightUniform>(), 64);
-        assert_eq!(std::mem::size_of::<CameraUniform>(), 960);
+        assert_eq!(std::mem::size_of::<CameraUniform>(), 992);
         assert_eq!(std::mem::offset_of!(CameraUniform, environment), 928);
         assert_eq!(std::mem::offset_of!(CameraUniform, local_lights), 416);
     }
@@ -3165,6 +3225,120 @@ mod tests {
             "fn custom_shade(in: VertexOut, hdr: bool) -> vec4<f32> {{ return vec4<f32>({color}, 1.0); }}"
         ))
         .unwrap()
+    }
+
+    /// A floor under rows of small lamps, looked at along it.
+    fn lamps_over_a_floor(count: usize) -> (Vec<LocalLight>, Instance3d, Camera3d) {
+        let lights = (0..count)
+            .map(|at| LocalLight {
+                position: [
+                    (at % 20) as f32 * 2.0 - 19.0,
+                    0.6,
+                    -1.0 - (at / 20) as f32 * 2.0,
+                ],
+                color: [[1.0, 0.2, 0.1], [0.1, 1.0, 0.2], [0.2, 0.3, 1.0]][at % 3],
+                intensity: 3.0,
+                range: 1.5 + (at % 7) as f32 * 0.4,
+                cone: (at % 5 == 0).then_some(crate::lighting::SpotCone {
+                    direction: [0.1, -1.0, 0.0],
+                    inner_degrees: 20.0,
+                    outer_degrees: 50.0,
+                }),
+            })
+            .collect();
+        let floor = Mat4::from_translation(Vec3::new(0.0, -0.5, -40.0))
+            * Mat4::from_scale(Vec3::new(60.0, 1.0, 90.0));
+        let floor = Instance3d {
+            model: floor.to_cols_array_2d(),
+            color: [1.0; 4],
+            values: [0.0; 4],
+        };
+        let camera = Camera3d {
+            eye: [0.0, 5.0, 6.0],
+            target: [0.0, 1.0, -8.0],
+            fov_degrees: 70.0,
+            ..Default::default()
+        };
+        (lights, floor, camera)
+    }
+
+    /// Hundreds of lamps shine at once, and each pixel looks the same as if
+    /// it had asked all of them.
+    #[test]
+    fn lamps_by_cells_shine_as_all_of_them_would() {
+        let Ok(context) = pollster::block_on(GpuContext::headless()) else {
+            eprintln!("no GPU adapter; skipped");
+            return;
+        };
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let mut renderer = pollster::block_on(Renderer3d::offscreen(&context, format)).unwrap();
+        renderer
+            .set_lighting(Lighting {
+                intensity: 0.0,
+                ..Default::default()
+            })
+            .unwrap();
+        for count in [0, 8, 9, 400] {
+            let (lights, floor, camera) = lamps_over_a_floor(count);
+            renderer.set_local_lights(&lights).unwrap();
+            let mut picture = |grid| {
+                renderer.lamps.grid = grid;
+                let mut target = None;
+                renderer
+                    .render_to(&mut target, [160, 90], &[(0, &[floor])], &camera)
+                    .unwrap();
+                read_pixels(&context, target.as_ref().unwrap())
+            };
+            let (by_cells, all) = (picture([16, 9, 24]), picture([1, 1, 1]));
+            assert!(by_cells == all, "{count} lamps");
+            // The lamps far away are among them.
+            let bright = by_cells
+                .iter()
+                .filter(|pixel| *pixel[..3].iter().max().unwrap() > 120)
+                .count();
+            assert_eq!(bright > 1500, count > 9, "{count}: {bright}");
+        }
+        let (lights, ..) = lamps_over_a_floor(crate::lighting::MAX_LOCAL_LIGHTS + 1);
+        let error = renderer.set_local_lights(&lights).unwrap_err().0;
+        assert!(error.contains("4096") && error.contains("4097"), "{error}");
+        assert_eq!(renderer.local_lights().len(), 400);
+    }
+
+    /// `cargo test --release -p axiom-render --all-features --lib lamp_cost
+    /// -- --ignored --nocapture`
+    #[test]
+    #[ignore = "a measurement"]
+    fn lamp_cost() {
+        let context = pollster::block_on(GpuContext::headless()).unwrap();
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let mut renderer = pollster::block_on(Renderer3d::offscreen(&context, format)).unwrap();
+        for count in [0, 8, 100, 400, 1000, 4096] {
+            let (lights, floor, camera) = lamps_over_a_floor(count);
+            renderer.set_local_lights(&lights).unwrap();
+            for grid in [[16, 9, 24], [1, 1, 1]] {
+                renderer.lamps.grid = grid;
+                let view = camera.view_projection(16.0 / 9.0).unwrap();
+                let start = std::time::Instant::now();
+                for _ in 0..20 {
+                    let ahead = Vec3::new(0.0, -4.0, -14.0).normalize();
+                    let eye = Vec3::from_array(camera.eye);
+                    std::hint::black_box(renderer.lamps.cells(&lights, view, eye, ahead));
+                }
+                let listed = start.elapsed().as_secs_f64() * 50.0;
+                let mut target = None;
+                let start = std::time::Instant::now();
+                for _ in 0..5 {
+                    renderer
+                        .render_to(&mut target, [640, 360], &[(0, &[floor])], &camera)
+                        .unwrap();
+                    read_pixels(&context, target.as_ref().unwrap());
+                }
+                let drawn = start.elapsed().as_secs_f64() * 200.0;
+                eprintln!(
+                    "{count} lamps, cells {grid:?}: listed {listed:.3} ms, drawn {drawn:.1} ms"
+                );
+            }
+        }
     }
 
     /// Pictures are as large as the graphics card takes them, and smaller on

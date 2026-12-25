@@ -5,7 +5,11 @@ use serde::{Deserialize, Serialize};
 use std::io::Read;
 use std::path::Path;
 
-pub const MAX_LOCAL_LIGHTS: usize = 8;
+/// Most point and spot lights of a view: the lists of which reaches where
+/// would take tens of megabytes a frame with more.
+pub const MAX_LOCAL_LIGHTS: usize = 4096;
+/// The first ones, which custom shaders also find in the camera uniform.
+pub const UNIFORM_LIGHTS: usize = 8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -95,7 +99,10 @@ impl LocalLight {
 
 pub fn validate_local_lights(lights: &[LocalLight]) -> Result<()> {
     if lights.len() > MAX_LOCAL_LIGHTS {
-        return Err(Error("local light limit exceeded".into()));
+        return Err(Error(format!(
+            "at most {MAX_LOCAL_LIGHTS} point and spot lights shine at once, these are {}: switch some off",
+            lights.len()
+        )));
     }
     for light in lights {
         light.validate()?;

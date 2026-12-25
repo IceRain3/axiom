@@ -129,7 +129,9 @@ pub fn view_light_rig(
     eye: Vec3,
     view_projection: Option<Mat4>,
 ) -> (axiom_render::lighting::LightRig, ShadowSettings) {
-    use axiom_render::lighting::{LightRig, Lighting, LocalLight, SpotCone, MAX_LOCAL_LIGHTS};
+    use axiom_render::lighting::{
+        LightRig, Lighting, LocalLight, SpotCone, MAX_LOCAL_LIGHTS, UNIFORM_LIGHTS,
+    };
     let sun = lights
         .iter()
         .find(|light| light.kind == SceneLightKind::Directional);
@@ -137,7 +139,7 @@ pub fn view_light_rig(
         .iter()
         .filter(|light| light.kind != SceneLightKind::Directional && light.intensity > 0.0)
         .collect();
-    if local.len() > MAX_LOCAL_LIGHTS {
+    if local.len() > UNIFORM_LIGHTS {
         // In view first, then by brightness seen from the camera. The range
         // does not count: a wide lamp far away is not worth a near small one.
         local.sort_by_cached_key(|light| {
@@ -221,7 +223,7 @@ mod tests {
         let near = (0..4).map(|n| lamp([n as f32 - 2.0, 2.0, -4.0], 3.5, 2.0));
         let lights: Vec<_> = far.chain(near).collect();
         let chosen = places(light_rig(&lights, Vec3::ZERO).0);
-        assert_eq!(chosen.len(), 8);
+        assert_eq!(chosen.len(), 12, "all shine");
         assert!(chosen[..4].iter().all(|place| place[2] == -4.0));
         // A strong lamp counts from farther away.
         let mut lights = lights;
@@ -245,7 +247,7 @@ mod tests {
         let mut lights: Vec<_> = behind.chain(ahead).collect();
         let chosen = places(view_light_rig(&lights, Vec3::ZERO, view).0);
         assert!(chosen[..3].iter().all(|place| place[2] == -20.0));
-        assert_eq!(chosen.len(), 8, "the others keep the free places");
+        assert_eq!(chosen.len(), 11);
         // Behind the camera, but its light reaches into the view.
         lights.push(lamp([0.0, 0.0, 2.0], 8.0, 1.0));
         let chosen = places(view_light_rig(&lights, Vec3::ZERO, view).0);

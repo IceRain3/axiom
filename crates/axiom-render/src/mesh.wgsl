@@ -16,6 +16,9 @@ struct Camera {
     local_lights: array<LocalLight, 8>,
     environment: vec4<f32>,
     environment_params: vec4<f32>,
+    // Cells across, down and in depth, and how many lamps there are.
+    lamp_grid: vec4<u32>,
+    lamp_layers: vec4<f32>,
 }
 @group(0) @binding(0) var<uniform> camera: Camera;
 @group(0) @binding(1) var shadow_depth: texture_depth_2d_array;
@@ -23,6 +26,10 @@ struct Camera {
 @group(0) @binding(3) var env_specular: texture_cube<f32>;
 @group(0) @binding(4) var env_diffuse: texture_cube<f32>;
 @group(0) @binding(5) var env_sampler: sampler;
+// All lamps of the view; `camera.local_lights` has the first eight.
+@group(0) @binding(6) var<storage, read> lamps: array<LocalLight>;
+// For each cell the place of its first lamp here and their number.
+@group(0) @binding(7) var<storage, read> lamp_cells: array<u32>;
 @group(1) @binding(0) var base_color: texture_2d<f32>;
 @group(1) @binding(1) var base_sampler: sampler;
 struct Material {
@@ -178,6 +185,21 @@ fn local_radiance(source: LocalLight, l: vec3<f32>, distance_squared: f32) -> ve
     return source.color_intensity.rgb * source.color_intensity.w * attenuation;
 }
 
+// Where in lamp_cells the lamps that may reach a point are, and how many.
+fn lamps_near(world: vec3<f32>) -> vec2<u32> {
+    let grid = camera.lamp_grid;
+    if grid.w == 0u {
+        return vec2<u32>(0u);
+    }
+    let clip = camera.view_projection * vec4<f32>(world, 1.0);
+    let depth = max(clip.w, 0.0001);
+    let place = clamp(clip.xy / depth * 0.5 + 0.5, vec2<f32>(0.0), vec2<f32>(1.0));
+    let side = min(vec2<u32>(place * vec2<f32>(grid.xy)), grid.xy - 1u);
+    let layer = clamp(log2(depth) * camera.lamp_layers.x + camera.lamp_layers.y, 0.0, f32(grid.z - 1u));
+    let cell = (u32(layer) * grid.y + side.y) * grid.x + side.x;
+    return vec2<u32>(lamp_cells[cell * 2u], lamp_cells[cell * 2u + 1u]);
+}
+
 fn rotate_environment(d: vec3<f32>) -> vec3<f32> {
     let s = camera.environment.z;
     let c = camera.environment.w;
@@ -299,8 +321,9 @@ fn shade(in: VertexOut, hdr: bool) -> vec4<f32> {
         linear = albedo * (ambient + diffuse * camera.light_color.rgb * intensity * visibility)
                + vec3<f32>(specular * visibility);
     }
-    for (var i = 0u; i < min(camera.local_count.x, 8u); i += 1u) {
-        let source = camera.local_lights[i];
+    let near = lamps_near(in.world);
+    for (var i = 0u; i < near.y; i += 1u) {
+        let source = lamps[lamp_cells[near.x + i]];
         let delta = source.position_range.xyz - in.world;
         let distance_squared = dot(delta, delta);
         if distance_squared < source.position_range.w * source.position_range.w {

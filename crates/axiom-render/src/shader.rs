@@ -35,14 +35,14 @@ impl CustomShader {
         let source = format!("{BUILTIN}\n{extension}\n{WRAPPERS}");
         let module = naga::front::wgsl::parse_str(&source)
             .map_err(|error| Error(error.emit_to_string(&source)))?;
-        // The fixed ABI has six camera and six material bindings. Extra
+        // The fixed ABI has eight camera and six material bindings. Extra
         // resources and entry points are outside this extension contract.
         if module
             .global_variables
             .iter()
             .filter(|(_, variable)| variable.binding.is_some())
             .count()
-            != 12
+            != 14
             || module.entry_points.len() != 5
         {
             return Err(Error(
