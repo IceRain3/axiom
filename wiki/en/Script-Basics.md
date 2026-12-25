@@ -82,7 +82,7 @@ Far from the centre numbers lose their precision and movement trembles. Large wo
 
 ```rust
 fn update(ctx) {
-    if ctx.position.length() > 2000.0 {
+    if ctx.position.length > 2000.0 {
         ctx.shift_world(-ctx.position);
     }
 }

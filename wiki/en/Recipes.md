@@ -263,7 +263,7 @@ fn start(ctx) {
 fn on_click(ctx) { ctx.save("map", ctx.state.map); }
 ```
 
-Lists of `bytes`, `ints` and `floats` are saved whole, each to a binary file of its own in the folder `saves.lists`. The writing is done in the background. Lists and numbers saved in one tick get to the disk together: if the computer goes off in the middle, all stays as it was. A list is read from the disk when it is asked for and takes no memory until then. Give the list itself: inside a map or an ordinary list it cannot be saved.
+Lists of `bytes`, `ints` and `floats` are saved whole, each to a binary file of its own in the folder `saves.lists`. The writing is done in the background. Lists and numbers saved in one tick get to the disk together: if the computer goes off in the middle, all stays as it was. Should the file `saves.json` be damaged, the game finds the lists by their files and takes the numbers from the copy before it, `saves.previous.json`. A list is read from the disk when it is asked for and takes no memory until then. Give the list itself: inside a map or an ordinary list it cannot be saved.
 
 ### The next level
 

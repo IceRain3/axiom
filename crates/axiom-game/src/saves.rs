@@ -592,6 +592,12 @@ impl Writer {
             }
             return Err(error);
         }
+        // After the first time there is none before it: a copy, which what
+        // happens to the file itself does not touch.
+        let kept = previous(&self.file);
+        if !kept.exists() {
+            let _ = std::fs::copy(&self.file, kept);
+        }
         let used: BTreeSet<&str> = names(&texts).union(&names(&self.texts)).copied().collect();
         for name in names(&self.before).difference(&used) {
             let _ = std::fs::remove_file(folder(&self.file).join(name));
@@ -797,6 +803,26 @@ mod tests {
             drop(files);
             std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
         }
+    }
+
+    /// Saved once, then cut off: nothing is lost.
+    #[test]
+    fn the_very_first_save_has_a_copy() {
+        let file = place("first");
+        let (files, _) = SaveFiles::open(file.clone());
+        files.store(vec![
+            ("big".into(), list(Values::Ints(vec![5; 1000]))),
+            ("n".into(), json(json!(7))),
+        ]);
+        drop(files);
+        let open = std::fs::OpenOptions::new().write(true).open(&file).unwrap();
+        open.set_len(20).unwrap();
+        drop(open);
+        let (files, values) = SaveFiles::open(file.clone());
+        assert_eq!(read(&values, "big"), Some(Values::Ints(vec![5; 1000])));
+        assert_eq!(values.get("n").cloned(), json(json!(7)));
+        drop(files);
+        std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
     }
 
     /// The newest file of a list is damaged as well: the one before it is
