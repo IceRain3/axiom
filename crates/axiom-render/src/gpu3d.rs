@@ -1710,7 +1710,11 @@ impl Renderer3d {
             Some(overlay),
         );
         self.post = post;
-        result?;
+        if let Err(error) = result {
+            drop(view);
+            self.gpu.give_back(output);
+            return Err(error);
+        }
         self.gpu.present(output)?;
         Ok(true)
     }

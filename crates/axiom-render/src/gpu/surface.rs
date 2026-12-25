@@ -173,6 +173,18 @@ pub(crate) struct WindowScreen {
     surface: wgpu::Surface<'static>,
     device: wgpu::Device,
     configured: wgpu::SurfaceConfiguration,
+    counts: bool,
+}
+
+/// Give a picture back that was not drawn into. wgpu lets go of it by
+/// itself, but on Direct3D 12 the wait for it has used up a signal that only
+/// showing a picture brings back: without one the next wait takes a second.
+/// What it shows is what the buffer held before. Vulkan must not be shown a
+/// picture that nothing was drawn into, and does not need it.
+fn let_go(picture: wgpu::SurfaceTexture, counts: bool) {
+    if counts {
+        picture.present();
+    }
 }
 
 impl Display for WindowScreen {
@@ -189,6 +201,10 @@ impl Display for WindowScreen {
 
     fn show(&mut self, picture: Self::Picture) {
         picture.present();
+    }
+
+    fn let_go(&mut self, picture: Self::Picture) {
+        let_go(picture, self.counts);
     }
 }
 
@@ -337,6 +353,7 @@ impl GpuSurface {
             surface,
             device: self.device.clone(),
             configured,
+            counts: self.counts(),
         };
         self.frames = Some(Frames::start(screen, wake.clone())?);
         self.wake = Some(wake);
@@ -353,7 +370,7 @@ impl GpuSurface {
     pub(crate) fn frame_ready(&mut self) -> Result<bool> {
         match &mut self.frames {
             Some(frames) if self.suspended => {
-                frames.take();
+                frames.let_go();
                 Ok(false)
             }
             Some(frames) => frames.ready(&self.config),
@@ -363,7 +380,21 @@ impl GpuSurface {
 
     pub(crate) fn drop_frame(&mut self) {
         if let Some(frames) = &mut self.frames {
-            frames.take();
+            frames.let_go();
+        }
+    }
+
+    /// Whether the screen counts the pictures it hands out.
+    fn counts(&self) -> bool {
+        self.context.backend() == wgpu::Backends::DX12
+    }
+
+    /// Give back a picture whose drawing failed.
+    pub(crate) fn give_back(&mut self, picture: wgpu::SurfaceTexture) {
+        let counts = self.counts();
+        match &mut self.frames {
+            Some(frames) => frames.give_back(picture),
+            None => let_go(picture, counts),
         }
     }
 

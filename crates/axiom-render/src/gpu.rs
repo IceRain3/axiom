@@ -213,7 +213,11 @@ impl WindowSurface {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("Axiom window UI"),
             });
-        paint(&self.gpu.device, &self.gpu.queue, &mut encoder, &view)?;
+        if let Err(error) = paint(&self.gpu.device, &self.gpu.queue, &mut encoder, &view) {
+            drop((encoder, view));
+            self.gpu.give_back(output);
+            return Err(error);
+        }
         self.gpu.queue.submit(Some(encoder.finish()));
         output.present();
         Ok(true)

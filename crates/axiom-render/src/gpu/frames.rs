@@ -16,6 +16,10 @@ pub(crate) trait Display: Send + 'static {
     /// Wait for the next picture; none when there is none this time.
     fn next(&mut self, settings: &Self::Settings) -> Result<Option<Self::Picture>>;
     fn show(&mut self, picture: Self::Picture);
+    /// Give a picture back that nothing was drawn into. A screen that
+    /// counts what it handed out has to get every one again: Direct3D 12
+    /// waits for each until a time runs out.
+    fn let_go(&mut self, picture: Self::Picture);
 }
 
 /// Tells the host that a picture has come.
@@ -31,6 +35,7 @@ pub struct ScreenTimes {
 enum Order<D: Display> {
     Next(D::Settings, Instant),
     Show(D::Picture),
+    LetGo(D::Picture),
 }
 
 struct Arrived<D: Display> {
@@ -70,8 +75,13 @@ impl<D: Display> Frames<D> {
                             let start = Instant::now();
                             let picture = display.next(&settings);
                             hold(&measured).acquire = start.elapsed();
+                            let arrived = arrive.send(Arrived { settings, picture });
                             // Nobody may be there any more.
-                            let _ = arrive.send(Arrived { settings, picture });
+                            if let Err(std::sync::mpsc::SendError(lost)) = arrived {
+                                if let Ok(Some(picture)) = lost.picture {
+                                    display.let_go(picture);
+                                }
+                            }
                             wake();
                         }
                         Order::Show(picture) => {
@@ -79,6 +89,7 @@ impl<D: Display> Frames<D> {
                             display.show(picture);
                             hold(&measured).present = start.elapsed();
                         }
+                        Order::LetGo(picture) => display.let_go(picture),
                     }
                 }
             })
@@ -136,7 +147,7 @@ impl<D: Display> Frames<D> {
                 Ok(true)
             }
             Some(picture) => {
-                drop(picture);
+                self.order(Order::LetGo(picture))?;
                 self.ask(settings, Instant::now())?;
                 Ok(false)
             }
@@ -149,6 +160,19 @@ impl<D: Display> Frames<D> {
 
     pub fn take(&mut self) -> Option<D::Picture> {
         self.held.take()
+    }
+
+    /// Give the picture back that is here, undrawn.
+    pub fn let_go(&mut self) {
+        if let Some(picture) = self.held.take() {
+            // Without the thread there is no screen either.
+            let _ = self.order(Order::LetGo(picture));
+        }
+    }
+
+    /// Give a taken picture back, undrawn.
+    pub fn give_back(&mut self, picture: D::Picture) {
+        let _ = self.order(Order::LetGo(picture));
     }
 
     pub fn show(&mut self, picture: D::Picture) -> Result<()> {
@@ -169,8 +193,11 @@ impl<D: Display> Frames<D> {
     /// Let the thread end. True once it has and the window is free for
     /// another.
     pub fn close(&mut self) -> bool {
-        self.held = None;
-        self.arrivals = None;
+        self.let_go();
+        let late = self.arrivals.take().and_then(|late| late.try_recv().ok());
+        if let Some(Ok(Some(picture))) = late.map(|late| late.picture) {
+            self.give_back(picture);
+        }
         self.orders = None;
         self.asked = None;
         if self
@@ -221,6 +248,73 @@ mod tests {
         fn show(&mut self, _: u32) {
             self.shown.fetch_add(1, Ordering::Relaxed);
         }
+        fn let_go(&mut self, _: u32) {}
+    }
+
+    /// A screen that hands out one picture and the next when that one is
+    /// back, as Direct3D 12 does: until then a wait takes its longest.
+    struct Counting {
+        there: Arc<AtomicUsize>,
+        gaps: Arc<AtomicUsize>,
+    }
+
+    impl Display for Counting {
+        type Settings = u32;
+        type Picture = u32;
+        fn next(&mut self, settings: &u32) -> Result<Option<u32>> {
+            if self.there.swap(0, Ordering::SeqCst) == 0 {
+                self.gaps.fetch_add(1, Ordering::SeqCst);
+            }
+            Ok(Some(*settings))
+        }
+        fn show(&mut self, _: u32) {
+            self.there.store(1, Ordering::SeqCst);
+        }
+        fn let_go(&mut self, picture: u32) {
+            self.show(picture);
+        }
+    }
+
+    #[test]
+    fn every_picture_goes_back_to_the_screen() {
+        let (there, gaps) = (Arc::new(AtomicUsize::new(1)), Arc::new(AtomicUsize::new(0)));
+        let display = Counting {
+            there: there.clone(),
+            gaps: gaps.clone(),
+        };
+        let (woken, waking) = std::sync::mpsc::channel();
+        let wake: Wake = Arc::new(move || {
+            let _ = woken.send(());
+        });
+        let mut frames = Frames::start(display, wake).unwrap();
+        let wait = || waking.recv_timeout(Duration::from_secs(5)).unwrap();
+        for size in 1..20 {
+            // Asked for before the window changed.
+            frames.ask(&(size - 1), Instant::now()).unwrap();
+            wait();
+            assert!(!frames.ready(&size).unwrap());
+            wait();
+            assert!(frames.ready(&size).unwrap());
+            match size % 3 {
+                0 => frames.let_go(),
+                1 => {
+                    let picture = frames.take().unwrap();
+                    frames.give_back(picture);
+                }
+                _ => {
+                    let picture = frames.take().unwrap();
+                    frames.show(picture).unwrap();
+                }
+            }
+        }
+        // One that nobody has looked at, and then the end.
+        frames.ask(&1, Instant::now()).unwrap();
+        wait();
+        while !frames.close() {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(gaps.load(Ordering::SeqCst), 0, "waits without a picture");
+        assert_eq!(there.load(Ordering::SeqCst), 1);
     }
 
     fn slow(
