@@ -111,7 +111,7 @@ impl Game {
         self.validate_session_world(&self.stage.world, &removed)?;
         let session = Session {
             version: 1,
-            definition: self.session_definition.clone(),
+            definition: self.session_definition.value(),
             world: serde_json::from_slice(&self.stage.world.encode_state()?)
                 .map_err(|error| Error(error.to_string()))?,
             events: self.events().to_vec(),
@@ -139,7 +139,7 @@ impl Game {
         }
         let session: Session =
             serde_json::from_slice(bytes).map_err(|error| Error(error.to_string()))?;
-        if session.version != 1 || session.definition != self.session_definition {
+        if session.version != 1 || session.definition != self.session_definition.value() {
             return Err(Error("incompatible authored game session".into()));
         }
         let next_epoch = self

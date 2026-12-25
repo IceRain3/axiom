@@ -852,7 +852,7 @@ pub struct Game {
     spawn_assets: BTreeSet<String>,
     reset_epoch: u64,
     event_baseline: usize,
-    session_definition: serde_json::Value,
+    session_definition: SessionDefinition,
     body_entities: BTreeSet<u32>,
     waits: bool,
     audio_voices: usize,
@@ -922,6 +922,23 @@ impl events::EventScene for StageEvents<'_> {
         found.sort_unstable();
         found.retain(|&index| self.stage.alive(index));
         found.into_iter().map(|index| self.at(index)).collect()
+    }
+}
+
+/// What a session was made of, to know its saves by. Written out only when
+/// one is saved or read: it holds every object of the scene.
+struct SessionDefinition {
+    scene: axiom_scene::Document,
+    rules: Rules,
+    rest: serde_json::Value,
+}
+
+impl SessionDefinition {
+    fn value(&self) -> serde_json::Value {
+        let mut value = self.rest.clone();
+        value["scene"] = serde_json::json!(self.scene);
+        value["rules"] = serde_json::json!(self.rules);
+        value
     }
 }
 
@@ -1176,8 +1193,6 @@ impl Game {
             object.render_proxy = render_proxies.contains(&object.node);
         }
         let mut session_definition = serde_json::json!({
-            "scene": scene.document(),
-            "rules": rules,
             "animation": animation.as_ref().map(RuntimePose::clip),
             "contacts": contacts.as_ref().map(ContactTracker::config),
         });
@@ -1190,6 +1205,11 @@ impl Game {
         if !render_proxies.is_empty() {
             session_definition["render_proxies"] = serde_json::json!(render_proxies);
         }
+        let session_definition = SessionDefinition {
+            scene: scene.document().clone(),
+            rules: rules.clone(),
+            rest: session_definition,
+        };
         let body_entities = specs
             .keys()
             .chain(&created_bodies)

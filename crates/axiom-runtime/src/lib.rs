@@ -4,8 +4,11 @@
 mod commands;
 mod components;
 mod extensions;
+mod ids;
 mod persistence;
 mod state;
+
+pub use ids::{IdHasher, IdMap};
 
 pub use components::{Changes, Column, Component, ComponentKind, Components};
 pub use persistence::{MAX_STATE_BYTES, MAX_STATE_VALUES};
@@ -13,10 +16,9 @@ pub use state::{SystemFn, SystemSpec};
 
 use axiom_core::{Error, Plugin, PluginContext, Result};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
 
 pub const FIXED_DT: f64 = axiom_core::FIXED_STEP_SECONDS;
-pub const MAX_ENTITIES: usize = 100_000;
+pub const MAX_ENTITIES: usize = 200_000;
 pub const MAX_STEPS: u32 = 120;
 const MAX_INPUT_COORD: f64 = 1.0e9;
 
@@ -33,7 +35,7 @@ pub struct Entity {
 #[derive(Default)]
 pub struct World {
     entities: Vec<Entity>,
-    indices: HashMap<u32, usize>,
+    indices: IdMap<usize>,
     next_id: u32,
     tick: u64,
     components: Components,

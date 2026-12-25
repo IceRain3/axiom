@@ -2,9 +2,9 @@
 //! take the rest of the simulation with it.
 use crate::{Body3d, BODY_COMPONENT};
 use axiom_core::Result;
+use axiom_runtime::IdMap;
 use axiom_runtime::World;
 use glam::{Quat, Vec3};
-use std::collections::HashMap;
 
 /// Remembers where every body was last all right.
 #[derive(Debug, Default)]
@@ -20,7 +20,7 @@ type Pose = (u32, [f32; 3], Option<[f32; 4]>);
 /// anywhere after bodies came and went.
 struct Poses<'a> {
     poses: &'a [Pose],
-    by_id: Option<HashMap<u32, usize>>,
+    by_id: Option<IdMap<usize>>,
 }
 
 impl<'a> Poses<'a> {

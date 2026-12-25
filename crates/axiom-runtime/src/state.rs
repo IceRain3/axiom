@@ -1,9 +1,9 @@
 //! World-level component API, sequential native systems and in-memory checkpoints.
 use crate::components::{builtin, valid_name};
+use crate::IdMap;
 use crate::{Component, ComponentKind, Components, Entity, World};
 use axiom_core::{Error, Result};
 use serde_json::{json, Value};
-use std::collections::HashMap;
 
 const MAX_CHECKPOINTS: usize = 4;
 const MAX_SYSTEMS: usize = 64;
@@ -85,7 +85,7 @@ pub(crate) struct Parked {
 pub(crate) struct Snapshot {
     parked: std::collections::BTreeMap<u32, Parked>,
     entities: Vec<Entity>,
-    indices: HashMap<u32, usize>,
+    indices: IdMap<usize>,
     tick: u64,
     components: Components,
     systems: Vec<System>,
@@ -356,7 +356,7 @@ impl World {
     pub fn forget(&mut self, checkpoint: u32, ids: &std::collections::HashSet<u32>) {
         fn keep(
             entities: &mut Vec<Entity>,
-            indices: &mut HashMap<u32, usize>,
+            indices: &mut IdMap<usize>,
             ids: &std::collections::HashSet<u32>,
         ) {
             entities.retain(|entity| !ids.contains(&entity.id));

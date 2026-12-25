@@ -900,6 +900,16 @@ fn camera_group(
     })
 }
 
+/// Room for the objects of a frame; larger once there are more.
+fn instance_buffer(device: &wgpu::Device, count: usize) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("Axiom mesh instances"),
+        size: (count * std::mem::size_of::<Instance3d>()) as u64,
+        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    })
+}
+
 impl Renderer3d {
     pub async fn new(window: Arc<Window>) -> Result<Self> {
         Self::new_inner(GpuSurface::new(window).await?, None).await
@@ -1056,12 +1066,7 @@ impl Renderer3d {
         );
         // What nearly every scene needs first.
         pipelines.of(Kind::Plain, false).begin();
-        let instances = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Axiom mesh instances"),
-            size: (MAX_ENTITIES * std::mem::size_of::<Instance3d>()) as u64,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let instances = instance_buffer(device, 1024);
         let camera = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Axiom camera uniform"),
             size: std::mem::size_of::<CameraUniform>() as u64,
@@ -1830,7 +1835,9 @@ impl Renderer3d {
             total = total.saturating_add(instances.len());
         }
         if total > MAX_ENTITIES {
-            return Err(Error("mesh instance limit exceeded".into()));
+            return Err(Error(format!(
+                "a frame has at most {MAX_ENTITIES} objects, this one {total}: show fewer or join their meshes"
+            )));
         }
         self.effect_gpu.validate(&self.effect_frame)
     }
@@ -1997,6 +2004,15 @@ impl Renderer3d {
         self.gpu
             .queue
             .write_buffer(&self.camera, 0, bytemuck::bytes_of(&uniform));
+        let count = if pack {
+            self.visible.len()
+        } else {
+            batches.iter().map(|(_, instances)| instances.len()).sum()
+        };
+        let bytes = (count * std::mem::size_of::<Instance3d>()) as u64;
+        if bytes > self.instances.size() {
+            self.instances = instance_buffer(&self.gpu.device, count.next_power_of_two());
+        }
         if pack {
             if !self.visible.is_empty() {
                 self.gpu.queue.write_buffer(

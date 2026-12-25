@@ -3910,19 +3910,26 @@ mod tests {
         assert_eq!(session.project().scene.nodes.len(), count as usize);
         // One more is refused at once, with the reason, not when saving.
         let error = session.add_cube().unwrap_err();
-        assert!(error.0.contains("16384"), "{error}");
+        assert!(error.0.contains("100000"), "{error}");
+        lap("refused");
         session.assign_material(id, None).unwrap();
-        lap("edited");
+        lap("material taken off");
+        let node = session.project().scene.nodes[5].clone();
+        let mut transform = node.transform;
+        transform.translation[0] += 1.0;
+        session.edit_node(node.id, node.name, transform).unwrap();
+        lap("moved");
         session.save().unwrap();
         lap("saved again");
         let told = |session: &ProjectSession| -> Vec<String> {
             session.console().map(|entry| entry.text.clone()).collect()
         };
-        assert!(told(&session)[0].contains("16384 объектов из 16384"));
-        session.warn_near_limits(100_000, 12 << 20);
-        assert!(told(&session)[1].contains("МиБ из 12"));
-        session.warn_near_limits(100_000, 64 << 20);
-        assert_eq!(told(&session).len(), 2);
+        let said = told(&session);
+        assert!(said[0].contains("100000 объектов из 100000"));
+        // Colliders and materials of all leave little of the file as well.
+        assert!(said[1].contains("МиБ из 64"), "{said:?}");
+        session.warn_near_limits(1_000_000, 1 << 30);
+        assert_eq!(told(&session).len(), said.len());
         session.prepare_play().unwrap();
         lap("ready to play");
         let mut game = session.project().start_game(&root.0).unwrap();

@@ -362,8 +362,8 @@ pub(crate) struct Stage {
     pub world: World,
     pub objects: Vec<Object>,
     /// Object indices by node and by entity.
-    pub index: HashMap<u32, usize>,
-    pub by_entity: HashMap<u32, usize>,
+    pub index: axiom_runtime::IdMap<usize>,
+    pub by_entity: axiom_runtime::IdMap<usize>,
     pub entities: BTreeMap<u32, u32>,
     /// The world's state at the start.
     pub checkpoint: u32,
@@ -400,7 +400,7 @@ pub(crate) struct Stage {
     pub incarnations: Vec<u32>,
     /// How often the objects of prefabs were used, by node: what is new in
     /// an id is not what an old one meant (see [`Stage::id_of`]).
-    pub uses: std::collections::HashMap<u32, u32>,
+    pub uses: axiom_runtime::IdMap<u32>,
     pub looks: BTreeMap<u32, Look>,
     pub authored_looks: BTreeMap<u32, Look>,
     /// What the Text Meshes say, and said at the start.
@@ -420,7 +420,7 @@ pub(crate) struct Stage {
     pub nav_sources: BTreeMap<u32, crate::navigation::NavSolid>,
     pub nav_build: crate::nav_build::NavBuilds,
     /// Speeds of the moving bodies before the last physics step.
-    pub approach: std::collections::HashMap<u32, Vec3>,
+    pub approach: axiom_runtime::IdMap<Vec3>,
     /// Meshes scripts gave to objects, and those they collide with.
     /// What objects had of a kind before scripts changed it.
     pub changed: BTreeMap<(u32, crate::growth::Kind), crate::growth::Pieces>,
@@ -1108,16 +1108,16 @@ impl Stage {
             .components()
             .column::<Body3d>(BODY_COMPONENT)
             .expect("initialized physics");
-        let mut worlds: Vec<Option<Mat4>> = vec![None; self.objects.len()];
+        // One without a place yet keeps the one it had.
+        let mut worlds: Vec<Mat4> = self.objects.iter().map(|object| object.matrix).collect();
+        let mut known = vec![false; self.objects.len()];
         let mut chain = Vec::new();
         for start in 0..self.objects.len() {
-            if worlds[start].is_some() {
-                continue;
-            }
+            // Up to the first parent that is known: mostly the next one.
             chain.clear();
             let mut current = Some(start);
-            while let Some(index) = current {
-                if worlds[index].is_some() || chain.len() > self.objects.len() {
+            while let Some(index) = current.filter(|&index| !known[index]) {
+                if chain.len() > self.objects.len() {
                     break;
                 }
                 chain.push(index);
@@ -1125,23 +1125,18 @@ impl Stage {
             }
             for &index in chain.iter().rev() {
                 let object = &self.objects[index];
-                let matrix = self
+                worlds[index] = self
                     .driven_matrix(index, bodies.get(object.entity))
                     .unwrap_or_else(|| {
                         let local = self.local_of(index);
-                        match object.parent.and_then(|parent| worlds[parent]) {
-                            Some(parent) => parent * local,
+                        match object.parent.filter(|&parent| known[parent]) {
+                            Some(parent) => worlds[parent] * local,
                             None => local,
                         }
                     });
-                worlds[index] = Some(matrix);
+                known[index] = true;
             }
         }
-        let mut worlds: Vec<Mat4> = worlds
-            .into_iter()
-            .zip(&self.objects)
-            .map(|(world, object)| world.unwrap_or(object.matrix))
-            .collect();
         if let Some(components) = &self.constraints {
             let ids: Vec<u32> = self.objects.iter().map(|object| object.node).collect();
             let parents: Vec<Option<usize>> =

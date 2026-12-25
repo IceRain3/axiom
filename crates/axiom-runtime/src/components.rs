@@ -1,10 +1,11 @@
 //! Type-erased registry with dense, native typed component columns.
 use crate::persistence::{ColumnState, MAX_STATE_VALUES};
+use crate::IdMap;
 use axiom_core::{Error, Result};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::any::Any;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::sync::{Mutex, PoisonError};
 
 pub const MAX_COMPONENT_TYPES: usize = 32;
@@ -16,7 +17,7 @@ impl<T> Component for T where T: Clone + Serialize + DeserializeOwned + Send + S
 pub struct Column<T> {
     ids: Vec<u32>,
     values: Vec<T>,
-    indices: HashMap<u32, usize>,
+    indices: IdMap<usize>,
     validate: fn(&T) -> Result<()>,
     derived: Mutex<Derived>,
 }
@@ -89,7 +90,7 @@ impl<T> Column<T> {
         Self {
             ids: Vec::new(),
             values: Vec::new(),
-            indices: HashMap::new(),
+            indices: IdMap::default(),
             validate,
             derived: Mutex::default(),
         }
@@ -673,7 +674,7 @@ impl Components {
     pub(crate) fn import_state(
         &self,
         columns: Vec<ColumnState>,
-        entities: &HashMap<u32, usize>,
+        entities: &IdMap<usize>,
     ) -> Result<Self> {
         if columns.len() != self.entries.len() {
             return Err(Error("world state component registry mismatch".into()));

@@ -1,10 +1,10 @@
 //! Explicit, bounded world data persistence using trusted native registrations.
 //! No systems, executable code, or service objects are deserialized.
+use crate::IdMap;
 use crate::{validate_name, validate_vector, Entity, World, MAX_ENTITIES};
 use axiom_core::{Error, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::Path;
 
@@ -103,7 +103,7 @@ impl World {
         {
             return Err(Error("world state native system order mismatch".into()));
         }
-        let mut indices = HashMap::with_capacity(state.entities.len());
+        let mut indices = IdMap::default();
         for (index, entity) in state.entities.iter().enumerate() {
             validate_entity(entity, state.next_id)?;
             if indices.insert(entity.id, index).is_some() {

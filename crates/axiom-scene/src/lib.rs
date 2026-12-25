@@ -12,7 +12,9 @@ use std::path::{Component, Path};
 
 pub use commands::{scale_schema, ScenePlugin};
 
-pub const MAX_NODES: usize = 16_384;
+/// Most objects of a scene: with more, one tick takes longer than a frame
+/// even when nothing moves (`axiom-project/tests/scene_cost.rs`).
+pub const MAX_NODES: usize = 100_000;
 const MAX_DEPTH: usize = 32;
 const MAX_BYTES: u64 = 16 * 1024 * 1024;
 
