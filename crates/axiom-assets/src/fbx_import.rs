@@ -7,7 +7,7 @@ use crate::gltf_import::{
     error, node_paths, reencode_png, skeleton_json, smooth_normals, split_transform, ImportReport,
     Package, MAX_CLIP_KEYS, MAX_MESH, MAX_OUTPUT, MAX_SKIN_JOINTS,
 };
-use crate::{decode_mesh, import, Manifest, NormalMap, PbrMaterial, MAX_ASSETS, MAX_VERTICES};
+use crate::{decode_mesh, import, Manifest, NormalMap, PbrMaterial, MAX_VERTICES};
 use axiom_core::Result;
 use axiom_scene::{Document, Node, Scene, MAX_NODES};
 use glam::{Mat4, Quat, Vec3};
@@ -251,12 +251,6 @@ impl Builder<'_> {
         part: Option<&ufbx::MeshPart>,
         bake: Option<Mat4>,
     ) -> Result<Option<String>> {
-        if self.meshes >= MAX_ASSETS {
-            self.warnings.insert(format!(
-                "Only the first {MAX_ASSETS} meshes and material parts were imported."
-            ));
-            return Ok(None);
-        }
         let faces: Vec<u32> = match part {
             Some(part) => part.face_indices.to_vec(),
             None => (0..mesh.faces.len() as u32).collect(),

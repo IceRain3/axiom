@@ -112,6 +112,24 @@ pub struct ProjectSettings {
     /// Most MiB the lists and meshes of scripts and modules take, 64…8192.
     #[serde(skip_serializing_if = "is_usual_memory")]
     pub script_memory_mb: u32,
+    /// Most operations of one call of a script, 100 000…1 000 000 000.
+    #[serde(skip_serializing_if = "is_usual_operations")]
+    pub script_operations: u32,
+    /// Most sounds at once, 1…256.
+    #[serde(skip_serializing_if = "is_usual_voices")]
+    pub audio_voices: u32,
+}
+
+const SCRIPT_OPERATIONS: u32 = axiom_game::behaviors::MAX_OPERATIONS as u32;
+
+fn is_usual_operations(most: &u32) -> bool {
+    *most == SCRIPT_OPERATIONS
+}
+
+const AUDIO_VOICES: u32 = 32;
+
+fn is_usual_voices(voices: &u32) -> bool {
+    *voices == AUDIO_VOICES
 }
 
 const SCRIPT_MEMORY_MB: u32 = (axiom_game::buffers::MAX_MEMORY >> 20) as u32;
@@ -130,6 +148,8 @@ impl Default for ProjectSettings {
             build: BuildSettings::default(),
             network: NetworkSettings::default(),
             script_memory_mb: SCRIPT_MEMORY_MB,
+            script_operations: SCRIPT_OPERATIONS,
+            audio_voices: AUDIO_VOICES,
         }
     }
 }
@@ -185,6 +205,18 @@ impl ProjectSettings {
         if !(64..=8192).contains(&self.script_memory_mb) {
             return Err(Error("script_memory_mb must be 64 to 8192".into()));
         }
+        if !(100_000..=1_000_000_000).contains(&self.script_operations) {
+            return Err(Error(format!(
+                "script_operations must be 100000 to 1000000000, not {}",
+                self.script_operations
+            )));
+        }
+        if !(1..=256).contains(&self.audio_voices) {
+            return Err(Error(format!(
+                "audio_voices must be 1 to 256, not {}",
+                self.audio_voices
+            )));
+        }
         self.compile_input().map(|_| ())
     }
 
@@ -199,6 +231,8 @@ impl ProjectSettings {
         };
         game.allow_network(access, &self.product_name);
         game.set_script_memory_limit(self.script_memory_mb as usize * 1024 * 1024);
+        game.set_script_operations(u64::from(self.script_operations));
+        game.set_audio_voices(self.audio_voices as usize);
     }
 
     /// Assign one control slot per distinct key and build the action map.
@@ -349,6 +383,23 @@ mod tests {
                 ..Default::default()
             };
             assert!(settings.validate().is_err(), "{wrong}");
+        }
+        assert_eq!(
+            (usual.script_operations, usual.audio_voices),
+            (10_000_000, 32)
+        );
+        let text = r#"{"script_operations": 50000000, "audio_voices": 128}"#;
+        let more: ProjectSettings = serde_json::from_str(text).unwrap();
+        assert!(more.validate().is_ok());
+        let again = serde_json::to_string(&more).unwrap();
+        assert!(again.contains("50000000") && again.contains("128"));
+        for (operations, voices) in [(1, 32), (2_000_000_000, 32), (100_000, 0), (100_000, 257)] {
+            let wrong = ProjectSettings {
+                script_operations: operations,
+                audio_voices: voices,
+                ..Default::default()
+            };
+            assert!(wrong.validate().is_err(), "{operations} {voices}");
         }
     }
 

@@ -334,6 +334,8 @@ impl GpuMesh {
         let mut upload =
             |texture: &Texture, format: wgpu::TextureFormat| -> Result<wgpu::TextureView> {
                 texture.validate()?;
+                let whole = [texture.width, texture.height];
+                let texture = &*gpu.context.fit(texture);
                 let size = wgpu::Extent3d {
                     width: texture.width,
                     height: texture.height,
@@ -366,7 +368,7 @@ impl GpuMesh {
                 );
                 let view = gpu_texture.create_view(&Default::default());
                 if base.is_none() {
-                    base = Some((gpu_texture, [texture.width, texture.height]));
+                    base = Some((gpu_texture, whole));
                 }
                 Ok(view)
             };
@@ -712,7 +714,7 @@ fn mirrored(instance: &Instance3d) -> bool {
     x.cross(y).dot(z) < 0.0
 }
 
-// A bounded map avoids tombstones growing with repeated unloads. Handles
+// A map avoids tombstones growing with repeated unloads. Handles
 // are monotonic within a renderer and zero remains the default mesh.
 struct MeshPool<T> {
     entries: BTreeMap<u32, T>,
@@ -739,14 +741,6 @@ impl<T> MeshPool<T> {
     }
 
     fn insert_with(&mut self, create: impl FnOnce() -> Result<T>) -> Result<u32> {
-        if self.entries.len() - self.parts > axiom_assets::MAX_ASSETS {
-            return Err(Error("GPU mesh cache limit reached".into()));
-        }
-        self.insert_any(create)
-    }
-
-    /// Without the limit of loaded assets.
-    fn insert_any(&mut self, create: impl FnOnce() -> Result<T>) -> Result<u32> {
         let id = self
             .next_id
             .checked_add(1)
@@ -1147,12 +1141,16 @@ impl Renderer3d {
 
     /// Upload an image for projectors ([`crate::effects::ProjectorShape::Texture`]).
     pub fn upload_effect_texture(&mut self, texture: &Texture) -> Result<u32> {
+        texture.validate()?;
+        let texture = &*self.gpu.context.fit(texture);
         self.effect_gpu
             .upload_texture(&self.gpu.device, &self.gpu.queue, texture)
     }
 
     /// Replace an effect texture's image (each video frame).
     pub fn replace_effect_texture(&mut self, handle: u32, texture: &Texture) -> Result<()> {
+        texture.validate()?;
+        let texture = &*self.gpu.context.fit(texture);
         self.effect_gpu
             .replace_texture(&self.gpu.device, &self.gpu.queue, handle, texture)
     }
@@ -1343,9 +1341,10 @@ impl Renderer3d {
                 .any(|pipelines| pipelines.all().any(Building::pending))
     }
 
-    /// Errors of custom shaders found while they were compiled apart.
+    /// Errors of custom shaders found while they were compiled apart, and
+    /// pictures that had to be made smaller.
     pub fn take_shader_errors(&mut self) -> Vec<String> {
-        let mut errors = Vec::new();
+        let mut errors = self.gpu.context.take_notes();
         for worn in self.shaders.values_mut().filter(|worn| !worn.told) {
             if let Some(error) = worn.pipelines.error() {
                 errors.push(format!("a custom shader does not compile: {error}"));
@@ -1623,6 +1622,7 @@ impl Renderer3d {
         if mesh.base.1 != [texture.width, texture.height] {
             return Ok(false);
         }
+        let texture = &*self.gpu.context.fit(texture);
         self.gpu.queue.write_texture(
             wgpu::TexelCopyTextureInfo {
                 texture: &mesh.base.0,
@@ -3079,13 +3079,12 @@ mod tests {
     }
 
     #[test]
-    fn mesh_handles_are_bounded_and_never_reused() {
+    fn mesh_handles_are_never_reused() {
         let mut meshes = MeshPool::new(0);
         let mut handles = Vec::new();
-        for i in 0..axiom_assets::MAX_ASSETS {
+        for i in 0..500 {
             handles.push(meshes.insert_with(|| Ok(i + 1)).unwrap());
         }
-        assert!(meshes.insert_with(|| panic!("full pool")).is_err());
         let stale = handles[0];
         meshes.remove(stale).unwrap();
         assert!(meshes.get(stale).is_none());
@@ -3150,6 +3149,55 @@ mod tests {
             "fn custom_shade(in: VertexOut, hdr: bool) -> vec4<f32> {{ return vec4<f32>({color}, 1.0); }}"
         ))
         .unwrap()
+    }
+
+    /// Pictures are as large as the graphics card takes them, and smaller on
+    /// one that takes less.
+    #[test]
+    fn a_picture_too_large_for_the_card_is_drawn_smaller() {
+        let Ok(mut context) = pollster::block_on(GpuContext::headless()) else {
+            eprintln!("no GPU adapter; skipped");
+            return;
+        };
+        let most = context.device().limits().max_texture_dimension_2d;
+        assert_eq!(
+            most,
+            context.adapter.limits().max_texture_dimension_2d.max(8192)
+        );
+        let mut asset = axiom_assets::builtin::Primitive::Cube.asset().unwrap();
+        asset.texture = Texture {
+            width: 4096,
+            height: 4,
+            rgba: [0, 255, 0, 255].repeat(4096 * 4),
+        };
+        let camera = Camera3d {
+            eye: [0.0, 0.0, 2.0],
+            target: [0.0; 3],
+            ..Default::default()
+        };
+        let cube = Instance3d {
+            model: Mat4::IDENTITY.to_cols_array_2d(),
+            color: [1.0; 4],
+            values: [0.0; 4],
+        };
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        for side in [most, 1000] {
+            context.set_side(side);
+            let mut renderer = pollster::block_on(Renderer3d::offscreen(&context, format)).unwrap();
+            let mesh = renderer.upload_asset(&asset).unwrap();
+            renderer.upload_effect_texture(&asset.texture).unwrap();
+            let notes = renderer.take_shader_errors();
+            assert_eq!(notes.len(), if side < 4096 { 2 } else { 0 }, "{notes:?}");
+            assert!(notes.iter().all(|note| note.contains("1000 × 1")));
+            // Frames of a film go the same way.
+            assert!(renderer.update_base_texture(mesh, &asset.texture).unwrap());
+            let mut target = None;
+            renderer
+                .render_to(&mut target, [16, 16], &[(mesh, &[cube])], &camera)
+                .unwrap();
+            let [r, g, b, _] = read_pixel(&context, target.as_ref().unwrap(), [8, 8]);
+            assert!(g > 60 && r < g && b < g, "{side}: {r} {g} {b}");
+        }
     }
 
     /// The same text is compiled once, and only what is drawn.

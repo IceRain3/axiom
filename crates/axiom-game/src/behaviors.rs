@@ -20,8 +20,10 @@ pub const MAX_SCRIPTS: usize = 8192;
 /// Most script components on one object.
 pub const MAX_SCRIPTS_PER_OBJECT: usize = 32;
 pub const MAX_SOURCE_BYTES: usize = 256 * 1024;
-/// Most operations of one call: a loop that never ends stops the script.
-const MAX_OPERATIONS: u64 = 200_000;
+/// Most operations of one call, unless the project says otherwise: a loop
+/// that never ends stops the script and not the game. Rhai does some tens of
+/// millions a second.
+pub const MAX_OPERATIONS: u64 = 10_000_000;
 /// Deepest chain of scripts calling scripts.
 const MAX_NESTED_CALLS: usize = 8;
 /// Entries of `ctx.state`, `ctx.fields` and `ctx.globals`, and values in
@@ -363,6 +365,68 @@ struct Compiled {
     hooks: Hooks,
     fields: Vec<crate::script_fields::FieldSpec>,
     order: i32,
+    places: Places,
+}
+
+/// What is known of a function without running it: where it repeats and what
+/// it calls. Rhai forgets the line of a call that went on for too long.
+struct Place {
+    name: String,
+    loops: Vec<usize>,
+    words: BTreeSet<String>,
+}
+
+type Places = Arc<Vec<Place>>;
+
+fn places(source: &str) -> Vec<Place> {
+    let mut places: Vec<Place> = Vec::new();
+    for (at, line) in source.lines().enumerate() {
+        let code = line.split("//").next().unwrap_or_default();
+        let mut begins = false;
+        for word in code.split(|c: char| !c.is_alphanumeric() && c != '_') {
+            if std::mem::take(&mut begins) {
+                places.push(Place {
+                    name: word.to_owned(),
+                    loops: Vec::new(),
+                    words: BTreeSet::new(),
+                });
+                continue;
+            }
+            begins = word == "fn";
+            let Some(place) = places.last_mut() else {
+                continue;
+            };
+            match word {
+                "loop" | "while" | "for" | "until" => place.loops.push(at + 1),
+                "" => {}
+                _ => {
+                    place.words.insert(word.to_owned());
+                }
+            }
+        }
+    }
+    places
+}
+
+/// The loops a call of `function` may be in, by function and line.
+fn loops_of(places: &[Place], function: &str) -> Vec<(String, usize)> {
+    let mut seen = BTreeSet::from([function.to_owned()]);
+    let mut next = vec![function.to_owned()];
+    let mut loops = Vec::new();
+    while let Some(name) = next.pop() {
+        for place in places.iter().filter(|place| place.name == name) {
+            loops.extend(place.loops.iter().map(|line| (name.clone(), *line)));
+            for word in &place.words {
+                let known = places.iter().any(|place| place.name == *word);
+                if known && seen.insert(word.clone()) {
+                    next.push(word.clone());
+                }
+            }
+        }
+    }
+    loops.sort_by_key(|(_, line)| *line);
+    loops.dedup();
+    loops
 }
 
 fn compile(engine: &Engine, source: &str) -> Result<Compiled> {
@@ -418,6 +482,7 @@ fn compile_with(engine: &Engine, source: &str, libraries: &[(String, String)]) -
         hooks,
         fields,
         order,
+        places: Arc::new(places(source)),
     })
 }
 
@@ -552,6 +617,7 @@ pub(crate) struct Instance {
     pub slot: usize,
     pub path: String,
     ast: Arc<AST>,
+    places: Places,
     pub hooks: Hooks,
     /// Functions taking (ctx, value), and those taking (ctx).
     handlers: BTreeSet<String>,
@@ -732,6 +798,7 @@ impl Behaviors {
                 handlers: handlers(ast),
                 plain: functions(ast, 1),
                 ast: ast.clone(),
+                places: script.places.clone(),
                 hooks: script.hooks,
                 order: script.order,
                 authored_enabled: !source.disabled,
@@ -1131,6 +1198,10 @@ impl Behaviors {
         result.map_err(|error| Error(error_text(&error)))
     }
 
+    pub(crate) fn set_operations(&mut self, most: u64) {
+        self.engine.set_max_operations(most);
+    }
+
     /// Whether a script that fails is switched off alone, its error going to
     /// the log, instead of ending the tick with it.
     pub(crate) fn set_forgiving(&mut self, forgiving: bool) {
@@ -1513,7 +1584,7 @@ pub(crate) fn invoke(
     mut arguments: Vec<Dynamic>,
     other: Option<INT>,
 ) -> Outcome<Dynamic> {
-    let (ast, ctx, path, previous) = {
+    let (ast, places, ctx, path, previous) = {
         let mut host = lock(cell);
         if host.depth >= MAX_NESTED_CALLS {
             return fail("scripts call each other too deep");
@@ -1536,7 +1607,7 @@ pub(crate) fn invoke(
         let path = instance.path.clone();
         let ast = instance.ast.clone();
         let previous = host.log.set_current(&path);
-        (ast, ctx, path, previous)
+        (ast, instance.places.clone(), ctx, path, previous)
     };
     let node = ctx.node;
     arguments.insert(0, Dynamic::from(ctx.clone()));
@@ -1556,7 +1627,8 @@ pub(crate) fn invoke(
         let mut host = lock(cell);
         host.depth = host.depth.saturating_sub(1);
         let result = result.map_err(|error| {
-            let text = error_text(&error);
+            let text = endless(&error, function, engine.max_operations(), &places)
+                .unwrap_or_else(|| error_text(&error));
             // A failure inside a called script already says where it was.
             if host.failed.is_some() && text.contains(".rhai (node ") {
                 text.into()
@@ -1580,6 +1652,39 @@ pub(crate) fn invoke(
     host.failed = host.failed.or(failed);
     host.log.set_current(&previous);
     result
+}
+
+/// What to say when a call went on for too long: which function, where it may
+/// be, what the limit is and what to do.
+fn endless(
+    error: &rhai::EvalAltResult,
+    called: &str,
+    most: u64,
+    places: &[Place],
+) -> Option<String> {
+    use rhai::EvalAltResult::{ErrorInFunctionCall, ErrorTooManyOperations};
+    let mut inner = error;
+    while let ErrorInFunctionCall(_, _, next, _) = inner {
+        inner = next;
+    }
+    if !matches!(inner, ErrorTooManyOperations(_)) {
+        return None;
+    }
+    let loops: Vec<String> = loops_of(places, called)
+        .into_iter()
+        .take(5)
+        .map(|(name, line)| format!("{name} (line {line})"))
+        .collect();
+    let place = if loops.is_empty() {
+        String::new()
+    } else {
+        format!(", in {}", loops.join(" or "))
+    };
+    Some(format!(
+        "{called} took more than {most} operations in one call: \
+         a loop never ends or its work is too much for one tick{place}; \
+         do it in parts or in a module, or raise the limit in File › Build settings"
+    ))
 }
 
 /// An error's text with its place in the script.

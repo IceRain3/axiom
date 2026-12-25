@@ -427,9 +427,6 @@ impl DesktopSettings {
         self.post.validate()?;
         self.environment.validate()?;
         self.shadows.validate()?;
-        if self.materials.len() > axiom_assets::MAX_ASSETS {
-            return Err(Error("desktop material limit exceeded".into()));
-        }
         if self.particles.len() > crate::particles::MAX_SYSTEMS {
             return Err(Error("desktop particle system limit exceeded".into()));
         }
@@ -786,9 +783,6 @@ impl DesktopGame {
                 );
             }
         }
-        settings
-            .surfaces
-            .validate_batches(batches.len().saturating_sub(1), game.mesh_objects())?;
         for (node, path) in game.mesh_objects() {
             if let Some(material) = settings.surfaces.for_node(node) {
                 let key = settings.surfaces.key(path, node).into_owned();

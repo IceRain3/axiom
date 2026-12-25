@@ -4,8 +4,8 @@ use axiom_core::Result;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-const MAX_ENTRIES: usize = 4096;
-const MAX_MANIFESTS: usize = 512;
+const MAX_ENTRIES: usize = 100_000;
+const MAX_MANIFESTS: usize = 20_000;
 const MAX_DEPTH: usize = 8;
 
 #[derive(Debug, Clone)]

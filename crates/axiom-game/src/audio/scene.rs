@@ -5,9 +5,7 @@
 //! file access or allocation-heavy work happens per frame.
 use crate::behaviors::SoundRequest;
 use crate::Game;
-use axiom_audio::{
-    Clip, Command, CommandBatch, Effects, Listener, Mixer, Reverb, Source, MAX_VOICES,
-};
+use axiom_audio::{Clip, Command, CommandBatch, Effects, Listener, Mixer, Reverb, Source};
 use axiom_core::{Error, Result};
 
 /// One Audio Source: its object, decoded clip and settings.
@@ -118,7 +116,7 @@ pub struct SceneAudio {
     /// Sounds waiting for their clip: source and the volume of a one-shot.
     waiting: Vec<(usize, Option<f32>)>,
     /// What each voice slot plays; None when silent.
-    playing: [Option<Playing>; MAX_VOICES],
+    playing: Vec<Option<Playing>>,
     /// How often each source's object had entered the game when it was
     /// last looked at (None: it was out of it).
     seen: Vec<Option<u32>>,
@@ -157,7 +155,7 @@ impl SceneAudio {
                 })
                 .collect(),
             waiting: Vec::new(),
-            playing: [None; MAX_VOICES],
+            playing: vec![None; 32],
             epoch: None,
             paused: false,
             listener: SceneListener::default(),
@@ -339,7 +337,15 @@ impl SceneAudio {
             .unwrap_or(listener);
         listener.validate()?;
         let mut batch = CommandBatch::default();
-        let mut pending: [Option<Command>; MAX_VOICES] = [None; MAX_VOICES];
+        // As many as the project wants; those beyond fall silent.
+        let voices = game.audio_voices().clamp(1, axiom_audio::MAX_VOICES);
+        for slot in voices..self.playing.len() {
+            if self.playing[slot].take().is_some() {
+                batch.push(Command::Stop { slot })?;
+            }
+        }
+        self.playing.resize(voices, None);
+        let mut pending: Vec<Option<Command>> = vec![None; voices];
         if self.epoch != Some(game.reset_epoch()) {
             self.epoch = Some(game.reset_epoch());
             for (slot, playing) in self.playing.iter_mut().enumerate() {
@@ -445,11 +451,11 @@ impl SceneAudio {
             })
             .flatten();
         own.or_else(|| {
-            (!shot && source < MAX_VOICES && self.playing[source].is_none()).then_some(source)
+            (!shot && self.playing.get(source).is_some_and(Option::is_none)).then_some(source)
         })
         .or_else(|| self.playing.iter().rposition(Option::is_none))
         .unwrap_or_else(|| {
-            (0..MAX_VOICES)
+            (0..self.playing.len())
                 .min_by(|&a, &b| {
                     let end = |slot: usize| self.playing[slot].map_or(0.0, |playing| playing.end);
                     end(a).total_cmp(&end(b))
@@ -464,7 +470,7 @@ impl SceneAudio {
         game: &Game,
         now: f64,
         shot: Option<f32>,
-        pending: &mut [Option<Command>; MAX_VOICES],
+        pending: &mut [Option<Command>],
     ) {
         let source = self.sources[index];
         // The clip a script gave the object goes before its own.
@@ -510,7 +516,7 @@ impl SceneAudio {
     }
 
     /// Silence a source (`all`: its one-shots too).
-    fn stop(&mut self, source: usize, all: bool, pending: &mut [Option<Command>; MAX_VOICES]) {
+    fn stop(&mut self, source: usize, all: bool, pending: &mut [Option<Command>]) {
         self.waiting
             .retain(|(at, shot)| *at != source || (shot.is_some() && !all));
         for (slot, (playing, command)) in self.playing.iter_mut().zip(pending).enumerate() {
@@ -922,6 +928,27 @@ mod tests {
         let mut loud = source(1, false, true);
         loud.volume = 4.0;
         assert!(SceneAudio::prepare(vec![clip], vec![loud]).is_err());
+    }
+
+    /// As many sounds as the project wants; one too many takes the place of
+    /// the one that ends first.
+    #[test]
+    fn the_number_of_voices_is_the_projects() {
+        let mut game = game();
+        let sources = (0..100).map(|_| source(1, true, true)).collect();
+        let mut audio = SceneAudio::new(vec![1.0], sources).unwrap();
+        audio.update(&game, Listener::default(), &[], 0.0).unwrap();
+        assert_eq!(audio.playing(0.1), 32);
+        game.set_audio_voices(200);
+        audio.epoch = None;
+        audio.update(&game, Listener::default(), &[], 0.2).unwrap();
+        assert_eq!(audio.playing(0.3), 100);
+        // Fewer again: the others are silenced, not forgotten in the mixer.
+        game.set_audio_voices(10);
+        let batch = audio.update(&game, Listener::default(), &[], 0.4).unwrap();
+        let stops = batch.as_slice().iter();
+        let stops = stops.filter(|command| matches!(command, Command::Stop { .. }));
+        assert_eq!((stops.count(), audio.playing(0.5)), (90, 10));
     }
 
     #[test]

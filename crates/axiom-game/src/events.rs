@@ -14,8 +14,6 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// Entries of one Event Trigger.
 pub const MAX_TRIGGER_ENTRIES: usize = 32;
-/// Raycasters of each kind per scene.
-pub const MAX_RAYCASTERS: usize = 16;
 /// Event Triggers per scene.
 pub const MAX_TRIGGERS: usize = 1024;
 /// Events dispatched in one fixed step.
@@ -638,24 +636,11 @@ impl EventComponents {
                 "a Standalone Input Module needs the Event System on its object".into(),
             ));
         }
-        for (count, limit, what) in [
-            (
-                self.graphic_raycasters.len(),
-                MAX_RAYCASTERS,
-                "Graphic Raycasters (every Canvas comes with one; a Text Mesh is a text in the world without a Canvas)",
-            ),
-            (
-                self.physics_raycasters.len(),
-                MAX_RAYCASTERS,
-                "Physics Raycasters",
-            ),
-            (self.triggers.len(), MAX_TRIGGERS, "Event Triggers"),
-        ] {
-            if count > limit {
-                return Err(Error(format!(
-                    "a scene can have at most {limit} {what}, this one has {count}"
-                )));
-            }
+        if self.triggers.len() > MAX_TRIGGERS {
+            return Err(Error(format!(
+                "a scene can have at most {MAX_TRIGGERS} Event Triggers, this one has {}; buttons and scripts need none",
+                self.triggers.len()
+            )));
         }
         if self.physics_raycasters.keys().any(|&id| !camera(id)) {
             return Err(Error(

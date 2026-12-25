@@ -136,6 +136,14 @@ pub fn decode_mesh(bytes: &[u8]) -> Result<Mesh> {
     Ok(result)
 }
 
+/// The mean of the pixels that fall into each of the smaller picture.
+pub(crate) fn shrink(texture: &Texture, width: u32, height: u32) -> Vec<u8> {
+    let pixels: image::ImageBuffer<image::Rgba<u8>, &[u8]> =
+        image::ImageBuffer::from_raw(texture.width, texture.height, texture.rgba.as_slice())
+            .expect("validated texture");
+    image::imageops::thumbnail(&pixels, width, height).into_raw()
+}
+
 pub fn decode_texture(bytes: &[u8]) -> Result<Texture> {
     if bytes.len() > 16 * 1024 * 1024 {
         return Err(Error("texture exceeds byte limit".into()));
@@ -146,7 +154,8 @@ pub fn decode_texture(bytes: &[u8]) -> Result<Texture> {
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(MAX_TEXTURE_SIDE);
     limits.max_image_height = Some(MAX_TEXTURE_SIDE);
-    limits.max_alloc = Some(64 * 1024 * 1024);
+    // The pixels of the largest picture, and room to decode them.
+    limits.max_alloc = Some(u64::from(MAX_TEXTURE_SIDE).pow(2) * 4 + (256 << 20));
     reader.limits(limits);
     let rgba = reader
         .decode()
@@ -164,6 +173,27 @@ pub fn decode_texture(bytes: &[u8]) -> Result<Texture> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn large_pictures_are_read_and_made_to_fit() {
+        let side = 3000;
+        let image = image::RgbaImage::from_fn(side, 10, |x, _| {
+            image::Rgba([if x < side / 2 { 200 } else { 40 }, 0, 0, 255])
+        });
+        let mut png = Cursor::new(Vec::new());
+        image.write_to(&mut png, image::ImageFormat::Png).unwrap();
+        let texture = decode_texture(png.get_ref()).unwrap();
+        assert_eq!((texture.width, texture.height), (3000, 10));
+        assert!(matches!(
+            texture.fitted(3000),
+            std::borrow::Cow::Borrowed(_)
+        ));
+        let small = texture.fitted(300).into_owned();
+        assert_eq!((small.width, small.height), (300, 1));
+        small.validate().unwrap();
+        assert_eq!((small.rgba[0], small.rgba[299 * 4]), (200, 40));
+        assert_eq!(texture.fitted(1).rgba.len(), 4);
+    }
 
     #[test]
     fn invalid_inputs_are_rejected() {

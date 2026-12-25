@@ -1,12 +1,9 @@
 //! Mesh-independent, named surface materials shared by editor and player.
-use super::{
-    import, Asset, Blend, MaterialSettings, Mesh, NormalMap, PbrMaterial, Sides, Texture,
-    MAX_ASSETS,
-};
+use super::{import, Asset, Blend, MaterialSettings, Mesh, NormalMap, PbrMaterial, Sides, Texture};
 use axiom_core::{Error, Result};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::{Component, Path};
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -294,9 +291,6 @@ pub struct ResolvedSurface {
     pub roughness: Option<Texture>,
 }
 
-/// As many as a scene has objects (`axiom_scene::MAX_NODES`).
-const MAX_ASSIGNMENTS: usize = 16_384;
-
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MaterialLibrary {
@@ -310,9 +304,6 @@ impl MaterialLibrary {
     }
 
     pub fn validate(&self) -> Result<()> {
-        if self.materials.len() > MAX_ASSETS || self.assignments.len() > MAX_ASSIGNMENTS {
-            return Err(Error("material library limit exceeded".into()));
-        }
         for (name, material) in &self.materials {
             validate_key(name)?;
             material.validate()?;
@@ -337,21 +328,6 @@ impl MaterialLibrary {
             Some(name) => Cow::Owned(format!("{path}\0{name}")),
             None => Cow::Borrowed(path),
         }
-    }
-
-    pub fn validate_batches<'a>(
-        &self,
-        base: usize,
-        nodes: impl Iterator<Item = (u32, &'a str)>,
-    ) -> Result<()> {
-        let variants: BTreeSet<_> = nodes
-            .filter(|(id, _)| self.assignments.contains_key(id))
-            .map(|(id, path)| self.key(path, id).into_owned())
-            .collect();
-        if base + variants.len() > MAX_ASSETS {
-            return Err(Error("mesh/material batch limit exceeded".into()));
-        }
-        Ok(())
     }
 }
 

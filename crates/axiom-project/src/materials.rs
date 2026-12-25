@@ -13,13 +13,7 @@ impl Project {
                 return Err(Error("material assignment requires a mesh object".into()));
             }
         }
-        self.surfaces.validate_batches(
-            self.visual.materials.len(),
-            self.scene
-                .nodes
-                .iter()
-                .filter_map(|node| Some((node.id, node.asset.as_deref()?))),
-        )
+        Ok(())
     }
 
     pub(crate) fn validate_surface_assets(&self, root: &Path) -> Result<()> {

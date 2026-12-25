@@ -363,6 +363,16 @@ impl GameRuntime {
         }
     }
 
+    /// See [`Game::set_script_operations`].
+    pub fn set_script_operations(&mut self, most: u64) {
+        self.change(|game| game.set_script_operations(most));
+    }
+
+    /// See [`Game::set_audio_voices`].
+    pub fn set_audio_voices(&mut self, voices: usize) {
+        self.change(|game| game.set_audio_voices(voices));
+    }
+
     /// See [`Game::set_ready_materials`].
     pub fn set_ready_materials(&mut self, ready: Vec<String>) {
         self.change(|game| game.set_ready_materials(ready));

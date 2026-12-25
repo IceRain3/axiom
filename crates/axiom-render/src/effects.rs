@@ -113,8 +113,9 @@ impl Default for GridDraw {
     }
 }
 
-/// Most screen-space vertices in a frame.
-pub const MAX_SCREEN_VERTICES: usize = 262_144;
+/// Most screen-space vertices in a frame: a million triangles, 96 MiB of
+/// which nobody could read a word.
+pub const MAX_SCREEN_VERTICES: usize = 3_000_000;
 
 /// How effect triangles are blended with what is behind them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

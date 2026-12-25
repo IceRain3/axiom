@@ -1,7 +1,7 @@
 //! Bounded host-side static glTF/GLB conversion to native Axiom scene bundles.
 use crate::{
     decode_mesh, decode_texture, import, Asset, Manifest, Mesh, NormalMap, PbrMaterial, Texture,
-    Vertex, MAX_ASSETS, MAX_INDICES, MAX_VERTICES,
+    Vertex, MAX_INDICES, MAX_VERTICES,
 };
 use axiom_core::{Error, Result};
 use axiom_scene::{Document, Node, Scene, Transform, MAX_NODES};
@@ -546,13 +546,6 @@ impl Builder<'_> {
                     path.clone()
                 } else {
                     let converted = self.primitive(primitive, self.primitives.len(), bake, skin)?;
-                    if converted.is_some()
-                        && self.primitives.values().flatten().count() >= MAX_ASSETS
-                    {
-                        return Err(error(format!(
-                            "more than {MAX_ASSETS} distinct mesh/material primitives"
-                        )));
-                    }
                     self.primitives.insert(key, converted.clone());
                     converted
                 };

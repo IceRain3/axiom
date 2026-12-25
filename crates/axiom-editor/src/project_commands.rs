@@ -2368,7 +2368,7 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
     )?;
     context.read_command(
         "project_settings",
-        "Project Settings (ProjectSettings.json in the asset root): {settings: {version, product_name, window: {width, height, fullscreen}, input: [{name, negative: [key], positive: [key]}], build: {development, sound, run_after}, network: {enabled: scripts may talk to other computers}, script_memory_mb: most MiB of the lists and meshes of scripts}, keys: bindable key names, playing, error (an invalid file; settings are then the defaults)}.",
+        "Project Settings (ProjectSettings.json in the asset root): {settings: {version, product_name, window: {width, height, fullscreen}, input: [{name, negative: [key], positive: [key]}], build: {development, sound, run_after}, network: {enabled: scripts may talk to other computers}, script_memory_mb: most MiB of the lists and meshes of scripts, script_operations: most operations of one call of a script, audio_voices: most sounds at once}, keys: bindable key names, playing, error (an invalid file; settings are then the defaults)}.",
         json!({"type":"object","additionalProperties":false}),
         json!({"type":"object"}),
         |services, _| {
@@ -2570,6 +2570,8 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
                 "window": settings.window,
                 "network": settings.network,
                 "script_memory_mb": settings.script_memory_mb,
+                "script_operations": settings.script_operations,
+                "audio_voices": settings.audio_voices,
                 "building": running.is_some(),
                 "seconds": running,
                 "last": last,

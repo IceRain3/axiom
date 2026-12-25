@@ -855,6 +855,7 @@ pub struct Game {
     session_definition: serde_json::Value,
     body_entities: BTreeSet<u32>,
     waits: bool,
+    audio_voices: usize,
     /// Event components objects had before scripts changed them.
     event_changes: BTreeMap<u32, events::EventRuntime>,
     pickup_count: usize,
@@ -1241,6 +1242,7 @@ impl Game {
             event_baseline: 0,
             session_definition,
             body_entities,
+            audio_voices: 32,
             waits: false,
             event_changes: BTreeMap::new(),
             pickup_count: pickups.len(),
@@ -1406,6 +1408,24 @@ impl Game {
     /// nothing, and all count as ready.
     pub fn set_ready_materials(&mut self, ready: impl IntoIterator<Item = String>) {
         self.stage.materials.ready = Some(ready.into_iter().collect());
+    }
+
+    /// Most operations of one call of a script
+    /// ([`behaviors::MAX_OPERATIONS`] at first).
+    pub fn set_script_operations(&mut self, most: u64) {
+        if let Some(behaviors) = &mut self.behaviors {
+            behaviors.set_operations(most);
+        }
+    }
+
+    /// Most sounds of the scene at once: 32 at first, up to
+    /// `axiom_audio::MAX_VOICES`.
+    pub fn set_audio_voices(&mut self, voices: usize) {
+        self.audio_voices = voices;
+    }
+
+    pub fn audio_voices(&self) -> usize {
+        self.audio_voices
     }
 
     /// Most bytes they may take ([`buffers::MAX_MEMORY`] at first).

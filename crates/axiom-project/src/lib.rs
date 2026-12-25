@@ -126,7 +126,7 @@ impl Visual {
         self.lighting.validate()?;
         self.post.validate()?;
         self.environment.validate()?;
-        if self.materials.len() != assets.len() || self.materials.len() > axiom_assets::MAX_ASSETS {
+        if self.materials.len() != assets.len() {
             return Err(Error("visual state does not match loaded assets".into()));
         }
         for (path, material) in &self.materials {
@@ -368,8 +368,11 @@ impl Project {
     /// Validate structural references before any asset loading. Game and
     /// animation definitions must instantiate against the authored scene.
     pub fn validated_scene(&self) -> Result<Scene> {
-        if self.version != 1 || self.visual.materials.len() > axiom_assets::MAX_ASSETS {
-            return Err(Error("invalid project version or asset limit".into()));
+        if self.version != 1 {
+            return Err(Error(format!(
+                "the scene is of version {}, this engine reads version 1",
+                self.version
+            )));
         }
         validate_plugin_data(&self.plugin_data)?;
         self.view.validate()?;

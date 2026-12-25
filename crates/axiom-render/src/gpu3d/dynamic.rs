@@ -222,7 +222,7 @@ impl Renderer3d {
             bounds: from.bounds,
         };
         place(&mut part, from, range, around)?;
-        let id = self.meshes.insert_any(|| Ok(part))?;
+        let id = self.meshes.insert_with(|| Ok(part))?;
         self.meshes.parts += 1;
         Ok(id)
     }
@@ -252,7 +252,7 @@ impl Renderer3d {
             payload_bytes: 0,
             bounds: from.bounds,
         };
-        let id = self.meshes.insert_any(|| Ok(dressed))?;
+        let id = self.meshes.insert_with(|| Ok(dressed))?;
         self.meshes.parts += 1;
         Ok(id)
     }

@@ -12,6 +12,10 @@ pub struct GpuContext {
     pub(crate) adapter: wgpu::Adapter,
     pub(crate) device: wgpu::Device,
     pub(crate) queue: wgpu::Queue,
+    /// What was done otherwise than asked, for the console.
+    notes: Arc<std::sync::Mutex<Vec<String>>>,
+    /// Longest side of a picture the graphics card takes.
+    side: u32,
 }
 
 /// The graphics APIs to try, best first. Vulkan windows on Windows show
@@ -127,8 +131,15 @@ impl GpuContext {
             Some(_) => adapter.features() & wgpu::Features::TIMESTAMP_QUERY,
             None => wgpu::Features::empty(),
         };
+        // Pictures as large as this card takes them, not as every one does.
+        let side = adapter.limits().max_texture_dimension_2d;
+        let usual = wgpu::Limits::default();
         let descriptor = wgpu::DeviceDescriptor {
             required_features,
+            required_limits: wgpu::Limits {
+                max_texture_dimension_2d: side.max(usual.max_texture_dimension_2d),
+                ..usual
+            },
             ..Default::default()
         };
         let (device, queue) = adapter
@@ -142,6 +153,8 @@ impl GpuContext {
             adapter,
             device,
             queue,
+            notes: Default::default(),
+            side,
         };
         Ok((context, surface))
     }
@@ -156,6 +169,33 @@ impl GpuContext {
 
     pub fn queue(&self) -> &wgpu::Queue {
         &self.queue
+    }
+
+    /// A picture as the graphics card takes it: smaller, with a note, when it
+    /// is too large for it.
+    pub(crate) fn fit<'a>(
+        &self,
+        texture: &'a axiom_assets::Texture,
+    ) -> std::borrow::Cow<'a, axiom_assets::Texture> {
+        let fitted = texture.fitted(self.side);
+        if let std::borrow::Cow::Owned(small) = &fitted {
+            let mut notes = self.notes.lock().unwrap_or_else(|held| held.into_inner());
+            notes.push(format!(
+                "a picture of {} × {} pixels is drawn at {} × {}: this graphics card takes at most {} on a side",
+                texture.width, texture.height, small.width, small.height, self.side
+            ));
+        }
+        fitted
+    }
+
+    pub(crate) fn take_notes(&self) -> Vec<String> {
+        let mut notes = self.notes.lock().unwrap_or_else(|held| held.into_inner());
+        std::mem::take(&mut notes)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_side(&mut self, side: u32) {
+        self.side = side;
     }
 
     /// The graphics API in use, as [`wgpu::Backends`] name it.

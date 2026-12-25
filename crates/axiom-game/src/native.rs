@@ -10,7 +10,6 @@ use std::path::{Component as PathComponent, Path};
 
 pub const RUNTIME_VISUAL: &str = "runtime_visual";
 pub const MAX_RUNTIME_OBJECTS: usize = 4096;
-const MAX_SPAWN_ASSETS: usize = 16;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -70,9 +69,6 @@ fn validate_asset_path(path: &str) -> Result<()> {
 
 pub(crate) fn allow_asset(assets: &mut BTreeSet<String>, path: &str) -> Result<()> {
     validate_asset_path(path)?;
-    if !assets.contains(path) && assets.len() >= MAX_SPAWN_ASSETS {
-        return Err(Error("native game asset limit exceeded".into()));
-    }
     assets.insert(path.into());
     Ok(())
 }
@@ -163,7 +159,9 @@ impl<'a> NativeTick<'a> {
             .len()
             >= MAX_RUNTIME_OBJECTS
         {
-            return Err(Error("runtime object capacity exceeded".into()));
+            return Err(Error(format!(
+                "a native game has at most {MAX_RUNTIME_OBJECTS} objects of its own at once; despawn some first"
+            )));
         }
         if let Some(body) = &spec.body {
             body.validate()?;

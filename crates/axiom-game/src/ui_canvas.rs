@@ -25,7 +25,7 @@ const LAST_ATLAS: u32 = ATLAS - 63;
 /// Most pictures of a painter.
 const MAX_IMAGES: usize = 256;
 /// Most triangles drawn for the UI per frame.
-const MAX_TRIANGLES: usize = 60_000;
+const MAX_TRIANGLES: usize = axiom_render::effects::MAX_SCREEN_VERTICES / 3;
 
 /// One triangle in canvas drawing space (screen pixels for screen-space
 /// canvases, world positions for world-space ones).

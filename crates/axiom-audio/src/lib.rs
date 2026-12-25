@@ -16,9 +16,9 @@ use axiom_scene::Scene;
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
 
-pub const MAX_VOICES: usize = 32;
+/// Most sounds at once: mixing more would take the time of a device callback.
+pub const MAX_VOICES: usize = 256;
 pub const MAX_CLIPS: usize = 1024;
-pub const MAX_BATCH_COMMANDS: usize = 2 * MAX_VOICES + 4;
 /// Sources that can play through filters at once (others play dry).
 pub const EFFECT_SLOTS: usize = 8;
 /// About 25 minutes of 44.1 kHz mono across all clips of one mixer.
@@ -209,36 +209,29 @@ pub enum Command {
     ListenerEffects(Effects),
 }
 
-/// Fixed-capacity command packet. One queue entry can carry a complete game
-/// audio update, including stop-all, listener update and new voices on reset.
-#[derive(Debug, Clone)]
+/// A command packet. One queue entry can carry a complete game audio update,
+/// including stop-all, listener update and new voices on reset. A device
+/// gives it back after use: its callback frees nothing.
+#[derive(Debug, Clone, Default)]
 pub struct CommandBatch {
-    commands: [Command; MAX_BATCH_COMMANDS],
-    len: usize,
-}
-
-impl Default for CommandBatch {
-    fn default() -> Self {
-        Self {
-            commands: [Command::Stop { slot: 0 }; MAX_BATCH_COMMANDS],
-            len: 0,
-        }
-    }
+    commands: Vec<Command>,
 }
 
 impl CommandBatch {
     pub fn push(&mut self, command: Command) -> Result<()> {
-        let target = self
-            .commands
-            .get_mut(self.len)
-            .ok_or_else(|| Error("audio command batch limit reached".into()))?;
-        *target = command;
-        self.len += 1;
+        // A stop and a start of every voice, and what is said of the whole.
+        if self.commands.len() >= 2 * MAX_VOICES + 4 {
+            return Err(Error(format!(
+                "one update of the sound has at most {} commands",
+                2 * MAX_VOICES + 4
+            )));
+        }
+        self.commands.push(command);
         Ok(())
     }
 
     pub fn as_slice(&self) -> &[Command] {
-        &self.commands[..self.len]
+        &self.commands
     }
 }
 
@@ -246,6 +239,8 @@ pub struct Mixer {
     rate: u32,
     clips: Vec<Clip>,
     voices: [Option<Voice>; MAX_VOICES],
+    /// The voices from here on have never been used.
+    used: usize,
     samples: usize,
     listener: Listener,
     master: f32,
@@ -260,6 +255,7 @@ impl Default for Mixer {
             rate: 48000,
             clips: Vec::new(),
             voices: [None; MAX_VOICES],
+            used: 0,
             samples: 0,
             listener: Listener::default(),
             master: 0.3,
@@ -375,6 +371,7 @@ impl Mixer {
                     }
                     None => None,
                 };
+                self.used = self.used.max(slot + 1);
                 self.voices[slot] = Some(Voice {
                     clip,
                     cursor: 0.0,
@@ -420,7 +417,7 @@ impl Mixer {
     /// No allocations, locks, I/O or clip decoding in the sample loop.
     pub fn next_frame(&mut self) -> [f32; 2] {
         let mut mixed = [0.0; 2];
-        for (index, slot) in self.voices.iter_mut().enumerate() {
+        for (index, slot) in self.voices[..self.used].iter_mut().enumerate() {
             let Some(voice) = slot else { continue };
             let clip = &self.clips[voice.clip];
             let length = clip.samples.len();
@@ -431,7 +428,8 @@ impl Mixer {
             } else if voice.source.looping {
                 0
             } else {
-                index
+                // The end of the clip: no other sample to go to.
+                cursor_index
             };
             let mut sample =
                 clip.samples[cursor_index] * (1.0 - fraction) + clip.samples[next] * fraction;
@@ -589,11 +587,12 @@ mod tests {
     #[test]
     fn bounded_command_batch_preserves_order() {
         let mut batch = CommandBatch::default();
-        for index in 0..MAX_BATCH_COMMANDS {
+        let most = 2 * MAX_VOICES + 4;
+        for index in 0..most {
             batch.push(Command::Stop { slot: index }).unwrap();
         }
         assert!(batch.push(Command::Master(0.5)).is_err());
-        assert_eq!(batch.as_slice().len(), MAX_BATCH_COMMANDS);
+        assert_eq!(batch.as_slice().len(), most);
         for (index, command) in batch.as_slice().iter().enumerate() {
             assert!(matches!(command, Command::Stop { slot } if *slot == index));
         }
@@ -653,6 +652,22 @@ mod tests {
             })
             .unwrap();
         assert_eq!(mixer.next_frame(), [0.0; 2]);
+    }
+
+    /// The last sample of a clip has none after it, whatever voice plays it.
+    #[test]
+    fn a_short_clip_ends_in_any_voice() {
+        let mut mixer = test_mixer();
+        let play = Command::Play {
+            slot: MAX_VOICES - 1,
+            clip: 0,
+            source: Source::default(),
+        };
+        mixer.apply(play).unwrap();
+        let heard: Vec<f32> = (0..5).map(|_| mixer.next_frame()[0]).collect();
+        assert!(heard[0] > 0.0 && heard[1] == heard[0] * 0.5);
+        assert_eq!(heard[2..], [0.0; 3]);
+        assert_eq!(mixer.active_voices(), 0);
     }
 
     #[test]

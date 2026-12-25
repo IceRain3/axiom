@@ -176,7 +176,18 @@ fn wrong_ids_and_types_stop_with_the_place_in_the_script() {
     assert!(fails("fn update(ctx) { ctx.time = 1.0; }").contains("only be read"));
     assert!(fails("fn update(ctx) { ctx.vx = 1.0; }").contains("Rigidbody"));
     assert!(fails("fn update(ctx) { ctx.y = 1.0e9; }").contains("world limit"));
-    assert!(fails("fn update(ctx) { loop { } }").contains("operations"));
+    // The library loses the line: the loops it may be are named.
+    let endless = fails(
+        "fn hunt() {\n let x = 0; // while it lasts\n loop { x += 1; }\n}\nfn rest() { for a in 0..2 {} }\nfn update(ctx) { hunt(); }",
+    );
+    for part in [
+        "update took more than 10000000 operations",
+        "in hunt (line 3)",
+        "Build settings",
+    ] {
+        assert!(endless.contains(part), "{part}: {endless}");
+    }
+    assert!(!endless.contains("rest") && !endless.contains("line 2"));
     assert!(fails("fn update(ctx) { ctx.instantiate(\"Bullet\", vec3()); }").contains("prefabs()"));
     assert!(fails("fn update(ctx) { ctx.light_on = true; }").contains("no light"));
 }
@@ -2141,4 +2152,58 @@ fn materials_are_prepared_before_they_are_worn() {
     game.set_ready_materials(["Materials/Water.amat".to_owned()]);
     steps(&mut game, 1);
     assert_eq!(text(&game, 1, "ready"), "true");
+}
+
+/// Work that is much for one tick is done; how much is too much the project
+/// says.
+#[test]
+fn a_call_may_do_as_much_as_the_project_allows() {
+    let source =
+        "fn update(ctx) { let sum = 0; for at in 0..300000 { sum += at; } ctx.state.sum = sum; }";
+    let places = [(1, "A", None, [0.0; 3])];
+    let scripts = [script(1, "A", source)];
+    let mut game = game_with(&scene(&places), vec![], &scripts, |_| Ok(()));
+    steps(&mut game, 1);
+    assert_eq!(text(&game, 1, "sum"), "44999850000");
+    game.set_script_operations(200_000);
+    let error = game.step(Input::default()).unwrap_err().0;
+    assert!(
+        error.contains("update took more than 200000 operations"),
+        "{error}"
+    );
+}
+
+/// Every enemy may have a canvas of its own over its head.
+#[test]
+fn a_scene_has_as_many_canvases_as_it_needs() {
+    let count = 1000;
+    let mut places = Vec::new();
+    let mut canvases = serde_json::Map::new();
+    let mut rects = serde_json::Map::new();
+    for at in 0..count {
+        let (canvas, label) = (at * 2 + 1, at * 2 + 2);
+        places.push((canvas, "Canvas", None, [at as f32, 0.0, 0.0]));
+        places.push((label, "Label", Some(canvas), [0.0; 3]));
+        canvases.insert(
+            canvas.to_string(),
+            serde_json::json!({"render_mode": "world_space"}),
+        );
+        rects.insert(canvas.to_string(), serde_json::json!({}));
+        rects.insert(label.to_string(), serde_json::json!({}));
+    }
+    let ui = serde_json::json!({"canvases": canvases, "rect_transforms": rects});
+    let ui: ui::UiComponents = serde_json::from_value(ui).unwrap();
+    ui.validate(|_| true).unwrap();
+    let nodes: Vec<ui::UiNode> = places
+        .iter()
+        .map(|(node, _, parent, _)| ui::UiNode {
+            node: *node,
+            parent: *parent,
+            alive: true,
+        })
+        .collect();
+    let start = std::time::Instant::now();
+    let layout = ui::layout(&ui, &nodes, [1920.0, 1080.0]);
+    eprintln!("{count} canvases laid out in {:?}", start.elapsed());
+    assert_eq!(layout.canvases.len(), count as usize);
 }

@@ -77,6 +77,25 @@ fn panel(context: &Value) -> Ui {
                 "script_memory_mb",
             )],
         ),
+        Ui::property(
+            "Операций за вызов, млн",
+            [Ui::number(
+                "",
+                context["script_operations"].as_f64().unwrap_or(1e7) / 1e6,
+                1.0,
+                "script_operations",
+            )],
+        ),
+        Ui::property(
+            "Звуков сразу",
+            [Ui::number(
+                "",
+                context["audio_voices"].as_f64().unwrap_or(32.0),
+                1.0,
+                "audio_voices",
+            )],
+        ),
+        Ui::hint("Операций за вызов — после скольких скрипт считается зависшим и выключается, от 0,1 до 1000 миллионов. Звуков сразу — от 1 до 256; лишний занимает место того, который кончится первым."),
         Ui::hint("Память скриптов — сколько занимают их списки и меши вместе, от 64 до 8192. Что не поместилось, пропускается с ошибкой в консоли."),
         Ui::hint("Название — заголовок окна и имя файла собранной игры. Сеть нужна скриптам, которые соединяют игроков: ctx.net_host и ctx.net_connect."),
         Ui::heading("Сборка"),
@@ -189,6 +208,12 @@ fn player_edit(settings: &mut Value, action: &str, value: &Value) -> PluginResul
         "script_memory_mb" => {
             settings["script_memory_mb"] = json!(float()?.round().clamp(64.0, 8192.0) as u32)
         }
+        "script_operations" => {
+            settings["script_operations"] = json!((float()? * 1e6).round().clamp(1e5, 1e9) as u32)
+        }
+        "audio_voices" => {
+            settings["audio_voices"] = json!(float()?.round().clamp(1.0, 256.0) as u32)
+        }
         "network" => {
             settings["network"]["enabled"] = json!(value
                 .as_bool()
@@ -229,6 +254,8 @@ impl Plugin for BuildSettings {
                     "fullscreen",
                     "network",
                     "script_memory_mb",
+                    "script_operations",
+                    "audio_voices",
                 ];
                 match event.action.split_once('/') {
                     Some(("option", key)) if OPTIONS.iter().any(|(known, _)| *known == key) => {
@@ -337,6 +364,8 @@ mod tests {
             ("width", json!(100.0)),
             ("network", json!(true)),
             ("script_memory_mb", json!(9999.0)),
+            ("script_operations", json!(25.0)),
+            ("audio_voices", json!(300.0)),
             ("build_run", Value::Null),
             ("open_folder", Value::Null),
         ] {
@@ -354,11 +383,13 @@ mod tests {
         assert_eq!(sent[5].1["settings"]["window"]["width"], 320);
         assert_eq!(sent[7].1["settings"]["network"]["enabled"], true);
         assert_eq!(sent[9].1["settings"]["script_memory_mb"], 8192);
+        assert_eq!(sent[11].1["settings"]["script_operations"], 25_000_000);
+        assert_eq!(sent[13].1["settings"]["audio_voices"], 256);
         assert_eq!(
-            sent[10],
+            sent[14],
             ("project_session.build".into(), json!({"run": true}))
         );
-        assert_eq!(sent[11].0, "project_session.open_build_folder");
+        assert_eq!(sent[15].0, "project_session.open_build_folder");
         let description = BuildSettings::describe();
         assert!(description.panels[0].window);
         assert_eq!(description.menus[0].opens.as_deref(), Some(PANEL));

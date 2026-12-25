@@ -12,9 +12,7 @@ use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// UI objects laid out per scene.
-pub const MAX_UI_OBJECTS: usize = 2048;
-/// Canvases per scene.
-pub const MAX_CANVASES: usize = 16;
+pub const MAX_UI_OBJECTS: usize = axiom_scene::MAX_NODES;
 
 fn check(ok: bool, what: &str) -> Result<()> {
     if ok {
@@ -1018,14 +1016,6 @@ impl UiComponents {
     /// Unity's rules: a Canvas Scaler beside a Canvas, one layout group per
     /// object, settings in range, known objects.
     pub fn validate(&self, known: impl Fn(u32) -> bool) -> Result<()> {
-        if self.canvases.len() > MAX_CANVASES {
-            return Err(Error(format!(
-                "a scene can have at most {MAX_CANVASES} Canvases, this one has {}; \
-                 one Canvas holds many texts and images, and a Text Mesh is a text \
-                 in the world without a Canvas",
-                self.canvases.len()
-            )));
-        }
         let objects = self.objects().len();
         if objects > MAX_UI_OBJECTS {
             return Err(Error(format!(

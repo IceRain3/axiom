@@ -22,13 +22,17 @@ use std::sync::Arc;
 
 pub use import::{decode_mesh, decode_texture};
 
-pub const MAX_TEXTURE_SIDE: u32 = 2048;
+/// Longest side of a picture that is read: a gigabyte of pixels, as many as
+/// graphics cards of today take. A card that takes less gets it smaller
+/// ([`Texture::fitted`]).
+pub const MAX_TEXTURE_SIDE: u32 = 16_384;
 pub const MAX_VERTICES: usize = 250_000;
 /// Largest OBJ mesh file (250 000 vertices with full-precision text).
 pub const MAX_MESH_BYTES: usize = 48 * 1024 * 1024;
 pub const MAX_INDICES: usize = 750_000;
-/// Distinct meshes (and material variants) a scene may load.
-pub const MAX_ASSETS: usize = 128;
+/// Most bytes of decoded models and pictures one store holds: a scene that
+/// wants more would take the memory of the whole computer.
+pub const MAX_STORE_BYTES: usize = if usize::BITS >= 64 { 8 << 30 } else { 1 << 30 };
 
 #[derive(Debug, Clone, Copy)]
 pub struct Vertex {
@@ -114,9 +118,36 @@ impl Texture {
             || !(1..=MAX_TEXTURE_SIDE).contains(&self.height)
             || self.rgba.len() != (self.width as usize) * (self.height as usize) * 4
         {
-            return Err(Error("invalid RGBA texture dimensions or data".into()));
+            return Err(Error(format!(
+                "a picture of {} × {} pixels with {} bytes: sides are 1 to {MAX_TEXTURE_SIDE}, a pixel has four bytes",
+                self.width,
+                self.height,
+                self.rgba.len()
+            )));
         }
         Ok(())
+    }
+}
+
+impl Texture {
+    /// The picture with no side longer than `most`; the same one when it
+    /// fits.
+    pub fn fitted(&self, most: u32) -> std::borrow::Cow<'_, Self> {
+        let longest = self.width.max(self.height);
+        if longest <= most || self.validate().is_err() {
+            return std::borrow::Cow::Borrowed(self);
+        }
+        let side = |side: u32| {
+            let scaled = u64::from(side) * u64::from(most) / u64::from(longest);
+            (scaled as u32).max(1)
+        };
+        let (width, height) = (side(self.width), side(self.height));
+        let rgba = import::shrink(self, width, height);
+        std::borrow::Cow::Owned(Self {
+            width,
+            height,
+            rgba,
+        })
     }
 }
 
@@ -361,6 +392,10 @@ pub struct AssetStore {
     paths: BTreeMap<(PathBuf, PathBuf), u32>,
     entries: BTreeMap<u32, Arc<Asset>>,
     next_id: u32,
+    bytes: usize,
+    /// Less than [`MAX_STORE_BYTES`], for tests.
+    #[cfg(test)]
+    room: Option<usize>,
 }
 
 impl AssetStore {
@@ -380,10 +415,8 @@ impl AssetStore {
         if let Some(id) = self.paths.get(&key) {
             return Ok(*id);
         }
-        if self.entries.len() >= MAX_ASSETS {
-            return Err(Error("asset cache limit reached".into()));
-        }
         let asset = Self::decode(&key.0, &key.1)?;
+        self.make_room(0, &asset, manifest)?;
         let id = self
             .next_id
             .checked_add(1)
@@ -409,6 +442,8 @@ impl AssetStore {
         let key = (root, path);
         if let Some(&id) = self.paths.get(&key) {
             let asset = Self::decode(&key.0, &key.1)?;
+            let old = self.entries.get(&id).map_or(0, |old| old.payload_bytes());
+            self.make_room(old, &asset, manifest)?;
             self.entries.insert(id, asset);
             Ok(id)
         } else {
@@ -420,9 +455,11 @@ impl AssetStore {
     /// Remove cache ownership and its path mapping. Outstanding Arc readers
     /// remain valid; a later load gets a new ID, never the removed one.
     pub fn unload(&mut self, id: u32) -> Result<()> {
-        self.entries
+        let gone = self
+            .entries
             .remove(&id)
             .ok_or_else(|| Error("unknown asset ID".into()))?;
+        self.bytes -= gone.payload_bytes();
         self.paths.retain(|_, cached| *cached != id);
         Ok(())
     }
@@ -438,9 +475,26 @@ impl AssetStore {
     /// Payload of current cache-owned bundles only; outstanding old Arc
     /// readers are not tracked and may keep additional allocations alive.
     pub fn resident_payload_bytes(&self) -> usize {
-        self.entries.values().fold(0usize, |total, asset| {
-            total.saturating_add(asset.payload_bytes())
-        })
+        self.bytes
+    }
+
+    /// Count an asset in, in the place of one of `old` bytes.
+    fn make_room(&mut self, old: usize, asset: &Asset, path: &Path) -> Result<()> {
+        let most = MAX_STORE_BYTES;
+        #[cfg(test)]
+        let most = self.room.unwrap_or(most);
+        let bytes = (self.bytes - old).saturating_add(asset.payload_bytes());
+        if bytes > most {
+            let mib = |bytes: usize| bytes.div_ceil(1 << 20);
+            return Err(Error(format!(
+                "{} is not loaded: the models and pictures of the scene would take {} MiB of at most {}; use smaller pictures or fewer of them at once",
+                path.display(),
+                mib(bytes),
+                mib(most)
+            )));
+        }
+        self.bytes = bytes;
+        Ok(())
     }
 
     fn decode(root: &Path, path: &Path) -> Result<Arc<Asset>> {
@@ -622,7 +676,7 @@ mod tests {
         assert!(store.get(id).is_err());
         assert!(store.unload(id).is_err());
         assert!(!held.mesh.indices.is_empty());
-        for _ in 0..MAX_ASSETS * 2 {
+        for _ in 0..300 {
             let fresh = store.load(root, path).unwrap();
             assert!(fresh > id);
             assert_eq!(store.len(), 1);
@@ -630,6 +684,46 @@ mod tests {
         }
         let fresh = store.load(root, path).unwrap();
         assert!(!Arc::ptr_eq(&held, &store.get(fresh).unwrap()));
+    }
+
+    /// Memory is what ends, not the number of things in it.
+    #[test]
+    fn a_store_holds_as_many_assets_as_there_is_room_for() {
+        let folder = std::env::temp_dir().join(format!("axiom-many-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        for path in ["models", "textures"] {
+            std::fs::create_dir_all(folder.join(path)).unwrap();
+        }
+        for path in ["models/pyramid.obj", "textures/checker.ppm"] {
+            std::fs::copy(Path::new(ROOT).join(path), folder.join(path)).unwrap();
+        }
+        let manifest = std::fs::read(Path::new(ROOT).join("demo.json")).unwrap();
+        let mut store = AssetStore::default();
+        for number in 0..500 {
+            let name = format!("{number}.json");
+            std::fs::write(folder.join(&name), &manifest).unwrap();
+            store.load(&folder, Path::new(&name)).unwrap();
+        }
+        assert_eq!(store.len(), 500);
+        let counted: usize = store
+            .entries
+            .values()
+            .map(|asset| asset.payload_bytes())
+            .sum();
+        assert_eq!(store.resident_payload_bytes(), counted);
+        store.room = Some(counted);
+        std::fs::write(folder.join("more.json"), &manifest).unwrap();
+        let error = store.load(&folder, Path::new("more.json")).unwrap_err().0;
+        assert!(
+            error.contains("more.json") && error.contains("MiB"),
+            "{error}"
+        );
+        // The same again takes no more, and room comes back.
+        store.reload(&folder, Path::new("7.json")).unwrap();
+        let id = store.load(&folder, Path::new("8.json")).unwrap();
+        store.unload(id).unwrap();
+        store.load(&folder, Path::new("more.json")).unwrap();
+        std::fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]

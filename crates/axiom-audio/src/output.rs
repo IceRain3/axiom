@@ -6,7 +6,7 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SampleFormat, SizedSample};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TrySendError};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 const QUEUE_CAPACITY: usize = 64;
 
@@ -20,6 +20,8 @@ pub struct Output {
     _stream: cpal::Stream,
     commands: SyncSender<CommandBatch>,
     clips: SyncSender<Clip>,
+    /// Used batches, to be freed here and not in the callback.
+    spent: Mutex<Receiver<CommandBatch>>,
     status: Arc<Status>,
     pub sample_rate: u32,
     pub channels: u16,
@@ -41,7 +43,9 @@ impl Output {
         mixer.reserve_clips();
         let (commands, receiver) = sync_channel(QUEUE_CAPACITY);
         let (clips, more) = sync_channel(QUEUE_CAPACITY);
-        let receiver = (receiver, more);
+        // One more than can wait: there is room for each.
+        let (back, spent) = sync_channel(QUEUE_CAPACITY + 1);
+        let receiver = (receiver, more, back);
         let status = Arc::new(Status::default());
         let stream = match supported.sample_format() {
             SampleFormat::F32 => build::<f32>(&device, &config, mixer, receiver, status.clone()),
@@ -58,6 +62,7 @@ impl Output {
             _stream: stream,
             commands,
             clips,
+            spent: Mutex::new(spent),
             status,
             sample_rate: config.sample_rate.0,
             channels: config.channels,
@@ -87,6 +92,9 @@ impl Output {
     pub fn try_send_batch(&self, batch: &CommandBatch) -> Result<bool> {
         if batch.as_slice().is_empty() {
             return Ok(true);
+        }
+        if let Ok(spent) = self.spent.lock() {
+            spent.try_iter().for_each(drop);
         }
         match self.commands.try_send(batch.clone()) {
             Ok(()) => Ok(true),
@@ -122,7 +130,11 @@ fn build<T: SizedSample + FromSample<f32>>(
     device: &cpal::Device,
     config: &cpal::StreamConfig,
     mut mixer: Mixer,
-    (receiver, clips): (Receiver<CommandBatch>, Receiver<Clip>),
+    (receiver, clips, back): (
+        Receiver<CommandBatch>,
+        Receiver<Clip>,
+        SyncSender<CommandBatch>,
+    ),
     status: Arc<Status>,
 ) -> Result<cpal::Stream> {
     let channels = usize::from(config.channels);
@@ -148,6 +160,7 @@ fn build<T: SizedSample + FromSample<f32>>(
                             status.rejected.fetch_add(1, Ordering::Relaxed);
                         }
                     }
+                    let _ = back.try_send(batch);
                 }
                 for frame in data.chunks_mut(channels) {
                     let [left, right] = mixer.next_frame();
