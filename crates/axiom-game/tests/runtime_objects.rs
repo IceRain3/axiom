@@ -2,7 +2,7 @@ use axiom_core::Result;
 use axiom_game::{
     native::{NativeLogic, NativeTick, RuntimeVisual, SpawnSpec, RUNTIME_VISUAL},
     runtime::GameRuntime,
-    Rules, FIXED_DT,
+    Game, Rules, FIXED_DT,
 };
 use axiom_input::{Action, ActionMap, Binding};
 use axiom_physics::Body3d;
@@ -174,4 +174,18 @@ fn export_refuses_cross_contract_invalid_visual_data() {
     runtime.reset().unwrap();
     assert!(runtime.encode_session().is_ok());
     runtime.shutdown().unwrap();
+}
+
+/// Native code may create as many different things as there is memory for.
+#[test]
+fn many_different_assets_can_be_spawned() {
+    let scene = Scene::from_json(include_bytes!("../../../testdata/scenes/gate.json")).unwrap();
+    let game = Game::with_setup(&scene, &Rules::native(vec![]), |setup| {
+        for at in 0..200 {
+            setup.allow_spawn_asset(&format!("models/part-{at}.json"))?;
+        }
+        Ok(())
+    })
+    .unwrap();
+    assert!(game.asset_paths().count() >= 200);
 }

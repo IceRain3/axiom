@@ -166,6 +166,7 @@ impl Project {
             .map(|node| node.id)
             .filter(|id| chosen.contains(id) && !under_chosen(*id))
             .collect();
+        let chosen_roots: BTreeSet<u32> = roots.iter().copied().collect();
         // World transforms of the roots.
         let mut scratch = Scene::new(self.scene.clone())?;
         for &root in &roots {
@@ -175,9 +176,19 @@ impl Project {
             .document()
             .nodes
             .iter()
-            .filter(|node| roots.contains(&node.id))
+            .filter(|node| chosen_roots.contains(&node.id))
             .map(|node| (node.id, node.transform))
             .collect();
+        // Asked once for each object: looked up, not searched for.
+        let mut children: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
+        for node in &self.scene.nodes {
+            if let Some(parent) = node.parent {
+                children.entry(parent).or_default().push(node.id);
+            }
+        }
+        let bodies = self.rules.iter().flat_map(|rules| &rules.bodies);
+        let bodies: BTreeMap<u32, &axiom_game::BodySpec> =
+            bodies.map(|body| (body.node, body)).collect();
         let mut order = Vec::new();
         let mut queue: std::collections::VecDeque<u32> = roots.iter().copied().collect();
         while let Some(id) = queue.pop_front() {
@@ -185,13 +196,7 @@ impl Project {
             if order.len() > MAX_CLIP_OBJECTS {
                 return Err(Error("too many objects to copy".into()));
             }
-            queue.extend(
-                self.scene
-                    .nodes
-                    .iter()
-                    .filter(|node| node.parent == Some(id))
-                    .map(|node| node.id),
-            );
+            queue.extend(children.get(&id).into_iter().flatten());
         }
         let mut clip = ObjectClip {
             version: CLIP_VERSION,
@@ -201,7 +206,7 @@ impl Project {
         let nodes = self.nodes_by_id();
         for id in order {
             let node = *nodes.get(&id).expect("listed node");
-            let root = roots.contains(&id);
+            let root = chosen_roots.contains(&id);
             let material = self.surfaces.assignments.get(&id).cloned();
             if let Some(name) = &material {
                 if let Some(definition) = self.surfaces.materials.get(name) {
@@ -257,7 +262,7 @@ impl Project {
                 tag: self.tags.get(&id).cloned(),
                 script: None,
                 scripts: self.scripts.get(&id).cloned().unwrap_or_default(),
-                collider: self.collider(id).map(|body| ClipCollider {
+                collider: bodies.get(&id).map(|body| ClipCollider {
                     half_extents: body.half_extents,
                     shape: body.shape,
                     collision: body.collision,

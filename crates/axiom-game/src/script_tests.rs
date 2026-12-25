@@ -183,7 +183,7 @@ fn wrong_ids_and_types_stop_with_the_place_in_the_script() {
     for part in [
         "update took more than 10000000 operations",
         "in hunt (line 3)",
-        "Build settings",
+        "Build Settings",
     ] {
         assert!(endless.contains(part), "{part}: {endless}");
     }

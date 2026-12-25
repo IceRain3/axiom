@@ -14,6 +14,7 @@ Axiom is an agent-native game engine written in Rust with a Unity-like editor. A
 - Tools use the same engine services as the game; do not duplicate runtime systems in them. Shipped games contain no editor plugins.
 - Every text the editor shows exists in Russian and English (`crates/axiom-editor/lang/`).
 - The wiki in `wiki/ru` and `wiki/en` has the same pages; change both. Put guides there, and only contracts for contributors in `docs/`.
+- A limit either protects from a hang or a broken file, or comes from the device; its error names the limit, the present number and what to do (`docs/architecture.md`).
 - Do not commit credentials or model API keys.
 
 ## Checks

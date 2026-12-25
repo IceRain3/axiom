@@ -4131,27 +4131,27 @@ mod tests {
                 json!({"ids": [16_000], "confirm": true}),
             )
             .ok();
-        // The group of 7999 objects once more would be too many: refused,
-        // and nothing changes. One more object is not.
+        // The group with all in it once more, and one more object.
         engine
             .invoke("project_session.select", json!({"id": 8000}))
             .unwrap();
         let before = engine.services().get::<ProjectSession>().unwrap();
         let before = before.project().objects().count();
-        let refused = engine.invoke("project_session.duplicate", json!({}));
-        assert!(refused.is_err());
+        engine
+            .invoke("project_session.duplicate", json!({}))
+            .unwrap();
         let count = |engine: &Engine| {
             let session = engine.services().get::<ProjectSession>().unwrap();
             session.project().objects().count()
         };
-        assert_eq!(count(engine), before);
+        assert_eq!(count(engine), before + 8000);
         engine
             .invoke("project_session.select", json!({"id": 5}))
             .unwrap();
         engine
             .invoke("project_session.duplicate", json!({}))
             .unwrap();
-        assert_eq!(count(engine), before + 1);
+        assert_eq!(count(engine), before + 8001);
         assert!(rows(&mut panels, engine).len() > 8000);
         // Everything at once: Ctrl+A, then copy and paste one object.
         let menu = |engine: &mut Engine, action: &str| {

@@ -242,6 +242,35 @@ mod tests {
         std::fs::remove_dir_all(&root).unwrap();
     }
 
+    /// Every object may have a material of its own.
+    #[test]
+    fn a_scene_has_as_many_materials_as_it_needs() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata");
+        let node = |id| Node {
+            id,
+            name: format!("Cube {id}"),
+            parent: None,
+            transform: Transform::default(),
+            asset: Some(Primitive::Cube.path().into()),
+        };
+        let scene = Scene::new(Document {
+            version: 1,
+            nodes: (1..=1000).map(node).collect(),
+        })
+        .unwrap();
+        let mut project = Project::from_scene(&root, &scene, None, None).unwrap();
+        for id in 1..=1000 {
+            let name = format!("Paint {id}");
+            let material = SurfaceMaterial::default();
+            project.surfaces.materials.insert(name.clone(), material);
+            project.surfaces.assignments.insert(id, name);
+        }
+        project.validate_assets(&root).unwrap();
+        let bytes = serde_json::to_vec(&project).unwrap();
+        let again = Project::from_json(&bytes).unwrap();
+        assert_eq!(again.surfaces.materials.len(), 1000);
+    }
+
     #[test]
     fn named_materials_are_independent_of_meshes_and_roundtrip() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata");

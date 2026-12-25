@@ -235,7 +235,7 @@ Lists: `len`, `push`, `pop`, `remove`, `contains`, `sort`, `map`, `filter`. Maps
 | --- | --- |
 | Scripts on an object / in a scene | 32 / 8192 |
 | Size of a script file | 256 KB |
-| Operations in one call of a function | 200,000 |
+| Operations in one call of a function | 10,000,000, set in **File › Build Settings › Operations a call** |
 | Functions in one file | 256 |
 | Entries in `ctx.state` / values in them | 256 / 16,384 |
 | A name in `ctx.state`, `ctx.fields`, `ctx.globals` and in the maps inside them | 64 letters of any alphabet |

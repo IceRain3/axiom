@@ -463,7 +463,7 @@ A Unity-style Project window: folder tree and an asset grid or list side by side
 
 ## Lists of any length
 
-A scene holds up to 16,384 objects, more than a plugin can go through in one call (fuel, 1 MiB a message). So the host lists them itself:
+A scene holds up to 100,000 objects, more than a plugin can go through in one call (fuel, 1 MiB a message). So the host lists them itself:
 
 - `Ui::select(…).of_objects(except)` offers, after the select's own options, every object of the scene (`.of_children(id)`: those under one), with a search field and only the rows in sight drawn. The choice is sent as `"Name (id)"`; `value` is written so too, and the host shows the object's present name.
 - While a section is drawn or handles an event, `objects` and `functions` in its context hold only the objects its settings name. Commands called from elsewhere (an agent, `--control-stdio`) get all of them.

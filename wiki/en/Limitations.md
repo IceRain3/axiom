@@ -6,7 +6,7 @@ What the engine cannot do yet. Look here before planning a game.
 
 | Not possible | What to do now |
 | --- | --- |
-| More than 16,384 objects in the game, the stock among them | Destroy what is not needed; cut levels into scenes: `ctx.add_scene` |
+| More than 100,000 objects in the game, the stock among them | Destroy what is not needed; cut levels into scenes: `ctx.add_scene` |
 | Add the listener and filters of sound from code | Keep them in the scene |
 | Put the name of a file together of pieces and expect it in a build | Name the file in full somewhere in a script |
 
@@ -30,9 +30,10 @@ Names work as in Unity, but this is not C#: a finished Unity script has to be re
 - Sprites, tilemaps, sprite shapes, billboards and Text Meshes are drawn as one list: by Sorting Group and order in layer first, and where these are equal, far ones before near ones. Shapes and billboards have order 0; a Sorting Group gives them another. Particles are drawn after all of them.
 - A mesh is not seen from behind: closed shapes never show it. For a sheet, a curtain or leaves choose **Sides › Both** in the material. A cloth is seen from both sides at once (“Both sides” in the Cloth component).
 - Only a directional light (the sun) casts shadows, around the camera up to the “Shadow distance” of its Light component: 80 m at first, from 5 to 1000. Point and spot lights cast none and shine through walls.
-- At most 8 point and spot lights at once. With more of them, the ones whose light gets into the view come first, and of those the brightest for the camera: near and strong. The range of a lamp does not matter for the choice.
+- Up to 4096 point and spot lights shine at once. It is not their number that costs but how they overlap: many lamps of a wide range in one place slow the frame down. In a shader of your own `camera.local_lights` holds only the eight brightest for the camera.
 - At most 256 different images in a scene's sprites, tiles, decals, projectors and other effects. One image on many objects counts once. The game leaves the extra images out with a warning; building and checking the project report an error. Small pictures can be put into one image: a Tilemap takes the cell it needs from it.
-- At most 16 canvases in a scene. One canvas holds many texts and images (up to 2048 interface objects in a scene). Signs and names in the world need no canvas: use the **Text Mesh** component, up to 1024 of them.
+- A scene has as many canvases as it needs. Signs and names in the world need none: use the **Text Mesh** component, up to 1024 of them.
+- A picture has up to 16,384 pixels on a side and 16 MiB in its file. On a graphics card that takes less the game makes it smaller and says so in the **Console**.
 - The processor moves meshes with bones. 3–10 thousand vertices are enough for a character. Above 20 thousand the import warns in the **Console**: ten such characters slow the game down noticeably. A model can be simplified in Blender (the Decimate modifier).
 - Bold and italic are font files of their own: give the text the one it needs. At most 15 fonts of your own at once, a file up to 32 MiB. `.uxml` documents have one font, the built-in one.
 - At most 256 different images in the interface of a scene.
@@ -42,7 +43,8 @@ Names work as in Unity, but this is not C#: a finished Unity script has to be re
 ## The whole game
 
 - Games are built for Windows, Linux and macOS. There are no phones and no browser.
-- Up to 16,384 objects in a scene, prepared prefab instances included. Each may have a collider and a material, with up to 128 different materials. A scene file takes up to 64 MiB. When little room is left, the editor writes a warning to the **Console** on saving.
+- Up to 100,000 objects in a scene, prepared prefab instances included. Each may have a collider and a material; only memory limits the number of different models and materials. A scene file takes up to 64 MiB. When little room is left, the editor writes a warning to the **Console** on saving.
+- Objects take time even when they do not move: 50,000 about 9 ms a tick, 100,000 about 18 ms, which is more than a frame. Moving one object in the editor takes about 0.3 s with 100,000. Build a forest or a city of large meshes, or cut it into scenes.
 - A component or a material is added to at most 500 selected objects at once. Moving, turning, duplicating and deleting have no such limit.
 - Objects created while the game runs do not show in the editor's Hierarchy.
 - [[Networking]] only delivers messages: objects are not synchronized by themselves, and nothing is encrypted.

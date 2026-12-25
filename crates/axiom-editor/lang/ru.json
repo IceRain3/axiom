@@ -1,4 +1,10 @@
 {
+ "{} — скрипт выключен до перезапуска игры": "{t} — скрипт выключен до перезапуска игры",
+ "{} took more than {} operations in one call: a loop never ends or its work is too much for one tick, in {}; do it in parts or in a module, or raise the limit in File › Build Settings": "{}: больше {} операций за один вызов. Цикл не кончается или работы слишком много для одного такта, место: {}. Делите работу на части, возьмите модуль или поднимите предел в «Файл › Настройки сборки»",
+ "{} took more than {} operations in one call: a loop never ends or its work is too much for one tick; do it in parts or in a module, or raise the limit in File › Build Settings": "{}: больше {} операций за один вызов. Цикл не кончается или работы слишком много для одного такта. Делите работу на части, возьмите модуль или поднимите предел в «Файл › Настройки сборки»",
+ "a picture of {} × {} pixels is drawn at {} × {}: this graphics card takes at most {} on a side": "картинка {} × {} нарисована как {} × {}: эта видеокарта берёт не больше {} пикселей по стороне",
+ "a scene holds at most {} objects, this makes {}": "в сцене может быть не больше {} объектов, а получилось бы {}: удалите лишние или разделите сцену",
+ "{} is not loaded: the models and pictures of the scene would take {} MiB of at most {}; use smaller pictures or fewer of them at once": "{} не загружен: модели и картинки сцены заняли бы {} МиБ из {}. Возьмите картинки поменьше или держите в сцене меньше разных",
  "the material {} of a mesh: {}": "материал {} у меша: {}",
     "the model {}: {}": "модель {}: {}",
  "the collider of \"{}\" was not built: {}": "коллайдер объекта «{}» не построен: {}",

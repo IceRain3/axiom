@@ -155,7 +155,7 @@ A script with an error is switched off until the game restarts, and the rest of 
 | `there is no such object (its id is -1…` | `ctx.find` found nothing: check `if id != -1` |
 | `object 12 is not in the game` | the object was destroyed: check `ctx.exists(id)` |
 | `Expecting name of a property` | the language uses this word itself: `until`, `new`, `default`, `match`, `is`, `spawn` and others |
-| `Too many operations` | a loop that is too long or never ends |
+| `update took more than 10000000 operations…` | a loop that never ends or is too long; its line is in brackets. **File › Build Settings** sets the limit |
 
 For yourself, write `print("text")`, `warn("careful")`, `error("bad")` or `debug(value)`. `ctx.draw_line` draws a line in the scene.
 

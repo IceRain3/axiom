@@ -244,6 +244,25 @@ mod tests {
         assert_eq!(find("Удали"), None);
     }
 
+    /// What the engine says of its limits is told in Russian, also with
+    /// what the editor adds to it.
+    #[test]
+    fn limits_are_told_in_russian() {
+        let words = dictionary(Language::Russian.built_in());
+        let hung = "update took more than 10000000 operations in one call: a loop never ends or its work is too much for one tick, in hunt (line 3); do it in parts or in a module, or raise the limit in File › Build Settings — скрипт выключен до перезапуска игры";
+        let told = words.find(hung, 0).unwrap();
+        assert!(
+            told.starts_with("update: больше 10000000 операций"),
+            "{told}"
+        );
+        assert!(told.contains("место: hunt (line 3)") && told.ends_with("перезапуска игры"));
+        let picture = "a picture of 9000 × 64 pixels is drawn at 8192 × 58: this graphics card takes at most 8192 on a side";
+        assert!(words
+            .find(picture, 0)
+            .unwrap()
+            .contains("берёт не больше 8192"));
+    }
+
     #[test]
     fn texts_stay_as_written_until_a_language_is_set() {
         assert_eq!(t("Файл"), "Файл");

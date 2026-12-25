@@ -112,7 +112,7 @@ fn start(ctx) {
 
 ## Limits
 
-8192 script components, 256 KB and 256 functions a file, 200 000 operations a call, 4096 timers and messages, `ctx.state` up to 256 entries and 16 384 values, 8 levels of `invoke` and `instantiate` inside each other. `cargo test --release -p axiom-game script_speed -- --ignored --nocapture` measures the cost.
+8192 script components, 256 KB and 256 functions a file, 10 million operations a call (`script_operations` of the project), 4096 timers and messages, `ctx.state` up to 256 entries and 16 384 values, 8 levels of `invoke` and `instantiate` inside each other. `cargo test --release -p axiom-game script_speed -- --ignored --nocapture` measures the cost.
 
 Runtime session save and restore is refused for games with scripts: their state is not serialized.
 

@@ -1901,6 +1901,12 @@ impl ProjectSession {
         !self.history.redo.is_empty()
     }
 
+    /// Where among the nodes of the scene each object is.
+    fn places(&self) -> std::collections::HashMap<u32, usize> {
+        let nodes = self.project.scene.nodes.iter().enumerate();
+        nodes.map(|(place, node)| (node.id, place)).collect()
+    }
+
     fn restore(&mut self, project: Project) -> Result<()> {
         self.revision = self
             .revision
@@ -1908,10 +1914,8 @@ impl ProjectSession {
             .ok_or_else(|| Error("project revision exhausted".into()))?;
         self.project = project;
         self.content_revision = self.content_revision.wrapping_add(1);
-        let exists = |id: u32| self.project.scene.nodes.iter().any(|node| node.id == id);
-        if self.selection.iter().any(|id| !exists(*id)) {
-            self.selection.retain(|id| exists(*id));
-        }
+        let places = self.places();
+        self.selection.retain(|id| places.contains_key(id));
         self.add_request = None;
         self.delete_request = None;
         Ok(())
@@ -2248,13 +2252,12 @@ impl ProjectSession {
         }
         let mut candidate = self.project.clone();
         let mut changed = false;
+        let places = self.places();
         for (id, transform) in items {
-            let node = candidate
-                .scene
-                .nodes
-                .iter_mut()
-                .find(|node| node.id == id)
+            let place = places
+                .get(&id)
                 .ok_or_else(|| Error(format!("no object {id}")))?;
+            let node = &mut candidate.scene.nodes[*place];
             changed |= node.transform != transform;
             node.transform = transform;
         }

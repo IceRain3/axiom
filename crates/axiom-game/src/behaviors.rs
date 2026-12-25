@@ -1683,7 +1683,7 @@ fn endless(
     Some(format!(
         "{called} took more than {most} operations in one call: \
          a loop never ends or its work is too much for one tick{place}; \
-         do it in parts or in a module, or raise the limit in File › Build settings"
+         do it in parts or in a module, or raise the limit in File › Build Settings"
     ))
 }
 
