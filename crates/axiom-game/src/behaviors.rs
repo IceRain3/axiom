@@ -445,7 +445,7 @@ fn compile_with(engine: &Engine, source: &str, libraries: &[(String, String)]) -
         )));
     }
     let own = engine
-        .compile(source)
+        .compile(crate::script_state::direct(source))
         .map_err(|error| Error(error.to_string()))?;
     let mut ast = AST::empty();
     for (path, library) in libraries {
@@ -453,7 +453,7 @@ fn compile_with(engine: &Engine, source: &str, libraries: &[(String, String)]) -
             return Err(Error(format!("{path}: script exceeds source byte limit")));
         }
         let mut compiled = engine
-            .compile(library)
+            .compile(crate::script_state::direct(library))
             .map_err(|error| Error(format!("{path}: {error}")))?;
         compiled.clear_statements();
         ast = ast.merge(&compiled);
@@ -1793,11 +1793,38 @@ pub(crate) fn state_map(key: &str, value: Dynamic) -> Outcome<Map> {
     let Some(map) = value.try_cast::<Map>() else {
         return fail(format!("{key} must be a map"));
     };
+    check_map(key, &map)?;
+    Ok(map)
+}
+
+/// Write one field of such a map; it stays as it was when the value may not
+/// be kept.
+pub(crate) fn fits_field(key: &str, map: &mut Map, name: &str, value: Dynamic) -> Outcome<()> {
+    let single = |value: &Dynamic| !(value.is::<Array>() || value.is::<Map>());
+    if let Some(kept) = map.get_mut(name) {
+        // One value for another: there are no more of them than before.
+        if single(kept) && single(&value) && bounded(&value, 0, &mut 1).is_ok() {
+            *kept = value;
+            return Ok(());
+        }
+    }
+    let before = map.insert(name.into(), value);
+    let checked = check_map(key, map);
+    if checked.is_err() {
+        match before {
+            Some(before) => map.insert(name.into(), before),
+            None => map.remove(name),
+        };
+    }
+    checked
+}
+
+fn check_map(key: &str, map: &Map) -> Outcome<()> {
     let mut budget = MAX_STATE_VALUES;
     let checked =
-        fits(map.len() <= MAX_STATE_ENTRIES).and_then(|()| bounded_map(&map, 0, &mut budget));
+        fits(map.len() <= MAX_STATE_ENTRIES).and_then(|()| bounded_map(map, 0, &mut budget));
     match checked {
-        Ok(()) => Ok(map),
+        Ok(()) => Ok(()),
         Err(Unfit::Name(name)) => {
             let letters = name.chars().count();
             let start: String = name.chars().take(MAX_STATE_NAME + 16).collect();

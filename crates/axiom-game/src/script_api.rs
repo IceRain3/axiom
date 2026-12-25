@@ -645,6 +645,7 @@ fn call_object(
 }
 
 fn script_references(engine: &mut Engine, cell: &Cell) {
+    crate::script_state::register(engine, cell);
     fn read(host: &Host, script: usize, key: &str) -> Dynamic {
         let instance = &host.scripts[script];
         match key {
@@ -678,13 +679,13 @@ fn script_references(engine: &mut Engine, cell: &Cell) {
         } else {
             "state"
         };
-        let mut map = if part == "fields" {
-            instance.fields.clone()
+        let instance = &mut host.scripts[script];
+        let map = if part == "fields" {
+            &mut instance.fields
         } else {
-            instance.state.clone()
+            &mut instance.state
         };
-        map.insert(key.into(), value);
-        host.keep_map(script, part, Dynamic::from(map)).map(|_| ())
+        crate::behaviors::fits_field(part, map, key, value)
     }
     for key in ["fields", "state", "enabled", "slot", "id", "script"] {
         let shared = cell.clone();

@@ -2207,3 +2207,114 @@ fn a_scene_has_as_many_canvases_as_it_needs() {
     eprintln!("{count} canvases laid out in {:?}", start.elapsed());
     assert_eq!(layout.canvases.len(), count as usize);
 }
+
+/// A field of the state is read and written in place; the state itself is a
+/// copy, as it always was.
+#[test]
+fn fields_of_the_state_are_reached_without_copies() {
+    let source = r##"
+        fn fields() { #{ speed: 2.0 } }
+        fn start(ctx) {
+            ctx.state.hp = 5;
+            ctx.state.list = [1];
+            ctx.state.deep = #{ a: #{ b: 1 } };
+            ctx.globals.score = 1;
+        }
+        fn fails(ctx, name, value) {
+            let told = "kept";
+            try { ctx.state[name] = value; } catch (error) { told = "" + error; }
+            told
+        }
+        fn update(ctx) {
+            let before = ctx.state;
+            before.hp = 100;
+            ctx.state.hp -= 1;
+            ctx.state.list.push(2);
+            ctx.state.list[0] += 10;
+            ctx.state.deep.a.b += 1;
+            ctx.state["by_name"] = `${ctx.state.hp}`;
+            ctx.globals.score += 4;
+            ctx.fields.speed *= 2.0;
+            let seen = [before.hp, ctx.state.hp, ctx.state.list, ctx.state.deep.a.b, ctx.state.by_name];
+            seen += [ctx.state.nothing == (), ctx.globals.score, ctx.fields.speed, "hp" in ctx.state];
+            let after = ctx.state;
+            after.hp = 7;
+            ctx.state = after;
+            seen.push(ctx.state.hp);
+            ctx.state.seen = "" + seen;
+            ctx.state.wrong = [fails(ctx, "hp", ctx), fails(ctx, "x".pad_string(), 1), ctx.state.hp];
+        }"##
+        .replace("\"x\".pad_string()", "\"n123456789012345678901234567890123456789012345678901234567890123456789\"");
+    let scripts = [script(1, "A", &source)];
+    let mut game = game(&[(1, "A", None, [0.0; 3])], vec![], &scripts);
+    steps(&mut game, 1);
+    let told = |name| state(&game, 1, name).to_string();
+    assert_eq!(
+        told("seen"),
+        r#"[100, 4, [11, 2], 2, "4", true, 5, 4.0, true, 7]"#
+    );
+    let wrong = told("wrong");
+    assert!(wrong.contains("state holds at most"), "{wrong}");
+    assert!(wrong.contains("at most 64 letters"), "{wrong}");
+    assert!(
+        wrong.ends_with(" 7]"),
+        "a wrong value changes nothing: {wrong}"
+    );
+}
+
+/// A state is as full as it may be, whichever way it is filled.
+#[test]
+fn a_state_filled_field_by_field_has_its_limits() {
+    let source = "fn update(ctx) {
+        for at in 0..300 { ctx.state[\"n\" + at] = at; }
+    }";
+    let mut game = game(
+        &[(1, "A", None, [0.0; 3])],
+        vec![],
+        &[script(1, "A", source)],
+    );
+    let error = game.step(Input::default()).unwrap_err().0;
+    assert!(error.contains("256 entries"), "{error}");
+    let source = "fn update(ctx) {
+        let list = [];
+        list.pad(16380, 1);
+        ctx.state.list = list;
+        for at in 0..10 { ctx.state.list.push(at); }
+    }";
+    let mut game = self::game(
+        &[(1, "A", None, [0.0; 3])],
+        vec![],
+        &[script(1, "A", source)],
+    );
+    let error = game.step(Input::default()).unwrap_err().0;
+    assert!(error.contains("16384 values"), "{error}");
+}
+
+/// `cargo test --release -p axiom-game --all-features --lib state_cost --
+/// --ignored --nocapture`: ten fighters with thirty values each.
+#[test]
+#[ignore = "a measurement"]
+fn state_cost() {
+    let mut start = String::from("fn start(ctx) {\n");
+    for at in 0..30 {
+        start += &format!("ctx.state.value_{at} = {at}.5;\n");
+    }
+    let mut update = String::from("}\nfn update(ctx) {\n");
+    for at in 0..60 {
+        let (from, to) = (at % 30, (at + 7) % 30);
+        update += &format!("ctx.state.value_{to} = ctx.state.value_{from} * 0.5 + 1.0;\n");
+    }
+    let source = format!("{start}{update}}}");
+    // By another name the whole state is copied each time, as it was before.
+    for source in [source.replace("ctx", "me"), source] {
+        let ids = 1..=10;
+        let places: Vec<Place> = ids.clone().map(|id| (id, "F", None, [0.0; 3])).collect();
+        let scripts: Vec<_> = ids.map(|id| script(id, "F", &source)).collect();
+        let mut game = game(&places, vec![], &scripts);
+        steps(&mut game, 1);
+        let started = std::time::Instant::now();
+        steps(&mut game, 300);
+        let tick = started.elapsed().as_secs_f64() * 1000.0 / 300.0;
+        eprintln!("{tick:.3} ms a tick");
+    }
+}

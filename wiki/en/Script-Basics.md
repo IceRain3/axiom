@@ -120,6 +120,21 @@ fn update(ctx) {
 
 Both boxes hold numbers, text, `true`/`false`, `vec3`, colours, lists and maps. `ctx.globals` survives going to another scene. To keep data after the game is closed, there is `ctx.save`: [[Recipes]].
 
+Going to one field, `ctx.state.hp` or `ctx.globals.score`, is cheap however many fields are beside it. `let s = ctx.state` and `enemy.state.hp` copy the whole state. A list or a map in the state is copied each time you go to it as well. When it is large, read it once and write it once:
+
+```rust
+fn start(ctx) { ctx.state.path = []; }
+
+fn update(ctx) {
+    let path = ctx.state.path;      // one copy
+    for i in 0..10 { path.push(ctx.x + i); }
+    if path.len() > 100 { path.clear(); }
+    ctx.state.path = path;          // write it back
+}
+```
+
+The quick way works when the parameter of the function is called `ctx`.
+
 ## Waiting
 
 ```rust

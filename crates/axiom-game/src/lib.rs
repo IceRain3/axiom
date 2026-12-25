@@ -44,6 +44,7 @@ mod script_mesh;
 #[cfg(feature = "modules")]
 mod script_modules;
 mod script_net;
+mod script_state;
 mod script_ui;
 mod session;
 mod shift;
