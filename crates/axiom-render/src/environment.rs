@@ -148,6 +148,33 @@ pub fn bake_level(size: u32, roughness: Option<f32>) -> Result<Vec<u8>> {
     Ok(pixels)
 }
 
+/// All levels a renderer uploads: the specular ones and the diffuse one.
+/// Worked out once in a program, side by side, by whoever needs them first;
+/// a host may do so while it waits for the graphics card.
+pub fn baked() -> &'static [Vec<u8>] {
+    static BAKED: std::sync::OnceLock<Vec<Vec<u8>>> = std::sync::OnceLock::new();
+    BAKED.get_or_init(|| {
+        let levels = (0..SPECULAR_LEVELS).map(|level| {
+            let roughness = level as f32 / (SPECULAR_LEVELS - 1) as f32;
+            ((SPECULAR_SIZE >> level).max(1), Some(roughness))
+        });
+        let levels: Vec<_> = levels.chain([(DIFFUSE_SIZE, None)]).collect();
+        std::thread::scope(|scope| {
+            let baking: Vec<_> = levels
+                .into_iter()
+                .map(|(size, roughness)| scope.spawn(move || bake_level(size, roughness)))
+                .collect();
+            baking
+                .into_iter()
+                .map(|level| match level.join() {
+                    Ok(Ok(pixels)) => pixels,
+                    _ => unreachable!("the levels are within their bounds"),
+                })
+                .collect()
+        })
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -197,6 +224,10 @@ mod tests {
         {
             assert_eq!(direction(face, 0.0, 0.0), expected);
         }
+        let baked = super::baked();
+        assert_eq!(baked.len(), SPECULAR_LEVELS as usize + 1);
+        assert_eq!(baked[4], bake_level(4, Some(4.0 / 6.0)).unwrap());
+        assert_eq!(baked[7], bake_level(DIFFUSE_SIZE, None).unwrap());
         let sharp = bake_level(8, Some(0.0)).unwrap();
         let rough = bake_level(8, Some(0.85)).unwrap();
         assert_eq!(sharp.len(), 8 * 8 * 6 * 4);

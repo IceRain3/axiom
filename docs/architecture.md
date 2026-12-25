@@ -53,7 +53,7 @@ Hosts play `Project::for_play(root)`, which adds the prefab instances scripts ma
 - Between two ticks the world matrices of all objects are worked out once (`Stage::hold`); what may move an object outside a tick has to hold again. Debug builds check that.
 - `cargo test --release -p axiom-game --test tick_cost -- --ignored --nocapture` measures a tick of a big scene. The sums it prints change only when the simulation does.
 - `World` keeps entities densely and each component type in its own column. Ids are never reused. Systems run one after another in a compiled order; there is no parallel scheduler.
-- Saved values (`saves.rs`) leave the tick as changes, big lists by reference; a thread writes them, each list a binary file with a sum over it, by a temporary neighbour and a rename.
+- Saved values (`saves.rs`) leave the tick as changes, big lists by reference; a thread writes them, each list a binary file with a sum over it, by a temporary neighbour and a rename. The JSON file names the files of the lists and is replaced last; the one before it is kept with its lists. A file is removed only when the JSON file was read and does not name it.
 - A checkpoint copies the world. Reset restores the one taken at the start. A session can be written to a file and read back into the same scene, except for games with scripts.
 
 ## Physics
@@ -70,7 +70,7 @@ The window of a game waits for the screen on a thread of its own (`gpu/frames.rs
 
 Windows present with vertical sync (`Fifo`). On Windows the graphics API is Direct3D 12, with Vulkan and OpenGL as the reserve: frames of Vulkan windows appear there in bursts (three at once, then 40 ms of nothing). `WGPU_BACKEND` (`dx12`, `vulkan`, `gl`, `metal`) chooses one for a trial.
 
-Pipelines are built by threads (`gpu3d/building.rs`): a shader of a given text once in a renderer, and each of its ten variants when something is about to be drawn with it. A host that calls `compile_apart` never waits for a custom shader: a mesh has the look it had, or the engine's own shader, until it is there. Errors of the graphics card found on such a thread belong to the shader and are told by `take_shader_errors`. A built game opens its window first (`desktop::open`), shows a colour while the scene is read and begins when the shaders of its first picture are there; another scene keeps the renderer and its shaders. Compiled shaders are not kept on the disk, since wgpu offers that for Vulkan only and through unsafe calls; compiled modules are, in the user's cache folder.
+Pipelines are built by threads (`gpu3d/building.rs`): a shader of a given text once in a renderer, and each of its ten variants when something is about to be drawn with it. A host that calls `compile_apart` never waits for a custom shader: a mesh has the look it had, or the engine's own shader, until it is there. Errors of the graphics card found on such a thread belong to the shader and are told by `take_shader_errors`. A built game opens its window first (`desktop::open`) and shows a colour as soon as there is a graphics card, while another thread reads and starts the scene; it begins when the shaders of its first picture are there (`Renderer3d::warm`), and the others are compiled after that picture (`compile_rest`); another scene keeps the renderer and its shaders. Compiled shaders are not kept on the disk, since wgpu offers that for Vulkan only and through unsafe calls; compiled modules are, in the user's cache folder.
 
 ### Meshes made while the game runs
 

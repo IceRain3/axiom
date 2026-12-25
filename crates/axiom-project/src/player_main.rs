@@ -32,7 +32,11 @@ impl Package {
     }
 
     fn desktop(&self, project: &Project) -> Result<DesktopGame> {
-        let (project, mut runtime) = self.start(project)?;
+        self.shown(self.start(project)?)
+    }
+
+    /// A started scene with its window's side: pictures, sound, gamepads.
+    fn shown(&self, (project, mut runtime): (Project, GameRuntime)) -> Result<DesktopGame> {
         let desktop = match project.project_desktop_settings(&self.settings, &self.input) {
             Ok(desktop) => desktop,
             Err(error) => {
@@ -70,10 +74,15 @@ fn first_scene(directory: &Path) -> Result<Project> {
     })
 }
 
+/// The first scene, read and started on a thread of its own.
+type Started = std::thread::JoinHandle<Result<(Project, GameRuntime)>>;
+
 /// The whole game of a package, ready to be played.
-fn play(package: &Package, saves: Option<PathBuf>) -> Result<DesktopGame> {
-    let project = first_scene(&package.directory)?;
-    let mut game = package.desktop(&project)?;
+fn play(package: &Package, scene: Started, saves: Option<PathBuf>) -> Result<DesktopGame> {
+    let scene = scene
+        .join()
+        .map_err(|_| Error("the scene could not be read".into()))?;
+    let mut game = package.shown(scene?)?;
     if let Some(saves) = saves {
         game = game.with_saves(saves);
     }
@@ -135,10 +144,17 @@ fn main() -> Result<()> {
                 fullscreen: package.settings.window.fullscreen,
             };
             let kept = saves.clone();
+            // It is read while the system opens the window and the graphics
+            // card.
+            let reader = package.clone();
+            let scene: Started = std::thread::spawn(move || {
+                let project = first_scene(&reader.directory)?;
+                reader.start(&project)
+            });
             axiom_game::desktop::open(Opening {
                 window,
                 saves,
-                load: Box::new(move || play(&package, kept)),
+                load: Box::new(move || play(&package, scene, kept)),
             })
         }
         [flag] if flag == "--verify" => {

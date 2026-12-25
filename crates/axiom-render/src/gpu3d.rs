@@ -661,6 +661,32 @@ impl Wardrobe<'_> {
     }
 }
 
+/// Show one colour in a window.
+fn fill(gpu: &mut GpuSurface, [r, g, b]: [f64; 3]) -> Result<bool> {
+    let Some(output) = gpu.acquire()? else {
+        return Ok(false);
+    };
+    let view = output.texture.create_view(&Default::default());
+    let mut encoder = gpu.device.create_command_encoder(&Default::default());
+    encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("Axiom opening"),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view: &view,
+            resolve_target: None,
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Clear(wgpu::Color { r, g, b, a: 1.0 }),
+                store: wgpu::StoreOp::Store,
+            },
+        })],
+        depth_stencil_attachment: None,
+        timestamp_writes: None,
+        occlusion_query_set: None,
+    });
+    gpu.queue.submit([encoder.finish()]);
+    gpu.present(output)?;
+    Ok(true)
+}
+
 /// Wait for a pipeline of a custom shader.
 fn compiled(pipeline: &Building) -> Result<()> {
     match pipeline.wait() {
@@ -885,6 +911,19 @@ impl Renderer3d {
         Self::new_inner(GpuSurface::new(window).await?, None).await
     }
 
+    /// [`Self::new`] whose window shows a colour as soon as there is a
+    /// graphics card, before anything else. `there` is called then.
+    pub async fn opening(
+        window: Arc<Window>,
+        color: [f64; 3],
+        there: impl FnOnce(),
+    ) -> Result<Self> {
+        let mut gpu = GpuSurface::new(window).await?;
+        fill(&mut gpu, color)?;
+        there();
+        Self::new_inner(gpu, None).await
+    }
+
     /// [`Self::new`] through another graphics API than those in `without`.
     pub async fn new_without(window: Arc<Window>, without: wgpu::Backends) -> Result<Self> {
         Self::new_inner(GpuSurface::new_without(window, without).await?, None).await
@@ -1022,9 +1061,7 @@ impl Renderer3d {
             ["fs_main", "fs_hdr"],
         );
         // What nearly every scene needs first.
-        for hdr in [true, false] {
-            pipelines.of(Kind::Plain, hdr).begin();
-        }
+        pipelines.of(Kind::Plain, false).begin();
         let instances = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Axiom mesh instances"),
             size: (MAX_ENTITIES * std::mem::size_of::<Instance3d>()) as u64,
@@ -1038,7 +1075,7 @@ impl Renderer3d {
             mapped_at_creation: false,
         });
         let shadow_map = ShadowMap::new(device, mesh_buffers());
-        let environment_maps = EnvironmentMaps::new(device, &gpu.queue)?;
+        let environment_maps = EnvironmentMaps::new(device, &gpu.queue);
         let camera_group = camera_group(
             device,
             &camera_layout,
@@ -1050,13 +1087,14 @@ impl Renderer3d {
         let depth = depth(&gpu);
         let timer = GpuTimer::new(&gpu.device, &gpu.queue);
         let mut effect_gpu = effects::EffectRenderer::new(&gpu.device, &gpu.queue);
-        let mut screen = screen::ScreenRenderer::new(&gpu.device);
-        // A renderer without a window is told its formats when it draws.
+        let screen = screen::ScreenRenderer::new(&gpu.device);
+        // A game says what its first picture needs (`warm`), and the rest
+        // comes after that one.
         if gpu.surface.is_some() {
-            effect_gpu.pipelines(&gpu.device, HDR_FORMAT);
-            screen.pipeline(&gpu.device, gpu.config.format, effect_gpu.texture_layout());
+            effect_gpu.wait_with_rest();
+        } else {
+            pipelines.all().for_each(Building::begin);
         }
-        pipelines.all().for_each(Building::begin);
         Ok(Self {
             gpu,
             depth,
@@ -1258,29 +1296,38 @@ impl Renderer3d {
     }
 
     /// Fill the window with one colour, while there is nothing else to show.
-    pub fn show_color(&mut self, [r, g, b]: [f64; 3]) -> Result<bool> {
-        let Some(output) = self.gpu.acquire()? else {
-            return Ok(false);
+    pub fn show_color(&mut self, color: [f64; 3]) -> Result<bool> {
+        fill(&mut self.gpu, color)
+    }
+
+    /// The scene is there: compile first what its first picture needs.
+    pub fn warm(&mut self) {
+        let hdr = self.post_settings.enabled;
+        self.pipelines.of(Kind::Plain, hdr).hurry();
+        self.shadow_map.pipeline.hurry();
+        let format = if hdr {
+            if self.post.is_none() {
+                let format = self.gpu.config.format;
+                self.post = Some(PostProcess::new(&self.gpu.device, format));
+            }
+            HDR_FORMAT
+        } else {
+            self.gpu.config.format
         };
-        let view = output.texture.create_view(&Default::default());
-        let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
-        encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("Axiom opening"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &view,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color { r, g, b, a: 1.0 }),
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-        });
-        self.gpu.queue.submit([encoder.finish()]);
-        self.gpu.present(output)?;
-        Ok(true)
+        self.effect_gpu.pipelines(&self.gpu.device, format);
+        for pipelines in self.surface_pipelines.values() {
+            let begun = pipelines.all().filter(|pipeline| pipeline.pending());
+            begun.for_each(Building::hurry);
+        }
+    }
+
+    /// The first picture has been drawn: compile what others may need.
+    pub fn compile_rest(&mut self) {
+        self.pipelines.all().for_each(Building::begin);
+        self.effect_gpu.begin_rest();
+        let textures = self.effect_gpu.texture_layout();
+        self.screen
+            .pipeline(&self.gpu.device, self.gpu.config.format, textures);
     }
 
     /// Whether something the first picture needs is still being compiled.

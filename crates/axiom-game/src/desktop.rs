@@ -532,6 +532,10 @@ pub struct DesktopGame {
     /// Since when the shaders of a new scene are compiled: its game begins
     /// when they are there.
     loading: Option<Instant>,
+    /// No picture of this scene has been drawn yet.
+    fresh: bool,
+    /// What the opening took, until it is told.
+    steps: Option<Steps>,
     /// When a frame was last drawn: effects go on by the time since.
     shown_at: Instant,
     /// Since when no picture could be drawn, and what was told of it.
@@ -704,6 +708,8 @@ impl DesktopGame {
             log: None,
             proxy: None,
             loading: None,
+            fresh: false,
+            steps: None,
             shown_at: Instant::now(),
             dark: None,
             quit: false,
@@ -1031,6 +1037,7 @@ impl DesktopGame {
     /// Run the native desktop event loop on the calling thread.
     pub fn run(self) -> Result<()> {
         run_host(Host {
+            start: Instant::now(),
             opening: None,
             game: Some(self),
             proxy: None,
@@ -1081,6 +1088,7 @@ impl DesktopGame {
             batch.upload(&mut renderer)?;
         }
         renderer.set_vsync(self.chosen.vsync.unwrap_or(true));
+        renderer.warm();
         self.loading = Some(Instant::now());
         self.guard.restart();
         self.monitor_seen = None;
@@ -1600,6 +1608,7 @@ impl DesktopGame {
             self.loading = None;
             self.last = now;
             self.shown_at = now;
+            self.fresh = true;
         }
         let acquire = renderer.screen_times().acquire;
         self.stall.came(now, acquire);
@@ -1614,6 +1623,14 @@ impl DesktopGame {
             Ok(()) => {
                 self.dark = None;
                 self.guard_sync();
+                if std::mem::take(&mut self.fresh) {
+                    if let Some(renderer) = &mut self.renderer {
+                        renderer.compile_rest();
+                    }
+                    if let Some(steps) = self.steps.take() {
+                        steps.tell("first picture");
+                    }
+                }
             }
             // One picture that fails does not end the game: the next may be
             // right. Nothing but failures for long is no game any more.
@@ -2201,6 +2218,30 @@ fn wait_apart(renderer: &mut Renderer3d, proxy: EventLoopProxy<FrameReady>) -> R
     }))
 }
 
+/// How long the parts of opening a game took, told on the console when
+/// there is a frame log.
+struct Steps {
+    start: Instant,
+    text: String,
+}
+
+impl Steps {
+    fn done(&mut self, what: &str) {
+        let ms = self.start.elapsed().as_millis();
+        self.text.push_str(&format!("{what} {ms}, "));
+    }
+
+    fn tell(mut self, what: &str) {
+        self.done(what);
+        if std::env::var_os("AXIOM_FRAME_LOG").is_some() {
+            eprintln!(
+                "opening, ms from the start: {}",
+                self.text.trim_end_matches(", ")
+            );
+        }
+    }
+}
+
 /// A game that is loaded once its window is open.
 pub struct Opening {
     pub window: DesktopWindow,
@@ -2211,7 +2252,14 @@ pub struct Opening {
 
 /// Open a window, load the game while it shows a colour, and play.
 pub fn open(opening: Opening) -> Result<()> {
+    // Worked out while the graphics card is waited for.
+    let _ = std::thread::Builder::new()
+        .name("axiom-light".into())
+        .spawn(|| {
+            axiom_render::environment::baked();
+        });
     run_host(Host {
+        start: Instant::now(),
         opening: Some(opening),
         game: None,
         proxy: None,
@@ -2241,6 +2289,7 @@ fn run_host(mut host: Host) -> Result<()> {
 
 /// What the event loop drives: the game, or its window before there is one.
 struct Host {
+    start: Instant,
     opening: Option<Opening>,
     game: Option<DesktopGame>,
     proxy: Option<EventLoopProxy<FrameReady>>,
@@ -2251,14 +2300,22 @@ impl Host {
     fn open(&mut self, event_loop: &ActiveEventLoop, opening: Opening) -> Result<()> {
         let saves = opening.saves.as_deref();
         let chosen = saves.map(crate::app::AppChoices::load).unwrap_or_default();
+        let mut steps = Steps {
+            start: self.start,
+            text: String::new(),
+        };
         let window = open_window(event_loop, &opening.window, &chosen)?;
-        let mut renderer = create_renderer(window.clone())?;
-        renderer.show_color(OPENING_COLOR)?;
+        steps.done("window");
+        let there = || steps.done("graphics card and first colour");
+        let renderer = Renderer3d::opening(window.clone(), OPENING_COLOR, there);
+        let mut renderer = pollster::block_on(renderer)?;
+        steps.done("renderer");
         if let Some(proxy) = self.proxy.clone() {
             wait_apart(&mut renderer, proxy)?;
         }
         eprintln!("GPU: {}", renderer.adapter_name());
         let mut game = (opening.load)()?;
+        steps.done("scene");
         game.enter(self.proxy.clone());
         match game.dress(renderer) {
             Ok(renderer) => game.renderer = Some(renderer),
@@ -2267,6 +2324,8 @@ impl Host {
                 return Err(error);
             }
         }
+        steps.done("uploaded");
+        game.steps = Some(steps);
         game.window = Some(window);
         game.last = Instant::now();
         game.shown_at = game.last;

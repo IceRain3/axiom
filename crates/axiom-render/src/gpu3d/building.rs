@@ -180,6 +180,17 @@ impl Building {
         }
     }
 
+    /// [`Self::begin`] before all others: something waits for it.
+    pub fn hurry(&self) {
+        if self.done().is_none() {
+            self.0.begun.store(true, Ordering::Relaxed);
+            let kiln = kiln();
+            // It may be in the line already; whoever comes second finds it.
+            hold(&kiln.waiting).push_front(Arc::downgrade(&self.0));
+            kiln.more.notify_one();
+        }
+    }
+
     /// The pipeline or why there is none, now.
     pub fn wait(&self) -> &std::result::Result<wgpu::RenderPipeline, String> {
         self.0.wait()

@@ -157,6 +157,8 @@ pub(super) struct EffectRenderer {
     flares: wgpu::Buffer,
     flare_upload: Vec<FlareVertex>,
     pipelines: Vec<Pipelines>,
+    /// Build whole sets at once.
+    eager: bool,
     step_pipeline: Option<wgpu::ComputePipeline>,
     effects: BTreeMap<u32, GpuVisualEffect>,
     time: f32,
@@ -189,6 +191,28 @@ fn storage_type(read_only: bool) -> wgpu::BindingType {
         ty: wgpu::BufferBindingType::Storage { read_only },
         has_dynamic_offset: false,
         min_binding_size: None,
+    }
+}
+
+impl Pipelines {
+    /// All but the sky, which most scenes show at once.
+    fn begin_rest(&self) {
+        for later in [
+            &self.alpha,
+            &self.sprite_alpha,
+            &self.particles,
+            &self.additive,
+            &self.sprite_additive,
+            &self.projector[2],
+            &self.projector[0],
+            &self.projector[1],
+            &self.flare,
+            &self.vfx_alpha,
+            &self.vfx_additive,
+            &self.grid,
+        ] {
+            later.begin();
+        }
     }
 }
 
@@ -339,6 +363,7 @@ impl EffectRenderer {
             flares,
             flare_upload: Vec::new(),
             pipelines: Vec::new(),
+            eager: true,
             step_pipeline: None,
             effects: BTreeMap::new(),
             time: 0.0,
@@ -418,6 +443,16 @@ impl EffectRenderer {
         self.textures.clear();
         self.effects.clear();
         self.time = 0.0;
+    }
+
+    /// Build no more than what is asked for, until [`Self::begin_rest`].
+    pub(super) fn wait_with_rest(&mut self) {
+        self.eager = false;
+    }
+
+    pub(super) fn begin_rest(&mut self) {
+        self.eager = true;
+        self.pipelines.iter().for_each(Pipelines::begin_rest);
     }
 
     /// Whether the sky of a set that was asked for is not there yet.
@@ -691,23 +726,9 @@ impl EffectRenderer {
                 )
             }),
         };
-        // The sky is in most scenes; the others come after it.
-        set.sky.begin();
-        for later in [
-            &set.alpha,
-            &set.sprite_alpha,
-            &set.particles,
-            &set.additive,
-            &set.sprite_additive,
-            &set.projector[2],
-            &set.projector[0],
-            &set.projector[1],
-            &set.flare,
-            &set.vfx_alpha,
-            &set.vfx_additive,
-            &set.grid,
-        ] {
-            later.begin();
+        set.sky.hurry();
+        if self.eager {
+            set.begin_rest();
         }
         self.pipelines.push(set);
         self.pipelines.last().expect("pipelines")
