@@ -203,6 +203,8 @@ Functions: `ctx.contact_with(id)`, `ctx.raycast(…)`, `ctx.raycast_all(…)`, `
 
 Functions: `ctx.key(name)`, `ctx.key_down(name)`, `ctx.key_up(name)`, `ctx.mouse_button(n)`, `ctx.mouse_down(n)`, `ctx.mouse_up(n)`, `ctx.mouse_hit()`, `ctx.mouse_ray()`, `ctx.screen_ray(x, y)`, `ctx.to_screen(point)`. More: [[Events and Input|Events-and-Input]].
 
+`ctx.mouse_ray()` and `ctx.screen_ray(x, y)` give `()` while the game has no picture: in the first tick, in `start`, and in a scene that runs without a window and a camera. `ctx.mouse_hit()` also gives `()` when nothing is under the mouse. Check for it: `let ray = ctx.mouse_ray(); if ray != () { … }`. `project check` puts the mouse in the middle of the main camera's view, and there is a ray from the second tick on.
+
 ## The whole game
 
 | | What it does |

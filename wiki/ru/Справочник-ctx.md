@@ -203,6 +203,8 @@
 
 Функции: `ctx.key(имя)`, `ctx.key_down(имя)`, `ctx.key_up(имя)`, `ctx.mouse_button(n)`, `ctx.mouse_down(n)`, `ctx.mouse_up(n)`, `ctx.mouse_hit()`, `ctx.mouse_ray()`, `ctx.screen_ray(x, y)`, `ctx.to_screen(точка)`. Подробно: [[События и ввод|События-и-ввод]].
 
+`ctx.mouse_ray()` и `ctx.screen_ray(x, y)` возвращают `()`, пока у игры нет картинки: в первом такте, в `start` и в сцене, которую считают без окна и камеры. `ctx.mouse_hit()` возвращает `()` и тогда, когда под мышью пусто. Проверяйте: `let ray = ctx.mouse_ray(); if ray != () { … }`. Проверка `project check` ставит мышь в середину кадра главной камеры, и луч там есть со второго такта.
+
 ## Игра целиком
 
 | | Что делает |

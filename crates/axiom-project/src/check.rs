@@ -3,6 +3,7 @@
 use crate::{Project, ProjectSettings};
 use axiom_core::{Error, Result};
 use axiom_game::behaviors::{LogKind, ScriptLog};
+use axiom_game::events::{PointerInput, ViewCamera};
 use axiom_game::{HostRequest, FIXED_DT};
 use std::path::{Path, PathBuf};
 
@@ -50,6 +51,33 @@ fn add(list: &mut Vec<CheckMessage>, path: Option<String>, line: Option<u32>, te
     }
 }
 
+/// The view of a check in pixels.
+const VIEW: [f32; 2] = [1280.0, 720.0];
+
+/// The main camera where its object is now.
+fn camera_now(
+    game: &axiom_game::Game,
+    main: Option<u32>,
+    view: axiom_render::scene3d::Camera3d,
+) -> ViewCamera {
+    let mut camera = ViewCamera {
+        eye: view.eye,
+        target: view.target,
+        fov_degrees: view.fov_degrees,
+        up: view.up,
+    };
+    if let Some(matrix) = main.and_then(|node| game.node_world(node)) {
+        let eye = matrix.w_axis.truncate();
+        let ahead = -matrix.z_axis.truncate().normalize_or_zero();
+        camera.eye = eye.to_array();
+        camera.target = (eye + ahead).to_array();
+        camera.up = matrix.y_axis.truncate().normalize_or_zero().to_array();
+    }
+    let look = main.and_then(|node| game.look(node)?.camera);
+    camera.fov_degrees = look.map_or(camera.fov_degrees, |look| look.fov);
+    camera
+}
+
 impl SceneCheck {
     fn hear(&mut self, log: ScriptLog) {
         let list = match log.kind {
@@ -80,7 +108,20 @@ impl SceneCheck {
         // later than in the game, and at another tick each time.
         runtime.set_wait_for_background(true);
         let ticks = (seconds / FIXED_DT).round() as u64;
+        let view = playable.project.game_camera().ok();
+        let main = playable.project.cameras.main;
         for tick in 1..=ticks {
+            // The pointer rests in the middle of the view. As in a window,
+            // there is no view yet in the first tick.
+            if tick > 1 {
+                let camera = view.map(|view| camera_now(runtime.game(), main, view));
+                runtime.set_pointer(PointerInput {
+                    position: VIEW.map(|side| side / 2.0),
+                    size: VIEW,
+                    camera,
+                    ..Default::default()
+                });
+            }
             let advanced = runtime.advance(FIXED_DT);
             for log in runtime.game().drain_script_logs() {
                 self.hear(log);
@@ -157,6 +198,40 @@ pub fn scene_files(root: &Path) -> Result<Vec<PathBuf>> {
 mod tests {
     use super::*;
     use crate::ScriptComponent;
+
+    /// Scripts that aim with the mouse work in a check as in a window.
+    #[test]
+    fn the_mouse_has_a_ray_from_the_main_camera() {
+        let root = std::env::temp_dir().join(format!("axiom-check-ray-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let place = axiom_scene::Transform {
+            translation: [0.0, 5.0, 0.0],
+            ..Default::default()
+        };
+        let nodes = serde_json::json!([{"id": 1, "name": "Eye", "transform": place}]);
+        let scene = serde_json::json!({"version": 1, "nodes": nodes});
+        let scene = axiom_scene::Scene::new(serde_json::from_value(scene).unwrap()).unwrap();
+        std::fs::write(
+            root.join("Eye.rhai"),
+            r#"fn update(ctx) {
+                ctx.x += 1.0;
+                let ray = ctx.mouse_ray();
+                if ctx.frame < 2 { return; }
+                if (ray.origin.y - 5.0).abs() > 0.01 || ray.direction.z > -0.99 { error("wrong " + ray); }
+                if ray.origin.x < 1.0 { error("left behind: " + ray); }
+            }"#,
+        )
+        .unwrap();
+        let mut project = Project::from_scene(&root, &scene, None, None).unwrap();
+        let camera = crate::CameraSettings::default();
+        project.cameras.components.insert(1, camera);
+        project.cameras.main = Some(1);
+        let project = project.stage_script(1, Some("Eye.rhai".into())).unwrap();
+        let check = project.check_play(&root, 0.5).unwrap();
+        assert_eq!((check.errors, check.seconds), (vec![], 0.5));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 
     /// A floor and a wall of numbers made in the background are there in
     /// time and at the same tick in every check.
