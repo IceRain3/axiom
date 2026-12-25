@@ -37,9 +37,18 @@ type Area = Option<(Vec3, Vec3)>;
 pub(crate) struct NavBuilds {
     wanted: Option<(Area, Vec<NavBuild>)>,
     running: Option<(Job<NavMesh>, Vec<NavBuild>)>,
+    /// How far the world was moved since the one that runs began.
+    shifted: Vec3,
 }
 
 impl NavBuilds {
+    pub fn shift(&mut self, by: Vec3) {
+        self.shifted += by;
+        if let Some((Some((middle, _)), _)) = &mut self.wanted {
+            *middle += by;
+        }
+    }
+
     fn ask(&mut self, area: Area) -> NavBuild {
         let build = NavBuild::default();
         // Those that wait together are one.
@@ -88,7 +97,8 @@ impl Stage {
         if let Some(result) = done.and_then(|(job, _)| job.take()) {
             let builds = self.nav_build.running.take().map(|(_, builds)| builds);
             let standing = match result {
-                Ok(mesh) => {
+                Ok(mut mesh) => {
+                    mesh.shift(self.nav_build.shifted);
                     self.navigation
                         .get_or_insert_with(|| NavRuntime::new(&Default::default(), &[]))
                         .replace_mesh(mesh);
@@ -117,6 +127,7 @@ impl Stage {
             Ok(NavMesh::bake_area(old.as_ref(), &geometry, settings, area))
         });
         self.nav_build.running = Some((job, builds));
+        self.nav_build.shifted = Vec3::ZERO;
     }
 
     /// What agents walk on and around now: colliders that stand still, and

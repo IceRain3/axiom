@@ -355,6 +355,8 @@ impl ExternalForces {
 /// components, advance it with emitter matrices and draw its instances.
 #[derive(Default, Clone)]
 pub struct SceneParticles {
+    /// How far the world had been moved the last time.
+    shifted: Vec3,
     systems: BTreeMap<u32, ParticleSystem>,
     /// Forces applied in the next updates.
     forces: ExternalForces,
@@ -430,6 +432,23 @@ impl SceneParticles {
     }
 
     /// Restart when the game's reset epoch changed (R in Play).
+    /// The world was moved this far since the start: particles in it come
+    /// along ([`Game::world_shift`](crate::Game::world_shift)).
+    pub fn follow_shift(&mut self, total: Vec3) {
+        let by = total - std::mem::replace(&mut self.shifted, total);
+        if by == Vec3::ZERO {
+            return;
+        }
+        for system in self.systems.values_mut() {
+            for particle in &mut system.particles {
+                particle.position += by;
+            }
+            if let Some(emitter) = &mut system.emitter {
+                emitter.w_axis += by.extend(0.0);
+            }
+        }
+    }
+
     pub fn follow_epoch(&mut self, epoch: u64) {
         if self.epoch.replace(epoch).is_some_and(|old| old != epoch) {
             self.incarnations.clear();

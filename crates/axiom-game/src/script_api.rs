@@ -1377,6 +1377,10 @@ fn hosting(engine: &mut Engine, cell: &Cell) {
         },
     );
     let shared = cell.clone();
+    engine.register_fn("shift_world", move |_: &mut Ctx, by: Vec3| -> Outcome<()> {
+        lock(&shared).stage.shift_world(by)
+    });
+    let shared = cell.clone();
     engine.register_fn(
         "prepare_material",
         move |_: &mut Ctx, path: ImmutableString| -> Outcome<bool> {

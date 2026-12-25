@@ -718,6 +718,14 @@ impl NavMesh {
         self.heights.is_empty()
     }
 
+    /// The same floors somewhere else.
+    pub fn shift(&mut self, by: Vec3) {
+        self.origin += Vec2::new(by.x, by.z);
+        for height in &mut self.heights {
+            *height += by.y;
+        }
+    }
+
     pub fn cell_size(&self) -> f32 {
         self.cell
     }
@@ -1596,6 +1604,43 @@ impl NavRuntime {
 
     /// Move the agent on `node` to a new place at once; it forgets its
     /// path there.
+    /// The whole world was moved: paths go on where they were.
+    pub fn shift(&mut self, by: Vec3) {
+        // The floors of the start stay for a restart.
+        if self.first.is_none() && !self.mesh.is_empty() {
+            self.first = Some(self.mesh.clone());
+        }
+        self.mesh.shift(by);
+        for agent in &mut self.agents {
+            agent.position += by;
+            for place in [&mut agent.destination, &mut agent.target_at]
+                .into_iter()
+                .flatten()
+            {
+                *place += by;
+            }
+            for point in &mut agent.path {
+                point.position += by;
+            }
+            if let Some((from, to, _)) = &mut agent.crossing {
+                *from += by;
+                *to += by;
+            }
+        }
+        for obstacle in &mut self.obstacles {
+            obstacle.center += by;
+            obstacle.bottom += by.y;
+            obstacle.top += by.y;
+            if let Some(place) = &mut obstacle.carved_at {
+                *place += by;
+            }
+        }
+        for edge in self.links.iter_mut().filter_map(|link| link.edge.as_mut()) {
+            edge.start += by;
+            edge.end += by;
+        }
+    }
+
     pub fn warp(&mut self, node: u32, world: Mat4) {
         self.restart_agent(node);
         if let Some(agent) = self.agents.iter_mut().find(|agent| agent.node == node) {

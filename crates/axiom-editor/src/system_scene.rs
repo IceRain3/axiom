@@ -1570,6 +1570,7 @@ impl Viewport {
         // Particles follow game time and restart with the game.
         let game = preview.runtime.game();
         self.particles.follow_epoch(game.reset_epoch());
+        self.particles.follow_shift(game.world_shift());
         self.particles.follow_objects(|id| game.incarnation(id));
         for request in game.drain_particle_requests() {
             self.particles.apply(request);
@@ -1590,6 +1591,7 @@ impl Viewport {
         }
         // Trails and Visual Effects follow game time; every one runs.
         self.effects.follow_epoch(game.reset_epoch());
+        self.effects.follow_shift(game.world_shift());
         self.effects.follow_objects(|id| game.incarnation(id));
         // Lights shine from where their objects are now.
         let lights = session.shown_project().scene_lights();

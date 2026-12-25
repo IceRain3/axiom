@@ -1875,6 +1875,7 @@ impl DesktopGame {
         // Particles follow game time (still while paused) and restart
         // with the game.
         self.particles.follow_epoch(game.reset_epoch());
+        self.particles.follow_shift(game.world_shift());
         self.particles.follow_objects(|id| game.incarnation(id));
         for request in game.drain_particle_requests() {
             self.particles.apply(request);
@@ -1901,6 +1902,7 @@ impl DesktopGame {
         }
         // Effects: trails and Visual Effects follow game time too.
         self.effects.follow_epoch(game.reset_epoch());
+        self.effects.follow_shift(game.world_shift());
         self.effects.follow_objects(|id| game.incarnation(id));
         self.effects.set_image_sizes(self.effect_textures.sizes());
         renderer.set_time(game.shown_time() as f32);

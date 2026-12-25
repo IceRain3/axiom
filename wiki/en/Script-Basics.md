@@ -76,6 +76,20 @@ fn frame_update(ctx) {
 
 Jump to another place with `ctx.teleport(point)`: the object is there at once and does not travel the way. The engine knows long jumps by itself. `ctx.smooth = false` switches the smoothing off for an object.
 
+### Very large worlds
+
+Far from the centre numbers lose their precision and movement trembles. Large worlds therefore put everything back to the centre from time to time:
+
+```rust
+fn update(ctx) {
+    if ctx.position.length() > 2000.0 {
+        ctx.shift_world(-ctx.position);
+    }
+}
+```
+
+`ctx.shift_world(vector)` moves everything at once: objects, bodies, cloth, the navigation mesh with its paths, particles and trails. Nothing collides by it, and the picture does not jump. Move points that a script keeps by the same vector yourself. Particles of a Visual Effect and top-level objects whose place an animation sets are not moved. Call it in `update`: in `frame_update` it is an error.
+
 Each step runs for **all** scripts before the next one begins. So `start` can look for objects another `awake` prepared, and in `late_update` everything is already in place.
 
 Here `fixed_update` and `update` run at the same rate, unlike Unity.

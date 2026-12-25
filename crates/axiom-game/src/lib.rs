@@ -46,6 +46,7 @@ mod script_modules;
 mod script_net;
 mod script_ui;
 mod session;
+mod shift;
 #[cfg(feature = "render")]
 pub mod skinning;
 mod smooth;
@@ -1885,6 +1886,8 @@ impl Game {
             self.stage.hold(None);
             return Ok(());
         }
+        // Nobody stands on a floor that was moved with all the rest.
+        self.guard.shift(std::mem::take(&mut self.stage.shifted));
         self.step_navigation()?;
         self.step_mesh_colliders()?;
         let worlds = self.stage.carry_static_children()?;
@@ -2694,11 +2697,17 @@ impl Game {
         let moved = self.stage.end_frame();
         if ran || moved {
             // What is shown was worked out with the changes.
-            let shown = self.stage.smooth_shown();
+            let shown = self.stage.is_shown();
             self.stage.hold(None);
-            self.stage.set_smooth_shown(shown);
+            self.stage.set_shown(shown);
         }
         result
+    }
+
+    /// How far scripts have moved the whole world since the start
+    /// (`ctx.shift_world`): hosts move what they keep of it along.
+    pub fn world_shift(&self) -> Vec3 {
+        self.stage.shifted_total
     }
 
     /// Seconds of the game as the last frame shows it, for shaders.
@@ -2771,15 +2780,16 @@ impl Game {
             .column::<Body3d>(BODY_COMPONENT)
             .expect("initialized physics");
         let worlds = self.stage.shown();
-        let ticked = self.stage.matrices();
+        // Few ask where the simulation has them.
+        let ticked = std::sync::OnceLock::new();
         let hidden = self.timeline_hidden();
         let authored = self
             .stage
             .objects
             .iter()
-            .zip(worlds.iter().copied().collect::<Vec<_>>())
             .enumerate()
-            .filter_map(move |(index, (object, matrix))| {
+            .filter_map(move |(index, object)| {
+                let matrix = *worlds.get(index)?;
                 let look = self.stage.looks.get(&object.node);
                 if !self.stage.world.contains(object.entity)
                     || look.is_some_and(|look| look.hidden)
@@ -2813,6 +2823,7 @@ impl Game {
                             body.orientation(),
                             Vec3::from_array(body.position),
                         );
+                        let ticked: &stage::Matrices = ticked.get_or_init(|| self.stage.matrices());
                         match ticked[index] == matrix {
                             true => boxed,
                             false => matrix * ticked[index].inverse() * boxed,

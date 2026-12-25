@@ -356,6 +356,9 @@ pub(crate) struct Prepared {
 pub(crate) struct Stage {
     pub materials: Prepared,
     pub smooth: crate::smooth::Smooth,
+    /// How far the world was moved since the last physics step, and in all.
+    pub shifted: Vec3,
+    pub shifted_total: Vec3,
     pub world: World,
     pub objects: Vec<Object>,
     /// Object indices by node and by entity.
@@ -907,6 +910,7 @@ impl Stage {
 
     /// Everything as at the start (the world was rolled back).
     pub fn reset(&mut self) {
+        (self.shifted, self.shifted_total) = (Vec3::ZERO, Vec3::ZERO);
         self.nav_build = Default::default();
         self.uses.clear();
         for index in 0..self.objects.len() {

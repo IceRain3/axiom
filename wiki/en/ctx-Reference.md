@@ -208,6 +208,7 @@ Functions: `ctx.key(name)`, `ctx.key_down(name)`, `ctx.key_up(name)`, `ctx.mouse
 | | What it does |
 | --- | --- |
 | `ctx.get_module("Modules/a.wasm")` | a fast module: `run`, `start`, `restart`, `stopped`: [[Fast Code|Fast-Code]] |
+| `ctx.shift_world(vector)` | move the whole world at once, without a jump: [[Script Basics|Script-Basics]] |
 | `ctx.prepare_material("Materials/Water.amat")` | load a material and compile its shader ahead of time, in the background; `true` when it is ready: [[Materials and Shaders|Materials-and-Shaders]] |
 | `ctx.memory_used`, `ctx.memory_limit` | bytes that lists and meshes take; how many they may: [[Meshes from Code|Meshes-from-Code]] |
 | `ctx.in_background(fast, "function", [values], "ready")` | work in the background; work of `start` has `done`, `result`, `error`, `cancel` |

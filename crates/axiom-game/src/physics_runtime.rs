@@ -159,6 +159,13 @@ fn local(body: &Body3d, point: Vec3, frame: Quat) -> ([f32; 3], [f32; 4]) {
 }
 
 impl PhysicsRuntime {
+    /// The whole world was moved.
+    pub fn shift(&mut self, by: Vec3) {
+        for cloth in &mut self.cloths {
+            cloth.shift(by);
+        }
+    }
+
     /// Install joints and articulations, and prepare controllers, wheels,
     /// forces and cloth. `cloth_meshes` are the cloth objects' meshes.
     pub fn new(

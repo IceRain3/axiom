@@ -104,6 +104,15 @@ fn key(position: Vec3) -> [i64; 3] {
 }
 
 impl ClothSim {
+    /// The whole world was moved.
+    pub fn shift(&mut self, by: Vec3) {
+        for place in self.position.iter_mut().chain(&mut self.previous) {
+            *place += by;
+        }
+        self.around.0.w_axis += by.extend(0.0);
+        self.resting = 0;
+    }
+
     pub fn new(node: u32, mesh: &Mesh, settings: ClothSettings, world: Mat4) -> Result<Self> {
         settings.validate()?;
         if mesh.vertices.len() > MAX_CLOTH_VERTICES {

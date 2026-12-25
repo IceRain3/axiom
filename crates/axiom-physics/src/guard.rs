@@ -45,6 +45,16 @@ impl<'a> Poses<'a> {
 const JUMP: f32 = 1.0;
 
 impl BodyGuard {
+    /// The whole world was moved: that carries nobody.
+    pub fn shift(&mut self, by: Vec3) {
+        if by == Vec3::ZERO {
+            return;
+        }
+        for (_, position, _) in &mut self.poses {
+            *position = (Vec3::from_array(*position) + by).to_array();
+        }
+    }
+
     /// Before a step: bodies without mass that were moved since the last
     /// one get the speed that takes, so that what lies on a lift goes down
     /// with it and what stands on a moving platform rides along. Those of
