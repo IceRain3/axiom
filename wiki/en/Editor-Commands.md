@@ -951,9 +951,9 @@ Input: `path` (string).
 
 ### request_open
 
-*change* — Ask the editor to open a scene file (.ascene, .axiom.json) of the asset root; the user confirms if the current scene has unsaved changes.
+*change* — Open a scene file (.ascene, .axiom.json) of the asset root. When the open scene has unsaved changes, the editor asks the user in its window first: the reply is then {opened: false, waiting: why} and the scene is not open yet. discard_changes: true (control channel only) opens it without asking. On the control channel the reply {opened: true, scene} comes when the scene is open; plugins get {opened: false} at once.
 
-Input: `path` (string).
+Input: `discard_changes` (boolean, optional), `path` (string).
 
 ### restart_particles
 

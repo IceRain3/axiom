@@ -2094,6 +2094,14 @@ struct NewProject {
     discard_changes: bool,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OpenScene {
+    path: String,
+    #[serde(default)]
+    discard_changes: bool,
+}
+
 fn register_files(context: &mut PluginContext) -> Result<()> {
     use crate::authoring::files;
     let path_schema = |description: &str| json!({"type":"object","properties":{"path":{"type":"string","description":description}},"required":["path"],"additionalProperties":false});
@@ -2168,13 +2176,20 @@ fn register_files(context: &mut PluginContext) -> Result<()> {
     )?;
     context.command(
         "request_open",
-        "Ask the editor to open a scene file (.ascene, .axiom.json) of the asset root; the user confirms if the current scene has unsaved changes.",
-        path_schema("scene file"),
-        json!({"type":"null"}),
+        "Open a scene file (.ascene, .axiom.json) of the asset root. When the open scene has unsaved changes, the editor asks the user in its window first: the reply is then {opened: false, waiting: why} and the scene is not open yet. discard_changes: true (control channel only) opens it without asking. On the control channel the reply {opened: true, scene} comes when the scene is open; plugins get {opened: false} at once.",
+        json!({"type":"object","properties":{"path":{"type":"string","description":"scene file"},"discard_changes":{"type":"boolean"}},"required":["path"],"additionalProperties":false}),
+        json!({"type":"object","properties":{"opened":{"type":"boolean"},"scene":{"type":"string"},"waiting":{"type":"string"}},"required":["opened"]}),
         |services, input| {
-            let FilePath { path } = parse(input)?;
-            session_mut(services)?.request_open(&path)?;
-            Ok(Value::Null)
+            let OpenScene {
+                path,
+                discard_changes,
+            } = parse(input)?;
+            let waits = session_mut(services)?.request_open(&path, discard_changes)?;
+            let mut reply = json!({"opened": false});
+            if waits {
+                reply["waiting"] = json!("the open scene has unsaved changes: the editor's window asks the user about them; save first or pass discard_changes");
+            }
+            Ok(reply)
         },
     )?;
     context.command(

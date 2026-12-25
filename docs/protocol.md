@@ -73,4 +73,6 @@ cargo run -p axiom-cli --all-features -- observe world.status '{}'
 {"id":4,"method":"call","command":"project_session.stop","input":{}}
 ```
 
+`request_open` replies `{opened: true, scene}` once the scene is open. When the open scene has unsaved changes the window asks its user, and the reply is `{opened: false, waiting}`: save first, or pass `discard_changes: true`.
+
 `new_project` takes an absolute path to a missing or empty folder and fails while the open scene has unsaved changes, unless `discard_changes` is true. `play` opens the scene the editor was started with or `request_open` asked for first, and replies once the game started, or with the error that prevented it; what scripts print and their errors are then in `console`.

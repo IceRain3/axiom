@@ -269,6 +269,10 @@ mod tests {
         let input = json!({"path": folder});
         let wanted = Some(WindowRequest::NewProject(folder));
         assert_eq!(ask(engine, "new_project", input.clone()).1, wanted);
+        // With nothing to lose a scene is opened at once.
+        let scene = json!({"path": "Scenes/orb-run-scripted.ascene"});
+        let (_, asked) = ask(engine, "request_open", scene);
+        assert!(matches!(asked, Some(WindowRequest::Open(_))));
         engine
             .invoke("project_session.add_object", json!({"type": "empty"}))
             .unwrap();
@@ -277,6 +281,29 @@ mod tests {
         let mut input = input;
         input["discard_changes"] = json!(true);
         assert_eq!(ask(engine, "new_project", input).1, wanted);
+        // A scene: never "open" while the window still asks about changes.
+        let input = json!({"path": "Scenes/orb-run-scripted.ascene"});
+        let (reply, asked) = ask(engine, "request_open", input.clone());
+        assert_eq!(asked, None);
+        assert_eq!(reply["result"]["opened"], false);
+        let why = reply["result"]["waiting"].as_str().unwrap();
+        assert!(why.contains("discard_changes"));
+        let mut discard = input.clone();
+        discard["discard_changes"] = json!(true);
+        let refused = engine.invoke("project_session.request_open", discard.clone());
+        assert!(refused.unwrap_err().0.contains("--control-stdio"));
+        let (_, asked) = ask(engine, "request_open", discard);
+        assert!(
+            matches!(asked, Some(WindowRequest::Open(path)) if path.ends_with("orb-run-scripted.ascene"))
+        );
+        // Nothing is left for the window to ask about.
+        let session = engine.services_mut().get_mut::<ProjectSession>().unwrap();
+        assert_eq!(session.take_open_request(), None);
+        // A plugin asks as before, and hears that the scene is not open yet.
+        let reply = engine.invoke("project_session.request_open", input);
+        assert_eq!(reply.unwrap()["opened"], false);
+        let wrong = json!({"path": "Scenes/none.ascene"});
+        assert!(ask(engine, "request_open", wrong).0["error"].is_object());
     }
 
     #[test]

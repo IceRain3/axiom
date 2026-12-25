@@ -419,7 +419,7 @@ The editor calls `ui_panel` with `{"panel": ..., "context": <context command res
 | `create_folder` / `create_file` | write | `{parent, name, unique}`; templates `script` (.rhai), `scene` (empty .ascene) and `text`; return `{path}` |
 | `rename_file` / `move_file` / `duplicate_file` | write | rename (`name` with extension), move (`to` folder, `""` = root), copy as "name 1"; references of the open scene (scripts, meshes, textures, shaders) follow, and a change that would break the scene is undone |
 | `request_delete_file` | write | the editor asks for confirmation; files used by the open scene and the open scene itself are refused |
-| `request_open` | write | open a scene file; the editor asks first when the current scene has unsaved changes |
+| `request_open` | write | open a scene file; the editor asks first when the current scene has unsaved changes. Returns `{opened: false}`: the scene opens after the call, with `waiting` when the user is asked |
 | `reveal` / `open_external` | write | show in the OS file manager; open scripts, shaders, images, models, audio, data and text with the default application (never executables) |
 | `refresh_files` | write | rescan the asset root now |
 | `save` | write | save the open scene over its file (refused while playing or without a path) |

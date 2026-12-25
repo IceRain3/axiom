@@ -1894,6 +1894,7 @@ impl Desktop<'_> {
     fn window_request(&mut self, request: WindowRequest) -> Result<serde_json::Value> {
         let command = match request {
             WindowRequest::NewProject(path) => return self.control_new_project(path),
+            WindowRequest::Open(path) => return self.control_open(&path),
             WindowRequest::Play => PlayCommand::Play,
             WindowRequest::Stop => PlayCommand::Stop,
         };
@@ -1915,6 +1916,18 @@ impl Desktop<'_> {
                 .play_in(view.as_mut(), session, &mut self.panels, command)?;
         }
         Ok(serde_json::json!({ "playing": command == PlayCommand::Play }))
+    }
+
+    fn control_open(&mut self, path: &Path) -> Result<serde_json::Value> {
+        // What was asked for before is not wanted any more.
+        self.ui.pending_open = None;
+        self.ui.open_now = None;
+        self.opening = None;
+        self.open_scene(path)?;
+        Ok(serde_json::json!({
+            "opened": true,
+            "scene": path.file_name().unwrap_or_default().to_string_lossy(),
+        }))
     }
 
     fn control_new_project(&mut self, path: PathBuf) -> Result<serde_json::Value> {
@@ -2837,7 +2850,7 @@ mod tests {
         let (mut menu, mut opening) = (Menu::default(), None);
         assert_eq!(asked_scene(&mut session, &mut menu, &mut opening), Ok(None));
         // Not seen by the window yet, and seen by it already.
-        session.request_open("Main.ascene").unwrap();
+        session.request_open("Main.ascene", false).unwrap();
         let found = asked_scene(&mut session, &mut menu, &mut opening).unwrap();
         assert!(found.unwrap().ends_with("Main.ascene"));
         opening = Some(root.join("Main.ascene"));
@@ -2849,7 +2862,7 @@ mod tests {
         session
             .add_object(request, crate::object_catalog::ObjectType::Empty)
             .unwrap();
-        session.request_open("Main.ascene").unwrap();
+        session.request_open("Main.ascene", false).unwrap();
         let error = asked_scene(&mut session, &mut menu, &mut opening).unwrap_err();
         assert!(error.0.contains("answer it first"));
         std::fs::remove_dir_all(root).unwrap();

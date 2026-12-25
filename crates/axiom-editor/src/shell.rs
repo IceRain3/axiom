@@ -48,6 +48,7 @@ pub(crate) enum WindowRequest {
     Play,
     Stop,
     NewProject(PathBuf),
+    Open(PathBuf),
 }
 
 #[derive(Debug, Default, PartialEq)]
@@ -2016,14 +2017,27 @@ impl ProjectSession {
     }
 
     /// Ask the editor to open a scene file of the asset root. The UI asks
-    /// about unsaved changes first.
-    pub fn request_open(&mut self, relative: &str) -> Result<()> {
+    /// about unsaved changes first; then this is true. The control channel
+    /// may discard them, and its reply comes once the scene is open.
+    pub fn request_open(&mut self, relative: &str, discard: bool) -> Result<bool> {
         let path = crate::authoring::files::resolve(&self.root, relative, false)?;
         if !path.is_file() || crate::authoring::files::kind(relative, false) != "scene" {
             return Err(Error("not a scene file (.ascene, .axiom.json)".into()));
         }
-        self.open_request = Some(path);
-        Ok(())
+        let direct = self.window == WindowDesk::Open;
+        if discard && !direct {
+            return Err(Error(
+                "only the editor's control channel (--control-stdio) may discard changes".into(),
+            ));
+        }
+        let waits = self.is_dirty() && !discard;
+        if direct && !waits {
+            self.open_request = None;
+            self.ask_window(WindowRequest::Open(path))?;
+        } else {
+            self.open_request = Some(path);
+        }
+        Ok(waits)
     }
 
     /// Let the next command ask the window for something
@@ -3619,7 +3633,7 @@ pub fn run_project(
             .ok()
             .map(|path| path.to_string_lossy().replace('\\', "/"));
         if let Some(relative) = relative {
-            if let Err(error) = session.request_open(&relative) {
+            if let Err(error) = session.request_open(&relative, false) {
                 session.log(
                     LogLevel::Warning,
                     "editor",
