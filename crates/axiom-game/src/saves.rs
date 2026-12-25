@@ -227,6 +227,108 @@ fn write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     std::fs::rename(&temporary, path)
 }
 
+/// What the JSON file holds.
+type Texts = BTreeMap<String, serde_json::Value>;
+
+/// The files of lists it names.
+fn names(texts: &Texts) -> BTreeSet<&str> {
+    let named = texts.values().filter_map(named);
+    named.map(|(name, _)| name).collect()
+}
+
+/// The JSON file as it was before the last change.
+fn previous(file: &Path) -> PathBuf {
+    file.with_extension("previous.json")
+}
+
+/// Keep the JSON file while another takes its place. A second name costs
+/// nothing; where there are none it is copied. Best effort: without it the
+/// new one is written all the same.
+fn keep_previous(file: &Path) {
+    if !file.exists() {
+        return;
+    }
+    let (kept, new) = (previous(file), file.with_extension("previous.tmp"));
+    let _ = std::fs::remove_file(&new);
+    let made = std::fs::hard_link(file, &new).or_else(|_| std::fs::copy(file, &new).map(drop));
+    if made.is_ok() {
+        let _ = std::fs::rename(&new, &kept);
+    }
+    // A second name of the same file is not replaced by a rename on Unix.
+    let _ = std::fs::remove_file(&new);
+}
+
+/// A file of a list, not read yet.
+struct Found {
+    name: String,
+    number: u64,
+    /// From before the files were numbered.
+    old: bool,
+}
+
+impl Found {
+    /// The list's own name and how the JSON file tells of it, when the file
+    /// is whole.
+    fn read(&self, file: &Path) -> Option<(String, serde_json::Value)> {
+        let bytes = std::fs::read(folder(file).join(&self.name)).ok()?;
+        let (key, values) = decode(&bytes)?;
+        let value = serde_json::json!({ LIST: [self.name, list_bytes(&values)] });
+        Some((key, value))
+    }
+}
+
+fn found_lists(file: &Path) -> Vec<Found> {
+    let entries = std::fs::read_dir(folder(file)).into_iter().flatten();
+    let names = entries
+        .flatten()
+        .map(|entry| entry.file_name().to_string_lossy().into_owned());
+    names
+        .filter_map(|name| {
+            let stem = name.strip_suffix(".bin")?;
+            let (number, old) = match stem.split_once('-') {
+                Some((_, number)) => (number.parse().ok()?, false),
+                None => (0, true),
+            };
+            Some(Found { name, number, old })
+        })
+        .collect()
+}
+
+/// What was saved when the JSON file is lost: the values of the one before
+/// it, and the newest whole file of each list. The lists tell their names
+/// themselves.
+fn recover(file: &Path, before: Option<Texts>, found: &[Found], errors: &mut Vec<String>) -> Texts {
+    let mut texts = before.unwrap_or_default();
+    texts.retain(|_, value| named(value).is_none());
+    let values = texts.len();
+    let mut newest: Vec<&Found> = found.iter().collect();
+    newest.sort_by_key(|list| std::cmp::Reverse(list.number));
+    let mut lists = Texts::new();
+    // Names begin with a sum of the list's name: older ones are not read.
+    let mut done = BTreeSet::new();
+    for list in newest {
+        let which = list.name.get(..32).unwrap_or(&list.name);
+        if done.contains(which) {
+            continue;
+        }
+        if let Some((key, value)) = list.read(file) {
+            done.insert(which);
+            lists.insert(key, value);
+        }
+    }
+    errors.push(format!(
+        "found again: {} saved lists and {values} values of the time before",
+        lists.len()
+    ));
+    texts.extend(lists);
+    // From now on it is named again.
+    let written = serde_json::to_vec_pretty(&texts).map_err(std::io::Error::from);
+    if let Err(error) = written.and_then(|bytes| write(file, &bytes)) {
+        errors.push(format!("the values could not be saved: {error}"));
+    }
+    texts
+}
+
 enum Order {
     Write(Vec<Change>),
     /// Answer when everything before is on the disk.
@@ -244,13 +346,21 @@ pub struct SaveFiles {
 
 impl SaveFiles {
     /// Read what is there. What cannot be read is told and put aside, not
-    /// written over.
+    /// written over. Without the JSON file the one before it and the lists
+    /// themselves say what was saved, and no file is removed.
     pub fn open(file: PathBuf) -> (Self, BTreeMap<String, Saved>) {
         let mut errors = Vec::new();
-        let mut texts = BTreeMap::new();
-        if let Ok(bytes) = std::fs::read(&file) {
-            match serde_json::from_slice::<BTreeMap<String, serde_json::Value>>(&bytes) {
-                Ok(values) => texts = values,
+        let found = found_lists(&file);
+        let next = found.iter().map(|list| list.number + 1).max().unwrap_or(0);
+        let before = std::fs::read(previous(&file)).ok();
+        let before = before.and_then(|bytes| serde_json::from_slice::<Texts>(&bytes).ok());
+        let mut whole = false;
+        let mut texts = match std::fs::read(&file) {
+            Ok(bytes) => match serde_json::from_slice::<Texts>(&bytes) {
+                Ok(values) => {
+                    whole = true;
+                    values
+                }
                 Err(error) => {
                     let aside = file.with_extension("broken.json");
                     let _ = std::fs::rename(&file, &aside);
@@ -258,41 +368,35 @@ impl SaveFiles {
                         "the saved values cannot be read ({error}); they are kept as {}",
                         aside.display()
                     ));
+                    recover(&file, before.clone(), &found, &mut errors)
+                }
+            },
+            Err(error) => {
+                if error.kind() != std::io::ErrorKind::NotFound {
+                    errors.push(format!("the saved values cannot be read: {error}"));
+                }
+                if before.is_some() || !found.is_empty() {
+                    recover(&file, before.clone(), &found, &mut errors)
+                } else {
+                    Texts::new()
                 }
             }
-        }
-        let mut next = 0;
-        let mut found: BTreeMap<String, u64> = BTreeMap::new();
-        let lists = std::fs::read_dir(folder(&file)).into_iter().flatten();
-        for entry in lists.flatten() {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            let number = name
-                .split_once('-')
-                .and_then(|(_, rest)| rest.strip_suffix(".bin")?.parse::<u64>().ok());
-            next = next.max(number.unwrap_or_default() + 1);
-            found.insert(name, entry.metadata().map_or(0, |data| data.len()));
-        }
-        // Lists from before the JSON file named them.
-        for name in found
-            .keys()
-            .filter(|name| name.len() == 36 && name.ends_with(".bin"))
-        {
-            let path = folder(&file).join(name);
-            let known = texts
-                .values()
-                .filter_map(named)
-                .any(|(used, _)| used == name);
-            let old = (!known).then(|| std::fs::read(&path).ok()).flatten();
-            if let Some((key, list)) = old.and_then(|bytes| decode(&bytes)) {
-                let value = serde_json::json!({ LIST: [name, list_bytes(&list)] });
-                texts.entry(key).or_insert(value);
+        };
+        if whole {
+            // Lists from before the JSON file named them.
+            for list in found.iter().filter(|list| list.old) {
+                if !names(&texts).contains(list.name.as_str()) {
+                    if let Some((key, value)) = list.read(&file) {
+                        texts.entry(key).or_insert(value);
+                    }
+                }
             }
         }
         let mut values: BTreeMap<String, Saved> = BTreeMap::new();
         for (key, value) in &texts {
             let saved = match named(value) {
                 Some((name, bytes)) => {
-                    if !found.contains_key(name) {
+                    if !found.iter().any(|list| list.name == name) {
                         errors.push(format!("the saved list {key} is lost"));
                         continue;
                     }
@@ -306,15 +410,21 @@ impl SaveFiles {
             };
             values.insert(key.clone(), saved);
         }
-        // What a crash left behind, or nobody names any more.
-        let used: BTreeSet<&str> = texts
-            .values()
-            .filter_map(named)
-            .map(|(name, _)| name)
-            .collect();
-        for name in found.keys().filter(|name| !used.contains(name.as_str())) {
-            if name.ends_with(".tmp") || name.contains('-') {
-                let _ = std::fs::remove_file(folder(&file).join(name));
+        // What a crash left behind, or nobody names any more: only when it is
+        // known what is named.
+        if whole {
+            let mut used = names(&texts);
+            used.extend(before.iter().flat_map(names));
+            for entry in std::fs::read_dir(folder(&file))
+                .into_iter()
+                .flatten()
+                .flatten()
+            {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                let ours = name.ends_with(".tmp") || name.contains('-');
+                if ours && !used.contains(name.as_str()) {
+                    let _ = std::fs::remove_file(entry.path());
+                }
             }
         }
         let errors = Arc::new(Mutex::new(errors));
@@ -328,6 +438,7 @@ impl SaveFiles {
                 let mut writer = Writer {
                     file,
                     texts,
+                    before: before.unwrap_or_default(),
                     next,
                     pending: BTreeMap::new(),
                 };
@@ -394,7 +505,9 @@ fn hold<T>(list: &Mutex<Vec<T>>) -> std::sync::MutexGuard<'_, Vec<T>> {
 struct Writer {
     file: PathBuf,
     /// The JSON file as it is on the disk.
-    texts: BTreeMap<String, serde_json::Value>,
+    texts: Texts,
+    /// The one before it: its lists are kept as well.
+    before: Texts,
     /// The number of the next file of a list.
     next: u64,
     /// Changes that are not on the disk yet.
@@ -467,7 +580,10 @@ impl Writer {
         let result = result.and_then(|()| {
             serde_json::to_vec_pretty(&texts)
                 .map_err(std::io::Error::from)
-                .and_then(|bytes| write(&self.file, &bytes))
+                .and_then(|bytes| {
+                    keep_previous(&self.file);
+                    write(&self.file, &bytes)
+                })
                 .map_err(|error| format!("the values could not be saved: {error}"))
         });
         if let Err(error) = result {
@@ -476,18 +592,11 @@ impl Writer {
             }
             return Err(error);
         }
-        let used: BTreeSet<&str> = texts
-            .values()
-            .filter_map(named)
-            .map(|(name, _)| name)
-            .collect();
-        for (name, _) in self.texts.values().filter_map(named) {
-            if !used.contains(name) {
-                let _ = std::fs::remove_file(folder(&self.file).join(name));
-            }
+        let used: BTreeSet<&str> = names(&texts).union(&names(&self.texts)).copied().collect();
+        for name in names(&self.before).difference(&used) {
+            let _ = std::fs::remove_file(folder(&self.file).join(name));
         }
-        drop(used);
-        self.texts = texts;
+        self.before = std::mem::replace(&mut self.texts, texts);
         self.pending.clear();
         Ok(written)
     }
@@ -552,7 +661,14 @@ mod tests {
         assert_eq!(read(&values, "score"), Some(Values::Bytes(vec![9])));
         assert_eq!(values.get("ids").cloned(), json(json!("none")));
         assert_eq!(read(&values, "map"), Some(floats));
+        drop(files);
+        // Those of the time before are kept once, and no longer.
+        for number in 0..3 {
+            let (files, _) = SaveFiles::open(file.clone());
+            files.store(vec![("n".into(), json(json!(number)))]);
+        }
         assert_eq!(self::files(&file).len(), 2, "old ones are gone");
+        let (files, _) = SaveFiles::open(file.clone());
         assert!(files.take_errors().is_empty());
         drop(files);
         std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
@@ -589,7 +705,8 @@ mod tests {
         drop(files);
         std::fs::write(&file, "{\"c\": ").unwrap();
         let (files, _) = SaveFiles::open(file.clone());
-        assert!(files.take_errors()[0].contains("broken.json"));
+        let told = files.take_errors();
+        assert!(told[0].contains("broken.json"), "{told:?}");
         assert!(file.with_extension("broken.json").exists());
         drop(files);
         std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
@@ -622,17 +739,83 @@ mod tests {
         files.store(both(2));
         drop(files);
         // The new lists are there and the JSON file is still the old one.
+        std::fs::remove_file(previous(&file)).unwrap();
         std::fs::write(&file, old).unwrap();
         for (name, bytes) in first {
             std::fs::write(folder(&file).join(name), bytes).unwrap();
         }
         std::fs::write(folder(&file).join("half.tmp"), "x").unwrap();
-        assert_eq!(self::files(&file).len(), 5);
         let (files, values) = SaveFiles::open(file.clone());
         assert_eq!(read(&values, "a"), Some(Values::Ints(vec![1; 3])));
         assert_eq!(read(&values, "b"), Some(Values::Ints(vec![1; 5])));
         assert_eq!(values.get("n").cloned(), json(json!(1)));
         assert_eq!(self::files(&file).len(), 2, "the rest is swept up");
+        drop(files);
+        std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+    }
+
+    /// The JSON file is cut off: the lists are all there, and the numbers as
+    /// they were one change ago.
+    #[test]
+    fn without_the_json_file_lists_are_found_by_themselves() {
+        let ways: [fn(&Path); 3] = [
+            |file| {
+                let bytes = std::fs::read(file).unwrap();
+                std::fs::write(file, &bytes[..bytes.len() / 2]).unwrap();
+            },
+            |file| std::fs::write(file, "").unwrap(),
+            |file| std::fs::remove_file(file).unwrap(),
+        ];
+        for (way, spoil) in ways.into_iter().enumerate() {
+            let file = place(&format!("cut-{way}"));
+            let big = Values::Ints((0..100_000).collect());
+            for (number, list_now) in [(1, Values::Ints(vec![1])), (2, big.clone())] {
+                let (files, _) = SaveFiles::open(file.clone());
+                files.store(vec![
+                    ("big".into(), list(list_now)),
+                    ("small".into(), list(Values::Bytes(vec![9]))),
+                    ("n".into(), json(json!(number))),
+                ]);
+            }
+            let there = self::files(&file).len();
+            assert_eq!(there, 4, "the last ones and those before");
+            spoil(&file);
+            for again in 0..2 {
+                let (files, values) = SaveFiles::open(file.clone());
+                assert_eq!(read(&values, "big"), Some(big.clone()), "{way} {again}");
+                assert_eq!(read(&values, "small"), Some(Values::Bytes(vec![9])));
+                assert_eq!(values.get("n").cloned(), json(json!(1)));
+                let told = files.take_errors().join(" ");
+                assert_eq!(told.contains("2 saved lists"), again == 0, "{told}");
+            }
+            // Everything goes on as ever, with new numbers.
+            let (files, _) = SaveFiles::open(file.clone());
+            files.store(vec![("big".into(), list(Values::Ints(vec![3])))]);
+            drop(files);
+            let (files, values) = SaveFiles::open(file.clone());
+            assert_eq!(read(&values, "big"), Some(Values::Ints(vec![3])));
+            drop(files);
+            std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+        }
+    }
+
+    /// The newest file of a list is damaged as well: the one before it is
+    /// better than none.
+    #[test]
+    fn a_damaged_list_gives_way_to_an_older_one() {
+        let file = place("older");
+        for number in 1..3 {
+            let (files, _) = SaveFiles::open(file.clone());
+            files.store(vec![("a".into(), list(Values::Ints(vec![number])))]);
+        }
+        let mut lists = self::files(&file);
+        lists.sort();
+        std::fs::write(folder(&file).join(lists.last().unwrap()), "x").unwrap();
+        std::fs::write(&file, "{").unwrap();
+        std::fs::remove_file(previous(&file)).unwrap();
+        let (files, values) = SaveFiles::open(file.clone());
+        assert_eq!(read(&values, "a"), Some(Values::Ints(vec![1])));
+        assert_eq!(self::files(&file).len(), 2, "nothing is removed");
         drop(files);
         std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
     }
@@ -663,8 +846,7 @@ mod tests {
         );
         assert!(!saves.has_changed());
         drop(files);
-        std::fs::remove_file(&file).unwrap();
-        std::fs::remove_dir_all(folder(&file)).unwrap();
+        std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
         let old = folder(&file).join(format!("{}.bin", list_name("map")));
         write(&old, &encode("map", &Values::Bytes(vec![1, 2]))).unwrap();
         let (files, values) = SaveFiles::open(file.clone());
