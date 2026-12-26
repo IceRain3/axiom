@@ -350,6 +350,92 @@ fn a_crowd_is_created_at_once() {
     std::fs::remove_dir_all(&folder).unwrap();
 }
 
+/// A script gives an Animator a clip of the project while the game runs, and
+/// plays it on some of the bones once it is read.
+#[test]
+fn clips_are_added_while_the_game_runs() {
+    let folder = std::env::temp_dir().join(format!("axiom-added-{}", std::process::id()));
+    let root = folder.join("assets");
+    std::fs::create_dir_all(root.join("Weapons")).unwrap();
+    files(&root);
+    let run = std::fs::read_to_string(root.join("Run.aanim")).unwrap();
+    std::fs::write(
+        root.join("Weapons/Reload.aanim"),
+        run.replace("\"Run\"", "\"Reload\""),
+    )
+    .unwrap();
+    std::fs::write(root.join("Weapons/Broken.aanim"), "{").unwrap();
+    let script = r#"fn update(ctx) {
+        let bot = 1;
+        if ctx.frame == 1 {
+            bot.play_animation("Run");
+            ctx.state.first = bot.add_animation("Weapons/Reload");
+            bot.add_animation("Weapons/Broken");
+            bot.set_animation_layer("Upper", #{ bones: ["B8"], weight: 0.5 });
+            ctx.state.waits = bot.play_animation("Reload", 0.0, #{ layer: "Upper", speed: 2.0, looping: true });
+            bot.animation_speed = 0.5;
+        }
+        if ctx.frame == 40 {
+            ctx.state.there = bot.add_animation("Weapons/Reload.aanim");
+            let upper = bot.animation_layer("Upper");
+            ctx.state.seen = `${upper.clip} ${upper.playing} ${upper.weight} ${bot.animation_speed} ${bot.animation_layer("Legs")}`;
+            ctx.state.moved = upper.time > 0.0;
+            ctx.state.wrong = "";
+            for what in 0..5 {
+                try {
+                    switch what {
+                        0 => bot.play_animation("Run", 0.1, #{ layer: "Legs" }),
+                        1 => bot.play_animation("Run", 0.1, #{ colour: 1 }),
+                        2 => bot.set_animation_layer("Upper", #{ bones: ["Tail"] }),
+                        3 => bot.set_animation_layer("Upper", #{ weight: 2 }),
+                        4 => ctx.add_animation("Weapons/Reload"),
+                    }
+                    ctx.state.wrong += "taken ";
+                } catch (error) { ctx.state.wrong += error + "; "; }
+            }
+            bot.stop_animation("Upper", 0.1);
+        }
+        if ctx.frame == 60 {
+            print(`first ${ctx.state.first} waits ${ctx.state.waits} there ${ctx.state.there} moved ${ctx.state.moved}`);
+            print(`seen ${ctx.state.seen}`);
+            print(ctx.state.wrong);
+            print(`left ${bot.animation_layer("Upper").clip == ()}`);
+        }
+    }"#;
+    let project = project(&root, 1, script, true);
+    let files = project.resource_files(&root).unwrap();
+    assert!(
+        files.contains("Weapons/Reload.aanim") && files.contains("Body.askin"),
+        "{files:?}"
+    );
+    let input = ProjectSettings::default().compile_input().unwrap();
+    let mut runtime = project.start_project_game(&root, &input).unwrap();
+    let mut told = Vec::new();
+    for _ in 0..70 {
+        runtime.advance(axiom_game::FIXED_DT).unwrap();
+        told.extend(runtime.game().drain_script_logs());
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    let told: Vec<String> = told.into_iter().map(|line| line.text).collect();
+    let told = told.join("\n");
+    for part in [
+        "Weapons/Broken",
+        "first false waits false there true moved true",
+        "seen Reload true 0.5 0.5",
+        "no layer Legs",
+        "colour",
+        "Tail",
+        "0..1",
+        "no Animator",
+        "left true",
+    ] {
+        assert!(told.contains(part), "{part}: {told}");
+    }
+    assert!(!told.contains("taken"), "{told}");
+    runtime.shutdown().unwrap();
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
 /// Many fighters created in one tick, also in the very first one.
 #[test]
 #[ignore = "a measurement"]

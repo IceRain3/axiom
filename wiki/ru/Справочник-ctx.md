@@ -71,6 +71,12 @@
 | `play_one_shot()`, `play_one_shot(громкость)` | тот же звук ещё раз, поверх играющего |
 | `ctx.play_particles`, `ctx.stop_particles`, `ctx.emit_particles` | частицы; последней — сколько, до 2000 |
 | `ctx.play_animation`, `ctx.stop_animation` | клип аниматора: `play_animation("Run")`; плавно, за 0.2 секунды: `play_animation("Run", 0.2)` |
+| `play_animation("Reload", 0.1, #{ layer: "Upper" })` | клип с настройками: `layer`, `speed`, `looping`, `time`, `restart`, `hold`. `true`, если клип заиграл; `false`, если такого нет или он ещё читается. Подробно: [[Анимация в скриптах|Анимация-в-скриптах]] |
+| `stop_animation("Upper")`, `stop_animation("Upper", 0.2)` | остановить слой, плавно за 0.2 секунды |
+| `set_animation_layer("Upper", #{ bones: ["Spine"] })` | создать слой или изменить: `bones`, `weight`, `additive`, `looping` |
+| `animation_layer("Upper")` | что играет слой: `clip`, `time`, `duration`, `playing`, `weight`, `share`; `()` — слоя нет |
+| `add_animation("Weapons/Reload.aanim")` | добавить аниматору клип из файла. Читается в фоне; `true`, когда клип есть |
+| `ctx.animation_speed` | скорость аниматора со всеми слоями, −10…10; читается и меняется |
 | `ctx.play_video`, `ctx.pause_video`, `ctx.stop_video` | видеоплеер. Видео на плоскости камеры видно от запуска до `stop_video`, на паузе и в конце стоит последний кадр; у выключенного объекта его нет |
 | `ctx.play_timeline`, `ctx.pause_timeline`, `ctx.stop_timeline` | таймлайн |
 

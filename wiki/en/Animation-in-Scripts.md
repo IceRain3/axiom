@@ -1,0 +1,62 @@
+[[Русский|Анимация-в-скриптах]] · **English**
+
+# Animation in Scripts
+
+An Animator plays its main clip on the whole body. A script changes clips by name:
+
+```rust
+fn update(ctx) {
+    let runs = ctx.velocity.length > 0.5;
+    ctx.play_animation(if runs { "Run" } else { "Idle" }, 0.2);   // go over within 0.2 seconds
+    ctx.animation_speed = if ctx.key("Shift") { 1.5 } else { 1.0 };
+}
+```
+
+Calling it again for the clip that plays already changes nothing.
+
+## Layers: reloading on the run
+
+A layer plays a clip of its own on some of the bones over what is below. Layers are set in the Animator section of the Inspector or by a script:
+
+```rust
+fn start(ctx) {
+    ctx.set_animation_layer("Upper", #{ bones: ["Spine"] });      // Spine and all under it
+    ctx.set_animation_layer("Recoil", #{ bones: ["Spine"], additive: true, weight: 0.7 });
+}
+
+fn update(ctx) {
+    if ctx.key_down("R") { ctx.play_animation("Reload", 0.15, #{ layer: "Upper", speed: 1.2 }); }
+    if ctx.key_down("F") { ctx.play_animation("Shoot", 0.0, #{ layer: "Recoil", restart: true }); }
+
+    let upper = ctx.animation_layer("Upper");
+    ctx.state.reloads = upper != () && upper.playing;
+}
+```
+
+- `bones`: names of bones or paths to them. None for the whole body. A layer moves only the bones its clip has.
+- `weight`: from 0 to 1.
+- `additive: true`: the motion of the clip since its first frame is added to the pose below: recoil, breathing, leaning.
+- A clip of a layer plays once; then the bones go back smoothly to what is below, within the time that was given for the start. `looping: true` repeats it, `hold: true` keeps the last pose, `stop_animation("Upper", 0.2)` takes it away.
+- `restart: true` begins the clip again even while it plays: for a burst of shots. `time` is the second to begin at.
+
+An Animator has up to 32 layers. Layers made by a script are gone when the game restarts.
+
+## Clips while the game runs
+
+The clips of all weapons need not be in one Animator. Add those you need when a weapon is taken:
+
+```rust
+fn take(ctx, weapon) {
+    // The file is read in the background, without a stutter
+    ctx.add_animation(`Weapons/${weapon}/Reload`);
+}
+
+fn reload(ctx, weapon) {
+    // Clips of different weapons have one name: name the file
+    ctx.play_animation(`Weapons/${weapon}/Reload`, 0.1, #{ layer: "Upper" });
+}
+```
+
+A clip that is still being read plays by itself once it is there. One file takes memory once, however many objects have it. The number of clips is not limited; all together they take up to 1 GiB.
+
+A build does not see a path put together from parts: name the folder `Weapons` in the build settings. See [[Building a Game|Building-a-Game]].

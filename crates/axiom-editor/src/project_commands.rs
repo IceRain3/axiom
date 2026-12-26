@@ -1479,14 +1479,13 @@ fn default_clips(session: &ProjectSession, id: u32) -> Vec<String> {
             }
         }
     }
-    let mut clips: Vec<String> = animation_files(session)
+    let clips: Vec<String> = animation_files(session)
         .into_iter()
         .filter(|path| {
             path.rsplit_once('/')
                 .is_some_and(|(folder, _)| folders.contains(&format!("{folder}/")))
         })
         .collect();
-    clips.truncate(axiom_game::animators::MAX_ANIMATOR_CLIPS);
     clips
 }
 
@@ -2779,7 +2778,7 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
     )?;
     context.read_command(
         "animator",
-        "Animator section context: {id, settings: {clips: [.aanim paths], clip (start index), play_on_start, looping, speed} or null, clips: [{path, name, duration, channels, retargeted (made for another humanoid skeleton and retargeted), mapped (bones it drives then), missing (channels without a bone)} or {path, error}], available: [.aanim files], preview: clip index or null, playing, selection}.",
+        "Animator section context: {id, settings: {clips: [.aanim paths], clip (start index), play_on_start, looping, speed, layers: [{name, bones: [names or paths], weight 0..1, additive, looping, clip (start index or null)}]} or null, clips: [{path, name, duration, channels, retargeted (made for another humanoid skeleton and retargeted), mapped (bones it drives then), missing (channels without a bone)} or {path, error}], available: [.aanim files], preview: clip index or null, playing, selection}.",
         json!({"type":"object","properties":{"id":{"type":"integer"}},"required":["id"],"additionalProperties":false}),
         json!({"type":"object"}),
         |services, input| {

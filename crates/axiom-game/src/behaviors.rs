@@ -913,6 +913,7 @@ impl Behaviors {
         #[cfg(feature = "modules")]
         host.jobs.iter().for_each(crate::modules::Waiting::settle);
         host.growing.iter().for_each(|build| build.job.settle());
+        host.clips.settle();
     }
 
     pub(crate) fn set_supplier(&self, supplier: Arc<dyn crate::growth::Supplier>) {
@@ -1059,6 +1060,7 @@ impl Behaviors {
             preparer: host.preparer.clone(),
             next_node: host.next_node,
             growing: std::mem::take(&mut host.growing),
+            clips: std::mem::take(&mut host.clips),
             rest: std::mem::take(&mut host.rest),
             growth: std::mem::take(&mut host.growth),
             ..Host::default()

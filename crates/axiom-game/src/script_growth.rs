@@ -1029,6 +1029,7 @@ fn settings(value: &Dynamic, depth: usize) -> Outcome<serde_json::Value> {
 /// ready and let go of those that were unloaded.
 pub(crate) fn finish_builds(engine: &Engine, cell: &Cell) -> Outcome<()> {
     let mut host = lock(cell);
+    host.finish_clips();
     for node in std::mem::take(&mut host.stage.reverted) {
         host.told_restored(node);
     }

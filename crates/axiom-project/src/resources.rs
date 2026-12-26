@@ -203,13 +203,14 @@ impl Project {
                             text.to_owned(),
                             format!("{text}.aprefab"),
                             format!("{text}.ascene"),
+                            format!("{text}.aanim"),
                         ] {
                             // Models, materials, pictures and sounds are
                             // given to objects by scripts.
                             let kinds = [
-                                ".aprefab", ".ascene", ".amat", ".wasm", ".json", ".png", ".jpg",
-                                ".jpeg", ".webp", ".bmp", ".tga", ".wav", ".ogg", ".mp3", ".flac",
-                                ".ttf", ".otf",
+                                ".aprefab", ".ascene", ".aanim", ".amat", ".wasm", ".json", ".png",
+                                ".jpg", ".jpeg", ".webp", ".bmp", ".tga", ".wav", ".ogg", ".mp3",
+                                ".flac", ".ttf", ".otf",
                             ];
                             let lower = name.to_ascii_lowercase();
                             if kinds.iter().any(|kind| lower.ends_with(kind)) {
@@ -256,6 +257,7 @@ impl Project {
                     if let Some(manifest) = manifest {
                         open.push((manifest.mesh, None));
                         open.push((manifest.texture, None));
+                        open.extend(manifest.skin.map(|skin| (skin, None)));
                         open.extend(manifest.normal_map.map(|map| (map.texture, None)));
                     }
                 }

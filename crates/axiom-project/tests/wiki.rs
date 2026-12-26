@@ -265,6 +265,33 @@ fn fill_fields(project: &mut Project, source: &str) -> axiom_core::Result<()> {
     Ok(())
 }
 
+/// The player is a model with a spine and a few clips where the example is
+/// about that.
+fn animate(root: &Path, project: &mut Project, source: &str) -> axiom_core::Result<()> {
+    if !source.contains("set_animation_layer") && !source.contains("animation_speed") {
+        return Ok(());
+    }
+    let spine = project.high_id + 1;
+    let player = project.scene.nodes.iter().find(|node| node.id == PLAYER);
+    let mut bone = player.unwrap().clone();
+    (bone.id, bone.parent, bone.name, bone.asset) = (spine, Some(PLAYER), "Spine".into(), None);
+    bone.transform = Default::default();
+    project.scene.nodes.push(bone);
+    project.empty_nodes.insert(spine);
+    project.high_id = spine;
+    let mut settings = axiom_project::AnimatorSettings::default();
+    for name in ["Idle", "Run", "Reload", "Shoot"] {
+        let clip = serde_json::json!({ "version": 1, "name": name, "duration": 1.0, "channels": [{
+            "path": "Spine", "property": "translation", "times": [0.0, 1.0],
+            "values": [[0.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0]] }] });
+        let file = format!("{name}.aanim");
+        std::fs::write(root.join(&file), clip.to_string()).unwrap();
+        settings.clips.push(file);
+    }
+    project.animators.components.insert(PLAYER, settings);
+    Ok(())
+}
+
 /// Calls every handler of the example once, with a value of its kind.
 fn driver(source: &str) -> String {
     let event = "#{kind: \"click\", button: 0, x: 1.0, y: 2.0, dx: 1.0, dy: 0.0, scroll: 0.0, \
@@ -343,6 +370,7 @@ fn every_script_example_runs() {
                     .stage_script(PLAYER, Some(example.path.clone()))?
                     .stage_script(DRIVER, Some("Driver.rhai".into()))?;
                 fill_fields(&mut project, &example.source)?;
+                animate(&root, &mut project, &example.source)?;
                 let playable = project.for_play(&root)?;
                 let mut game = playable.project.start_project_game(&root, &input)?;
                 // Examples of the network talk to nobody here.
@@ -855,6 +883,7 @@ fn the_reference_lists_everything_scripts_can_use() {
         "script_modules.rs",
         "nav_build.rs",
         "script_growth.rs",
+        "script_animation.rs",
         "script_ui.rs",
         "script_net.rs",
     ]

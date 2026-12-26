@@ -3,7 +3,7 @@
 //! path from the Animator's object, so every placed copy of a model
 //! animates its own bones. Settings are authored data; playback runs at the
 //! fixed step without JSON or allocation per frame.
-use axiom_animation::model::{BoundClip, Clock, ModelClip, Pose, Rig, RigNode};
+use axiom_animation::model::{BoundClip, Clock, ModelClip, Pose, Rig, RigNode, Wrap};
 use axiom_core::{Error, Result};
 use axiom_scene::Document;
 use glam::Mat4;
@@ -12,7 +12,10 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 pub const MAX_ANIMATORS: usize = 512;
-pub const MAX_ANIMATOR_CLIPS: usize = 64;
+/// Bytes the keys of all clips of a game take at most.
+pub const MAX_CLIP_BYTES: usize = 1 << 30;
+/// Each layer costs a pose on every tick.
+pub const MAX_ANIMATOR_LAYERS: usize = 32;
 pub const MAX_ANIMATION_SPEED: f32 = 10.0;
 /// The longest change from one clip to another, in seconds.
 pub const MAX_ANIMATION_FADE: f32 = 10.0;
@@ -43,6 +46,57 @@ pub struct AnimatorSettings {
     /// How clips end (a legacy Animation component's wrap mode).
     #[serde(default, skip_serializing_if = "is_default_wrap")]
     pub wrap: axiom_animation::model::Wrap,
+    /// Clips of their own over the main one, in order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub layers: Vec<AnimatorLayer>,
+}
+
+/// Plays a clip of its own on some of the bones, over the main one.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AnimatorLayer {
+    pub name: String,
+    /// Bones, by path or name, that it moves with all under them. None: all.
+    pub bones: Vec<String>,
+    /// 0 to 1.
+    pub weight: f32,
+    /// Added to what is below instead of taking its place.
+    pub additive: bool,
+    /// Its clips repeat, unless they are played otherwise.
+    pub looping: bool,
+    /// The clip played on start.
+    pub clip: Option<usize>,
+}
+
+impl Default for AnimatorLayer {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            bones: Vec::new(),
+            weight: 1.0,
+            additive: false,
+            looping: false,
+            clip: None,
+        }
+    }
+}
+
+impl AnimatorLayer {
+    pub fn validate(&self) -> Result<()> {
+        let named = |name: &str, most: usize| !name.trim().is_empty() && name.len() <= most;
+        if !named(&self.name, 128) || !self.bones.iter().all(|bone| named(bone, 1024)) {
+            return Err(Error(
+                "a layer of an Animator and its bones need names".into(),
+            ));
+        }
+        if !(0.0..=1.0).contains(&self.weight) {
+            return Err(Error(format!(
+                "the weight of layer {} must be 0 to 1, it is {}",
+                self.name, self.weight
+            )));
+        }
+        Ok(())
+    }
 }
 
 fn is_default_wrap(wrap: &axiom_animation::model::Wrap) -> bool {
@@ -58,6 +112,7 @@ impl Default for AnimatorSettings {
             looping: true,
             speed: 1.0,
             wrap: Default::default(),
+            layers: Vec::new(),
         }
     }
 }
@@ -74,11 +129,6 @@ pub fn valid_clip_path(path: &str) -> bool {
 
 impl AnimatorSettings {
     pub fn validate(&self) -> Result<()> {
-        if self.clips.len() > MAX_ANIMATOR_CLIPS {
-            return Err(Error(format!(
-                "an Animator can hold at most {MAX_ANIMATOR_CLIPS} clips"
-            )));
-        }
         if let Some(path) = self.clips.iter().find(|path| !valid_clip_path(path)) {
             return Err(Error(format!(
                 "animation clip {path} must be an .aanim file under the project"
@@ -92,8 +142,78 @@ impl AnimatorSettings {
                 "animation speed must be within ±{MAX_ANIMATION_SPEED}"
             )));
         }
+        check_layers(self.layers.len())?;
+        for (at, layer) in self.layers.iter().enumerate() {
+            layer.validate()?;
+            if self.layers[..at]
+                .iter()
+                .any(|other| other.name == layer.name)
+            {
+                return Err(Error(format!("two layers are called {}", layer.name)));
+            }
+            if layer.clip.is_some_and(|clip| clip >= self.clips.len()) {
+                return Err(Error(format!("layer {} has no such clip", layer.name)));
+            }
+        }
         Ok(())
     }
+}
+
+fn check_layers(count: usize) -> Result<()> {
+    if count > MAX_ANIMATOR_LAYERS {
+        return Err(Error(format!(
+            "an Animator has at most {MAX_ANIMATOR_LAYERS} layers, this one has {count}; play several clips one after another on one layer"
+        )));
+    }
+    Ok(())
+}
+
+/// How a clip is played.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Play {
+    /// Its name, or its file.
+    pub clip: String,
+    /// Seconds to go over to it.
+    pub fade: f32,
+    /// None: the main one.
+    pub layer: Option<String>,
+    /// Times the speed of the Animator.
+    pub speed: f32,
+    /// None: as the Animator or its layer is set.
+    pub looping: Option<bool>,
+    /// Where it begins, in seconds.
+    pub time: Option<f32>,
+    /// From the start even when it plays already.
+    pub restart: bool,
+    /// The layer keeps the last pose of a clip that has ended.
+    pub hold: bool,
+}
+
+impl Play {
+    pub fn new(clip: String, fade: f32) -> Self {
+        Self {
+            clip,
+            fade,
+            layer: None,
+            speed: 1.0,
+            looping: None,
+            time: None,
+            restart: false,
+            hold: false,
+        }
+    }
+}
+
+/// What a layer does now.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LayerStatus {
+    pub clip: Option<String>,
+    pub time: f32,
+    pub duration: f32,
+    pub playing: bool,
+    pub weight: f32,
+    /// How much of its weight it has: less while it comes and goes.
+    pub share: f32,
 }
 
 /// What a script asked its Animator to do: `ctx.play_animation = "Walk"`,
@@ -104,7 +224,10 @@ pub enum AnimationAction {
     /// Go over to a clip within some seconds (Unity's
     /// `CrossFadeInFixedTime`).
     CrossFade(String, f32),
+    With(Play),
     Stop,
+    /// A layer goes within some seconds.
+    StopLayer(String, f32),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -135,77 +258,90 @@ struct Fade {
     seconds: f32,
 }
 
-struct Animator {
-    root: u32,
-    rig: Rig,
-    /// Node id of each rig node.
-    nodes: Vec<u32>,
-    clips: Vec<Arc<BoundClip>>,
-    settings: AnimatorSettings,
+/// One clip after another, each going over to the next.
+struct Track {
     current: Option<usize>,
     clock: Clock,
-    pose: Pose,
+    /// Speed of the current clip, times that of the Animator.
+    rate: f32,
     fade: Option<Fade>,
+    pose: Pose,
     /// The pose being left while `fade` is set.
     left: Pose,
-    /// The pose is another one than its objects were last given.
-    changed: bool,
 }
 
-impl Animator {
-    fn restart(&mut self) {
+type Clips = [Arc<BoundClip>];
+
+impl Track {
+    fn new(rig: &Rig) -> Self {
+        let pose = Pose::new(rig);
+        Self {
+            current: None,
+            clock: Clock {
+                time: 0.0,
+                speed: 1.0,
+                looping: true,
+                playing: false,
+                wrap: Default::default(),
+            },
+            rate: 1.0,
+            fade: None,
+            left: pose.clone(),
+            pose,
+        }
+    }
+
+    fn begin(&mut self, clip: Option<usize>, settings: &AnimatorSettings) {
         self.fade = None;
-        self.current = (self.settings.play_on_start && !self.clips.is_empty())
-            .then_some(self.settings.clip.min(self.clips.len().saturating_sub(1)));
+        self.current = clip;
+        self.rate = 1.0;
         self.clock = Clock {
             time: 0.0,
-            speed: self.settings.speed,
-            looping: self.settings.looping,
-            playing: self.current.is_some(),
-            wrap: self.settings.wrap,
+            speed: settings.speed,
+            looping: settings.looping,
+            playing: clip.is_some(),
+            wrap: settings.wrap,
         };
-        self.evaluate();
     }
 
-    fn evaluate(&mut self) {
-        self.changed = true;
-        let clip = self.current.and_then(|index| self.clips.get(index));
+    fn evaluate(&mut self, rig: &Rig, clips: &Clips) {
+        let clip = |index: usize| clips.get(index).map(|clip| &**clip);
         self.pose
-            .evaluate(&self.rig, clip.map(|clip| &**clip), self.clock.time);
+            .evaluate(rig, self.current.and_then(clip), self.clock.time);
         if let Some(fade) = &self.fade {
-            if let Some((clip, clock)) = &fade.from {
-                let clip = self.clips.get(*clip).map(|clip| &**clip);
-                self.left.evaluate(&self.rig, clip, clock.time);
+            if let Some((from, clock)) = &fade.from {
+                self.left.evaluate(rig, clip(*from), clock.time);
             }
             let left = 1.0 - fade.elapsed / fade.seconds;
-            self.pose.blend(&self.rig, &self.left, left);
+            self.pose.blend(rig, &self.left, left);
         }
     }
 
-    fn advance(&mut self, seconds: f32) {
+    /// Whether the pose is another one.
+    fn advance(&mut self, seconds: f32, clips: &Clips) -> bool {
         let Some(clip) = self.current else {
-            return;
+            return false;
         };
         if !self.clock.playing && self.fade.is_none() {
-            return;
+            return false;
         }
-        self.clock.advance(seconds, self.clips[clip].duration());
+        self.clock.advance(seconds, clips[clip].duration());
         if let Some(fade) = &mut self.fade {
             fade.elapsed += seconds;
             if let Some((clip, clock)) = &mut fade.from {
-                clock.advance(seconds, self.clips[*clip].duration());
+                clock.advance(seconds, clips[*clip].duration());
             }
             if fade.elapsed >= fade.seconds {
                 self.fade = None;
             }
         }
-        self.evaluate();
+        true
     }
 
     /// Play a clip from its start, going over to it within `fade` seconds.
-    fn play(&mut self, index: usize, restart: bool, fade: f32) {
+    fn play(&mut self, index: usize, restart: bool, fade: f32, clips: &Clips) -> bool {
         if !restart && self.current == Some(index) && self.clock.playing {
-            return;
+            return false;
         }
         let was = self.fade.take();
         if fade > 0.0 {
@@ -225,16 +361,304 @@ impl Animator {
         }
         self.current = Some(index);
         self.clock.time = if self.clock.speed < 0.0 {
-            self.clips[index].duration()
+            clips[index].duration()
         } else {
             0.0
         };
         self.clock.playing = true;
+        true
+    }
+
+    /// Another speed of the Animator.
+    fn set_speed(&mut self, speed: f32) {
+        // On its way back between the ends of a clip it stays on it.
+        let back = self.clock.wrap == Wrap::PingPong && self.clock.speed < 0.0;
+        let speed = speed * self.rate;
+        self.clock.speed = if back { -speed.abs() } else { speed };
+    }
+}
+
+/// A clip of its own on some of the bones.
+struct Layer {
+    settings: AnimatorLayer,
+    mask: Vec<bool>,
+    track: Track,
+    /// Which bones its clips move, those of the mask only.
+    moves: Vec<bool>,
+    /// How much of its weight it has, where that goes and how fast.
+    share: f32,
+    wanted: f32,
+    pace: f32,
+    hold: bool,
+    /// Where its clips begin, for what is added.
+    begin: Track,
+}
+
+impl Layer {
+    fn new(settings: AnimatorLayer, rig: &Rig) -> Self {
+        let (mask, _) = rig.mask(&settings.bones);
+        Self {
+            moves: vec![false; mask.len()],
+            mask,
+            track: Track::new(rig),
+            begin: Track::new(rig),
+            settings,
+            share: 0.0,
+            wanted: 0.0,
+            pace: 0.0,
+            hold: false,
+        }
+    }
+
+    fn restart(&mut self, animator: &AnimatorSettings) {
+        self.track.begin(self.settings.clip, animator);
+        self.track.clock.looping = self.settings.looping;
+        self.track.clock.wrap = Wrap::Default;
+        self.share = if self.settings.clip.is_some() {
+            1.0
+        } else {
+            0.0
+        };
+        self.wanted = self.share;
+        self.hold = false;
+    }
+
+    fn shown(&self) -> bool {
+        self.share > 0.0 && self.settings.weight > 0.0 && self.track.current.is_some()
+    }
+
+    fn go(&mut self, wanted: f32, seconds: f32) {
+        self.wanted = wanted;
+        self.pace = 1.0 / seconds.max(1e-4);
+        if seconds <= 0.0 {
+            self.share = wanted;
+        }
+    }
+
+    fn advance(&mut self, seconds: f32, clips: &Clips) -> bool {
+        if self.track.current.is_none() {
+            return false;
+        }
+        let mut changed = self.track.advance(seconds, clips);
+        if !self.track.clock.playing && !self.hold && self.wanted > 0.0 {
+            // It is over: what is below comes back as it was left.
+            let pace = self.pace.max(1.0 / MAX_ANIMATION_FADE);
+            self.go(0.0, 1.0 / pace);
+            changed = true;
+        }
+        if self.share != self.wanted {
+            let step = self.pace * seconds;
+            self.share += (self.wanted - self.share).clamp(-step, step);
+            changed = true;
+        }
+        if self.share <= 0.0 && self.wanted <= 0.0 {
+            self.track.current = None;
+            self.track.fade = None;
+            changed = true;
+        }
+        changed
+    }
+
+    fn evaluate(&mut self, rig: &Rig, clips: &Clips) {
+        self.track.evaluate(rig, clips);
+        let current = self.track.current;
+        let left = self.track.fade.as_ref().and_then(|fade| Some(fade.from?.0));
+        self.moves.fill(false);
+        for clip in current.into_iter().chain(left) {
+            for (moves, drives) in self.moves.iter_mut().zip(clips[clip].drives()) {
+                *moves |= drives;
+            }
+        }
+        for (moves, mask) in self.moves.iter_mut().zip(&self.mask) {
+            *moves &= mask;
+        }
+        if self.settings.additive {
+            // The same change from one clip to the next, each at its start.
+            self.begin.current = current;
+            self.begin.clock.time = 0.0;
+            self.begin.fade = self.track.fade.as_ref().map(|fade| Fade {
+                from: fade
+                    .from
+                    .map(|(clip, clock)| (clip, Clock { time: 0.0, ..clock })),
+                elapsed: fade.elapsed,
+                seconds: fade.seconds,
+            });
+            self.begin.evaluate(rig, clips);
+        }
+    }
+}
+
+struct Animator {
+    root: u32,
+    rig: Rig,
+    /// Node id of each rig node.
+    nodes: Vec<u32>,
+    clips: Vec<Arc<BoundClip>>,
+    settings: AnimatorSettings,
+    /// Scripts may have changed it.
+    speed: f32,
+    base: Track,
+    layers: Vec<Layer>,
+    /// The pose with the layers, while there are any.
+    mixed: Pose,
+    /// The pose is another one than its objects were last given.
+    changed: bool,
+}
+
+impl Animator {
+    fn restart(&mut self) {
+        let first = self.settings.clip.min(self.clips.len().saturating_sub(1));
+        let plays = self.settings.play_on_start && !self.clips.is_empty();
+        self.speed = self.settings.speed;
+        self.base.begin(plays.then_some(first), &self.settings);
+        // Layers scripts made or changed are those of the start again.
+        let same = self.layers.len() == self.settings.layers.len()
+            && self
+                .layers
+                .iter()
+                .zip(&self.settings.layers)
+                .all(|(layer, settings)| layer.settings == *settings);
+        if !same {
+            let layers = self.settings.layers.iter().cloned();
+            self.layers = layers.map(|layer| Layer::new(layer, &self.rig)).collect();
+        }
+        for layer in &mut self.layers {
+            layer.restart(&self.settings);
+        }
         self.evaluate();
     }
 
+    fn evaluate(&mut self) {
+        self.changed = true;
+        self.base.evaluate(&self.rig, &self.clips);
+        let mut mixed = false;
+        for layer in self.layers.iter_mut().filter(|layer| layer.shown()) {
+            if !std::mem::replace(&mut mixed, true) {
+                self.mixed.copy_from(&self.base.pose);
+            }
+            layer.evaluate(&self.rig, &self.clips);
+            let amount = layer.share * layer.settings.weight;
+            let (rig, pose, moves) = (&self.rig, &layer.track.pose, &layer.moves);
+            if layer.settings.additive {
+                self.mixed.add(rig, pose, &layer.begin.pose, moves, amount);
+            } else {
+                self.mixed.overlay(rig, pose, moves, amount);
+            }
+        }
+    }
+
+    /// The local matrix of a rig node, when something moves it.
+    fn local(&self, rig: usize) -> Option<Mat4> {
+        let mut layers = self.layers.iter().filter(|layer| layer.shown()).peekable();
+        let pose = match layers.peek() {
+            Some(_) => &self.mixed,
+            None => &self.base.pose,
+        };
+        let moves = self.base.current.is_some() || layers.any(|layer| layer.moves[rig]);
+        pose.local(rig).filter(|_| moves)
+    }
+
+    fn plays(&self) -> bool {
+        self.base.current.is_some() || self.layers.iter().any(Layer::shown)
+    }
+
+    fn advance(&mut self, seconds: f32) {
+        let mut changed = self.base.advance(seconds, &self.clips);
+        for layer in &mut self.layers {
+            changed |= layer.advance(seconds, &self.clips);
+        }
+        if changed {
+            self.evaluate();
+        }
+    }
+
+    fn play(&mut self, index: usize, restart: bool, fade: f32) {
+        if self.base.play(index, restart, fade, &self.clips) {
+            self.evaluate();
+        }
+    }
+
+    /// A clip by its name or its file, with or without the extension.
+    fn find(&self, name: &str) -> Option<usize> {
+        let named = self.clips.iter().position(|clip| clip.name() == name);
+        named.or_else(|| {
+            let paths = self.settings.clips.iter();
+            let same = |path: &String| path == name || path.strip_suffix(".aanim") == Some(name);
+            paths.take(self.clips.len()).position(same)
+        })
+    }
+
+    fn play_with(&mut self, play: &Play) -> bool {
+        let Some(index) = self.find(&play.clip) else {
+            return false;
+        };
+        let fade = play.fade.clamp(0.0, MAX_ANIMATION_FADE);
+        let speed = play.speed.clamp(-MAX_ANIMATION_SPEED, MAX_ANIMATION_SPEED);
+        let looping;
+        let track = match &play.layer {
+            None => {
+                looping = self.settings.looping;
+                &mut self.base
+            }
+            Some(name) => {
+                let mut layers = self.layers.iter_mut();
+                let Some(layer) = layers.find(|layer| layer.settings.name == *name) else {
+                    return false;
+                };
+                looping = layer.settings.looping;
+                layer.hold = play.hold;
+                layer.go(1.0, fade);
+                &mut layer.track
+            }
+        };
+        // A layer that did nothing has nothing to go over from.
+        let within = if track.current.is_some() { fade } else { 0.0 };
+        track.rate = speed;
+        let clock = &mut track.clock;
+        clock.speed = self.speed * speed;
+        let begins = track.play(index, play.restart, within, &self.clips);
+        track.clock.looping = play.looping.unwrap_or(looping);
+        if let Some(time) = play.time.filter(|time| begins && time.is_finite()) {
+            track.clock.time = time.clamp(0.0, self.clips[index].duration());
+        }
+        self.evaluate();
+        true
+    }
+
+    /// Make a layer, or change one.
+    fn set_layer(&mut self, settings: AnimatorLayer) -> Result<()> {
+        settings.validate()?;
+        let (_, unknown) = self.rig.mask(&settings.bones);
+        if let Some(name) = unknown.first() {
+            return Err(Error(format!("the Animator has no bone {name}")));
+        }
+        let mut layers = self.layers.iter_mut();
+        match layers.find(|layer| layer.settings.name == settings.name) {
+            Some(layer) => {
+                if layer.settings.bones != settings.bones {
+                    layer.mask = self.rig.mask(&settings.bones).0;
+                }
+                layer.settings = settings;
+            }
+            None => {
+                check_layers(self.layers.len() + 1)?;
+                self.layers.push(Layer::new(settings, &self.rig));
+            }
+        }
+        self.evaluate();
+        Ok(())
+    }
+
+    fn set_speed(&mut self, speed: f32) {
+        self.speed = speed;
+        self.base.set_speed(speed);
+        for layer in &mut self.layers {
+            layer.track.set_speed(speed);
+        }
+    }
+
     fn play_named(&mut self, name: &str, fade: f32) -> bool {
-        let index = self.clips.iter().position(|clip| clip.name() == name);
+        let index = self.find(name);
         if let Some(index) = index {
             self.play(index, false, fade.clamp(0.0, MAX_ANIMATION_FADE));
         }
@@ -242,15 +666,30 @@ impl Animator {
     }
 
     fn status(&self) -> AnimatorStatus {
-        let clip = self.current.and_then(|index| self.clips.get(index));
+        let track = &self.base;
+        let clip = track.current.and_then(|index| self.clips.get(index));
         AnimatorStatus {
             clip: clip.map(|clip| clip.name().to_owned()),
-            time: self.clock.time,
+            time: track.clock.time,
             duration: clip.map_or(0.0, |clip| clip.duration()),
-            playing: self.clock.playing && clip.is_some(),
+            playing: track.clock.playing && clip.is_some(),
             missing: clip.map_or(0, |clip| clip.missing()),
             retargeted: clip.is_some_and(|clip| clip.retargeted()),
         }
+    }
+
+    fn layer_status(&self, name: &str) -> Option<LayerStatus> {
+        let mut layers = self.layers.iter();
+        let layer = layers.find(|layer| layer.settings.name == name)?;
+        let clip = layer.track.current.and_then(|index| self.clips.get(index));
+        Some(LayerStatus {
+            clip: clip.map(|clip| clip.name().to_owned()),
+            time: layer.track.clock.time,
+            duration: clip.map_or(0.0, |clip| clip.duration()),
+            playing: layer.track.clock.playing && clip.is_some(),
+            weight: layer.settings.weight,
+            share: layer.share,
+        })
     }
 }
 
@@ -341,29 +780,21 @@ impl SceneAnimators {
                     })
                     .collect::<Result<Vec<_>>>()?,
             };
-            let pose = Pose::new(&rig);
-            let left = pose.clone();
             let number = result.animators.len();
             for (rig_index, &node) in nodes.iter().enumerate().skip(1) {
                 result.lookup.insert(node, (number, rig_index));
             }
+            let base = Track::new(&rig);
             let mut animator = Animator {
                 root,
-                rig,
                 nodes,
                 clips: bound,
                 settings: settings.clone(),
-                current: None,
-                clock: Clock {
-                    time: 0.0,
-                    speed: 1.0,
-                    looping: true,
-                    playing: false,
-                    wrap: Default::default(),
-                },
-                pose,
-                fade: None,
-                left,
+                speed: settings.speed,
+                layers: Vec::new(),
+                mixed: base.pose.clone(),
+                base,
+                rig,
                 changed: true,
             };
             animator.restart();
@@ -463,10 +894,23 @@ impl SceneAnimators {
         match &request.action {
             AnimationAction::Play(name) => animator.play_named(name, 0.0),
             AnimationAction::CrossFade(name, seconds) => animator.play_named(name, *seconds),
+            AnimationAction::With(play) => animator.play_with(play),
             AnimationAction::Stop => {
                 // It keeps the pose it has, between two clips too.
-                animator.clock.playing = false;
-                animator.fade = None;
+                animator.base.clock.playing = false;
+                animator.base.fade = None;
+                true
+            }
+            AnimationAction::StopLayer(name, seconds) => {
+                let mut layers = animator.layers.iter_mut();
+                let Some(layer) = layers.find(|layer| layer.settings.name == *name) else {
+                    return false;
+                };
+                layer.go(0.0, seconds.clamp(0.0, MAX_ANIMATION_FADE));
+                if layer.share <= 0.0 {
+                    layer.track.current = None;
+                    animator.evaluate();
+                }
                 true
             }
         }
@@ -496,14 +940,14 @@ impl SceneAnimators {
             return false;
         };
         let animator = &mut self.animators[owner];
-        let Some(index) = animator.clips.iter().position(|clip| clip.name() == name) else {
+        let Some(index) = animator.find(name) else {
             return false;
         };
         let duration = animator.clips[index].duration();
-        animator.current = Some(index);
-        animator.fade = None;
-        animator.clock.playing = false;
-        animator.clock.time = if time.is_finite() {
+        animator.base.current = Some(index);
+        animator.base.fade = None;
+        animator.base.clock.playing = false;
+        animator.base.clock.time = if time.is_finite() {
             time.clamp(0.0, duration)
         } else {
             0.0
@@ -519,18 +963,92 @@ impl SceneAnimators {
             .iter_mut()
             .find(|animator| animator.root == root)
         {
-            animator.fade = None;
+            animator.base.fade = None;
             let duration = animator
+                .base
                 .current
                 .and_then(|index| animator.clips.get(index))
                 .map_or(0.0, |clip| clip.duration());
-            animator.clock.time = if time.is_finite() {
+            animator.base.clock.time = if time.is_finite() {
                 time.clamp(0.0, duration)
             } else {
                 0.0
             };
             animator.evaluate();
         }
+    }
+
+    /// Whether an Animator moves this object or has its place.
+    pub fn moves(&self, node: u32) -> bool {
+        self.owner(node).is_some()
+    }
+
+    /// Make a layer of the Animator of `node`, or change one it has.
+    /// `change` gets the layer as it is, or a new one of that name.
+    pub fn set_layer(
+        &mut self,
+        node: u32,
+        name: &str,
+        change: impl FnOnce(&mut AnimatorLayer) -> Result<()>,
+    ) -> Result<()> {
+        let animator = self.of(node)?;
+        let layers = animator.layers.iter().map(|layer| &layer.settings);
+        let known = layers.clone().find(|layer| layer.name == name).cloned();
+        let mut layer = known.unwrap_or_else(|| AnimatorLayer {
+            name: name.to_owned(),
+            ..Default::default()
+        });
+        change(&mut layer)?;
+        animator.set_layer(layer)
+    }
+
+    fn of(&mut self, node: u32) -> Result<&mut Animator> {
+        let owner = self
+            .owner(node)
+            .ok_or_else(|| Error("the object has no Animator".into()))?;
+        Ok(&mut self.animators[owner])
+    }
+
+    pub fn layer_status(&self, node: u32, name: &str) -> Option<LayerStatus> {
+        self.animators[self.owner(node)?].layer_status(name)
+    }
+
+    /// How fast the Animator of `node` goes.
+    pub fn speed(&self, node: u32) -> Option<f32> {
+        Some(self.animators[self.owner(node)?].speed)
+    }
+
+    pub fn set_speed(&mut self, node: u32, speed: f32) -> Result<()> {
+        self.of(node)?.set_speed(speed);
+        Ok(())
+    }
+
+    /// Whether the Animator of `node` has the clip of a file.
+    pub fn has_clip(&self, node: u32, path: &str) -> bool {
+        let owner = self.owner(node).map(|owner| &self.animators[owner]);
+        owner.is_some_and(|animator| animator.settings.clips.iter().any(|own| own == path))
+    }
+
+    /// Bytes of all clips there are, and of `more` if it is none of them.
+    pub(crate) fn clip_bytes(&self, more: &Arc<ModelClip>) -> usize {
+        let clips = self.animators.iter().flat_map(|animator| &animator.clips);
+        let mut known: BTreeMap<*const ModelClip, usize> = clips
+            .map(|clip| (Arc::as_ptr(clip.clip()), clip.clip().payload_bytes()))
+            .collect();
+        known.insert(Arc::as_ptr(more), more.payload_bytes());
+        known.values().sum()
+    }
+
+    /// Give the Animator of `node` one more clip.
+    pub fn add_clip(&mut self, node: u32, path: &str, clip: Arc<ModelClip>) -> Result<()> {
+        if self.has_clip(node, path) {
+            return Ok(());
+        }
+        let animator = self.of(node)?;
+        let clip = BoundClip::bind_valid(clip, &animator.rig);
+        animator.clips.push(Arc::new(clip));
+        animator.settings.clips.push(path.to_owned());
+        Ok(())
     }
 
     pub fn status(&self, root: u32) -> Option<AnimatorStatus> {
@@ -544,9 +1062,7 @@ impl SceneAnimators {
     /// an Animator with a clip drives it.
     pub fn local(&self, node: u32) -> Option<Mat4> {
         let &(animator, rig) = self.lookup.get(&node)?;
-        let animator = &self.animators[animator];
-        animator.current?;
-        animator.pose.local(rig)
+        self.animators[animator].local(rig)
     }
 
     /// Whether objects of the scene lost their Animator since the last time.
@@ -561,9 +1077,8 @@ impl SceneAnimators {
             if !std::mem::take(&mut animator.changed) {
                 continue;
             }
-            let plays = animator.current.is_some();
             for (rig, &node) in animator.nodes.iter().enumerate().skip(1) {
-                give(node, animator.pose.local(rig).filter(|_| plays));
+                give(node, animator.local(rig));
             }
         }
     }
@@ -576,14 +1091,14 @@ impl SceneAnimators {
     pub fn locals(&self) -> impl Iterator<Item = (u32, Mat4)> + '_ {
         self.animators
             .iter()
-            .filter(|animator| animator.current.is_some())
+            .filter(|animator| animator.plays())
             .flat_map(|animator| {
                 animator
                     .nodes
                     .iter()
                     .enumerate()
                     .skip(1)
-                    .filter_map(|(rig, &node)| Some((node, animator.pose.local(rig)?)))
+                    .filter_map(|(rig, &node)| Some((node, animator.local(rig)?)))
             })
     }
 }
@@ -853,5 +1368,210 @@ mod tests {
         let animators =
             SceneAnimators::new(&document(), &BTreeMap::from([(1, idle)]), &clips()).unwrap();
         assert!(animators.local(3).is_none() && !animators.status(1).unwrap().playing);
+    }
+
+    /// A walk of hips and arm, a wave of the arm, a nod added to both.
+    fn layered(layers: Vec<AnimatorLayer>) -> SceneAnimators {
+        let clip = |name: &str, bones: &[(&str, f32, f32)], seconds: f32| {
+            let channels = bones.iter().map(|(path, from, to)| Channel {
+                path: (*path).into(),
+                property: Property::Rotation,
+                interpolation: Interpolation::Linear,
+                times: vec![0.0, seconds],
+                values: [*from, *to]
+                    .map(|angle| glam::Quat::from_rotation_z(angle).to_array())
+                    .to_vec(),
+            });
+            Arc::new(ModelClip {
+                version: 1,
+                name: name.into(),
+                duration: seconds,
+                channels: channels.collect(),
+                skeleton: Vec::new(),
+            })
+        };
+        let (hips, arm) = ("Armature/Hips", "Armature/Hips/Arm");
+        let clips = BTreeMap::from([
+            (
+                "Walk.aanim".to_owned(),
+                clip("Walk", &[(hips, 0.5, 0.5), (arm, 0.2, 0.2)], 1.0),
+            ),
+            (
+                "Wave.aanim".to_owned(),
+                clip("Wave", &[(hips, -1.0, -1.0), (arm, 1.0, 1.0)], 1.0),
+            ),
+            (
+                "Kick.aanim".to_owned(),
+                clip("Kick", &[(arm, 0.7, 1.0)], 1.0),
+            ),
+        ]);
+        let settings = AnimatorSettings {
+            clips: clips.keys().cloned().collect(),
+            clip: 1,
+            layers,
+            ..Default::default()
+        };
+        settings.validate().unwrap();
+        SceneAnimators::new(&document(), &BTreeMap::from([(1, settings)]), &clips).unwrap()
+    }
+
+    fn angle(animators: &SceneAnimators, node: u32) -> f32 {
+        let (_, turn, _) = animators
+            .local(node)
+            .unwrap()
+            .to_scale_rotation_translation();
+        2.0 * turn.z.atan2(turn.w)
+    }
+
+    #[track_caller]
+    fn stands(animators: &SceneAnimators, hips: f32, arm: f32) {
+        let found = (angle(animators, 3), angle(animators, 4));
+        assert!(
+            (found.0 - hips).abs() < 1e-3 && (found.1 - arm).abs() < 1e-3,
+            "{found:?} for {hips} {arm}"
+        );
+    }
+
+    fn upper(additive: bool) -> AnimatorLayer {
+        AnimatorLayer {
+            name: "Upper".into(),
+            bones: vec!["arm".into()],
+            additive,
+            ..Default::default()
+        }
+    }
+
+    fn on(layer: &str, clip: &str, fade: f32) -> AnimationRequest {
+        let play = Play {
+            layer: Some(layer.into()),
+            ..Play::new(clip.into(), fade)
+        };
+        AnimationRequest {
+            node: 1,
+            action: AnimationAction::With(play),
+        }
+    }
+
+    #[test]
+    fn a_layer_moves_its_bones_over_the_main_clip() {
+        let mut animators = layered(vec![upper(false)]);
+        stands(&animators, 0.5, 0.2);
+        // Hips are not of the layer, though its clip moves them.
+        assert!(animators.apply(&on("Upper", "Wave", 0.2)));
+        stands(&animators, 0.5, 0.2);
+        animators.advance(0.1);
+        stands(&animators, 0.5, 0.6);
+        animators.advance(0.1);
+        stands(&animators, 0.5, 1.0);
+        let status = animators.layer_status(1, "Upper").unwrap();
+        assert_eq!(
+            (status.clip.as_deref(), status.playing),
+            (Some("Wave"), true)
+        );
+        // The clip is played once; the main one takes the arm back.
+        (0..90).for_each(|_| animators.advance(0.01));
+        assert!(!animators.layer_status(1, "Upper").unwrap().playing);
+        let arm = angle(&animators, 4);
+        assert!((0.5..0.75).contains(&arm), "{arm}");
+        (0..15).for_each(|_| animators.advance(0.01));
+        stands(&animators, 0.5, 0.2);
+        assert_eq!(animators.layer_status(1, "Upper").unwrap().clip, None);
+        // Half the weight, and stopped at once.
+        animators
+            .set_layer(1, "Upper", |layer| {
+                layer.weight = 0.5;
+                Ok(())
+            })
+            .unwrap();
+        animators.apply(&on("Upper", "Wave", 0.0));
+        stands(&animators, 0.5, 0.6);
+        let stop = AnimationAction::StopLayer("Upper".into(), 0.0);
+        animators.apply(&AnimationRequest {
+            node: 1,
+            action: stop,
+        });
+        stands(&animators, 0.5, 0.2);
+        for (layer, clip) in [("Lower", "Wave"), ("Upper", "Swim")] {
+            assert!(!animators.apply(&on(layer, clip, 0.0)));
+        }
+    }
+
+    #[test]
+    fn a_layer_adds_what_its_clip_does_since_its_start() {
+        let mut animators = layered(vec![upper(true)]);
+        animators.apply(&on("Upper", "Kick.aanim", 0.0));
+        stands(&animators, 0.5, 0.2);
+        animators.advance(0.5);
+        stands(&animators, 0.5, 0.35);
+        // Held at its end, and twice as fast back.
+        let play = Play {
+            layer: Some("Upper".into()),
+            hold: true,
+            speed: 2.0,
+            time: Some(0.5),
+            restart: true,
+            ..Play::new("Kick".into(), 0.0)
+        };
+        let action = AnimationAction::With(play);
+        animators.apply(&AnimationRequest { node: 1, action });
+        stands(&animators, 0.5, 0.35);
+        animators.advance(0.125);
+        stands(&animators, 0.5, 0.425);
+        animators.advance(5.0);
+        stands(&animators, 0.5, 0.5);
+        // The Animator may be slower; a restart forgets it all.
+        animators.set_speed(1, 0.5).unwrap();
+        assert_eq!(animators.speed(1), Some(0.5));
+        animators.advance(0.5);
+        assert!((animators.status(1).unwrap().time - 0.875).abs() < 1e-3);
+        animators.restart();
+        assert_eq!(animators.speed(1), Some(1.0));
+        stands(&animators, 0.5, 0.2);
+    }
+
+    #[test]
+    fn layers_are_checked_and_may_play_alone() {
+        let mut animators = layered(Vec::new());
+        let unknown = animators.set_layer(1, "Legs", |layer| {
+            layer.bones = vec!["Tail".into()];
+            Ok(())
+        });
+        assert!(unknown.unwrap_err().0.contains("Tail"));
+        assert!(animators.set_layer(9, "Legs", |_| Ok(())).is_err());
+        for at in 0..MAX_ANIMATOR_LAYERS {
+            animators
+                .set_layer(1, &format!("L{at}"), |_| Ok(()))
+                .unwrap();
+        }
+        let error = animators.set_layer(1, "More", |_| Ok(())).unwrap_err().0;
+        assert!(error.contains("32") && error.contains("33"), "{error}");
+        // Layers made by scripts are gone with a restart.
+        animators.restart();
+        assert_eq!(animators.layer_status(1, "L0"), None);
+        let twice = AnimatorSettings {
+            layers: vec![upper(false), upper(true)],
+            ..Default::default()
+        };
+        assert!(twice.validate().is_err());
+        // Without a main clip only what the layer moves is moved.
+        let mut settings = animators.animators.remove(0).settings;
+        settings.play_on_start = false;
+        settings.layers = vec![AnimatorLayer {
+            clip: Some(0),
+            ..upper(false)
+        }];
+        let clip = |path: &String| {
+            (
+                path.clone(),
+                layered(Vec::new()).animators[0].clips
+                    [settings.clips.iter().position(|own| own == path).unwrap()]
+                .clip()
+                .clone(),
+            )
+        };
+        let clips = settings.clips.iter().map(clip).collect();
+        let alone =
+            SceneAnimators::new(&document(), &BTreeMap::from([(1, settings)]), &clips).unwrap();
+        assert!(alone.local(3).is_none() && alone.local(4).is_some());
     }
 }

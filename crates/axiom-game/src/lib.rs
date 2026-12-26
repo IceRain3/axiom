@@ -35,6 +35,7 @@ pub mod probe;
 pub mod runtime;
 pub mod saves;
 pub mod script;
+mod script_animation;
 mod script_api;
 pub mod script_fields;
 mod script_growth;

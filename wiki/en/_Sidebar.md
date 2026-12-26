@@ -20,6 +20,7 @@
 - [[Vectors and Math|Vectors-and-Math]]
 - [[Events and Input|Events-and-Input]]
 - [[Physics in Scripts|Physics-in-Scripts]]
+- [[Animation in Scripts|Animation-in-Scripts]]
 - [[UI from Scripts|UI-from-Scripts]]
 - [[Networking]]
 - [[Recipes]]

@@ -156,6 +156,11 @@ pub trait Supplier: Send + Sync {
     /// hosts need of it, None when nothing was changed.
     fn restore(&self, node: u32) -> Option<Content>;
 
+    /// An animation clip of the project.
+    fn clip(&self, path: &str) -> Result<Arc<axiom_animation::model::ModelClip>> {
+        Err(Error(format!("{path} cannot be read here")))
+    }
+
     /// The game let go of objects for good.
     fn forget(&self, nodes: &BTreeSet<u32>);
 }

@@ -134,6 +134,7 @@ pub(crate) struct Host {
     pub supplier: Option<Arc<dyn crate::growth::Supplier>>,
     pub preparer: Option<crate::growth::Preparer>,
     pub growing: Vec<crate::growth::Growing>,
+    pub clips: crate::script_animation::ClipLoads,
     /// The first id for the objects of the next build.
     pub next_node: u32,
     /// Pools nothing more can be built for, once told about.
@@ -273,6 +274,7 @@ pub const REQUEST_KEYS: &[&str] = &[
     "emit_particles",
     "play_animation",
     "stop_animation",
+    "animation_speed",
     "play_video",
     "pause_video",
     "stop_video",
@@ -454,7 +456,7 @@ impl Host {
         }
     }
 
-    fn node(&self, index: usize) -> u32 {
+    pub fn node(&self, index: usize) -> u32 {
         self.stage.objects[index].node
     }
 
@@ -721,6 +723,7 @@ impl Host {
                 look.and_then(|look| look.camera)
                     .map(|camera| Dynamic::from(camera.fov)),
             ),
+            "animation_speed" => maybe(stage.animators.speed(node).map(Dynamic::from)),
             "front_fov" => maybe(
                 look.and_then(|look| look.camera?.front_fov)
                     .map(Dynamic::from),
@@ -1112,6 +1115,11 @@ impl Host {
                 let visible = want_flag(key, value)?;
                 self.stage.looks.entry(node).or_default().hidden = !visible;
             }
+            "animation_speed" => {
+                let speed = crate::script_animation::speed(key, value)?;
+                let set = self.stage.animators.set_speed(node, speed);
+                set.or_else(|error| fail(error.0))?;
+            }
             "in_front" => {
                 let front = want_flag(key, value)?;
                 self.stage.looks.entry(node).or_default().front = front;
@@ -1321,17 +1329,18 @@ impl Host {
         Ok(())
     }
 
-    fn animate(&mut self, node: u32, action: crate::animators::AnimationAction) {
+    /// Whether the Animator knows the clip.
+    pub fn animate(&mut self, node: u32, action: crate::animators::AnimationAction) -> bool {
         let request = crate::animators::AnimationRequest { node, action };
-        self.stage.animators.apply(&request);
+        let known = self.stage.animators.apply(&request);
         self.stage.refresh_animated();
+        known
     }
 
     /// `ctx.play_animation("Run", 0.2)`: over to a clip within some seconds.
     pub fn cross_fade(&mut self, index: usize, clip: &str, seconds: &Dynamic) -> Outcome<()> {
-        use crate::animators::{AnimationAction, MAX_ANIMATION_FADE};
-        let fade = number(seconds).filter(|fade| (0.0..=MAX_ANIMATION_FADE).contains(fade));
-        let fade = want("play_animation", "a time of 0..10 seconds", seconds, fade)?;
+        use crate::animators::AnimationAction;
+        let fade = crate::script_animation::seconds("play_animation", seconds)?;
         self.animate(
             self.node(index),
             AnimationAction::CrossFade(clip.to_owned(), fade),
@@ -1387,7 +1396,9 @@ impl Host {
             "stop_timeline" => media(MediaRequest::StopTimeline),
             "play_particles" => self.particle(node, ParticleAction::Play),
             "stop_particles" => self.particle(node, ParticleAction::Stop),
-            "stop_animation" => self.animate(node, AnimationAction::Stop),
+            "stop_animation" => {
+                self.animate(node, AnimationAction::Stop);
+            }
             _ => {
                 if self.sounds.len() >= MAX_SOUND_REQUESTS {
                     self.sounds.pop_front();

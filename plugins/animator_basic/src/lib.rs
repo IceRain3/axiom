@@ -8,6 +8,7 @@ use axiom_plugin_sdk::prelude::*;
 
 const PANEL: &str = "section";
 const ADD: &str = "— добавить клип —";
+const NONE: &str = "— нет —";
 
 #[derive(Default)]
 struct AnimatorSection;
@@ -138,14 +139,15 @@ fn section(context: &Value) -> Ui {
                 &action("play_on_start"),
             )],
         ),
-        Ui::hint(if playing {
-            "Идёт игра: аниматоры играют сами."
-        } else {
-            "Клипы двигают дочерние объекты по именам (Armature/Hips/…). ▶ показывает клип в окне \
+    ]);
+    rows.extend(layers(settings, &clips, &action));
+    rows.extend([Ui::hint(if playing {
+        "Идёт игра: аниматоры играют сами."
+    } else {
+        "Клипы двигают дочерние объекты по именам (Armature/Hips/…). ▶ показывает клип в окне \
              сцены; в игре играет клип «Старт». В скрипте: ctx.play_animation(\"Run\", 0.2) — \
              перейти к клипу за 0.2 с; ctx.stop_animation = true."
-        }),
-    ]);
+    })]);
     Ui::component(
         &format!("animator/{id}"),
         "Animator",
@@ -153,6 +155,145 @@ fn section(context: &Value) -> Ui {
         [MenuItem::new("Удалить компонент", &action("remove"), false)],
         rows,
     )
+}
+
+/// The layers: a clip of their own on some of the bones.
+fn layers(settings: &Value, clips: &[&Value], action: &dyn Fn(&str) -> String) -> Vec<Ui> {
+    let mut rows = Vec::new();
+    let known = settings["layers"].as_array().into_iter().flatten();
+    for (index, layer) in known.enumerate() {
+        let action = |field: &str| format!("{}/{index}", action(field));
+        let bones: Vec<&str> = layer["bones"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        let names = clips.iter().map(|clip| clip_label(clip));
+        let start = layer["clip"].as_u64().map(|clip| clip as usize);
+        let start = start.and_then(|clip| names.clone().nth(clip));
+        rows.extend([
+            Ui::property(
+                "Слой",
+                [Ui::row([
+                    Ui::text_input(
+                        "",
+                        layer["name"].as_str().unwrap_or_default(),
+                        &action("layer_name"),
+                    ),
+                    Ui::button("×", &action("remove_layer")).with_hint("Убрать слой"),
+                ])],
+            ),
+            Ui::property(
+                "Кости",
+                [Ui::text_input("", bones.join(", "), &action("layer_bones"))],
+            ),
+            Ui::property(
+                "Вес",
+                [Ui::slider(
+                    "",
+                    layer["weight"].as_f64().unwrap_or(1.0),
+                    0.0,
+                    1.0,
+                    &action("layer_weight"),
+                )],
+            ),
+            Ui::property(
+                "Прибавлять",
+                [Ui::checkbox(
+                    "",
+                    layer["additive"].as_bool().unwrap_or(false),
+                    &action("layer_additive"),
+                )],
+            ),
+            Ui::property(
+                "Повтор",
+                [Ui::checkbox(
+                    "",
+                    layer["looping"].as_bool().unwrap_or(false),
+                    &action("layer_looping"),
+                )],
+            ),
+            Ui::property(
+                "Старт",
+                [Ui::select(
+                    "",
+                    start.unwrap_or_else(|| NONE.to_owned()),
+                    std::iter::once(NONE.to_owned()).chain(names),
+                    &action("layer_clip"),
+                )],
+            ),
+        ]);
+    }
+    rows.push(Ui::button("Добавить слой", &action("add_layer")).with_hint(
+        "Слой играет свой клип на части костей поверх основного: перезарядка руками на бегу",
+    ));
+    if rows.len() > 1 {
+        rows.push(Ui::hint(
+            "Кости — имена через запятую; слой двигает их и всё под ними, пусто — всё тело. «Прибавлять» — движение клипа добавляется к тому, что ниже. В скрипте: ctx.play_animation(\"Reload\", 0.1, #{ layer: \"Upper\" }).",
+        ));
+    }
+    rows
+}
+
+/// Edit the layer `index`; the clips are given by their labels.
+fn apply_layer(
+    settings: &mut Value,
+    field: &str,
+    index: Option<usize>,
+    value: &Value,
+    labels: &[String],
+) -> PluginResult<bool> {
+    if settings["layers"].is_null() {
+        settings["layers"] = json!([]);
+    }
+    let Some(layers) = settings["layers"].as_array_mut() else {
+        return Err(PluginError::invalid("layers must be a list"));
+    };
+    if field == "add_layer" {
+        let taken = |name: &str| layers.iter().any(|layer| layer["name"] == name);
+        let name = (1..)
+            .map(|at| format!("Layer {at}"))
+            .find(|name| !taken(name));
+        layers.push(json!({"name": name, "bones": [], "weight": 1.0, "additive": false, "looping": false, "clip": null}));
+        return Ok(true);
+    }
+    let index = index
+        .filter(|index| *index < layers.len())
+        .ok_or_else(|| PluginError::invalid("unknown layer"))?;
+    if field == "remove_layer" {
+        layers.remove(index);
+        return Ok(true);
+    }
+    let layer = &mut layers[index];
+    let text = || {
+        let text = value.as_str().map(str::trim);
+        text.ok_or_else(|| PluginError::invalid(format!("{field} expects a text")))
+    };
+    match field {
+        "layer_name" => layer["name"] = json!(text()?),
+        "layer_bones" => {
+            let names = text()?.split(',').map(str::trim);
+            layer["bones"] = names.filter(|name| !name.is_empty()).collect();
+        }
+        "layer_weight" => {
+            let weight = value.as_f64().filter(|weight| weight.is_finite());
+            let weight = weight.ok_or_else(|| PluginError::invalid("weight expects a number"))?;
+            layer["weight"] = json!(weight.clamp(0.0, 1.0));
+        }
+        "layer_additive" | "layer_looping" => {
+            let on = value
+                .as_bool()
+                .ok_or_else(|| PluginError::invalid(format!("{field} expects a boolean")))?;
+            layer[field.trim_start_matches("layer_")] = json!(on);
+        }
+        "layer_clip" => {
+            let name = text()?;
+            layer["clip"] = json!(labels.iter().position(|label| label == name));
+        }
+        other => return Err(PluginError::invalid(format!("unknown action {other}"))),
+    }
+    Ok(true)
 }
 
 /// Apply one edit to settings; returns false when nothing changes.
@@ -189,6 +330,16 @@ fn apply(
             let start = settings["clip"].as_u64().unwrap_or(0) as usize;
             let start = if start > index { start - 1 } else { start };
             settings["clip"] = json!(start.min(clips.len().saturating_sub(1)));
+            // Layers keep their clips; one whose clip goes has none.
+            for layer in settings["layers"].as_array_mut().into_iter().flatten() {
+                if let Some(clip) = layer["clip"].as_u64().map(|clip| clip as usize) {
+                    layer["clip"] = match clip.cmp(&index) {
+                        std::cmp::Ordering::Less => json!(clip),
+                        std::cmp::Ordering::Equal => Value::Null,
+                        std::cmp::Ordering::Greater => json!(clip - 1),
+                    };
+                }
+            }
             settings["clips"] = Value::Array(clips);
         }
         "add_clip" => {
@@ -280,7 +431,14 @@ impl Plugin for AnimatorSection {
                     else {
                         continue;
                     };
-                    if apply(&mut settings, field, index, &event.value)? {
+                    let changed = if field.contains("layer") {
+                        let clips = context["clips"].as_array().into_iter().flatten();
+                        let labels: Vec<String> = clips.map(clip_label).collect();
+                        apply_layer(&mut settings, field, index, &event.value, &labels)?
+                    } else {
+                        apply(&mut settings, field, index, &event.value)?
+                    };
+                    if changed {
                         call("set_animator", json!({"id": id, "settings": settings}))?;
                     }
                 }
@@ -380,6 +538,44 @@ mod tests {
         assert_eq!(settings["clip"], 1);
         assert!(apply(&mut settings, "start", Some(9), &Value::Null).is_err());
         assert!(apply(&mut settings, "speed", None, &json!("x")).is_err());
+
+        // Layers.
+        let labels = ["Run".to_owned(), "Idle".to_owned()];
+        let mut layer = |field: &str, at: Option<usize>, value: Value| {
+            apply_layer(&mut settings, field, at, &value, &labels)
+                .map(|_| settings["layers"].clone())
+        };
+        layer("add_layer", None, Value::Null).unwrap();
+        assert_eq!(
+            layer("add_layer", None, Value::Null).unwrap()[1]["name"],
+            "Layer 2"
+        );
+        layer("remove_layer", Some(0), Value::Null).unwrap();
+        for (field, value) in [
+            ("layer_name", json!(" Upper ")),
+            ("layer_bones", json!("Spine, , Head")),
+            ("layer_weight", json!(3)),
+            ("layer_additive", json!(true)),
+            ("layer_clip", json!("Idle")),
+        ] {
+            layer(field, Some(0), value).unwrap();
+        }
+        let made = layer("layer_looping", Some(0), json!(true)).unwrap();
+        assert_eq!(
+            made,
+            json!([{"name": "Upper", "bones": ["Spine", "Head"], "weight": 1.0,
+                "additive": true, "looping": true, "clip": 1}])
+        );
+        assert!(layer("layer_weight", Some(5), json!(1)).is_err());
+        assert!(layer("layer_weight", Some(0), json!("x")).is_err());
+        let mut shown = context();
+        shown["settings"]["layers"] = made;
+        let ui = text(&section(&shown));
+        for part in ["Upper", "Spine, Head", "layer_clip/4/0", "remove_layer/4/0"] {
+            assert!(ui.contains(part), "{part}");
+        }
+        assert!(apply(&mut settings, "remove_clip", Some(0), &Value::Null).unwrap());
+        assert_eq!(settings["layers"][0]["clip"], 0);
 
         let sent = Rc::new(RefCell::new(Vec::new()));
         let log = sent.clone();

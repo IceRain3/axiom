@@ -245,6 +245,10 @@ impl Supplier for Parts {
         Some(Arc::new(first))
     }
 
+    fn clip(&self, path: &str) -> Result<Arc<axiom_animation::model::ModelClip>> {
+        crate::load_clip(&self.root, path)
+    }
+
     fn forget(&self, nodes: &BTreeSet<u32>) {
         self.project().part_with(nodes);
         self.first().retain(|node, _| !nodes.contains(node));

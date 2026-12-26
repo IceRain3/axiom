@@ -94,6 +94,16 @@ fn read_bounded(path: &Path) -> Result<Vec<u8>> {
 }
 
 impl ModelClip {
+    /// Bytes its keys take in memory.
+    pub fn payload_bytes(&self) -> usize {
+        let keys: usize = self
+            .channels
+            .iter()
+            .map(|channel| channel.times.len())
+            .sum();
+        keys * (std::mem::size_of::<f32>() + std::mem::size_of::<[f32; 4]>())
+    }
+
     pub fn validate(&self) -> Result<()> {
         if self.version != MODEL_CLIP_VERSION {
             return Err(Error("unsupported animation clip version".into()));
@@ -360,6 +370,24 @@ impl Rig {
             depth += 1;
         }
         depth
+    }
+
+    /// The nodes under those of `names` (paths or bone names) and these
+    /// themselves; no names: all. Also the names that are not there.
+    pub fn mask<'a>(&self, names: &'a [String]) -> (Vec<bool>, Vec<&'a str>) {
+        let mut mask = vec![names.is_empty(); self.nodes.len()];
+        let mut unknown = Vec::new();
+        for name in names {
+            match self.find_loose(name) {
+                Some(node) => mask[node] = true,
+                None => unknown.push(name.as_str()),
+            }
+        }
+        // Parents come before their children.
+        for index in 1..self.nodes.len() {
+            mask[index] |= self.nodes[index].parent.is_some_and(|parent| mask[parent]);
+        }
+        (mask, unknown)
     }
 
     /// Path of a node from the root.
@@ -634,6 +662,8 @@ pub struct BoundClip {
     bindings: Vec<(usize, usize)>,
     missing: usize,
     retarget: Option<Retarget>,
+    /// By rig node.
+    drives: Vec<bool>,
 }
 
 impl BoundClip {
@@ -658,12 +688,32 @@ impl BoundClip {
         if retarget.is_some() {
             missing = 0;
         }
+        let mut drives = vec![false; rig.len()];
+        match &retarget {
+            Some(retarget) => {
+                for (out, pair) in drives.iter_mut().zip(&retarget.pairs) {
+                    *out = pair.is_some();
+                }
+                if let Some((hips, ..)) = retarget.hips {
+                    drives[hips] = true;
+                }
+            }
+            None => bindings.iter().for_each(|(node, _)| drives[*node] = true),
+        }
+        // The root's own transform is the scene's.
+        drives[0] = false;
         Self {
             clip,
             bindings,
             missing,
             retarget,
+            drives,
         }
+    }
+
+    /// Whether the clip moves each node of the rig.
+    pub fn drives(&self) -> &[bool] {
+        &self.drives
     }
 
     /// Whether the clip is retargeted from another humanoid skeleton.
@@ -674,6 +724,10 @@ impl BoundClip {
     /// Rig bones a retargeted clip drives.
     pub fn mapped(&self) -> usize {
         self.retarget.as_ref().map_or(0, |retarget| retarget.mapped)
+    }
+
+    pub fn clip(&self) -> &Arc<ModelClip> {
+        &self.clip
     }
 
     pub fn name(&self) -> &str {
@@ -781,6 +835,39 @@ impl Pose {
                 .slerp(other.rotation[index], amount)
                 .normalize();
             self.scale[index] = self.scale[index].lerp(other.scale[index], amount);
+        }
+        self.place(rig);
+    }
+
+    /// Mix another pose in on the nodes of `mask` only; the rest keeps its
+    /// place under its parents.
+    pub fn overlay(&mut self, rig: &Rig, other: &Self, mask: &[bool], amount: f32) {
+        for index in (0..rig.len()).filter(|index| mask[*index]) {
+            self.translation[index] =
+                self.translation[index].lerp(other.translation[index], amount);
+            self.rotation[index] = self.rotation[index]
+                .slerp(other.rotation[index], amount)
+                .normalize();
+            self.scale[index] = self.scale[index].lerp(other.scale[index], amount);
+        }
+        self.place(rig);
+    }
+
+    /// Add what `other` has more than `begin` on the nodes of `mask`.
+    pub fn add(&mut self, rig: &Rig, other: &Self, begin: &Self, mask: &[bool], amount: f32) {
+        for index in (0..rig.len()).filter(|index| mask[*index]) {
+            let moved = other.translation[index] - begin.translation[index];
+            self.translation[index] += moved * amount;
+            let turned = begin.rotation[index].inverse() * other.rotation[index];
+            let turned = Quat::IDENTITY.slerp(turned.normalize(), amount);
+            self.rotation[index] = (self.rotation[index] * turned).normalize();
+            let from = begin.scale[index];
+            let grown = Vec3::select(
+                from.abs().cmpgt(Vec3::splat(1e-6)),
+                other.scale[index] / from,
+                Vec3::ONE,
+            );
+            self.scale[index] *= Vec3::ONE.lerp(grown, amount);
         }
         self.place(rig);
     }

@@ -145,6 +145,15 @@ impl Project {
                 clips.insert(path.to_owned(), load_clip(root, path)?);
             }
         }
+        let bytes: usize = clips.values().map(|clip| clip.payload_bytes()).sum();
+        let most = axiom_game::animators::MAX_CLIP_BYTES;
+        if bytes > most {
+            return Err(Error(format!(
+                "the animation clips of the scene take {} MiB of at most {}; use shorter clips or fewer of them",
+                bytes.div_ceil(1 << 20),
+                most >> 20
+            )));
+        }
         Ok(clips)
     }
 }

@@ -1,0 +1,333 @@
+//! What scripts do with Animators besides `play_animation(clip, seconds)`:
+//! layers over the main clip, clips added while the game runs, speed.
+use crate::animators::{AnimationAction, AnimatorLayer, Play, MAX_ANIMATION_SPEED, MAX_CLIP_BYTES};
+use crate::jobs::Job;
+use crate::script_host::{lock, want, Cell, Host};
+use crate::script_math::{fail, number, Outcome};
+use axiom_animation::model::ModelClip;
+use rhai::{Array, Dynamic, Engine, ImmutableString, Map, INT};
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+/// Clips read while the game runs.
+#[derive(Default)]
+pub(crate) struct ClipLoads {
+    known: BTreeMap<String, Load>,
+    /// What to play once a clip is there, by Animator and layer.
+    plays: Vec<(u32, Play)>,
+}
+
+enum Load {
+    Loading(Job<Arc<ModelClip>>, BTreeSet<u32>),
+    Ready(Arc<ModelClip>),
+    Broken,
+}
+
+impl ClipLoads {
+    pub fn settle(&self) {
+        for load in self.known.values() {
+            if let Load::Loading(job, _) = load {
+                job.settle();
+            }
+        }
+    }
+
+    fn awaited(&self, node: u32) -> bool {
+        self.known
+            .values()
+            .any(|load| matches!(load, Load::Loading(_, nodes) if nodes.contains(&node)))
+    }
+}
+
+impl Host {
+    /// `ctx.add_animation("Weapons/Rifle/Reload.aanim")`: whether the
+    /// Animator has the clip now; else it is read in the background.
+    fn add_animation(&mut self, node: u32, path: &str) -> Outcome<bool> {
+        let mut path = path.trim().to_owned();
+        if !path.ends_with(".aanim") {
+            path.push_str(".aanim");
+        }
+        if !crate::animators::valid_clip_path(&path) {
+            return fail(format!(
+                "add_animation: {path} is not a file of the project"
+            ));
+        }
+        if !self.stage.animators.moves(node) {
+            return fail("add_animation: the object has no Animator");
+        }
+        if self.stage.animators.has_clip(node, &path) {
+            return Ok(true);
+        }
+        match self.clips.known.get_mut(&path) {
+            Some(Load::Ready(clip)) => {
+                let clip = clip.clone();
+                self.take_clip(node, &path, clip)?;
+                return Ok(true);
+            }
+            Some(Load::Loading(_, nodes)) => {
+                nodes.insert(node);
+                return Ok(false);
+            }
+            Some(Load::Broken) => return Ok(false),
+            None => {}
+        }
+        let Some(supplier) = self.supplier.clone() else {
+            return fail("add_animation: files cannot be read here");
+        };
+        let wanted = path.clone();
+        let job = Job::start(move || supplier.clip(&wanted));
+        let load = Load::Loading(job, BTreeSet::from([node]));
+        self.clips.known.insert(path, load);
+        Ok(false)
+    }
+
+    fn take_clip(&mut self, node: u32, path: &str, clip: Arc<ModelClip>) -> Outcome<()> {
+        let bytes = self.stage.animators.clip_bytes(&clip);
+        if bytes > MAX_CLIP_BYTES {
+            return fail(format!(
+                "{path} is not added: the clips of the game would take {} MiB of at most {}; use shorter clips or fewer of them",
+                bytes.div_ceil(1 << 20),
+                MAX_CLIP_BYTES >> 20
+            ));
+        }
+        let added = self.stage.animators.add_clip(node, path, clip);
+        added.or_else(|error| fail(error.0))
+    }
+
+    /// Between two ticks: give the Animators the clips that were read.
+    pub fn finish_clips(&mut self) {
+        let mut there = Vec::new();
+        for (path, load) in &mut self.clips.known {
+            let Load::Loading(job, nodes) = load else {
+                continue;
+            };
+            let Some(result) = job.take() else {
+                continue;
+            };
+            let nodes = std::mem::take(nodes);
+            *load = match result {
+                Ok(clip) => {
+                    there.push((path.clone(), nodes, clip.clone()));
+                    Load::Ready(clip)
+                }
+                Err(error) => {
+                    self.log.push(None, &format!("add_animation: {}", error.0));
+                    Load::Broken
+                }
+            };
+        }
+        if there.is_empty() {
+            return;
+        }
+        for (path, nodes, clip) in there {
+            for node in nodes {
+                // An Animator may have gone in the meantime.
+                if !self.stage.animators.moves(node) {
+                    continue;
+                }
+                if let Err(error) = self.take_clip(node, &path, clip.clone()) {
+                    self.log.push(None, &error.to_string());
+                }
+            }
+        }
+        for (node, play) in std::mem::take(&mut self.clips.plays) {
+            let action = AnimationAction::With(play.clone());
+            if !self.animate(node, action) && self.clips.awaited(node) {
+                self.clips.plays.push((node, play));
+            }
+        }
+    }
+
+    /// Whether the clip plays now. One that is being read plays when it is
+    /// there.
+    fn play_with(&mut self, node: u32, play: Play) -> bool {
+        self.clips
+            .plays
+            .retain(|(other, known)| *other != node || known.layer != play.layer);
+        if self.animate(node, AnimationAction::With(play.clone())) {
+            return true;
+        }
+        if self.clips.awaited(node) {
+            self.clips.plays.push((node, play));
+        }
+        false
+    }
+}
+
+const PLAY: &str = "play_animation";
+
+fn flag(key: &str, value: &Dynamic) -> Outcome<bool> {
+    want(key, "true or false", value, value.as_bool().ok())
+}
+
+fn text(key: &str, value: &Dynamic) -> Outcome<String> {
+    want(key, "a text", value, value.clone().into_string().ok())
+}
+
+pub(crate) fn seconds(key: &str, value: &Dynamic) -> Outcome<f32> {
+    let most = crate::animators::MAX_ANIMATION_FADE;
+    let found = number(value).filter(|time| (0.0..=most).contains(time));
+    want(key, "a time of 0..10 seconds", value, found)
+}
+
+fn play(clip: &str, fade: &Dynamic, options: &Map) -> Outcome<Play> {
+    let mut play = Play::new(clip.to_owned(), seconds(PLAY, fade)?);
+    for (key, value) in options {
+        match key.as_str() {
+            "layer" => play.layer = Some(text("layer", value)?),
+            "looping" => play.looping = Some(flag("looping", value)?),
+            "restart" => play.restart = flag("restart", value)?,
+            "hold" => play.hold = flag("hold", value)?,
+            "speed" => play.speed = speed("speed", value)?,
+            "time" => {
+                let time = number(value).filter(|time| *time >= 0.0);
+                play.time = Some(want("time", "seconds from the start", value, time)?);
+            }
+            other => return fail(format!(
+                "play_animation knows layer, speed, looping, time, restart and hold, not {other}"
+            )),
+        }
+    }
+    Ok(play)
+}
+
+pub(crate) fn speed(key: &str, value: &Dynamic) -> Outcome<f32> {
+    let found = number(value).filter(|speed| speed.abs() <= MAX_ANIMATION_SPEED);
+    want(key, "a speed of -10..10", value, found)
+}
+
+fn change(layer: &mut AnimatorLayer, settings: &Map) -> Outcome<()> {
+    for (key, value) in settings {
+        match key.as_str() {
+            "weight" => {
+                let weight = number(value).filter(|weight| (0.0..=1.0).contains(weight));
+                layer.weight = want("weight", "0..1", value, weight)?;
+            }
+            "additive" => layer.additive = flag("additive", value)?,
+            "looping" => layer.looping = flag("looping", value)?,
+            "bones" => {
+                let names = value.read_lock::<Array>();
+                let names = names.as_deref().map(Vec::as_slice).unwrap_or(&[]);
+                let one = std::slice::from_ref(value);
+                let names = if value.is::<ImmutableString>() {
+                    one
+                } else {
+                    names
+                };
+                let names = names.iter().map(|name| text("bones", name));
+                layer.bones = names.collect::<Outcome<_>>()?;
+            }
+            other => {
+                return fail(format!(
+                    "a layer has bones, weight, additive and looping, not {other}"
+                ))
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn register<T: crate::script_api::Target>(engine: &mut Engine, cell: &Cell) {
+    let shared = cell.clone();
+    engine.register_fn(
+        PLAY,
+        move |target: &mut T,
+              clip: ImmutableString,
+              fade: Dynamic,
+              options: Map|
+              -> Outcome<bool> {
+            let play = play(&clip, &fade, &options)?;
+            let mut host = lock(&shared);
+            let node = host.at(target.node()).map(|at| host.node(at))?;
+            if let Some(layer) = &play.layer {
+                if host.stage.animators.layer_status(node, layer).is_none() {
+                    return fail(format!(
+                        "the Animator has no layer {layer}; make it with set_animation_layer"
+                    ));
+                }
+            }
+            Ok(host.play_with(node, play))
+        },
+    );
+    for timed in [false, true] {
+        let stop = |cell: &Cell, target: INT, layer: &str, fade: f32| -> Outcome<()> {
+            let mut host = lock(cell);
+            let node = host.at(target).map(|at| host.node(at))?;
+            host.clips
+                .plays
+                .retain(|(other, play)| *other != node || play.layer.as_deref() != Some(layer));
+            host.animate(node, AnimationAction::StopLayer(layer.to_owned(), fade));
+            Ok(())
+        };
+        let shared = cell.clone();
+        if timed {
+            engine.register_fn(
+                "stop_animation",
+                move |target: &mut T, layer: ImmutableString, fade: Dynamic| -> Outcome<()> {
+                    let fade = seconds("stop_animation", &fade)?;
+                    stop(&shared, target.node(), &layer, fade)
+                },
+            );
+        } else {
+            engine.register_fn(
+                "stop_animation",
+                move |target: &mut T, layer: ImmutableString| -> Outcome<()> {
+                    stop(&shared, target.node(), &layer, 0.0)
+                },
+            );
+        }
+    }
+    let shared = cell.clone();
+    engine.register_fn(
+        "set_animation_layer",
+        move |target: &mut T, name: ImmutableString, settings: Map| -> Outcome<()> {
+            let mut host = lock(&shared);
+            let node = host.at(target.node()).map(|at| host.node(at))?;
+            let mut wrong = None;
+            let made = host.stage.animators.set_layer(node, &name, |layer| {
+                change(layer, &settings).map_err(|error| {
+                    let text = error.to_string();
+                    wrong = Some(error);
+                    axiom_core::Error(text)
+                })
+            });
+            if let Some(error) = wrong {
+                return Err(error);
+            }
+            made.or_else(|error| fail(format!("set_animation_layer: {}", error.0)))?;
+            host.stage.refresh_animated();
+            Ok(())
+        },
+    );
+    let shared = cell.clone();
+    engine.register_fn(
+        "animation_layer",
+        move |target: &mut T, name: ImmutableString| -> Outcome<Dynamic> {
+            let host = lock(&shared);
+            let node = host.at(target.node()).map(|at| host.node(at))?;
+            let Some(layer) = host.stage.animators.layer_status(node, &name) else {
+                return Ok(Dynamic::UNIT);
+            };
+            let clip = layer.clip.map_or(Dynamic::UNIT, Dynamic::from);
+            let entries = [
+                ("clip", clip),
+                ("time", Dynamic::from(layer.time)),
+                ("duration", Dynamic::from(layer.duration)),
+                ("playing", Dynamic::from(layer.playing)),
+                ("weight", Dynamic::from(layer.weight)),
+                ("share", Dynamic::from(layer.share)),
+            ];
+            let entries = entries.into_iter().map(|(key, value)| (key.into(), value));
+            Ok(Dynamic::from(entries.collect::<Map>()))
+        },
+    );
+    let shared = cell.clone();
+    engine.register_fn(
+        "add_animation",
+        move |target: &mut T, path: ImmutableString| -> Outcome<bool> {
+            let mut host = lock(&shared);
+            let node = host.at(target.node()).map(|at| host.node(at))?;
+            host.add_animation(node, &path)
+        },
+    );
+}

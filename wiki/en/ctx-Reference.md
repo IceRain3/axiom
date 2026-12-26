@@ -71,6 +71,12 @@ A request can be a function, `other.play_sound()`, or a property, `ctx.play_soun
 | `play_one_shot()`, `play_one_shot(volume)` | the same sound once more, over the one playing |
 | `ctx.play_particles`, `ctx.stop_particles`, `ctx.emit_particles` | particles; the last takes how many, up to 2000 |
 | `ctx.play_animation`, `ctx.stop_animation` | an Animator's clip: `play_animation("Run")`; smoothly, within 0.2 seconds: `play_animation("Run", 0.2)` |
+| `play_animation("Reload", 0.1, #{ layer: "Upper" })` | a clip with settings: `layer`, `speed`, `looping`, `time`, `restart`, `hold`. `true` when the clip plays; `false` when there is none or it is still being read. More: [[Animation in Scripts|Animation-in-Scripts]] |
+| `stop_animation("Upper")`, `stop_animation("Upper", 0.2)` | stop a layer, smoothly within 0.2 seconds |
+| `set_animation_layer("Upper", #{ bones: ["Spine"] })` | make a layer or change it: `bones`, `weight`, `additive`, `looping` |
+| `animation_layer("Upper")` | what a layer plays: `clip`, `time`, `duration`, `playing`, `weight`, `share`; `()` for no such layer |
+| `add_animation("Weapons/Reload.aanim")` | give the Animator a clip from a file. It is read in the background; `true` when the clip is there |
+| `ctx.animation_speed` | speed of the Animator with all its layers, −10…10; read and written |
 | `ctx.play_video`, `ctx.pause_video`, `ctx.stop_video` | the Video Player. A video on a camera plane shows from the start until `stop_video`; on pause and at the end its last frame stays; with its object switched off it is gone |
 | `ctx.play_timeline`, `ctx.pause_timeline`, `ctx.stop_timeline` | the timeline |
 

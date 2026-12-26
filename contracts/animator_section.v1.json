@@ -1,7 +1,7 @@
 {
   "role": "animator_section",
   "revision": 1,
-  "description": "Inspector section for the Animator of the selected object. ui_panel receives {panel: \"section\", context: <project_session.animator result or null>}: {id, settings: {clips, clip, play_on_start, looping, speed} or null, clips: [{path, name, duration, channels} or {path, error}], available: [.aanim paths], preview: clip index or null, playing, selection}. ui_event uses project_session.set_animator, remove_animator and preview_animator. Objects without an Animator render nothing.",
+  "description": "Inspector section for the Animator of the selected object. ui_panel receives {panel: \"section\", context: <project_session.animator result or null>}: {id, settings: {clips, clip, play_on_start, looping, speed, layers: [{name, bones, weight, additive, looping, clip}]} or null, clips: [{path, name, duration, channels} or {path, error}], available: [.aanim paths], preview: clip index or null, playing, selection}. ui_event uses project_session.set_animator, remove_animator and preview_animator. Objects without an Animator render nothing.",
   "commands": [
     {
       "name": "ui_panel",

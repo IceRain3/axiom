@@ -219,7 +219,6 @@ fn finish(
     );
     // The model's clips play on its root, like Unity's Animator.
     clips.sort();
-    clips.truncate(axiom_game::animators::MAX_ANIMATOR_CLIPS);
     if !clips.is_empty() {
         let settings = axiom_project::AnimatorSettings {
             clips: clips.into_iter().map(|(_, path)| path).collect(),

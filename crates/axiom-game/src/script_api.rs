@@ -485,6 +485,7 @@ fn object_methods<T: Target>(engine: &mut Engine, cell: &Cell) {
             host.cross_fade(at, &clip, &seconds)
         }
     );
+    crate::script_animation::register::<T>(engine, cell);
     let one_shot = |host: &mut Host, node: INT, volume: f32| {
         if host.one_shots.len() < 64 {
             host.one_shots.push_back(OneShot {
