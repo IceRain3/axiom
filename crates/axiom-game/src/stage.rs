@@ -411,6 +411,8 @@ pub(crate) struct Stage {
     pub time: f64,
     pub dt: f32,
     pub time_scale: f32,
+    /// Numbers for all shaders of the project.
+    pub game_values: [f32; 16],
     pub app: crate::app::App,
     /// Ticks since the start, paused ones too.
     pub frame: u64,
@@ -928,6 +930,7 @@ impl Stage {
         self.cursor = Cursor::default();
         self.time = 0.0;
         self.time_scale = 1.0;
+        self.game_values = [0.0; 16];
         self.frame = 0;
         self.posed.fill(None);
     }

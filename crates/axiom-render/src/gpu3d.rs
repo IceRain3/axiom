@@ -87,6 +87,7 @@ struct CameraUniform {
     environment_params: [f32; 4],
     lamp_grid: [u32; 4],
     lamp_layers: [f32; 4],
+    game_values: [f32; 16],
 }
 
 #[repr(C)]
@@ -870,6 +871,7 @@ pub struct Renderer3d {
     /// Instances that let something through: how far, mesh, instance.
     see_through: Vec<(f32, u32, Instance3d)>,
     time: f32,
+    game_values: [f32; 16],
     /// (mesh, first instance, end, mirrored)
     draws: Vec<(u32, u32, u32, bool)>,
     culling: bool,
@@ -1209,6 +1211,7 @@ impl Renderer3d {
             visible: Vec::new(),
             see_through: Vec::new(),
             time: 0.0,
+            game_values: [0.0; 16],
             draws: Vec::new(),
             culling: true,
             lighting: Lighting::default(),
@@ -1394,6 +1397,7 @@ impl Renderer3d {
         self.normal_mapping = true;
         self.culling = true;
         self.time = 0.0;
+        self.game_values = [0.0; 16];
         self.extension_specs.clear();
         self.extensions.clear();
         self.set_shadows(ShadowSettings::default())
@@ -1467,6 +1471,11 @@ impl Renderer3d {
     /// Built-in pipelines remain resident, so reset does not compile shaders.
     pub fn reset_custom_shader(&mut self) {
         self.custom_pipelines = None;
+    }
+
+    /// Numbers of the game, for all custom shaders (`game_value(0..15)`).
+    pub fn set_game_values(&mut self, values: [f32; 16]) {
+        self.game_values = values.map(|value| if value.is_finite() { value } else { 0.0 });
     }
 
     /// Seconds of the game, for custom shaders (`game_time()`).
@@ -2136,6 +2145,7 @@ impl Renderer3d {
             ],
             lamp_grid: cells.grid,
             lamp_layers: cells.layers,
+            game_values: self.game_values,
         };
         self.gpu
             .queue
@@ -2652,12 +2662,17 @@ mod tests {
             .unwrap();
         let shader = CustomShader::new(
             "fn custom_shade(in: VertexOut, hdr: bool) -> vec4<f32> {
-                return vec4<f32>(game_time(), in.values.y, material.values.z, in.values.x);
+                return vec4<f32>(game_time(), in.values.y, material.values.z, in.values.x)
+                    + vec4<f32>(game_value(5) - 1000.0, game_vector(3).w, game_value(4), 0.0);
             }",
         )
         .unwrap();
         pollster::block_on(renderer.set_surface_shader(mesh, &shader)).unwrap();
         renderer.set_time(0.5);
+        // Not cut off at 1, and what is no number is nothing.
+        let mut values = [0.0; 16];
+        (values[4], values[5]) = (f32::NAN, 1000.0);
+        renderer.set_game_values(values);
         let cube = [Instance3d {
             model: Mat4::IDENTITY.to_cols_array_2d(),
             color: [1.0; 4],
@@ -3296,7 +3311,7 @@ mod tests {
     #[test]
     fn light_uniform_matches_wgsl_layout() {
         assert_eq!(std::mem::size_of::<LightUniform>(), 64);
-        assert_eq!(std::mem::size_of::<CameraUniform>(), 992);
+        assert_eq!(std::mem::size_of::<CameraUniform>(), 1056);
         assert_eq!(std::mem::offset_of!(CameraUniform, environment), 928);
         assert_eq!(std::mem::offset_of!(CameraUniform, local_lights), 416);
     }

@@ -2761,6 +2761,12 @@ impl Game {
         (self.stage.time - behind).max(0.0)
     }
 
+    /// The numbers scripts give all shaders of the project
+    /// (`ctx.game_values`).
+    pub fn game_values(&self) -> [f32; 16] {
+        self.stage.game_values
+    }
+
     /// The current world matrix of an object in the game.
     pub fn node_world(&self, node: u32) -> Option<Mat4> {
         self.stage.shown().get(self.stage.live(node)?).copied()

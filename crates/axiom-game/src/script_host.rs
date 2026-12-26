@@ -288,6 +288,7 @@ pub const CTX_KEYS: &[&str] = &[
     "real_time",
     "frame",
     "time_scale",
+    "game_values",
     "input_x",
     "input_z",
     "input",
@@ -1711,6 +1712,7 @@ impl Host {
             "real_time" => Dynamic::from((stage.frame as f64 * crate::FIXED_DT) as FLOAT),
             "frame" => Dynamic::from(stage.frame as INT),
             "time_scale" => Dynamic::from(stage.time_scale),
+            "game_values" => array(&stage.game_values),
             "net" => self.net_state(),
             "memory_used" => Dynamic::from(self.memory.used() as INT),
             "memory_limit" => Dynamic::from(self.memory.limit() as INT),
@@ -1813,6 +1815,22 @@ impl Host {
         let node = self.scripts[script].node;
         match key {
             "enabled" => self.scripts[script].enabled = want_flag(key, value)?,
+            "game_values" => {
+                let list = value.read_lock::<Array>();
+                let list = list.as_deref().map(Vec::as_slice).unwrap_or(&[]);
+                let mut values = [0.0; 16];
+                if list.is_empty() || list.len() > values.len() {
+                    return fail(format!(
+                        "game_values must be a list of 1 to {} numbers, not {}",
+                        values.len(),
+                        list.len()
+                    ));
+                }
+                for (own, item) in values.iter_mut().zip(list) {
+                    *own = want_number(key, item)?;
+                }
+                self.stage.game_values = values;
+            }
             "time_scale" => {
                 self.stage.time_scale = want_number(key, value)?.clamp(0.0, 16.0);
             }

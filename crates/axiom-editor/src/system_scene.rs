@@ -1225,6 +1225,7 @@ impl Viewport {
         self.preview = None;
         self.save_files = None;
         self.renderer.set_time(0.0);
+        self.renderer.set_game_values([0.0; 16]);
         self.particles.set_hidden(Default::default());
         self.effects.set_hidden(Default::default());
         self.batches.clear();
@@ -1611,6 +1612,7 @@ impl Viewport {
             }
         }
         self.renderer.set_time(game.shown_time() as f32);
+        self.renderer.set_game_values(game.game_values());
         let hidden = game.hidden_nodes();
         self.particles.set_hidden(hidden.clone());
         self.effects.set_hidden(hidden);

@@ -19,6 +19,8 @@ struct Camera {
     // Cells across, down and in depth, and how many lamps there are.
     lamp_grid: vec4<u32>,
     lamp_layers: vec4<f32>,
+    // Numbers of the game for custom shaders (`ctx.game_values`).
+    game_values: array<vec4<f32>, 4>,
 }
 @group(0) @binding(0) var<uniform> camera: Camera;
 @group(0) @binding(1) var shadow_depth: texture_depth_2d_array;
@@ -56,6 +58,15 @@ struct VertexOut {
     @location(4) alpha: vec2<f32>,
     // The object's numbers (ctx.shader_values).
     @location(5) values: vec4<f32>,
+}
+
+// The numbers scripts gave all shaders: one of 16, or four in a row.
+fn game_value(at: u32) -> f32 {
+    return camera.game_values[min(at / 4u, 3u)][at % 4u];
+}
+
+fn game_vector(at: u32) -> vec4<f32> {
+    return camera.game_values[min(at, 3u)];
 }
 
 // Seconds of the game, for custom shaders.

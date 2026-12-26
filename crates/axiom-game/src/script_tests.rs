@@ -2318,3 +2318,31 @@ fn state_cost() {
         eprintln!("{tick:.3} ms a tick");
     }
 }
+
+/// Rain and fog of the whole game: one script sets a number, another one the
+/// next, and all shaders read them.
+#[test]
+fn scripts_give_numbers_to_all_shaders() {
+    let rain = r#"fn update(ctx) {
+        ctx.game_values[0] = ctx.frame * 1.5;
+        if ctx.frame == 3 {
+            ctx.state.why = "";
+            let long = []; long.pad(17, 0);
+            for wrong in [[], long, ["a"], 5] {
+                try { ctx.game_values = wrong; } catch (error) { ctx.state.why += error + "; "; }
+            }
+        }
+    }"#;
+    let fog = "fn start(ctx) { ctx.game_values[15] = 7000; }";
+    let places = [(1, "Rain", None, [0.0; 3]), (2, "Fog", None, [0.0; 3])];
+    let scripts = [script(1, "Rain", rain), script(2, "Fog", fog)];
+    let mut game = game(&places, vec![], &scripts);
+    assert_eq!(game.game_values(), [0.0; 16]);
+    steps(&mut game, 3);
+    let values = game.game_values();
+    assert_eq!((values[0], values[1], values[15]), (4.5, 0.0, 7000.0));
+    let why = text(&game, 1, "why");
+    assert_eq!(why.matches("1 to 16 numbers").count(), 3, "{why}");
+    game.reset().unwrap();
+    assert_eq!(game.game_values(), [0.0; 16]);
+}

@@ -46,6 +46,8 @@ fn custom_shade(in: VertexOut, hdr: bool) -> vec4<f32> {
 | `game_time()` | the seconds of the game, as `ctx.time`: they stand still in a pause; in the editor before Play it is 0 |
 | `in.values` | four numbers of the object from a script |
 | `material.values` | four numbers of the material, the fields **Number 1…4** |
+| `game_value(0)` … `game_value(15)` | numbers of the game, the same for all shaders |
+| `game_vector(0)` … `game_vector(3)` | the same numbers by four: handy for a colour |
 | `surface_alpha(in)` | the opacity from the picture and the colour of the material |
 | `camera.eye.xyz` | where the camera is |
 
@@ -61,6 +63,31 @@ fn update(ctx) {
 ```
 
 The editor tells of a mistake in a shader when the material is assigned; the file takes up to 64 KiB.
+
+## Numbers of the game
+
+Rain, fog, wind or the time of day concern all shaders. Set them once: any script writes to `ctx.game_values`, and any shader of your own reads it. There are 16 numbers, and nothing cuts them off, so a brightness may as well be 50.
+
+```rust
+fn update(ctx) {
+    ctx.game_values[0] = 0.5 + 0.5 * sin(ctx.time);   // rain
+    ctx.game_values[4] = 3.0;                         // colour of the fog: numbers 4, 5, 6
+    ctx.game_values[5] = 3.5;
+    ctx.game_values[6] = 5.0;
+}
+```
+
+```wgsl
+fn custom_shade(in: VertexOut, hdr: bool) -> vec4<f32> {
+    let lit = shade(in, hdr);
+    let rain = game_value(0);
+    let fog = game_vector(1).rgb;
+    let far = 1.0 - exp(-length(camera.eye.xyz - in.world) * 0.05);
+    return vec4<f32>(mix(lit.rgb * (1.0 - rain * 0.4), fog, far), lit.a);
+}
+```
+
+Different scripts may write different numbers without getting in each other's way. With a new scene and after a restart they are 0 again. In the editor before Play they are 0 too: mind that in the shader.
 
 ## Ahead of time
 

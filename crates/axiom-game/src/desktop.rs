@@ -1917,6 +1917,7 @@ impl DesktopGame {
         self.effects.follow_objects(|id| game.incarnation(id));
         self.effects.set_image_sizes(self.effect_textures.sizes());
         renderer.set_time(game.shown_time() as f32);
+        renderer.set_game_values(game.game_values());
         let hidden = game.hidden_nodes();
         self.particles.set_hidden(hidden.clone());
         self.effects.set_hidden(hidden);
