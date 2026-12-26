@@ -306,7 +306,7 @@ fn start(ctx) {
 }
 ```
 
-Particles and lines are drawn in the world, with the usual angle: make a muzzle flash a mesh inside the weapon. Cast the ray of a shot from the camera, not from the barrel. If the shadow of the hands is in the way, choose the shadows Off in the Mesh Renderer. The part inside a wall gets dark in its shadow: switch Receives off there too. The Scene view shows such objects where they really are.
+Particles and lines are drawn in the world, with the usual angle: make a muzzle flash a mesh inside the weapon. Cast the ray of a shot from the camera, not from the barrel. If the shadow of the hands is in the way, choose None for the shadows in the Mesh Renderer. The part inside a wall gets dark in its shadow: switch Receives off there too. The Scene view shows such objects where they really are.
 
 ## A loading screen
 
