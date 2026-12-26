@@ -10,6 +10,7 @@ use std::sync::{Mutex, PoisonError};
 /// Samples of a block, at least, and how many are read ahead: about a
 /// second and a half at 48 kHz.
 const BLOCK: usize = 8192;
+#[cfg_attr(not(feature = "output"), allow(dead_code))]
 const AHEAD: usize = 8;
 
 /// A block; the last one of a stream may be short or empty.
@@ -64,6 +65,7 @@ impl Reader {
 
 enum Source {
     /// From a thread, and back to it.
+    #[cfg_attr(not(feature = "output"), allow(dead_code))]
     Thread(Receiver<Block>, SyncSender<Vec<f32>>),
     /// Read in place, where nobody waits for the sound.
     Here(Box<Reader>),
@@ -84,7 +86,8 @@ pub(crate) struct Feed {
 }
 
 impl Feed {
-    /// Read by a thread of its own.
+    /// Read by a thread of its own: for a device.
+    #[cfg_attr(not(feature = "output"), allow(dead_code))]
     pub fn thread(path: &Path, looping: bool) -> Result<Self> {
         let (sender, blocks) = sync_channel(AHEAD);
         let (back, used) = sync_channel::<Vec<f32>>(AHEAD + 2);
