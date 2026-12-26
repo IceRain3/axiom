@@ -381,11 +381,10 @@ impl Body3d {
         }
         if let Some(angular) = self.angular {
             if self.inverse_mass == 0.0
-                && (!matches!(self.shape, ColliderShape::Box | ColliderShape::Capsule)
-                    || angular.velocity != [0.0; 3])
+                && (shapes::is_mesh(self.shape) || angular.velocity != [0.0; 3])
             {
                 return Err(Error(
-                    "static angular state requires a stationary box".into(),
+                    "a body that does not move cannot turn, and triangles have no turn".into(),
                 ));
             }
             angular.validate()?;

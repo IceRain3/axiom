@@ -2419,6 +2419,62 @@ fn deep_values_cost_the_same_in_a_long_list() {
     }
 }
 
+/// Every body may be held still and let go, whatever it does when it is free.
+#[test]
+fn bodies_of_every_shape_are_held_and_turn_again() {
+    let source = r#"fn update(ctx) {
+        if ctx.frame == 1 { ctx.angular_velocity = vec3(0, 90, 0); }
+        if ctx.frame == 5 { ctx.kinematic = true; ctx.state.held = `${ctx.rotation}`; }
+        if ctx.frame == 15 { ctx.state.still = `${ctx.rotation}` == ctx.state.held; ctx.kinematic = false; }
+        if ctx.frame == 16 { ctx.angular_velocity = vec3(0, 90, 0); }
+        if ctx.frame == 30 { ctx.state.turned = `${ctx.rotation}` != ctx.state.held; }
+    }"#;
+    for shape in [
+        ColliderShape::Box,
+        ColliderShape::Sphere,
+        ColliderShape::Capsule,
+    ] {
+        for at in 0..8 {
+            let [rotate, continuous, held] = [at & 1, at & 2, at & 4].map(|bit| bit != 0);
+            let mut spec = body(1, true);
+            spec.shape = shape;
+            spec.half_extents = match shape {
+                ColliderShape::Capsule => [0.3, 0.8, 0.3],
+                _ => [0.3; 3],
+            };
+            spec.physics.rotate = rotate;
+            spec.physics.continuous = continuous;
+            spec.physics.kinematic = held;
+            spec.physics.gravity_scale = 0.0;
+            let what = format!("{shape:?} rotate {rotate} continuous {continuous} held {held}");
+            let source = if rotate {
+                source.to_owned()
+            } else {
+                source
+                    .lines()
+                    .filter(|line| !line.contains("angular"))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            };
+            let source = if held {
+                source.replace("ctx.frame == 1 ", "false ")
+            } else {
+                source
+            };
+            let scripts = [script(1, "Body", &source)];
+            let places = [(1, "Body", None, [0.0; 3])];
+            let mut game = game(&places, vec![spec], &scripts);
+            for _ in 0..40 {
+                if let Err(error) = game.step(Input::default()) {
+                    panic!("{what}: {error}");
+                }
+            }
+            assert_eq!(text(&game, 1, "still"), "true", "{what}");
+            assert_eq!(text(&game, 1, "turned"), rotate.to_string(), "{what}");
+        }
+    }
+}
+
 /// A grenade held still keeps its sweep for when it is thrown.
 #[test]
 fn a_ball_with_continuous_collisions_may_be_kinematic() {
