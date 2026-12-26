@@ -5,7 +5,7 @@ Components from **Add Component › Rendering**. The values in the tables are th
 
 ## Camera
 
-“Sky” is the Skybox of this object or the default sky; “Color” is a plain background. The Scene and Game windows show the background of the main camera.
+“Sky” is the Skybox of this object or the default sky; “Color” is a plain background. The Scene and Game windows show the background of the main camera. In Front FOV is for the objects with In Front on.
 
 *Goes on an object without a mesh.*
 
@@ -14,6 +14,7 @@ Components from **Add Component › Rendering**. The values in the tables are th
 | Background | choice: Sky, Color | Sky |
 | Background color | colour | 0.19, 0.3, 0.47, 1 |
 | Field of view | number from 10 to 170 | 50 |
+| In Front FOV | number from 10 to 170 | 50 |
 | Main | checkbox | on |
 
 ## Canvas Renderer

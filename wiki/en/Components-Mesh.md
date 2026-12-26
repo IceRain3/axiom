@@ -19,7 +19,7 @@ Which mesh the object has: a built-in one (cube, sphere…) or a mesh of a proje
 
 The object has no mesh: add a Mesh Filter and choose one.
 
-Draws the mesh of the Mesh Filter. Switch it off and the mesh is not seen, but the object stays (collider, scripts, sound). Shadows: “None” casts none, “Shadow only” is unseen itself but casts a shadow. Receives: shadows of others are seen on it. The material is edited in the material section.
+Draws the mesh of the Mesh Filter. Switch it off and the mesh is not seen, but the object stays (collider, scripts, sound). Shadows: “None” casts none, “Shadow only” is unseen itself but casts a shadow. Receives: shadows of others are seen on it. The material is edited in the material section. In Front: the object and all under it are drawn before the rest and never go into walls: hands and weapons in first person.
 
 *Goes on an object without a mesh.*
 
@@ -29,6 +29,7 @@ Draws the mesh of the Mesh Filter. Switch it off and the mesh is not seen, but t
 | Enabled | checkbox | on |
 | Shadows | choice: None, Casts, Shadow only | Casts |
 | Receives | checkbox | on |
+| In Front | checkbox | off |
 
 ## Skinned Mesh Renderer
 

@@ -302,11 +302,11 @@ Make the hands and the weapon children of the camera and turn In Front on for th
 fn start(ctx) {
     ctx.in_front = true;          // this object and all its children
     let view = ctx.find("Main Camera");
-    if view != () { view.front_fov = 55.0; }
+    if view != -1 { view.front_fov = 55.0; }
 }
 ```
 
-Particles and lines are drawn in the world, with the usual angle: make a muzzle flash a mesh inside the weapon. Cast the ray of a shot from the camera, not from the barrel. If the shadow of the hands is in the way, choose the shadows Off in the Mesh Renderer. The Scene view shows such objects where they really are.
+Particles and lines are drawn in the world, with the usual angle: make a muzzle flash a mesh inside the weapon. Cast the ray of a shot from the camera, not from the barrel. If the shadow of the hands is in the way, choose the shadows Off in the Mesh Renderer. The part inside a wall gets dark in its shadow: switch Receives off there too. The Scene view shows such objects where they really are.
 
 ## A loading screen
 
@@ -321,7 +321,7 @@ fn open_level(ctx, name) {
 
 fn update(ctx) {
     let spinner = ctx.find("Spinner");
-    if spinner != () { spinner.active = ctx.loading_scene != (); }
+    if spinner != -1 { spinner.active = ctx.loading_scene != (); }
 }
 ```
 
