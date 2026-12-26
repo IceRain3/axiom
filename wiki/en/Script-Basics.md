@@ -120,20 +120,20 @@ fn update(ctx) {
 
 Both boxes hold numbers, text, `true`/`false`, `vec3`, colours, lists and maps. `ctx.globals` survives going to another scene. To keep data after the game is closed, there is `ctx.save`: [[Recipes]].
 
-Going to one field, `ctx.state.hp` or `ctx.globals.score`, is cheap however many fields are beside it. `let s = ctx.state` and `enemy.state.hp` copy the whole state. A list or a map in the state is copied each time you go to it as well. When it is large, read it once and write it once:
+A look at one value is cheap at any depth, however much is beside it: `ctx.state.hp`, `ctx.state.slots[i].hp = 100`, `ctx.globals.teams[0].score += 1`. `push`, `pop`, `shift`, `remove`, `clear`, `truncate`, `len`, `is_empty` and `contains` work in place too:
 
 ```rust
 fn start(ctx) { ctx.state.path = []; }
 
 fn update(ctx) {
-    let path = ctx.state.path;      // one copy
-    for i in 0..10 { path.push(ctx.x + i); }
-    if path.len() > 100 { path.clear(); }
-    ctx.state.path = path;          // write it back
+    ctx.state.path.push(ctx.x);
+    if ctx.state.path.len() > 100 { ctx.state.path.shift(); }
 }
 ```
 
-The quick way works when the parameter of the function is called `ctx`.
+What is taken whole is copied: `let s = ctx.state`, `let path = ctx.state.path`, `for slot in ctx.state.slots`, other functions of lists (`ctx.state.path.sort()`), and with `enemy.state.hp` the whole state. A copy lives on its own: write it back to keep what changed in it.
+
+The fast way works when the parameter of the function is called `ctx`.
 
 ## Waiting
 

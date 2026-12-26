@@ -28,7 +28,7 @@ pub const MAX_OPERATIONS: u64 = 10_000_000;
 const MAX_NESTED_CALLS: usize = 8;
 /// Entries of `ctx.state`, `ctx.fields` and `ctx.globals`, and values in
 /// them all together.
-const MAX_STATE_ENTRIES: usize = 256;
+pub(crate) const MAX_STATE_ENTRIES: usize = 256;
 const MAX_STATE_VALUES: usize = 16 * 1024;
 
 /// A script component: the script on an object, its place among the
@@ -640,6 +640,9 @@ pub(crate) struct Instance {
     authored_fields: Map,
     pub fields: Map,
     pub state: Map,
+    /// How many values more surely fit into `state` and `fields`; 0 when it
+    /// is not known.
+    pub room: [usize; 2],
 }
 
 fn next_serial() -> u64 {
@@ -687,6 +690,7 @@ impl Instance {
         self.enabled = self.authored_enabled;
         self.fields = self.authored_fields.clone();
         self.state.clear();
+        self.room = [0; 2];
     }
 
     /// Whether the script has a function other code can call.
@@ -813,6 +817,7 @@ impl Behaviors {
                 authored_fields: fields.clone(),
                 fields,
                 state: Map::new(),
+                room: [0; 2],
             });
         }
         // Execution order, then hierarchy id and component order.
@@ -978,6 +983,7 @@ impl Behaviors {
     pub(crate) fn remember(&self, memory: ScriptMemory) {
         let mut host = lock(&self.cell);
         host.globals = memory.globals;
+        host.globals_room = 0;
         host.saves = memory.saves;
         host.net.go_on(memory.net);
     }
@@ -1726,13 +1732,18 @@ fn fits(ok: bool) -> std::result::Result<(), Unfit> {
     }
 }
 
+fn named(name: &str) -> std::result::Result<(), Unfit> {
+    // Bytes first: they are never fewer than the letters.
+    if name.len() > MAX_STATE_NAME && name.chars().count() > MAX_STATE_NAME {
+        return Err(Unfit::Name(name.to_string()));
+    }
+    Ok(())
+}
+
 /// Every entry of a map: its name and its value.
 fn bounded_map(map: &Map, depth: usize, budget: &mut usize) -> std::result::Result<(), Unfit> {
     for (name, item) in map {
-        // Bytes first: they are never fewer than the letters.
-        if name.len() > MAX_STATE_NAME && name.chars().count() > MAX_STATE_NAME {
-            return Err(Unfit::Name(name.to_string()));
-        }
+        named(name)?;
         bounded(item, depth, budget)?;
     }
     Ok(())
@@ -1802,32 +1813,28 @@ pub(crate) fn state_map(key: &str, value: Dynamic) -> Outcome<Map> {
     Ok(map)
 }
 
-/// Write one field of such a map; it stays as it was when the value may not
-/// be kept.
-pub(crate) fn fits_field(key: &str, map: &mut Map, name: &str, value: Dynamic) -> Outcome<()> {
-    let single = |value: &Dynamic| !(value.is::<Array>() || value.is::<Map>());
-    if let Some(kept) = map.get_mut(name) {
-        // One value for another: there are no more of them than before.
-        if single(kept) && single(&value) && bounded(&value, 0, &mut 1).is_ok() {
-            *kept = value;
-            return Ok(());
-        }
-    }
-    let before = map.insert(name.into(), value);
-    let checked = check_map(key, map);
-    if checked.is_err() {
-        match before {
-            Some(before) => map.insert(name.into(), before),
-            None => map.remove(name),
-        };
-    }
-    checked
+/// How many values one more of them is, `depth` maps and lists deep.
+pub(crate) fn weigh(key: &str, value: &Dynamic, depth: usize) -> Outcome<usize> {
+    let mut budget = MAX_STATE_VALUES;
+    told(key, bounded(value, depth, &mut budget))?;
+    Ok(MAX_STATE_VALUES - budget)
 }
 
-fn check_map(key: &str, map: &Map) -> Outcome<()> {
+/// Whether such a map may have an entry of this name.
+pub(crate) fn check_name(key: &str, name: &str) -> Outcome<()> {
+    told(key, named(name))
+}
+
+/// Check a whole map; how many more values it has room for.
+pub(crate) fn check_map(key: &str, map: &Map) -> Outcome<usize> {
     let mut budget = MAX_STATE_VALUES;
     let checked =
         fits(map.len() <= MAX_STATE_ENTRIES).and_then(|()| bounded_map(map, 0, &mut budget));
+    told(key, checked)?;
+    Ok(budget)
+}
+
+fn told(key: &str, checked: std::result::Result<(), Unfit>) -> Outcome<()> {
     match checked {
         Ok(()) => Ok(()),
         Err(Unfit::Name(name)) => {

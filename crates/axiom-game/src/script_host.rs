@@ -89,6 +89,8 @@ pub(crate) struct Host {
     pub stage: Stage,
     pub scripts: Vec<Instance>,
     pub globals: Map,
+    /// See [`Instance::room`].
+    pub globals_room: usize,
     pub messages: Vec<Message>,
     /// Objects to destroy at the end of the phase, and later.
     pub destroying: Vec<u32>,
@@ -1852,6 +1854,10 @@ impl Host {
         value: Dynamic,
     ) -> Outcome<Option<Dynamic>> {
         let map = |value| crate::behaviors::state_map(key, value);
+        match key {
+            "globals" => self.globals_room = 0,
+            _ => self.scripts[script].room = [0; 2],
+        }
         match key {
             "state" => self.scripts[script].state = map(value)?,
             "fields" => self.scripts[script].fields = map(value)?,

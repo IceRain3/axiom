@@ -689,13 +689,7 @@ fn script_references(engine: &mut Engine, cell: &Cell) {
         } else {
             "state"
         };
-        let instance = &mut host.scripts[script];
-        let map = if part == "fields" {
-            &mut instance.fields
-        } else {
-            &mut instance.state
-        };
-        crate::behaviors::fits_field(part, map, key, value)
+        host.set_field(script, part, key, value)
     }
     for key in ["fields", "state", "enabled", "slot", "id", "script"] {
         let shared = cell.clone();

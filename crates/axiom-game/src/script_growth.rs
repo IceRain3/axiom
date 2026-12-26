@@ -881,6 +881,7 @@ impl Host {
                 let fields = Dynamic::from(map);
                 let given = crate::behaviors::state_map("fields", fields)?;
                 self.scripts[script].fields.extend(given);
+                self.scripts[script].room = [0; 2];
             }
             return Ok(calls);
         }
@@ -896,6 +897,7 @@ impl Host {
             for (key, value) in map {
                 self.scripts[script].fields.insert(key, value);
             }
+            self.scripts[script].room = [0; 2];
             return Ok(Vec::new());
         }
         if self.component_settings(index, name)?.is_unit() {

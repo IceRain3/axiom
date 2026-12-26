@@ -2264,6 +2264,203 @@ fn fields_of_the_state_are_reached_without_copies() {
     );
 }
 
+/// Whatever is done to a value deep in the state gives what it gives for a
+/// copy in a variable.
+#[test]
+fn values_deep_in_the_state_are_reached_where_they_are() {
+    let lines = [
+        "SELF.slots[1].hp",
+        "SELF.slots[-1].hp",
+        "SELF.slots[1][\"hp\"]",
+        "SELF.slots[SELF.at].hp + SELF[\"slots\"][SELF.slots[0].hp - 9].hp",
+        "SELF.slots[0].hp = 100; SELF.slots[0].hp -= 1; SELF.slots[0]",
+        "SELF.slots[1].fresh = [1, 2]; SELF.slots[1].fresh[0] += 5; SELF.slots[1].fresh",
+        "SELF.slots[2] = #{ hp: 7 }; SELF.slots",
+        "SELF.slots[0].bag.push(3); SELF.slots[0].bag.push([4]); SELF.slots[0].bag[1].push(5); SELF.slots[0].bag",
+        "[SELF.slots[0].bag.pop(), SELF.slots[0].bag.shift(), SELF.slots[0].bag.pop(), SELF.slots[0].bag]",
+        "[SELF.slots.len(), SELF.slots.len, SELF.slots[0].len(), SELF.slots[0].bag.is_empty(), SELF.slots[0].name.len()]",
+        "[SELF.slots[0].contains(\"hp\"), SELF.slots[0].contains(\"no\"), SELF.slots[0].bag.contains(1), SELF.slots[0].bag.contains(9)]",
+        "[SELF.slots.remove(1), SELF.slots.remove(50), SELF.slots[0].remove(\"hp\"), SELF.slots[0].remove(\"hp\"), SELF.slots.len()]",
+        "SELF.slots[0].clear(); SELF.slots.truncate(2); SELF.slots",
+        "SELF.slots[0].bag.insert(0, 8); SELF.slots[0].bag.reverse(); SELF.slots[0].bag",
+        "SELF.slots[0].at.x = 5; SELF.slots[0].at.x += 1; [SELF.slots[0].at.x, SELF.slots[0].at.y]",
+        "SELF.slots[0].name += \"!\"; [SELF.slots[0].name, SELF.slots[0].name[0]]",
+        "[SELF.slots[0].nothing, SELF.nothing?.more, SELF.slots[0].nothing ?? 3, SELF.slots[0]?.hp]",
+        "let sum = 0; for slot in SELF.slots { sum += slot.hp; } sum",
+        "let one = SELF.slots[0]; one.hp = 55; SELF.slots[0].hp",
+        "SELF.slots[9].hp",
+        "SELF.slots[9] = 1",
+        "SELF.slots[-4]",
+        "SELF.nothing.more",
+        "SELF.nothing.more = 1",
+        "SELF.slots.no_such",
+        "SELF.slots[\"x\"]",
+        "SELF.slots[0][1]",
+        "SELF.slots[0][1] = 2",
+        "SELF.slots[0].push(1)",
+        "SELF.slots.pop(); SELF.slots.pop(); SELF.slots.pop(); [SELF.slots.pop(), SELF.slots]",
+    ];
+    for map in ["state", "globals", "fields"] {
+        for line in lines {
+            let fill = "#{ at: 1, slots: [
+                #{ hp: 10, name: \"a\", at: vec3(1, 2, 3), bag: [1, 2] }, #{ hp: 20 }, #{ hp: 30 }] }";
+            let source = format!(
+                "fn told(ctx) {{ ctx.{map} = {fill}; try {{ return `${{here(ctx)}}`; }} catch {{ return \"error\"; }} }}
+                fn here(ctx) {{ {} }}
+                fn copy() {{ let it = {fill}; {} }}
+                fn update(ctx) {{
+                    let wanted = \"error\";
+                    try {{ wanted = `${{copy()}}`; }} catch {{}}
+                    let found = told(ctx);
+                    if found != wanted {{ throw `${{found}} for ${{wanted}}`; }}
+                }}",
+                line.replace("SELF", &format!("ctx.{map}")),
+                line.replace("SELF", "it"),
+            );
+            let scripts = [script(1, "A", &source)];
+            let mut game = game(&[(1, "A", None, [0.0; 3])], vec![], &scripts);
+            if let Err(error) = game.step(Input::default()) {
+                panic!("{map}: {line}: {error}");
+            }
+        }
+    }
+}
+
+/// What does not fit is refused at any depth and leaves all as it was.
+#[test]
+fn deep_values_have_the_limits_of_the_state() {
+    let long = "n".repeat(70);
+    let source = r#"
+        fn start(ctx) { ctx.state.a = #{ list: [1], deep: [[[[[[[0]]]]]]] }; }
+        fn tries(ctx, at) {
+            switch at {
+                0 => ctx.state.a.list[0] = ctx,
+                1 => ctx.state.a.LONG = 1,
+                2 => ctx.state.a.list.push(#{ LONG: 1 }),
+                3 => ctx.state.a.deep[0][0][0][0][0][0][0] = [1],
+                4 => ctx.state.a.deep[0][0][0][0][0][0].push([1]),
+                5 => { let much = []; much.pad(16384, 1); ctx.state.a.list = much; }
+            }
+        }
+        fn update(ctx) {
+            let told = "";
+            for at in 0..6 {
+                try { tries(ctx, at); told += `${at} was taken `; } catch (error) {
+                    if !("" + error).contains("at most") { told += error; }
+                }
+            }
+            ctx.state.told = told;
+            ctx.state.kept = `${ctx.state.a}`;
+        }"#
+    .replace("LONG", &long);
+    let scripts = [script(1, "A", &source)];
+    let mut game = game(&[(1, "A", None, [0.0; 3])], vec![], &scripts);
+    steps(&mut game, 1);
+    assert_eq!(text(&game, 1, "told"), "");
+    let kept = text(&game, 1, "kept");
+    assert!(
+        kept.contains("\"list\": [1]") && kept.contains("[[[[[[[0]]]]]]]"),
+        "{kept}"
+    );
+    // A list pushed to until it is full, and emptied, takes as many again.
+    let source = "fn update(ctx) {
+        if ctx.frame == 1 { let list = []; list.pad(16300, 1); ctx.state.a = #{ list: list }; ctx.state.told = 0; }
+        for at in 0..2 {
+            let pushed = 0;
+            try { for i in 0..200 { ctx.state.a.list.push(i); pushed += 1; } } catch {}
+            ctx.state.told = pushed;
+            for i in 0..pushed { ctx.state.a.list.pop(); }
+        }
+    }";
+    let scripts = [script(1, "A", source)];
+    let mut game = self::game(&[(1, "A", None, [0.0; 3])], vec![], &scripts);
+    steps(&mut game, 2);
+    // The map, its list and the number told are values too.
+    assert_eq!(text(&game, 1, "told"), "81");
+}
+
+/// One value costs the same in a long list as in a short one.
+#[test]
+fn deep_values_cost_the_same_in_a_long_list() {
+    let cost = |map: &str, line: &str, slots: usize| {
+        let source = format!(
+            "fn update(ctx) {{
+                if ctx.frame == 1 {{
+                    let slots = [];
+                    for at in 0..{slots} {{ slots.push(#{{ hp: 1, a: 1, b: 2, c: 3, bag: [1] }}); }}
+                    ctx.{map} = #{{ slots: slots }};
+                }}
+                for at in 0..400 {{ {} }}
+            }}",
+            line.replace("SELF", &format!("ctx.{map}"))
+        );
+        let scripts = [script(1, "A", &source)];
+        let mut game = game(&[(1, "A", None, [0.0; 3])], vec![], &scripts);
+        steps(&mut game, 2);
+        let tick = |game: &mut Game| {
+            let started = std::time::Instant::now();
+            steps(game, 1);
+            started.elapsed().as_secs_f64()
+        };
+        (0..8).map(|_| tick(&mut game)).fold(f64::MAX, f64::min)
+    };
+    for map in ["state", "globals", "fields"] {
+        for line in [
+            "let x = SELF.slots[3].hp;",
+            "SELF.slots[3].hp = at;",
+            "SELF.slots[3].hp += 1;",
+            "let x = SELF.slots.len();",
+            "SELF.slots[3].bag.push(at); SELF.slots[3].bag.pop();",
+        ] {
+            let (short, long) = (cost(map, line, 10), cost(map, line, 800));
+            // Copied, the long one costs tens of times as much.
+            assert!(long < short * 4.0, "{map}: {line}: {short} s, {long} s");
+        }
+    }
+}
+
+/// A grenade held still keeps its sweep for when it is thrown.
+#[test]
+fn a_ball_with_continuous_collisions_may_be_kinematic() {
+    for held in [false, true] {
+        let source = r#"fn update(ctx) {
+            if ctx.frame == 5 { ctx.kinematic = true; ctx.state.at = ctx.y; }
+            if ctx.frame == 20 {
+                ctx.state.still = ctx.y == ctx.state.at;
+                ctx.kinematic = false;
+                ctx.velocity = vec3(90, 0, 0);
+            }
+            ctx.state.x = ctx.x;
+        }"#;
+        let mut ball = body(1, true);
+        ball.shape = ColliderShape::Sphere;
+        ball.half_extents = [0.1; 3];
+        ball.physics.continuous = true;
+        ball.physics.gravity_scale = 0.0;
+        // Also one that is kinematic from the start.
+        ball.physics.kinematic = held;
+        let mut wall = body(2, false);
+        wall.half_extents = [0.05, 5.0, 5.0];
+        let places = [
+            (1, "Ball", None, [0.0; 3]),
+            (2, "Wall", None, [7.0, 0.0, 0.0]),
+        ];
+        let mut game = game(&places, vec![ball, wall], &[script(1, "Ball", source)]);
+        let sweeps = |game: &Game| {
+            let index = game.stage.index[&1];
+            let body = game.stage.body(index).unwrap();
+            (body.ccd, body.inverse_mass > 0.0)
+        };
+        steps(&mut game, 10);
+        assert_eq!(sweeps(&game), (true, false));
+        steps(&mut game, 30);
+        assert_eq!(sweeps(&game), (true, true));
+        assert_eq!(text(&game, 1, "still"), "true");
+        let x: f32 = text(&game, 1, "x").parse().unwrap();
+        assert!(x < 7.0, "through the wall: {x}");
+    }
+}
+
 /// A state is as full as it may be, whichever way it is filled.
 #[test]
 fn a_state_filled_field_by_field_has_its_limits() {
@@ -2290,6 +2487,41 @@ fn a_state_filled_field_by_field_has_its_limits() {
     );
     let error = game.step(Input::default()).unwrap_err().0;
     assert!(error.contains("16384 values"), "{error}");
+}
+
+/// `cargo test --release -p axiom-game --all-features --lib deep_state_cost --
+/// --ignored --nocapture`: 500 looks at ten maps of thirty values in a list.
+#[test]
+#[ignore = "a measurement"]
+fn deep_state_cost() {
+    for line in [
+        "",
+        "let x = ctx.state.slots[at % 10].hp;",
+        "ctx.state.slots[at % 10].hp = 100;",
+        "ctx.state.slots[at % 10].hp += 1;",
+        "let x = ctx.state.round;",
+        "let x = all[at % 10].hp;",
+    ] {
+        let source = format!(
+            "fn start(ctx) {{
+                let slots = [];
+                for at in 0..10 {{
+                    let slot = #{{ hp: 100 }};
+                    for more in 0..29 {{ slot[\"value_\" + more] = more * 0.5; }}
+                    slots.push(slot);
+                }}
+                ctx.state.slots = slots; ctx.state.round = 1;
+            }}
+            fn update(ctx) {{ let all = ctx.state.slots; for at in 0..500 {{ {line} }} }}"
+        );
+        let scripts = [script(1, "A", &source)];
+        let mut game = game(&[(1, "A", None, [0.0; 3])], vec![], &scripts);
+        steps(&mut game, 1);
+        let started = std::time::Instant::now();
+        steps(&mut game, 200);
+        let tick = started.elapsed().as_secs_f64() * 1000.0 / 200.0;
+        eprintln!("{tick:.3} ms a tick: {line}");
+    }
 }
 
 /// `cargo test --release -p axiom-game --all-features --lib state_cost --
