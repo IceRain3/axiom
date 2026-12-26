@@ -374,7 +374,9 @@ impl Body3d {
         {
             return Err(Error("invalid body3d parameters".into()));
         }
-        if self.ccd && (self.shape != ColliderShape::Sphere || self.inverse_mass == 0.0) {
+        // A kinematic one keeps it for when it is free again.
+        let moves = self.inverse_mass > 0.0 || self.kinematic;
+        if self.ccd && (self.shape != ColliderShape::Sphere || !moves) {
             return Err(Error("CCD requires a dynamic sphere".into()));
         }
         if let Some(angular) = self.angular {

@@ -197,8 +197,11 @@ impl BodyPhysics {
             }
             body.locks = self.locks;
             body.angular_damping = self.angular_damping;
-            body.ccd = self.continuous && body.shape == ColliderShape::Sphere;
         }
+        // It rests while the body is kinematic.
+        body.ccd = self.continuous
+            && body.shape == ColliderShape::Sphere
+            && (body.inverse_mass > 0.0 || body.kinematic);
         body.gravity_scale = self.gravity_scale;
         body.damping = self.damping;
         body.friction = self.friction;
