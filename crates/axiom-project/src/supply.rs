@@ -23,6 +23,8 @@ pub(crate) struct Parts {
     first: Mutex<BTreeMap<u32, Project>>,
     /// Settings of the components that are switched off.
     asleep: Mutex<BTreeMap<u32, Vec<(Name, serde_json::Value)>>>,
+    /// The models of what was built last of each kind, for the next time.
+    held: Mutex<BTreeMap<String, Vec<Arc<axiom_assets::Asset>>>>,
 }
 
 impl Parts {
@@ -32,7 +34,27 @@ impl Parts {
             project: Mutex::new(project.clone()),
             first: Default::default(),
             asleep: Default::default(),
+            held: Default::default(),
         }
+    }
+
+    /// Keep the models of what is built by that name: more of it needs them.
+    /// Whether there was some before.
+    fn hold(&self, name: String, models: Vec<Arc<axiom_assets::Asset>>) -> bool {
+        let held = self.held.lock();
+        let mut held = held.unwrap_or_else(PoisonError::into_inner);
+        held.insert(name, models).is_some()
+    }
+
+    /// Keep the models the game starts with.
+    pub fn hold_first(&self) -> Result<()> {
+        let models = self.project().held_assets(&self.root)?;
+        for model in &models {
+            // The card gets the pixels from the files.
+            model.pictures().for_each(|picture| picture.release());
+        }
+        self.hold(String::new(), models);
+        Ok(())
     }
 
     fn project(&self) -> MutexGuard<'_, Project> {
@@ -114,8 +136,11 @@ impl Supplier for Parts {
             roots,
         });
         project.validated_scene()?;
+        let held = project.held_assets(&self.root)?;
+        // More of what was built before is as valid as that was.
+        let known = self.hold(wanted.pool(), held) && matches!(wanted, Wanted::Prefab(_));
         progress.set(0.4);
-        let game = project.configured(&self.root, |scene, rules, setup_scene| {
+        let game = project.configured_valid(&self.root, known, |scene, rules, setup_scene| {
             progress.set(0.7);
             Game::with_setup(scene, rules, |setup| setup_scene(setup))
         })?;

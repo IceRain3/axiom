@@ -104,6 +104,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Write};
 use std::path::{Component, Path};
+use std::sync::Arc;
 
 /// The biggest scene file: several times what a scene with the most objects
 /// and a few components on each takes.
@@ -483,6 +484,21 @@ impl Project {
     /// Resolve and decode every referenced manifest under a host-selected root.
     /// The returned map describes actual normal-texture availability.
     /// This performs synchronous file I/O and is not a frame-loop operation.
+    /// The models of the objects. Whoever has them spares all others from
+    /// reading them again.
+    pub(crate) fn held_assets(&self, root: &Path) -> Result<Vec<Arc<axiom_assets::Asset>>> {
+        let mut store = AssetStore::default();
+        self.visual
+            .materials
+            .keys()
+            .map(|path| {
+                store
+                    .load(root, Path::new(path))
+                    .and_then(|id| store.get(id))
+            })
+            .collect()
+    }
+
     pub fn validate_assets(&self, root: &Path) -> Result<BTreeMap<String, bool>> {
         self.validated_scene()?;
         self.load_script_sources(root)?;
@@ -550,8 +566,9 @@ impl Project {
         configure: impl for<'w> Fn(&mut GameSetup<'w>) -> Result<()>,
         plugins: impl FnOnce(&mut axiom_core::Engine) -> Result<()>,
     ) -> Result<GameRuntime> {
-        let supplier: std::sync::Arc<dyn axiom_game::growth::Supplier> =
-            std::sync::Arc::new(supply::Parts::new(root, self));
+        let parts = supply::Parts::new(root, self);
+        parts.hold_first()?;
+        let supplier: std::sync::Arc<dyn axiom_game::growth::Supplier> = Arc::new(parts);
         self.configured(root, |scene, rules, setup_scene| {
             GameRuntime::with_plugins(
                 scene,
@@ -584,14 +601,28 @@ impl Project {
         root: &Path,
         make: impl FnOnce(&Scene, &Rules, &dyn Fn(&mut GameSetup<'_>) -> Result<()>) -> Result<R>,
     ) -> Result<R> {
+        self.configured_valid(root, false, make)
+    }
+
+    /// [`Self::configured`]; `valid`: such objects were looked over before.
+    pub(crate) fn configured_valid<R>(
+        &self,
+        root: &Path,
+        valid: bool,
+        make: impl FnOnce(&Scene, &Rules, &dyn Fn(&mut GameSetup<'_>) -> Result<()>) -> Result<R>,
+    ) -> Result<R> {
         // A missing rules document means a regular scene with no built-in
         // objective, player or physics bodies, not an invalid game.
         let default_rules = Rules::native(Vec::new());
         let rules = self.rules.as_ref().unwrap_or(&default_rules);
-        self.validate_assets(root)?;
+        // Kept until the game is made: what needs a file again has it.
+        let clips = self.load_animation_clips(root)?;
+        let _held = self.held_assets(root)?;
+        if !valid {
+            self.validate_assets(root)?;
+        }
         let sources = self.load_script_sources(root)?;
         let modules = resources::load_modules(root, &sources)?;
-        let clips = self.load_animation_clips(root)?;
         make(&self.validated_scene()?, rules, &|setup| {
             if matches!(rules.version, 3 | 4) {
                 for path in self.visual.materials.keys() {

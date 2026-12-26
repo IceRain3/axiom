@@ -2,13 +2,13 @@
 //! (`.askin`) is deformed on the CPU from its bones' world matrices each
 //! time they change. Hosts draw each skinned object with its own GPU mesh.
 use axiom_animation::model::{Deformer, ModelSkin};
-use axiom_assets::cache::FileCache;
+use axiom_assets::cache::{FileCache, SharedFiles};
 use axiom_assets::Asset;
 use axiom_core::{Error, Result};
 use glam::Mat4;
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 /// Skin files kept parsed: copies of a model share them.
 pub type SkinFiles = FileCache<ModelSkin>;
@@ -40,7 +40,7 @@ impl SkinnedMesh {
         root: &Path,
         nodes: &[SkinNode<'_>],
         node: u32,
-        asset: &Asset,
+        asset: &Arc<Asset>,
         files: &mut SkinFiles,
     ) -> Result<Option<Self>> {
         let Some(path) = &asset.material.skin else {
@@ -49,7 +49,7 @@ impl SkinnedMesh {
         let skin = Self::file(root, path, files)?;
         let joints = resolve_joints(nodes, node, &skin.joints)
             .ok_or_else(|| Error(format!("{path}: the model's bones were not found")))?;
-        let deformer = Deformer::new(&skin, &asset.mesh.vertices)
+        let deformer = Deformer::shared(&skin, asset)
             .map_err(|error| Error(format!("{path}: {}", error.0)))?;
         Ok(Some(Self {
             node,
@@ -69,9 +69,13 @@ impl SkinnedMesh {
             path,
             || Ok(vec![file()?]),
             || {
-                ModelSkin::load(&file()?)
-                    .map(Arc::new)
-                    .map_err(|error| Error(format!("{path}: {}", error.0)))
+                static SHARED: LazyLock<SharedFiles<ModelSkin>> = LazyLock::new(Default::default);
+                let file = file()?;
+                SHARED.get(&file, || {
+                    let skin = ModelSkin::load(&file)
+                        .map_err(|error| Error(format!("{path}: {}", error.0)))?;
+                    Ok((skin, Vec::new()))
+                })
             },
         )
     }
@@ -145,6 +149,9 @@ impl SkinnedMesh {
         let Some(mesh) = self.look_up(world) else {
             return Ok(false);
         };
+        if self.bound != Some(handle) && renderer.bind_known_skin(handle, self.deformer.id())? {
+            self.bound = Some(handle);
+        }
         if self.bound != Some(handle) {
             let (vertices, influences) = self.deformer.bound();
             let influences: Vec<_> = influences.iter().map(|i| (i.joints, i.weights)).collect();
@@ -152,6 +159,7 @@ impl SkinnedMesh {
                 influences: &influences,
                 joints: self.deformer.joint_count(),
                 boxes: self.deformer.joint_boxes(),
+                id: self.deformer.id(),
             };
             renderer.bind_skin(handle, vertices, &binding)?;
             self.bound = Some(handle);
@@ -289,6 +297,7 @@ mod tests {
             node(3, Some(2), "B"),
             node(4, Some(3), "C"),
         ];
+        let asset = Arc::new(asset);
         let bind = || {
             let mut files = SkinFiles::default();
             SkinnedMesh::bind(&root, &nodes, 1, &asset, &mut files)
@@ -360,6 +369,15 @@ mod tests {
             .show(&mut renderer, handles[0], world(0.0, 0.0))
             .unwrap());
         assert_eq!(draw(&mut renderer, handles[0]).1, 1);
+        // Another of its kind takes the mesh the card has, and bends alone.
+        let mut other = bind();
+        assert_eq!(other.deformer.id(), by_card.deformer.id());
+        let base = renderer.upload_asset(&asset).unwrap();
+        let alike = renderer.create_dressed_mesh(base, base).unwrap();
+        assert!(other.show(&mut renderer, alike, world(-0.9, 0.0)).unwrap());
+        assert_eq!(draw(&mut renderer, alike).0, before);
+        assert_ne!(draw(&mut renderer, handles[0]).0, before);
+        assert_ne!(draw(&mut renderer, base).0, before);
         // Another renderer has nothing of it yet.
         by_card.reset();
         let handle = renderer.upload_asset(&asset).unwrap();

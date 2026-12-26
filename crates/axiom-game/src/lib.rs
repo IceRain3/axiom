@@ -732,7 +732,7 @@ impl GameSetup<'_> {
     pub fn set_animators(
         &mut self,
         components: &BTreeMap<u32, animators::AnimatorSettings>,
-        clips: &BTreeMap<String, axiom_animation::model::ModelClip>,
+        clips: &BTreeMap<String, std::sync::Arc<axiom_animation::model::ModelClip>>,
     ) -> Result<()> {
         if !self.animators.is_empty() {
             return Err(Error("Animators are already installed".into()));
@@ -4701,18 +4701,20 @@ mod tests {
             ],
         })
         .unwrap();
-        let clip = |name: &str, z: f32| ModelClip {
-            version: 1,
-            name: name.into(),
-            duration: 1.0,
-            channels: vec![Channel {
-                path: "Hips".into(),
-                property: Property::Translation,
-                interpolation: axiom_animation::Interpolation::Linear,
-                times: vec![0.0, 1.0],
-                values: vec![[0.0; 4], [0.0, 0.0, z, 0.0]],
-            }],
-            skeleton: Vec::new(),
+        let clip = |name: &str, z: f32| {
+            std::sync::Arc::new(ModelClip {
+                version: 1,
+                name: name.into(),
+                duration: 1.0,
+                channels: vec![Channel {
+                    path: "Hips".into(),
+                    property: Property::Translation,
+                    interpolation: axiom_animation::Interpolation::Linear,
+                    times: vec![0.0, 1.0],
+                    values: vec![[0.0; 4], [0.0, 0.0, z, 0.0]],
+                }],
+                skeleton: Vec::new(),
+            })
         };
         let clips = BTreeMap::from([
             ("a.aanim".to_owned(), clip("Idle", 0.0)),

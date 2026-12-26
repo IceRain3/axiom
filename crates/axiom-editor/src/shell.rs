@@ -1568,10 +1568,10 @@ impl ProjectSession {
         let Some(settings) = self.project.animators.components.get(&id) else {
             return Vec::new();
         };
-        let clips: std::collections::BTreeMap<String, axiom_animation::model::ModelClip> = settings
+        let clips: std::collections::BTreeMap<_, _> = settings
             .clips
             .iter()
-            .filter_map(|path| Some((path.clone(), (*self.clip(path).ok()?).clone())))
+            .filter_map(|path| Some((path.clone(), self.clip(path).ok()?)))
             .collect();
         let reports = self
             .project

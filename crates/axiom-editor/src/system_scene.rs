@@ -454,7 +454,7 @@ struct EditAnimation {
     root: u32,
     clip: usize,
     revision: u64,
-    clips: BTreeMap<String, axiom_animation::model::ModelClip>,
+    clips: BTreeMap<String, Arc<axiom_animation::model::ModelClip>>,
     animators: axiom_game::animators::SceneAnimators,
     clock: Instant,
 }
@@ -3657,7 +3657,7 @@ impl Viewport {
                         let clip = session
                             .clip(path)
                             .map_err(|error| Error(format!("{path}: {error}")))?;
-                        clips.insert(path.clone(), (*clip).clone());
+                        clips.insert(path.clone(), clip);
                     }
                 }
                 clips.retain(|path, _| settings.clips.contains(path));

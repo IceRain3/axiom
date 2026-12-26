@@ -331,7 +331,8 @@ impl Host {
         if free == 0 && self.supplier.is_some() {
             // The first of a kind alone: the script waits for it.
             let least = if *wanted == Wanted::Empty { 16 } else { 1 };
-            self.build_now(wanted, (all / 2).clamp(least, 64))?;
+            let more = if all < 32 { all } else { all / 2 };
+            self.build_now(wanted, more.clamp(least, 64))?;
         } else if free == 0 && all == 0 {
             return fail(format!(
                 "instantiate: {path} was not prepared when the game started; put it into an \

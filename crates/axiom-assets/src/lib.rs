@@ -361,7 +361,7 @@ impl Asset {
         MaterialSettings::from_manifest(&self.material).validate(self.normal_texture.is_some())
     }
 
-    fn pictures(&self) -> impl Iterator<Item = &Arc<Picture>> {
+    pub fn pictures(&self) -> impl Iterator<Item = &Arc<Picture>> {
         std::iter::once(&self.texture).chain(&self.normal_texture)
     }
 
@@ -547,33 +547,40 @@ impl AssetStore {
                 return Ok(Arc::new(primitive.asset()?));
             }
         }
-        let material: Manifest = serde_json::from_slice(&import::read(path, 16_384)?)
-            .map_err(|error| Error(error.to_string()))?;
-        if material.tint.iter().any(|v| !(0.0..=1.0).contains(v)) {
-            return Err(Error("invalid material tint".into()));
-        }
-        if let Some(pbr) = material.pbr {
-            pbr.validate()?;
-        }
-        let mesh_path = import::resolve(root, Path::new(&material.mesh))?;
-        let texture_path = import::resolve(root, Path::new(&material.texture))?;
-        let mesh = decode_mesh(&import::read(&mesh_path, MAX_MESH_BYTES as u64)?)?;
-        let texture = Picture::read(&texture_path)?;
-        let normal_texture = if let Some(normal) = &material.normal_map {
-            normal.validate()?;
-            let path = import::resolve(root, Path::new(&normal.texture))?;
-            Some(Picture::read(&path)?)
-        } else {
-            None
-        };
-        let asset = Asset {
-            mesh,
-            texture,
-            normal_texture,
-            material,
-        };
-        asset.validate()?;
-        Ok(Arc::new(asset))
+        static SHARED: std::sync::LazyLock<cache::SharedFiles<Asset>> =
+            std::sync::LazyLock::new(Default::default);
+        SHARED.get(path, || {
+            let material: Manifest = serde_json::from_slice(&import::read(path, 16_384)?)
+                .map_err(|error| Error(error.to_string()))?;
+            if material.tint.iter().any(|v| !(0.0..=1.0).contains(v)) {
+                return Err(Error("invalid material tint".into()));
+            }
+            if let Some(pbr) = material.pbr {
+                pbr.validate()?;
+            }
+            let mesh_path = import::resolve(root, Path::new(&material.mesh))?;
+            let texture_path = import::resolve(root, Path::new(&material.texture))?;
+            let mesh = decode_mesh(&import::read(&mesh_path, MAX_MESH_BYTES as u64)?)?;
+            let texture = Picture::read(&texture_path)?;
+            let mut files = vec![mesh_path, texture_path];
+            let normal_texture = if let Some(normal) = &material.normal_map {
+                normal.validate()?;
+                let path = import::resolve(root, Path::new(&normal.texture))?;
+                let picture = Picture::read(&path)?;
+                files.push(path);
+                Some(picture)
+            } else {
+                None
+            };
+            let asset = Asset {
+                mesh,
+                texture,
+                normal_texture,
+                material,
+            };
+            asset.validate()?;
+            Ok((asset, files))
+        })
     }
 
     pub fn get(&self, id: u32) -> Result<Arc<Asset>> {
@@ -729,7 +736,8 @@ mod tests {
             store.unload(fresh).unwrap();
         }
         let fresh = store.load(root, path).unwrap();
-        assert!(!Arc::ptr_eq(&held, &store.get(fresh).unwrap()));
+        // Whoever still has it spares the store from reading it again.
+        assert!(Arc::ptr_eq(&held, &store.get(fresh).unwrap()));
     }
 
     /// Memory is what ends, not the number of things in it.

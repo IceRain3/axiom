@@ -9,6 +9,7 @@ use axiom_scene::Document;
 use glam::Mat4;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 pub const MAX_ANIMATORS: usize = 512;
 pub const MAX_ANIMATOR_CLIPS: usize = 64;
@@ -139,7 +140,7 @@ struct Animator {
     rig: Rig,
     /// Node id of each rig node.
     nodes: Vec<u32>,
-    clips: Vec<BoundClip>,
+    clips: Vec<Arc<BoundClip>>,
     settings: AnimatorSettings,
     current: Option<usize>,
     clock: Clock,
@@ -169,11 +170,12 @@ impl Animator {
     fn evaluate(&mut self) {
         self.changed = true;
         let clip = self.current.and_then(|index| self.clips.get(index));
-        self.pose.evaluate(&self.rig, clip, self.clock.time);
+        self.pose
+            .evaluate(&self.rig, clip.map(|clip| &**clip), self.clock.time);
         if let Some(fade) = &self.fade {
             if let Some((clip, clock)) = &fade.from {
-                self.left
-                    .evaluate(&self.rig, self.clips.get(*clip), clock.time);
+                let clip = self.clips.get(*clip).map(|clip| &**clip);
+                self.left.evaluate(&self.rig, clip, clock.time);
             }
             let left = 1.0 - fade.elapsed / fade.seconds;
             self.pose.blend(&self.rig, &self.left, left);
@@ -244,10 +246,10 @@ impl Animator {
         AnimatorStatus {
             clip: clip.map(|clip| clip.name().to_owned()),
             time: self.clock.time,
-            duration: clip.map_or(0.0, BoundClip::duration),
+            duration: clip.map_or(0.0, |clip| clip.duration()),
             playing: self.clock.playing && clip.is_some(),
-            missing: clip.map_or(0, BoundClip::missing),
-            retargeted: clip.is_some_and(BoundClip::retargeted),
+            missing: clip.map_or(0, |clip| clip.missing()),
+            retargeted: clip.is_some_and(|clip| clip.retargeted()),
         }
     }
 }
@@ -268,7 +270,7 @@ impl SceneAnimators {
     pub fn new(
         document: &Document,
         components: &BTreeMap<u32, AnimatorSettings>,
-        clips: &BTreeMap<String, ModelClip>,
+        clips: &BTreeMap<String, Arc<ModelClip>>,
     ) -> Result<Self> {
         if components.len() > MAX_ANIMATORS {
             return Err(Error(format!(
@@ -320,16 +322,25 @@ impl SceneAnimators {
                 cursor += 1;
             }
             let rig = Rig::new(rig)?;
-            let bound = settings
-                .clips
-                .iter()
-                .map(|path| {
-                    let clip = clips
-                        .get(path)
-                        .ok_or_else(|| Error(format!("animation clip {path} is not loaded")))?;
-                    BoundClip::bind(clip.clone(), &rig)
-                })
-                .collect::<Result<Vec<_>>>()?;
+            // Copies of one object, like the instances of a prefab, have the
+            // same bones under the same names.
+            let same = result
+                .animators
+                .last()
+                .filter(|last| last.settings.clips == settings.clips && last.rig == rig);
+            let bound = match same {
+                Some(last) => last.clips.clone(),
+                None => settings
+                    .clips
+                    .iter()
+                    .map(|path| {
+                        let clip = clips
+                            .get(path)
+                            .ok_or_else(|| Error(format!("animation clip {path} is not loaded")))?;
+                        BoundClip::bind(clip.clone(), &rig).map(Arc::new)
+                    })
+                    .collect::<Result<Vec<_>>>()?,
+            };
             let pose = Pose::new(&rig);
             let left = pose.clone();
             let number = result.animators.len();
@@ -512,7 +523,7 @@ impl SceneAnimators {
             let duration = animator
                 .current
                 .and_then(|index| animator.clips.get(index))
-                .map_or(0.0, BoundClip::duration);
+                .map_or(0.0, |clip| clip.duration());
             animator.clock.time = if time.is_finite() {
                 time.clamp(0.0, duration)
             } else {
@@ -595,7 +606,7 @@ pub fn clip_reports(
     document: &Document,
     root: u32,
     settings: &AnimatorSettings,
-    clips: &BTreeMap<String, ModelClip>,
+    clips: &BTreeMap<String, Arc<ModelClip>>,
 ) -> Vec<ClipReport> {
     let loaded = AnimatorSettings {
         clips: settings
@@ -632,7 +643,7 @@ pub fn clip_reports(
 }
 
 /// Clip names of loaded clips, by file (for inspectors).
-pub fn clip_name(clips: &BTreeMap<String, ModelClip>, path: &str) -> Option<String> {
+pub fn clip_name(clips: &BTreeMap<String, Arc<ModelClip>>, path: &str) -> Option<String> {
     clips.get(path).map(|clip| clip.name.clone())
 }
 
@@ -665,22 +676,24 @@ mod tests {
         }
     }
 
-    fn clips() -> BTreeMap<String, ModelClip> {
-        let clip = |name: &str, angle: f32| ModelClip {
-            version: 1,
-            name: name.into(),
-            duration: 1.0,
-            channels: vec![Channel {
-                path: "Armature/Hips".into(),
-                property: Property::Rotation,
-                interpolation: Interpolation::Linear,
-                times: vec![0.0, 1.0],
-                values: vec![
-                    [0.0, 0.0, 0.0, 1.0],
-                    glam::Quat::from_rotation_z(angle).to_array(),
-                ],
-            }],
-            skeleton: Vec::new(),
+    fn clips() -> BTreeMap<String, Arc<ModelClip>> {
+        let clip = |name: &str, angle: f32| {
+            Arc::new(ModelClip {
+                version: 1,
+                name: name.into(),
+                duration: 1.0,
+                channels: vec![Channel {
+                    path: "Armature/Hips".into(),
+                    property: Property::Rotation,
+                    interpolation: Interpolation::Linear,
+                    times: vec![0.0, 1.0],
+                    values: vec![
+                        [0.0, 0.0, 0.0, 1.0],
+                        glam::Quat::from_rotation_z(angle).to_array(),
+                    ],
+                }],
+                skeleton: Vec::new(),
+            })
         };
         BTreeMap::from([
             ("Hero/anim-0.aanim".to_owned(), clip("Wave", 1.0)),

@@ -306,3 +306,89 @@ fn fighters_cost() {
         std::fs::remove_dir_all(&folder).unwrap();
     }
 }
+
+/// A crowd far larger than what was prepared is there within one tick, and
+/// what it is made of is read once.
+#[test]
+fn a_crowd_is_created_at_once() {
+    let folder = std::env::temp_dir().join(format!("axiom-many-{}", std::process::id()));
+    let root = folder.join("assets");
+    std::fs::create_dir_all(&root).unwrap();
+    files(&root);
+    let clip = project(&root, 1, "", true).export_objects(&[1]).unwrap();
+    Prefab { version: 1, clip }
+        .save(&root, "Prefabs/Bot.aprefab")
+        .unwrap();
+    let script = "fn update(ctx) { if ctx.frame == 2 {
+        for at in 0..40 { ctx.instantiate(\"Prefabs/Bot\", vec3(at * 2, 0, 0)); } } }";
+    let input = ProjectSettings::default().compile_input().unwrap();
+    let playable = project(&root, 0, script, true).for_play(&root).unwrap();
+    let mut runtime = playable.project.start_project_game(&root, &input).unwrap();
+    let read = |path: &str| {
+        let mut store = axiom_assets::AssetStore::default();
+        let id = store.load(&root, Path::new(path)).unwrap();
+        store.get(id).unwrap()
+    };
+    // The game has the model: nobody reads it again.
+    assert!(std::sync::Arc::ptr_eq(
+        &read("Body.json"),
+        &read("Body.json")
+    ));
+    let count = |runtime: &axiom_game::runtime::GameRuntime| {
+        runtime
+            .game()
+            .render_objects()
+            .filter(|it| it.asset == Some("Body.json"))
+            .count()
+    };
+    assert_eq!(count(&runtime), 0);
+    for _ in 0..3 {
+        runtime.advance(axiom_game::FIXED_DT).unwrap();
+    }
+    assert_eq!(count(&runtime), 40);
+    runtime.shutdown().unwrap();
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+/// Many fighters created in one tick, also in the very first one.
+#[test]
+#[ignore = "a measurement"]
+fn many_fighters_at_once() {
+    let folder = std::env::temp_dir().join(format!("axiom-crowd-{}", std::process::id()));
+    let root = folder.join("assets");
+    std::fs::create_dir_all(&root).unwrap();
+    files(&root);
+    let clip = project(&root, 1, "", true).export_objects(&[1]).unwrap();
+    Prefab { version: 1, clip }
+        .save(&root, "Prefabs/Bot.aprefab")
+        .unwrap();
+    let input = ProjectSettings::default().compile_input().unwrap();
+    for frame in [1, 60] {
+        for count in [1, 5, 10, 30] {
+            let script = format!(
+                "fn update(ctx) {{ if ctx.frame == {frame} {{
+                    for at in 0..{count} {{ ctx.instantiate(\"Prefabs/Bot\", vec3(at * 2, 0, 0)); }} }} }}"
+            );
+            let began = Instant::now();
+            let playable = project(&root, 0, &script, true).for_play(&root).unwrap();
+            let mut runtime = playable.project.start_project_game(&root, &input).unwrap();
+            let loaded = began.elapsed().as_secs_f64() * 1e3;
+            runtime.set_real_time(true);
+            let ticks: Vec<f64> = (0..120)
+                .map(|_| {
+                    let began = Instant::now();
+                    runtime.advance(axiom_game::FIXED_DT).unwrap();
+                    began.elapsed().as_secs_f64() * 1e3
+                })
+                .collect();
+            let mut slow: Vec<(usize, f64)> = ticks.into_iter().enumerate().collect();
+            slow.sort_by(|a, b| b.1.total_cmp(&a.1));
+            eprintln!(
+                "frame {frame}, {count:2} fighters: loaded {loaded:.0} ms, slowest ticks {:.1?}",
+                &slow[..4]
+            );
+            runtime.shutdown().unwrap();
+        }
+    }
+    std::fs::remove_dir_all(&folder).unwrap();
+}

@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::Path;
+use std::sync::Arc;
 
 pub const MODEL_CLIP_VERSION: u32 = 1;
 pub const MAX_CHANNELS: usize = 2048;
@@ -629,15 +630,22 @@ impl Retarget {
 /// humanoid retargeting when the clip was made for another skeleton.
 #[derive(Debug, Clone)]
 pub struct BoundClip {
-    clip: ModelClip,
+    clip: Arc<ModelClip>,
     bindings: Vec<(usize, usize)>,
     missing: usize,
     retarget: Option<Retarget>,
 }
 
 impl BoundClip {
-    pub fn bind(clip: ModelClip, rig: &Rig) -> Result<Self> {
+    pub fn bind(clip: impl Into<Arc<ModelClip>>, rig: &Rig) -> Result<Self> {
+        let clip = clip.into();
         clip.validate()?;
+        Ok(Self::bind_valid(clip, rig))
+    }
+
+    /// [`Self::bind`] for a clip that is known to be valid, as
+    /// [`ModelClip::load`] gives it.
+    pub fn bind_valid(clip: Arc<ModelClip>, rig: &Rig) -> Self {
         let mut bindings = Vec::with_capacity(clip.channels.len());
         let mut missing = 0;
         for (index, channel) in clip.channels.iter().enumerate() {
@@ -650,12 +658,12 @@ impl BoundClip {
         if retarget.is_some() {
             missing = 0;
         }
-        Ok(Self {
+        Self {
             clip,
             bindings,
             missing,
             retarget,
-        })
+        }
     }
 
     /// Whether the clip is retargeted from another humanoid skeleton.
@@ -944,12 +952,11 @@ impl Clock {
 /// (the editor's authored pose, an animator, a running game).
 #[cfg(feature = "skin")]
 pub struct Deformer {
-    inverse_binds: Vec<Mat4>,
-    /// Normalized influences as imported, and those used (limited by
+    rest: Arc<Rest>,
+    /// The influences used when they are not all (see
     /// [`Deformer::set_max_influences`]).
-    imported: Vec<Influence>,
-    influences: Vec<Influence>,
-    bind: Vec<axiom_assets::Vertex>,
+    limited: Option<Vec<Influence>>,
+    /// Empty until the first [`Deformer::deform`].
     vertices: Vec<axiom_assets::Vertex>,
     matrices: Vec<Mat4>,
     normals: Vec<Mat4>,
@@ -958,15 +965,45 @@ pub struct Deformer {
     posed: bool,
 }
 
+/// The unposed mesh and how it hangs on its bones: one for all objects that
+/// show it.
 #[cfg(feature = "skin")]
-impl Deformer {
-    pub fn new(skin: &ModelSkin, bind: &[axiom_assets::Vertex]) -> Result<Self> {
+struct Rest {
+    /// Another number for each there ever was.
+    id: u64,
+    inverse_binds: Vec<Mat4>,
+    /// Normalized influences as imported.
+    influences: Vec<Influence>,
+    bind: Bind,
+    bounds: (Vec3, Vec3),
+    /// What it was made from.
+    skin: Option<Arc<ModelSkin>>,
+}
+
+#[cfg(feature = "skin")]
+enum Bind {
+    Own(Vec<axiom_assets::Vertex>),
+    Asset(Arc<axiom_assets::Asset>),
+}
+
+#[cfg(feature = "skin")]
+impl Rest {
+    fn new(skin: &ModelSkin, bind: Bind) -> Result<Self> {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let mut rest = Self {
+            id: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            inverse_binds: Vec::new(),
+            influences: Vec::new(),
+            bind,
+            bounds: (Vec3::ZERO, Vec3::ZERO),
+            skin: None,
+        };
         skin.validate()?;
-        if skin.influences.len() != bind.len() {
+        let count = rest.vertices().len();
+        if skin.influences.len() != count {
             return Err(Error(format!(
-                "skin has {} influences for {} vertices",
+                "skin has {} influences for {count} vertices",
                 skin.influences.len(),
-                bind.len()
             )));
         }
         let mut influences = skin.influences.clone();
@@ -982,22 +1019,85 @@ impl Deformer {
                 influence.joints = [0; 4];
             }
         }
-        let joints = skin.joints.len();
-        Ok(Self {
-            inverse_binds: skin
-                .inverse_binds
-                .iter()
-                .map(Mat4::from_cols_array)
-                .collect(),
+        rest.influences = influences;
+        rest.inverse_binds = skin
+            .inverse_binds
+            .iter()
+            .map(Mat4::from_cols_array)
+            .collect();
+        let mut min = Vec3::splat(f32::INFINITY);
+        let mut max = Vec3::splat(f32::NEG_INFINITY);
+        for vertex in rest.vertices() {
+            let position = Vec3::from_array(vertex.position);
+            min = min.min(position);
+            max = max.max(position);
+        }
+        if min.is_finite() && max.is_finite() {
+            rest.bounds = (min, max);
+        }
+        Ok(rest)
+    }
+
+    fn vertices(&self) -> &[axiom_assets::Vertex] {
+        match &self.bind {
+            Bind::Own(vertices) => vertices,
+            Bind::Asset(asset) => &asset.mesh.vertices,
+        }
+    }
+}
+
+#[cfg(feature = "skin")]
+impl Deformer {
+    pub fn new(skin: &ModelSkin, bind: &[axiom_assets::Vertex]) -> Result<Self> {
+        Rest::new(skin, Bind::Own(bind.to_vec())).map(|rest| Self::of(Arc::new(rest)))
+    }
+
+    /// The mesh of an asset: all that show it share what does not move.
+    pub fn shared(skin: &Arc<ModelSkin>, asset: &Arc<axiom_assets::Asset>) -> Result<Self> {
+        type Known = Vec<std::sync::Weak<Rest>>;
+        static KNOWN: std::sync::Mutex<Known> = std::sync::Mutex::new(Vec::new());
+        let known = || {
+            KNOWN
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        };
+        let same = |rest: &Arc<Rest>| {
+            matches!(&rest.bind, Bind::Asset(own) if Arc::ptr_eq(own, asset))
+                && rest.skin.as_ref().is_some_and(|own| Arc::ptr_eq(own, skin))
+        };
+        let found = known()
+            .iter()
+            .filter_map(std::sync::Weak::upgrade)
+            .find(same);
+        if let Some(rest) = found {
+            return Ok(Self::of(rest));
+        }
+        let mut rest = Rest::new(skin, Bind::Asset(asset.clone()))?;
+        rest.skin = Some(skin.clone());
+        let rest = Arc::new(rest);
+        let mut known = known();
+        known.retain(|rest| rest.strong_count() > 0);
+        known.push(Arc::downgrade(&rest));
+        Ok(Self::of(rest))
+    }
+
+    fn of(rest: Arc<Rest>) -> Self {
+        let joints = rest.inverse_binds.len();
+        Self {
+            limited: None,
+            vertices: Vec::new(),
             matrices: vec![Mat4::IDENTITY; joints],
             normals: vec![Mat4::IDENTITY; joints],
-            imported: influences.clone(),
-            influences,
-            bind: bind.to_vec(),
-            vertices: bind.to_vec(),
             max_influences: 4,
             posed: false,
-        })
+            rest,
+        }
+    }
+
+    /// The same number for all whose unposed mesh, bones and influences are
+    /// the same ones.
+    pub fn id(&self) -> u64 {
+        self.rest.id * 8 + self.max_influences as u64
     }
 
     /// Forget the last pose: the next `deform` gives vertices even when no
@@ -1007,7 +1107,7 @@ impl Deformer {
     }
 
     pub fn joint_count(&self) -> usize {
-        self.inverse_binds.len()
+        self.rest.inverse_binds.len()
     }
 
     /// Use at most `count` (1..=4) bones per vertex, the strongest ones,
@@ -1020,7 +1120,7 @@ impl Deformer {
         }
         self.max_influences = count;
         self.posed = false;
-        for (target, source) in self.influences.iter_mut().zip(&self.imported) {
+        let limit = |source: &Influence| {
             let mut order = [0usize, 1, 2, 3];
             order.sort_by(|a, b| source.weights[*b].total_cmp(&source.weights[*a]));
             let mut limited = Influence {
@@ -1031,47 +1131,42 @@ impl Deformer {
                 limited.weights[slot] = source.weights[slot];
             }
             let total: f32 = limited.weights.iter().sum();
-            if total > 1e-6 {
-                for weight in &mut limited.weights {
-                    *weight /= total;
-                }
-                *target = limited;
-            } else {
-                *target = *source;
+            if total <= 1e-6 {
+                return *source;
             }
-        }
+            for weight in &mut limited.weights {
+                *weight /= total;
+            }
+            limited
+        };
+        self.limited = (count < 4).then(|| self.rest.influences.iter().map(limit).collect());
         true
     }
 
     /// Box around the bind pose in the mesh's space: (min, max).
     pub fn bind_bounds(&self) -> (Vec3, Vec3) {
-        let mut min = Vec3::splat(f32::INFINITY);
-        let mut max = Vec3::splat(f32::NEG_INFINITY);
-        for vertex in &self.bind {
-            let position = Vec3::from_array(vertex.position);
-            min = min.min(position);
-            max = max.max(position);
-        }
-        if min.is_finite() && max.is_finite() {
-            (min, max)
-        } else {
-            (Vec3::ZERO, Vec3::ZERO)
-        }
+        self.rest.bounds
     }
 
     pub fn vertices(&self) -> &[axiom_assets::Vertex] {
-        &self.vertices
+        if self.vertices.is_empty() {
+            self.rest.vertices()
+        } else {
+            &self.vertices
+        }
     }
 
     /// The unposed vertices, and the influences on each.
     pub fn bound(&self) -> (&[axiom_assets::Vertex], &[Influence]) {
-        (&self.bind, &self.influences)
+        let influences = self.limited.as_ref().unwrap_or(&self.rest.influences);
+        (self.rest.vertices(), influences)
     }
 
     /// A box around the unposed vertices that hang on each joint.
     pub fn joint_boxes(&self) -> Vec<Option<(Vec3, Vec3)>> {
         let mut boxes: Vec<Option<(Vec3, Vec3)>> = vec![None; self.joint_count()];
-        for (vertex, influence) in self.bind.iter().zip(&self.influences) {
+        let (vertices, influences) = self.bound();
+        for (vertex, influence) in vertices.iter().zip(influences) {
             let place = Vec3::from_array(vertex.position);
             for (joint, weight) in influence.joints.iter().zip(&influence.weights) {
                 if *weight > 0.0 {
@@ -1107,7 +1202,7 @@ impl Deformer {
 
     /// Work out the joints' matrices; whether they are others than before.
     fn place(&mut self, mesh_world: Mat4, joint_worlds: &[Mat4]) -> bool {
-        if joint_worlds.len() != self.inverse_binds.len() {
+        if joint_worlds.len() != self.joint_count() {
             return false;
         }
         let to_mesh = mesh_world.inverse();
@@ -1116,7 +1211,7 @@ impl Deformer {
         }
         let mut moved = !std::mem::replace(&mut self.posed, false);
         for (index, world) in joint_worlds.iter().enumerate() {
-            let matrix = to_mesh * *world * self.inverse_binds[index];
+            let matrix = to_mesh * *world * self.rest.inverse_binds[index];
             moved |= self.matrices[index] != matrix;
             self.matrices[index] = matrix;
         }
@@ -1138,12 +1233,12 @@ impl Deformer {
         {
             return false;
         }
-        for ((bind, influence), target) in self
-            .bind
-            .iter()
-            .zip(&self.influences)
-            .zip(&mut self.vertices)
-        {
+        if self.vertices.is_empty() {
+            self.vertices = self.rest.vertices().to_vec();
+        }
+        let influences = self.limited.as_ref().unwrap_or(&self.rest.influences);
+        let bound = self.rest.vertices().iter().zip(influences);
+        for ((bind, influence), target) in bound.zip(&mut self.vertices) {
             let mut position = Vec3::ZERO;
             let mut normal = Vec3::ZERO;
             for (&joint, &weight) in influence.joints.iter().zip(&influence.weights) {

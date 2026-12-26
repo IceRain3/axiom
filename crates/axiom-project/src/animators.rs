@@ -3,11 +3,13 @@
 //! loaded when a game starts and played by `axiom_game::animators`.
 use crate::Project;
 use axiom_animation::model::ModelClip;
+use axiom_assets::cache::SharedFiles;
 use axiom_core::{Error, Result};
 pub use axiom_game::animators::{AnimatorSettings, MAX_ANIMATORS};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::{Arc, LazyLock};
 
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -75,10 +77,16 @@ impl Animators {
 }
 
 /// Load one clip file under the asset root.
-pub fn load_clip(root: &Path, path: &str) -> Result<ModelClip> {
+/// It is parsed once while somebody has it.
+pub fn load_clip(root: &Path, path: &str) -> Result<Arc<ModelClip>> {
+    static SHARED: LazyLock<SharedFiles<ModelClip>> = LazyLock::new(Default::default);
     let file = axiom_assets::resolve_file(root, Path::new(path))
         .map_err(|error| Error(format!("animation clip {path}: {}", error.0)))?;
-    ModelClip::load(&file).map_err(|error| Error(format!("animation clip {path}: {}", error.0)))
+    SHARED.get(&file, || {
+        let clip = ModelClip::load(&file)
+            .map_err(|error| Error(format!("animation clip {path}: {}", error.0)))?;
+        Ok((clip, Vec::new()))
+    })
 }
 
 impl Project {
@@ -130,7 +138,7 @@ impl Project {
 
     /// Load every clip the Animators name (synchronous file I/O; not a
     /// frame-loop operation).
-    pub fn load_animation_clips(&self, root: &Path) -> Result<BTreeMap<String, ModelClip>> {
+    pub fn load_animation_clips(&self, root: &Path) -> Result<BTreeMap<String, Arc<ModelClip>>> {
         let mut clips = BTreeMap::new();
         for path in self.animators.clip_paths() {
             if !clips.contains_key(path) {

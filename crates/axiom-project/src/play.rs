@@ -27,8 +27,7 @@ fn default_count(objects: usize) -> usize {
     match objects {
         0..=2 => 64,
         3..=8 => 32,
-        9..=32 => 16,
-        _ => 8,
+        _ => 16,
     }
 }
 

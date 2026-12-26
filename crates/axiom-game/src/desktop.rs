@@ -40,6 +40,8 @@ struct Batch {
     shader: Option<CustomShader>,
     handle: u32,
     instances: Vec<Instance3d>,
+    /// The batch whose mesh and look it has, if the card can share them.
+    like: Option<String>,
     skin: Option<SkinPlayer>,
     skin_stamp: Option<(u64, u64)>,
 }
@@ -56,6 +58,23 @@ impl Batch {
             pollster::block_on(renderer.set_surface_shader(self.handle, shader))?;
         }
         Ok(())
+    }
+
+    /// [`Self::upload`]; a copy for a mesh with bones takes the pictures and
+    /// triangles of the batch it is like, when the card moves the bones.
+    fn upload_beside(
+        &mut self,
+        renderer: &mut Renderer3d,
+        others: &BTreeMap<String, Batch>,
+    ) -> Result<()> {
+        let like = self.like.as_ref().and_then(|key| others.get(key));
+        match like.filter(|like| like.handle != 0 && renderer.can_skin()) {
+            Some(like) => {
+                self.handle = renderer.create_dressed_mesh(like.handle, like.handle)?;
+                Ok(())
+            }
+            None => self.upload(renderer),
+        }
     }
 
     /// Its pictures, and whether they are colours.
@@ -78,6 +97,7 @@ impl Batch {
             shader: self.shader.clone(),
             handle: 0,
             instances: Vec::new(),
+            like: None,
             skin: None,
             skin_stamp: None,
         }
@@ -832,6 +852,7 @@ impl DesktopGame {
                 shader: None,
                 handle: 0,
                 instances: Vec::new(),
+                like: None,
                 skin: None,
                 skin_stamp: None,
             },
@@ -855,6 +876,7 @@ impl DesktopGame {
                         shader: None,
                         handle: 0,
                         instances: Vec::new(),
+                        like: None,
                         skin: None,
                         skin_stamp: None,
                     },
@@ -881,6 +903,7 @@ impl DesktopGame {
                         shader: surface_shader(root, material)?,
                         handle: 0,
                         instances: Vec::new(),
+                        like: None,
                         skin: None,
                         skin_stamp: None,
                     },
@@ -916,7 +939,10 @@ impl DesktopGame {
                 continue;
             };
             let key = format!("#skin/{node}");
-            let skinned = batch.copy();
+            let skinned = Batch {
+                like: Some(settings.surfaces.key(path, node).into_owned()),
+                ..batch.copy()
+            };
             batches.insert(key.clone(), skinned);
             skins.push((key, mesh));
         }
@@ -1156,8 +1182,12 @@ impl DesktopGame {
         for (_, mesh) in &mut self.skins {
             mesh.reset();
         }
-        for batch in self.batches.values_mut() {
-            batch.upload(&mut renderer)?;
+        let (copies, whole): (Vec<_>, Vec<_>) = std::mem::take(&mut self.batches)
+            .into_iter()
+            .partition(|(_, batch)| batch.like.is_some());
+        for (key, mut batch) in whole.into_iter().chain(copies) {
+            batch.upload_beside(&mut renderer, &self.batches)?;
+            self.batches.insert(key, batch);
         }
         renderer.set_vsync(self.chosen.vsync.unwrap_or(true));
         renderer.set_texture_quality(self.chosen.textures());
@@ -1182,12 +1212,16 @@ impl DesktopGame {
                         continue;
                     };
                     self.settings.join(&ready.settings);
-                    for (key, mut batch) in ready.batches {
+                    let (copies, whole): (Vec<_>, Vec<_>) = ready
+                        .batches
+                        .into_iter()
+                        .partition(|(_, batch)| batch.like.is_some());
+                    for (key, mut batch) in whole.into_iter().chain(copies) {
                         if self.batches.contains_key(&key) {
                             continue;
                         }
                         if let Some(renderer) = &mut self.renderer {
-                            batch.upload(renderer)?;
+                            batch.upload_beside(renderer, &self.batches)?;
                         }
                         self.batches.insert(key, batch);
                     }

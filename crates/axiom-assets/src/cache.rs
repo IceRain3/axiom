@@ -122,6 +122,55 @@ impl<T> FileCache<T> {
     }
 }
 
+/// What was decoded from files and is still in use somewhere, for the whole
+/// program: whoever asks for it again while its files are unchanged gets the
+/// same one. It keeps nothing alive itself.
+pub struct SharedFiles<T> {
+    known: std::sync::Mutex<Known<T>>,
+}
+
+type Known<T> = std::collections::HashMap<PathBuf, (Stamps, std::sync::Weak<T>)>;
+
+impl<T> Default for SharedFiles<T> {
+    fn default() -> Self {
+        Self {
+            known: Default::default(),
+        }
+    }
+}
+
+impl<T> SharedFiles<T> {
+    /// The value of `file`; `load` decodes it and tells which other files it
+    /// was made from.
+    pub fn get(
+        &self,
+        file: &Path,
+        load: impl FnOnce() -> Result<(T, Vec<PathBuf>)>,
+    ) -> Result<Arc<T>> {
+        let known = || {
+            self.known
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        };
+        let found = known()
+            .get(file)
+            .and_then(|(stamps, value)| Some((stamps.clone(), value.upgrade()?)));
+        if let Some((_, value)) = found.filter(|(stamps, _)| stamps.current()) {
+            return Ok(value);
+        }
+        // Stamped before reading: a write in between is noticed next time.
+        let own = Stamps::take(vec![file.to_owned()]);
+        let (value, others) = load()?;
+        let value = Arc::new(value);
+        let mut stamps = Stamps::take(others);
+        stamps.0.extend(own.0);
+        let mut known = known();
+        known.retain(|_, (_, value)| value.strong_count() > 0);
+        known.insert(file.to_owned(), (stamps, Arc::downgrade(&value)));
+        Ok(value)
+    }
+}
+
 /// Meshes with their textures by manifest path.
 pub type AssetCache = FileCache<Asset>;
 
@@ -163,6 +212,31 @@ pub fn asset_files(root: &Path, path: &str) -> Result<Vec<PathBuf>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_file_in_use_is_decoded_once_for_everybody() {
+        let file = std::env::temp_dir().join(format!("axiom-shared-{}", std::process::id()));
+        std::fs::write(&file, "one").unwrap();
+        let shared = SharedFiles::<String>::default();
+        let reads = std::cell::Cell::new(0);
+        let get = || {
+            shared.get(&file, || {
+                reads.set(reads.get() + 1);
+                let text = std::fs::read_to_string(&file).map_err(import::io_error)?;
+                Ok((text, Vec::new()))
+            })
+        };
+        let first = get().unwrap();
+        assert!(Arc::ptr_eq(&first, &get().unwrap()));
+        assert_eq!(reads.get(), 1);
+        std::fs::write(&file, "another").unwrap();
+        assert_eq!(*get().unwrap(), "another");
+        // Nobody has it: it is let go of.
+        assert_eq!(*get().unwrap(), "another");
+        assert_eq!(reads.get(), 3);
+        std::fs::remove_file(&file).unwrap();
+        assert!(get().is_err());
+    }
 
     #[test]
     fn assets_are_read_again_only_when_a_file_of_theirs_changed() {
