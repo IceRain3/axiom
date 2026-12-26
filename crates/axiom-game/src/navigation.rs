@@ -1317,9 +1317,21 @@ struct Agent {
     since_repath: f32,
     /// Seconds it has been unable to take a step.
     held_up: f32,
+    /// Seconds others have kept it from getting on; below zero while it
+    /// presses on past them because of that.
+    crowded: f32,
     /// Where the followed object was when last aimed at.
     target_at: Option<Vec3>,
 }
+
+/// Seconds others may keep an agent from getting on, and how long it presses
+/// on then. Each agent has its own times, so that two that lean on each
+/// other do not both give way.
+const CROWDED: f32 = 0.4;
+const PRESSING: f32 = 0.6;
+/// How near a corner an agent looks whether it is past it already: others
+/// may keep it from the very point.
+const PAST_CORNER: f32 = 2.0;
 
 /// Seconds without a step after which an agent gives its path up.
 const HELD_UP: f32 = 1.0;
@@ -1336,6 +1348,7 @@ impl Agent {
         self.repath = false;
         self.since_repath = 0.0;
         self.held_up = 0.0;
+        self.crowded = 0.0;
         self.target_at = None;
     }
 }
@@ -1447,6 +1460,7 @@ impl NavRuntime {
                     repath: false,
                     since_repath: 0.0,
                     held_up: 0.0,
+                    crowded: 0.0,
                     target_at: None,
                 })
                 .collect(),
@@ -2022,6 +2036,19 @@ impl NavRuntime {
             }
             return;
         }
+        // Past a corner once the one after it can be walked to.
+        while agent.corner + 1 < agent.path.len() {
+            let (corner, next) = (agent.path[agent.corner], agent.path[agent.corner + 1]);
+            let near = agent.position.distance_squared(corner.position) < PAST_CORNER.powi(2);
+            if corner.link.is_some()
+                || next.link.is_some()
+                || !near
+                || !mesh.line_clear(agent.position, next.position, blocked)
+            {
+                break;
+            }
+            agent.corner += 1;
+        }
         let mut desired = Vec3::ZERO;
         if agent.corner < agent.path.len() {
             let corner = agent.path[agent.corner];
@@ -2059,6 +2086,7 @@ impl NavRuntime {
                 desired = to_corner / distance * speed;
             }
         }
+        let wanted = desired;
         // Avoid other agents and non-carving obstacles.
         if settings.obstacle_avoidance {
             let position = Vec2::new(agent.position.x, agent.position.z);
@@ -2098,11 +2126,13 @@ impl NavRuntime {
                 if other == index || !active || (at.y - agent.position.y).abs() > settings.height {
                     continue;
                 }
-                let weight = match priority.cmp(&settings.avoidance_priority) {
-                    Ordering::Less => 1.0,
-                    Ordering::Equal => 0.5,
-                    Ordering::Greater => 0.15,
-                };
+                let pressing = if agent.crowded < 0.0 { 0.1 } else { 1.0 };
+                let weight = pressing
+                    * match priority.cmp(&settings.avoidance_priority) {
+                        Ordering::Less => 1.0,
+                        Ordering::Equal => 0.5,
+                        Ordering::Greater => 0.15,
+                    };
                 avoid(
                     Vec2::new(at.x, at.z),
                     Vec2::new(velocity.x, velocity.z),
@@ -2132,6 +2162,20 @@ impl NavRuntime {
                 let nudge = steer.clamp_length_max(settings.speed * 0.5);
                 desired = Vec3::new(nudge.x, 0.0, nudge.y);
             }
+        }
+        // Leaning on each other two agents may stand still for ever: after a
+        // while one of them goes first.
+        let ahead = agent.velocity.dot(wanted.normalize_or_zero());
+        agent.crowded = if agent.crowded < 0.0 {
+            (agent.crowded + dt).min(0.0)
+        } else if wanted.length() > 0.5 * settings.speed && ahead < 0.15 * settings.speed {
+            agent.crowded + dt
+        } else {
+            0.0
+        };
+        let patience = CROWDED * (1.0 + (agent.node % 7) as f32 * 0.3);
+        if agent.crowded > patience {
+            agent.crowded = -PRESSING;
         }
         let change = desired - agent.velocity;
         let limit = settings.acceleration.max(0.1) * dt;
@@ -2465,6 +2509,60 @@ mod tests {
         assert!(closest > 0.7, "{closest}");
         let a = runtime.agent_matrix(1).unwrap().w_axis.truncate();
         assert!(a.x > 3.0, "{a}");
+    }
+
+    /// Groups that go around the end of a wall together: two of them must
+    /// not lean on each other at the corner for ever.
+    #[test]
+    fn a_group_gets_around_a_corner() {
+        let mut left_behind = Vec::new();
+        for case in 0..60u32 {
+            let shift =
+                |step: f32| Vec3::new(case as f32 % 7.0 * step, 0.0, case as f32 % 5.0 * step);
+            let mut components = NavComponents::default();
+            let settings = NavMeshAgentSettings {
+                radius: 0.4,
+                speed: 4.6,
+                ..Default::default()
+            };
+            let mut places = BTreeMap::new();
+            for agent in 0..5u32 {
+                components.agents.insert(agent + 1, settings);
+                // A clump, a row and two rows.
+                let (x, z) = match case % 3 {
+                    0 => (agent % 3, agent / 3),
+                    1 => (agent, 0),
+                    _ => (agent % 2, agent / 2),
+                };
+                let place = Vec3::new(-4.0 + x as f32 * 0.7, 0.0, 2.0 + z as f32 * 0.7);
+                places.insert(agent + 1, place + shift(0.11));
+            }
+            let sources = [
+                floor(Vec3::new(0.0, -0.1, 0.0), Vec3::new(12.0, 0.1, 12.0)),
+                floor(Vec3::new(-5.0, 1.0, 0.0), Vec3::new(6.0, 1.0, 0.3)),
+            ];
+            let mut runtime = NavRuntime::new(&components, &sources);
+            let world = world_of(places);
+            runtime.step(1.0 / 60.0, &world, &|_| true);
+            let to = Vec3::new(-3.0, 0.0, -4.0) + shift(0.13);
+            for agent in 1..=5 {
+                runtime.set_destination(agent, Some(to));
+            }
+            for _ in 0..60 * 12 {
+                runtime.step(1.0 / 60.0, &world, &|_| true);
+            }
+            for agent in 1..=5 {
+                let at = runtime.agent_matrix(agent).unwrap().w_axis.truncate();
+                if at.z > -1.0 {
+                    left_behind.push((case, agent, at));
+                }
+            }
+        }
+        assert!(
+            left_behind.is_empty(),
+            "{} of 300: {left_behind:?}",
+            left_behind.len()
+        );
     }
 
     /// Two plates with a gap between them; the ends of the link `edge`
