@@ -63,6 +63,33 @@ struct Painter {
     full: bool,
 }
 
+/// Something thinner than a pixel of the screen covers one: between two
+/// pixels' middles it would not be seen at all.
+fn keep_thin(corners: &mut [Vec3; 4]) {
+    let [a, b, _, d] = *corners;
+    for (side, near, far) in [(b - a, [0, 3], [1, 2]), (d - a, [0, 1], [3, 2])] {
+        let length = side.length();
+        if length >= 1.0 || length <= 0.0 {
+            continue;
+        }
+        let along = side / length;
+        for (near, far) in near.into_iter().zip(far) {
+            let middle = (corners[near] + corners[far]) * 0.5;
+            // Level lines take the pixel they are in, others stay in place.
+            let level = |part: f32, at: f32| {
+                if part.abs() > 0.999 {
+                    at.floor() + 0.5
+                } else {
+                    at
+                }
+            };
+            let middle = Vec3::new(level(along.x, middle.x), level(along.y, middle.y), middle.z);
+            corners[near] = middle - along * 0.5;
+            corners[far] = middle + along * 0.5;
+        }
+    }
+}
+
 impl Painter {
     #[allow(clippy::too_many_arguments)]
     fn quad(
@@ -79,10 +106,16 @@ impl Painter {
         }
         let [x, y, w, h] = rect;
         let [[u0, v0], [u1, v1]] = uv;
-        let a = frame.point(x, y);
-        let b = frame.point(x + w, y);
-        let c = frame.point(x + w, y + h);
-        let d = frame.point(x, y + h);
+        let mut corners = [
+            frame.point(x, y),
+            frame.point(x + w, y),
+            frame.point(x + w, y + h),
+            frame.point(x, y + h),
+        ];
+        if clip.is_some() && w > 0.0 && h > 0.0 {
+            keep_thin(&mut corners);
+        }
+        let [a, b, c, d] = corners;
         let triangle = |points: [Vec3; 3], uv: [[f32; 2]; 3]| Triangle {
             points,
             uv,
@@ -1206,6 +1239,56 @@ mod tests {
         assert!((8.0..60.0).contains(&font), "{font}");
         assert_eq!(TextAnchor::LowerRight.split(), (2, 2));
         assert_eq!(TextAnchor::MiddleCenter.split(), (1, 1));
+    }
+
+    #[test]
+    fn thin_lines_cover_one_pixel_wherever_they_are() {
+        let white = [1.0; 4];
+        // The pixels whose middle is inside, of a line across or down.
+        let covered = |at: f32, thick: f32, across: bool| {
+            let frame = Frame {
+                origin: Vec3::ZERO,
+                right: Vec3::X * 100.0,
+                down: Vec3::Y * 100.0,
+                size: [100.0; 2],
+            };
+            let rect = match across {
+                true => [10.0, at, 50.0, thick],
+                false => [at, 10.0, thick, 50.0],
+            };
+            let mut painter = Painter::default();
+            painter.quad(
+                &frame,
+                rect,
+                [[0.0; 2]; 2],
+                white,
+                None,
+                Some([0.0, 0.0, 100.0, 100.0]),
+            );
+            let corners = painter
+                .triangles
+                .iter()
+                .flat_map(|triangle| triangle.points);
+            let sides: Vec<f32> = corners
+                .map(|point| if across { point.y } else { point.x })
+                .collect();
+            let low = sides.iter().copied().fold(f32::MAX, f32::min);
+            let high = sides.iter().copied().fold(f32::MIN, f32::max);
+            (0..100)
+                .filter(|pixel| (low..high).contains(&(*pixel as f32 + 0.5)))
+                .count()
+        };
+        for step in 0..40 {
+            let at = 20.0 + step as f32 * 0.05;
+            for across in [true, false] {
+                // Two units at a scale of 0.42, and a hair.
+                assert_eq!(covered(at, 0.84, across), 1, "{at} {across}");
+                assert_eq!(covered(at, 0.05, across), 1, "{at} {across}");
+                assert!((3..=4).contains(&covered(at, 3.4, across)), "{at} {across}");
+                // Nothing stays nothing: an empty bar.
+                assert_eq!(covered(at, 0.0, across), 0);
+            }
+        }
     }
 
     #[test]
