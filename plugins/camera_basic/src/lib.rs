@@ -76,6 +76,20 @@ impl Plugin for CameraSection {
                                 )],
                             ),
                             Ui::property(
+                                "Угол поверх мира",
+                                [Ui::slider(
+                                    "",
+                                    camera
+                                        .pointer("/settings/front_fov_degrees")
+                                        .or(camera.pointer("/settings/fov_degrees"))
+                                        .and_then(Value::as_f64)
+                                        .unwrap_or(50.0),
+                                    10.0,
+                                    170.0,
+                                    &format!("front_fov/{id}"),
+                                )],
+                            ),
+                            Ui::property(
                                 "Основная",
                                 [Ui::checkbox(
                                     "",
@@ -83,7 +97,7 @@ impl Plugin for CameraSection {
                                     &format!("main/{id}"),
                                 )],
                             ),
-                            Ui::hint("«Небо» — из компонента «Небо» этого объекта или небо по умолчанию; «Цвет» — сплошной фон. Окна «Сцена» и «Игра» показывают фон основной камеры."),
+                            Ui::hint("«Небо» — из компонента «Небо» этого объекта или небо по умолчанию; «Цвет» — сплошной фон. Окна «Сцена» и «Игра» показывают фон основной камеры. «Угол поверх мира» — для объектов с галочкой «Поверх мира»."),
                         ],
                     ),
                     // Objects without a camera show nothing in the Inspector.
@@ -135,6 +149,12 @@ impl Plugin for CameraSection {
                 match field {
                     "fov" => {
                         settings["fov_degrees"] = json!(event
+                            .value
+                            .as_f64()
+                            .ok_or_else(|| PluginError::invalid("expected a number"))?)
+                    }
+                    "front_fov" => {
+                        settings["front_fov_degrees"] = json!(event
                             .value
                             .as_f64()
                             .ok_or_else(|| PluginError::invalid("expected a number"))?)

@@ -34,6 +34,10 @@ pub struct CameraSettings {
     /// Linear colour 0..1 (Solid Color).
     #[serde(default = "legacy_background")]
     pub background: [f32; 3],
+    /// Of what is drawn over the world ("In Front" of a renderer); none:
+    /// the same as the world's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub front_fov_degrees: Option<f32>,
 }
 
 impl Default for CameraSettings {
@@ -42,13 +46,18 @@ impl Default for CameraSettings {
             fov_degrees: 50.0,
             clear: CameraClear::Skybox,
             background: [0.19, 0.3, 0.47],
+            front_fov_degrees: None,
         }
     }
 }
 
 impl CameraSettings {
     pub fn validate(&self) -> Result<()> {
-        if !(1.0..=179.0).contains(&self.fov_degrees)
+        let angles = 1.0..=179.0;
+        if !angles.contains(&self.fov_degrees)
+            || self
+                .front_fov_degrees
+                .is_some_and(|fov| !angles.contains(&fov))
             || !self.background.iter().all(|v| (0.0..=1.0).contains(v))
         {
             return Err(Error("invalid camera settings".into()));

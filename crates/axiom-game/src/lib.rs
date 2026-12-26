@@ -286,6 +286,8 @@ pub struct RenderObject<'a> {
     /// How opaque it is, and its numbers for custom shaders.
     pub opacity: f32,
     pub values: [f32; 4],
+    /// Drawn over the world: it or something above it is.
+    pub front: bool,
 }
 
 /// Trusted additive setup for the actual playable world, before its reset
@@ -1412,6 +1414,14 @@ impl Game {
             .as_ref()
             .map(Behaviors::drain_requests)
             .unwrap_or_default()
+    }
+
+    /// The scene scripts asked for could not be loaded: `ctx.loading_scene`
+    /// is empty again, and they may ask for it once more.
+    pub fn scene_not_loaded(&self) {
+        if let Some(behaviors) = &self.behaviors {
+            behaviors.scene_not_loaded();
+        }
     }
 
     /// Bytes the lists and meshes made by scripts take now (of at most
@@ -2855,6 +2865,7 @@ impl Game {
         // Few ask where the simulation has them.
         let ticked = std::sync::OnceLock::new();
         let hidden = self.timeline_hidden();
+        let fronts = self.stage.looks.values().any(|look| look.front);
         let authored = (0..awake.len())
             .map(move |at| (awake[at], &self.stage.objects[awake[at]]))
             .filter_map(move |(index, object)| {
@@ -2927,6 +2938,7 @@ impl Game {
                     material: look.and_then(|look| look.material.as_deref()),
                     opacity: look.and_then(|look| look.opacity).unwrap_or(1.0),
                     values: look.map_or([0.0; 4], |look| look.values),
+                    front: fronts && self.stage.in_front(index),
                 })
             });
         let spawned = self
@@ -2968,6 +2980,7 @@ impl Game {
                     material: None,
                     opacity: 1.0,
                     values: [0.0; 4],
+                    front: false,
                 })
             });
         authored.chain(spawned)

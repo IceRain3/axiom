@@ -294,6 +294,37 @@ fn update(ctx) {
 
 During a pause `update` and buttons work, while physics, animation, timers and `ctx.dt` stand still.
 
+## A weapon in the hands
+
+Make the hands and the weapon children of the camera and turn In Front on for their root: the checkbox of the Mesh Renderer or a line of a script. All under the root is drawn before the world: at a wall the barrel does not go into it. A field of view of their own keeps the hands from being stretched by a wide one, and from changing while aiming. The light and the shadows of the world stay on them.
+
+```rust
+fn start(ctx) {
+    ctx.in_front = true;          // this object and all its children
+    let view = ctx.find("Main Camera");
+    if view != () { view.front_fov = 55.0; }
+}
+```
+
+Particles and lines are drawn in the world, with the usual angle: make a muzzle flash a mesh inside the weapon. Cast the ray of a shot from the camera, not from the barrel. If the shadow of the hands is in the way, choose the shadows Off in the Mesh Renderer. The Scene view shows such objects where they really are.
+
+## A loading screen
+
+`ctx.load_scene` gets the scene ready in the background: this one goes on, and can show that something is loading. Calling it again with the same name changes nothing. If there is no such scene, the log has an error and `ctx.loading_scene` is `()` again.
+
+```rust
+// On the root of the loading screen: inside it is the picture "Spinner"
+fn open_level(ctx, name) {
+    ctx.load_scene(name);
+    ctx.time_scale = 0.0;            // the world stands still, the interface lives
+}
+
+fn update(ctx) {
+    let spinner = ctx.find("Spinner");
+    if spinner != () { spinner.active = ctx.loading_scene != (); }
+}
+```
+
 ## A settings screen
 
 Functions for the buttons, lists and sliders of a menu. There is nothing to save: the choice is remembered by itself.

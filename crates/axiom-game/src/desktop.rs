@@ -58,6 +58,16 @@ impl Batch {
         Ok(())
     }
 
+    /// Its pictures, and whether they are colours.
+    fn pictures(&self) -> Vec<(Arc<Picture>, bool)> {
+        let own = self.asset.iter().flat_map(|asset| {
+            let normal = asset.normal_texture.iter().cloned();
+            std::iter::once((asset.texture.clone(), true)).chain(normal.map(|it| (it, false)))
+        });
+        let maps = self.maps.iter().flatten().cloned();
+        own.chain(maps.map(|it| (it, false))).collect()
+    }
+
     /// The same mesh and look for an object that needs vertices or a
     /// texture of its own.
     fn copy(&self) -> Self {
@@ -460,8 +470,42 @@ pub struct Presentation {
     pub title: Option<fn(&crate::Game) -> String>,
 }
 
-/// Builds the game of another scene file by its name in the project.
-pub type SceneLoader = Arc<dyn Fn(&str) -> Result<DesktopGame>>;
+/// The rest of a scene that was got ready, for the thread of the window.
+pub type SceneReady = Box<dyn FnOnce() -> Result<DesktopGame> + Send>;
+
+/// Gets another scene file ready by its name in the project, on a thread of
+/// its own while the game goes on.
+pub type SceneLoader = Arc<dyn Fn(&str) -> Result<SceneReady> + Send + Sync>;
+
+/// A scene on its way.
+struct Coming {
+    name: String,
+    ready: std::sync::mpsc::Receiver<Result<SceneReady>>,
+    /// Once it is read: the scene and its pictures that the card lacks and
+    /// that it has.
+    here: Option<Box<Arrived>>,
+}
+
+struct Arrived {
+    game: DesktopGame,
+    missing: Vec<(Arc<Picture>, bool)>,
+    held: Vec<axiom_render::gpu3d::HeldPicture>,
+}
+
+/// How long a frame may give the card pictures of the scene to come.
+const PICTURES_A_FRAME: Duration = Duration::from_millis(4);
+
+/// A scene that is read and started, with its meshes and pictures decoded:
+/// all that needs neither the window nor the graphics card.
+pub struct LoadedGame {
+    root: std::path::PathBuf,
+    runtime: GameRuntime,
+    settings: DesktopSettings,
+    batches: BTreeMap<String, Batch>,
+    skins: Vec<(String, crate::skinning::SkinnedMesh)>,
+    particles: crate::particles::SceneParticles,
+    effects: crate::effects::SceneEffects,
+}
 
 pub struct DesktopGame {
     runtime: GameRuntime,
@@ -508,6 +552,7 @@ pub struct DesktopGame {
     modifiers: winit::keyboard::ModifiersState,
     /// Starts another scene (`ctx.load_scene`).
     loader: Option<SceneLoader>,
+    coming: Option<Coming>,
     /// Where `ctx.save` values are kept.
     saves: Option<std::path::PathBuf>,
     save_files: Option<Arc<crate::saves::SaveFiles>>,
@@ -599,7 +644,16 @@ fn frame_camera(
 
 impl DesktopGame {
     /// Decode assets and validate settings before opening any GPU or window.
-    pub fn new(root: &Path, mut runtime: GameRuntime, settings: DesktopSettings) -> Result<Self> {
+    pub fn new(root: &Path, runtime: GameRuntime, settings: DesktopSettings) -> Result<Self> {
+        Self::load(root, runtime, settings).map(Self::from_loaded)
+    }
+
+    /// The part of [`Self::new`] that takes long and may be on any thread.
+    pub fn load(
+        root: &Path,
+        mut runtime: GameRuntime,
+        settings: DesktopSettings,
+    ) -> Result<LoadedGame> {
         // A mistake in one script does not end a person's game.
         runtime.set_script_errors_stop(false);
         runtime.set_real_time(true);
@@ -624,19 +678,6 @@ impl DesktopGame {
         for (_, mesh) in &mut skins {
             mesh.set_max_influences(settings.meshes.skin(mesh.node).quality.bones());
         }
-        let mut videos = crate::video_render::VideoFrames::default();
-        let mut ui = crate::ui_render::UiDocuments::default();
-        for error in videos
-            .sync(None, root, &settings.effects)
-            .into_iter()
-            .chain(ui.load(root, &settings.effects))
-        {
-            eprintln!("{error}");
-        }
-        let mut canvas = crate::ui_canvas::CanvasPainter::default();
-        canvas.set_root(root);
-        let mut texts = crate::text_mesh::TextMeshPainter::default();
-        texts.set_root(root);
         // Objects that join later are read off the frame.
         if let Some(part) = settings.part {
             let folder = root.to_owned();
@@ -655,13 +696,49 @@ impl DesktopGame {
                 }))
             }));
         }
+        Ok(LoadedGame {
+            root: root.to_owned(),
+            runtime,
+            settings,
+            batches,
+            skins,
+            particles,
+            effects,
+        })
+    }
+
+    /// The rest of [`Self::new`].
+    pub fn from_loaded(loaded: LoadedGame) -> Self {
+        let LoadedGame {
+            root,
+            mut runtime,
+            settings,
+            batches,
+            skins,
+            particles,
+            effects,
+        } = loaded;
+        let root = &root;
+        let mut videos = crate::video_render::VideoFrames::default();
+        let mut ui = crate::ui_render::UiDocuments::default();
+        for error in videos
+            .sync(None, root, &settings.effects)
+            .into_iter()
+            .chain(ui.load(root, &settings.effects))
+        {
+            eprintln!("{error}");
+        }
+        let mut canvas = crate::ui_canvas::CanvasPainter::default();
+        canvas.set_root(root);
+        let mut texts = crate::text_mesh::TextMeshPainter::default();
+        texts.set_root(root);
         // Every run rolls other random numbers.
         runtime.set_random_seed(
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(1, |time| time.as_nanos() as u64),
         );
-        Ok(Self {
+        Self {
             videos,
             ui,
             canvas,
@@ -691,6 +768,7 @@ impl DesktopGame {
             clipboard: None,
             modifiers: Default::default(),
             loader: None,
+            coming: None,
             saves: None,
             save_files: None,
             chosen: Default::default(),
@@ -724,7 +802,7 @@ impl DesktopGame {
             audio_synced: None,
             #[cfg(feature = "device-audio")]
             scene_audio: None,
-        })
+        }
     }
 
     /// Select game-specific camera and window title providers before running.
@@ -1299,12 +1377,15 @@ impl DesktopGame {
         for request in self.runtime.game().drain_host_requests() {
             match request {
                 crate::HostRequest::Quit => self.quit = true,
-                crate::HostRequest::LoadScene(path) => match self.load_scene(&path) {
-                    Ok(()) => break,
-                    Err(error) => eprintln!("load_scene {path}: {error}"),
-                },
+                crate::HostRequest::LoadScene(path) => {
+                    if let Err(error) = self.load_scene(path.clone()) {
+                        eprintln!("load_scene {path}: {error}");
+                        self.runtime.game().scene_not_loaded();
+                    }
+                }
             }
         }
+        self.follow_scene();
         Ok(())
     }
 
@@ -1350,16 +1431,83 @@ impl DesktopGame {
         }
     }
 
-    /// Continue with another scene in the same window.
-    fn load_scene(&mut self, path: &str) -> Result<()> {
+    /// Get another scene ready while this one goes on.
+    fn load_scene(&mut self, name: String) -> Result<()> {
         let loader = self
             .loader
             .clone()
             .ok_or_else(|| Error("this host plays one scene".into()))?;
-        let mut next = loader(path)?;
+        let (tell, ready) = std::sync::mpsc::channel();
+        let wanted = name.clone();
+        std::thread::Builder::new()
+            .name("axiom-scene".into())
+            .spawn(move || {
+                // Nobody listens when yet another scene was asked for.
+                let _ = tell.send(loader(&wanted));
+            })
+            .map_err(|error| Error(format!("the scene needs a thread: {error}")))?;
+        self.coming = Some(Coming {
+            name,
+            ready,
+            here: None,
+        });
+        Ok(())
+    }
+
+    /// Go on to the scene that was asked for, once it is ready.
+    fn follow_scene(&mut self) {
+        let Some(mut coming) = self.coming.take() else {
+            return;
+        };
+        match self.receive(&mut coming) {
+            Ok(false) => self.coming = Some(coming),
+            Ok(true) => {}
+            Err(error) => {
+                eprintln!("load_scene {}: {error}", coming.name);
+                self.runtime.game().scene_not_loaded();
+            }
+        }
+    }
+
+    /// One frame's part of the way to another scene; true once it is on.
+    fn receive(&mut self, coming: &mut Coming) -> Result<bool> {
+        use std::sync::mpsc::TryRecvError;
+        if coming.here.is_none() {
+            let ready = match coming.ready.try_recv() {
+                Ok(ready) => ready?,
+                Err(TryRecvError::Empty) => return Ok(false),
+                Err(TryRecvError::Disconnected) => {
+                    return Err(Error("the scene could not be read".into()))
+                }
+            };
+            let game = ready()?;
+            let missing = game.batches.values().flat_map(Batch::pictures).collect();
+            coming.here = Some(Box::new(Arrived {
+                game,
+                missing,
+                held: Vec::new(),
+            }));
+        }
+        let here = coming.here.as_mut().expect("the scene is here");
+        if let Some(renderer) = &mut self.renderer {
+            let since = Instant::now();
+            while let Some((picture, colors)) = here.missing.pop() {
+                here.held.push(renderer.hold_picture(&picture, colors)?);
+                if since.elapsed() > PICTURES_A_FRAME {
+                    return Ok(false);
+                }
+            }
+        }
+        let here = coming.here.take().expect("the scene is here");
+        self.enter_scene(here.game)?;
+        Ok(true)
+    }
+
+    /// Continue with another scene in the same window.
+    fn enter_scene(&mut self, mut next: DesktopGame) -> Result<()> {
         next.runtime
             .restore_script_memory(self.runtime.game().script_memory());
-        next.loader = Some(loader);
+        next.loader = self.loader.clone();
         next.saves = self.saves.clone();
         next.save_files = self.save_files.clone();
         next.chosen = self.chosen.clone();
@@ -1829,6 +1977,9 @@ impl DesktopGame {
                 tint[3] =
                     axiom_render::scene3d::shadow_alpha(draw.cast, draw.receive, draw.shadows_only);
                 tint[3] = axiom_render::scene3d::faded(tint[3], object.opacity);
+                if object.front {
+                    tint[3] += axiom_render::scene3d::IN_FRONT;
+                }
                 Instance3d {
                     model: object.matrix.to_cols_array_2d(),
                     color: tint,
@@ -1861,6 +2012,11 @@ impl DesktopGame {
             }
         }
         let camera = frame_camera(&self.settings, &self.presentation, game)?;
+        let front = self
+            .settings
+            .view_camera
+            .and_then(|node| game.look(node)?.camera?.front_fov);
+        renderer.set_front_view(Some(front.unwrap_or(camera.fov_degrees)));
         self.last_camera = Some(camera);
         // Lights shine from where their objects are now.
         if !self.settings.lights.is_empty() {
@@ -2679,6 +2835,62 @@ mod tests {
         assert_eq!(after.eye, runtime.game().player_position());
         assert_eq!(after.fov_degrees, settings.camera.fov_degrees);
         runtime.shutdown().unwrap();
+    }
+
+    /// The game goes on while a thread gets another scene ready, and stays
+    /// when there is none.
+    #[test]
+    fn another_scene_comes_when_it_is_ready() {
+        fn load() -> LoadedGame {
+            let scene =
+                Scene::from_json(include_bytes!("../../../testdata/scenes/gate.json")).unwrap();
+            let rules =
+                serde_json::from_str::<Rules>(include_str!("../../../testdata/games/gate.json"))
+                    .unwrap();
+            let runtime = GameRuntime::new(&scene, &rules, movement_map()).unwrap();
+            let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata");
+            DesktopGame::load(&root, runtime, DesktopSettings::default()).unwrap()
+        }
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        let wait = std::sync::Mutex::new(wait);
+        let mut game =
+            DesktopGame::from_loaded(load()).with_scene_loader(Arc::new(move |name: &str| {
+                let _ = wait.lock().unwrap().recv();
+                if name != "Second" {
+                    return Err(Error("no such scene".into()));
+                }
+                let loaded = load();
+                Ok(Box::new(move || Ok(DesktopGame::from_loaded(loaded))))
+            }));
+        let ticks = |game: &DesktopGame| game.runtime.game().world().tick();
+        let until_there = |game: &mut DesktopGame| {
+            let since = Instant::now();
+            while game.coming.is_some() {
+                game.follow_scene();
+                assert!(since.elapsed() < Duration::from_secs(60));
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        };
+        game.load_scene("Second".into()).unwrap();
+        for _ in 0..20 {
+            game.runtime.advance(crate::FIXED_DT).unwrap();
+            game.follow_scene();
+        }
+        assert_eq!(ticks(&game), 20);
+        go.send(()).unwrap();
+        until_there(&mut game);
+        assert_eq!(ticks(&game), 0, "the new scene");
+        // One that is not there leaves this one, which may ask again.
+        game.runtime.advance(crate::FIXED_DT).unwrap();
+        go.send(()).unwrap();
+        game.load_scene("Nowhere".into()).unwrap();
+        until_there(&mut game);
+        assert_eq!(ticks(&game), 1);
+        go.send(()).unwrap();
+        game.load_scene("Second".into()).unwrap();
+        until_there(&mut game);
+        assert_eq!(ticks(&game), 0);
+        game.runtime.shutdown().unwrap();
     }
 
     /// R and Space restart and pause only games run without a build.

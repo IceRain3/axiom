@@ -901,6 +901,7 @@ fn lights_cameras_and_sounds_are_changed_by_scripts() {
             Look {
                 camera: Some(CameraLook {
                     fov: 60.0,
+                    front_fov: None,
                     background: None,
                 }),
                 audio: Some(AudioLook {
@@ -1982,6 +1983,7 @@ fn no_number_of_a_script_spoils_the_picture() {
             }),
             camera: Some(CameraLook {
                 fov: 60.0,
+                front_fov: None,
                 background: None,
             }),
             ..Default::default()
@@ -2421,4 +2423,104 @@ fn a_character_crouches_and_stands_up_where_it_can() {
         );
         game.reset().unwrap();
     }
+}
+
+/// Hands and weapons of a first person view: a root puts all under it over
+/// the world, and the camera has an angle for them.
+#[test]
+fn scripts_draw_things_over_the_world() {
+    let source = r#"fn update(ctx) {
+        let hands = ctx.find("Hands");
+        let eye = ctx.find("Eye");
+        if ctx.frame == 1 {
+            ctx.state.before = [hands.in_front, eye.front_fov];
+            hands.in_front = true; eye.front_fov = 500;
+            ctx.state.after = [hands.in_front, eye.front_fov];
+            ctx.state.why = "";
+            for change in [|a, b| a.in_front = 3, |a, b| b.front_fov = "wide", |a, b| a.front_fov = 60] {
+                try { change.call(hands, eye); } catch (error) { ctx.state.why += error + "; "; }
+            }
+        }
+        if ctx.frame == 3 { hands.in_front = false; eye.front_fov = (); }
+    }"#;
+    let places = [
+        (1, "Main", None, [0.0; 3]),
+        (2, "Eye", None, [0.0; 3]),
+        (3, "Hands", Some(2), [0.0; 3]),
+        (4, "Barrel", Some(3), [0.0; 3]),
+        (5, "Wall", None, [0.0; 3]),
+    ];
+    let mut scene = scene(&places);
+    let mut document = scene.document().clone();
+    for node in &mut document.nodes {
+        node.asset = Some("builtin/cube".into());
+    }
+    scene.replace(document).unwrap();
+    let scripts = [script(1, "Main", source)];
+    let mut game = game_with(&scene, vec![], &scripts, |setup| {
+        let camera = Some(CameraLook {
+            fov: 60.0,
+            front_fov: None,
+            background: None,
+        });
+        let look = Look {
+            camera,
+            ..Default::default()
+        };
+        setup.set_looks([(2, look)].into())
+    });
+    let fronts = |game: &Game| -> Vec<u32> {
+        let objects = game.render_objects();
+        objects.filter(|it| it.front).map(|it| it.node).collect()
+    };
+    assert_eq!(fronts(&game).len(), 0);
+    steps(&mut game, 1);
+    assert_eq!(fronts(&game), [3, 4]);
+    assert_eq!(text(&game, 1, "before"), "[false, ()]");
+    assert_eq!(text(&game, 1, "after"), "[true, 179.0]");
+    let why = text(&game, 1, "why");
+    for part in ["in_front", "front_fov", "no camera"] {
+        assert!(why.contains(part), "{part}: {why}");
+    }
+    steps(&mut game, 2);
+    assert_eq!(fronts(&game).len(), 0);
+    let look = game.look(2).and_then(|look| look.camera).unwrap();
+    assert_eq!(look.front_fov, None);
+    steps(&mut game, 1);
+    game.reset().unwrap();
+    assert_eq!(fronts(&game).len(), 0);
+}
+
+/// The scene goes on while another is got ready, and knows of it.
+#[test]
+fn a_scene_goes_on_while_the_next_one_loads() {
+    let source = r#"fn update(ctx) {
+        ctx.state.before = ctx.loading_scene;
+        if ctx.frame < 5 { ctx.load_scene("Scenes/Level2"); }
+        if ctx.frame == 7 { ctx.load_scene("Scenes/Level3"); }
+        ctx.state.now = ctx.loading_scene;
+        ctx.state.ticks = ctx.frame;
+    }"#;
+    let mut game = game(
+        &[(1, "Main", None, [0.0; 3])],
+        vec![],
+        &[script(1, "Main", source)],
+    );
+    let level = |at: u32| HostRequest::LoadScene(format!("Scenes/Level{at}"));
+    steps(&mut game, 1);
+    assert_eq!(text(&game, 1, "before"), "");
+    assert_eq!(text(&game, 1, "now"), "Scenes/Level2");
+    assert_eq!(game.drain_host_requests(), [level(2)]);
+    // Asking again changes nothing, unless it could not be loaded.
+    steps(&mut game, 2);
+    assert_eq!(game.drain_host_requests(), []);
+    game.scene_not_loaded();
+    steps(&mut game, 1);
+    assert_eq!(text(&game, 1, "before"), "");
+    assert_eq!(game.drain_host_requests(), [level(2)]);
+    // Another scene takes its place.
+    steps(&mut game, 4);
+    assert_eq!(game.drain_host_requests(), [level(3)]);
+    assert_eq!(text(&game, 1, "now"), "Scenes/Level3");
+    assert_ne!(text(&game, 1, "ticks"), "0");
 }

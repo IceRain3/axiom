@@ -2,7 +2,7 @@
 //! view (see [`crate::shadows`]), with caster instances of their own.
 use super::building::{BufferLayout, Building, Module, Recipe};
 use super::{GpuMesh, Instance3d, MeshPool, DEPTH_FORMAT};
-use crate::scene3d::{opacity, NO_SHADOWS, NO_SHADOW_CAST, UNLIT};
+use crate::scene3d::{in_front, opacity, NO_SHADOWS, NO_SHADOW_CAST, UNLIT};
 use crate::shadows::{Cascade, SHADOW_CASCADES, SHADOW_RESOLUTION};
 use crate::visibility::Frustum;
 use glam::Mat4;
@@ -27,12 +27,10 @@ pub(super) struct ShadowMap {
 }
 
 fn casts(instance: &Instance3d) -> bool {
-    let flag = instance.color[3].round();
+    let (alpha, _) = in_front(instance.color[3]);
+    let flag = alpha.round();
     // What is more air than thing throws no shadow.
-    opacity(instance.color[3]) >= 0.5
-        && flag != UNLIT
-        && flag != NO_SHADOW_CAST
-        && flag != NO_SHADOWS
+    opacity(alpha) >= 0.5 && flag != UNLIT && flag != NO_SHADOW_CAST && flag != NO_SHADOWS
 }
 
 fn maps(device: &wgpu::Device, resolution: u32) -> wgpu::Texture {

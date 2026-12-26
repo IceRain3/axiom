@@ -3257,6 +3257,18 @@ impl ProjectSession {
         }
         let project = Project::load_named_scene(&self.root, name)?;
         let playable = project.for_play(&self.root)?;
+        self.play_loaded(project, playable)
+    }
+
+    /// [`Self::play_scene`] with the scene already read.
+    pub fn play_loaded(
+        &mut self,
+        project: Project,
+        playable: axiom_project::Playable,
+    ) -> Result<()> {
+        if self.play.is_none() {
+            return Err(Error("the game is not running".into()));
+        }
         self.end_edit_group();
         self.other_scene.get_or_insert(self.history.undo.len());
         self.project = project;

@@ -17,16 +17,17 @@ const RESTART_ON: &[&str] = &[];
 /// The engine's defaults (tests and presets).
 #[allow(dead_code)]
 fn defaults() -> Value {
-    json!({"enabled": true, "cast_shadows": "on", "receive_shadows": true})
+    json!({"enabled": true, "cast_shadows": "on", "receive_shadows": true, "in_front": false})
 }
 
 const FIELDS: &[Field] = &[
     toggle("enabled", "Включён"),
     choice("cast_shadows", "Тени", SHADOWS),
     toggle("receive_shadows", "Принимает"),
+    toggle("in_front", "Поверх мира"),
 ];
 
-const HINT: &str = "Рисует меш из компонента «Меш объекта». Выключите — меш не виден, а объект остаётся (коллайдер, скрипты, звук). Тени: «Нет» — не отбрасывает, «Только тень» — сам невидим, но тень есть. Принимает — на нём видны тени других. Материал правится в секции материала.";
+const HINT: &str = "Рисует меш из компонента «Меш объекта». Выключите — меш не виден, а объект остаётся (коллайдер, скрипты, звук). Тени: «Нет» — не отбрасывает, «Только тень» — сам невидим, но тень есть. Принимает — на нём видны тени других. Материал правится в секции материала. «Поверх мира» — объект и всё, что под ним, рисуется перед остальными и не уходит в стены: оружие и руки от первого лица.";
 const NONE: &str = "— нет —";
 const SHADOWS: &[(&str, &str)] = &[
     ("off", "Нет"),

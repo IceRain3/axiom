@@ -295,9 +295,13 @@ impl Project {
         for (&id, camera) in &self.cameras.components {
             looks.entry(id).or_default().camera = Some(CameraLook {
                 fov: camera.fov_degrees,
+                front_fov: camera.front_fov_degrees,
                 background: (camera.clear != crate::CameraClear::Skybox)
                     .then_some(camera.background),
             });
+        }
+        for id in self.meshes.fronts() {
+            looks.entry(id).or_default().front = true;
         }
         for (&id, audio) in &self.audio.components {
             looks.entry(id).or_default().audio = Some(AudioLook {

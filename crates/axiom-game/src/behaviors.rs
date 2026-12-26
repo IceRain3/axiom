@@ -868,6 +868,11 @@ impl Behaviors {
         lock(&self.cell).one_shots.drain(..).collect()
     }
 
+    /// See [`crate::Game::scene_not_loaded`].
+    pub(crate) fn scene_not_loaded(&self) {
+        lock(&self.cell).loading = None;
+    }
+
     pub(crate) fn drain_requests(&self) -> Vec<HostRequest> {
         std::mem::take(&mut lock(&self.cell).requests)
     }

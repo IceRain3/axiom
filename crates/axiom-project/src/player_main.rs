@@ -1,6 +1,6 @@
 //! Generic shipping player. No editor or authoring dependencies.
 use axiom_core::{Error, Result};
-use axiom_game::desktop::{DesktopGame, DesktopWindow, Opening, Presentation};
+use axiom_game::desktop::{DesktopGame, DesktopWindow, LoadedGame, Opening, Presentation};
 use axiom_game::runtime::GameRuntime;
 use axiom_project::{CompiledInput, Project, ProjectSettings};
 use std::path::{Path, PathBuf};
@@ -17,9 +17,11 @@ struct Package {
     checks: bool,
 }
 
+type Playable = (Project, GameRuntime);
+
 impl Package {
     /// The scene with the prefabs its scripts create, started.
-    fn start(&self, project: &Project) -> Result<(Project, GameRuntime)> {
+    fn start(&self, project: &Project) -> Result<Playable> {
         let playable = project.for_play(&self.root)?;
         for warning in &playable.warnings {
             eprintln!("AXIOM: {warning}");
@@ -31,12 +33,8 @@ impl Package {
         Ok((playable.project, runtime))
     }
 
-    fn desktop(&self, project: &Project) -> Result<DesktopGame> {
-        self.shown(self.start(project)?)
-    }
-
-    /// A started scene with its window's side: pictures, sound, gamepads.
-    fn shown(&self, (project, mut runtime): (Project, GameRuntime)) -> Result<DesktopGame> {
+    /// A started scene with its pictures and meshes, on any thread.
+    fn load(&self, (project, mut runtime): Playable) -> Result<(Project, LoadedGame)> {
         let desktop = match project.project_desktop_settings(&self.settings, &self.input) {
             Ok(desktop) => desktop,
             Err(error) => {
@@ -44,7 +42,15 @@ impl Package {
                 return Err(error);
             }
         };
-        let game = DesktopGame::new(&self.root, runtime, desktop)?;
+        let game = DesktopGame::load(&self.root, runtime, desktop)?;
+        Ok((project, game))
+    }
+
+    /// A loaded scene with what belongs to the window: sound, gamepads.
+    fn shown(&self, (project, game): (Project, LoadedGame)) -> Result<DesktopGame> {
+        let game = DesktopGame::from_loaded(game);
+        #[cfg(not(feature = "desktop-audio"))]
+        let _ = project;
         #[cfg(feature = "desktop-gamepad")]
         let game = {
             let (game, error) = game.with_gamepads(&self.input.slots);
@@ -75,21 +81,24 @@ fn first_scene(directory: &Path) -> Result<Project> {
 }
 
 /// The first scene, read and started on a thread of its own.
-type Started = std::thread::JoinHandle<Result<(Project, GameRuntime)>>;
+type Started = std::thread::JoinHandle<Result<Playable>>;
 
 /// The whole game of a package, ready to be played.
 fn play(package: &Package, scene: Started, saves: Option<PathBuf>) -> Result<DesktopGame> {
     let scene = scene
         .join()
         .map_err(|_| Error("the scene could not be read".into()))?;
-    let mut game = package.shown(scene?)?;
+    let mut game = package.shown(package.load(scene?)?)?;
     if let Some(saves) = saves {
         game = game.with_saves(saves);
     }
     let others = package.clone();
     Ok(game
         .with_scene_loader(Arc::new(move |name| {
-            others.desktop(&Project::load_named_scene(&others.root, name)?)
+            let loaded = Project::load_named_scene(&others.root, name)?;
+            let loaded = others.load(others.start(&loaded)?)?;
+            let package = others.clone();
+            Ok(Box::new(move || package.shown(loaded)))
         }))
         .with_presentation(Presentation {
             camera: None,

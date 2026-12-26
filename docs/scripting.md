@@ -49,7 +49,7 @@ An inactive object (`ctx.active = false`, or the checkbox in the Inspector) is p
 
 ## Requests to the host
 
-`ctx.quit()`, `ctx.load_scene(name)` and the cursor go to the host: `HostRequest::{Quit, LoadScene}` and `Cursor`. The player loads the scene from the build, the editor from the project while playing; `ctx.globals` is carried over. Scenes and prefabs a script names in quotes or fields are included in a build.
+`ctx.quit()`, `ctx.load_scene(name)` and the cursor go to the host: `HostRequest::{Quit, LoadScene}` and `Cursor`. The player loads the scene from the build, the editor from the project while playing, both on a thread (`SceneLoader` gives a `SceneReady`, whose rest is done by the thread of the window) while the scene before it goes on; a host that cannot load it calls `Game::scene_not_loaded`; `ctx.globals` is carried over. Scenes and prefabs a script names in quotes or fields are included in a build.
 
 `ctx.save` / `ctx.load` keep up to 1024 values of 64 KB in one JSON file: `Project::saves_file` in the user's data folder for a built game, `saves/` next to `editor.json` in the editor.
 

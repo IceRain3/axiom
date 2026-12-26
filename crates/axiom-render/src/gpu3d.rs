@@ -28,7 +28,7 @@ use crate::environment::{EnvironmentSettings, RADIANCE_SCALE, SPECULAR_LEVELS};
 use crate::graph::{ExtensionSpec, ExtensionStage, FrameConfig, FramePass, FramePlan};
 use crate::lighting::{validate_local_lights, LightRig, Lighting, LocalLight, UNIFORM_LIGHTS};
 use crate::postprocess::PostSettings;
-use crate::scene3d::{Camera3d, Frame3d, Instance3d};
+use crate::scene3d::{in_front, Camera3d, Frame3d, Instance3d};
 use crate::shader::{CustomShader, BUILTIN};
 use crate::shadows::{ShadowSettings, SHADOW_CASCADES};
 use crate::visibility::{Bounds, Frustum};
@@ -92,6 +92,7 @@ struct CameraUniform {
     lamp_grid: [u32; 4],
     lamp_layers: [f32; 4],
     game_values: [f32; 16],
+    front_projection: [[f32; 4]; 4],
 }
 
 #[repr(C)]
@@ -264,6 +265,12 @@ struct GpuPicture {
     file: Option<Arc<Picture>>,
     /// More than one mesh asked for it.
     shared: std::sync::atomic::AtomicBool,
+}
+
+/// Keeps a picture on the card for meshes that come later
+/// ([`Renderer3d::hold_picture`]).
+pub struct HeldPicture {
+    _picture: Arc<GpuPicture>,
 }
 
 /// The pictures meshes have, by picture and by whether they are colours.
@@ -910,6 +917,7 @@ pub struct Renderer3d {
     /// Instances that let something through: how far, mesh, instance.
     see_through: Vec<(f32, u32, Instance3d)>,
     time: f32,
+    front_view: Option<f32>,
     game_values: [f32; 16],
     /// (mesh, first instance, end, mirrored)
     draws: Vec<(u32, u32, u32, bool)>,
@@ -1255,6 +1263,7 @@ impl Renderer3d {
             see_through: Vec::new(),
             time: 0.0,
             game_values: [0.0; 16],
+            front_view: None,
             draws: Vec::new(),
             culling: true,
             lighting: Lighting::default(),
@@ -1415,6 +1424,14 @@ impl Renderer3d {
             let mut needed = likely.iter().map(|(kind, hdr)| pipelines.of(*kind, *hdr));
             needed.all(|pipeline| pipeline.done().is_some())
         })
+    }
+
+    /// Give the card a picture before the meshes that show it: they find it
+    /// there, also after [`Self::start_over`], as long as it is held.
+    /// `colors` is false for normals and other numbers.
+    pub fn hold_picture(&mut self, picture: &Arc<Picture>, colors: bool) -> Result<HeldPicture> {
+        let picture = self.pictures.get(&self.gpu, picture, colors)?;
+        Ok(HeldPicture { _picture: picture })
     }
 
     /// Forget the scene, for another one in the same window: its meshes,
@@ -1782,6 +1799,12 @@ impl Renderer3d {
         Ok(())
     }
 
+    /// The field of view in degrees of what is drawn over the world
+    /// ([`crate::scene3d::IN_FRONT`]); `None` draws it like all the rest.
+    pub fn set_front_view(&mut self, fov_degrees: Option<f32>) {
+        self.front_view = fov_degrees.map(|fov| fov.clamp(1.0, 179.0));
+    }
+
     /// How finely the pictures of materials are sampled: 0 as they are, 1
     /// with their smaller copies, 2 and 3 also at flat angles.
     pub fn set_texture_quality(&mut self, quality: u32) {
@@ -2075,7 +2098,25 @@ impl Renderer3d {
             timer.poll(&self.gpu.device);
         }
         let start = Instant::now();
-        let frustum = Frustum::new(view_projection);
+        // What is drawn over the world has the nearest hundredth of the
+        // depth for itself: walls the camera touches are behind it.
+        let front_projection = match self.front_view {
+            Some(fov_degrees) => {
+                let front = Camera3d {
+                    fov_degrees,
+                    ..*camera
+                };
+                let nearer = Mat4::from_scale(Vec3::new(1.0, 1.0, 0.01));
+                nearer * front.view_projection(aspect)?
+            }
+            None => view_projection,
+        };
+        let frustums = [view_projection, front_projection].map(Frustum::new);
+        let seen = |instance: &Instance3d, bounds| {
+            let (_, front) = in_front(instance.color[3]);
+            let model = Mat4::from_cols_array_2d(&instance.model);
+            frustums[usize::from(front)].visible(model, bounds)
+        };
         self.visible.clear();
         self.draws.clear();
         let mut visible_count = 0usize;
@@ -2092,10 +2133,14 @@ impl Renderer3d {
                     continue;
                 }
                 let model = Mat4::from_cols_array_2d(&instance.model);
-                if !self.culling || frustum.visible(model, mesh.bounds) {
+                if !self.culling || seen(instance, mesh.bounds) {
                     // By the way there, not along the view: a layer over
                     // another stays before it wherever the camera turns.
-                    let far = model.transform_point3(middle).distance_squared(eye);
+                    let mut far = model.transform_point3(middle).distance_squared(eye);
+                    if self.front_view.is_some() && in_front(instance.color[3]).1 {
+                        // After everything of the world.
+                        far = far.min(1e12) - 1e13;
+                    }
                     self.see_through.push((far, id, *instance));
                 }
             }
@@ -2118,9 +2163,7 @@ impl Renderer3d {
                         .extend(instances.iter().copied().filter(|instance| {
                             mirrored(instance) == mirror
                                 && !is_blended(instance, &settings)
-                                && (!culling
-                                    || frustum
-                                        .visible(Mat4::from_cols_array_2d(&instance.model), bounds))
+                                && (!culling || seen(instance, bounds))
                         }));
                     visible_count = self.visible.len();
                 } else if !mirror {
@@ -2213,6 +2256,7 @@ impl Renderer3d {
             lamp_grid: cells.grid,
             lamp_layers: cells.layers,
             game_values: self.game_values,
+            front_projection: front_projection.to_cols_array_2d(),
         };
         self.gpu
             .queue
@@ -3380,7 +3424,7 @@ mod tests {
     #[test]
     fn light_uniform_matches_wgsl_layout() {
         assert_eq!(std::mem::size_of::<LightUniform>(), 64);
-        assert_eq!(std::mem::size_of::<CameraUniform>(), 1056);
+        assert_eq!(std::mem::size_of::<CameraUniform>(), 1120);
         assert_eq!(std::mem::offset_of!(CameraUniform, environment), 928);
         assert_eq!(std::mem::offset_of!(CameraUniform, local_lights), 416);
     }
@@ -3566,6 +3610,56 @@ mod tests {
             let [r, g, b, _] = read_pixel(&context, target.as_ref().unwrap(), [8, 8]);
             assert!(g > 60 && r < g && b < g, "{side}: {r} {g} {b}");
         }
+    }
+
+    /// A thing held in the hands is seen before the wall it is in, with an
+    /// angle of its own; the wall hides it once it is of the world.
+    #[test]
+    fn what_is_in_front_is_drawn_over_the_world() {
+        let Ok(context) = pollster::block_on(GpuContext::headless()) else {
+            eprintln!("no GPU adapter; skipped");
+            return;
+        };
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let mut renderer = pollster::block_on(Renderer3d::offscreen(&context, format)).unwrap();
+        let cube = |at: Vec3, size: f32, color: [f32; 4]| Instance3d {
+            model: (Mat4::from_translation(at) * Mat4::from_scale(Vec3::splat(size)))
+                .to_cols_array_2d(),
+            color,
+            values: [0.0; 4],
+        };
+        let camera = Camera3d {
+            eye: [0.0; 3],
+            target: [0.0, 0.0, -1.0],
+            ..Default::default()
+        };
+        // A wall half a metre away and something behind its face.
+        let wall = cube(
+            Vec3::new(0.0, 0.0, -5.5),
+            10.0,
+            [0.0, 0.0, 1.0, crate::scene3d::UNLIT],
+        );
+        let mut red = |flag: f32, front, blended: bool| {
+            renderer.set_front_view(front);
+            let flag = crate::scene3d::faded(flag, if blended { 0.9 } else { 1.0 });
+            let held = cube(Vec3::new(0.0, 0.0, -2.0), 0.6, [1.0, 0.0, 0.0, flag]);
+            let mut target = None;
+            renderer
+                .render_to(&mut target, [96, 96], &[(0, &[wall, held])], &camera)
+                .unwrap();
+            let pixels = read_pixels(&context, target.as_ref().unwrap());
+            pixels.iter().filter(|pixel| pixel[0] > 100).count()
+        };
+        let (world, held) = (
+            crate::scene3d::UNLIT,
+            crate::scene3d::UNLIT + crate::scene3d::IN_FRONT,
+        );
+        assert_eq!(red(world, Some(50.0), false), 0);
+        let (wide, narrow) = (red(held, Some(90.0), false), red(held, Some(40.0), false));
+        assert!(wide > 100 && narrow > wide * 3, "{wide} {narrow}");
+        // Seen through as well, and like all the rest without the layer.
+        assert_eq!(red(held, Some(40.0), true), narrow);
+        assert_eq!(red(held, None, false), 0);
     }
 
     /// A fine pattern far away is an even grey, not a shimmer, and at a flat

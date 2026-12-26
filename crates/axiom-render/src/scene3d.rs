@@ -175,6 +175,19 @@ pub const NO_SHADOW_RECEIVE: f32 = 4.0;
 pub const NO_SHADOWS: f32 = 5.0;
 pub const SHADOWS_ONLY: f32 = 6.0;
 
+/// Added to any of these alphas: the instance is drawn over the world, with
+/// the field of view of [`crate::gpu3d::Renderer3d::set_front_view`].
+pub const IN_FRONT: f32 = 10.0;
+
+/// An alpha without [`IN_FRONT`], and whether it had it.
+pub fn in_front(alpha: f32) -> (f32, bool) {
+    if alpha.round() >= IN_FRONT {
+        (alpha - IN_FRONT, true)
+    } else {
+        (alpha, false)
+    }
+}
+
 /// The alpha a lit instance is drawn with: whether it casts and receives
 /// shadows, or is only a shadow caster.
 pub fn shadow_alpha(cast: bool, receive: bool, shadows_only: bool) -> f32 {

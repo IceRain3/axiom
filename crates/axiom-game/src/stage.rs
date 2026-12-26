@@ -130,6 +130,8 @@ pub struct Look {
     pub values: [f32; 4],
     /// The mesh is not drawn (Unity's `renderer.enabled = false`).
     pub hidden: bool,
+    /// Drawn over the world, with all that is under it.
+    pub front: bool,
     /// The asset and the material a script gave it instead of its own.
     pub model: Option<std::sync::Arc<str>>,
     pub material: Option<std::sync::Arc<str>>,
@@ -152,6 +154,8 @@ pub struct LightLook {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CameraLook {
     pub fov: f32,
+    /// Of what is drawn over the world; none: the same.
+    pub front_fov: Option<f32>,
     /// None: the sky.
     pub background: Option<[f32; 3]>,
 }
@@ -478,6 +482,15 @@ pub(crate) fn on_its_feet((was, center): (f32, Vec3), height: f32) -> (f32, Vec3
 }
 
 impl Stage {
+    /// Whether an object or one above it is drawn over the world.
+    pub fn in_front(&self, index: usize) -> bool {
+        std::iter::successors(Some(index), |at| self.objects[*at].parent).any(|at| {
+            self.looks
+                .get(&self.objects[at].node)
+                .is_some_and(|look| look.front)
+        })
+    }
+
     pub fn alive(&self, index: usize) -> bool {
         self.world.contains(self.objects[index].entity)
     }

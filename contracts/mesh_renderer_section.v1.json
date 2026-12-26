@@ -28,7 +28,8 @@
               "settings": {
                 "enabled": true,
                 "cast_shadows": "on",
-                "receive_shadows": true
+                "receive_shadows": true,
+                "in_front": false
               },
               "selection": [
                 2

@@ -2357,7 +2357,7 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
     )?;
     context.command(
         "edit_camera",
-        "Edit a camera component {settings: {fov_degrees 1..179, clear skybox|solid_color, background [r,g,b] 0..1 (linear)}, main} of an object. With clear skybox the camera draws its object's Skybox component (or the default gradient sky).",
+        "Edit a camera component {settings: {fov_degrees 1..179, front_fov_degrees (of what is drawn over the world; none: the same), clear skybox|solid_color, background [r,g,b] 0..1 (linear)}, main} of an object. With clear skybox the camera draws its object's Skybox component (or the default gradient sky).",
         json!({"type":"object","properties":{"id":{"type":"integer"},"settings":{"type":"object"},"main":{"type":"boolean"}},"required":["id","settings","main"],"additionalProperties":false}),
         json!({"type":"null"}),
         |services, input| {
@@ -3414,7 +3414,7 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
     )?;
     context.command(
         "set_mesh_component",
-        "Replace a renderer's settings (undoable). kind mesh_renderer: {enabled, cast_shadows off|on|shadows_only, receive_shadows}; skinned_mesh_renderer: the same plus quality auto|one_bone|two_bones|four_bones and update_when_offscreen.",
+        "Replace a renderer's settings (undoable). kind mesh_renderer: {enabled, cast_shadows off|on|shadows_only, receive_shadows, in_front (drawn over the world, with the objects under it)}; skinned_mesh_renderer: the same plus quality auto|one_bone|two_bones|four_bones and update_when_offscreen.",
         json!({"type":"object","properties":{"id":{"type":"integer"},"kind":{"enum":["mesh_renderer","skinned_mesh_renderer"]},"settings":{"type":"object"}},"required":["id","kind","settings"],"additionalProperties":false}),
         json!({"type":"null"}),
         |services, input| {

@@ -28,6 +28,9 @@ pub struct MeshRendererSettings {
     pub enabled: bool,
     pub cast_shadows: ShadowCasting,
     pub receive_shadows: bool,
+    /// Drawn over the world, with the camera's angle for that.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub in_front: bool,
 }
 
 impl Default for MeshRendererSettings {
@@ -36,6 +39,7 @@ impl Default for MeshRendererSettings {
             enabled: true,
             cast_shadows: ShadowCasting::On,
             receive_shadows: true,
+            in_front: false,
         }
     }
 }
@@ -71,6 +75,9 @@ pub struct SkinnedMeshRendererSettings {
     pub quality: SkinQuality,
     /// Deform even when the mesh is outside the camera's view.
     pub update_when_offscreen: bool,
+    /// See [`MeshRendererSettings::in_front`].
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub in_front: bool,
 }
 
 impl Default for SkinnedMeshRendererSettings {
@@ -81,6 +88,7 @@ impl Default for SkinnedMeshRendererSettings {
             receive_shadows: true,
             quality: SkinQuality::Auto,
             update_when_offscreen: false,
+            in_front: false,
         }
     }
 }
@@ -196,6 +204,21 @@ impl MeshComponents {
                 settings.receive_shadows,
             )
         }
+    }
+
+    /// Whether the renderer of `id` itself is drawn over the world.
+    pub fn in_front(&self, id: u32) -> bool {
+        self.renderers.get(&id).is_some_and(|it| it.in_front)
+            || self.skinned.get(&id).is_some_and(|it| it.in_front)
+    }
+
+    /// The objects that are drawn over the world; those under them are too.
+    pub fn fronts(&self) -> impl Iterator<Item = u32> + '_ {
+        self.renderers
+            .keys()
+            .chain(self.skinned.keys())
+            .copied()
+            .filter(|id| self.in_front(*id))
     }
 
     /// The Skinned Mesh Renderer settings of `id` (the defaults without an

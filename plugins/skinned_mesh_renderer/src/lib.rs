@@ -18,7 +18,7 @@ const RESTART_ON: &[&str] = &[];
 /// The engine's defaults (tests and presets).
 #[allow(dead_code)]
 fn defaults() -> Value {
-    json!({"enabled": true, "cast_shadows": "on", "receive_shadows": true, "quality": "auto", "update_when_offscreen": false})
+    json!({"enabled": true, "cast_shadows": "on", "receive_shadows": true, "in_front": false, "quality": "auto", "update_when_offscreen": false})
 }
 
 const FIELDS: &[Field] = &[
@@ -27,9 +27,10 @@ const FIELDS: &[Field] = &[
     toggle("update_when_offscreen", "Вне экрана"),
     choice("cast_shadows", "Тени", SHADOWS),
     toggle("receive_shadows", "Принимает"),
+    toggle("in_front", "Поверх мира"),
 ];
 
-const HINT: &str = "Рисует меш модели со скелетом: вершины двигают кости (аниматор, скрипты). Качество — сколько костей влияют на вершину: меньше — быстрее, но грубее изгибы. «Вне экрана» — обновлять скин, даже когда модель не видна камере (в игре; в редакторе скин обновляется всегда). Добавляется только к мешу модели со скелетом (FBX, glTF).";
+const HINT: &str = "Рисует меш модели со скелетом: вершины двигают кости (аниматор, скрипты). Качество — сколько костей влияют на вершину: меньше — быстрее, но грубее изгибы. «Вне экрана» — обновлять скин, даже когда модель не видна камере (в игре; в редакторе скин обновляется всегда). Добавляется только к мешу модели со скелетом (FBX, glTF). «Поверх мира» — объект и всё, что под ним, рисуется перед остальными и не уходит в стены: оружие и руки от первого лица.";
 const NONE: &str = "— нет —";
 const SHADOWS: &[(&str, &str)] = &[
     ("off", "Нет"),

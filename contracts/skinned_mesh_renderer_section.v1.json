@@ -29,6 +29,7 @@
                 "enabled": true,
                 "cast_shadows": "on",
                 "receive_shadows": true,
+                "in_front": false,
                 "quality": "auto",
                 "update_when_offscreen": false
               },

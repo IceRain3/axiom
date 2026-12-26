@@ -21,6 +21,8 @@ struct Camera {
     lamp_layers: vec4<f32>,
     // Numbers of the game for custom shaders (`ctx.game_values`).
     game_values: array<vec4<f32>, 4>,
+    // For what is drawn over the world: its own angle, all of it nearer.
+    front_projection: mat4x4<f32>,
 }
 @group(0) @binding(0) var<uniform> camera: Camera;
 @group(0) @binding(1) var shadow_depth: texture_depth_2d_array;
@@ -94,17 +96,23 @@ fn vs_main(
           + b.xyz * normal.y / dot(b.xyz, b.xyz)
           + c.xyz * normal.z / dot(c.xyz, c.xyz);
     var out: VertexOut;
-    out.clip = camera.view_projection * world;
+    // IN_FRONT and `faded` in scene3d.rs.
+    var flag = round(color.a);
+    let opacity = clamp(1.0 - (flag - color.a) / 0.49, 0.0, 1.0);
+    if flag >= 10.0 {
+        flag -= 10.0;
+        out.clip = camera.front_projection * world;
+    } else {
+        out.clip = camera.view_projection * world;
+    }
     // Alpha 6 (SHADOWS_ONLY in scene3d.rs): only in the shadow map.
-    if round(color.a) == 6.0 {
+    if flag == 6.0 {
         out.clip = vec4<f32>(0.0, 0.0, -2.0, 1.0);
     }
     out.world = world.xyz;
     out.normal = normalize(n);
-    // See `faded` in scene3d.rs.
-    let flag = round(color.a);
     out.color = vec4<f32>(color.rgb * tint.rgb, flag);
-    out.alpha = vec2<f32>(clamp(1.0 - (flag - color.a) / 0.49, 0.0, 1.0), tint.a);
+    out.alpha = vec2<f32>(opacity, tint.a);
     out.values = values;
     out.uv = uv;
     return out;

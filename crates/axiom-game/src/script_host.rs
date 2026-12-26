@@ -106,6 +106,8 @@ pub(crate) struct Host {
     pub saves: crate::saves::Saves,
     pub net: crate::script_net::Net,
     pub requests: Vec<HostRequest>,
+    /// The scene the host gets ready while this one goes on.
+    pub loading: Option<String>,
     /// Script calls inside script calls now.
     pub depth: usize,
     /// The script the error on its way up started in.
@@ -229,6 +231,8 @@ pub const OBJECT_KEYS: &[&str] = &[
     "light_range",
     "light_angle",
     "fov",
+    "front_fov",
+    "in_front",
     "background",
     "volume",
     "pitch",
@@ -333,6 +337,7 @@ pub const CTX_KEYS: &[&str] = &[
     "shadow_distance",
     "date",
     "unix_time",
+    "loading_scene",
     "net",
     "typed",
     "memory_used",
@@ -713,6 +718,14 @@ impl Host {
             "fov" => maybe(
                 look.and_then(|look| look.camera)
                     .map(|camera| Dynamic::from(camera.fov)),
+            ),
+            "front_fov" => maybe(
+                look.and_then(|look| look.camera?.front_fov)
+                    .map(Dynamic::from),
+            ),
+            "in_front" => maybe(
+                look.map(|look| Dynamic::from(look.front))
+                    .or(Some(false.into())),
             ),
             "background" => maybe(look.and_then(|look| look.camera?.background).map(rgb)),
             "volume" => maybe(
@@ -1097,6 +1110,10 @@ impl Host {
                 let visible = want_flag(key, value)?;
                 self.stage.looks.entry(node).or_default().hidden = !visible;
             }
+            "in_front" => {
+                let front = want_flag(key, value)?;
+                self.stage.looks.entry(node).or_default().front = front;
+            }
             "mesh" | "collider_mesh" => {
                 let mesh = value.read_lock::<MeshRef>().map(|mesh| mesh.clone());
                 if mesh.is_none() && !value.is_unit() {
@@ -1156,7 +1173,7 @@ impl Host {
                     _ => light.spot_angle = want_number(key, value)?.clamp(4.0, 178.0),
                 }
             }
-            "fov" | "background" => {
+            "fov" | "front_fov" | "background" => {
                 let Some(camera) = self
                     .stage
                     .looks
@@ -1167,6 +1184,12 @@ impl Host {
                 };
                 if key == "fov" {
                     camera.fov = want_number(key, value)?.clamp(1.0, 179.0);
+                } else if key == "front_fov" {
+                    camera.front_fov = if value.is_unit() {
+                        None
+                    } else {
+                        Some(want_number(key, value)?.clamp(1.0, 179.0))
+                    };
                 } else {
                     camera.background = if value.is_unit() {
                         None
@@ -1741,6 +1764,10 @@ impl Host {
             "memory_used" => Dynamic::from(self.memory.used() as INT),
             "memory_limit" => Dynamic::from(self.memory.limit() as INT),
             "typed" => Dynamic::from(ImmutableString::from(devices.typed.as_str())),
+            "loading_scene" => self
+                .loading
+                .as_ref()
+                .map_or(Dynamic::UNIT, |name| Dynamic::from(name.clone())),
             _ if crate::app::APP_KEYS.contains(&key) => {
                 stage.app.get(key, stage.frame as f64 * crate::FIXED_DT)
             }

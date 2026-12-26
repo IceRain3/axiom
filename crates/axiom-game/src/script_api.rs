@@ -1383,7 +1383,11 @@ fn hosting(engine: &mut Engine, cell: &Cell) {
                     "load_scene expects a scene file of the project, like \"Scenes/Level2\"",
                 );
             }
-            ask(&shared, HostRequest::LoadScene(path.to_owned()));
+            // Asked for on every tick it is still loaded once.
+            if lock(&shared).loading.as_deref() != Some(path) {
+                ask(&shared, HostRequest::LoadScene(path.to_owned()));
+                lock(&shared).loading = Some(path.to_owned());
+            }
             Ok(())
         },
     );

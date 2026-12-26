@@ -374,6 +374,40 @@ fn egui_key(name: &str) -> Option<egui::Key> {
     })
 }
 
+/// Another scene of the project, read and started on a thread of its own.
+struct Coming {
+    name: String,
+    ready: std::sync::mpsc::Receiver<Result<StartedScene>>,
+}
+
+type StartedScene = (axiom_project::Project, axiom_project::Playable, GameRuntime);
+
+impl Coming {
+    fn load(session: &ProjectSession, name: &str) -> Result<Self> {
+        let root = session.root().to_owned();
+        let input = session.project_settings()?.compile_input()?;
+        let wanted = name.to_owned();
+        let (tell, ready) = std::sync::mpsc::channel();
+        std::thread::Builder::new()
+            .name("axiom-scene".into())
+            .spawn(move || {
+                let start = || {
+                    let project = axiom_project::Project::load_named_scene(&root, &wanted)?;
+                    let playable = project.for_play(&root)?;
+                    let runtime = playable.project.start_project_game(&root, &input)?;
+                    Ok((project, playable, runtime))
+                };
+                // Nobody listens once the game is over.
+                let _ = tell.send(start());
+            })
+            .map_err(|error| Error(format!("the scene needs a thread: {error}")))?;
+        Ok(Self {
+            name: name.to_owned(),
+            ready,
+        })
+    }
+}
+
 struct Preview {
     runtime: GameRuntime,
     last: Instant,
@@ -560,6 +594,10 @@ struct Viewport {
     live_lighting: Option<(axiom_render::lighting::LightRig, ShadowSettings)>,
     /// What scripts of the running game chose (`ctx.shadow_quality`).
     app_choices: axiom_game::app::AppChoices,
+    /// The main camera's angle for what is drawn over the world.
+    front_fov: Option<f32>,
+    /// The scene the running game goes on to once it is ready.
+    coming: Option<Coming>,
     game_keys: GameKeys,
     /// Where the values it saves go; closing it waits for the last ones.
     save_files: Option<axiom_game::saves::SaveFiles>,
@@ -688,6 +726,8 @@ impl Viewport {
             lighting: None,
             live_lighting: None,
             app_choices: Default::default(),
+            front_fov: None,
+            coming: None,
             save_files: None,
             game_keys: GameKeys::default(),
             hovered: None,
@@ -991,6 +1031,10 @@ impl Viewport {
         self.game_camera = project.game_camera().ok();
         self.main_camera_node = project.cameras.main;
         self.background = project.background();
+        self.front_fov = project
+            .cameras
+            .main
+            .and_then(|id| project.cameras.components.get(&id)?.front_fov_degrees);
         // An Animator previewed in Edit mode moves its bones.
         let animated = self
             .edit_animation
@@ -1000,6 +1044,17 @@ impl Viewport {
         let inactive = project.inactive_objects();
         // Constraints move their objects (and children) in Edit mode too.
         let constrained = constrained_worlds(project, &scene, &animated);
+        // Objects drawn over the world, with those under them.
+        let mut fronts: std::collections::BTreeSet<u32> = project.meshes.fronts().collect();
+        let mut known = 0;
+        while fronts.len() != known {
+            known = fronts.len();
+            for node in &project.scene.nodes {
+                if node.parent.is_some_and(|up| fronts.contains(&up)) {
+                    fronts.insert(node.id);
+                }
+            }
+        }
         for (node, authored) in scene.iter() {
             let world = constrained
                 .get(&node.id)
@@ -1137,6 +1192,9 @@ impl Viewport {
             let mut color = color;
             color[3] =
                 axiom_render::scene3d::shadow_alpha(draw.cast, draw.receive, draw.shadows_only);
+            if fronts.contains(&node.id) {
+                color[3] += axiom_render::scene3d::IN_FRONT;
+            }
             let model = matrix.to_cols_array_2d();
             self.batches.push(
                 handle,
@@ -1157,12 +1215,19 @@ impl Viewport {
         Ok(())
     }
 
-    fn begin_preview(&mut self, session: &ProjectSession) -> Result<()> {
+    fn begin_preview(
+        &mut self,
+        session: &ProjectSession,
+        started: Option<GameRuntime>,
+    ) -> Result<()> {
         // Start from the current snapshot, not the last saved file.
         let project = session.shown_project();
         let settings = session.project_settings()?;
         let input = settings.compile_input()?;
-        let mut runtime = project.start_project_game(session.root(), &input)?;
+        let mut runtime = match started {
+            Some(runtime) => runtime,
+            None => project.start_project_game(session.root(), &input)?,
+        };
         settings.apply(&mut runtime, false);
         runtime.set_script_errors_stop(false);
         runtime.set_real_time(true);
@@ -1221,6 +1286,7 @@ impl Viewport {
 
     fn stop_preview(&mut self, session: &ProjectSession) {
         self.preview = None;
+        self.coming = None;
         self.save_files = None;
         self.renderer.set_time(0.0);
         self.renderer.set_game_values([0.0; 16]);
@@ -1335,7 +1401,6 @@ impl Viewport {
             }
         }
         let requests = game.drain_host_requests();
-        let memory = game.script_memory();
         for request in requests {
             match request {
                 HostRequest::Quit => {
@@ -1349,30 +1414,63 @@ impl Viewport {
                     self.stop_play(session);
                     return Ok(true);
                 }
-                HostRequest::LoadScene(name) => {
-                    if let Err(error) = session.play_scene(&name) {
-                        session.log(
-                            LogLevel::Error,
-                            "play",
-                            format!("load_scene {name}: {error}"),
-                            None,
-                            None,
-                        );
-                        continue;
-                    }
-                    session.audio_mut().stop();
-                    self.preview = None;
-                    self.sync(session);
-                    self.begin_preview(session)?;
-                    if let Some(preview) = &mut self.preview {
-                        preview.runtime.restore_script_memory(memory);
-                    }
-                    session.start_audio();
-                    return Ok(true);
-                }
+                // This one goes on while the other is read and started.
+                HostRequest::LoadScene(name) => match Coming::load(session, &name) {
+                    Ok(coming) => self.coming = Some(coming),
+                    Err(error) => self.scene_not_loaded(session, &name, &error),
+                },
             }
         }
-        Ok(false)
+        self.follow_scene(session)
+    }
+
+    fn scene_not_loaded(&self, session: &mut ProjectSession, name: &str, error: &Error) {
+        if let Some(preview) = &self.preview {
+            preview.runtime.game().scene_not_loaded();
+        }
+        let text = format!("load_scene {name}: {error}");
+        session.log(LogLevel::Error, "play", text, None, None);
+    }
+
+    /// Go on to the scene the game asked for, once it is ready. True when
+    /// the game before it is over.
+    fn follow_scene(&mut self, session: &mut ProjectSession) -> Result<bool> {
+        use std::sync::mpsc::TryRecvError;
+        let Some(coming) = &self.coming else {
+            return Ok(false);
+        };
+        let ready = match coming.ready.try_recv() {
+            Ok(ready) => ready,
+            Err(TryRecvError::Empty) => return Ok(false),
+            Err(TryRecvError::Disconnected) => Err(Error("the scene could not be read".into())),
+        };
+        let name = self
+            .coming
+            .take()
+            .map_or(String::new(), |coming| coming.name);
+        let runtime = match ready.and_then(|(project, playable, runtime)| {
+            session.play_loaded(project, playable)?;
+            Ok(runtime)
+        }) {
+            Ok(runtime) => runtime,
+            Err(error) => {
+                self.scene_not_loaded(session, &name, &error);
+                return Ok(false);
+            }
+        };
+        let memory = self
+            .preview
+            .as_ref()
+            .map(|preview| preview.runtime.game().script_memory());
+        session.audio_mut().stop();
+        self.preview = None;
+        self.sync(session);
+        self.begin_preview(session, Some(runtime))?;
+        if let (Some(preview), Some(memory)) = (&mut self.preview, memory) {
+            preview.runtime.restore_script_memory(memory);
+        }
+        session.start_audio();
+        Ok(true)
     }
 
     /// Put the caret of an Input Field where the pointer is.
@@ -1555,6 +1653,7 @@ impl Viewport {
             {
                 preview.camera.fov_degrees = look.fov;
                 self.background = look.background;
+                self.front_fov = look.front_fov;
             }
         }
         if preview.camera.view_projection(1.0).is_err() {
@@ -1705,6 +1804,9 @@ impl Viewport {
             for &(handle, tint) in looks {
                 let mut color: [f32; 4] = std::array::from_fn(|i| object.tint[i] * tint[i]);
                 color[3] = axiom_render::scene3d::faded(alpha, object.opacity);
+                if object.front {
+                    color[3] += axiom_render::scene3d::IN_FRONT;
+                }
                 let values = object.values;
                 let instance = Instance3d {
                     model,
@@ -3133,7 +3235,7 @@ impl SceneView for Viewport {
                 self.revision = None;
                 self.content = None;
                 self.sync(session);
-                if let Err(error) = self.begin_preview(session) {
+                if let Err(error) = self.begin_preview(session, None) {
                     session.abandon_play();
                     self.revision = None;
                     self.content = None;
@@ -3356,6 +3458,9 @@ impl SceneView for Viewport {
             );
             self.renderer.set_post_settings(post)?;
         }
+        // The editor's own camera shows it where it stands.
+        self.renderer
+            .set_front_view((!authoring).then(|| self.front_fov.unwrap_or(camera.fov_degrees)));
         self.renderer.render_to(target, size, &batches, &camera)?;
         // The profiler shows the Game view while playing, else the Scene.
         if (kind == ViewKind::Game) == self.preview.is_some() {

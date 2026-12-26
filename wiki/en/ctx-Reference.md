@@ -51,12 +51,14 @@ Properties and functions of the **«Any object»** sections belong both to `ctx`
 | Property | | What it is |
 | --- | --- | --- |
 | `ctx.visible` | RW | whether the object itself is drawn: mesh, sprite, tiles, text in the world, particles, lines and other effects. Not its children, collider or light; `active` switches all off. |
+| `ctx.in_front` | RW | draw the object and all under it over the world: hands and weapons do not go into walls |
 | `ctx.color` | RW | a colour over the material |
 | `ctx.mesh` | RW | a mesh of `ctx.create_mesh`; `()`: the object's mesh in the scene |
 | `ctx.collider_mesh` | RW | the mesh the object collides with; `()`: none |
 | `ctx.collider_ready` | R | the collider is already as the mesh is now |
 | `ctx.light_on`, `ctx.light_color`, `ctx.light_intensity`, `ctx.light_range`, `ctx.light_angle` | RW | a light |
 | `ctx.fov`, `ctx.background` | RW | a camera: field of view, 1…179 degrees (what is beyond becomes the nearest of these); background colour, `()` for the sky |
+| `ctx.front_fov` | RW | a camera: field of view of what is drawn over the world; `()` for the same as the world |
 | `ctx.model`, `ctx.material` | RW | a model and a material in place of its own; `()`: its own |
 | `ctx.clip` | RW | the sound file of the source in place of its own |
 | `ctx.volume`, `ctx.pitch` | RW | an Audio Source: volume 0…1, pitch 0.1…3 |
@@ -221,7 +223,8 @@ Functions: `ctx.key(name)`, `ctx.key_down(name)`, `ctx.key_up(name)`, `ctx.mouse
 | `ctx.create_mesh(#{ vertices, indices, … })` | make a mesh: [[Meshes from Code|Meshes-from-Code]] |
 | `ctx.build_nav_mesh()`, `ctx.build_nav_mesh(centre, size)` | build the navigation mesh again in the background; a function to call may come last; the work has `done`: [[Physics in Scripts|Physics-in-Scripts]] |
 | `ctx.add_scene("Scenes/Cave", point, "function")` | load a scene on top of this one; it has `progress`, `ready`, `root`, `error`, `unload` |
-| `ctx.load_scene("Scenes/Level2")` | go to another scene of the project |
+| `ctx.load_scene("Scenes/Level2")` | go to another scene of the project; it is got ready in the background, and this one goes on until then |
+| `ctx.loading_scene` | name of the scene being got ready, or `()` |
 | `ctx.save("name", value)`, `ctx.load("name", default)` | write to the disk and read; lists of `bytes`, `ints`, `floats` of any size, in the background |
 | `ctx.has_save("name")`, `ctx.delete_save("name")`, `ctx.delete_all_saves()` | whether it is there; delete |
 | `ctx.quit()` | end the game |
