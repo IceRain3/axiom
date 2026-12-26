@@ -958,7 +958,7 @@ impl Viewport {
                     .and_then(|asset| {
                         let copy = axiom_assets::Asset {
                             mesh: asset.mesh.clone(),
-                            texture: frame.clone(),
+                            texture: frame.clone().into(),
                             normal_texture: None,
                             material: asset.material.clone(),
                         };

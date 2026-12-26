@@ -1,5 +1,5 @@
 //! Deterministic native mesh assets; no files or GPU are needed to decode them.
-use crate::{Asset, Manifest, Mesh, Texture, Vertex};
+use crate::{Asset, Manifest, Mesh, Picture, Vertex};
 use axiom_core::Result;
 use std::path::Path;
 
@@ -113,7 +113,7 @@ impl Primitive {
                 vertices: mesh.vertices,
                 indices: mesh.indices,
             },
-            texture: Texture::white(),
+            texture: Picture::white(),
             normal_texture: None,
             material: Manifest {
                 mesh: self.path().into(),

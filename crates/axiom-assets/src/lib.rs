@@ -5,6 +5,7 @@ pub mod builtin;
 pub mod cache;
 pub mod catalog;
 mod import;
+mod picture;
 pub mod surfaces;
 pub mod video;
 
@@ -21,6 +22,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 pub use import::{decode_mesh, decode_texture};
+pub use picture::Picture;
 
 /// Longest side of a picture that is read: a gigabyte of pixels, as many as
 /// graphics cards of today take. A card that takes less gets it smaller
@@ -324,8 +326,8 @@ impl MaterialSettings {
 #[derive(Debug)]
 pub struct Asset {
     pub mesh: Mesh,
-    pub texture: Texture,
-    pub normal_texture: Option<Texture>,
+    pub texture: Arc<Picture>,
+    pub normal_texture: Option<Arc<Picture>>,
     pub material: Manifest,
 }
 
@@ -359,15 +361,19 @@ impl Asset {
         MaterialSettings::from_manifest(&self.material).validate(self.normal_texture.is_some())
     }
 
+    fn pictures(&self) -> impl Iterator<Item = &Arc<Picture>> {
+        std::iter::once(&self.texture).chain(&self.normal_texture)
+    }
+
     /// Logical decoded payload; excludes paths, metadata and allocator overhead.
     pub fn payload_bytes(&self) -> usize {
         self.mesh
             .payload_bytes()
-            .saturating_add(self.texture.rgba.len())
+            .saturating_add(self.texture.payload_bytes())
             .saturating_add(
                 self.normal_texture
                     .as_ref()
-                    .map_or(0, |texture| texture.rgba.len()),
+                    .map_or(0, |texture| texture.payload_bytes()),
             )
     }
 
@@ -376,10 +382,10 @@ impl Asset {
             id,
             vertices: self.mesh.vertices.len(),
             triangles: self.mesh.indices.len() / 3,
-            texture_size: [self.texture.width, self.texture.height],
+            texture_size: self.texture.size(),
             tint: self.material.tint,
             pbr: self.material.pbr,
-            normal_texture_size: self.normal_texture.as_ref().map(|t| [t.width, t.height]),
+            normal_texture_size: self.normal_texture.as_ref().map(|t| t.size()),
             normal_strength: self.material.normal_map.as_ref().map(|m| m.strength),
             normal_flip_y: self.material.normal_map.as_ref().map(|m| m.flip_y),
         }
@@ -393,6 +399,8 @@ pub struct AssetStore {
     entries: BTreeMap<u32, Arc<Asset>>,
     next_id: u32,
     bytes: usize,
+    /// How many assets have a picture: it counts once.
+    pictures: BTreeMap<u64, usize>,
     /// Less than [`MAX_STORE_BYTES`], for tests.
     #[cfg(test)]
     room: Option<usize>,
@@ -416,7 +424,7 @@ impl AssetStore {
             return Ok(*id);
         }
         let asset = Self::decode(&key.0, &key.1)?;
-        self.make_room(0, &asset, manifest)?;
+        self.make_room(None, &asset, manifest)?;
         let id = self
             .next_id
             .checked_add(1)
@@ -442,8 +450,8 @@ impl AssetStore {
         let key = (root, path);
         if let Some(&id) = self.paths.get(&key) {
             let asset = Self::decode(&key.0, &key.1)?;
-            let old = self.entries.get(&id).map_or(0, |old| old.payload_bytes());
-            self.make_room(old, &asset, manifest)?;
+            let old = self.entries.get(&id).cloned();
+            self.make_room(old.as_deref(), &asset, manifest)?;
             self.entries.insert(id, asset);
             Ok(id)
         } else {
@@ -459,7 +467,7 @@ impl AssetStore {
             .entries
             .remove(&id)
             .ok_or_else(|| Error("unknown asset ID".into()))?;
-        self.bytes -= gone.payload_bytes();
+        self.count_out(&gone);
         self.paths.retain(|_, cached| *cached != id);
         Ok(())
     }
@@ -478,13 +486,47 @@ impl AssetStore {
         self.bytes
     }
 
-    /// Count an asset in, in the place of one of `old` bytes.
-    fn make_room(&mut self, old: usize, asset: &Asset, path: &Path) -> Result<()> {
+    /// Bytes an asset adds to those of the store.
+    fn weight(&self, asset: &Asset) -> usize {
+        let new = asset
+            .pictures()
+            .filter(|p| !self.pictures.contains_key(&p.id()));
+        let new: BTreeMap<u64, usize> = new.map(|p| (p.id(), p.payload_bytes())).collect();
+        asset.mesh.payload_bytes() + new.values().sum::<usize>()
+    }
+
+    fn count_in(&mut self, asset: &Asset) {
+        self.bytes += self.weight(asset);
+        for picture in asset.pictures() {
+            *self.pictures.entry(picture.id()).or_default() += 1;
+        }
+    }
+
+    fn count_out(&mut self, asset: &Asset) {
+        for picture in asset.pictures() {
+            if let Some(count) = self.pictures.get_mut(&picture.id()) {
+                *count -= 1;
+                if *count == 0 {
+                    self.pictures.remove(&picture.id());
+                }
+            }
+        }
+        self.bytes -= self.weight(asset);
+    }
+
+    /// Count an asset in, in the place of `old`.
+    fn make_room(&mut self, old: Option<&Asset>, asset: &Asset, path: &Path) -> Result<()> {
         let most = MAX_STORE_BYTES;
         #[cfg(test)]
         let most = self.room.unwrap_or(most);
-        let bytes = (self.bytes - old).saturating_add(asset.payload_bytes());
+        if let Some(old) = old {
+            self.count_out(old);
+        }
+        let bytes = self.bytes.saturating_add(self.weight(asset));
         if bytes > most {
+            if let Some(old) = old {
+                self.count_in(old);
+            }
             let mib = |bytes: usize| bytes.div_ceil(1 << 20);
             return Err(Error(format!(
                 "{} is not loaded: the models and pictures of the scene would take {} MiB of at most {}; use smaller pictures or fewer of them at once",
@@ -493,7 +535,7 @@ impl AssetStore {
                 mib(most)
             )));
         }
-        self.bytes = bytes;
+        self.count_in(asset);
         Ok(())
     }
 
@@ -516,11 +558,11 @@ impl AssetStore {
         let mesh_path = import::resolve(root, Path::new(&material.mesh))?;
         let texture_path = import::resolve(root, Path::new(&material.texture))?;
         let mesh = decode_mesh(&import::read(&mesh_path, MAX_MESH_BYTES as u64)?)?;
-        let texture = decode_texture(&import::read(&texture_path, 16 * 1024 * 1024)?)?;
+        let texture = Picture::read(&texture_path)?;
         let normal_texture = if let Some(normal) = &material.normal_map {
             normal.validate()?;
             let path = import::resolve(root, Path::new(&normal.texture))?;
-            Some(decode_texture(&import::read(&path, 16 * 1024 * 1024)?)?)
+            Some(Picture::read(&path)?)
         } else {
             None
         };
@@ -623,7 +665,7 @@ mod tests {
                 ],
                 indices: vec![0, 1, 2],
             },
-            texture: Texture::white(),
+            texture: Picture::white(),
             normal_texture: None,
             material: Manifest {
                 mesh: "native".into(),
@@ -648,16 +690,20 @@ mod tests {
         asset.mesh.vertices[0].normal = [0.0; 3];
         assert!(asset.validate().is_err());
         asset.mesh.vertices[0].normal = [0.0, 1.0, 0.0];
-        asset.texture.rgba.pop();
+        asset.texture = Texture {
+            rgba: vec![255; 3],
+            ..Texture::white()
+        }
+        .into();
         assert!(asset.validate().is_err());
-        asset.texture = Texture::white();
+        asset.texture = Picture::white();
         asset.material.normal_map = Some(NormalMap {
             texture: "normal".into(),
             strength: 0.0,
             flip_y: false,
         });
         assert!(asset.validate().is_err());
-        asset.normal_texture = Some(Texture::white());
+        asset.normal_texture = Some(Picture::white());
         assert!(asset.validate().is_ok());
     }
 
@@ -705,11 +751,9 @@ mod tests {
             store.load(&folder, Path::new(&name)).unwrap();
         }
         assert_eq!(store.len(), 500);
-        let counted: usize = store
-            .entries
-            .values()
-            .map(|asset| asset.payload_bytes())
-            .sum();
+        // They all show one picture, which counts once.
+        let first = store.entries.values().next().unwrap();
+        let counted = 500 * first.mesh.payload_bytes() + first.texture.payload_bytes();
         assert_eq!(store.resident_payload_bytes(), counted);
         store.room = Some(counted);
         std::fs::write(folder.join("more.json"), &manifest).unwrap();
@@ -792,7 +836,7 @@ mod tests {
             .unwrap();
         let asset = store.get(id).unwrap();
         let normal = asset.normal_texture.as_ref().unwrap();
-        assert_eq!([normal.width, normal.height], [64, 64]);
+        assert_eq!(normal.size(), [64, 64]);
         assert_eq!(asset.mesh.indices.len(), 6);
         assert_eq!(store.list()[0].normal_strength, Some(1.0));
         assert_eq!(store.list()[0].normal_texture_size, Some([64, 64]));

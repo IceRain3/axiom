@@ -1,10 +1,11 @@
 //! Mesh-independent, named surface materials shared by editor and player.
-use super::{import, Asset, Blend, MaterialSettings, Mesh, NormalMap, PbrMaterial, Sides, Texture};
+use super::{import, Asset, Blend, MaterialSettings, Mesh, NormalMap, PbrMaterial, Picture, Sides};
 use axiom_core::{Error, Result};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::path::{Component, Path};
+use std::sync::Arc;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -167,16 +168,15 @@ pub fn resource_path(root: &Path, path: &str) -> Result<std::path::PathBuf> {
     import::resolve(&root, Path::new(path))
 }
 
-fn read_texture(root: &Path, path: &str) -> Result<Texture> {
-    let path = resource_path(root, path)?;
-    super::decode_texture(&import::read(&path, 16 * 1024 * 1024)?)
+fn read_texture(root: &Path, path: &str) -> Result<Arc<Picture>> {
+    Picture::read(&resource_path(root, path)?)
 }
 
 pub struct SurfaceTextures {
-    pub albedo: Texture,
-    pub normal: Option<Texture>,
-    pub metallic: Option<Texture>,
-    pub roughness: Option<Texture>,
+    pub albedo: Arc<Picture>,
+    pub normal: Option<Arc<Picture>>,
+    pub metallic: Option<Arc<Picture>>,
+    pub roughness: Option<Arc<Picture>>,
 }
 
 impl SurfaceMaterial {
@@ -239,7 +239,7 @@ impl SurfaceMaterial {
                 .transpose()
         };
         Ok(SurfaceTextures {
-            albedo: read(&self.albedo)?.unwrap_or_else(Texture::white),
+            albedo: read(&self.albedo)?.unwrap_or_else(Picture::white),
             normal: read(&self.normal)?,
             metallic: read(&self.metallic_map)?,
             roughness: read(&self.roughness_map)?,
@@ -287,8 +287,8 @@ impl SurfaceMaterial {
 
 pub struct ResolvedSurface {
     pub asset: Asset,
-    pub metallic: Option<Texture>,
-    pub roughness: Option<Texture>,
+    pub metallic: Option<Arc<Picture>>,
+    pub roughness: Option<Arc<Picture>>,
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]

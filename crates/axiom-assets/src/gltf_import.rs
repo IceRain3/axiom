@@ -378,8 +378,8 @@ impl GltfSource {
         }
         let asset = Asset {
             mesh,
-            texture,
-            normal_texture,
+            texture: texture.into(),
+            normal_texture: normal_texture.map(Into::into),
             material: Manifest {
                 mesh: "<imported>".into(),
                 texture: "<imported>".into(),
@@ -1382,7 +1382,7 @@ mod tests {
             let asset = store.get(id)?;
             assert_eq!(asset.mesh.indices.len(), 36);
             assert!(asset.material.pbr.is_some());
-            assert_eq!([asset.texture.width, asset.texture.height], [2, 2]);
+            assert_eq!(asset.texture.size(), [2, 2]);
             Ok(())
         })();
         fs::remove_dir_all(&target).unwrap();

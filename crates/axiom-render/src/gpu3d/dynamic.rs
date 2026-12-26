@@ -208,6 +208,7 @@ impl Renderer3d {
         let from = self.geometries.entries.get(&geometry).ok_or_else(unknown)?;
         let mut part = GpuMesh {
             base: source.base.clone(),
+            _maps: source._maps.clone(),
             vertices: from.vertices.clone(),
             indices: from.indices.clone(),
             material_group: source.material_group.clone(),
@@ -239,6 +240,7 @@ impl Renderer3d {
         let source = self.meshes.get(like).ok_or_else(unknown)?;
         let dressed = GpuMesh {
             base: source.base.clone(),
+            _maps: source._maps.clone(),
             vertices: from.vertices.clone(),
             indices: from.indices.clone(),
             material_group: source.material_group.clone(),

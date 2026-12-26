@@ -8,7 +8,7 @@ use axiom_animation::{
     skin::{SkinDefinition, SkinPlayer},
     Clip,
 };
-use axiom_assets::{surfaces::MaterialLibrary, Asset, AssetStore, MaterialSettings, Texture};
+use axiom_assets::{surfaces::MaterialLibrary, Asset, AssetStore, MaterialSettings, Picture};
 use axiom_core::{ApplicationState, Error, Result};
 use axiom_render::shader::{surface_shader, CustomShader};
 use axiom_render::{
@@ -36,7 +36,7 @@ use winit::window::{Window, WindowId};
 struct Batch {
     asset: Option<Arc<Asset>>,
     settings: MaterialSettings,
-    maps: [Option<Texture>; 2],
+    maps: [Option<Arc<Picture>>; 2],
     shader: Option<CustomShader>,
     handle: u32,
     instances: Vec<Instance3d>,
@@ -1673,7 +1673,7 @@ impl DesktopGame {
                     if let Some(asset) = &batch.asset {
                         let copy = Asset {
                             mesh: asset.mesh.clone(),
-                            texture: frame.clone(),
+                            texture: frame.clone().into(),
                             normal_texture: None,
                             material: asset.material.clone(),
                         };

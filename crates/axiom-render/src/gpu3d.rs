@@ -28,12 +28,13 @@ use crate::scene3d::{Camera3d, Frame3d, Instance3d};
 use crate::shader::{CustomShader, BUILTIN};
 use crate::shadows::{ShadowSettings, SHADOW_CASCADES};
 use crate::visibility::{Bounds, Frustum};
-use axiom_assets::{Asset, Blend, MaterialSettings, Sides, Texture};
+use axiom_assets::{Asset, Blend, MaterialSettings, Picture, Sides, Texture};
 use axiom_core::{Error, Result};
 use axiom_runtime::MAX_ENTITIES;
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::atomic::Ordering::Relaxed;
 use std::sync::Arc;
 use std::time::Instant;
 use wgpu::util::DeviceExt;
@@ -249,9 +250,112 @@ fn depth_texture(device: &wgpu::Device, [width, height]: [u32; 2]) -> wgpu::Text
         .create_view(&Default::default())
 }
 
+/// A picture on the graphics card: one for all meshes that show the file.
+struct GpuPicture {
+    texture: wgpu::Texture,
+    /// Of the picture; the card may have it smaller.
+    size: [u32; 2],
+    /// Whoever reads the file again gets this one, not a new one.
+    file: Option<Arc<Picture>>,
+    /// More than one mesh asked for it.
+    shared: std::sync::atomic::AtomicBool,
+}
+
+/// The pictures meshes have, by picture and by whether they are colours.
+#[derive(Default)]
+struct GpuPictures {
+    known: HashMap<(u64, bool), std::sync::Weak<GpuPicture>>,
+    /// Bytes written and not yet handed to the card.
+    waiting: usize,
+}
+
+impl GpuPictures {
+    /// Memory the way to the card may take.
+    const MOST_WAITING: usize = 64 << 20;
+
+    fn get(
+        &mut self,
+        gpu: &GpuSurface,
+        picture: &Arc<Picture>,
+        colors: bool,
+    ) -> Result<Arc<GpuPicture>> {
+        let key = (picture.id(), colors);
+        if let Some(known) = self.known.get(&key).and_then(std::sync::Weak::upgrade) {
+            known.shared.store(true, Relaxed);
+            return Ok(known);
+        }
+        let pixels = picture.pixels()?;
+        pixels.validate()?;
+        let fitted = &*gpu.context.fit(&pixels);
+        let size = wgpu::Extent3d {
+            width: fitted.width,
+            height: fitted.height,
+            depth_or_array_layers: 1,
+        };
+        let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("Axiom material picture"),
+            size,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: if colors {
+                wgpu::TextureFormat::Rgba8UnormSrgb
+            } else {
+                wgpu::TextureFormat::Rgba8Unorm
+            },
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        gpu.queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            &fitted.rgba,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(fitted.width * 4),
+                rows_per_image: Some(fitted.height),
+            },
+            size,
+        );
+        // Each picture waits in a copy of its own until the next work.
+        self.waiting += fitted.rgba.len();
+        if self.waiting > Self::MOST_WAITING {
+            self.waiting = 0;
+            gpu.queue.submit([]);
+            gpu.device.poll(wgpu::Maintain::Poll);
+        }
+        picture.release();
+        let known = Arc::new(GpuPicture {
+            texture,
+            size: [pixels.width, pixels.height],
+            file: picture.is_file().then(|| picture.clone()),
+            shared: false.into(),
+        });
+        self.known.retain(|_, known| known.strong_count() > 0);
+        self.known.insert(key, Arc::downgrade(&known));
+        Ok(known)
+    }
+}
+
+/// Straight up: a surface without a normal map.
+static NEUTRAL: std::sync::LazyLock<Arc<Picture>> = std::sync::LazyLock::new(|| {
+    let rgba = vec![128, 128, 255, 255];
+    Arc::new(Picture::from(Texture {
+        width: 1,
+        height: 1,
+        rgba,
+    }))
+});
+
 struct GpuMesh {
     /// The base color texture (rewritten in place by video frames).
-    base: (wgpu::Texture, [u32; 2]),
+    base: Arc<GpuPicture>,
+    /// The others it shows; kept for meshes with the same.
+    _maps: [Arc<GpuPicture>; 3],
     vertices: wgpu::Buffer,
     indices: wgpu::Buffer,
     material_group: wgpu::BindGroup,
@@ -281,9 +385,10 @@ impl GpuMesh {
 
     fn new(
         gpu: &GpuSurface,
+        pictures: &mut GpuPictures,
         material_layout: &wgpu::BindGroupLayout,
         asset: Option<&Asset>,
-        maps: [Option<&Texture>; 2],
+        maps: [Option<&Arc<Picture>>; 2],
     ) -> Result<Self> {
         // Public native assets can bypass file importers. Validate before
         // allocating or submitting any GPU resources.
@@ -312,13 +417,13 @@ impl GpuMesh {
         let vertex_count = vertices.len();
         let payload_bytes = vertex_count * std::mem::size_of::<Vertex>()
             + indices.len() * std::mem::size_of::<u32>()
-            + asset.map_or(4, |asset| asset.texture.rgba.len())
+            + asset.map_or(4, |asset| asset.texture.payload_bytes())
             + asset
                 .and_then(|asset| asset.normal_texture.as_ref())
-                .map_or(4, |texture| texture.rgba.len())
+                .map_or(4, |texture| texture.payload_bytes())
             + maps
                 .iter()
-                .map(|map| map.map_or(4, |texture| texture.rgba.len()))
+                .map(|map| map.map_or(4, |texture| texture.payload_bytes()))
                 .sum::<usize>()
             + std::mem::size_of::<MaterialUniform>();
         let vertices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -331,60 +436,19 @@ impl GpuMesh {
             contents: bytemuck::cast_slice(&indices),
             usage: wgpu::BufferUsages::INDEX,
         });
-        let white = Texture::white();
-        let texture = asset.map_or(&white, |asset| &asset.texture);
-        let mut base = None;
-        let mut upload =
-            |texture: &Texture, format: wgpu::TextureFormat| -> Result<wgpu::TextureView> {
-                texture.validate()?;
-                let whole = [texture.width, texture.height];
-                let texture = &*gpu.context.fit(texture);
-                let size = wgpu::Extent3d {
-                    width: texture.width,
-                    height: texture.height,
-                    depth_or_array_layers: 1,
-                };
-                let gpu_texture = device.create_texture(&wgpu::TextureDescriptor {
-                    label: Some("Axiom base color texture"),
-                    size,
-                    mip_level_count: 1,
-                    sample_count: 1,
-                    dimension: wgpu::TextureDimension::D2,
-                    format,
-                    usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-                    view_formats: &[],
-                });
-                gpu.queue.write_texture(
-                    wgpu::TexelCopyTextureInfo {
-                        texture: &gpu_texture,
-                        mip_level: 0,
-                        origin: wgpu::Origin3d::ZERO,
-                        aspect: wgpu::TextureAspect::All,
-                    },
-                    &texture.rgba,
-                    wgpu::TexelCopyBufferLayout {
-                        offset: 0,
-                        bytes_per_row: Some(texture.width * 4),
-                        rows_per_image: Some(texture.height),
-                    },
-                    size,
-                );
-                let view = gpu_texture.create_view(&Default::default());
-                if base.is_none() {
-                    base = Some((gpu_texture, whole));
-                }
-                Ok(view)
-            };
-        let texture_view = upload(texture, wgpu::TextureFormat::Rgba8UnormSrgb)?;
-        let neutral = Texture {
-            width: 1,
-            height: 1,
-            rgba: vec![128, 128, 255, 255],
-        };
+        let white = Picture::white();
         let normal = asset.and_then(|asset| asset.normal_texture.as_ref());
-        let normal_view = upload(normal.unwrap_or(&neutral), wgpu::TextureFormat::Rgba8Unorm)?;
-        let metallic_view = upload(maps[0].unwrap_or(&white), wgpu::TextureFormat::Rgba8Unorm)?;
-        let roughness_view = upload(maps[1].unwrap_or(&white), wgpu::TextureFormat::Rgba8Unorm)?;
+        let texture = asset.map_or(&white, |asset| &asset.texture);
+        let base = pictures.get(gpu, texture, true)?;
+        let maps = [
+            pictures.get(gpu, normal.unwrap_or(&NEUTRAL), false)?,
+            pictures.get(gpu, maps[0].unwrap_or(&white), false)?,
+            pictures.get(gpu, maps[1].unwrap_or(&white), false)?,
+        ];
+        let view = |picture: &GpuPicture| picture.texture.create_view(&Default::default());
+        let texture_view = view(&base);
+        let [normal_view, metallic_view, roughness_view] =
+            std::array::from_fn(|at| view(&maps[at]));
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             address_mode_u: wgpu::AddressMode::Repeat,
             address_mode_v: wgpu::AddressMode::Repeat,
@@ -439,9 +503,9 @@ impl GpuMesh {
                 },
             ],
         });
-        let base = base.ok_or_else(|| Error("missing base texture".into()))?;
         Ok(Self {
             base,
+            _maps: maps,
             vertices,
             indices,
             material_group,
@@ -814,6 +878,7 @@ pub struct Renderer3d {
     normal_mapping: bool,
     local_lights: Vec<LocalLight>,
     lamps: lamps::LampBuffers,
+    pictures: GpuPictures,
     shadows: ShadowSettings,
     shadow_map: ShadowMap,
     environment_maps: EnvironmentMaps,
@@ -1109,7 +1174,8 @@ impl Renderer3d {
             &environment_maps,
             &lamps,
         );
-        let mesh = GpuMesh::new(&gpu, &material_layout, asset, [None; 2])?;
+        let mut pictures = GpuPictures::default();
+        let mesh = GpuMesh::new(&gpu, &mut pictures, &material_layout, asset, [None; 2])?;
         let depth = depth(&gpu);
         let timer = GpuTimer::new(&gpu.device, &gpu.queue);
         let mut effect_gpu = effects::EffectRenderer::new(&gpu.device, &gpu.queue);
@@ -1150,6 +1216,7 @@ impl Renderer3d {
             normal_mapping: true,
             local_lights: Vec::new(),
             lamps,
+            pictures,
             shadows: ShadowSettings::default(),
             shadow_map,
             environment_maps,
@@ -1306,7 +1373,13 @@ impl Renderer3d {
     /// Forget the scene, for another one in the same window: its meshes,
     /// textures and settings. Compiled shaders stay.
     pub fn start_over(&mut self) -> Result<()> {
-        let mesh = GpuMesh::new(&self.gpu, &self.material_layout, None, [None; 2])?;
+        let mesh = GpuMesh::new(
+            &self.gpu,
+            &mut self.pictures,
+            &self.material_layout,
+            None,
+            [None; 2],
+        )?;
         self.meshes = MeshPool::new(mesh);
         self.surface_pipelines.clear();
         self.custom_pipelines = None;
@@ -1602,8 +1675,9 @@ impl Renderer3d {
     pub fn upload_asset(&mut self, asset: &Asset) -> Result<u32> {
         let gpu = &self.gpu;
         let layout = &self.material_layout;
+        let pictures = &mut self.pictures;
         self.meshes
-            .insert_with(|| GpuMesh::new(gpu, layout, Some(asset), [None; 2]))
+            .insert_with(|| GpuMesh::new(gpu, pictures, layout, Some(asset), [None; 2]))
     }
 
     pub fn upload_surface(
@@ -1616,11 +1690,16 @@ impl Renderer3d {
         )
     }
 
-    pub fn upload_asset_maps(&mut self, asset: &Asset, maps: [Option<&Texture>; 2]) -> Result<u32> {
+    pub fn upload_asset_maps(
+        &mut self,
+        asset: &Asset,
+        maps: [Option<&Arc<Picture>>; 2],
+    ) -> Result<u32> {
         let gpu = &self.gpu;
         let layout = &self.material_layout;
+        let pictures = &mut self.pictures;
         self.meshes
-            .insert_with(|| GpuMesh::new(gpu, layout, Some(asset), maps))
+            .insert_with(|| GpuMesh::new(gpu, pictures, layout, Some(asset), maps))
     }
 
     /// Drop renderer ownership of a nondefault mesh. Previously submitted
@@ -1638,7 +1717,13 @@ impl Renderer3d {
             .meshes
             .get_mut(handle)
             .ok_or_else(|| Error("unknown GPU mesh handle".into()))?;
-        let replacement = GpuMesh::new(&self.gpu, &self.material_layout, Some(asset), [None; 2])?;
+        let replacement = GpuMesh::new(
+            &self.gpu,
+            &mut self.pictures,
+            &self.material_layout,
+            Some(asset),
+            [None; 2],
+        )?;
         *mesh = replacement;
         self.surface_pipelines.remove(&handle);
         Ok(())
@@ -1646,20 +1731,28 @@ impl Renderer3d {
 
     /// Write a new base color image into a mesh's texture when it has the
     /// same size (video frames). Returns false (nothing written) when the
-    /// size differs: replace the asset instead.
+    /// size differs or other meshes may show the picture: replace the asset
+    /// instead.
     pub fn update_base_texture(&mut self, handle: u32, texture: &Texture) -> Result<bool> {
         texture.validate()?;
         let mesh = self
             .meshes
             .get_mut(handle)
             .ok_or_else(|| Error("unknown GPU mesh handle".into()))?;
-        if mesh.base.1 != [texture.width, texture.height] {
+        // Others may show the same file: it stays as it is.
+        let own = mesh.base.file.is_none() && !mesh.base.shared.load(Relaxed);
+        if !own || mesh.base.size != [texture.width, texture.height] {
             return Ok(false);
         }
+        // Nor is it the picture it was for those who come later.
+        let base = Arc::as_ptr(&mesh.base);
+        self.pictures
+            .known
+            .retain(|_, known| known.as_ptr() != base);
         let texture = &*self.gpu.context.fit(texture);
         self.gpu.queue.write_texture(
             wgpu::TexelCopyTextureInfo {
-                texture: &mesh.base.0,
+                texture: &mesh.base.texture,
                 mip_level: 0,
                 origin: wgpu::Origin3d::ZERO,
                 aspect: wgpu::TextureAspect::All,
@@ -3355,7 +3448,7 @@ mod tests {
             context.adapter.limits().max_texture_dimension_2d.max(8192)
         );
         let mut asset = axiom_assets::builtin::Primitive::Cube.asset().unwrap();
-        asset.texture = Texture {
+        let wide = Texture {
             width: 4096,
             height: 4,
             rgba: [0, 255, 0, 255].repeat(4096 * 4),
@@ -3373,14 +3466,15 @@ mod tests {
         let format = wgpu::TextureFormat::Rgba8Unorm;
         for side in [most, 1000] {
             context.set_side(side);
+            asset.texture = wide.clone().into();
             let mut renderer = pollster::block_on(Renderer3d::offscreen(&context, format)).unwrap();
             let mesh = renderer.upload_asset(&asset).unwrap();
-            renderer.upload_effect_texture(&asset.texture).unwrap();
+            renderer.upload_effect_texture(&wide).unwrap();
             let notes = renderer.take_shader_errors();
             assert_eq!(notes.len(), if side < 4096 { 2 } else { 0 }, "{notes:?}");
             assert!(notes.iter().all(|note| note.contains("1000 × 1")));
             // Frames of a film go the same way.
-            assert!(renderer.update_base_texture(mesh, &asset.texture).unwrap());
+            assert!(renderer.update_base_texture(mesh, &wide).unwrap());
             let mut target = None;
             renderer
                 .render_to(&mut target, [16, 16], &[(mesh, &[cube])], &camera)
@@ -3388,6 +3482,52 @@ mod tests {
             let [r, g, b, _] = read_pixel(&context, target.as_ref().unwrap(), [8, 8]);
             assert!(g > 60 && r < g && b < g, "{side}: {r} {g} {b}");
         }
+    }
+
+    /// Materials of one file have one picture on the card, and none in
+    /// memory; a film on one of them leaves the others alone.
+    #[test]
+    fn a_file_is_uploaded_once_and_let_go_of() {
+        let Ok(context) = pollster::block_on(GpuContext::headless()) else {
+            eprintln!("no GPU adapter; skipped");
+            return;
+        };
+        let file = std::env::temp_dir().join(format!("axiom-once-{}.ppm", std::process::id()));
+        std::fs::write(&file, b"P6 2 1 255 \x00\xff\x00\x00\xff\x00").unwrap();
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let mut renderer = pollster::block_on(Renderer3d::offscreen(&context, format)).unwrap();
+        let mut asset = axiom_assets::builtin::Primitive::Cube.asset().unwrap();
+        let handles: Vec<u32> = (0..5)
+            .map(|_| {
+                asset.texture = Picture::read(&file).unwrap();
+                renderer.upload_asset(&asset).unwrap()
+            })
+            .collect();
+        assert!(!asset.texture.is_held());
+        let id = asset.texture.id();
+        // The card has it: the file is not asked for again.
+        std::fs::remove_file(&file).unwrap();
+        let more = renderer.upload_asset(&asset).unwrap();
+        let base =
+            |renderer: &Renderer3d, handle| renderer.meshes.get(handle).unwrap().base.clone();
+        let first = base(&renderer, handles[0]);
+        assert!(Arc::ptr_eq(&first, &base(&renderer, handles[4])));
+        assert!(Arc::ptr_eq(&first, &base(&renderer, more)));
+        let frame = Texture {
+            width: 2,
+            height: 1,
+            rgba: vec![255, 0, 0, 255, 255, 0, 0, 255],
+        };
+        assert!(!renderer.update_base_texture(more, &frame).unwrap());
+        asset.texture = frame.clone().into();
+        renderer.replace_asset(more, &asset).unwrap();
+        assert!(renderer.update_base_texture(more, &frame).unwrap());
+        drop(first);
+        for handle in handles {
+            renderer.unload_asset(handle).unwrap();
+        }
+        let known = renderer.pictures.known.get(&(id, true));
+        assert_eq!(known.unwrap().strong_count(), 0, "nothing is kept");
     }
 
     /// The same text is compiled once, and only what is drawn.
