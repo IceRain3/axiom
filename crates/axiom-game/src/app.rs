@@ -4,11 +4,12 @@
 use crate::script_math::{fail, number, Outcome};
 use rhai::{Array, Dynamic, Map, INT};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// Properties of `ctx` that are here.
-pub(crate) const APP_KEYS: [&str; 10] = [
+pub(crate) const APP_KEYS: [&str; 11] = [
     "fullscreen",
     "window_size",
     "vsync",
@@ -17,6 +18,7 @@ pub(crate) const APP_KEYS: [&str; 10] = [
     "shadow_quality",
     "shadow_distance",
     "texture_quality",
+    "master_volume",
     "date",
     "unix_time",
 ];
@@ -45,6 +47,26 @@ pub struct AppChoices {
     /// 0 none, 1 smaller copies far away, 2 as usual, 3 the finest.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub texture_quality: Option<u32>,
+    /// Of all sounds, 0 to 1.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub master_volume: Option<f32>,
+    /// Of the sounds of a group.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub group_volumes: BTreeMap<String, f32>,
+}
+
+/// The group of sounds that name no other.
+pub const SOUNDS: &str = "sounds";
+/// What the volume of all sounds is called among those of the groups.
+pub const MASTER: &str = "master";
+/// A name of a group of sounds takes this many bytes at most.
+const GROUP_NAME: usize = 64;
+/// Groups the file of a player's choices holds.
+const GROUPS: usize = 256;
+
+/// Whether a group of sounds may be called so.
+pub fn valid_group(name: &str) -> bool {
+    !name.trim().is_empty() && name.len() <= GROUP_NAME && !name.chars().any(char::is_control)
 }
 
 const WINDOW: [std::ops::RangeInclusive<u32>; 2] = [320..=16_384, 200..=16_384];
@@ -61,6 +83,13 @@ impl AppChoices {
         self.shadow_quality = self.shadow_quality.filter(|level| QUALITY.contains(level));
         self.shadow_distance = self.shadow_distance.filter(|far| DISTANCE.contains(far));
         self.texture_quality = self.texture_quality.filter(|level| QUALITY.contains(level));
+        let loud = |volume: &f32| (0.0..=1.0).contains(volume);
+        self.master_volume = self.master_volume.filter(loud);
+        self.group_volumes
+            .retain(|name, volume| valid_group(name) && loud(volume));
+        if self.group_volumes.len() > GROUPS {
+            self.group_volumes.clear();
+        }
         self
     }
 
@@ -114,6 +143,8 @@ impl AppChoices {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct App {
     pub chosen: AppChoices,
+    /// Volumes of the project, by group and for all ([`MASTER`]).
+    pub volumes: BTreeMap<String, f32>,
     /// What the window is now, told by the host.
     pub window: [u32; 2],
     pub fullscreen: bool,
@@ -129,6 +160,7 @@ impl Default for App {
     fn default() -> Self {
         Self {
             chosen: AppChoices::default(),
+            volumes: BTreeMap::new(),
             window: [1280, 720],
             fullscreen: false,
             fps: 0.0,
@@ -167,8 +199,38 @@ impl App {
         (now.timestamp(), i64::from(now.offset().local_minus_utc()))
     }
 
+    /// The volume of a group alone, without that of all sounds.
+    pub fn group_volume(&self, name: &str) -> f32 {
+        let chosen = self.chosen.group_volumes.get(name);
+        let volume = chosen.or_else(|| self.volumes.get(name));
+        volume.copied().unwrap_or(1.0)
+    }
+
+    pub fn master_volume(&self) -> f32 {
+        let own = || self.volumes.get(MASTER).copied();
+        self.chosen.master_volume.or_else(own).unwrap_or(1.0)
+    }
+
+    pub fn set_group_volume(&mut self, name: &str, value: &Dynamic) -> Outcome<()> {
+        if !valid_group(name) || name == MASTER {
+            return fail(format!(
+                "a group of sounds needs a name of 1…{GROUP_NAME} letters"
+            ));
+        }
+        let known = self.chosen.group_volumes.contains_key(name);
+        if !known && self.chosen.group_volumes.len() >= GROUPS {
+            return fail(format!(
+                "{GROUPS} groups of sounds have volumes already; use fewer of them"
+            ));
+        }
+        let volume = volume("the volume of a group", value)?;
+        self.chosen.group_volumes.insert(name.to_owned(), volume);
+        Ok(())
+    }
+
     pub fn get(&self, key: &str, played: f64) -> Dynamic {
         match key {
+            "master_volume" => Dynamic::from(self.master_volume()),
             "fullscreen" => Dynamic::from(self.chosen.fullscreen.unwrap_or(self.fullscreen)),
             "window_size" => {
                 Dynamic::from(self.window.map(|side| Dynamic::from(side as f32)).to_vec())
@@ -221,6 +283,7 @@ impl App {
                 let level = whole("0 (none), 1, 2 or 3", &|value| QUALITY.contains(&value))?;
                 self.chosen.shadow_quality = Some(level);
             }
+            "master_volume" => self.chosen.master_volume = Some(volume(key, value)?),
             "texture_quality" => {
                 let level = whole("0 (none), 1, 2 or 3", &|value| QUALITY.contains(&value))?;
                 self.chosen.texture_quality = Some(level);
@@ -257,6 +320,13 @@ impl App {
             _ => return fail(format!("{key} can only be read")),
         }
         Ok(())
+    }
+}
+
+fn volume(key: &str, value: &Dynamic) -> Outcome<f32> {
+    match number(value).filter(|volume| (0.0..=1.0).contains(volume)) {
+        Some(volume) => Ok(volume),
+        None => fail(format!("{key} must be 0…1")),
     }
 }
 
@@ -323,6 +393,12 @@ mod tests {
                 ctx.state.was.push(ctx.texture_quality); ctx.texture_quality = 0;
                 ctx.state.now.push(ctx.texture_quality);
                 ctx.state.why = "";
+                ctx.state.loud = [ctx.master_volume, ctx.group_volume("music")];
+                ctx.master_volume = 0.5; ctx.set_group_volume("music", 0.25);
+                ctx.state.loud += [ctx.master_volume, ctx.group_volume("music"), ctx.group_volume("voice")];
+                for change in [|c| c.master_volume = 2, |c| c.set_group_volume("music", -1), |c| c.set_group_volume(" ", 1)] {
+                    try { change.call(ctx); } catch (error) { ctx.state.why += error + "; "; }
+                }
                 for change in [|c| c.fps_limit = 5, |c| c.texture_quality = 4, |c| c.shadow_quality = 1.5, |c| c.shadow_distance = 2,
                     |c| c.window_size = [10, 10], |c| c.window_size = [800], |c| c.vsync = 1, |c| c.fps = 60] {
                     try { change.call(ctx); } catch (error) { ctx.state.why += error + "; "; }
@@ -345,7 +421,13 @@ mod tests {
             "[true, false, 144, 3, 200.0, [1600.0, 900.0], 0]"
         );
         let why = text(&game, 1, "why");
+        assert_eq!(text(&game, 1, "loud"), "[1.0, 1.0, 0.5, 0.25, 1.0]");
+        for (group, volume) in [("music", 0.125), ("sounds", 0.5)] {
+            assert_eq!(game.sound_volume(group), volume);
+        }
         for key in [
+            "master_volume",
+            "the volume of a group",
             "fps_limit",
             "shadow_quality",
             "shadow_distance",

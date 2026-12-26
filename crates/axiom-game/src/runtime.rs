@@ -368,6 +368,11 @@ impl GameRuntime {
         self.change(|game| game.set_script_operations(most));
     }
 
+    /// See [`Game::set_sound_volumes`].
+    pub fn set_sound_volumes(&mut self, volumes: std::collections::BTreeMap<String, f32>) {
+        self.change(|game| game.set_sound_volumes(volumes));
+    }
+
     /// See [`Game::set_audio_voices`].
     pub fn set_audio_voices(&mut self, voices: usize) {
         self.change(|game| game.set_audio_voices(voices));

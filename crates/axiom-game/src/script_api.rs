@@ -1362,6 +1362,17 @@ fn hosting(engine: &mut Engine, cell: &Cell) {
         }
     }
     let shared = cell.clone();
+    engine.register_fn("group_volume", move |_: &mut Ctx, name: ImmutableString| {
+        lock(&shared).stage.app.group_volume(&name)
+    });
+    let shared = cell.clone();
+    engine.register_fn(
+        "set_group_volume",
+        move |_: &mut Ctx, name: ImmutableString, volume: Dynamic| -> Outcome<()> {
+            lock(&shared).stage.app.set_group_volume(&name, &volume)
+        },
+    );
+    let shared = cell.clone();
     engine.register_fn("quit", move |_: &mut Ctx| ask(&shared, HostRequest::Quit));
     let shared = cell.clone();
     engine.register_fn(

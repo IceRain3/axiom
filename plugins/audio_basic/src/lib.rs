@@ -19,6 +19,23 @@ fn flag(value: &Value, key: &str) -> bool {
     value.get(key).and_then(Value::as_bool).unwrap_or(false)
 }
 
+/// Groups every project has; scripts may name others.
+const GROUPS: &[(&str, &str)] = &[("sounds", "Звуки"), ("music", "Музыка"), ("voice", "Голос")];
+
+fn group_label(group: &str) -> &str {
+    let known = GROUPS.iter().find(|(name, _)| *name == group);
+    known.map_or(group, |(_, label)| label)
+}
+
+fn groups(source: &Value) -> Vec<String> {
+    let mut labels: Vec<String> = GROUPS.iter().map(|(_, label)| label.to_string()).collect();
+    let own = group_label(source["group"].as_str().unwrap_or("sounds")).to_owned();
+    if !labels.contains(&own) {
+        labels.push(own);
+    }
+    labels
+}
+
 fn section(context: &Value) -> Ui {
     let (Some(source), Some(id)) = (
         context.get("source").filter(|source| source.is_object()),
@@ -97,6 +114,15 @@ fn section(context: &Value) -> Ui {
                 &action("play_on_start"),
             )],
         ),
+        Ui::property(
+            "Группа",
+            [Ui::select(
+                "",
+                group_label(source["group"].as_str().unwrap_or("sounds")),
+                groups(source),
+                &action("group"),
+            )],
+        ),
         Ui::property("3D-звук", [Ui::checkbox("", spatial, &action("spatial"))]),
     ]);
     if spatial {
@@ -153,6 +179,12 @@ fn apply(settings: &mut Value, field: &str, value: &Value) -> PluginResult<()> {
             };
         }
         "volume" | "pitch" | "range" => settings[field] = json!(as_number()?),
+        "group" => {
+            let label = value.as_str().filter(|label| !label.trim().is_empty());
+            let label = label.ok_or_else(|| PluginError::invalid("group expects a name"))?;
+            let known = GROUPS.iter().find(|(_, known)| *known == label);
+            settings["group"] = json!(known.map_or(label, |(name, _)| name));
+        }
         "loop" | "play_on_start" | "spatial" => settings[field] = json!(as_flag()?),
         other => return Err(PluginError::invalid(format!("unknown action {other}"))),
     }

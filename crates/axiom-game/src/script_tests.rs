@@ -905,6 +905,7 @@ fn lights_cameras_and_sounds_are_changed_by_scripts() {
                     background: None,
                 }),
                 audio: Some(AudioLook {
+                    group: "sounds".into(),
                     volume: 1.0,
                     pitch: 1.0,
                     clip: None,

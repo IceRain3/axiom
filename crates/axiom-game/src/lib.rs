@@ -1456,6 +1456,18 @@ impl Game {
 
     /// Most sounds of the scene at once: 32 at first, up to
     /// `axiom_audio::MAX_VOICES`.
+    /// The volumes of groups of sounds as the project has them, 0 to 1, that
+    /// of all sounds under [`app::MASTER`]. What the player chose goes
+    /// before them.
+    pub fn set_sound_volumes(&mut self, volumes: BTreeMap<String, f32>) {
+        self.stage.app.volumes = volumes;
+    }
+
+    /// How loud the sounds of a group are now, with the volume of all.
+    pub fn sound_volume(&self, group: &str) -> f32 {
+        self.stage.app.master_volume() * self.stage.app.group_volume(group)
+    }
+
     pub fn set_audio_voices(&mut self, voices: usize) {
         self.audio_voices = voices;
     }

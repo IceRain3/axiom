@@ -95,6 +95,11 @@ fn panel(context: &Value) -> Ui {
                 "audio_voices",
             )],
         ),
+        volume(context, "master", "Громкость: всё"),
+        volume(context, "sounds", "Громкость: звуки"),
+        volume(context, "music", "Громкость: музыка"),
+        volume(context, "voice", "Громкость: голос"),
+        Ui::hint("Громкость групп — с чего начинает игра; игрок меняет её скриптом: ctx.master_volume и ctx.set_group_volume. Группа источника звука — в его секции."),
         Ui::hint("Операций за вызов — после скольких скрипт считается зависшим и выключается, от 0,1 до 1000 миллионов. Звуков сразу — от 1 до 256; лишний занимает место того, который кончится первым."),
         Ui::hint("Память скриптов — сколько занимают их списки и меши вместе, от 64 до 8192. Что не поместилось, пропускается с ошибкой в консоли."),
         Ui::hint("Название — заголовок окна и имя файла собранной игры. Сеть нужна скриптам, которые соединяют игроков: ctx.net_host и ctx.net_connect."),
@@ -224,6 +229,14 @@ fn player_edit(settings: &mut Value, action: &str, value: &Value) -> PluginResul
     Ok(())
 }
 
+const GROUPS: &[&str] = &["master", "sounds", "music", "voice"];
+
+fn volume(context: &Value, group: &str, label: &str) -> Ui {
+    let volume = context["sound_volumes"][group].as_f64().unwrap_or(1.0);
+    let action = format!("volume/{group}");
+    Ui::property(label, [Ui::slider("", volume, 0.0, 1.0, &action)])
+}
+
 impl Plugin for BuildSettings {
     fn describe() -> Description {
         Description::new()
@@ -265,6 +278,18 @@ impl Plugin for BuildSettings {
                             .ok_or_else(|| PluginError::invalid("expected a checkbox value"))?;
                         edit_settings(|settings| {
                             settings["build"][key] = json!(value);
+                            Ok(())
+                        })?;
+                    }
+                    Some(("volume", group)) if GROUPS.contains(&group) => {
+                        let volume = event.value.as_f64().filter(|volume| volume.is_finite());
+                        let volume =
+                            volume.ok_or_else(|| PluginError::invalid("expected a number"))?;
+                        edit_settings(|settings| {
+                            if settings["sound_volumes"].is_null() {
+                                settings["sound_volumes"] = json!({});
+                            }
+                            settings["sound_volumes"][group] = json!(volume.clamp(0.0, 1.0));
                             Ok(())
                         })?;
                     }
@@ -374,6 +399,12 @@ mod tests {
         assert!(plugin
             .invoke("ui_event", event("option/shell", json!(true)))
             .is_err());
+        plugin
+            .invoke("ui_event", event("volume/music", json!(7)))
+            .unwrap();
+        for (action, value) in [("volume/other", json!(1)), ("volume/music", json!("x"))] {
+            assert!(plugin.invoke("ui_event", event(action, value)).is_err());
+        }
         assert!(plugin
             .invoke("ui_event", event("product_name", json!("  ")))
             .is_err());
@@ -390,6 +421,7 @@ mod tests {
             ("project_session.build".into(), json!({"run": true}))
         );
         assert_eq!(sent[15].0, "project_session.open_build_folder");
+        assert_eq!(sent[17].1["settings"]["sound_volumes"]["music"], 1.0);
         let description = BuildSettings::describe();
         assert!(description.panels[0].window);
         assert_eq!(description.menus[0].opens.as_deref(), Some(PANEL));

@@ -62,6 +62,7 @@ Properties and functions of the **«Any object»** sections belong both to `ctx`
 | `ctx.model`, `ctx.material` | RW | a model and a material in place of its own; `()`: its own |
 | `ctx.clip` | RW | the sound file of the source in place of its own |
 | `ctx.volume`, `ctx.pitch` | RW | an Audio Source: volume 0…1, pitch 0.1…3 |
+| `ctx.sound_group` | RW | the group of an Audio Source: `"sounds"`, `"music"`, `"voice"` or your own |
 
 A request can be a function, `other.play_sound()`, or a property, `ctx.play_sound = true`:
 
@@ -155,6 +156,8 @@ Functions: `go_to(where)`, `stop()`.
 | `ctx.fullscreen` | RW | the game fills the screen |
 | `ctx.window_size` | RW | the size of the window `[width, height]` in pixels, from 320×200 |
 | `ctx.vsync` | RW | frames wait for the display, `true` at first |
+| `ctx.master_volume` | RW | volume of all sounds, 0…1 |
+| `ctx.group_volume("music")`, `ctx.set_group_volume("music", 0.5)` | RW | volume of a group of sounds, 0…1. A sound is as loud as its own volume times those of its group and of all |
 | `ctx.fps_limit` | RW | frames a second at most, 10…1000; `0` is no limit |
 | `ctx.fps` | R | the frames a second there really are, the average of half a second |
 | `ctx.shadow_quality` | RW | shadows of the sun: `0` none, `1` low, `2` as usual, `3` high |

@@ -31,6 +31,18 @@ pub struct AudioSourceSettings {
     pub spatial: bool,
     /// Distance at which a 3D sound fades out, 0.1..1000 units.
     pub range: f32,
+    /// The group whose volume it has as well: `sounds`, `music`, `voice` or
+    /// any other name.
+    #[serde(default = "sounds", skip_serializing_if = "is_sounds")]
+    pub group: String,
+}
+
+fn sounds() -> String {
+    axiom_game::app::SOUNDS.into()
+}
+
+fn is_sounds(group: &String) -> bool {
+    group == axiom_game::app::SOUNDS
 }
 
 impl Default for AudioSourceSettings {
@@ -43,6 +55,7 @@ impl Default for AudioSourceSettings {
             play_on_start: true,
             spatial: true,
             range: 20.0,
+            group: sounds(),
         }
     }
 }
@@ -79,6 +92,7 @@ impl AudioSourceSettings {
         if !(0.0..=1.0).contains(&self.volume)
             || !(0.1..=3.0).contains(&self.pitch)
             || !(0.1..=1000.0).contains(&self.range)
+            || !axiom_game::app::valid_group(&self.group)
         {
             return Err(Error("invalid audio source settings".into()));
         }

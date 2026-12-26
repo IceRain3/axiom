@@ -236,6 +236,7 @@ pub const OBJECT_KEYS: &[&str] = &[
     "fov",
     "front_fov",
     "in_front",
+    "sound_group",
     "background",
     "volume",
     "pitch",
@@ -337,6 +338,7 @@ pub const CTX_KEYS: &[&str] = &[
     "fps_limit",
     "fps",
     "shadow_quality",
+    "master_volume",
     "texture_quality",
     "shadow_distance",
     "date",
@@ -722,6 +724,10 @@ impl Host {
             "fov" => maybe(
                 look.and_then(|look| look.camera)
                     .map(|camera| Dynamic::from(camera.fov)),
+            ),
+            "sound_group" => maybe(
+                look.and_then(|look| look.audio.as_ref())
+                    .map(|audio| Dynamic::from(ImmutableString::from(&*audio.group))),
             ),
             "animation_speed" => maybe(stage.animators.speed(node).map(Dynamic::from)),
             "front_fov" => maybe(
@@ -1208,7 +1214,7 @@ impl Host {
                     };
                 }
             }
-            "volume" | "pitch" => {
+            "volume" | "pitch" | "sound_group" => {
                 let Some(audio) = self
                     .stage
                     .looks
@@ -1217,7 +1223,11 @@ impl Host {
                 else {
                     return fail(format!("{key}: the object has no Audio Source"));
                 };
-                if key == "volume" {
+                if key == "sound_group" {
+                    let name = value.clone().into_string().ok();
+                    let name = name.filter(|name| crate::app::valid_group(name));
+                    audio.group = want(key, "the name of a group of sounds", value, name)?.into();
+                } else if key == "volume" {
                     audio.volume = want_number(key, value)?.clamp(0.0, 1.0);
                 } else {
                     audio.pitch = want_number(key, value)?.clamp(0.1, 3.0);

@@ -183,9 +183,11 @@ fn play(clip: &str, fade: &Dynamic, options: &Map) -> Outcome<Play> {
                 let time = number(value).filter(|time| *time >= 0.0);
                 play.time = Some(want("time", "seconds from the start", value, time)?);
             }
-            other => return fail(format!(
+            other => {
+                return fail(format!(
                 "play_animation knows layer, speed, looping, time, restart and hold, not {other}"
-            )),
+            ))
+            }
         }
     }
     Ok(play)

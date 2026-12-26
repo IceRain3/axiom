@@ -167,6 +167,8 @@ pub struct AudioLook {
     pub pitch: f32,
     /// The clip a script gave the object instead of its own.
     pub clip: Option<std::sync::Arc<str>>,
+    /// The group whose volume it has as well.
+    pub group: std::sync::Arc<str>,
 }
 
 /// The mouse cursor a script asked for.

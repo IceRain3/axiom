@@ -585,13 +585,18 @@ impl SceneAudio {
     }
 }
 
-/// The volume and pitch of a source now: a script's or its own.
+/// The volume and pitch of a source now: a script's or its own, with the
+/// volumes of its group and of all sounds.
 fn volume_and_pitch(game: &Game, source: &SceneSource) -> [f32; 2] {
     game.look(source.node)
         .and_then(|look| look.audio.as_ref())
-        .map_or([source.volume, source.pitch], |audio| {
-            [audio.volume, audio.pitch]
-        })
+        .map_or_else(
+            || {
+                let volume = game.sound_volume(crate::app::SOUNDS);
+                [source.volume * volume, source.pitch]
+            },
+            |audio| [audio.volume * game.sound_volume(&audio.group), audio.pitch],
+        )
 }
 
 fn sounding(
@@ -986,6 +991,62 @@ mod tests {
         let mut loud = source(1, false, true);
         loud.volume = 4.0;
         assert!(SceneAudio::prepare(vec![clip], vec![loud]).is_err());
+    }
+
+    /// A sound is as loud as itself, its group and all sounds together, also
+    /// one that plays already.
+    #[test]
+    fn groups_and_the_master_volume_reach_the_mixer() {
+        let node = |id: u32| Node {
+            id,
+            name: format!("N{id}"),
+            parent: None,
+            transform: Transform::default(),
+            asset: None,
+        };
+        let nodes = vec![node(1), node(2)];
+        let scene = Scene::new(Document { version: 1, nodes }).unwrap();
+        let look = |group: &str| crate::Look {
+            audio: Some(crate::AudioLook {
+                volume: 0.5,
+                pitch: 1.0,
+                clip: None,
+                group: group.into(),
+            }),
+            ..Default::default()
+        };
+        let mut game = Game::with_setup(&scene, &Rules::physics_only(Vec::new()), |setup| {
+            setup.set_looks([(1, look("music")), (2, look("steps"))].into())
+        })
+        .unwrap();
+        let sources = vec![source(1, true, true), source(2, true, true)];
+        let mut audio = SceneAudio::new(vec![1.0], sources).unwrap();
+        let gains = |audio: &mut SceneAudio, game: &Game, now: f64| -> Vec<f32> {
+            let batch = audio.update(game, Listener::default(), &[], now).unwrap();
+            let commands = batch.as_slice().iter();
+            commands
+                .filter_map(|command| match command {
+                    Command::Play { source, .. } | Command::Source { source, .. } => {
+                        Some(source.gain)
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+        assert_eq!(gains(&mut audio, &game, 0.0), [0.5, 0.5]);
+        // The project's, then what the player chose instead.
+        let project = [("master", 0.5), ("music", 0.5)];
+        game.set_sound_volumes(
+            project
+                .map(|(name, volume)| (name.to_owned(), volume))
+                .into(),
+        );
+        assert_eq!(gains(&mut audio, &game, 0.1), [0.125, 0.25]);
+        let mut chosen = game.app_choices().clone();
+        chosen.master_volume = Some(1.0);
+        chosen.group_volumes.insert("steps".into(), 0.0);
+        game.set_app_choices(chosen);
+        assert_eq!(gains(&mut audio, &game, 0.2), [0.25, 0.0]);
     }
 
     /// As many sounds as the project wants; one too many takes the place of

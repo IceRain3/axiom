@@ -118,6 +118,10 @@ pub struct ProjectSettings {
     /// Most sounds at once, 1…256.
     #[serde(skip_serializing_if = "is_usual_voices")]
     pub audio_voices: u32,
+    /// Volumes of groups of sounds, 0 to 1; that of all is `master`. A
+    /// group that is not here has 1.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub sound_volumes: std::collections::BTreeMap<String, f32>,
 }
 
 const SCRIPT_OPERATIONS: u32 = axiom_game::behaviors::MAX_OPERATIONS as u32;
@@ -150,6 +154,7 @@ impl Default for ProjectSettings {
             script_memory_mb: SCRIPT_MEMORY_MB,
             script_operations: SCRIPT_OPERATIONS,
             audio_voices: AUDIO_VOICES,
+            sound_volumes: Default::default(),
         }
     }
 }
@@ -217,6 +222,14 @@ impl ProjectSettings {
                 self.audio_voices
             )));
         }
+        let wrong = |(name, volume): &(&String, &f32)| {
+            !axiom_game::app::valid_group(name) || !(0.0..=1.0).contains(*volume)
+        };
+        if let Some((name, volume)) = self.sound_volumes.iter().find(wrong) {
+            return Err(Error(format!(
+                "sound_volumes must be 0 to 1, that of \"{name}\" is {volume}"
+            )));
+        }
         self.compile_input().map(|_| ())
     }
 
@@ -233,6 +246,7 @@ impl ProjectSettings {
         game.set_script_memory_limit(self.script_memory_mb as usize * 1024 * 1024);
         game.set_script_operations(u64::from(self.script_operations));
         game.set_audio_voices(self.audio_voices as usize);
+        game.set_sound_volumes(self.sound_volumes.clone());
     }
 
     /// Assign one control slot per distinct key and build the action map.

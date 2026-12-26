@@ -2586,6 +2586,7 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
                 "script_memory_mb": settings.script_memory_mb,
                 "script_operations": settings.script_operations,
                 "audio_voices": settings.audio_voices,
+                "sound_volumes": settings.sound_volumes,
                 "building": running.is_some(),
                 "seconds": running,
                 "last": last,
@@ -2889,7 +2890,7 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
     )?;
     context.command(
         "set_audio",
-        "Replace an object's Audio Source settings {clip, volume 0..1, pitch 0.1..3, loop, play_on_start, spatial, range 0.1..1000}; validated and undoable.",
+        "Replace an object's Audio Source settings {clip, volume 0..1, pitch 0.1..3, loop, play_on_start, spatial, range 0.1..1000, group (sounds, music, voice or another name: its volume is that of ProjectSettings sound_volumes or what the player chose)}; validated and undoable.",
         json!({"type":"object","properties":{"id":{"type":"integer"},"settings":{"type":"object"}},"required":["id","settings"],"additionalProperties":false}),
         json!({"type":"null"}),
         |services, input| {
