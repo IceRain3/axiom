@@ -14,6 +14,7 @@ mod deletion;
 mod effects;
 mod events;
 mod extras;
+mod glued;
 mod lighting;
 mod lights;
 mod materials;
@@ -76,6 +77,7 @@ pub use clipboard::{ClipCollider, ClipObject, ObjectClip, PasteTarget, CLIP_VERS
 pub use data_assets::{check_data_path, DataAsset, DATA_EXTENSION, MAX_DATA_BYTES};
 pub use deletion::DeletionImpact;
 pub use extras::{Extra, Repeatable, MAX_EXTRAS_PER_OBJECT};
+pub use glued::GluedPath;
 pub use lighting::LightingSettings;
 pub use lights::{LightKind, LightSettings, Lights, ResolvedLights};
 pub use particles::{ParticleSettings, ParticleShape, Particles, MAX_PARTICLES, MAX_SYSTEMS};

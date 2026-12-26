@@ -115,6 +115,13 @@ fn panel(context: &Value) -> Ui {
             )],
         ));
     }
+    let folders = settings["folders"].as_array().into_iter().flatten();
+    let folders: Vec<&str> = folders.filter_map(Value::as_str).collect();
+    rows.push(Ui::property(
+        "Папки в сборку",
+        [Ui::text_input("", folders.join(", "), "folders")],
+    ));
+    rows.push(Ui::hint("Папки, которые попадут в игру целиком, через запятую: Weapons, Data/Maps. Нужны, когда скрипт складывает путь к файлу из частей. Файлы, названные в скриптах целиком, попадают в сборку сами."));
     rows.push(Ui::row([
         Ui::button("Собрать", "build").disabled(building || !available),
         Ui::button("Собрать и запустить", "build_run").disabled(building || !available),
@@ -298,6 +305,21 @@ impl Plugin for BuildSettings {
                             player_edit(settings, &event.action, &event.value)
                         })?;
                     }
+                    None if event.action == "folders" => {
+                        let text = event.value.as_str();
+                        let text =
+                            text.ok_or_else(|| PluginError::invalid("folders expect a text"))?;
+                        let folders: Vec<String> = text
+                            .split(',')
+                            .map(|folder| folder.trim().replace('\\', "/"))
+                            .map(|folder| folder.trim_matches('/').to_owned())
+                            .filter(|folder| !folder.is_empty())
+                            .collect();
+                        edit_settings(|settings| {
+                            settings["build"]["folders"] = json!(folders);
+                            Ok(())
+                        })?;
+                    }
                     None if event.action == "build" || event.action == "build_run" => {
                         host::call(
                             "project_session.build",
@@ -402,6 +424,12 @@ mod tests {
         plugin
             .invoke("ui_event", event("volume/music", json!(7)))
             .unwrap();
+        plugin
+            .invoke(
+                "ui_event",
+                event("folders", json!(" Weapons/, ,Data\\Maps")),
+            )
+            .unwrap();
         for (action, value) in [("volume/other", json!(1)), ("volume/music", json!("x"))] {
             assert!(plugin.invoke("ui_event", event(action, value)).is_err());
         }
@@ -422,6 +450,10 @@ mod tests {
         );
         assert_eq!(sent[15].0, "project_session.open_build_folder");
         assert_eq!(sent[17].1["settings"]["sound_volumes"]["music"], 1.0);
+        assert_eq!(
+            sent[19].1["settings"]["build"]["folders"],
+            json!(["Weapons", "Data/Maps"])
+        );
         let description = BuildSettings::describe();
         assert!(description.panels[0].window);
         assert_eq!(description.menus[0].opens.as_deref(), Some(PANEL));

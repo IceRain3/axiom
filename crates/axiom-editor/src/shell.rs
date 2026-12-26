@@ -29,6 +29,8 @@ pub struct BuildState {
         bool,
     )>,
     last: Option<BuildOutcome>,
+    /// Those of the build that runs.
+    warnings: Vec<String>,
 }
 
 /// A finished build: the executable, or why it failed.
@@ -40,6 +42,8 @@ pub struct BuildOutcome {
     pub seconds: f32,
     /// The game was started after the build.
     pub launched: bool,
+    /// Places in scripts whose files the game may lack: "script:line: path".
+    pub warnings: Vec<String>,
 }
 
 /// What the control channel can ask of the editor's window.
@@ -47,6 +51,8 @@ pub struct BuildOutcome {
 pub(crate) enum WindowRequest {
     Play,
     Stop,
+    /// Build the open scene; true: run the game then.
+    Build(bool),
     NewProject(PathBuf),
     Open(PathBuf),
 }
@@ -1612,6 +1618,18 @@ impl ProjectSession {
     /// run starts the freshly built player, the engine's own executable,
     /// with no arguments, in its package folder.
     pub fn poll_build(&mut self) -> Option<BuildOutcome> {
+        let glued = self.build.job.as_ref().and_then(|(job, ..)| {
+            let job = job.lock().ok()?;
+            job.warnings.try_recv().ok()
+        });
+        for glued in glued.into_iter().flatten() {
+            let text = format!("{}:{}: {}", glued.script, glued.line, glued.text);
+            self.build.warnings.push(text);
+            let hint = crate::i18n::t("Путь к файлу складывается из частей, сборка не знает, какой файл понадобится. Назовите его целиком или впишите папку в «Папки в сборку»");
+            let line = u32::try_from(glued.line).ok();
+            let text = format!("{hint}: {}", glued.text);
+            self.log(LogLevel::Warning, "build", text, Some(glued.script), line);
+        }
         let (job, started, run) = self.build.job.as_ref()?;
         let received = match job.lock() {
             Ok(job) => job.result.try_recv(),
@@ -1636,6 +1654,7 @@ impl ProjectSession {
             error: result.as_ref().err().map(|error| error.0.clone()),
             seconds,
             launched: false,
+            warnings: std::mem::take(&mut self.build.warnings),
         };
         if let (true, Ok(executable)) = (run, &result) {
             let launched = std::process::Command::new(executable)
@@ -2052,6 +2071,11 @@ impl ProjectSession {
             WindowDesk::Asked(request) => Some(request),
             _ => None,
         }
+    }
+
+    /// Whether the control channel asks now.
+    pub(crate) fn hears_control(&self) -> bool {
+        self.window == WindowDesk::Open
     }
 
     /// Ask the editor's window for something only it can do. Refused for
@@ -4581,14 +4605,20 @@ mod tests {
             sender
                 .send(Ok(PathBuf::from("/nowhere/builds/game/Game")))
                 .unwrap();
-            Ok(crate::system_builder::BuildJob { result })
+            Ok(crate::system_builder::BuildJob {
+                result,
+                warnings: std::sync::mpsc::channel().1,
+            })
         }
         fn broken(_: &ProjectSession) -> Result<crate::system_builder::BuildJob> {
             let (sender, result) = std::sync::mpsc::channel();
             sender
                 .send(Err(Error("player build failed".into())))
                 .unwrap();
-            Ok(crate::system_builder::BuildJob { result })
+            Ok(crate::system_builder::BuildJob {
+                result,
+                warnings: std::sync::mpsc::channel().1,
+            })
         }
         let root = Temp::new();
         let mut session = ProjectSession::new(&root.0).unwrap();

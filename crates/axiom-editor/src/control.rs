@@ -257,6 +257,9 @@ mod tests {
         let failed = reply_with(&reply, Err(Error("no camera".into())));
         assert_eq!(failed["error"]["message"], "no camera");
         assert_eq!(ask(engine, "stop", json!({})).1, Some(WindowRequest::Stop));
+        // A build waits for the scene too.
+        let (_, asked) = ask(engine, "build", json!({"run": true}));
+        assert_eq!(asked, Some(WindowRequest::Build(true)));
         // An ordinary command asks for nothing.
         assert_eq!(ask(engine, "undo", json!({})).1, None);
         // Plugins and the built-in agent call commands without the window.

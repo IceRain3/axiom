@@ -143,7 +143,7 @@ Input: `id` (integer).
 
 ### animator
 
-*read* — Animator section context: {id, settings: {clips: [.aanim paths], clip (start index), play_on_start, looping, speed} or null, clips: [{path, name, duration, channels, retargeted (made for another humanoid skeleton and retargeted), mapped (bones it drives then), missing (channels without a bone)} or {path, error}], available: [.aanim files], preview: clip index or null, playing, selection}.
+*read* — Animator section context: {id, settings: {clips: [.aanim paths], clip (start index), play_on_start, looping, speed, layers: [{name, bones: [names or paths], weight 0..1, additive, looping, clip (start index or null)}]} or null, clips: [{path, name, duration, channels, retargeted (made for another humanoid skeleton and retargeted), mapped (bones it drives then), missing (channels without a bone)} or {path, error}], available: [.aanim files], preview: clip index or null, playing, selection}.
 
 Input: `id` (integer).
 
@@ -203,7 +203,7 @@ Input: `id` (integer).
 
 ### build
 
-*change* — Build the game into the engine's builds folder in the background, with the Build Settings of ProjectSettings.json (development, sound). run: start the game when the build succeeds. Progress and the result are in build_status and the Console.
+*change* — Build the game into the engine's builds folder in the background, with the Build Settings of ProjectSettings.json (development, sound). run: start the game when the build succeeds. A scene the editor was started with or request_open asked for is opened first (control channel); without objects in the scene it is an error. Progress and the result are in build_status and the Console, with warnings where scripts put paths of files together.
 
 Input: `run` (boolean, optional).
 
@@ -1061,7 +1061,7 @@ Input: `id` (integer), `settings` (object).
 
 ### set_audio
 
-*change* — Replace an object's Audio Source settings {clip, volume 0..1, pitch 0.1..3, loop, play_on_start, spatial, range 0.1..1000}; validated and undoable.
+*change* — Replace an object's Audio Source settings {clip, volume 0..1, pitch 0.1..3, loop, play_on_start, spatial, range 0.1..1000, group (sounds, music, voice or another name: its volume is that of ProjectSettings sound_volumes or what the player chose)}; validated and undoable.
 
 Input: `id` (integer), `settings` (object).
 

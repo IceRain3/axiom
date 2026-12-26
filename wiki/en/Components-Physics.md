@@ -50,7 +50,7 @@ A capsule (a cylinder with spheres at the ends): its Radius, full Height and Dir
 
 ## Character Controller
 
-A character's capsule without a Rigidbody: only a script moves it, with ctx.simple_move = [x, 0, z] (a speed in m/s, with gravity) or ctx.move = [dx, dy, dz] (a distance for one step). It slides along walls, climbs steps up to Step and does not walk up slopes steeper than Slope; ctx.is_grounded tells whether it stands on the ground. Other bodies stop against it, but it does not push them.
+A character's capsule without a Rigidbody: only a script moves it, with ctx.simple_move = [x, 0, z] (a speed in m/s, with gravity) or ctx.move = [dx, dy, dz] (a distance for one step). It slides along walls, climbs steps up to Step and does not walk up slopes steeper than Slope; ctx.is_grounded tells whether it stands on the ground. Other bodies stop against it, but it does not push them. Snap Distance: how far the character goes down after the ground by itself while it walks down, without leaving the slope; not in a jump, 0 for none.
 
 | Field | What it is | At first |
 | --- | --- | --- |
@@ -61,6 +61,7 @@ A character's capsule without a Rigidbody: only a script moves it, with ctx.simp
 | Center | vector of 3 | 0, 0, 0 |
 | Radius | number | 0.5 |
 | Height | number | 2 |
+| Snap Distance | number | 0.3 |
 
 ## Character Joint
 

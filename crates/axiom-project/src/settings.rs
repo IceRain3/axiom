@@ -56,7 +56,7 @@ impl Default for WindowSettings {
 }
 
 /// Build Settings (Unity's File → Build Settings, simplified).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct BuildSettings {
     /// Unoptimized player (Unity's Development Build): compiles faster,
@@ -66,6 +66,10 @@ pub struct BuildSettings {
     pub sound: bool,
     /// Start the game after a successful build.
     pub run_after: bool,
+    /// Folders of the project that go into the game whole, for files whose
+    /// paths scripts put together.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub folders: Vec<String>,
 }
 
 impl Default for BuildSettings {
@@ -74,6 +78,7 @@ impl Default for BuildSettings {
             development: false,
             sound: true,
             run_after: false,
+            folders: Vec::new(),
         }
     }
 }
@@ -228,6 +233,17 @@ impl ProjectSettings {
         if let Some((name, volume)) = self.sound_volumes.iter().find(wrong) {
             return Err(Error(format!(
                 "sound_volumes must be 0 to 1, that of \"{name}\" is {volume}"
+            )));
+        }
+        let plain = |folder: &&String| {
+            let parts = || folder.split('/');
+            !folder.contains(['\\', ':', '\0'])
+                && folder.len() <= 256
+                && parts().all(|part| !part.is_empty() && !part.starts_with('.'))
+        };
+        if let Some(folder) = self.build.folders.iter().find(|folder| !plain(folder)) {
+            return Err(Error(format!(
+                "\"{folder}\" is not a folder of the project; write it like Weapons/Rifles"
             )));
         }
         self.compile_input().map(|_| ())

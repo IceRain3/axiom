@@ -174,6 +174,42 @@ impl Project {
     /// libraries, data assets with their scripts. Asset manifests are
     /// listed without the meshes and textures they lead to.
     pub fn resource_files(&self, root: &Path) -> Result<BTreeSet<String>> {
+        self.resource_files_with(root, &BTreeSet::new())
+    }
+
+    /// The files of whole folders of the project, as builds take them in.
+    /// Hidden ones are left out.
+    pub fn folder_files(root: &Path, folders: &[String]) -> Result<BTreeSet<String>> {
+        let mut files = BTreeSet::new();
+        let mut open: Vec<String> = folders.to_vec();
+        while let Some(folder) = open.pop() {
+            let told = |error: std::io::Error| Error(format!("folder {folder}: {error}"));
+            for entry in std::fs::read_dir(root.join(&folder)).map_err(told)? {
+                let entry = entry.map_err(told)?;
+                let name = entry.file_name();
+                let Some(name) = name.to_str().filter(|name| !name.starts_with('.')) else {
+                    continue;
+                };
+                let path = format!("{folder}/{name}");
+                // Links are not followed: they may lead out of the project.
+                let kind = entry.file_type().map_err(told)?;
+                if kind.is_dir() {
+                    open.push(path);
+                } else if kind.is_file() {
+                    files.insert(path);
+                }
+            }
+        }
+        Ok(files)
+    }
+
+    /// [`Self::resource_files`] with files nothing names, and what those
+    /// lead to.
+    pub fn resource_files_with(
+        &self,
+        root: &Path,
+        more: &BTreeSet<String>,
+    ) -> Result<BTreeSet<String>> {
         let mut project = serde_json::to_value(self).map_err(|error| Error(error.to_string()))?;
         if let Some(map) = project.as_object_mut() {
             // Prefabs are already part of the scene; plugins stay behind.
@@ -188,6 +224,7 @@ impl Project {
         let mut open: Vec<(String, Option<String>)> = named
             .into_iter()
             .map(|path| (path.to_owned(), None))
+            .chain(more.iter().map(|path| (path.clone(), None)))
             .collect();
         let mut seen = BTreeSet::new();
         while let Some((path, document)) = open.pop() {
@@ -207,13 +244,7 @@ impl Project {
                         ] {
                             // Models, materials, pictures and sounds are
                             // given to objects by scripts.
-                            let kinds = [
-                                ".aprefab", ".ascene", ".aanim", ".amat", ".wasm", ".json", ".png",
-                                ".jpg", ".jpeg", ".webp", ".bmp", ".tga", ".wav", ".ogg", ".mp3",
-                                ".flac", ".ttf", ".otf",
-                            ];
-                            let lower = name.to_ascii_lowercase();
-                            if kinds.iter().any(|kind| lower.ends_with(kind)) {
+                            if crate::glued::names_a_file(&name) {
                                 open.push((name, None));
                             }
                         }
@@ -287,6 +318,7 @@ impl Project {
             }
             files.insert(path);
         }
+        files.extend(more.iter().cloned());
         Ok(files)
     }
 }

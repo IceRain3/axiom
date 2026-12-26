@@ -1489,6 +1489,23 @@ fn default_clips(session: &ProjectSession, id: u32) -> Vec<String> {
     clips
 }
 
+/// Start to build the open scene in the background.
+pub(crate) fn build(services: &mut axiom_core::Services, run: bool) -> Result<()> {
+    let driver = *services
+        .get::<crate::system_builder::BuilderDriver>()
+        .ok_or_else(|| Error("no builder is installed".into()))?;
+    let session = session_mut(services)?;
+    if session.project().scene.nodes.is_empty() {
+        return Err(Error(
+            "the open scene has no objects: open the scene of the game before building it".into(),
+        ));
+    }
+    session.start_build(driver, run)?;
+    let level = crate::shell::LogLevel::Info;
+    session.log(level, "build", "Сборка проекта...", None, None);
+    Ok(())
+}
+
 /// Material section context: assignment, definition and usable resources.
 pub fn material(session: &ProjectSession, id: u32) -> Result<Value> {
     let project = session.project();
@@ -2596,7 +2613,7 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
     )?;
     context.command(
         "build",
-        "Build the game into the engine's builds folder in the background, with the Build Settings of ProjectSettings.json (development, sound). run: start the game when the build succeeds. Progress and the result are in build_status and the Console.",
+        "Build the game into the engine's builds folder in the background, with the Build Settings of ProjectSettings.json (development, sound). run: start the game when the build succeeds. A scene the editor was started with or request_open asked for is opened first (control channel); without objects in the scene it is an error. Progress and the result are in build_status and the Console, with warnings where scripts put paths of files together.",
         json!({"type":"object","properties":{"run":{"type":"boolean"}},"additionalProperties":false}),
         json!({"type":"null"}),
         |services, input| {
@@ -2607,18 +2624,14 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
                 run: bool,
             }
             let Build { run } = parse(input)?;
-            let driver = *services
-                .get::<crate::system_builder::BuilderDriver>()
-                .ok_or_else(|| Error("no builder is installed".into()))?;
-            let session = session_mut(services)?;
-            session.start_build(driver, run)?;
-            session.log(
-                crate::shell::LogLevel::Info,
-                "build",
-                "Сборка проекта...",
-                None,
-                None,
-            );
+            // The control channel may ask before the scene is open: the
+            // window opens it first.
+            if session(services)?.hears_control() {
+                let request = crate::shell::WindowRequest::Build(run);
+                session_mut(services)?.ask_window(request)?;
+                return Ok(Value::Null);
+            }
+            build(services, run)?;
             Ok(Value::Null)
         },
     )?;

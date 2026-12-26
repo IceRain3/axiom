@@ -92,5 +92,6 @@ Choose a clip or drag wav/ogg/mp3/flac from the Project window onto the object.
 | Pitch | number from 0.1 to 3 | 1 |
 | Loop | checkbox | off |
 | On start | checkbox | on |
+| Group | choice: Sounds, Music, Voice | Sounds |
 | 3D sound | checkbox | on |
 | Range | number from 1 to 200 | 20 |

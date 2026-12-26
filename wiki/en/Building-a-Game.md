@@ -55,5 +55,6 @@ With the same variable the game writes a line `opening` to the console: how many
 - The computer that builds needs the engine's sources and Rust.
 - The game is built for the system you work on. For Windows, build on Windows.
 - The game begins with the **open** scene. Other levels get into the build by themselves if a script names them: `ctx.load_scene("Scenes/Level2")`. The name must stand whole in the code or in a field.
+- Models, clips, sounds and other files a script names whole (`"Models/gun_b.json"`) get into the build by themselves. A path put together from parts (`base + "_b.json"`) means nothing to the build: the console shows a warning with the script and the line. Name the files whole, or write their folder into "Folders to include": all of it goes into the game.
 - The player's saves lie apart from the game: `%APPDATA%\<game name>\saves.json` on Windows, `~/.local/share/<game name>/` on Linux, `~/Library/Application Support/<game name>/` on macOS. Big lists lie beside them, in the folder `saves.lists`.
 - **Esc** closes the game unless its scripts read this key themselves.

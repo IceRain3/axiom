@@ -1895,6 +1895,12 @@ impl Desktop<'_> {
         let command = match request {
             WindowRequest::NewProject(path) => return self.control_new_project(path),
             WindowRequest::Open(path) => return self.control_open(&path),
+            WindowRequest::Build(run) => {
+                self.settle_scene()?;
+                let services = self.app.engine_mut().services_mut();
+                crate::project_commands::build(services, run)?;
+                return Ok(serde_json::Value::Null);
+            }
             WindowRequest::Play => PlayCommand::Play,
             WindowRequest::Stop => PlayCommand::Stop,
         };

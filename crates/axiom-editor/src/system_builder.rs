@@ -2,7 +2,7 @@
 use crate::shell::{ProjectSession, PROJECT_REVISION, PROJECT_ROLE};
 use axiom_assets::{builtin::Primitive, AssetStore};
 use axiom_core::{Error, Plugin, PluginContext, Provider, Requirement, Result};
-use axiom_project::Project;
+use axiom_project::{GluedPath, Project};
 use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
@@ -21,6 +21,9 @@ pub struct BuilderDriver {
 
 pub struct BuildJob {
     pub result: Receiver<Result<PathBuf>>,
+    /// Places in scripts whose files the build may lack; told before the
+    /// result.
+    pub warnings: Receiver<Vec<GluedPath>>,
 }
 
 pub struct SystemBuilder;
@@ -55,17 +58,22 @@ fn start(session: &ProjectSession) -> Result<BuildJob> {
     let root = session.root().to_path_buf();
     let options = session.project_settings()?.build;
     let (sender, result) = mpsc::channel();
+    let (warn, warnings) = mpsc::channel();
     std::thread::Builder::new()
         .name("axiom-build".into())
         .spawn(move || {
-            let _ = sender.send(build(&project, &root, options));
+            let _ = sender.send(build(&project, &root, &options, &warn));
         })
         .map_err(io)?;
-    Ok(BuildJob { result })
+    Ok(BuildJob { result, warnings })
 }
 
 /// The files a scene needs, by path in the asset root.
-fn dependencies(project: &Project, root: &Path) -> Result<BTreeSet<PathBuf>> {
+fn dependencies(
+    project: &Project,
+    root: &Path,
+    more: &BTreeSet<String>,
+) -> Result<BTreeSet<PathBuf>> {
     let mut store = AssetStore::default();
     let mut paths = BTreeSet::new();
     for manifest in project.visual.materials.keys() {
@@ -99,7 +107,8 @@ fn dependencies(project: &Project, root: &Path) -> Result<BTreeSet<PathBuf>> {
     }
     // Prefabs scripts create are loaded again when the game starts.
     paths.extend(project.pools.iter().map(|pool| PathBuf::from(&pool.path)));
-    paths.extend(project.resource_files(root)?.into_iter().map(PathBuf::from));
+    let files = project.resource_files_with(root, more)?;
+    paths.extend(files.into_iter().map(PathBuf::from));
     Ok(paths)
 }
 
@@ -144,14 +153,22 @@ fn licences(root: &Path, files: &BTreeSet<PathBuf>) -> Result<Vec<PathBuf>> {
     Ok(found)
 }
 
-/// Copy only the validated asset dependencies; no arbitrary directory copy.
-pub(crate) fn stage(project: &Project, root: &Path, directory: &Path) -> Result<()> {
+/// Copy the validated asset dependencies and the folders the project names;
+/// no other directory. Tells where scripts put paths together.
+pub(crate) fn stage(project: &Project, root: &Path, directory: &Path) -> Result<Vec<GluedPath>> {
     let settings = axiom_project::ProjectSettings::load(root)?;
     let input = settings.compile_input()?;
     let root = root.canonicalize().map_err(io)?;
     // This scene and those its scripts go on to, each with the prefabs it
     // creates.
-    let scenes = project.linked_scenes(&root)?;
+    let mut scenes = project.linked_scenes(&root)?;
+    let folders = &settings.build.folders;
+    let whole = Project::folder_files(&root, folders)?;
+    for path in whole.iter().filter(|path| path.ends_with(".ascene")) {
+        let scene = Project::load_named_scene(&root, path)?;
+        scenes.extend(scene.linked_scenes(&root)?);
+        scenes.insert(path.clone(), scene);
+    }
     let mut paths = BTreeSet::new();
     for (name, scene) in std::iter::once(("this scene", project))
         .chain(scenes.iter().map(|(name, scene)| (name.as_str(), scene)))
@@ -160,11 +177,15 @@ pub(crate) fn stage(project: &Project, root: &Path, directory: &Path) -> Result<
             let playable = scene.for_play(&root)?.project;
             let mut runtime = playable.start_project_game(&root, &input)?;
             runtime.shutdown()?;
-            dependencies(&playable, &root)
+            dependencies(&playable, &root, &whole)
         })();
         paths.extend(checked.map_err(|error| Error(format!("{name}: {error}")))?);
     }
     paths.extend(scenes.keys().map(PathBuf::from));
+    let named = paths
+        .iter()
+        .filter_map(|path| Some(path.to_str()?.to_owned()));
+    let glued = Project::glued_paths(&root, &named.collect(), folders)?;
     paths.extend(licences(&root, &paths)?);
     let dest = directory.join("assets");
     std::fs::create_dir(&dest).map_err(io)?;
@@ -196,7 +217,8 @@ pub(crate) fn stage(project: &Project, root: &Path, directory: &Path) -> Result<
         packaged.shutdown()?;
     }
     let validated = project.validate_assets(&dest)?;
-    project.save_new(&directory.join("project.ascene"), &validated)
+    project.save_new(&directory.join("project.ascene"), &validated)?;
+    Ok(glued)
 }
 
 /// A log for a person: the lines that name the reason first, then the end.
@@ -261,7 +283,12 @@ fn run_command(command: &mut Command, label: &str) -> Result<()> {
     Ok(())
 }
 
-fn build(project: &Project, root: &Path, options: axiom_project::BuildSettings) -> Result<PathBuf> {
+fn build(
+    project: &Project,
+    root: &Path,
+    options: &axiom_project::BuildSettings,
+    warn: &mpsc::Sender<Vec<GluedPath>>,
+) -> Result<PathBuf> {
     // Trusted engine source tree, never a command or manifest chosen by the project.
     let workspace = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
@@ -276,7 +303,9 @@ fn build(project: &Project, root: &Path, options: axiom_project::BuildSettings) 
     let directory = builds.join(format!("game-{}-{stamp}", std::process::id()));
     std::fs::create_dir(&directory).map_err(io)?;
     let result = (|| {
-        stage(project, root, &directory)?;
+        let glued = stage(project, root, &directory)?;
+        // Whoever started it may not listen any more.
+        let _ = warn.send(glued);
         let target = workspace.join("target");
         let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
         // Gamepads come in when an action is bound to one (on Linux they
@@ -476,6 +505,84 @@ mod tests {
         assert!(directory.join("assets/textures/checker.ppm").is_file());
         std::fs::remove_dir_all(directory).unwrap();
         result.unwrap();
+    }
+
+    /// A script that puts a path together is told of, until the folder goes
+    /// into the game whole.
+    #[test]
+    fn package_tells_of_glued_paths_and_takes_whole_folders() {
+        use crate::object_catalog::ObjectType;
+        let base = std::env::temp_dir().join(format!("axiom-glue-package-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let root = base.join("assets");
+        let write = |path: &str, text: &str| {
+            let file = root.join(path);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, text).unwrap();
+        };
+        write(
+            "Scripts/Gun.rhai",
+            "fn start(ctx) {\n    let base = \"Models/gun\";\n    ctx.model = base + \"_b.json\";\n}",
+        );
+        write(
+            "Models/Meshes/gun.obj",
+            "v 0 0 0\nv 1 0 0\nv 0 1 0\nvn 0 0 1\nvt 0 0\nf 1/1/1 2/1/1 3/1/1\n",
+        );
+        write("Textures/white.ppm", "P3 1 1 255 255 255 255");
+        write(
+            "Models/gun_b.json",
+            r#"{"mesh":"Models/Meshes/gun.obj","texture":"Textures/white.ppm","tint":[1,1,1,1]}"#,
+        );
+        write("Models/.hidden", "");
+        let mut session = ProjectSession::new(&root).unwrap();
+        session.request_add_object(None);
+        let request = session.take_add_request().unwrap();
+        session
+            .add_object(request, ObjectType::Mesh(Primitive::Cube))
+            .unwrap();
+        let gun = session.selected().unwrap();
+        let project = session.project();
+        let project = project
+            .stage_script(gun, Some("Scripts/Gun.rhai".into()))
+            .unwrap();
+        let package = |name: &str| {
+            let package = base.join(name);
+            std::fs::create_dir_all(&package).unwrap();
+            let glued = stage(&project, &root, &package);
+            (glued, package.join("assets"))
+        };
+        let (glued, files) = package("without");
+        let glued = glued.unwrap();
+        assert_eq!(glued.len(), 1);
+        assert_eq!(
+            (
+                glued[0].script.as_str(),
+                glued[0].line,
+                glued[0].text.as_str()
+            ),
+            ("Scripts/Gun.rhai", 3, "_b.json")
+        );
+        assert!(!files.join("Models/gun_b.json").exists());
+        let mut settings = axiom_project::ProjectSettings::default();
+        settings.build.folders = vec!["Models".into()];
+        settings.save(&root).unwrap();
+        let (glued, files) = package("with");
+        assert_eq!(glued.unwrap(), []);
+        // With what the model leads to outside of the folder.
+        for path in [
+            "Models/gun_b.json",
+            "Models/Meshes/gun.obj",
+            "Textures/white.ppm",
+        ] {
+            assert!(files.join(path).is_file(), "{path}");
+        }
+        assert!(!files.join("Models/.hidden").exists());
+        settings.build.folders = vec!["Nowhere".into()];
+        settings.save(&root).unwrap();
+        assert!(package("wrong").0.unwrap_err().0.contains("Nowhere"));
+        settings.build.folders = vec!["../secret".into()];
+        assert!(settings.save(&root).is_err());
+        std::fs::remove_dir_all(base).unwrap();
     }
 
     /// Script libraries, data assets and the files of components and UI
