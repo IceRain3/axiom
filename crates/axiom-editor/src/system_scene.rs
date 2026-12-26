@@ -1224,6 +1224,8 @@ impl Viewport {
         self.save_files = None;
         self.renderer.set_time(0.0);
         self.renderer.set_game_values([0.0; 16]);
+        self.renderer
+            .set_texture_quality(axiom_render::gpu3d::TEXTURE_QUALITY);
         self.particles.set_hidden(Default::default());
         self.effects.set_hidden(Default::default());
         self.batches.clear();
@@ -1601,6 +1603,8 @@ impl Viewport {
                 // As wide as game windows usually are.
                 preview.camera.view_projection(16.0 / 9.0).ok(),
             );
+            self.renderer
+                .set_texture_quality(self.app_choices.textures());
             let lit = (lit.0, self.app_choices.shadows(lit.1));
             if self.live_lighting.as_ref() != Some(&lit) {
                 self.renderer.set_lighting(lit.0.directional)?;

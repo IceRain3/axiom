@@ -302,6 +302,7 @@ Functions for the buttons, lists and sliders of a menu. There is nothing to save
 fn on_fullscreen(ctx, button) { ctx.fullscreen = !ctx.fullscreen; }
 fn on_vsync(ctx, button) { ctx.vsync = !ctx.vsync; }
 fn on_shadows(ctx, level) { ctx.shadow_quality = level; }
+fn on_textures(ctx, level) { ctx.texture_quality = level; }
 fn on_distance(ctx, metres) { ctx.shadow_distance = max(5.0, metres); }
 
 // A dropdown: the number of the option from 0

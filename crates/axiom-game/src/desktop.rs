@@ -1082,6 +1082,7 @@ impl DesktopGame {
             batch.upload(&mut renderer)?;
         }
         renderer.set_vsync(self.chosen.vsync.unwrap_or(true));
+        renderer.set_texture_quality(self.chosen.textures());
         renderer.warm();
         self.loading = Some(Instant::now());
         self.guard.restart();
@@ -1333,6 +1334,9 @@ impl DesktopGame {
                     let _ = window.request_inner_size(size);
                 }
             }
+        }
+        if let Some(renderer) = &mut self.renderer {
+            renderer.set_texture_quality(new.textures());
         }
         if let (Some(renderer), true) = (&mut self.renderer, old.vsync != new.vsync) {
             renderer.set_vsync(new.vsync.unwrap_or(true));

@@ -329,6 +329,7 @@ pub const CTX_KEYS: &[&str] = &[
     "fps_limit",
     "fps",
     "shadow_quality",
+    "texture_quality",
     "shadow_distance",
     "date",
     "unix_time",

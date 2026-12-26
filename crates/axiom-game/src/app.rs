@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// Properties of `ctx` that are here.
-pub(crate) const APP_KEYS: [&str; 9] = [
+pub(crate) const APP_KEYS: [&str; 10] = [
     "fullscreen",
     "window_size",
     "vsync",
@@ -16,6 +16,7 @@ pub(crate) const APP_KEYS: [&str; 9] = [
     "fps",
     "shadow_quality",
     "shadow_distance",
+    "texture_quality",
     "date",
     "unix_time",
 ];
@@ -41,6 +42,9 @@ pub struct AppChoices {
     /// Metres from the camera, 5…1000.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub shadow_distance: Option<f32>,
+    /// 0 none, 1 smaller copies far away, 2 as usual, 3 the finest.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub texture_quality: Option<u32>,
 }
 
 const WINDOW: [std::ops::RangeInclusive<u32>; 2] = [320..=16_384, 200..=16_384];
@@ -56,6 +60,7 @@ impl AppChoices {
         self.fps_limit = self.fps_limit.filter(|limit| FPS.contains(limit));
         self.shadow_quality = self.shadow_quality.filter(|level| QUALITY.contains(level));
         self.shadow_distance = self.shadow_distance.filter(|far| DISTANCE.contains(far));
+        self.texture_quality = self.texture_quality.filter(|level| QUALITY.contains(level));
         self
     }
 
@@ -71,6 +76,11 @@ impl AppChoices {
             .and_then(|bytes| serde_json::from_slice::<Self>(&bytes).ok())
             .unwrap_or_default()
             .sane()
+    }
+
+    /// How finely materials are sampled, 0…3.
+    pub fn textures(&self) -> u32 {
+        self.texture_quality.unwrap_or(2)
     }
 
     /// Texels on a side of a shadow map; `None`: no shadows.
@@ -167,6 +177,7 @@ impl App {
             "fps_limit" => Dynamic::from(INT::from(self.chosen.fps_limit.unwrap_or(0))),
             "fps" => Dynamic::from(self.fps),
             "shadow_quality" => Dynamic::from(INT::from(self.chosen.shadow_quality.unwrap_or(2))),
+            "texture_quality" => Dynamic::from(INT::from(self.chosen.texture_quality.unwrap_or(2))),
             "shadow_distance" => self
                 .chosen
                 .shadow_distance
@@ -209,6 +220,10 @@ impl App {
             "shadow_quality" => {
                 let level = whole("0 (none), 1, 2 or 3", &|value| QUALITY.contains(&value))?;
                 self.chosen.shadow_quality = Some(level);
+            }
+            "texture_quality" => {
+                let level = whole("0 (none), 1, 2 or 3", &|value| QUALITY.contains(&value))?;
+                self.chosen.texture_quality = Some(level);
             }
             "shadow_distance" => {
                 self.chosen.shadow_distance = if value.is_unit() {
@@ -305,8 +320,10 @@ mod tests {
                 ctx.fullscreen = true; ctx.vsync = false; ctx.fps_limit = 144;
                 ctx.shadow_quality = 3.0; ctx.shadow_distance = 200; ctx.window_size = [1600, 900];
                 ctx.state.now = [ctx.fullscreen, ctx.vsync, ctx.fps_limit, ctx.shadow_quality, ctx.shadow_distance, ctx.window_size];
+                ctx.state.was.push(ctx.texture_quality); ctx.texture_quality = 0;
+                ctx.state.now.push(ctx.texture_quality);
                 ctx.state.why = "";
-                for change in [|c| c.fps_limit = 5, |c| c.shadow_quality = 1.5, |c| c.shadow_distance = 2,
+                for change in [|c| c.fps_limit = 5, |c| c.texture_quality = 4, |c| c.shadow_quality = 1.5, |c| c.shadow_distance = 2,
                     |c| c.window_size = [10, 10], |c| c.window_size = [800], |c| c.vsync = 1, |c| c.fps = 60] {
                     try { change.call(ctx); } catch (error) { ctx.state.why += error + "; "; }
                 }
@@ -322,16 +339,17 @@ mod tests {
         );
         game.set_wait_for_background(true);
         steps(&mut game, 2);
-        assert_eq!(text(&game, 1, "was"), "[false, true, 0, 2, ()]");
+        assert_eq!(text(&game, 1, "was"), "[false, true, 0, 2, (), 2]");
         assert_eq!(
             text(&game, 1, "now"),
-            "[true, false, 144, 3, 200.0, [1600.0, 900.0]]"
+            "[true, false, 144, 3, 200.0, [1600.0, 900.0], 0]"
         );
         let why = text(&game, 1, "why");
         for key in [
             "fps_limit",
             "shadow_quality",
             "shadow_distance",
+            "texture_quality",
             "window_size",
             "vsync",
         ] {

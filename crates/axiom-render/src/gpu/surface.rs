@@ -171,6 +171,12 @@ impl GpuContext {
         &self.queue
     }
 
+    /// Whether pictures may be sampled at flat angles.
+    pub(crate) fn has_anisotropy(&self) -> bool {
+        let able = self.adapter.get_downlevel_capabilities().flags;
+        able.contains(wgpu::DownlevelFlags::ANISOTROPIC_FILTERING)
+    }
+
     /// Whether compute shaders may write what others draw.
     pub(crate) fn can_compute(&self) -> bool {
         let able = self.adapter.get_downlevel_capabilities().flags;

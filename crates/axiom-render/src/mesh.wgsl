@@ -261,7 +261,7 @@ fn mapped_normal(in: VertexOut, n: vec3<f32>) -> vec3<f32> {
     let t = tangent * inverseSqrt(len2);
     let cross_b = cross(n, t);
     let b = cross_b * select(-1.0, 1.0, dot(cross_b, raw_b) >= 0.0);
-    let texel = textureSampleLevel(normal_texture, base_sampler, in.uv, 0.0).rgb * 2.0 - 1.0;
+    let texel = textureSampleGrad(normal_texture, base_sampler, in.uv, ux, uy).rgb * 2.0 - 1.0;
     let strength = material.parameters.w;
     let result = t * texel.x * strength + b * texel.y * strength * material.emissive.w + n * max(texel.z, 0.0);
     if dot(result, result) < 1e-8 {

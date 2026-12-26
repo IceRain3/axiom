@@ -10,6 +10,7 @@ mod dynamic;
 mod effects;
 mod environment;
 mod lamps;
+mod mips;
 mod post;
 mod screen;
 mod shadow;
@@ -17,6 +18,7 @@ mod skin;
 mod timing;
 
 use self::environment::EnvironmentMaps;
+pub use self::mips::TEXTURE_QUALITY;
 use self::post::{PostProcess, HDR_FORMAT};
 use self::shadow::ShadowMap;
 pub use self::skin::SkinBinding;
@@ -270,9 +272,20 @@ struct GpuPictures {
     known: HashMap<(u64, bool), std::sync::Weak<GpuPicture>>,
     /// Bytes written and not yet handed to the card.
     waiting: usize,
+    halver: mips::Halver,
+    /// How materials look at them.
+    sampler: Option<wgpu::Sampler>,
+    quality: u32,
 }
 
 impl GpuPictures {
+    fn sampler(&mut self, gpu: &GpuSurface) -> &wgpu::Sampler {
+        let quality = self.quality;
+        self.sampler.get_or_insert_with(|| {
+            mips::sampler(&gpu.device, quality, gpu.context.has_anisotropy())
+        })
+    }
+
     /// Memory the way to the card may take.
     const MOST_WAITING: usize = 64 << 20;
 
@@ -295,10 +308,16 @@ impl GpuPictures {
             height: fitted.height,
             depth_or_array_layers: 1,
         };
+        let levels = if picture.is_file() {
+            mips::levels(fitted.width, fitted.height)
+        } else {
+            1
+        };
         let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("Axiom material picture"),
             size,
-            mip_level_count: 1,
+            // Those that films are written into have one size.
+            mip_level_count: levels,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: if colors {
@@ -306,7 +325,9 @@ impl GpuPictures {
             } else {
                 wgpu::TextureFormat::Rgba8Unorm
             },
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_DST
+                | wgpu::TextureUsages::RENDER_ATTACHMENT,
             view_formats: &[],
         });
         gpu.queue.write_texture(
@@ -326,9 +347,10 @@ impl GpuPictures {
         );
         // Each picture waits in a copy of its own until the next work.
         self.waiting += fitted.rgba.len();
-        if self.waiting > Self::MOST_WAITING {
+        let smaller = (levels > 1).then(|| self.halver.fill(&gpu.device, &texture));
+        if smaller.is_some() || self.waiting > Self::MOST_WAITING {
             self.waiting = 0;
-            gpu.queue.submit([]);
+            gpu.queue.submit(smaller);
             gpu.device.poll(wgpu::Maintain::Poll);
         }
         picture.release();
@@ -358,7 +380,7 @@ struct GpuMesh {
     /// The base color texture (rewritten in place by video frames).
     base: Arc<GpuPicture>,
     /// The others it shows; kept for meshes with the same.
-    _maps: [Arc<GpuPicture>; 3],
+    maps: [Arc<GpuPicture>; 3],
     vertices: wgpu::Buffer,
     indices: wgpu::Buffer,
     material_group: wgpu::BindGroup,
@@ -385,6 +407,51 @@ impl GpuMesh {
 
     fn range(&self) -> std::ops::Range<u32> {
         self.first_index..self.first_index + self.index_count
+    }
+
+    /// What the shader reads of a material.
+    fn group(
+        device: &wgpu::Device,
+        layout: &wgpu::BindGroupLayout,
+        base: &GpuPicture,
+        maps: &[Arc<GpuPicture>; 3],
+        material: &wgpu::Buffer,
+        sampler: &wgpu::Sampler,
+    ) -> wgpu::BindGroup {
+        let view = |picture: &GpuPicture| picture.texture.create_view(&Default::default());
+        let texture_view = view(base);
+        let [normal_view, metallic_view, roughness_view] =
+            std::array::from_fn(|at| view(&maps[at]));
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Axiom material group"),
+            layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&texture_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: material.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::TextureView(&normal_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: wgpu::BindingResource::TextureView(&metallic_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: wgpu::BindingResource::TextureView(&roughness_view),
+                },
+            ],
+        })
     }
 
     fn new(
@@ -449,17 +516,6 @@ impl GpuMesh {
             pictures.get(gpu, maps[0].unwrap_or(&white), false)?,
             pictures.get(gpu, maps[1].unwrap_or(&white), false)?,
         ];
-        let view = |picture: &GpuPicture| picture.texture.create_view(&Default::default());
-        let texture_view = view(&base);
-        let [normal_view, metallic_view, roughness_view] =
-            std::array::from_fn(|at| view(&maps[at]));
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            address_mode_u: wgpu::AddressMode::Repeat,
-            address_mode_v: wgpu::AddressMode::Repeat,
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            ..Default::default()
-        });
         if let Some(normal) = asset.and_then(|asset| asset.material.normal_map.as_ref()) {
             normal.validate()?;
             if asset.is_some_and(|asset| asset.normal_texture.is_none()) {
@@ -477,39 +533,18 @@ impl GpuMesh {
             contents: bytemuck::bytes_of(&material),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
-        let material_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Axiom material group"),
-            layout: material_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&texture_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::Sampler(&sampler),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: material_buffer.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: wgpu::BindingResource::TextureView(&normal_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 4,
-                    resource: wgpu::BindingResource::TextureView(&metallic_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 5,
-                    resource: wgpu::BindingResource::TextureView(&roughness_view),
-                },
-            ],
-        });
+        let sampler = pictures.sampler(gpu);
+        let material_group = Self::group(
+            device,
+            material_layout,
+            &base,
+            &maps,
+            &material_buffer,
+            sampler,
+        );
         Ok(Self {
             base,
-            _maps: maps,
+            maps,
             vertices,
             indices,
             material_group,
@@ -1181,7 +1216,10 @@ impl Renderer3d {
             &environment_maps,
             &lamps,
         );
-        let mut pictures = GpuPictures::default();
+        let mut pictures = GpuPictures {
+            quality: TEXTURE_QUALITY,
+            ..Default::default()
+        };
         let mesh = GpuMesh::new(&gpu, &mut pictures, &material_layout, asset, [None; 2])?;
         let depth = depth(&gpu);
         let timer = GpuTimer::new(&gpu.device, &gpu.queue);
@@ -1742,6 +1780,28 @@ impl Renderer3d {
         *mesh = replacement;
         self.surface_pipelines.remove(&handle);
         Ok(())
+    }
+
+    /// How finely the pictures of materials are sampled: 0 as they are, 1
+    /// with their smaller copies, 2 and 3 also at flat angles.
+    pub fn set_texture_quality(&mut self, quality: u32) {
+        let quality = quality.min(3);
+        if self.pictures.quality == quality {
+            return;
+        }
+        self.pictures.quality = quality;
+        self.pictures.sampler = None;
+        let sampler = self.pictures.sampler(&self.gpu);
+        for mesh in self.meshes.entries.values_mut() {
+            mesh.material_group = GpuMesh::group(
+                &self.gpu.device,
+                &self.material_layout,
+                &mesh.base,
+                &mesh.maps,
+                &mesh.material_buffer,
+                sampler,
+            );
+        }
     }
 
     /// Write a new base color image into a mesh's texture when it has the
@@ -3506,6 +3566,72 @@ mod tests {
             let [r, g, b, _] = read_pixel(&context, target.as_ref().unwrap(), [8, 8]);
             assert!(g > 60 && r < g && b < g, "{side}: {r} {g} {b}");
         }
+    }
+
+    /// A fine pattern far away is an even grey, not a shimmer, and at a flat
+    /// angle it stays a pattern for longer with the better qualities.
+    #[test]
+    fn a_fine_pattern_far_away_does_not_shimmer() {
+        let Ok(context) = pollster::block_on(GpuContext::headless()) else {
+            eprintln!("no GPU adapter; skipped");
+            return;
+        };
+        let file = std::env::temp_dir().join(format!("axiom-stripes-{}.ppm", std::process::id()));
+        let mut picture = b"P6 256 256 255 ".to_vec();
+        for at in 0..256 * 256 {
+            picture.extend([if (at % 256) / 8 % 2 == 0 { 255 } else { 0 }; 3]);
+        }
+        std::fs::write(&file, picture).unwrap();
+        let mut asset = axiom_assets::builtin::Primitive::Plane.asset().unwrap();
+        asset.texture = Picture::read(&file).unwrap();
+        // The pattern many times over a floor that goes far away.
+        for vertex in &mut asset.mesh.vertices {
+            vertex.uv = vertex.uv.map(|uv| uv * 40.0);
+        }
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let mut renderer = pollster::block_on(Renderer3d::offscreen(&context, format)).unwrap();
+        let mesh = renderer.upload_asset(&asset).unwrap();
+        std::fs::remove_file(&file).unwrap();
+        let floor = Instance3d {
+            model: Mat4::from_scale(Vec3::new(20.0, 1.0, 20.0)).to_cols_array_2d(),
+            color: [1.0; 4],
+            values: [0.0; 4],
+        };
+        let camera = Camera3d {
+            eye: [0.0, 1.5, 0.0],
+            target: [0.0, 1.0, -8.0],
+            ..Default::default()
+        };
+        // How far neighbours along a row are apart, near the horizon and
+        // half way down.
+        let mut rough = |quality| {
+            renderer.set_texture_quality(quality);
+            let mut target = None;
+            renderer
+                .render_to(&mut target, [128, 128], &[(mesh, &[floor])], &camera)
+                .unwrap();
+            let pixels = read_pixels(&context, target.as_ref().unwrap());
+            [66, 84].map(|row: usize| {
+                let row = &pixels[row * 128..][..128];
+                let apart = row
+                    .windows(2)
+                    .map(|pair| u32::from(pair[0][0].abs_diff(pair[1][0])));
+                apart.sum::<u32>() / 127
+            })
+        };
+        let seen = [0, 1, 2, 3].map(&mut rough);
+        assert!(seen[0][0] > 20, "{seen:?}");
+        assert!(
+            seen[1..].iter().all(|now| now[0] * 4 < seen[0][0]),
+            "{seen:?}"
+        );
+        assert!(seen[2][1] > seen[1][1] + 3, "{seen:?}");
+        assert_eq!(rough(0), seen[0]);
+        // A film needs one size only: what is written is all there is.
+        asset.texture = Texture::white().into();
+        let film = renderer.upload_asset(&asset).unwrap();
+        let base = &renderer.meshes.get(film).unwrap().base;
+        assert_eq!(base.texture.mip_level_count(), 1);
     }
 
     /// Materials of one file have one picture on the card, and none in
