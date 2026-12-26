@@ -50,6 +50,8 @@ struct Controller {
     node: u32,
     entity: u32,
     settings: CharacterControllerSettings,
+    /// The height and centre it has in the scene.
+    authored: (f32, [f32; 3]),
     vertical: f32,
     grounded: bool,
     velocity: Vec3,
@@ -234,6 +236,7 @@ impl PhysicsRuntime {
                 node,
                 entity,
                 settings: settings.clone(),
+                authored: (settings.height, settings.center),
                 vertical: 0.0,
                 grounded: false,
                 velocity: Vec3::ZERO,
@@ -713,13 +716,15 @@ impl PhysicsRuntime {
 
     /// Before the physics step: script requests, constant forces, wheels
     /// and character controllers. `worlds` gives objects' world matrices
-    /// (without wheel poses); `entity_of` maps objects to entities.
+    /// (without wheel poses); `entity_of` maps objects to entities, and
+    /// `part_of` tells whether an entity is under an object.
     pub fn before_step(
         &mut self,
         world: &mut World,
         dt: f32,
         worlds: &dyn Fn(u32) -> Option<Mat4>,
         entity_of: &dyn Fn(u32) -> Option<u32>,
+        part_of: &dyn Fn(u32, u32) -> bool,
     ) -> Result<()> {
         let requests = std::mem::take(&mut self.requests);
         let mut moves: BTreeMap<u32, (Vec3, Option<Vec3>)> = BTreeMap::new();
@@ -816,7 +821,7 @@ impl PhysicsRuntime {
                 continue;
             }
             let settings = &controller.settings;
-            let result = axiom_physics::character::move_capsule(
+            let result = axiom_physics::character::move_capsule_past(
                 world,
                 controller.entity,
                 displacement,
@@ -826,6 +831,7 @@ impl PhysicsRuntime {
                     skin_width: settings.skin_width.min(settings.radius * 0.5),
                     min_move_distance: settings.min_move_distance,
                 },
+                &|entity| part_of(entity, controller.node),
             )?;
             let column = world
                 .components_mut()
@@ -986,6 +992,61 @@ impl PhysicsRuntime {
             put(world, entity, vehicle)?;
         }
         Ok(())
+    }
+
+    /// The height and centre of a Character Controller.
+    pub fn controller_shape(&self, node: u32) -> Option<(f32, Vec3)> {
+        let controller = self.controllers.iter().find(|one| one.node == node)?;
+        let settings = &controller.settings;
+        Some((settings.height, Vec3::from_array(settings.center)))
+    }
+
+    /// The capsule a controller would have with another height and centre.
+    pub fn reshaped(
+        &self,
+        world: &World,
+        node: u32,
+        (height, center): (f32, Vec3),
+    ) -> Result<Option<(u32, Body3d)>> {
+        let Some(controller) = self.controllers.iter().find(|one| one.node == node) else {
+            return Ok(None);
+        };
+        let settings = CharacterControllerSettings {
+            height,
+            center: center.to_array(),
+            ..controller.settings.clone()
+        };
+        settings.validate()?;
+        let Some(mut capsule) = body(world, controller.entity) else {
+            return Ok(None);
+        };
+        let by = center - Vec3::from_array(controller.settings.center);
+        capsule.position = (Vec3::from_array(capsule.position) + by).to_array();
+        capsule.half_extents = settings.half_extents();
+        Ok(Some((controller.entity, capsule)))
+    }
+
+    /// A controller has this height and centre from now on; its body is the
+    /// caller's to change.
+    pub fn set_controller_shape(&mut self, node: u32, (height, center): (f32, Vec3)) {
+        if let Some(controller) = self.controllers.iter_mut().find(|one| one.node == node) {
+            controller.settings.height = height;
+            controller.settings.center = center.to_array();
+        }
+    }
+
+    /// The object is as in the scene again; how far its centre moved by
+    /// that.
+    pub fn restore_controller(&mut self, node: u32) -> Option<Vec3> {
+        let controller = self.controllers.iter_mut().find(|one| one.node == node)?;
+        let (height, center) = controller.authored;
+        let by = Vec3::from_array(center) - Vec3::from_array(controller.settings.center);
+        (controller.settings.height, controller.settings.center) = (height, center);
+        Some(by)
+    }
+
+    pub fn has_wheels(&self) -> bool {
+        !self.wheels.is_empty()
     }
 
     /// Wheel objects' local poses (suspension, steering and spin) to draw

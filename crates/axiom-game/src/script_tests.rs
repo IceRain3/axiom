@@ -2346,3 +2346,79 @@ fn scripts_give_numbers_to_all_shaders() {
     game.reset().unwrap();
     assert_eq!(game.game_values(), [0.0; 16]);
 }
+
+/// Under a low door on bent knees, and up again only where there is room.
+#[test]
+fn a_character_crouches_and_stands_up_where_it_can() {
+    let source = r##"fn update(ctx) {
+        ctx.simple_move = vec3(if ctx.frame > 200 { 0 } else { 3 }, 0, 0);
+        ctx.state.x = ctx.x;
+        ctx.state.shape = [ctx.controller_height, ctx.controller_center.y, ctx.y];
+        ctx.state.fits = ctx.controller_fits(1.8);
+        if ctx.frame == 60 {
+            ctx.state.stuck = ctx.x;
+            ctx.controller_height = 1.0;
+        }
+        if ctx.frame == 110 { ctx.state.under = [ctx.x, ctx.state.fits]; }
+        if ctx.frame == 200 {
+            if ctx.state.fits { ctx.controller_height = 1.8; }
+            ctx.state.why = "";
+            for change in [|c| c.controller_height = -1, |c| c.controller_center = 5] {
+                try { change.call(ctx.id); } catch (error) { ctx.state.why += error + "; "; }
+            }
+        }
+    }"##;
+    let places = [
+        (1, "Hero", None, [0.0, 0.95, 0.0]),
+        (2, "Floor", None, [0.0, -0.5, 0.0]),
+        (3, "Door", None, [3.0, 2.2, 0.0]),
+        (4, "Hand", Some(1), [0.3, 0.2, 0.0]),
+    ];
+    let mut floor = body(2, false);
+    floor.half_extents = [50.0, 0.5, 50.0];
+    // The door leaves 1.2 m; the hand is a part to be hit.
+    let mut door = body(3, false);
+    door.half_extents = [1.0, 1.0, 2.0];
+    let mut hand = body(4, false);
+    hand.half_extents = [0.2; 3];
+    let controller = physics::CharacterControllerSettings {
+        height: 1.8,
+        radius: 0.4,
+        ..Default::default()
+    };
+    let mut components = physics::PhysicsComponents::default();
+    components.character_controllers.insert(1, controller);
+    let scripts = [script(1, "Hero", source)];
+    let mut game = game_with(
+        &scene(&places),
+        vec![floor, door, hand],
+        &scripts,
+        |setup| setup.set_physics(&components, &BTreeMap::new(), vec![]),
+    );
+    let number = |game: &Game, name: &str| state(game, 1, name).as_float().unwrap();
+    for _ in 0..2 {
+        steps(&mut game, 70);
+        // Not pushed about by its own hand, but held up by the door.
+        let stuck = number(&game, "stuck");
+        assert!((1.4..1.7).contains(&stuck), "{stuck}");
+        steps(&mut game, 60);
+        let under = text(&game, 1, "under");
+        assert!(under.ends_with("false]"), "{under}");
+        let shape = text(&game, 1, "shape");
+        assert!(shape.starts_with("[1.0, -0.39999998, 0.97"), "{shape}");
+        steps(&mut game, 100);
+        assert!(number(&game, "x") > 6.0);
+        // The object itself never moved up or down by it.
+        let shape = text(&game, 1, "shape");
+        assert!(
+            shape.starts_with("[1.8, 0.0") && shape.contains(" 0.97"),
+            "{shape}"
+        );
+        let why = text(&game, 1, "why");
+        assert!(
+            why.contains("invalid character controller") && why.contains("vec3"),
+            "{why}"
+        );
+        game.reset().unwrap();
+    }
+}

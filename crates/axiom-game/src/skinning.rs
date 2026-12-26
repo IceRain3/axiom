@@ -28,6 +28,9 @@ pub struct SkinnedMesh {
     skin: Arc<ModelSkin>,
     deformer: Deformer,
     worlds: Vec<Mat4>,
+    /// The uploaded mesh that has its bones.
+    #[cfg(feature = "render")]
+    bound: Option<u32>,
 }
 
 impl SkinnedMesh {
@@ -54,6 +57,8 @@ impl SkinnedMesh {
             joints,
             skin,
             deformer,
+            #[cfg(feature = "render")]
+            bound: None,
         }))
     }
 
@@ -97,22 +102,65 @@ impl SkinnedMesh {
     /// even when no bone moved.
     pub fn reset(&mut self) {
         self.deformer.reset();
+        #[cfg(feature = "render")]
+        {
+            self.bound = None;
+        }
     }
 
     /// Deform from current world matrices. Returns whether the vertices
     /// changed: not when nothing moved since the last time, nor when a bone
     /// or the mesh has no valid matrix.
     pub fn deform(&mut self, world: impl Fn(u32) -> Option<Mat4>) -> bool {
-        let Some(mesh) = world(self.node) else {
-            return false;
-        };
+        self.look_up(world)
+            .is_some_and(|mesh| self.deformer.deform(mesh, &self.worlds))
+    }
+
+    /// Where the bones are now; the matrix of the mesh.
+    fn look_up(&mut self, world: impl Fn(u32) -> Option<Mat4>) -> Option<Mat4> {
+        let mesh = world(self.node)?;
         for (target, joint) in self.worlds.iter_mut().zip(&self.joints) {
-            match world(*joint) {
-                Some(matrix) => *target = matrix,
-                None => return false,
-            }
+            *target = world(*joint)?;
         }
-        self.deformer.deform(mesh, &self.worlds)
+        Some(mesh)
+    }
+
+    /// Show the mesh `handle` as its bones are now: the graphics card works
+    /// the vertices out, or the processor where the card cannot. Whether it
+    /// looks different.
+    #[cfg(feature = "render")]
+    pub fn show(
+        &mut self,
+        renderer: &mut axiom_render::gpu3d::Renderer3d,
+        handle: u32,
+        world: impl Fn(u32) -> Option<Mat4>,
+    ) -> Result<bool> {
+        if !renderer.can_skin() {
+            let changed = self.deform(world);
+            if changed {
+                renderer.update_mesh_vertices(handle, self.vertices())?;
+            }
+            return Ok(changed);
+        }
+        let Some(mesh) = self.look_up(world) else {
+            return Ok(false);
+        };
+        if self.bound != Some(handle) {
+            let (vertices, influences) = self.deformer.bound();
+            let influences: Vec<_> = influences.iter().map(|i| (i.joints, i.weights)).collect();
+            let binding = axiom_render::gpu3d::SkinBinding {
+                influences: &influences,
+                joints: self.deformer.joint_count(),
+                boxes: self.deformer.joint_boxes(),
+            };
+            renderer.bind_skin(handle, vertices, &binding)?;
+            self.bound = Some(handle);
+        }
+        let Some(bones) = self.deformer.pose(mesh, &self.worlds) else {
+            return Ok(false);
+        };
+        renderer.pose_mesh(handle, bones)?;
+        Ok(true)
     }
 
     pub fn vertices(&self) -> &[axiom_assets::Vertex] {
@@ -121,7 +169,9 @@ impl SkinnedMesh {
 
     /// Bones per vertex: 1, 2 or 4 (Skinned Mesh Renderer quality).
     pub fn set_max_influences(&mut self, count: usize) {
-        self.deformer.set_max_influences(count);
+        if self.deformer.set_max_influences(count) {
+            self.reset();
+        }
     }
 
     /// The bind pose's box in the mesh node's space: (min, max).
@@ -194,5 +244,129 @@ mod tests {
         assert_eq!(resolve_joints(&nodes, 4, &paths), Some(vec![2, 3]));
         assert_eq!(resolve_joints(&nodes, 5, &paths), None);
         assert_eq!(resolve_joints(&nodes, 4, &["Nope".to_owned()]), None);
+    }
+
+    /// A bar of three bones with a child that is stretched: the graphics
+    /// card and the processor bend it alike, and it is culled by where it
+    /// is.
+    #[cfg(feature = "render")]
+    #[test]
+    fn the_graphics_card_bends_as_the_processor_does() {
+        use axiom_render::gpu3d::{GpuContext, Renderer3d};
+        use axiom_render::scene3d::{Camera3d, Instance3d};
+        use glam::{Quat, Vec3};
+        let Ok(context) = pollster::block_on(GpuContext::headless()) else {
+            eprintln!("no GPU adapter; skipped");
+            return;
+        };
+        let root = std::env::temp_dir().join(format!("axiom-bend-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let mut asset = axiom_assets::builtin::Primitive::Capsule.asset().unwrap();
+        asset.material.skin = Some("bar.askin".into());
+        let joints = 3;
+        let influences: Vec<serde_json::Value> = asset
+            .mesh
+            .vertices
+            .iter()
+            .map(|vertex| {
+                let at = (vertex.position[1] + 1.0).clamp(0.0, 1.99);
+                let (low, share) = (at as u32, at.fract());
+                serde_json::json!({"joints": [low, low + 1, 0, 0],
+                    "weights": [1.0 - share, share, 0.0, 0.0]})
+            })
+            .collect();
+        let skin = serde_json::json!({
+            "version": 1, "joints": ["A", "A/B", "A/B/C"],
+            "inverse_binds": (0..joints).map(|at| Mat4::from_translation(Vec3::Y * (1.0 - at as f32))
+                .to_cols_array()).collect::<Vec<_>>(),
+            "influences": influences,
+        });
+        std::fs::write(root.join("bar.askin"), skin.to_string()).unwrap();
+        let node = |id, parent, name| SkinNode { id, parent, name };
+        let nodes = [
+            node(1, None, "Bar"),
+            node(2, Some(1), "A"),
+            node(3, Some(2), "B"),
+            node(4, Some(3), "C"),
+        ];
+        let bind = || {
+            let mut files = SkinFiles::default();
+            SkinnedMesh::bind(&root, &nodes, 1, &asset, &mut files)
+                .unwrap()
+                .unwrap()
+        };
+        let world = |bend: f32, aside: f32| {
+            let start = Mat4::from_translation(Vec3::new(aside, -1.0, 0.0));
+            let turn =
+                |angle| Mat4::from_rotation_translation(Quat::from_rotation_z(angle), Vec3::Y);
+            let b = start * turn(bend);
+            let c = b * turn(bend) * Mat4::from_scale(Vec3::new(1.5, 1.0, 0.5));
+            move |id| Some([Mat4::IDENTITY, start, b, c][id as usize - 1])
+        };
+        let format = axiom_render::gpu3d::wgpu::TextureFormat::Rgba8Unorm;
+        let mut renderer = pollster::block_on(Renderer3d::offscreen(&context, format)).unwrap();
+        assert!(renderer.can_skin());
+        let instance = Instance3d {
+            model: Mat4::IDENTITY.to_cols_array_2d(),
+            color: [1.0; 4],
+            values: [0.0; 4],
+        };
+        let camera = Camera3d {
+            eye: [0.0, 0.0, 6.0],
+            target: [0.0; 3],
+            ..Default::default()
+        };
+        let draw = |renderer: &mut Renderer3d, handle| {
+            let mut target = None;
+            renderer
+                .render_to(&mut target, [96, 96], &[(handle, &[instance])], &camera)
+                .unwrap();
+            let visible = renderer.stats().visible;
+            (context.read_pixels(target.unwrap().texture()), visible)
+        };
+        let (mut by_card, mut by_processor) = (bind(), bind());
+        let handles = [(); 2].map(|()| renderer.upload_asset(&asset).unwrap());
+        let mut before = Vec::new();
+        for bend in [0.0, 0.6, -0.9] {
+            assert!(by_card
+                .show(&mut renderer, handles[0], world(bend, 0.0))
+                .unwrap());
+            assert!(by_processor.deform(world(bend, 0.0)));
+            renderer
+                .update_mesh_vertices(handles[1], by_processor.vertices())
+                .unwrap();
+            let (card, processor) = (
+                draw(&mut renderer, handles[0]),
+                draw(&mut renderer, handles[1]),
+            );
+            let apart = card
+                .0
+                .iter()
+                .zip(&processor.0)
+                .filter(|(a, b)| a.abs_diff(**b) > 3);
+            assert!(apart.count() < 60, "{bend}");
+            assert_ne!(card.0, before, "{bend}");
+            before = card.0;
+        }
+        // Nothing moved; then it is out of sight, and there again.
+        assert!(!by_card
+            .show(&mut renderer, handles[0], world(-0.9, 0.0))
+            .unwrap());
+        assert!(by_card
+            .show(&mut renderer, handles[0], world(0.0, 500.0))
+            .unwrap());
+        assert_eq!(draw(&mut renderer, handles[0]).1, 0);
+        assert!(by_card
+            .show(&mut renderer, handles[0], world(0.0, 0.0))
+            .unwrap());
+        assert_eq!(draw(&mut renderer, handles[0]).1, 1);
+        // Another renderer has nothing of it yet.
+        by_card.reset();
+        let handle = renderer.upload_asset(&asset).unwrap();
+        assert!(by_card
+            .show(&mut renderer, handle, world(0.0, 0.0))
+            .unwrap());
+        assert!(renderer.pose_mesh(handles[1], &[Mat4::IDENTITY]).is_err());
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }

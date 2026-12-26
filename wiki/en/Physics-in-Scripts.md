@@ -104,6 +104,22 @@ fn update(ctx) {
 }
 ```
 
+### Crouching
+
+The height of the capsule changes at any time, and the feet stay where they are. Before standing up, ask whether there is room above:
+
+```rust
+fn update(ctx) {
+    if ctx.key("Ctrl") {
+        ctx.controller_height = 1.0;
+    } else if ctx.controller_height < 1.8 && ctx.controller_fits(1.8) {
+        ctx.controller_height = 1.8;
+    }
+}
+```
+
+Lower the camera and the model yourself. Colliders under the character, such as parts to be hit on its bones, do not get in its way.
+
 ## An enemy that finds its way
 
 Add **Navigation › NavMesh Agent** to the enemy. The engine finds the floor and walls itself from colliders that do not move, when the game starts.

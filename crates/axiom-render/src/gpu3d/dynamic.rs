@@ -219,6 +219,7 @@ impl Renderer3d {
             index_count: 0,
             vertex_count: 0,
             like: Some(source.like.unwrap_or(like)),
+            skin: None,
             payload_bytes: 0,
             bounds: from.bounds,
         };
@@ -251,6 +252,7 @@ impl Renderer3d {
             index_count: from.index_count,
             vertex_count: from.vertex_count,
             like: Some(source.like.unwrap_or(like)),
+            skin: None,
             payload_bytes: 0,
             bounds: from.bounds,
         };

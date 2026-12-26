@@ -653,6 +653,7 @@ impl Stage {
             own.free.splice(0..0, (from..from + instances.len()).rev());
             own.instances.extend(instances);
         }
+        self.take_stock();
         Ok(by)
     }
 
@@ -828,6 +829,7 @@ impl Stage {
                 *instance = instance.iter().filter_map(|&at| moved[at]).collect();
             }
         }
+        self.take_stock();
         let places = || self.objects.iter().enumerate();
         self.index = places().map(|(at, object)| (object.node, at)).collect();
         self.by_entity = places().map(|(at, object)| (object.entity, at)).collect();

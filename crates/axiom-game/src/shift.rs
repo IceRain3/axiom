@@ -32,14 +32,10 @@ impl Stage {
         self.forget_shown();
         // Objects that are switched off come along; those that wait in a
         // pool get their place when they are used.
-        let pools = self.pools.iter();
-        let pooled: std::collections::HashSet<usize> = pools
-            .flat_map(|pool| pool.free.iter().flat_map(|at| pool.instances[*at].iter()))
-            .copied()
-            .collect();
-        let waiting: Vec<u32> = (0..self.objects.len())
-            .filter(|index| !pooled.contains(index))
-            .map(|index| self.objects[index].entity)
+        let waiting: Vec<u32> = self
+            .awake()
+            .iter()
+            .map(|&index| self.objects[index].entity)
             .filter(|entity| self.world.is_parked(*entity))
             .collect();
         for entity in &waiting {
@@ -71,6 +67,7 @@ impl Stage {
                 object.local.w_axis += by.extend(0.0);
             }
         }
+        self.take_stock();
         if let Some(navigation) = &mut self.navigation {
             navigation.shift(by);
         }

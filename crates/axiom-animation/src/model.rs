@@ -1012,10 +1012,11 @@ impl Deformer {
 
     /// Use at most `count` (1..=4) bones per vertex, the strongest ones,
     /// renormalized (Unity's Skinned Mesh Renderer quality).
-    pub fn set_max_influences(&mut self, count: usize) {
+    /// Whether that changes anything.
+    pub fn set_max_influences(&mut self, count: usize) -> bool {
         let count = count.clamp(1, 4);
         if count == self.max_influences {
-            return;
+            return false;
         }
         self.max_influences = count;
         self.posed = false;
@@ -1039,6 +1040,7 @@ impl Deformer {
                 *target = *source;
             }
         }
+        true
     }
 
     /// Box around the bind pose in the mesh's space: (min, max).
@@ -1061,10 +1063,50 @@ impl Deformer {
         &self.vertices
     }
 
+    /// The unposed vertices, and the influences on each.
+    pub fn bound(&self) -> (&[axiom_assets::Vertex], &[Influence]) {
+        (&self.bind, &self.influences)
+    }
+
+    /// A box around the unposed vertices that hang on each joint.
+    pub fn joint_boxes(&self) -> Vec<Option<(Vec3, Vec3)>> {
+        let mut boxes: Vec<Option<(Vec3, Vec3)>> = vec![None; self.joint_count()];
+        for (vertex, influence) in self.bind.iter().zip(&self.influences) {
+            let place = Vec3::from_array(vertex.position);
+            for (joint, weight) in influence.joints.iter().zip(&influence.weights) {
+                if *weight > 0.0 {
+                    let around = boxes[usize::from(*joint)].get_or_insert((place, place));
+                    *around = (around.0.min(place), around.1.max(place));
+                }
+            }
+        }
+        boxes
+    }
+
+    /// The matrices of the joints from the unposed mesh to the posed one,
+    /// for a host that skins the vertices itself. None when nothing moved
+    /// since the last time, or when a matrix is invalid.
+    pub fn pose(&mut self, mesh_world: Mat4, joint_worlds: &[Mat4]) -> Option<&[Mat4]> {
+        if !self.place(mesh_world, joint_worlds) {
+            return None;
+        }
+        let far = |matrix: &Mat4| matrix.w_axis.truncate().abs().max_element() > 1e6;
+        if self.matrices.iter().any(|m| !m.is_finite() || far(m)) {
+            return None;
+        }
+        self.posed = true;
+        Some(&self.matrices)
+    }
+
     /// Skin the bind vertices. `joint_worlds` has one matrix per skin joint.
     /// Returns whether the vertices changed: invalid input keeps the
     /// previous ones, and so does a pose equal to the last one.
     pub fn deform(&mut self, mesh_world: Mat4, joint_worlds: &[Mat4]) -> bool {
+        self.place(mesh_world, joint_worlds) && self.skin()
+    }
+
+    /// Work out the joints' matrices; whether they are others than before.
+    fn place(&mut self, mesh_world: Mat4, joint_worlds: &[Mat4]) -> bool {
         if joint_worlds.len() != self.inverse_binds.len() {
             return false;
         }
@@ -1080,8 +1122,11 @@ impl Deformer {
         }
         if !moved {
             self.posed = true;
-            return false;
         }
+        moved
+    }
+
+    fn skin(&mut self) -> bool {
         for (normal, matrix) in self.normals.iter_mut().zip(&self.matrices) {
             *normal = matrix.inverse().transpose();
         }

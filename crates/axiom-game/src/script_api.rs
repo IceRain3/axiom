@@ -316,6 +316,16 @@ fn object_methods<T: Target>(engine: &mut Engine, cell: &Cell) {
         host.stage.smooth.teleported.insert(at);
         Ok(())
     });
+    method!(engine, cell, T, "controller_fits", |host,
+                                                 at,
+                                                 height: Dynamic|
+     -> Outcome<bool> {
+        let height = want("controller_fits", "a height", &height, number(&height))?;
+        if host.stage.controller_shape(at).is_none() {
+            return fail("controller_fits needs a Character Controller");
+        }
+        crate::script_host::told(host.stage.controller_fits(at, height))
+    });
     method!(engine, cell, T, "look_at", |host,
                                          at,
                                          target: Dynamic|

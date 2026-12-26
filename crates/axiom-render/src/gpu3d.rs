@@ -13,11 +13,13 @@ mod lamps;
 mod post;
 mod screen;
 mod shadow;
+mod skin;
 mod timing;
 
 use self::environment::EnvironmentMaps;
 use self::post::{PostProcess, HDR_FORMAT};
 use self::shadow::ShadowMap;
+pub use self::skin::SkinBinding;
 use self::timing::GpuTimer;
 use crate::effects::{EffectFrame, VisualEffectDraw};
 use crate::environment::{EnvironmentSettings, RADIANCE_SCALE, SPECULAR_LEVELS};
@@ -368,6 +370,7 @@ struct GpuMesh {
     vertex_count: usize,
     /// A part of a runtime mesh: whose material and shader it has.
     like: Option<u32>,
+    skin: Option<skin::GpuSkin>,
     payload_bytes: usize,
     bounds: Bounds,
 }
@@ -516,6 +519,7 @@ impl GpuMesh {
             first_index: 0,
             index_count,
             like: None,
+            skin: None,
             vertex_count,
             payload_bytes,
             bounds,
@@ -881,6 +885,7 @@ pub struct Renderer3d {
     local_lights: Vec<LocalLight>,
     lamps: lamps::LampBuffers,
     pictures: GpuPictures,
+    skinner: skin::Skinner,
     shadows: ShadowSettings,
     shadow_map: ShadowMap,
     environment_maps: EnvironmentMaps,
@@ -1220,6 +1225,7 @@ impl Renderer3d {
             local_lights: Vec::new(),
             lamps,
             pictures,
+            skinner: Default::default(),
             shadows: ShadowSettings::default(),
             shadow_map,
             environment_maps,
@@ -1983,6 +1989,7 @@ impl Renderer3d {
             impl FnOnce(&wgpu::Device, &wgpu::Queue, &mut wgpu::CommandEncoder, &wgpu::TextureView),
         >,
     ) -> Result<()> {
+        let skins = self.encode_skins();
         let wardrobe = Wardrobe {
             builtin: &self.pipelines,
             custom: self.custom_pipelines.as_ref(),
@@ -2389,7 +2396,9 @@ impl Renderer3d {
                 }
             }
         }
-        self.gpu.queue.submit(Some(encoder.finish()));
+        self.gpu
+            .queue
+            .submit(skins.into_iter().chain([encoder.finish()]));
         if let Some(timer) = self.timer.as_mut().filter(|_| measure) {
             timer.map();
         }

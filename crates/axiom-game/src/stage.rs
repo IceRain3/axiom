@@ -356,6 +356,7 @@ pub(crate) struct Prepared {
 pub(crate) struct Stage {
     pub materials: Prepared,
     pub smooth: crate::smooth::Smooth,
+    pub stock: crate::stock::Stock,
     /// How far the world was moved since the last physics step, and in all.
     pub shifted: Vec3,
     pub shifted_total: Vec3,
@@ -471,6 +472,11 @@ pub(crate) fn own_id(node: u32) -> i64 {
     i64::from(node) | 1 << 62
 }
 
+/// A height and centre with another height, the lower end where it was.
+pub(crate) fn on_its_feet((was, center): (f32, Vec3), height: f32) -> (f32, Vec3) {
+    (height, center + Vec3::Y * ((height - was) * 0.5))
+}
+
 impl Stage {
     pub fn alive(&self, index: usize) -> bool {
         self.world.contains(self.objects[index].entity)
@@ -562,6 +568,58 @@ impl Stage {
         );
     }
 
+    /// The height and centre of an object's Character Controller.
+    pub fn controller_shape(&self, index: usize) -> Option<(f32, Vec3)> {
+        let node = self.objects[index].node;
+        self.physics.as_ref()?.controller_shape(node)
+    }
+
+    /// Give a Character Controller another height and centre. The object
+    /// stays where it is.
+    pub fn reshape_controller(&mut self, index: usize, shape: (f32, Vec3)) -> Result<()> {
+        let node = self.objects[index].node;
+        let Some(physics) = &mut self.physics else {
+            return Ok(());
+        };
+        let Some((entity, capsule)) = physics.reshaped(&self.world, node, shape)? else {
+            return Ok(());
+        };
+        let was = physics.controller_shape(node).map_or(shape.1, |was| was.1);
+        capsule.validate()?;
+        physics.set_controller_shape(node, shape);
+        self.objects[index].body_offset += shape.1 - was;
+        let column = self.world.components_mut();
+        if let Some(body) = column.column_mut::<Body3d>(BODY_COMPONENT)?.get_mut(entity) {
+            *body = capsule;
+        }
+        Ok(())
+    }
+
+    /// Whether a Character Controller of another height has room where it
+    /// stands, its feet where they are.
+    pub fn controller_fits(&self, index: usize, height: f32) -> Result<bool> {
+        let (Some(physics), Some(shape)) = (&self.physics, self.controller_shape(index)) else {
+            return Ok(true);
+        };
+        let node = self.objects[index].node;
+        let shape = on_its_feet(shape, height);
+        let Some((entity, capsule)) = physics.reshaped(&self.world, node, shape)? else {
+            return Ok(true);
+        };
+        let own = |other: u32| {
+            let mut current = self.by_entity.get(&other).copied();
+            for _ in 0..MAX_DEPTH {
+                match current {
+                    Some(at) if at == index => return true,
+                    Some(at) => current = self.objects[at].parent,
+                    None => break,
+                }
+            }
+            false
+        };
+        axiom_physics::character::capsule_fits(&self.world, entity, &capsule, &own)
+    }
+
     /// Objects under `root` (itself first).
     pub fn subtree(&self, root: usize) -> Vec<usize> {
         let mut out = vec![root];
@@ -610,6 +668,7 @@ impl Stage {
                 self.world.park(self.objects[index].entity)?;
             }
         }
+        self.take_stock();
         Ok(())
     }
 
@@ -716,6 +775,7 @@ impl Stage {
             return Ok(None);
         };
         let nodes = pool.instances[instance].clone();
+        self.stock(&nodes, false);
         let root = nodes[0];
         for &index in &nodes {
             self.restore(index);
@@ -795,6 +855,13 @@ impl Stage {
         (object.frozen, object.rotates) = (authored.frozen, authored.rotates);
         object.yaw = None;
         let node = object.node;
+        if let Some(by) = self
+            .physics
+            .as_mut()
+            .and_then(|physics| physics.restore_controller(node))
+        {
+            self.objects[index].body_offset += by;
+        }
         self.runtime_meshes.remove(&node);
         self.mesh_colliders.remove(&node);
         match self.authored_looks.get(&node) {
@@ -866,7 +933,8 @@ impl Stage {
                 (!spawner.free.contains(&instance)).then_some((pool, instance))
             });
             if let Some((pool, instance)) = returned {
-                for at in self.pools[pool].instances[instance].clone() {
+                let nodes = self.pools[pool].instances[instance].clone();
+                for &at in &nodes {
                     let node = self.objects[at].node;
                     if self.changes(node) {
                         self.ungraft(node)?;
@@ -877,6 +945,7 @@ impl Stage {
                     self.world.repark(self.checkpoint, entity)?;
                 }
                 self.pools[pool].free.push(instance);
+                self.stock(&nodes, true);
             }
         }
         Ok(())
@@ -890,11 +959,7 @@ impl Stage {
 
     /// Whether the object waits in a pool.
     fn pooled(&self, index: usize) -> bool {
-        self.pools.iter().any(|pool| {
-            pool.free
-                .iter()
-                .any(|&instance| pool.instances[instance].contains(&index))
-        })
+        self.stock.waits(index)
     }
 
     /// The id scripts know an object by: its node, and above that which use
@@ -925,6 +990,7 @@ impl Stage {
             pool.free = (0..pool.instances.len()).rev().collect();
             pool.warned = false;
         }
+        self.take_stock();
         self.looks = self.authored_looks.clone();
         self.lines.clear();
         self.cursor = Cursor::default();
@@ -935,15 +1001,23 @@ impl Stage {
         self.posed.fill(None);
     }
 
-    /// Copy the Animators' local matrices onto their objects.
+    /// Give objects the poses of their Animators, as far as those changed.
     pub fn refresh_animated(&mut self) {
-        if self.animators.is_empty() {
+        if !self.animators.is_changed() {
             return;
         }
         self.release();
-        for (slot, object) in self.animated.iter_mut().zip(&self.objects) {
-            *slot = self.animators.local(object.node);
+        if self.animators.take_lost() {
+            for (slot, object) in self.animated.iter_mut().zip(&self.objects) {
+                *slot = self.animators.local(object.node);
+            }
         }
+        let (index, animated) = (&self.index, &mut self.animated);
+        self.animators.take_changed(|node, local| {
+            if let Some(slot) = index.get(&node).and_then(|&at| animated.get_mut(at)) {
+                *slot = local;
+            }
+        });
     }
 
     /// The transform of an undriven object relative to its parent.
@@ -1112,10 +1186,10 @@ impl Stage {
             .column::<Body3d>(BODY_COMPONENT)
             .expect("initialized physics");
         // One without a place yet keeps the one it had.
-        let mut worlds: Vec<Mat4> = self.objects.iter().map(|object| object.matrix).collect();
+        let mut worlds = self.resting_places();
         let mut known = vec![false; self.objects.len()];
         let mut chain = Vec::new();
-        for start in 0..self.objects.len() {
+        for &start in self.awake().iter() {
             // Up to the first parent that is known: mostly the next one.
             chain.clear();
             let mut current = Some(start);
@@ -1280,7 +1354,8 @@ impl Stage {
                     .get(object.entity)
                     .is_some_and(|body| body.inverse_mass == 0.0)
         };
-        if !self.objects.iter().any(carried) {
+        let awake = self.awake();
+        if !awake.iter().any(|&at| carried(&self.objects[at])) {
             return Ok(None);
         }
         let worlds = self.matrices();
@@ -1290,9 +1365,9 @@ impl Stage {
                 .is_some_and(|body| body.inverse_mass > 0.0)
         };
         let targets: Vec<(u32, Vec3, Quat)> = self
-            .objects
+            .awake()
             .iter()
-            .enumerate()
+            .map(|&index| (index, &self.objects[index]))
             .filter(|(_, object)| {
                 !self.self_driven.contains(&object.entity) && !self.walks(object.node)
             })

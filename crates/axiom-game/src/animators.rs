@@ -147,6 +147,8 @@ struct Animator {
     fade: Option<Fade>,
     /// The pose being left while `fade` is set.
     left: Pose,
+    /// The pose is another one than its objects were last given.
+    changed: bool,
 }
 
 impl Animator {
@@ -165,6 +167,7 @@ impl Animator {
     }
 
     fn evaluate(&mut self) {
+        self.changed = true;
         let clip = self.current.and_then(|index| self.clips.get(index));
         self.pose.evaluate(&self.rig, clip, self.clock.time);
         if let Some(fade) = &self.fade {
@@ -255,6 +258,8 @@ pub struct SceneAnimators {
     animators: Vec<Animator>,
     /// Animated (non-root) node → (animator, rig node).
     lookup: BTreeMap<u32, (usize, usize)>,
+    /// Some objects have no Animator any more.
+    lost: bool,
 }
 
 impl SceneAnimators {
@@ -348,6 +353,7 @@ impl SceneAnimators {
                 pose,
                 fade: None,
                 left,
+                changed: true,
             };
             animator.restart();
             result.animators.push(animator);
@@ -365,7 +371,11 @@ impl SceneAnimators {
         let nodes = other.lookup.into_iter();
         self.lookup
             .extend(nodes.map(|(node, (animator, rig))| (node, (animator + first, rig))));
-        self.animators.extend(other.animators);
+        let mut others = other.animators;
+        others
+            .iter_mut()
+            .for_each(|animator| animator.changed = true);
+        self.animators.append(&mut others);
     }
 
     /// Take out those of the objects `mine` accepts.
@@ -383,9 +393,11 @@ impl SceneAnimators {
         let (out, kept): (Vec<_>, Vec<_>) = all.partition(|animator| mine(animator.root));
         self.lookup = lookup(&kept);
         self.animators = kept;
+        self.lost |= !out.is_empty();
         Self {
             lookup: lookup(&out),
             animators: out,
+            lost: false,
         }
     }
 
@@ -524,6 +536,29 @@ impl SceneAnimators {
         let animator = &self.animators[animator];
         animator.current?;
         animator.pose.local(rig)
+    }
+
+    /// Whether objects of the scene lost their Animator since the last time.
+    pub(crate) fn take_lost(&mut self) -> bool {
+        std::mem::take(&mut self.lost)
+    }
+
+    /// Give the objects of the poses that changed since the last time their
+    /// matrices, None where no clip drives them.
+    pub(crate) fn take_changed(&mut self, mut give: impl FnMut(u32, Option<Mat4>)) {
+        for animator in &mut self.animators {
+            if !std::mem::take(&mut animator.changed) {
+                continue;
+            }
+            let plays = animator.current.is_some();
+            for (rig, &node) in animator.nodes.iter().enumerate().skip(1) {
+                give(node, animator.pose.local(rig).filter(|_| plays));
+            }
+        }
+    }
+
+    pub(crate) fn is_changed(&self) -> bool {
+        self.lost || self.animators.iter().any(|animator| animator.changed)
     }
 
     /// Every animated node with its local matrix.
@@ -711,6 +746,40 @@ mod tests {
             node: 1,
             action: fade("Fly", 0.2),
         }));
+    }
+
+    /// Scripts ask for the same clip every tick: that is no other pose.
+    #[test]
+    fn only_poses_that_changed_are_given() {
+        let settings = AnimatorSettings {
+            clips: vec!["Hero/anim-0.aanim".into(), "Hero/anim-1.aanim".into()],
+            ..AnimatorSettings::default()
+        };
+        let components = BTreeMap::from([(1, settings)]);
+        let mut animators = SceneAnimators::new(&document(), &components, &clips()).unwrap();
+        let given = |animators: &mut SceneAnimators| {
+            let mut given = Vec::new();
+            animators.take_changed(|node, local| given.push((node, local.is_some())));
+            given
+        };
+        assert_eq!(given(&mut animators), [(2, true), (3, true), (4, true)]);
+        assert!(!animators.is_changed());
+        let ask = |animators: &mut SceneAnimators, clip: &str| {
+            let action = AnimationAction::CrossFade(clip.into(), 0.2);
+            animators.apply(&AnimationRequest { node: 1, action });
+            animators.is_changed()
+        };
+        assert!(!ask(&mut animators, "Wave"));
+        assert!(ask(&mut animators, "Run"));
+        assert_eq!(given(&mut animators).len(), 3);
+        animators.advance_where(0.1, |_| false);
+        assert!(!animators.is_changed());
+        animators.advance(0.1);
+        assert!(animators.is_changed());
+        // Its objects are told to go back when it goes.
+        let taken = animators.split(|node| node == 1);
+        assert!(animators.take_lost() && !animators.take_lost());
+        assert_eq!(taken.roots().collect::<Vec<_>>(), [1]);
     }
 
     #[test]

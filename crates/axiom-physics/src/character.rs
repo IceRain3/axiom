@@ -137,21 +137,22 @@ pub fn move_capsule(
     displacement: Vec3,
     settings: MoveSettings,
 ) -> Result<MoveResult> {
-    if !displacement.is_finite() || displacement.length() > 1000.0 {
-        return Err(Error("invalid character movement".into()));
-    }
-    let capsule = *world
-        .components()
-        .column::<Body3d>(BODY_COMPONENT)?
-        .get(own)
-        .ok_or_else(|| Error("the character has no capsule".into()))?;
+    move_capsule_past(world, own, displacement, settings, &|_| false)
+}
+
+/// The bodies near a capsule that stand in its way, in the order of the
+/// component: the pushes depend on it. `passes` are not in it: the
+/// character's own parts.
+fn in_the_way(
+    world: &World,
+    own: u32,
+    capsule: &Body3d,
+    reach: Vec3,
+    passes: &dyn Fn(u32) -> bool,
+) -> Result<Vec<(u32, Body3d)>> {
     let start = Vec3::from_array(capsule.position);
-    let shapes = Shapes::from_components(world.components());
-    let reach = crate::geometry::world_extents(&capsule)
-        + Vec3::splat(displacement.length() + settings.step_offset + settings.skin_width + 0.1);
     let owners = crate::parts::Owners::of(world.components());
-    // In the order of the component: the pushes depend on it.
-    let others: Vec<(u32, Body3d)> = crate::index::with(world, |index, bodies| {
+    crate::index::with(world, |index, bodies| {
         let mut near = Vec::new();
         index.near(&Bounds::around(start, reach).grown(1e-3), &mut near);
         near.into_iter()
@@ -165,9 +166,50 @@ pub fn move_capsule(
                         let extent = crate::geometry::world_extents(body);
                         (delta - extent).cmple(reach).all()
                     }
+                    && !passes(*id)
             })
             .collect()
-    })?;
+    })
+}
+
+/// Whether a capsule in the place of that of `own` touches nothing that it
+/// could not be moved out of by a hair.
+pub fn capsule_fits(
+    world: &World,
+    own: u32,
+    capsule: &Body3d,
+    passes: &dyn Fn(u32) -> bool,
+) -> Result<bool> {
+    const HAIR: f32 = 0.02;
+    let shapes = Shapes::from_components(world.components());
+    let reach = crate::geometry::world_extents(capsule) + Vec3::splat(0.1);
+    let others = in_the_way(world, own, capsule, reach, passes)?;
+    Ok(!others.iter().any(|(_, other)| {
+        shapes::contact(other, capsule, &shapes, 0.0).is_some_and(|contact| contact.depth > HAIR)
+    }))
+}
+
+/// Like [`move_capsule`], through the bodies `passes` accepts.
+pub fn move_capsule_past(
+    world: &World,
+    own: u32,
+    displacement: Vec3,
+    settings: MoveSettings,
+    passes: &dyn Fn(u32) -> bool,
+) -> Result<MoveResult> {
+    if !displacement.is_finite() || displacement.length() > 1000.0 {
+        return Err(Error("invalid character movement".into()));
+    }
+    let capsule = *world
+        .components()
+        .column::<Body3d>(BODY_COMPONENT)?
+        .get(own)
+        .ok_or_else(|| Error("the character has no capsule".into()))?;
+    let start = Vec3::from_array(capsule.position);
+    let shapes = Shapes::from_components(world.components());
+    let reach = crate::geometry::world_extents(&capsule)
+        + Vec3::splat(displacement.length() + settings.step_offset + settings.skin_width + 0.1);
+    let others = in_the_way(world, own, &capsule, reach, passes)?;
     let mut mover = Mover {
         capsule,
         others,

@@ -147,12 +147,16 @@ impl Stage {
         }
         let now = self.matrices();
         let count = now.len();
+        let awake = self.awake();
+        // What it says of those that wait in a pool is old, and does not
+        // count: they come back in another incarnation.
         let mut who = std::mem::take(&mut self.smooth.old);
-        who.clear();
-        who.extend((0..count).map(|index| {
+        who.resize(count, (u32::MAX, None, false));
+        for &index in awake.iter() {
             let times = self.incarnations.get(index).copied().unwrap_or_default();
-            (times, self.objects[index].parent, self.alive(index))
-        }));
+            who[index] = (times, self.objects[index].parent, self.alive(index));
+        }
+        let others = self.stock.take_changed();
         let smooth = &mut self.smooth;
         smooth.shown = false;
         smooth.touched.clear();
@@ -171,6 +175,8 @@ impl Stage {
             smooth.own.resize(count, Mat4::ZERO);
             smooth.slot.resize(count, 0);
             smooth.seen = now.clone();
+        } else if others {
+            smooth.seen = now.clone();
         } else {
             // The others are there already.
             let seen = Arc::make_mut(&mut smooth.seen);
@@ -186,7 +192,8 @@ impl Stage {
         self.smooth.stride.clear();
         self.smooth.stride.resize(count, [0.0; 2]);
         let before = &self.smooth.before;
-        let wanted: Vec<usize> = (0..count).filter(|at| before[*at] != now[*at]).collect();
+        let moved = |at: &usize| before[*at] != now[*at];
+        let wanted: Vec<usize> = awake.iter().copied().filter(moved).collect();
         let mut order = Vec::with_capacity(wanted.len());
         for index in wanted {
             self.queue(index, &mut order);
@@ -223,8 +230,10 @@ impl Stage {
         }
         self.smooth.old = old;
         let mut own = std::mem::take(&mut self.smooth.own);
-        own.clear();
-        own.extend((0..count).map(|index| self.local_of(index)));
+        own.resize(count, Mat4::ZERO);
+        for &index in awake.iter() {
+            own[index] = self.local_of(index);
+        }
         self.smooth.own = own;
     }
 

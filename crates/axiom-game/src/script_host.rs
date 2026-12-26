@@ -243,6 +243,8 @@ pub const OBJECT_KEYS: &[&str] = &[
     "agent_speed",
     "is_grounded",
     "controller_velocity",
+    "controller_height",
+    "controller_center",
     "rpm",
     "wheel_grounded",
     "motor_torque",
@@ -786,6 +788,14 @@ impl Host {
                         })
                     }),
             ),
+            "controller_height" => maybe(
+                stage
+                    .controller_shape(index)
+                    .map(|(height, _)| Dynamic::from(height)),
+            ),
+            "controller_center" => {
+                maybe(stage.controller_shape(index).map(|(_, center)| vec(center)))
+            }
             "video_time" | "video_length" | "video_playing" | "timeline_time"
             | "timeline_length" | "timeline_playing" => {
                 let media = stage.media.as_ref();
@@ -941,6 +951,19 @@ impl Host {
                     self.stage
                         .edit_body(index, |body| body.velocity = speed.to_array()),
                 )?;
+            }
+            "controller_height" | "controller_center" => {
+                let Some(shape) = self.stage.controller_shape(index) else {
+                    return fail(format!("{key} needs a Character Controller"));
+                };
+                let shape = match key {
+                    "controller_height" => {
+                        let height = want_number(key, value)?;
+                        crate::stage::on_its_feet(shape, height)
+                    }
+                    _ => (shape.0, want_vector(key, value)?),
+                };
+                told(self.stage.reshape_controller(index, shape))?;
             }
             "angular_velocity" => {
                 let speed = want_vector(key, value)?;

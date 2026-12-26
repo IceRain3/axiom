@@ -171,6 +171,12 @@ impl GpuContext {
         &self.queue
     }
 
+    /// Whether compute shaders may write what others draw.
+    pub(crate) fn can_compute(&self) -> bool {
+        let able = self.adapter.get_downlevel_capabilities().flags;
+        able.contains(wgpu::DownlevelFlags::COMPUTE_SHADERS)
+    }
+
     /// A picture as the graphics card takes it: smaller, with a note, when it
     /// is too large for it.
     pub(crate) fn fit<'a>(

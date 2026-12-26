@@ -52,6 +52,7 @@ mod shift;
 pub mod skinning;
 mod smooth;
 mod stage;
+mod stock;
 #[cfg(feature = "render")]
 pub mod text_mesh;
 pub mod ui;
@@ -1952,7 +1953,8 @@ impl Game {
             )?;
         } else if !self.native_mode {
             let player = Vec3::from_array(self.player_position());
-            for (index, object) in self.stage.objects.iter().enumerate() {
+            let pickups = self.pickup_count > 0;
+            for (index, object) in self.stage.objects.iter().enumerate().filter(|_| pickups) {
                 let matrix = self
                     .stage
                     .animation
@@ -2152,7 +2154,8 @@ impl Game {
             return Ok(());
         };
         // Wheels ray-cast from their unposed (suspension top) matrices.
-        let posed = self.stage.posed.iter().any(Option::is_some);
+        let awake = self.stage.awake();
+        let posed = physics.has_wheels() && awake.iter().any(|&at| self.stage.posed[at].is_some());
         let worlds = match worlds.filter(|_| !posed) {
             Some(worlds) => worlds,
             None => {
@@ -2164,17 +2167,38 @@ impl Game {
             }
         };
         let index = &self.stage.index;
-        let alive: Vec<bool> = (0..worlds.len())
-            .map(|slot| self.stage.alive(slot))
-            .collect();
+        let mut alive = vec![false; worlds.len()];
+        for &slot in awake.iter() {
+            alive[slot] = self.stage.alive(slot);
+        }
         let world_of = |node: u32| {
             let slot = *index.get(&node)?;
             alive[slot].then(|| worlds[slot])
         };
         let objects = &self.stage.objects;
         let entity_of = |node: u32| index.get(&node).map(|&slot| objects[slot].entity);
-        let result =
-            physics.before_step(&mut self.stage.world, self.stage.dt, &world_of, &entity_of);
+        let by_entity = &self.stage.by_entity;
+        // A character does not bump into its own hands and weapons.
+        let part_of = |entity: u32, node: u32| {
+            let mut current = by_entity.get(&entity).copied();
+            for _ in 0..64 {
+                let Some(at) = current else {
+                    return false;
+                };
+                if objects[at].node == node {
+                    return true;
+                }
+                current = objects[at].parent;
+            }
+            false
+        };
+        let result = physics.before_step(
+            &mut self.stage.world,
+            self.stage.dt,
+            &world_of,
+            &entity_of,
+            &part_of,
+        );
         self.stage.physics = Some(physics);
         result
     }
@@ -2233,7 +2257,7 @@ impl Game {
                 .is_some_and(|&slot| self.stage.world.contains(self.stage.objects[slot].entity))
         };
         navigation.step(self.stage.dt, &world_of, &alive);
-        for slot in 0..self.stage.objects.len() {
+        for &slot in self.stage.awake().iter() {
             if let Some(matrix) = navigation.agent_matrix(self.stage.objects[slot].node) {
                 self.stage.drive_body(slot, matrix);
             }
@@ -2827,14 +2851,12 @@ impl Game {
             .column::<Body3d>(BODY_COMPONENT)
             .expect("initialized physics");
         let worlds = self.stage.shown();
+        let awake = self.stage.awake();
         // Few ask where the simulation has them.
         let ticked = std::sync::OnceLock::new();
         let hidden = self.timeline_hidden();
-        let authored = self
-            .stage
-            .objects
-            .iter()
-            .enumerate()
+        let authored = (0..awake.len())
+            .map(move |at| (awake[at], &self.stage.objects[awake[at]]))
             .filter_map(move |(index, object)| {
                 let matrix = *worlds.get(index)?;
                 let look = self.stage.looks.get(&object.node);

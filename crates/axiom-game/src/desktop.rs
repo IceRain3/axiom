@@ -1698,13 +1698,8 @@ impl DesktopGame {
                 }
             }
         }
-        if !self.skins.is_empty() && self.skin_stamp != Some(stamp) {
-            let inputs: Vec<u32> = self
-                .skins
-                .iter()
-                .flat_map(|(_, mesh)| mesh.inputs())
-                .collect();
-            let worlds: BTreeMap<u32, glam::Mat4> = game.node_worlds(inputs).into_iter().collect();
+        // Bones are on their way between two ticks too.
+        if !self.skins.is_empty() && (renderer.can_skin() || self.skin_stamp != Some(stamp)) {
             // Off-screen skinned meshes wait unless their renderer asks
             // for updates (with room for the animation to move them).
             let view = self.last_camera.and_then(|camera| {
@@ -1715,24 +1710,24 @@ impl DesktopGame {
             });
             for (key, mesh) in &mut self.skins {
                 let settings = self.settings.meshes.skin(mesh.node);
-                if let (false, Some(view), Some(world)) =
-                    (settings.update_when_offscreen, view, worlds.get(&mesh.node))
-                {
+                if let (false, Some(view), Some(world)) = (
+                    settings.update_when_offscreen,
+                    view,
+                    game.node_world(mesh.node),
+                ) {
                     let (min, max) = mesh.bind_bounds();
                     let grow = (max - min).max_element() * 0.5;
                     if !crate::meshes::maybe_visible(
                         view,
-                        *world,
+                        world,
                         min - glam::Vec3::splat(grow),
                         max + glam::Vec3::splat(grow),
                     ) {
                         continue;
                     }
                 }
-                if mesh.deform(|id| worlds.get(&id).copied()) {
-                    if let Some(batch) = self.batches.get(key.as_str()) {
-                        renderer.update_mesh_vertices(batch.handle, mesh.vertices())?;
-                    }
+                if let Some(batch) = self.batches.get(key.as_str()) {
+                    mesh.show(renderer, batch.handle, |id| game.node_world(id))?;
                 }
             }
             self.skin_stamp = Some(stamp);

@@ -1150,10 +1150,8 @@ impl Viewport {
         }
         let worlds = &self.worlds;
         for slot in self.skins.values_mut() {
-            if slot.mesh.deform(|id| worlds.get(&id).copied()) {
-                self.renderer
-                    .update_mesh_vertices(slot.handle, slot.mesh.vertices())?;
-            }
+            let world = |id: u32| worlds.get(&id).copied();
+            slot.mesh.show(&mut self.renderer, slot.handle, world)?;
         }
         self.skin_stamp = None;
         Ok(())
@@ -1729,20 +1727,13 @@ impl Viewport {
                 }
             }
         }
-        // Skinned meshes follow their bones once per game tick.
+        // Skinned meshes follow their bones: once a tick, or as they are
+        // seen between two ticks where the graphics card does it.
         let stamp = (game.reset_epoch(), game.world().tick());
-        if !self.skins.is_empty() && self.skin_stamp != Some(stamp) {
-            let inputs: Vec<u32> = self
-                .skins
-                .values()
-                .flat_map(|slot| slot.mesh.inputs())
-                .collect();
-            let worlds: BTreeMap<u32, Mat4> = game.node_worlds(inputs).into_iter().collect();
+        if self.renderer.can_skin() || self.skin_stamp != Some(stamp) {
             for slot in self.skins.values_mut() {
-                if slot.mesh.deform(|id| worlds.get(&id).copied()) {
-                    self.renderer
-                        .update_mesh_vertices(slot.handle, slot.mesh.vertices())?;
-                }
+                let world = |id: u32| game.node_world(id);
+                slot.mesh.show(&mut self.renderer, slot.handle, world)?;
             }
             self.skin_stamp = Some(stamp);
         }
