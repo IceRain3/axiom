@@ -150,7 +150,12 @@ fn project(root: &Path, source: &str) -> axiom_core::Result<Project> {
     let mut floor = body(FLOOR, [30.0, 0.5, 30.0], false);
     floor.collider.center = [0.0, -0.5, 0.0];
     project = project.stage_collider(FLOOR, Some(floor))?;
-    if has(&["simple_move", "is_grounded", "controller_velocity"]) {
+    if has(&[
+        "simple_move",
+        "is_grounded",
+        "controller_velocity",
+        "controller_snap",
+    ]) {
         project.physics.set(
             PLAYER,
             PhysicsKind::CharacterController,

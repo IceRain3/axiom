@@ -19,6 +19,9 @@ pub struct MoveSettings {
     pub skin_width: f32,
     /// Shorter moves are ignored.
     pub min_move_distance: f32,
+    /// How far below it the capsule finds the ground again when it walks
+    /// off it, for one that stood on it; 0: it falls.
+    pub snap: f32,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -117,6 +120,46 @@ impl Mover<'_> {
         position
     }
 
+    /// Whether nothing is in the way of the capsule there but the ground.
+    fn free(&self, position: Vec3) -> bool {
+        let capsule = self.at(position);
+        !self.others.iter().any(|(_, other)| {
+            shapes::contact(other, &capsule, self.shapes, 0.0)
+                .is_some_and(|contact| contact.depth > 1e-3 && contact.normal.y < self.walkable)
+        })
+    }
+
+    /// A round capsule that grazes the corner of something loses way while it
+    /// is pushed aside. Where the way ahead is free beside it the capsule goes
+    /// on as fast as it came.
+    fn round_corner(&mut self, start: Vec3, end: Vec3, flat: Vec3) -> Vec3 {
+        let wanted = flat.length();
+        let ahead = flat / wanted;
+        let radius = self.capsule.half_extents[0];
+        let mut end = end;
+        for _ in 0..3 {
+            let made = Vec3::new(end.x - start.x, 0.0, end.z - start.z);
+            let lost = wanted - made.length();
+            let aside = made - ahead * made.dot(ahead);
+            if lost < wanted * 1e-3 || made.dot(ahead) <= 0.0 || aside.length() < wanted * 1e-3 {
+                break;
+            }
+            // Half a radius to the side it is pushed to, and past the corner.
+            let beside = start + aside.normalize() * (radius * 0.5) + Vec3::Y * (end.y - start.y);
+            let past = [0.5, 1.0, 1.5].map(|times| beside + ahead * (radius * times));
+            if !past.into_iter().all(|place| self.free(place)) {
+                break;
+            }
+            let next = self.slide(end, made.normalize() * lost, true);
+            let farther = (next - start).dot(ahead) > made.dot(ahead) + 1e-5;
+            if !farther {
+                break;
+            }
+            end = next;
+        }
+        end
+    }
+
     fn touches_ground(&self, position: Vec3) -> bool {
         let probe = self.at(position - Vec3::Y * (self.settings.skin_width * 2.0 + 0.01));
         self.others.iter().any(|(_, other)| {
@@ -208,7 +251,14 @@ pub fn move_capsule_past(
     let start = Vec3::from_array(capsule.position);
     let shapes = Shapes::from_components(world.components());
     let reach = crate::geometry::world_extents(&capsule)
-        + Vec3::splat(displacement.length() + settings.step_offset + settings.skin_width + 0.1);
+        + Vec3::splat(
+            displacement.length()
+                + settings.step_offset
+                + settings.skin_width
+                + capsule.half_extents[0] * 2.0
+                + 0.1,
+        )
+        + Vec3::Y * settings.snap;
     let others = in_the_way(world, own, &capsule, reach, passes)?;
     let mut mover = Mover {
         capsule,
@@ -253,8 +303,22 @@ pub fn move_capsule_past(
             mover.result = saved;
         }
     }
+    if mover.result.sides && flat.length() > 1e-4 {
+        end = mover.round_corner(start, end, flat);
+    }
     if !mover.result.grounded && displacement.y <= 0.0 {
         mover.result.grounded = mover.touches_ground(end);
+        if !mover.result.grounded && settings.snap > 0.0 {
+            // It walked off a slope or a step: down to the ground, if that
+            // is near.
+            let sides = mover.result.sides;
+            let down = mover.slide(end, Vec3::NEG_Y * settings.snap, false);
+            if mover.touches_ground(down) {
+                end = down;
+                mover.result.grounded = true;
+            }
+            mover.result.sides = sides;
+        }
     }
     mover.result.position = end.to_array();
     mover.result.hits.sort_unstable();
@@ -291,6 +355,7 @@ mod tests {
             step_offset: 0.3,
             skin_width: 0.02,
             min_move_distance: 0.001,
+            snap: 0.0,
         }
     }
 
@@ -336,5 +401,134 @@ mod tests {
             "{:?}",
             result.position
         );
+    }
+
+    fn put(world: &mut World, body: Body3d) {
+        let id = world.spawn("body".into(), [0.0; 2], [0.0; 2]).unwrap();
+        world.insert_component(id, BODY_COMPONENT, body).unwrap();
+    }
+
+    fn capsule(world: &mut World, at: [f32; 3], radius: f32, half: f32) -> u32 {
+        let mut capsule = Body3d::fixed(at, [radius, half, radius]);
+        capsule.shape = ColliderShape::Capsule;
+        let id = world.spawn("own".into(), [0.0; 2], [0.0; 2]).unwrap();
+        world.insert_component(id, BODY_COMPONENT, capsule).unwrap();
+        id
+    }
+
+    fn go(world: &mut World, own: u32, step: Vec3, settings: MoveSettings) -> (Vec3, MoveResult) {
+        let place = |world: &World| {
+            let bodies = world.components().column::<Body3d>(BODY_COMPONENT).unwrap();
+            Vec3::from_array(bodies.get(own).unwrap().position)
+        };
+        let before = place(world);
+        let result = move_capsule(world, own, step, settings).unwrap();
+        let bodies = world.components_mut();
+        let bodies = bodies.column_mut::<Body3d>(BODY_COMPONENT).unwrap();
+        bodies.get_mut(own).unwrap().position = result.position;
+        (place(world) - before, result)
+    }
+
+    /// Down slopes of all kinds without leaving them, and off a ledge that
+    /// is higher than the snap.
+    #[test]
+    fn it_stays_on_the_ground_when_it_walks_down() {
+        for degrees in [10.0f32, 17.0, 30.0, 40.0] {
+            for snap in [0.0, 0.3] {
+                let mut world = World::default();
+                crate::initialize(&mut world).unwrap();
+                let turn = glam::Quat::from_rotation_z(-degrees.to_radians());
+                let mut slope = Body3d::fixed([0.0, 0.0, 0.0], [40.0, 0.5, 5.0]);
+                slope.angular = Some(crate::AngularMotion {
+                    orientation: turn.to_array(),
+                    velocity: [0.0; 3],
+                });
+                put(&mut world, slope);
+                let top = turn * Vec3::new(-20.0, 0.5, 0.0) + Vec3::Y * 1.2;
+                let own = capsule(&mut world, top.to_array(), 0.35, 0.9);
+                let settings = MoveSettings { snap, ..settings() };
+                let still = MoveSettings {
+                    snap: 0.0,
+                    ..settings
+                };
+                (0..60).for_each(|_| drop(go(&mut world, own, Vec3::NEG_Y * 0.03, still)));
+                let step = Vec3::new(4.8, -1.0, 0.0) / 60.0;
+                let mut off = 0;
+                for _ in 0..239 {
+                    let (moved, result) = go(&mut world, own, step, settings);
+                    off += usize::from(!result.grounded);
+                    assert!((moved.x - step.x).abs() < 1e-3, "{degrees}: {moved}");
+                }
+                if snap > 0.0 {
+                    assert_eq!(off, 0, "{degrees} degrees");
+                } else {
+                    assert!(degrees < 15.0 || off > 100, "{degrees} degrees: {off}");
+                }
+                // A jump leaves the ground.
+                let (up, result) = go(&mut world, own, Vec3::Y * 0.1, settings);
+                assert!(up.y > 0.05 && !result.grounded);
+            }
+        }
+        let mut world = World::default();
+        crate::initialize(&mut world).unwrap();
+        put(&mut world, Body3d::fixed([0.0, 1.5, 0.0], [1.0, 0.5, 5.0]));
+        put(&mut world, Body3d::fixed([0.0, 0.0, 0.0], [9.0, 0.5, 5.0]));
+        let own = capsule(&mut world, [0.0, 2.92, 0.0], 0.35, 0.9);
+        let settings = MoveSettings {
+            snap: 0.5,
+            ..settings()
+        };
+        let falls = (0..30).any(|_| {
+            !go(&mut world, own, Vec3::new(0.08, -0.01, 0.0), settings)
+                .1
+                .grounded
+        });
+        assert!(falls, "a metre is more than the snap");
+    }
+
+    /// Along a row of boxes, the edge of the first one in the way.
+    #[test]
+    fn a_grazed_corner_does_not_slow_it_down() {
+        for graze in [0.02, 0.06, 0.12] {
+            let mut world = World::default();
+            crate::initialize(&mut world).unwrap();
+            put(
+                &mut world,
+                Body3d::fixed([0.0, -0.5, 0.0], [30.0, 0.5, 30.0]),
+            );
+            for at in 0..6 {
+                put(
+                    &mut world,
+                    Body3d::fixed([3.0 + at as f32 * 2.0, 0.5, 0.0], [0.5; 3]),
+                );
+            }
+            let own = capsule(&mut world, [0.0, 0.92, 0.85 - graze], 0.35, 0.9);
+            let step = Vec3::new(4.8, -0.5, 0.0) / 60.0;
+            let mut touched = false;
+            for tick in 0..150 {
+                let (moved, result) = go(&mut world, own, step, settings());
+                touched |= result.sides;
+                let speed = Vec3::new(moved.x, 0.0, moved.z).length() * 60.0;
+                assert!(
+                    (4.75..4.85).contains(&speed),
+                    "{graze}, tick {tick}: {speed}"
+                );
+            }
+            assert!(touched);
+        }
+    }
+
+    /// A wall is no corner: what goes into it is lost, as before.
+    #[test]
+    fn a_wall_takes_the_way_into_it() {
+        let mut world = World::default();
+        crate::initialize(&mut world).unwrap();
+        put(&mut world, Body3d::fixed([0.0, 0.0, 5.0], [90.0, 5.0, 0.5]));
+        let own = capsule(&mut world, [0.0, 0.0, 4.12], 0.35, 0.9);
+        let step = Vec3::new(0.08, 0.0, 0.08) * std::f32::consts::FRAC_1_SQRT_2;
+        for _ in 0..60 {
+            let (moved, _) = go(&mut world, own, step, settings());
+            assert!((moved.x - step.x).abs() < 1e-3, "{moved}");
+        }
     }
 }

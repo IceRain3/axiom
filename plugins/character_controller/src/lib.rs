@@ -18,7 +18,7 @@ const RESTART_ON: &[&str] = &[];
 /// The engine's defaults (tests and presets).
 #[allow(dead_code)]
 fn defaults() -> Value {
-    json!({"slope_limit": 45.0, "step_offset": 0.3, "skin_width": 0.08, "min_move_distance": 0.001, "center": [0.0, 0.0, 0.0], "radius": 0.5, "height": 2.0})
+    json!({"slope_limit": 45.0, "step_offset": 0.3, "skin_width": 0.08, "min_move_distance": 0.001, "center": [0.0, 0.0, 0.0], "radius": 0.5, "height": 2.0, "snap_distance": 0.3})
 }
 
 const FIELDS: &[Field] = &[
@@ -29,9 +29,10 @@ const FIELDS: &[Field] = &[
     vector("center", "Центр", 0.05, -10000.0, 10000.0),
     number("radius", "Радиус", 0.01, 0.01, 100.0),
     number("height", "Высота", 0.01, 0.02, 500.0),
+    number("snap_distance", "Высота прижима", 0.05, 0.0, 10.0),
 ];
 
-const HINT: &str = "Капсула персонажа без компонента «Физическое тело»: двигается только скриптом — ctx.simple_move = [x, 0, z] (скорость в м/с, с гравитацией) или ctx.move = [dx, dy, dz] (смещение за шаг). Скользит вдоль стен, поднимается на ступеньки до Ступеньки, не заходит на склоны круче Наклона; ctx.is_grounded — стоит ли на земле. Другие тела в неё упираются, но она их не толкает.";
+const HINT: &str = "Капсула персонажа без компонента «Физическое тело»: двигается только скриптом — ctx.simple_move = [x, 0, z] (скорость в м/с, с гравитацией) или ctx.move = [dx, dy, dz] (смещение за шаг). Скользит вдоль стен, поднимается на ступеньки до Ступеньки, не заходит на склоны круче Наклона; ctx.is_grounded — стоит ли на земле. Другие тела в неё упираются, но она их не толкает. Высота прижима — на сколько персонаж, идущий вниз, опускается за землёй сам, не отрываясь от склона; в прыжке не действует, 0 — выключено.";
 const NONE: &str = "— нет —";
 
 /// "Name (id)" of a scene object from the context.

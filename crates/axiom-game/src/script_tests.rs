@@ -2650,11 +2650,12 @@ fn a_character_crouches_and_stands_up_where_it_can() {
             ctx.state.stuck = ctx.x;
             ctx.controller_height = 1.0;
         }
+        if ctx.frame == 1 { ctx.state.snap = [ctx.controller_snap]; ctx.controller_snap = 0.5; ctx.state.snap.push(ctx.controller_snap); }
         if ctx.frame == 110 { ctx.state.under = [ctx.x, ctx.state.fits]; }
         if ctx.frame == 200 {
             if ctx.state.fits { ctx.controller_height = 1.8; }
             ctx.state.why = "";
-            for change in [|c| c.controller_height = -1, |c| c.controller_center = 5] {
+            for change in [|c| c.controller_height = -1, |c| c.controller_center = 5, |c| c.controller_snap = -1] {
                 try { change.call(ctx.id); } catch (error) { ctx.state.why += error + "; "; }
             }
         }
@@ -2705,9 +2706,12 @@ fn a_character_crouches_and_stands_up_where_it_can() {
             shape.starts_with("[1.8, 0.0") && shape.contains(" 0.97"),
             "{shape}"
         );
+        assert_eq!(text(&game, 1, "snap"), "[0.3, 0.5]");
         let why = text(&game, 1, "why");
         assert!(
-            why.contains("invalid character controller") && why.contains("vec3"),
+            why.contains("invalid character controller")
+                && why.contains("vec3")
+                && why.contains("controller_snap"),
             "{why}"
         );
         game.reset().unwrap();

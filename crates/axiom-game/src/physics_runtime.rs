@@ -52,6 +52,7 @@ struct Controller {
     settings: CharacterControllerSettings,
     /// The height and centre it has in the scene.
     authored: (f32, [f32; 3]),
+    authored_snap: f32,
     vertical: f32,
     grounded: bool,
     velocity: Vec3,
@@ -237,6 +238,7 @@ impl PhysicsRuntime {
                 entity,
                 settings: settings.clone(),
                 authored: (settings.height, settings.center),
+                authored_snap: settings.snap_distance,
                 vertical: 0.0,
                 grounded: false,
                 velocity: Vec3::ZERO,
@@ -830,6 +832,11 @@ impl PhysicsRuntime {
                     step_offset: settings.step_offset,
                     skin_width: settings.skin_width.min(settings.radius * 0.5),
                     min_move_distance: settings.min_move_distance,
+                    snap: if controller.grounded {
+                        settings.snap_distance
+                    } else {
+                        0.0
+                    },
                 },
                 &|entity| part_of(entity, controller.node),
             )?;
@@ -1001,6 +1008,20 @@ impl PhysicsRuntime {
         Some((settings.height, Vec3::from_array(settings.center)))
     }
 
+    /// How far below it a Character Controller finds the ground again.
+    pub fn controller_snap(&self, node: u32) -> Option<f32> {
+        let controller = self.controllers.iter().find(|one| one.node == node)?;
+        Some(controller.settings.snap_distance)
+    }
+
+    /// False when the object has no Character Controller.
+    pub fn set_controller_snap(&mut self, node: u32, distance: f32) -> bool {
+        let controller = self.controllers.iter_mut().find(|one| one.node == node);
+        controller
+            .map(|controller| controller.settings.snap_distance = distance)
+            .is_some()
+    }
+
     /// The capsule a controller would have with another height and centre.
     pub fn reshaped(
         &self,
@@ -1040,6 +1061,7 @@ impl PhysicsRuntime {
     pub fn restore_controller(&mut self, node: u32) -> Option<Vec3> {
         let controller = self.controllers.iter_mut().find(|one| one.node == node)?;
         let (height, center) = controller.authored;
+        controller.settings.snap_distance = controller.authored_snap;
         let by = Vec3::from_array(center) - Vec3::from_array(controller.settings.center);
         (controller.settings.height, controller.settings.center) = (height, center);
         Some(by)

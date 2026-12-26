@@ -461,6 +461,10 @@ pub struct CharacterControllerSettings {
     pub center: [f32; 3],
     pub radius: f32,
     pub height: f32,
+    /// How far below it finds the ground again when it walks off a slope or
+    /// a step; 0: it falls. Scenes from before this setting have 0.
+    #[serde(default)]
+    pub snap_distance: f32,
 }
 
 impl Default for CharacterControllerSettings {
@@ -473,6 +477,7 @@ impl Default for CharacterControllerSettings {
             center: [0.0; 3],
             radius: 0.5,
             height: 2.0,
+            snap_distance: 0.3,
         }
     }
 }
@@ -486,6 +491,7 @@ impl CharacterControllerSettings {
             || !finite3(&self.center, 1e4)
             || !range(self.radius, 0.01, 100.0)
             || !range(self.height, 0.02, 500.0)
+            || !range(self.snap_distance, 0.0, 10.0)
         {
             return Err(Error("invalid character controller settings".into()));
         }

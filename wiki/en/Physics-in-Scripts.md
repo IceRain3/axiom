@@ -104,6 +104,14 @@ fn update(ctx) {
 }
 ```
 
+### Down a slope
+
+While the Snap Distance reaches the floor, the character walks down slopes and steps without leaving them, and `ctx.is_grounded` stays `true`. It does nothing in a jump or a fall. New controllers have 0.3 m, those of scenes saved before have 0: turn it on in the Inspector or in a script:
+
+```rust
+fn start(ctx) { ctx.controller_snap = 0.4; }
+```
+
 ### Crouching
 
 The height of the capsule changes at any time, and the feet stay where they are. Before standing up, ask whether there is room above:

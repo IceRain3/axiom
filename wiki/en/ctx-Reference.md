@@ -96,6 +96,7 @@ Read only: `ctx.video_time`, `ctx.video_length`, `ctx.video_playing`, `ctx.timel
 | `ctx.layers` | RW | the collider's layers, a mask number |
 | `ctx.is_grounded`, `ctx.controller_velocity` | R | the Character Controller |
 | `ctx.controller_height`, `ctx.controller_center` | RW | height and centre of the Character Controller; with another height the feet stay where they are |
+| `ctx.controller_snap` | RW | snap distance of a Character Controller: how many metres it goes down after the ground by itself while it walks down; 0 for not at all |
 | `ctx.controller_fits(height)` | | whether there is room to stand up to that height |
 | `ctx.motor_torque`, `ctx.brake_torque`, `ctx.steer_angle` | RW | a car: motor, brake, steering |
 | `ctx.rpm`, `ctx.wheel_grounded` | R | a wheel |

@@ -96,6 +96,7 @@
 | `ctx.layers` | ЧМ | слои коллайдера, число-маска |
 | `ctx.is_grounded`, `ctx.controller_velocity` | Ч | контроллер персонажа |
 | `ctx.controller_height`, `ctx.controller_center` | ЧМ | рост и центр контроллера персонажа; с новым ростом ноги остаются на месте |
+| `ctx.controller_snap` | ЧМ | высота прижима контроллера: на сколько метров он сам опускается за землёй, когда идёт вниз; 0 — не опускается |
 | `ctx.controller_fits(рост)` | | хватит ли места встать с таким ростом |
 | `ctx.motor_torque`, `ctx.brake_torque`, `ctx.steer_angle` | ЧМ | машина: мотор, тормоз, руль |
 | `ctx.rpm`, `ctx.wheel_grounded` | Ч | колесо |

@@ -252,6 +252,7 @@ pub const OBJECT_KEYS: &[&str] = &[
     "is_grounded",
     "controller_velocity",
     "controller_height",
+    "controller_snap",
     "controller_center",
     "rpm",
     "wheel_grounded",
@@ -813,6 +814,13 @@ impl Host {
                         })
                     }),
             ),
+            "controller_snap" => maybe(
+                stage
+                    .physics
+                    .as_ref()
+                    .and_then(|physics| physics.controller_snap(node))
+                    .map(Dynamic::from),
+            ),
             "controller_height" => maybe(
                 stage
                     .controller_shape(index)
@@ -976,6 +984,15 @@ impl Host {
                     self.stage
                         .edit_body(index, |body| body.velocity = speed.to_array()),
                 )?;
+            }
+            "controller_snap" => {
+                let found = number(value).filter(|distance| (0.0..=10.0).contains(distance));
+                let distance = want(key, "0…10 metres", value, found)?;
+                let node = self.node(index);
+                let physics = self.stage.physics.as_mut();
+                if !physics.is_some_and(|physics| physics.set_controller_snap(node, distance)) {
+                    return fail(format!("{key} needs a Character Controller"));
+                }
             }
             "controller_height" | "controller_center" => {
                 let Some(shape) = self.stage.controller_shape(index) else {
