@@ -84,6 +84,6 @@ A limit is there for one of two reasons: it keeps a broken file or an endless lo
 
 ## Sound
 
-A software mixer with 32 voices (`audio_voices` of the project, up to 256). The device callback owns it and gets commands through a bounded queue; it neither allocates nor locks nor reads files, and used command batches go back to be freed. Clips are WAV, Ogg, MP3 and FLAC up to 5 minutes.
+A software mixer with 32 voices (`audio_voices` of the project, up to 256). The device callback owns it and gets commands through a bounded queue; it neither allocates nor locks nor reads files, and used command batches go back to be freed. Clips are WAV, Ogg, MP3 and FLAC. Recordings over ten seconds are streams (`axiom-audio/src/stream.rs`): a thread for each one that plays reads ahead and hands blocks to the callback, which gives them back. Short clips are decoded in the background once the game has started, two at a time and first those a sound waits for; a mixer without a device reads in place, so tests hear the same.
 
 `axiom_audio::Effects` holds the filters of a source or of the listener, run in this order: distortion, low pass, high pass, chorus, echo, reverb. Eight sources at once can have filters, the rest play without them.

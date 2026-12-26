@@ -3,9 +3,11 @@
 
 mod clip;
 mod commands;
+mod decode;
 mod effects;
 #[cfg(feature = "output")]
 pub mod output;
+mod stream;
 
 pub use clip::{Clip, CLIP_EXTENSIONS};
 pub use commands::AudioPlugin;
@@ -15,13 +17,15 @@ use axiom_core::{Error, Result};
 use axiom_scene::Scene;
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
+use stream::{Feed, Stream};
 
 /// Most sounds at once: mixing more would take the time of a device callback.
 pub const MAX_VOICES: usize = 256;
 pub const MAX_CLIPS: usize = 1024;
 /// Sources that can play through filters at once (others play dry).
 pub const EFFECT_SLOTS: usize = 8;
-/// About 25 minutes of 44.1 kHz mono across all clips of one mixer.
+/// Samples in memory across all clips of one mixer: 256 MiB, about 25 minutes
+/// at 44.1 kHz. Long recordings are not among them.
 const MAX_TOTAL_SAMPLES: usize = 64_000_000;
 
 fn valid_position(value: [f32; 3]) -> bool {
@@ -244,6 +248,10 @@ pub struct Mixer {
     samples: usize,
     listener: Listener,
     master: f32,
+    /// Long recordings that play, by voice.
+    streams: Vec<Option<Stream>>,
+    /// Those that do not any more: a device callback gives them away.
+    ended: Vec<Stream>,
     /// Filter state, when enabled with [`Mixer::enable_effects`].
     effects: Option<EffectBank>,
     listener_effects: Effects,
@@ -259,6 +267,8 @@ impl Default for Mixer {
             samples: 0,
             listener: Listener::default(),
             master: 0.3,
+            streams: (0..MAX_VOICES).map(|_| None).collect(),
+            ended: Vec::with_capacity(2 * MAX_VOICES),
             effects: None,
             listener_effects: Effects::default(),
         }
@@ -319,8 +329,15 @@ impl Mixer {
     /// Registration. In a device callback it allocates nothing after
     /// [`Mixer::reserve_clips`].
     pub fn add_clip(&mut self, clip: Clip) -> Result<usize> {
-        if self.clips.len() >= MAX_CLIPS || clip.samples.len() > MAX_TOTAL_SAMPLES - self.samples {
-            return Err(Error("audio clip cache limit reached".into()));
+        if self.clips.len() >= MAX_CLIPS {
+            return Err(Error(format!("a scene has at most {MAX_CLIPS} sounds")));
+        }
+        if clip.samples.len() > MAX_TOTAL_SAMPLES - self.samples {
+            return Err(Error(format!(
+                "the short sounds of a scene take at most {} MiB together, {} are taken: use fewer or shorter ones",
+                (MAX_TOTAL_SAMPLES * 4) >> 20,
+                (self.samples * 4) >> 20
+            )));
         }
         let id = self.clips.len();
         self.samples += clip.samples.len();
@@ -335,6 +352,34 @@ impl Mixer {
     }
 
     pub fn apply(&mut self, command: Command) -> Result<()> {
+        // Nobody waits for the sound here: read the file in place.
+        let feed = self
+            .stream_of(&command)
+            .map(|(path, looping)| Feed::here(path, looping))
+            .transpose()?;
+        let result = self.apply_fed(command, feed);
+        self.ended.clear();
+        result
+    }
+
+    /// The file a command plays, when it is a long recording.
+    fn stream_of(&self, command: &Command) -> Option<(&std::path::Path, bool)> {
+        let Command::Play { clip, source, .. } = command else {
+            return None;
+        };
+        let (path, _) = self.clips.get(*clip)?.file.as_ref()?;
+        Some((path, source.looping))
+    }
+
+    /// End the recording of a voice.
+    fn silence(&mut self, slot: usize) {
+        if let Some(stream) = self.streams[slot].take() {
+            self.ended.push(stream);
+        }
+    }
+
+    /// Apply a command; a long recording comes with what it is read from.
+    pub(crate) fn apply_fed(&mut self, command: Command, feed: Option<Feed>) -> Result<()> {
         match command {
             Command::Master(gain) => {
                 if !(0.0..=1.0).contains(&gain) {
@@ -371,6 +416,11 @@ impl Mixer {
                     }
                     None => None,
                 };
+                self.silence(slot);
+                if self.clips[clip].is_stream() {
+                    let feed = feed.ok_or_else(|| Error("a recording cannot be read".into()))?;
+                    self.streams[slot] = Some(Stream::new(feed));
+                }
                 self.used = self.used.max(slot + 1);
                 self.voices[slot] = Some(Voice {
                     clip,
@@ -386,6 +436,7 @@ impl Mixer {
                     .get_mut(slot)
                     .ok_or_else(|| Error("unknown audio slot".into()))?;
                 *voice = None;
+                self.silence(slot);
                 if let Some(bank) = &mut self.effects {
                     bank.release(slot);
                 }
@@ -420,6 +471,26 @@ impl Mixer {
         for (index, slot) in self.voices[..self.used].iter_mut().enumerate() {
             let Some(voice) = slot else { continue };
             let clip = &self.clips[voice.clip];
+            let step = f64::from(clip.rate) / f64::from(self.rate) * f64::from(voice.source.pitch);
+            if let Some(stream) = &mut self.streams[index] {
+                match stream.sound(&mut voice.cursor, step) {
+                    Some(mut sample) => {
+                        if let (Some(chain), Some(bank)) = (voice.chain, &mut self.effects) {
+                            sample = bank.chains[chain].process(sample);
+                        }
+                        mixed[0] += sample * voice.gains[0];
+                        mixed[1] += sample * voice.gains[1];
+                    }
+                    None => {
+                        *slot = None;
+                        self.ended.extend(self.streams[index].take());
+                        if let Some(bank) = &mut self.effects {
+                            bank.release(index);
+                        }
+                    }
+                }
+                continue;
+            }
             let length = clip.samples.len();
             let cursor_index = voice.cursor as usize;
             let fraction = (voice.cursor - cursor_index as f64) as f32;
@@ -438,8 +509,7 @@ impl Mixer {
             }
             mixed[0] += sample * voice.gains[0];
             mixed[1] += sample * voice.gains[1];
-            voice.cursor +=
-                f64::from(clip.rate) / f64::from(self.rate) * f64::from(voice.source.pitch);
+            voice.cursor += step;
             if voice.cursor >= length as f64 {
                 if voice.source.looping {
                     voice.cursor %= length as f64;

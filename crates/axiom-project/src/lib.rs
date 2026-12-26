@@ -790,8 +790,9 @@ impl Project {
     }
 
     /// The desktop game with the scene's Audio Sources on the default output
-    /// device. Without a device (or with a clip that fails to decode) the
-    /// game runs silent and the reason is returned beside it.
+    /// device. Without a device the game runs silent and the reason is
+    /// returned beside it. The files are read in the background; one that
+    /// cannot be is silent and told about.
     #[cfg(feature = "desktop-audio")]
     pub fn with_scene_audio(
         &self,
@@ -803,12 +804,12 @@ impl Project {
         if silent && self.scripts.is_empty() {
             return (game, None);
         }
-        let names: Vec<String> = self.audio.clips().into_iter().map(str::to_owned).collect();
-        let device = self.load_scene_audio(root).and_then(|(clips, sources)| {
-            axiom_game::audio::DeviceSceneAudio::open(clips, sources, self.scene_audio_listener())
-        });
+        let (names, sources) = self.scene_sounds();
+        let listener = self.scene_audio_listener();
+        let device =
+            axiom_game::audio::DeviceSceneAudio::open_unread(root, &names, sources, listener);
         match device {
-            Ok(audio) => (game.with_scene_audio(audio.with_files(root, &names)), None),
+            Ok(audio) => (game.with_scene_audio(audio), None),
             Err(_) if silent => (game, None),
             Err(error) => (game, Some(error)),
         }

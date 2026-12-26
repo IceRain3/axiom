@@ -39,6 +39,7 @@ Names work as in Unity, but this is not C#: a finished Unity script has to be re
 - At most 256 different images in the interface of a scene.
 - In an input field of a canvas that stands in the world, a click does not put the caret between letters; the arrows work.
 - Video: only `.avi` (Motion JPEG) and `.gif`, without the sound inside the video.
+- Sound: `.wav`, `.ogg`, `.mp3`, `.flac`; stereo becomes mono. Recordings longer than 10 seconds are read from the disk while they play and may be of any length. Short ones are loaded into memory in the background right after the start: up to 256 MiB together, about 25 minutes. A sound that is wanted before it is loaded comes a little later. A scene has up to 1024 different sounds.
 
 ## The whole game
 

@@ -104,6 +104,8 @@ struct Track {
     path: String,
     ready: Option<(usize, f64)>,
     asked: bool,
+    /// A sound waits for it.
+    urgent: bool,
 }
 
 /// Most sounds that wait for clips to be read.
@@ -160,6 +162,20 @@ impl SceneAudio {
             paused: false,
             listener: SceneListener::default(),
         })
+    }
+
+    /// Bindings for clips that are still to be read, by their paths: a sound
+    /// that starts before waits for its own (see
+    /// [`SceneAudio::next_wanted`]).
+    pub fn unread(paths: &[String], sources: Vec<SceneSource>) -> Result<Self> {
+        let mut scene = Self::new(vec![0.0; paths.len()], sources)?;
+        for (track, path) in scene.tracks.iter_mut().zip(paths) {
+            *track = Track {
+                path: path.clone(),
+                ..Default::default()
+            };
+        }
+        Ok(scene)
     }
 
     /// Name the clips there are, so that others can say they use them.
@@ -251,6 +267,20 @@ impl SceneAudio {
             }
         }
         paths
+    }
+
+    /// The next clip to read: first one a sound waits for.
+    pub fn next_wanted(&mut self) -> Option<String> {
+        let unasked = |track: &&mut Track| !track.asked;
+        let mut left = self.tracks.iter_mut().filter(unasked);
+        let first = left.next()?;
+        let next = if first.urgent {
+            first
+        } else {
+            left.find(|track| track.urgent).unwrap_or(first)
+        };
+        next.asked = true;
+        Some(next.path.clone())
     }
 
     /// The mixer has a clip now, under a number and so many seconds long.
@@ -486,6 +516,7 @@ impl SceneAudio {
             return;
         };
         let Some((clip, seconds)) = self.tracks[clip].ready else {
+            self.tracks[clip].urgent = true;
             if shot.is_none() {
                 self.waiting
                     .retain(|(at, shot)| *at != index || shot.is_some());
@@ -649,6 +680,21 @@ impl DeviceSceneAudio {
         })
     }
 
+    /// A device for sounds whose files are read in the background, by their
+    /// paths under `root`: the game does not wait for them.
+    pub fn open_unread(
+        root: &std::path::Path,
+        paths: &[String],
+        sources: Vec<SceneSource>,
+        listener: SceneListener,
+    ) -> Result<Self> {
+        let mut audio = Self::open(Vec::new(), Vec::new(), listener.clone())?;
+        audio.scene = SceneAudio::unread(paths, sources)?;
+        audio.scene.set_listener(listener)?;
+        audio.root = root.to_owned();
+        Ok(audio)
+    }
+
     /// Where the files of clips are that are asked for later, and what the
     /// clips given at the start are called.
     pub fn with_files(mut self, root: &std::path::Path, paths: &[String]) -> Self {
@@ -673,7 +719,11 @@ impl DeviceSceneAudio {
     }
 
     fn read_clips(&mut self) -> Result<()> {
-        for path in self.scene.wanted() {
+        // Two at a time: the rest of the game wants its cores too.
+        while self.loading.len() < 2 {
+            let Some(path) = self.scene.next_wanted() else {
+                break;
+            };
             let (root, name) = (self.root.clone(), path.clone());
             let job = crate::jobs::Job::start(move || {
                 Clip::load(&axiom_assets::resolve_file(
@@ -693,7 +743,15 @@ impl DeviceSceneAudio {
         }
         self.loading = waiting;
         while let Some((path, clip)) = self.read.first() {
-            if self.clips >= axiom_audio::MAX_CLIPS || !self.output.try_add_clip(clip.clone())? {
+            if self.clips >= axiom_audio::MAX_CLIPS {
+                self.errors.push(format!(
+                    "{path}: a scene has at most {} sounds",
+                    axiom_audio::MAX_CLIPS
+                ));
+                self.read.remove(0);
+                continue;
+            }
+            if !self.output.try_add_clip(clip.clone())? {
                 break;
             }
             let seconds = f64::from(clip.seconds());
@@ -949,6 +1007,39 @@ mod tests {
         let stops = batch.as_slice().iter();
         let stops = stops.filter(|command| matches!(command, Command::Stop { .. }));
         assert_eq!((stops.count(), audio.playing(0.5)), (90, 10));
+    }
+
+    /// A game starts with none of its sounds read; what is to be heard comes
+    /// first.
+    #[test]
+    fn unread_sounds_are_asked_for_by_who_waits() {
+        let mut game = game();
+        let paths = ["a.wav", "b.wav", "music.ogg"].map(String::from);
+        let clip = |at, start| SceneSource {
+            clip: Some(at),
+            ..source(1, false, start)
+        };
+        let sources = vec![clip(0, false), clip(1, false), clip(2, true)];
+        let mut audio = SceneAudio::unread(&paths, sources).unwrap();
+        let batch = audio.update(&game, Listener::default(), &[], 0.0).unwrap();
+        let plays = |batch: &CommandBatch| {
+            let commands = batch.as_slice().iter();
+            commands
+                .filter(|command| matches!(command, Command::Play { clip: 5, .. }))
+                .count()
+        };
+        assert_eq!(plays(&batch), 0);
+        let mut asked: Vec<String> = Vec::new();
+        while let Some(path) = audio.next_wanted() {
+            asked.push(path);
+        }
+        assert_eq!(asked, ["music.ogg", "a.wav", "b.wav"]);
+        audio.clip_ready("music.ogg", 5, 60.0);
+        game.step(Input::default()).unwrap();
+        let batch = audio.update(&game, Listener::default(), &[], 0.1).unwrap();
+        assert_eq!((plays(&batch), audio.playing(59.0)), (1, 1));
+        let wrong = SceneAudio::unread(&paths, vec![clip(3, true)]);
+        assert!(wrong.is_err());
     }
 
     #[test]

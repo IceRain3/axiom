@@ -17,11 +17,9 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Instant, SystemTime};
 
 enum Request {
-    /// Decode the clips and open a stream for a Play session.
+    /// Open a stream for a Play session.
     Play {
         session: u64,
-        root: PathBuf,
-        clips: Vec<String>,
     },
     Batch {
         session: u64,
@@ -45,12 +43,15 @@ enum Request {
     StopPreview,
 }
 
+type Loaded = (u64, String, Option<(usize, f64)>);
+
 #[derive(Default)]
 struct Shared {
-    /// A Play stream is open: its session and clip lengths in seconds.
-    ready: Option<(u64, Vec<f64>)>,
-    /// Clips the stream took in since: path, number and seconds.
-    loaded: Vec<(u64, String, usize, f64)>,
+    /// A Play stream is open: its session.
+    ready: Option<u64>,
+    /// Clips that were asked for: path, number and seconds, if the stream
+    /// took them in.
+    loaded: Vec<Loaded>,
     /// Problems to report (no device, a clip that fails to decode).
     errors: Vec<String>,
     /// The previewed object and when its clip ends.
@@ -71,6 +72,8 @@ pub struct EditorAudio {
     /// Sources of objects that joined before the stream was ready.
     joining: Vec<(Vec<String>, Vec<SceneSource>)>,
     session: u64,
+    /// A clip is being read.
+    loading: bool,
     clock: Option<Instant>,
 }
 
@@ -119,14 +122,13 @@ impl EditorAudio {
             return;
         }
         self.session += 1;
+        self.loading = false;
         self.pending = Some((sources, listener));
         self.root.clone_from(&root);
         self.names.clone_from(&clips);
         self.clock = Some(Instant::now());
         self.send(Request::Play {
             session: self.session,
-            root,
-            clips,
         });
     }
 
@@ -139,12 +141,11 @@ impl EditorAudio {
                 .shared
                 .lock()
                 .ok()
-                .and_then(|shared| shared.ready.clone())
-                .filter(|(session, _)| *session == self.session);
-            if let (Some((_, lengths)), Some((sources, listener))) = (ready, self.pending.take()) {
-                match SceneAudio::new(lengths, sources).and_then(|mut scene| {
+                .and_then(|shared| shared.ready)
+                .filter(|session| *session == self.session);
+            if let (Some(_), Some((sources, listener))) = (ready, self.pending.take()) {
+                match SceneAudio::unread(&self.names, sources).and_then(|mut scene| {
                     scene.set_listener(listener)?;
-                    scene.name_clips(&self.names);
                     for (paths, sources) in std::mem::take(&mut self.joining) {
                         scene.grow(&paths, sources)?;
                     }
@@ -159,16 +160,26 @@ impl EditorAudio {
             return;
         };
         if let Ok(mut shared) = self.shared.lock() {
-            for (session, path, number, seconds) in shared.loaded.drain(..) {
+            for (session, path, clip) in shared.loaded.drain(..) {
                 if session == self.session {
-                    scene.clip_ready(&path, number, seconds);
+                    self.loading = false;
+                    if let Some((number, seconds)) = clip {
+                        scene.clip_ready(&path, number, seconds);
+                    }
                 }
             }
         }
-        let wanted = scene.wanted();
         scene.set_paused(paused);
         let now = clock.elapsed().as_secs_f64();
-        match scene.update(game, listener, &requests, now) {
+        let batch = scene.update(game, listener, &requests, now);
+        // One at a time, so that the commands of a frame wait for one at
+        // most; what is to sound now comes first.
+        let wanted = if self.loading {
+            None
+        } else {
+            scene.next_wanted()
+        };
+        match batch {
             Ok(batch) => {
                 let session = self.session;
                 self.send(Request::Batch {
@@ -178,7 +189,8 @@ impl EditorAudio {
             }
             Err(error) => self.report(error.0),
         }
-        for clip in wanted {
+        if let Some(clip) = wanted {
+            self.loading = true;
             self.send(Request::Load {
                 session: self.session,
                 root: self.root.clone(),
@@ -289,7 +301,7 @@ impl Cache {
         }
         let decoded = Clip::load(&path).map_err(|error| Error(format!("{clip}: {}", error.0)))?;
         // Keep the cache bounded: a fresh start when it grows large.
-        if self.clips.len() >= 64 {
+        if self.clips.len() >= axiom_audio::MAX_CLIPS {
             self.clips.clear();
         }
         self.clips.insert(path, (stamp.0, stamp.1, decoded.clone()));
@@ -308,25 +320,14 @@ fn run(requests: Receiver<Request>, shared: Arc<Mutex<Shared>>) {
     };
     while let Ok(request) = requests.recv() {
         match request {
-            Request::Play {
-                session,
-                root,
-                clips,
-            } => {
+            Request::Play { session } => {
                 play = None;
-                let opened = clips
-                    .iter()
-                    .map(|clip| cache.load(&root, clip))
-                    .collect::<Result<Vec<_>>>()
-                    .and_then(|clips| {
-                        let lengths = clips.iter().map(|clip| f64::from(clip.seconds())).collect();
-                        Ok((lengths, Output::open(SceneAudio::mixer(clips)?)?))
-                    });
-                match opened {
-                    Ok((lengths, output)) => {
-                        play = Some((session, output, clips.len()));
+                // The clips come one by one, as they are asked for.
+                match SceneAudio::mixer(Vec::new()).and_then(Output::open) {
+                    Ok(output) => {
+                        play = Some((session, output, 0));
                         if let Ok(mut shared) = shared.lock() {
-                            shared.ready = Some((session, lengths));
+                            shared.ready = Some(session);
                         }
                     }
                     Err(error) => report(format!("Звук недоступен: {}", error.0)),
@@ -361,11 +362,16 @@ fn run(requests: Receiver<Request>, shared: Arc<Mutex<Shared>>) {
                 match added {
                     Ok(seconds) => {
                         if let Ok(mut shared) = shared.lock() {
-                            shared.loaded.push((session, clip, *count, seconds));
+                            shared.loaded.push((session, clip, Some((*count, seconds))));
                         }
                         *count += 1;
                     }
-                    Err(error) => report(error.0),
+                    Err(error) => {
+                        report(error.0);
+                        if let Ok(mut shared) = shared.lock() {
+                            shared.loaded.push((session, clip, None));
+                        }
+                    }
                 }
             }
             Request::Stop => play = None,

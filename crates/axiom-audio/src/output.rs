@@ -1,9 +1,12 @@
 //! Optional CPAL device adapter. The callback owns its mixer; hosts send
-//! bounded, nonblocking commands. No file reads or decoding in the callback.
-use crate::{Clip, Command, CommandBatch, Mixer};
+//! bounded, nonblocking commands. No file reads or decoding in the callback:
+//! long recordings come from threads of their own.
+use crate::stream::{Feed, Stream};
+use crate::{Clip, Command, CommandBatch, Mixer, MAX_VOICES};
 use axiom_core::{Error, Result};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SampleFormat, SizedSample};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
@@ -16,12 +19,26 @@ struct Status {
     rejected: AtomicU32,
 }
 
+/// Commands, and what the recordings among them are read from, by the place
+/// of the command.
+struct Packet {
+    batch: CommandBatch,
+    feeds: Vec<(usize, Option<Feed>)>,
+}
+
+/// What the callback has used: it is freed by the host.
+enum Spent {
+    Packet(#[allow(dead_code)] Packet),
+    Stream(#[allow(dead_code)] Stream),
+}
+
 pub struct Output {
     _stream: cpal::Stream,
-    commands: SyncSender<CommandBatch>,
+    commands: SyncSender<Packet>,
+    /// The files of long recordings by their numbers.
+    files: Mutex<Vec<Option<Arc<PathBuf>>>>,
     clips: SyncSender<Clip>,
-    /// Used batches, to be freed here and not in the callback.
-    spent: Mutex<Receiver<CommandBatch>>,
+    spent: Mutex<Receiver<Spent>>,
     status: Arc<Status>,
     pub sample_rate: u32,
     pub channels: u16,
@@ -43,8 +60,10 @@ impl Output {
         mixer.reserve_clips();
         let (commands, receiver) = sync_channel(QUEUE_CAPACITY);
         let (clips, more) = sync_channel(QUEUE_CAPACITY);
-        // One more than can wait: there is room for each.
-        let (back, spent) = sync_channel(QUEUE_CAPACITY + 1);
+        // There is room for all there can be.
+        let (back, spent) = sync_channel(QUEUE_CAPACITY + 1 + 2 * MAX_VOICES);
+        let file = |clip: &Clip| clip.file.as_ref().map(|(path, _)| path.clone());
+        let files = Mutex::new(mixer.clips.iter().map(file).collect());
         let receiver = (receiver, more, back);
         let status = Arc::new(Status::default());
         let stream = match supported.sample_format() {
@@ -62,6 +81,7 @@ impl Output {
             _stream: stream,
             commands,
             clips,
+            files,
             spent: Mutex::new(spent),
             status,
             sample_rate: config.sample_rate.0,
@@ -96,7 +116,20 @@ impl Output {
         if let Ok(spent) = self.spent.lock() {
             spent.try_iter().for_each(drop);
         }
-        match self.commands.try_send(batch.clone()) {
+        let mut feeds = Vec::new();
+        let files = self.files.lock().unwrap_or_else(|held| held.into_inner());
+        for (at, command) in batch.as_slice().iter().enumerate() {
+            if let Command::Play { clip, source, .. } = command {
+                if let Some(Some(path)) = files.get(*clip) {
+                    feeds.push((at, Some(Feed::thread(path, source.looping)?)));
+                }
+            }
+        }
+        let packet = Packet {
+            batch: batch.clone(),
+            feeds,
+        };
+        match self.commands.try_send(packet) {
             Ok(()) => Ok(true),
             Err(TrySendError::Full(_)) => Ok(false),
             Err(TrySendError::Disconnected(_)) => {
@@ -108,8 +141,13 @@ impl Output {
     /// Give the mixer another clip; its number is the next one. False: try
     /// again later.
     pub fn try_add_clip(&self, clip: Clip) -> Result<bool> {
+        let file = clip.file.as_ref().map(|(path, _)| path.clone());
         match self.clips.try_send(clip) {
-            Ok(()) => Ok(true),
+            Ok(()) => {
+                let mut files = self.files.lock().unwrap_or_else(|held| held.into_inner());
+                files.push(file);
+                Ok(true)
+            }
             Err(TrySendError::Full(_)) => Ok(false),
             Err(TrySendError::Disconnected(_)) => {
                 Err(Error("audio command queue disconnected".into()))
@@ -130,11 +168,7 @@ fn build<T: SizedSample + FromSample<f32>>(
     device: &cpal::Device,
     config: &cpal::StreamConfig,
     mut mixer: Mixer,
-    (receiver, clips, back): (
-        Receiver<CommandBatch>,
-        Receiver<Clip>,
-        SyncSender<CommandBatch>,
-    ),
+    (receiver, clips, back): (Receiver<Packet>, Receiver<Clip>, SyncSender<Spent>),
     status: Arc<Status>,
 ) -> Result<cpal::Stream> {
     let channels = usize::from(config.channels);
@@ -151,16 +185,21 @@ fn build<T: SizedSample + FromSample<f32>>(
                 }
                 let mut processed = 0;
                 while processed < QUEUE_CAPACITY {
-                    let Ok(batch) = receiver.try_recv() else {
+                    let Ok(mut packet) = receiver.try_recv() else {
                         break;
                     };
-                    processed += batch.as_slice().len();
-                    for &command in batch.as_slice() {
-                        if mixer.apply(command).is_err() {
+                    processed += packet.batch.as_slice().len();
+                    for (at, &command) in packet.batch.as_slice().iter().enumerate() {
+                        let feed = packet.feeds.iter_mut().find(|(of, _)| *of == at);
+                        let feed = feed.and_then(|(_, feed)| feed.take());
+                        if mixer.apply_fed(command, feed).is_err() {
                             status.rejected.fetch_add(1, Ordering::Relaxed);
                         }
                     }
-                    let _ = back.try_send(batch);
+                    let _ = back.try_send(Spent::Packet(packet));
+                }
+                for stream in mixer.ended.drain(..) {
+                    let _ = back.try_send(Spent::Stream(stream));
                 }
                 for frame in data.chunks_mut(channels) {
                     let [left, right] = mixer.next_frame();
