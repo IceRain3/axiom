@@ -54,6 +54,7 @@ pub fn reimport(session: &mut ProjectSession, path: &str) -> Result<Value> {
             let _ = std::fs::rename(&saved, root.join(name));
         }
     }
+    session.drop_clips(&folder);
     session.files_changed();
     result
 }

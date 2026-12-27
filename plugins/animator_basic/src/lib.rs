@@ -65,6 +65,9 @@ fn section(context: &Value) -> Ui {
                 Ui::button("Старт", &format!("{}/{index}", action("start")))
                     .selected(index == start)
                     .with_hint("Этот клип играет при запуске игры"),
+                Ui::button("✎", &format!("{}/{index}", action("edit_clip")))
+                    .disabled(clip["name"].is_null())
+                    .with_hint("Править клип в окне «Анимация»"),
                 Ui::button("×", &format!("{}/{index}", action("remove_clip")))
                     .with_hint("Убрать клип из аниматора"),
             ])],
@@ -432,6 +435,12 @@ impl Plugin for AnimatorSection {
                         let clip =
                             (primary["preview"].as_u64() != Some(index as u64)).then_some(index);
                         return call("preview_animator", json!({"id": id, "clip": clip}));
+                    }
+                    "edit_clip" => {
+                        let clip = index.and_then(|index| primary["clips"].get(index));
+                        let clip = clip.ok_or_else(|| PluginError::invalid("unknown clip"))?;
+                        let path = &clip["path"];
+                        return call("open_animation", json!({"id": id, "clip": path}));
                     }
                     "remove" => {
                         for id in targets(&primary, id) {

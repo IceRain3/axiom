@@ -1451,6 +1451,193 @@ pub fn physics(
     }))
 }
 
+/// Whether a clip was written by the import of a model, which makes it anew
+/// when it is done again.
+pub(crate) fn is_imported_clip(root: &Path, path: &str) -> bool {
+    let Some((folder, name)) = path.rsplit_once('/') else {
+        return false;
+    };
+    let number = name.strip_prefix("anim-");
+    let number = number.and_then(|name| name.strip_suffix(".aanim"));
+    let number = number.is_some_and(|number| number.bytes().all(|byte| byte.is_ascii_digit()));
+    number && root.join(format!("{folder}.aprefab")).is_file()
+}
+
+/// The Animation window: editing clips.
+fn animation_window_commands(context: &mut PluginContext) -> Result<()> {
+    use crate::shell::{AnimationView, KeyAction, KeyPlace};
+    context.read_command(
+        "animation_window",
+        "What the Animation window shows: {open, in_game, selected, selected_name, near: the Animator of the selection {id, name, clips} or null}; with an open clip also {id (the Animator's object), name, clips [{path, name, error, changed}], clip, clip_name, time, duration, rate, playing, recording, whole, ik, all_bones, also, changed (not saved), imported (an import of the model makes the file anew), foreign (of another skeleton: save a copy to edit it), moved (objects it moves), times (of all keys), rows [{id, name, times}] (of the selected bones, or all), ends [{id, name, held {id, name} or null}] (hands and feet)}.",
+        json!({"type":"object","additionalProperties":false}),
+        json!({"type":"object"}),
+        |services, _| Ok(session(services)?.animation_context()),
+    )?;
+    context.command(
+        "open_animation",
+        "Open a clip of the Animator on object id in the Animation window (clip: its .aanim path; none: the one of the start); id null closes it. The Scene view shows the clip at the time of the window.",
+        json!({"type":"object","properties":{"id":{"type":["integer","null"]},"clip":{"type":["string","null"]}},"required":["id"],"additionalProperties":false}),
+        json!({"type":"null"}),
+        |services, input| {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Open {
+                id: Option<u32>,
+                #[serde(default)]
+                clip: Option<String>,
+            }
+            let Open { id, clip } = parse(input)?;
+            session_mut(services)?.open_animation(id.map(|id| (id, clip)))?;
+            Ok(Value::Null)
+        },
+    )?;
+    context.command(
+        "set_animation_view",
+        "Change what the Animation window shows and does; omitted fields stay: time (seconds), playing, recording (moving bones and objects under the Animator, by set_transform or in the Scene view, changes the clip), whole (a change is added to all of the clip instead of making a key), also (paths of other clips of the Animator that get changes of a whole clip too), ik (moving a hand or a foot bends the arm or the leg), rate (frames a second of the time line), all_bones.",
+        json!({"type":"object","properties":{"time":{"type":"number"},"playing":{"type":"boolean"},"recording":{"type":"boolean"},"whole":{"type":"boolean"},"also":{"type":"array","items":{"type":"string"}},"ik":{"type":"boolean"},"rate":{"type":"number"},"all_bones":{"type":"boolean"}},"additionalProperties":false}),
+        json!({"type":"null"}),
+        |services, input| {
+            let view: AnimationView = parse(input)?;
+            session_mut(services)?.set_animation_view(view)?;
+            Ok(Value::Null)
+        },
+    )?;
+    context.command(
+        "pose_bone",
+        "Give a bone or object under the Animator of the open clip a local transform {translation, rotation (radians), scale} at the time shown: a key, or with whole on a change of the whole clip. Undoable.",
+        json!({"type":"object","properties":{"id":{"type":"integer"},"transform":{"type":"object"}},"required":["id","transform"],"additionalProperties":false}),
+        json!({"type":"null"}),
+        |services, input| {
+            let EditTransform { id, transform } = parse(input)?;
+            session_mut(services)?.pose_node(id, transform)?;
+            Ok(Value::Null)
+        },
+    )?;
+    context.command(
+        "animation_keys",
+        "Keys of the open clip: action add (a key of what the clip has there), move, copy or delete; keys [[object id, time], …], the id of the Animator meaning everything the clip moves; by: seconds, for move and copy. Moved and copied keys take the place of those that are there. Undoable.",
+        json!({"type":"object","properties":{"action":{"enum":["add","move","copy","delete"]},"keys":{"type":"array","items":{"type":"array"}},"by":{"type":"number"}},"required":["action","keys"],"additionalProperties":false}),
+        json!({"type":"null"}),
+        |services, input| {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Keys {
+                action: KeyAction,
+                keys: Vec<KeyPlace>,
+                #[serde(default)]
+                by: f32,
+            }
+            let Keys { action, keys, by } = parse(input)?;
+            session_mut(services)?.edit_keys(action, &keys, by)?;
+            Ok(Value::Null)
+        },
+    )?;
+    context.command(
+        "set_animation_length",
+        "Make the open clip end at duration seconds; keys after that go. Undoable.",
+        json!({"type":"object","properties":{"duration":{"type":"number"}},"required":["duration"],"additionalProperties":false}),
+        json!({"type":"null"}),
+        |services, input| {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Length {
+                duration: f32,
+            }
+            let Length { duration } = parse(input)?;
+            session_mut(services)?.set_animation_length(duration)?;
+            Ok(Value::Null)
+        },
+    )?;
+    context.command(
+        "pin_bone",
+        "Hold a hand or a foot (id: one of the ends of animation_window) at an object as they are now, whatever is changed in the clip after that, or let it go (target null). With apply true all of the open clip is made so that what is held stays at its object (undoable).",
+        json!({"type":"object","properties":{"id":{"type":["integer","null"]},"target":{"type":["integer","null"]},"apply":{"type":"boolean"}},"additionalProperties":false}),
+        json!({"type":"null"}),
+        |services, input| {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Hold {
+                #[serde(default)]
+                id: Option<u32>,
+                #[serde(default)]
+                target: Option<u32>,
+                #[serde(default)]
+                apply: bool,
+            }
+            let Hold { id, target, apply } = parse(input)?;
+            let session = session_mut(services)?;
+            if let Some(id) = id {
+                session.pin_bone(id, target)?;
+            }
+            if apply {
+                session.apply_pins()?;
+            }
+            Ok(Value::Null)
+        },
+    )?;
+    context.command(
+        "new_animation",
+        "Make a clip without keys for the Animator on object id (one is added when there is none), open it and turn recording on. path: an .aanim file that is not there yet (default: a free name in Animations); duration: seconds, 1 by default. Returns the path.",
+        json!({"type":"object","properties":{"id":{"type":"integer"},"path":{"type":["string","null"]},"duration":{"type":"number"}},"required":["id"],"additionalProperties":false}),
+        json!({"type":"string"}),
+        |services, input| {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct New {
+                id: u32,
+                #[serde(default)]
+                path: Option<String>,
+                #[serde(default)]
+                duration: Option<f32>,
+            }
+            let New { id, path, duration } = parse(input)?;
+            let session = session_mut(services)?;
+            Ok(json!(session.new_animation(id, path, duration.unwrap_or(1.0))?))
+        },
+    )?;
+    context.command(
+        "save_animation",
+        "Save the changed clips (saving the scene does it too): without copy those of paths, or all; the running game has changes at once. With copy the open clip goes to another file: path (default: a free name beside the model), replace true: it takes the place of the old one in the Animator under the same name (default), false: it comes beside it, named like the file. A clip of another skeleton becomes one of this. Returns the paths written.",
+        json!({"type":"object","properties":{"paths":{"type":"array","items":{"type":"string"}},"copy":{"type":"boolean"},"path":{"type":["string","null"]},"replace":{"type":"boolean"}},"additionalProperties":false}),
+        json!({"type":"array"}),
+        |services, input| {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Save {
+                #[serde(default)]
+                paths: Option<Vec<String>>,
+                #[serde(default)]
+                copy: bool,
+                #[serde(default)]
+                path: Option<String>,
+                #[serde(default)]
+                replace: Option<bool>,
+            }
+            let Save { paths, copy, path, replace } = parse(input)?;
+            let session = session_mut(services)?;
+            if copy {
+                let path = session.save_animation_as(path, replace.unwrap_or(true))?;
+                return Ok(json!([path]));
+            }
+            let paths = paths.unwrap_or_else(|| session.unsaved_clips());
+            for path in &paths {
+                session.save_clip(path)?;
+            }
+            Ok(json!(paths))
+        },
+    )?;
+    context.command(
+        "revert_animation",
+        "Give up what was changed in the open clip since it was saved. Undoable.",
+        json!({"type":"object","additionalProperties":false}),
+        json!({"type":"null"}),
+        |services, _| {
+            session_mut(services)?.revert_animation()?;
+            Ok(Value::Null)
+        },
+    )
+}
+
 /// Animation clip files (`.aanim`) of the project, at most 256.
 pub fn animation_files(session: &ProjectSession) -> Vec<String> {
     files_of(session, "animation")
@@ -3253,6 +3440,7 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
         #[serde(default)]
         ids: Option<Vec<u32>>,
     }
+    animation_window_commands(context)?;
     context.command(
         "add_animation",
         "Add a legacy Animation (no clips yet) to the given objects (default: the selection). One undo step.",

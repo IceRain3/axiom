@@ -722,6 +722,61 @@ impl Animator {
     }
 }
 
+/// The objects an Animator on `root` moves, as a rig, and the id of each of
+/// its nodes. It stops at objects of `others`, which have their own.
+pub fn rig(document: &Document, root: u32, others: &BTreeSet<u32>) -> Result<(Rig, Vec<u32>)> {
+    let mut children: BTreeMap<u32, Vec<usize>> = BTreeMap::new();
+    let mut start = None;
+    for (position, node) in document.nodes.iter().enumerate() {
+        if node.id == root {
+            start = Some(position);
+        }
+        if let Some(parent) = node.parent {
+            children.entry(parent).or_default().push(position);
+        }
+    }
+    let start = start.ok_or_else(|| Error("Animator on an unknown object".into()))?;
+    rig_under(document, start, &children, |id| others.contains(&id))
+}
+
+fn rig_under(
+    document: &Document,
+    start: usize,
+    children: &BTreeMap<u32, Vec<usize>>,
+    other: impl Fn(u32) -> bool,
+) -> Result<(Rig, Vec<u32>)> {
+    let mut nodes = vec![document.nodes[start].id];
+    let mut rig = vec![RigNode {
+        name: document.nodes[start].name.clone(),
+        parent: None,
+        translation: glam::Vec3::ZERO,
+        rotation: glam::Quat::IDENTITY,
+        scale: glam::Vec3::ONE,
+    }];
+    // Breadth first: parents always precede their children.
+    let mut cursor = 0;
+    while cursor < nodes.len() {
+        let parent = nodes[cursor];
+        if cursor == 0 || !other(parent) {
+            for &child in children.get(&parent).map(Vec::as_slice).unwrap_or(&[]) {
+                let node = &document.nodes[child];
+                let (scale, rotation, translation) =
+                    node.transform.matrix()?.to_scale_rotation_translation();
+                rig.push(RigNode {
+                    name: node.name.clone(),
+                    parent: Some(cursor),
+                    translation,
+                    rotation,
+                    scale,
+                });
+                nodes.push(node.id);
+            }
+        }
+        cursor += 1;
+    }
+    Ok((Rig::new(rig)?, nodes))
+}
+
 /// The Animators of a scene, built once for a fixed hierarchy.
 #[derive(Default)]
 pub struct SceneAnimators {
@@ -796,37 +851,9 @@ impl SceneAnimators {
             let &start = index
                 .get(&root)
                 .ok_or_else(|| Error("Animator on an unknown object".into()))?;
-            let mut nodes = vec![root];
-            let mut rig = vec![RigNode {
-                name: document.nodes[start].name.clone(),
-                parent: None,
-                translation: glam::Vec3::ZERO,
-                rotation: glam::Quat::IDENTITY,
-                scale: glam::Vec3::ONE,
-            }];
-            // Breadth first: parents always precede their children.
-            let mut cursor = 0;
-            while cursor < nodes.len() {
-                let parent = nodes[cursor];
-                let nested = cursor > 0 && components.contains_key(&parent);
-                if !nested {
-                    for &child in children.get(&parent).map(Vec::as_slice).unwrap_or(&[]) {
-                        let node = &document.nodes[child];
-                        let (scale, rotation, translation) =
-                            node.transform.matrix()?.to_scale_rotation_translation();
-                        rig.push(RigNode {
-                            name: node.name.clone(),
-                            parent: Some(cursor),
-                            translation,
-                            rotation,
-                            scale,
-                        });
-                        nodes.push(node.id);
-                    }
-                }
-                cursor += 1;
-            }
-            let rig = Rig::new(rig)?;
+            let (rig, nodes) = rig_under(document, start, &children, |id| {
+                components.contains_key(&id)
+            })?;
             // Copies of one object, like the instances of a prefab, have the
             // same bones under the same names.
             let same = result.animators.last().filter(|last| {
@@ -1143,6 +1170,40 @@ impl SceneAnimators {
             .collect();
         known.insert(Arc::as_ptr(more), more.payload_bytes());
         known.values().sum()
+    }
+
+    /// Take another state of a clip for the one of the file `path`: what
+    /// plays it goes on from where it is.
+    pub fn replace_clip(&mut self, path: &str, clip: &Arc<ModelClip>) {
+        let mut last: Option<(Rig, Option<String>, Arc<BoundClip>)> = None;
+        for animator in &mut self.animators {
+            let places = animator.settings.clips.iter().enumerate();
+            let places: Vec<usize> = places
+                .filter(|(_, own)| *own == path)
+                .map(|(place, _)| place)
+                .collect();
+            if places.is_empty() {
+                continue;
+            }
+            let same = last.as_ref().filter(|(rig, avatar, _)| {
+                *rig == animator.rig && *avatar == animator.settings.avatar
+            });
+            let bound = match same {
+                Some((.., bound)) => bound.clone(),
+                None => {
+                    let avatar = animator.avatar.as_deref();
+                    let bound = BoundClip::bind_avatar(clip.clone(), &animator.rig, avatar);
+                    let bound = Arc::new(bound);
+                    let avatar = animator.settings.avatar.clone();
+                    last = Some((animator.rig.clone(), avatar, bound.clone()));
+                    bound
+                }
+            };
+            for place in places {
+                animator.clips[place] = bound.clone();
+            }
+            animator.evaluate();
+        }
     }
 
     /// Give the Animator of `node` one more clip.

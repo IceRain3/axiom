@@ -2870,6 +2870,19 @@ impl Game {
         }
     }
 
+    /// Another state of an animation clip: Animators that play it go on
+    /// from where they are.
+    pub fn replace_clip(
+        &mut self,
+        path: &str,
+        clip: &std::sync::Arc<axiom_animation::model::ModelClip>,
+    ) {
+        self.stage.animators.replace_clip(path, clip);
+        if let Some(behaviors) = &self.behaviors {
+            behaviors.replace_clip(path, clip);
+        }
+    }
+
     /// Move an authored object while the game runs, like editing its
     /// Transform in Unity's Play mode: `local` is its new transform relative
     /// to its parent (the scene's local transform). A script's pose and a

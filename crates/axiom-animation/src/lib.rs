@@ -4,6 +4,7 @@
 pub mod avatar;
 mod blend;
 mod commands;
+pub mod edit;
 #[cfg(feature = "gltf-skin")]
 pub mod gltf_skin;
 pub mod humanoid;

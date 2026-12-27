@@ -357,6 +357,15 @@ impl GameRuntime {
             .place_node(node, local)
     }
 
+    /// Another state of an animation clip, without a restart.
+    pub fn replace_clip(
+        &mut self,
+        path: &str,
+        clip: &std::sync::Arc<axiom_animation::model::ModelClip>,
+    ) {
+        self.change(|game| game.replace_clip(path, clip));
+    }
+
     fn change(&mut self, change: impl FnOnce(&mut Game)) {
         if let Some(game) = self.app.engine_mut().services_mut().get_mut::<Game>() {
             change(game);

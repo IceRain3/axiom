@@ -26,6 +26,7 @@ members = [
     "build_settings",
     "agent_chat",
     "animator_basic",
+    "animation_window",
     "halo_basic",
     "lens_flare_basic",
     "line_renderer",

@@ -1,8 +1,11 @@
 //! Authoring host contracts. Project data is independent of its UI provider.
+mod animation;
+
 use crate::object_catalog::{AddRequest, DeleteRequest, ObjectType};
 use crate::plugins::{OptionalProvider, PluginSettings};
 use crate::system_builder::BuilderDriver;
 use crate::system_scene::SceneDriver;
+pub use animation::{AnimationView, KeyAction, KeyPlace};
 use axiom_core::{
     Application, Composition, Error, Plugin, PluginContext, Provider, Requirement, Result, RoleInfo,
 };
@@ -123,6 +126,16 @@ pub struct ProjectSession {
     animator_reports: std::sync::Mutex<AnimatorReports>,
     /// The Animator previewed in the Scene view in Edit mode: (object, clip).
     animator_preview: Option<(u32, usize)>,
+    /// The clip open in the Animation window.
+    animation: Option<animation::ClipEditor>,
+    /// Clips as they are after edits, by path, and as their files have them.
+    clip_edits:
+        std::collections::BTreeMap<String, std::sync::Arc<axiom_animation::model::ModelClip>>,
+    clip_saved:
+        std::collections::BTreeMap<String, std::sync::Arc<axiom_animation::model::ModelClip>>,
+    animation_asked: bool,
+    clip_version: u64,
+    pose_version: u64,
     /// ProjectSettings.json as read: (modified, size, settings or error).
     settings_cache: std::sync::Mutex<Option<CachedSettings>>,
     /// Whether an asset manifest names a skin, by path.
@@ -283,14 +296,32 @@ pub fn locate(text: &str) -> (Option<String>, Option<u32>) {
 const MAX_UNDO: usize = 128;
 
 /// Undo and redo stacks of whole project states (projects are small).
+/// What a step back brings back.
+enum Step {
+    Project(Box<Project>),
+    /// Animation clips as they were, by path.
+    Clips(Vec<(String, std::sync::Arc<axiom_animation::model::ModelClip>)>),
+}
+
 #[derive(Default)]
 struct History {
-    undo: Vec<Project>,
-    redo: Vec<Project>,
+    undo: Vec<Step>,
+    redo: Vec<Step>,
     /// Inside an edit group (e.g. a gizmo drag) only the first change is
     /// recorded, so the whole drag is one undo step.
     grouping: bool,
     grouped: bool,
+}
+
+impl History {
+    /// Another step to undo, the first of its group.
+    fn record(&mut self, step: Step) {
+        self.grouped = self.grouping;
+        self.undo.push(step);
+        if self.undo.len() > MAX_UNDO {
+            self.undo.remove(0);
+        }
+    }
 }
 
 /// A validated deletion bound to the exact source document revision.
@@ -372,6 +403,12 @@ impl ProjectSession {
             clip_cache: Default::default(),
             animator_reports: Default::default(),
             animator_preview: None,
+            animation: None,
+            clip_edits: Default::default(),
+            clip_saved: Default::default(),
+            animation_asked: false,
+            clip_version: 0,
+            pose_version: 0,
             settings_cache: Default::default(),
             skin_cache: Default::default(),
             nav_floors: Default::default(),
@@ -1517,6 +1554,9 @@ impl ProjectSession {
                 return Err(Error("the Animator has no such clip".into()));
             }
         }
+        if preview.is_some() && self.animation.is_some() {
+            self.open_animation(None)?;
+        }
         self.animator_preview = preview;
         Ok(())
     }
@@ -1528,6 +1568,9 @@ impl ProjectSession {
         &self,
         path: &str,
     ) -> std::result::Result<std::sync::Arc<axiom_animation::model::ModelClip>, String> {
+        if let Some(clip) = self.clip_edits.get(path) {
+            return Ok(clip.clone());
+        }
         let file = axiom_assets::resolve_file(&self.root, std::path::Path::new(path))
             .map_err(|error| error.0)?;
         let metadata = std::fs::metadata(&file).map_err(|error| error.to_string())?;
@@ -1828,8 +1871,9 @@ impl ProjectSession {
     }
 
     /// Whether the project changed since it was last opened or saved.
+    /// Changed animation clips count too.
     pub fn is_dirty(&self) -> bool {
-        self.revision != self.saved_revision
+        self.revision != self.saved_revision || !self.unsaved_clips().is_empty()
     }
 
     /// Changes only on edits other than object transforms, names and
@@ -1848,12 +1892,9 @@ impl ProjectSession {
             .ok_or_else(|| Error("project revision exhausted".into()))?;
         let previous = std::mem::replace(&mut self.project, candidate);
         let history = &mut self.history;
-        if !(history.grouping && history.grouped) {
-            history.grouped = history.grouping;
-            history.undo.push(previous);
-            if history.undo.len() > MAX_UNDO {
-                history.undo.remove(0);
-            }
+        let within = history.grouping && history.grouped;
+        if !(within && matches!(history.undo.last(), Some(Step::Project(_)))) {
+            history.record(Step::Project(Box::new(previous)));
         }
         history.redo.clear();
         self.revision = revision;
@@ -1952,11 +1993,22 @@ impl ProjectSession {
         let Some(previous) = self.history.undo.pop() else {
             return Ok(false);
         };
-        let current = std::mem::replace(&mut self.project, previous.clone());
+        let current = self.step_to(previous)?;
         self.history.redo.push(current);
-        self.restore(previous)?;
-        self.write_material_files();
         Ok(true)
+    }
+
+    /// Go to another state; returns the one there was.
+    fn step_to(&mut self, step: Step) -> Result<Step> {
+        match step {
+            Step::Project(project) => {
+                let current = std::mem::replace(&mut self.project, (*project).clone());
+                self.restore(*project)?;
+                self.write_material_files();
+                Ok(Step::Project(Box::new(current)))
+            }
+            Step::Clips(clips) => Ok(Step::Clips(self.swap_clips(clips))),
+        }
     }
 
     /// Redo the last undone change; false when there is nothing to redo.
@@ -1965,10 +2017,8 @@ impl ProjectSession {
         let Some(next) = self.history.redo.pop() else {
             return Ok(false);
         };
-        let current = std::mem::replace(&mut self.project, next.clone());
+        let current = self.step_to(next)?;
         self.history.undo.push(current);
-        self.restore(next)?;
-        self.write_material_files();
         Ok(true)
     }
 
@@ -2250,6 +2300,9 @@ impl ProjectSession {
             .iter()
             .find(|node| node.id == id)
             .ok_or_else(|| Error("unknown node".into()))?;
+        if node.name == name && self.records(id)? {
+            return self.pose_node(id, transform);
+        }
         if node.name == name && node.transform == transform {
             return Ok(());
         }
@@ -2296,13 +2349,21 @@ impl ProjectSession {
         let mut candidate = self.project.clone();
         let mut changed = false;
         let places = self.places();
+        let mut recorded = Vec::new();
         for (id, transform) in items {
+            if self.records(id)? {
+                recorded.push((id, transform));
+                continue;
+            }
             let place = places
                 .get(&id)
                 .ok_or_else(|| Error(format!("no object {id}")))?;
             let node = &mut candidate.scene.nodes[*place];
             changed |= node.transform != transform;
             node.transform = transform;
+        }
+        if !recorded.is_empty() {
+            self.pose_nodes(recorded)?;
         }
         if !changed {
             return Ok(());
@@ -3039,6 +3100,12 @@ impl ProjectSession {
             clip_cache: Default::default(),
             animator_reports: Default::default(),
             animator_preview: None,
+            animation: None,
+            clip_edits: Default::default(),
+            clip_saved: Default::default(),
+            animation_asked: false,
+            clip_version: 0,
+            pose_version: 0,
             settings_cache: Default::default(),
             skin_cache: Default::default(),
             nav_floors: Default::default(),
@@ -3098,6 +3165,7 @@ impl ProjectSession {
             .clone()
             .ok_or_else(|| Error("the scene has no file yet; use Save As".into()))?;
         self.refuse_other_scene()?;
+        self.save_clips()?;
         let assets = self.project.validate_assets(&self.root)?;
         self.project.save(&path, &assets)?;
         self.saved_revision = self.revision;
@@ -3109,6 +3177,7 @@ impl ProjectSession {
     /// Save to `path`, replacing it if it exists (the file dialog asked).
     pub fn save_as(&mut self, path: &Path) -> Result<()> {
         self.refuse_other_scene()?;
+        self.save_clips()?;
         let parent = path
             .parent()
             .filter(|parent| !parent.as_os_str().is_empty())

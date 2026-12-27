@@ -141,6 +141,16 @@ Input: `id` (integer).
 
 Input: `id` (integer).
 
+### animation_keys
+
+*change* — Keys of the open clip: action add (a key of what the clip has there), move, copy or delete; keys [ [object id, time], …], the id of the Animator meaning everything the clip moves; by: seconds, for move and copy. Moved and copied keys take the place of those that are there. Undoable.
+
+Input: `action` ("add" / "move" / "copy" / "delete"), `by` (number, optional), `keys` (array).
+
+### animation_window
+
+*read* — What the Animation window shows: {open, in_game, selected, selected_name, near: the Animator of the selection {id, name, clips} or null}; with an open clip also {id (the Animator's object), name, clips [{path, name, error, changed}], clip, clip_name, time, duration, rate, playing, recording, whole, ik, all_bones, also, changed (not saved), imported (an import of the model makes the file anew), foreign (of another skeleton: save a copy to edit it), moved (objects it moves), times (of all keys), rows [{id, name, times}] (of the selected bones, or all), ends [{id, name, held {id, name} or null}] (hands and feet)}.
+
 ### animator
 
 *read* — Animator section context: {id, settings: {clips: [.aanim paths], clip (start index), play_on_start, looping, speed, layers: [{name, bones: [names or paths], weight 0..1, additive, looping, clip (start index or null)}]} or null, clips: [{path, name, duration, channels, retargeted (made for another humanoid skeleton and retargeted), mapped (bones it drives then), missing (channels without a bone), dropped (what a retargeted clip loses and why, or null)} or {path, error}], available: [.aanim files], avatars: [.aavatar files], preview: clip index or null, playing, selection}.
@@ -615,6 +625,12 @@ Input: `id` (integer).
 
 Input: `id` (integer).
 
+### new_animation
+
+*change* — Make a clip without keys for the Animator on object id (one is added when there is none), open it and turn recording on. path: an .aanim file that is not there yet (default: a free name in Animations); duration: seconds, 1 by default. Returns the path.
+
+Input: `duration` (number, optional), `id` (integer), `path` (string / null, optional).
+
 ### new_material
 
 *change* — Create a material with default settings and assign it to the object.
@@ -654,6 +670,12 @@ Input: `id` (integer).
 *read* — Navigation section context: {id, kind, settings (or null without the component), selection, objects [{id, name}], baked {walkable (floor cells), cell (metres)} or null, playing}; agents add on_navmesh, links start_connected and end_connected (null without floors or ends).
 
 Input: `id` (integer).
+
+### open_animation
+
+*change* — Open a clip of the Animator on object id in the Animation window (clip: its .aanim path; none: the one of the start); id null closes it. The Scene view shows the clip at the time of the window.
+
+Input: `clip` (string / null, optional), `id` (integer / null).
 
 ### open_build_folder
 
@@ -707,6 +729,12 @@ Input: `clip` (object), `parent` (integer / null, optional).
 
 Input: `id` (integer).
 
+### pin_bone
+
+*change* — Hold a hand or a foot (id: one of the ends of animation_window) at an object as they are now, whatever is changed in the clip after that, or let it go (target null). With apply true all of the open clip is made so that what is held stays at its object (undoable).
+
+Input: `apply` (boolean, optional), `id` (integer / null, optional), `target` (integer / null, optional).
+
 ### play
 
 *change* — Start the game in the Game tab (the ▶ button); a game that runs goes on. A scene the editor was started with or request_open asked for is opened first. Returns {playing} or the error that kept it from starting. Errors of scripts appear in console. Control channel only.
@@ -728,6 +756,12 @@ Input: `id` (integer).
 *read* — Player Input / Player Input Manager section context: {id, kind, settings (or null without the component), selection, actions (input action names), gamepad_bindings (an action binds a gamepad control), players [{id, name}] (Player Input objects in player order), manager {id, name} or null, playing}.
 
 Input: `id` (integer).
+
+### pose_bone
+
+*change* — Give a bone or object under the Animator of the open clip a local transform {translation, rotation (radians), scale} at the time shown: a key, or with whole on a change of the whole clip. Undoable.
+
+Input: `id` (integer), `transform` (object).
 
 ### position_as_uv1
 
@@ -971,6 +1005,10 @@ Input: `discard_changes` (boolean, optional), `path` (string).
 
 Input: `path` (string).
 
+### revert_animation
+
+*change* — Give up what was changed in the open clip since it was saved. Undoable.
+
 ### revert_prefab
 
 *change* — Replace the prefab instance containing the object with the file's content (keeps its name, parent and position).
@@ -986,6 +1024,12 @@ Input: `id` (integer).
 ### save
 
 *change* — Save the open scene over its file (Ctrl+S). Fails for a scene that was never saved; the person uses Save As then.
+
+### save_animation
+
+*change* — Save the changed clips (saving the scene does it too): without copy those of paths, or all; the running game has changes at once. With copy the open clip goes to another file: path (default: a free name beside the model), replace true: it takes the place of the old one in the Animator under the same name (default), false: it comes beside it, named like the file. A clip of another skeleton becomes one of this. Returns the paths written.
+
+Input: `copy` (boolean, optional), `path` (string / null, optional), `paths` (array, optional), `replace` (boolean, optional).
 
 ### scale_constraint
 
@@ -1058,6 +1102,18 @@ Input: `active` (boolean), `id` (integer).
 *change* — Add or replace (settings {clips: [.aanim paths], clip (default index), play_on_start, looping, speed, wrap default|once|loop|ping_pong|clamp_forever}) or remove (null) an object's legacy Animation. An object has an Animator or an Animation, not both. Undoable.
 
 Input: `id` (integer), `settings` (object / null).
+
+### set_animation_length
+
+*change* — Make the open clip end at duration seconds; keys after that go. Undoable.
+
+Input: `duration` (number).
+
+### set_animation_view
+
+*change* — Change what the Animation window shows and does; omitted fields stay: time (seconds), playing, recording (moving bones and objects under the Animator, by set_transform or in the Scene view, changes the clip), whole (a change is added to all of the clip instead of making a key), also (paths of other clips of the Animator that get changes of a whole clip too), ik (moving a hand or a foot bends the arm or the leg), rate (frames a second of the time line), all_bones.
+
+Input: `all_bones` (boolean, optional), `also` (array, optional), `ik` (boolean, optional), `playing` (boolean, optional), `rate` (number, optional), `recording` (boolean, optional), `time` (number, optional), `whole` (boolean, optional).
 
 ### set_animator
 

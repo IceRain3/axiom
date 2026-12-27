@@ -1998,6 +1998,13 @@ impl Desktop<'_> {
                 (false, false) => self.panels.workspace.close(tab),
             }
         }
+        let session = self.app.engine_mut().services_mut();
+        let session = session.get_mut::<ProjectSession>();
+        if session.is_some_and(ProjectSession::take_animation_request) {
+            if let Some(id) = crate::wasm_panels::animation_tab() {
+                self.panels.workspace.focus(EditorTab::Panel(id));
+            }
+        }
         for id in crate::wasm_panels::take_window_requests() {
             self.panels.workspace.open_window(EditorTab::Panel(id));
         }

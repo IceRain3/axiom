@@ -41,6 +41,8 @@ fn update(ctx) {
 
 An Animator has up to 32 layers. Layers made by a script are gone when the game restarts.
 
+To correct a pose or a grip in a clip itself, use the [[Animation window|Animation-Window]].
+
 ## Another model on the same skeleton
 
 `model` puts clothes, armour or another character with the same bones on an object. The new model finds the bones by their names and moves instead of the old one; the clip goes on:

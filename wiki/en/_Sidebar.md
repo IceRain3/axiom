@@ -22,6 +22,7 @@
 - [[Physics in Scripts|Physics-in-Scripts]]
 - [[Animation in Scripts|Animation-in-Scripts]]
 - [[Avatar|Avatar]]
+- [[Animation Window|Animation-Window]]
 - [[UI from Scripts|UI-from-Scripts]]
 - [[Networking]]
 - [[Recipes]]

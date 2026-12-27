@@ -25,6 +25,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "animation_window"
+version = "0.1.0"
+dependencies = [
+ "axiom-plugin-sdk",
+]
+
+[[package]]
 name = "animator_basic"
 version = "0.1.0"
 dependencies = [

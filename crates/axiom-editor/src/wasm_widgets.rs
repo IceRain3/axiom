@@ -2236,6 +2236,306 @@ pub(crate) fn image(ui: &mut egui::Ui, path: &str, size: f32) {
     }
 }
 
+/// Steps of a ruler, in seconds.
+const RULER: [f32; 12] = [
+    0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1.0, 2.0, 5.0, 10.0, 30.0, 60.0,
+];
+const TIMELINE_ROW: f32 = 18.0;
+const TIMELINE_NAMES: f32 = 170.0;
+
+/// What a drag on a time line does.
+#[derive(Clone, Copy, PartialEq)]
+enum TimelineDrag {
+    Seek,
+    /// Keys, from the time where they were taken.
+    Keys(f32),
+    /// A frame around keys, from a time and a height.
+    Frame(f32, f32),
+}
+
+/// How much of a time line is seen.
+#[derive(Clone, Copy)]
+struct TimelineView {
+    /// 1: all of it.
+    zoom: f32,
+    start: f32,
+    scroll: f32,
+}
+
+/// `Ui::Timeline`: a ruler, a line for the time and rows of keys.
+pub(crate) fn timeline(
+    ui: &mut egui::Ui,
+    timeline: &axiom_plugin_sdk::ui::Timeline,
+    key: &PanelKey,
+    events: &mut Vec<Event>,
+) {
+    use axiom_plugin_sdk::ui::TimelineAction;
+    let id = ui.id().with(("timeline", &timeline.id));
+    let width = ui.available_width().max(260.0);
+    let height = timeline.height.clamp(60.0, 2000.0);
+    let (rect, response) =
+        ui.allocate_exact_size(Vec2::new(width, height), Sense::click_and_drag());
+    let mut view = ui
+        .data(|data| data.get_temp::<TimelineView>(id))
+        .unwrap_or(TimelineView {
+            zoom: 1.0,
+            start: 0.0,
+            scroll: 0.0,
+        });
+    let duration = timeline.duration.max(timeline.time).max(0.05);
+    let left = rect.left() + TIMELINE_NAMES;
+    let across = (rect.right() - left - 12.0).max(40.0);
+    let top = rect.top() + 22.0;
+    let below = (timeline.rows.len() as f32 * TIMELINE_ROW - (rect.bottom() - top)).max(0.0);
+    let pointer = response.hover_pos().or(response.interact_pointer_pos());
+    if let Some(at) = response.hover_pos() {
+        let (wheel, zooms) = ui.input(|input| {
+            (
+                input.smooth_scroll_delta.y,
+                input.modifiers.ctrl || input.modifiers.command,
+            )
+        });
+        let zoomed = ui.input(|input| input.zoom_delta());
+        if zoomed != 1.0 || wheel != 0.0 && zooms {
+            let under = view.start + (at.x - left) / across * duration / view.zoom;
+            let by = if zoomed != 1.0 {
+                zoomed
+            } else {
+                (wheel * 0.005).exp()
+            };
+            view.zoom = (view.zoom * by).clamp(1.0, 200.0);
+            view.start = under - (at.x - left) / across * duration / view.zoom;
+        } else if wheel != 0.0 {
+            view.scroll -= wheel;
+        }
+    }
+    let span = duration / view.zoom;
+    view.start = view.start.clamp(0.0, (duration - span).max(0.0));
+    view.scroll = view.scroll.clamp(0.0, below);
+    ui.data_mut(|data| data.insert_temp(id, view));
+    let x = |time: f32| left + 6.0 + (time - view.start) / span * (across - 6.0);
+    let rate = if timeline.rate.is_finite() {
+        timeline.rate.clamp(1.0, 240.0)
+    } else {
+        30.0
+    };
+    let time_at = |x: f32| {
+        let time = view.start + (x - left - 6.0) / (across - 6.0) * span;
+        ((time * rate).round() / rate).max(0.0)
+    };
+    let row_at = |index: usize| top + index as f32 * TIMELINE_ROW - view.scroll;
+    let picked = |row: &str, time: f32| {
+        let mut keys = timeline.selected.iter();
+        keys.any(|(own, key)| own == row && (key - time).abs() < 5e-4)
+    };
+    // The key under the pointer.
+    let found = |at: Pos2| {
+        let index = ((at.y - top + view.scroll) / TIMELINE_ROW).floor();
+        if at.y < top || at.x < left || index < 0.0 {
+            return None;
+        }
+        let row = timeline.rows.get(index as usize)?;
+        let near = row.times.iter().map(|time| (time, (x(*time) - at.x).abs()));
+        let (time, _) = near
+            .filter(|(_, far)| *far <= 6.0)
+            .min_by(|a, b| a.1.total_cmp(&b.1))?;
+        Some((row.id.clone(), *time))
+    };
+    let send = |events: &mut Vec<Event>, action: TimelineAction| {
+        let (action, value) = action.to_event(&timeline.id);
+        crate::wasm_panels::push(events, key, &action, value);
+    };
+    let more = ui.input(|input| input.modifiers.ctrl || input.modifiers.command);
+    let memory = id.with("drag");
+    let mut drag = ui.data(|data| data.get_temp::<TimelineDrag>(memory));
+    if response.is_pointer_button_down_on() || response.clicked() {
+        response.request_focus();
+    }
+    if response.drag_started_by(egui::PointerButton::Primary) {
+        let press = ui.input(|input| input.pointer.press_origin());
+        drag = press.filter(|at| at.x >= left).map(|at| match found(at) {
+            _ if at.y < top => TimelineDrag::Seek,
+            Some((row, time)) => {
+                if !picked(&row, time) {
+                    send(events, TimelineAction::Select(vec![(row, time)]));
+                }
+                TimelineDrag::Keys(time)
+            }
+            None => TimelineDrag::Frame(at.x, at.y),
+        });
+    }
+    if let (Some(at), true) = (pointer, response.clicked()) {
+        if at.y < top && at.x >= left {
+            send(events, TimelineAction::Seek(time_at(at.x)));
+        } else if at.x >= left {
+            let mut keys = if more {
+                timeline.selected.clone()
+            } else {
+                Vec::new()
+            };
+            if let Some((row, time)) = found(at) {
+                if more && picked(&row, time) {
+                    keys.retain(|(own, key)| *own != row || (key - time).abs() >= 5e-4);
+                } else {
+                    keys.push((row, time));
+                }
+            }
+            send(events, TimelineAction::Select(keys));
+        }
+    }
+    let at = ui.input(|input| input.pointer.latest_pos());
+    let mut shift = 0.0;
+    let mut frame = None;
+    if let (Some(kind), Some(at)) = (drag, at) {
+        let ended = !ui.input(|input| input.pointer.primary_down());
+        match kind {
+            TimelineDrag::Seek => {
+                let time = time_at(at.x.max(left));
+                if (time - timeline.time).abs() > 1e-4 {
+                    send(events, TimelineAction::Seek(time));
+                }
+            }
+            TimelineDrag::Keys(from) => {
+                shift = time_at(at.x) - from;
+                // From frame to frame, also for keys between them.
+                shift = (shift * rate).round() / rate;
+                if ended && shift != 0.0 {
+                    send(events, TimelineAction::Move(shift));
+                }
+            }
+            TimelineDrag::Frame(fx, fy) => {
+                let around = egui::Rect::from_two_pos(Pos2::new(fx, fy), at);
+                frame = Some(around);
+                if ended {
+                    let mut keys = if more {
+                        timeline.selected.clone()
+                    } else {
+                        Vec::new()
+                    };
+                    for (index, row) in timeline.rows.iter().enumerate() {
+                        let middle = row_at(index) + TIMELINE_ROW / 2.0;
+                        for time in &row.times {
+                            let inside = around.contains(Pos2::new(x(*time), middle));
+                            if inside && !keys.contains(&(row.id.clone(), *time)) {
+                                keys.push((row.id.clone(), *time));
+                            }
+                        }
+                    }
+                    send(events, TimelineAction::Select(keys));
+                }
+            }
+        }
+        if ended {
+            drag = None;
+        }
+        ui.ctx().request_repaint();
+    }
+    ui.data_mut(|data| match drag {
+        Some(drag) => data.insert_temp(memory, drag),
+        None => data.remove::<TimelineDrag>(memory),
+    });
+    if response.has_focus() && !timeline.selected.is_empty() {
+        let delete =
+            ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Delete));
+        if delete {
+            send(events, TimelineAction::Delete);
+        }
+    }
+    if !ui.is_rect_visible(rect) {
+        return;
+    }
+    let visuals = ui.visuals().clone();
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(rect, 3.0, visuals.extreme_bg_color);
+    let inside = ui.painter_at(egui::Rect::from_min_max(
+        Pos2::new(left, rect.top()),
+        rect.max,
+    ));
+    // The end of the clip.
+    let end = x(timeline.duration);
+    if end < rect.right() {
+        let after = egui::Rect::from_min_max(Pos2::new(end, rect.top()), rect.max);
+        inside.rect_filled(after, 0.0, Color32::from_black_alpha(70));
+    }
+    let weak = visuals.weak_text_color();
+    let step = RULER.into_iter().find(|step| step / span * across >= 55.0);
+    let step = step.unwrap_or(duration);
+    let first = (view.start / step).floor() as i32;
+    for tick in first..first + 200 {
+        let time = tick as f32 * step;
+        if time > view.start + span {
+            break;
+        }
+        let at = x(time);
+        let line = Stroke::new(1.0_f32, visuals.widgets.noninteractive.bg_stroke.color);
+        inside.line_segment(
+            [
+                Pos2::new(at, rect.top() + 14.0),
+                Pos2::new(at, rect.bottom()),
+            ],
+            line,
+        );
+        inside.text(
+            Pos2::new(at + 2.0, rect.top() + 1.0),
+            egui::Align2::LEFT_TOP,
+            format!("{time:.*}", if step < 0.1 { 2 } else { 1 }),
+            egui::FontId::proportional(10.0),
+            weak,
+        );
+    }
+    let list = egui::Rect::from_min_max(Pos2::new(rect.left(), top), rect.max);
+    let names = ui.painter_at(egui::Rect::from_min_max(
+        list.min,
+        Pos2::new(left, list.bottom()),
+    ));
+    let keys = ui.painter_at(egui::Rect::from_min_max(Pos2::new(left, top), list.max));
+    for (index, row) in timeline.rows.iter().enumerate() {
+        let y = row_at(index);
+        if y + TIMELINE_ROW < top || y > rect.bottom() {
+            continue;
+        }
+        let middle = y + TIMELINE_ROW / 2.0;
+        names.text(
+            Pos2::new(rect.left() + 6.0, middle),
+            egui::Align2::LEFT_CENTER,
+            &row.label,
+            egui::FontId::proportional(12.0),
+            visuals.text_color(),
+        );
+        for time in &row.times {
+            let on = picked(&row.id, *time);
+            let at = Pos2::new(x(*time + if on { shift } else { 0.0 }), middle);
+            if at.x < left - 6.0 || at.x > rect.right() + 6.0 {
+                continue;
+            }
+            let color = if on {
+                Color32::from_rgb(255, 200, 70)
+            } else {
+                Color32::from_gray(170)
+            };
+            let size = 4.5;
+            let points = [(0.0, -size), (size, 0.0), (0.0, size), (-size, 0.0)];
+            let points = points.map(|(x, y)| at + Vec2::new(x, y));
+            keys.add(egui::Shape::convex_polygon(
+                points.into(),
+                color,
+                Stroke::NONE,
+            ));
+        }
+    }
+    if let Some(frame) = frame {
+        let line = Stroke::new(1.0_f32, visuals.selection.stroke.color);
+        let fill = visuals.selection.bg_fill.gamma_multiply(0.25);
+        inside.rect(frame, 0.0, fill, line, egui::StrokeKind::Inside);
+    }
+    let now = x(timeline.time);
+    let line = Stroke::new(1.5_f32, Color32::from_rgb(235, 90, 80));
+    inside.line_segment(
+        [Pos2::new(now, rect.top()), Pos2::new(now, rect.bottom())],
+        line,
+    );
+}
+
 /// `Ui::Plot`: a line chart filling the width, with an optional dashed
 /// reference line and the latest value at the top right.
 pub(crate) fn plot(
@@ -4833,5 +5133,116 @@ mod tests {
         assert!(decode(&root, "../README.md").is_none());
         assert!(decode(&root, "demo.json").is_none());
         assert!(stamp(&root, "../Cargo.toml").is_none());
+    }
+
+    /// Keys of a time line are picked, dragged from frame to frame, framed
+    /// and deleted, and the ruler sets the time.
+    #[test]
+    fn a_time_line_is_worked_with_the_mouse() {
+        use axiom_plugin_sdk::ui::{timeline_action, Timeline, TimelineAction, TimelineRow};
+        let row = |id: &str, times: &[f32]| TimelineRow {
+            id: id.into(),
+            label: id.into(),
+            times: times.into(),
+        };
+        let mut line = Timeline {
+            id: "keys".into(),
+            rows: vec![row("1", &[0.0, 1.0, 2.0]), row("2", &[1.0])],
+            duration: 2.0,
+            rate: 10.0,
+            height: 100.0,
+            ..Default::default()
+        };
+        let key = PanelKey {
+            namespace: "animation_window".into(),
+            id: "animation".into(),
+        };
+        let context = egui::Context::default();
+        let mut time = 0.0;
+        let mut frame = |line: &Timeline, input: Vec<egui::Event>| {
+            time += 0.1;
+            let mut events = Vec::new();
+            let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(600.0, 200.0));
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                time: Some(time),
+                events: input,
+                ..Default::default()
+            };
+            let _ = context.run(input, |ctx| {
+                let bare = egui::CentralPanel::default().frame(egui::Frame::NONE);
+                bare.show(ctx, |ui| super::timeline(ui, line, &key, &mut events));
+            });
+            let events = events.into_iter();
+            events
+                .map(|(_, action, value)| timeline_action(&action, &value).unwrap().1)
+                .collect::<Vec<_>>()
+        };
+        // Names take 170; from there 6 to the left and 12 to the right.
+        let across = 600.0 - 170.0 - 12.0;
+        let x = |time: f32| 176.0 + time / 2.0 * (across - 6.0);
+        let press = |pos: Pos2, pressed: bool| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        let mut drag = |line: &Timeline, from: Pos2, to: Pos2| {
+            let mut all = frame(line, vec![egui::Event::PointerMoved(from)]);
+            all.extend(frame(line, vec![press(from, true)]));
+            for step in 1..=4 {
+                let at = from + (to - from) * (step as f32 / 4.0);
+                all.extend(frame(line, vec![egui::Event::PointerMoved(at)]));
+            }
+            all.extend(frame(line, vec![press(to, false)]));
+            all.extend(frame(line, Vec::new()));
+            all
+        };
+        let near = |action: Option<&TimelineAction>, wanted: f32| match action {
+            Some(TimelineAction::Seek(time) | TimelineAction::Move(time)) => {
+                assert!((time - wanted).abs() < 1e-4, "{time} is not {wanted}");
+            }
+            other => panic!("{other:?}"),
+        };
+        let [first, second] = [22.0 + 9.0, 22.0 + 18.0 + 9.0];
+        // The ruler, on whole frames.
+        let sought = drag(&line, Pos2::new(x(0.2), 8.0), Pos2::new(x(1.52), 8.0));
+        near(sought.last(), 1.5);
+        assert!(sought
+            .iter()
+            .all(|action| matches!(action, TimelineAction::Seek(_))));
+        // A click picks a key; one on nothing picks none.
+        let at = Pos2::new(x(1.0), second);
+        let picked = vec![("2".to_owned(), 1.0)];
+        assert_eq!(
+            drag(&line, at, at),
+            [TimelineAction::Select(picked.clone())]
+        );
+        let off = Pos2::new(x(1.5), second);
+        assert_eq!(drag(&line, off, off), [TimelineAction::Select(Vec::new())]);
+        // A drag takes the key along; picked ones go together.
+        let moved = drag(&line, at, Pos2::new(x(1.42), second));
+        assert_eq!(moved[0], TimelineAction::Select(picked.clone()));
+        near(moved.get(1), 0.4);
+        line.selected = picked;
+        let moved = drag(&line, at, Pos2::new(x(0.7), first));
+        assert_eq!(moved.len(), 1);
+        near(moved.first(), -0.3);
+        // A frame around the first row from 0.5 on.
+        let framed = drag(
+            &line,
+            Pos2::new(x(0.5), 24.0),
+            Pos2::new(x(2.0) + 8.0, 38.0),
+        );
+        let wanted = [1.0, 2.0].map(|time| ("1".to_owned(), time));
+        assert_eq!(framed, [TimelineAction::Select(wanted.into())]);
+        let delete = egui::Event::Key {
+            key: egui::Key::Delete,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default(),
+        };
+        assert_eq!(frame(&line, vec![delete]), [TimelineAction::Delete]);
     }
 }

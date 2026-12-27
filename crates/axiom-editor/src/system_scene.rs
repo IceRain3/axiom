@@ -410,6 +410,8 @@ impl Coming {
 
 struct Preview {
     runtime: GameRuntime,
+    /// The changes of clips it has.
+    clips: u64,
     last: Instant,
     camera: Camera3d,
     /// The main camera node and its field of view: the camera follows its
@@ -551,6 +553,8 @@ struct Viewport {
     /// Game tick the skins were last deformed at while playing.
     skin_stamp: Option<(u64, u64)>,
     edit_animation: Option<EditAnimation>,
+    /// The pose of the Animation window that is shown.
+    pose_version: u64,
     /// Problems that do not stop drawing (a skin whose bones are missing).
     notice: String,
     /// Uploaded per-material mesh variants by surface key.
@@ -702,6 +706,7 @@ impl Viewport {
             cloths: BTreeMap::new(),
             skin_stamp: None,
             edit_animation: None,
+            pose_version: 0,
             notice: String::new(),
             variants: BTreeMap::new(),
             node_surfaces: BTreeMap::new(),
@@ -1038,7 +1043,11 @@ impl Viewport {
         let animated = self
             .edit_animation
             .as_ref()
-            .map(|edit| animated_worlds(&scene, &edit.animators))
+            .map(|edit| animated_worlds(&scene, |id| edit.animators.local(id)))
+            .or_else(|| {
+                let pose = session.animation_pose()?;
+                Some(animated_worlds(&scene, |id| pose.get(&id).copied()))
+            })
             .unwrap_or_default();
         let inactive = project.inactive_objects();
         // Constraints move their objects (and children) in Edit mode too.
@@ -1266,6 +1275,7 @@ impl Viewport {
         self.library = std::sync::Arc::new(project.surfaces.clone());
         self.preview = Some(Preview {
             runtime,
+            clips: 0,
             placed,
             placed_revision: session.revision(),
             last: Instant::now(),
@@ -1566,6 +1576,13 @@ impl Viewport {
             } else {
                 0.0
             };
+        }
+        let (version, clips) = session.clip_changes();
+        if preview.clips != version {
+            preview.clips = version;
+            for (path, clip) in clips {
+                preview.runtime.replace_clip(path, clip);
+            }
         }
         // Transforms edited while playing move the running objects.
         if preview.placed_revision != session.revision() {
@@ -2911,6 +2928,56 @@ impl Viewport {
         response.ctx.request_repaint();
     }
 
+    /// The bones of the clip open in the Animation window; returns the one
+    /// under the pointer, to select it.
+    fn draw_bones(
+        &self,
+        ui: &egui::Ui,
+        response: &egui::Response,
+        painter: &egui::Painter,
+        view: &gizmo::View,
+        session: &ProjectSession,
+    ) -> Option<u32> {
+        let (bones, ends) = session.animation_bones()?;
+        let place = |id: u32| {
+            let world = self.worlds.get(&id)?;
+            view.screen(world.w_axis.truncate())
+        };
+        let selection = session.selection();
+        let pointer = ui.input(|input| input.pointer.hover_pos());
+        let pointer = pointer.filter(|_| response.hovered() || response.clicked());
+        let mut nearest: Option<(f32, u32)> = None;
+        let mut near = |id: u32, at: egui::Pos2, within: f32| {
+            let far = pointer.map_or(f32::MAX, |pointer| pointer.distance(at));
+            if far <= within && nearest.is_none_or(|(known, _)| far < known) {
+                nearest = Some((far, id));
+            }
+        };
+        let line = egui::Stroke::new(1.5_f32, egui::Color32::from_white_alpha(120));
+        for [parent, bone] in bones {
+            let (Some(from), Some(to)) = (place(parent), place(bone)) else {
+                continue;
+            };
+            painter.line_segment([from, to], line);
+            let on = selection.contains(&bone);
+            let color = if on {
+                egui::Color32::from_rgb(255, 200, 70)
+            } else {
+                egui::Color32::from_gray(220)
+            };
+            painter.circle_filled(to, if on { 4.0 } else { 2.5 }, color);
+            near(bone, to, 7.0);
+        }
+        for end in ends {
+            if let Some(at) = place(end) {
+                let line = egui::Stroke::new(2.0_f32, egui::Color32::from_rgb(90, 200, 255));
+                painter.circle_stroke(at, 9.0, line);
+                near(end, at, 10.0);
+            }
+        }
+        nearest.map(|(_, id)| id)
+    }
+
     /// Axis indicator in the top-right corner; clicking an axis end looks
     /// along it (Unity's scene gizmo).
     fn view_axes(&mut self, ui: &egui::Ui, rect: egui::Rect, painter: &egui::Painter) {
@@ -2993,7 +3060,7 @@ impl SceneView for Viewport {
         if self.edit_effects(session) {
             ui.ctx().request_repaint();
         }
-        if self.edit_animators(session) {
+        if self.show_animation(session) || self.edit_animators(session) {
             ui.ctx().request_repaint();
         }
         self.toolbar(ui);
@@ -3034,6 +3101,7 @@ impl SceneView for Viewport {
             fov_y: camera.fov_degrees.to_radians(),
         };
         let gizmo = self.gizmo(ui, &response, &view, session);
+        let bone = self.draw_bones(ui, &response, &painter, &view, session);
         let on_axes = response
             .interact_pointer_pos()
             .is_some_and(|point| point.distance(axes_origin(rect)) < 46.0);
@@ -3048,7 +3116,17 @@ impl SceneView for Viewport {
         if !playing {
             self.accept_drop(&response, rect, vp, session);
         }
-        if primary || secondary {
+        if let (true, Some(bone)) = (primary, bone) {
+            let more = ui.input(|input| input.modifiers.ctrl || input.modifiers.command);
+            let mode = if more {
+                crate::shell::SelectMode::Toggle
+            } else {
+                crate::shell::SelectMode::Replace
+            };
+            if let Err(error) = session.select_with(&[bone], mode) {
+                self.error = error.to_string();
+            }
+        } else if primary || secondary {
             let selected = response.interact_pointer_pos().and_then(|point| {
                 let uv = Vec2::new(
                     (point.x - rect.min.x) / rect.width(),
@@ -3621,6 +3699,19 @@ impl Viewport {
     /// Edit mode: keep the particle systems in step with the project and
     /// simulate the selected ones (and those under a selected object), like
     /// Unity; the others stay empty. Returns whether any is running.
+    /// Show the clip open in the Animation window. Returns whether it plays.
+    fn show_animation(&mut self, session: &mut ProjectSession) -> bool {
+        let playing = session.animation_tick();
+        if self.pose_version != session.pose_version() && self.preview.is_none() {
+            self.pose_version = session.pose_version();
+            self.edit_animation = None;
+            if let Err(error) = self.rebuild(session) {
+                self.error = error.to_string();
+            }
+        }
+        playing
+    }
+
     /// Play the Animator clip the inspector previews (Edit mode). Returns
     /// whether the view changes and needs another frame.
     fn edit_animators(&mut self, session: &ProjectSession) -> bool {
@@ -3854,7 +3945,7 @@ impl Viewport {
 /// World matrices of the nodes an Animator moves (and their children).
 fn animated_worlds(
     scene: &axiom_scene::Scene,
-    animators: &axiom_game::animators::SceneAnimators,
+    local: impl Fn(u32) -> Option<Mat4>,
 ) -> BTreeMap<u32, Mat4> {
     let mut moved: BTreeMap<u32, Mat4> = BTreeMap::new();
     let mut all: BTreeMap<u32, Mat4> = BTreeMap::new();
@@ -3864,7 +3955,7 @@ fn animated_worlds(
         let parent_moved = node
             .parent
             .is_some_and(|parent| moved.contains_key(&parent));
-        let world = match (animators.local(node.id), parent) {
+        let world = match (local(node.id), parent) {
             (Some(local), Some(parent)) => Some(parent * local),
             (None, Some(parent)) if parent_moved => {
                 Some(parent * node.transform.matrix().unwrap_or(Mat4::IDENTITY))

@@ -1,0 +1,19 @@
+{
+  "abi": 1,
+  "id": "animation_window",
+  "name": "Animation",
+  "version": "0.1.0",
+  "description": "Animation window (Окно → Анимация): the time line of a clip of an Animator, keys recorded by moving bones and objects in the Scene view, a change of a whole clip and of several at once, hands and feet that are pulled or held at an object, new clips and copies.",
+  "module": "plugin.wasm",
+  "capabilities": [
+    "observe:project_session.animation_window",
+    "call:project_session.open_animation",
+    "call:project_session.set_animation_view",
+    "call:project_session.animation_keys",
+    "call:project_session.set_animation_length",
+    "call:project_session.pin_bone",
+    "call:project_session.new_animation",
+    "call:project_session.save_animation",
+    "call:project_session.revert_animation"
+  ]
+}

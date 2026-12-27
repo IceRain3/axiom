@@ -1052,6 +1052,15 @@ pub(crate) fn plugin_panels() -> Vec<(u16, String)> {
         .collect()
 }
 
+/// The tab of the Animation window, while its plugin is there.
+pub(crate) fn animation_tab() -> Option<u16> {
+    let shared = tools();
+    let state = shared.borrow();
+    let mut panels = state.panels.iter();
+    let own = |key: &PanelKey| key.namespace == "animation_window" && key.id == "animation";
+    panels.find(|(_, (key, _))| own(key)).map(|(id, _)| *id)
+}
+
 /// Whether an extension panel lives in its own OS window.
 pub(crate) fn is_window_panel(id: u16) -> bool {
     tools().borrow().windows.contains(&id)
@@ -2977,7 +2986,7 @@ pub(crate) fn import_data(engine: &mut Engine, data: &BTreeMap<String, Value>) -
     (!failures.is_empty()).then(|| format!("Перезапуск плагинов: {}", failures.join("; ")))
 }
 
-fn push(events: &mut Vec<Event>, key: &PanelKey, action: &str, value: Value) {
+pub(crate) fn push(events: &mut Vec<Event>, key: &PanelKey, action: &str, value: Value) {
     events.push((key.clone(), action.to_owned(), value));
 }
 
@@ -3246,6 +3255,7 @@ fn render(ui: &mut egui::Ui, tree: &Ui, key: &PanelKey, events: &mut Vec<Event>,
             ..
         } => crate::wasm_widgets::menu(ui, text, items, *search, *wide, key, events),
         Ui::Image { path, size } => crate::wasm_widgets::image(ui, path, *size),
+        Ui::Timeline(timeline) => crate::wasm_widgets::timeline(ui, timeline, key, events),
         Ui::Plot {
             values,
             min,

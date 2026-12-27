@@ -10,6 +10,7 @@
     "call:project_session.animator",
     "call:project_session.set_animator",
     "call:project_session.remove_animator",
-    "call:project_session.preview_animator"
+    "call:project_session.preview_animator",
+    "call:project_session.open_animation"
   ]
 }

@@ -221,7 +221,7 @@ impl ModelClip {
 }
 
 /// The value of a channel at `time` (clamped to its keys).
-fn sample(channel: &Channel, time: f32) -> [f32; 4] {
+pub(crate) fn sample(channel: &Channel, time: f32) -> [f32; 4] {
     let times = &channel.times;
     let last = times.len() - 1;
     if time <= times[0] {
@@ -959,6 +959,14 @@ impl BoundClip {
         self.retarget.as_ref().map_or(0, |retarget| retarget.mapped)
     }
 
+    /// The path a node of the rig has in the clip, when it is moved by it as
+    /// it is.
+    pub fn path_of(&self, node: usize) -> Option<&str> {
+        let mut bindings = self.bindings.iter();
+        let (_, channel) = bindings.find(|(own, _)| *own == node)?;
+        Some(&self.clip.channels[*channel].path)
+    }
+
     pub fn clip(&self) -> &Arc<ModelClip> {
         &self.clip
     }
@@ -1189,36 +1197,10 @@ impl Pose {
             let ankle = self.matrices[leg.lower].transform_point3(leg.ankle);
             let moved = at(&self.source_matrices, leg.source_foot) - leg.rest[1];
             let goal = leg.rest[0] + moved * ratio;
-            let (thigh, shin) = (hip.distance(knee), knee.distance(ankle));
-            let Some(line) = (goal - hip).try_normalize() else {
+            let Some([first, second]) = crate::edit::bend([hip, knee, ankle], goal) else {
                 continue;
-            };
-            if thigh < 1e-6 || shin < 1e-6 || !goal.is_finite() {
-                continue;
-            }
-            // As far as the leg goes.
-            let most = (thigh + shin) * 0.9999;
-            let least = ((thigh - shin).abs() * 1.0001).min(most);
-            let reach = hip.distance(goal).clamp(least, most);
-            let goal = hip + line * reach;
-            // The knee stays on the side where it is.
-            let swing = match (ankle - hip).try_normalize() {
-                Some(now) => Quat::from_rotation_arc(now, line),
-                None => Quat::IDENTITY,
-            };
-            let side = swing * (knee - hip);
-            let side = (side - line * side.dot(line))
-                .try_normalize()
-                .unwrap_or_else(|| line.any_orthonormal_vector());
-            let along = (thigh * thigh + reach * reach - shin * shin) / (2.0 * reach);
-            let out = (thigh * thigh - along * along).max(0.0).sqrt();
-            let bent = hip + line * along + side * out;
-            let turn = |from: Vec3, to: Vec3| {
-                Quat::from_rotation_arc(from.normalize_or(line), to.normalize_or(line))
             };
             // Turn the thigh, the shin, and the foot back to where it looks.
-            let first = turn(knee - hip, bent - hip);
-            let second = turn(first * (ankle - knee), goal - bent) * first;
             let parent = |bone: usize| self.world[rig.nodes[bone].parent.unwrap_or(0)];
             let upper = parent(leg.upper).inverse() * first * self.world[leg.upper];
             let lower = (first * parent(leg.lower)).inverse() * second * self.world[leg.lower];

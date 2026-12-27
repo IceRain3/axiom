@@ -24,6 +24,13 @@ enum Load {
 }
 
 impl ClipLoads {
+    /// Another state of a clip, for those who get it later.
+    pub fn replace(&mut self, path: &str, clip: &Arc<ModelClip>) {
+        if let Some(load @ Load::Ready(_)) = self.known.get_mut(path) {
+            *load = Load::Ready(clip.clone());
+        }
+    }
+
     pub fn settle(&self) {
         for load in self.known.values() {
             if let Load::Loading(job, _) = load {

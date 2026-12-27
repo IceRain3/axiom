@@ -213,6 +213,76 @@ pub enum Ui {
         #[serde(default = "default_plot")]
         height: f32,
     },
+    /// Rows of keys over time (see [`Timeline`]).
+    Timeline(Timeline),
+}
+
+/// A row of a [`Timeline`]: something with keys.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TimelineRow {
+    pub id: String,
+    pub label: String,
+    /// Seconds, in order.
+    pub times: Vec<f32>,
+}
+
+/// A host-drawn time line with rows of keys. A click or a drag on the ruler
+/// sends `"<id>:seek"`, keys are picked with a click (Ctrl: one more) or a
+/// frame around them and dragged, Delete deletes them; parse the events with
+/// [`timeline_action`]. The Ctrl+wheel zooms, the wheel scrolls.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Timeline {
+    pub id: String,
+    pub rows: Vec<TimelineRow>,
+    pub time: f32,
+    pub duration: f32,
+    /// Frames a second: times sent fall on them.
+    pub rate: f32,
+    /// Picked keys: row and time.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub selected: Vec<(String, f32)>,
+    #[serde(default = "default_plot")]
+    pub height: f32,
+}
+
+/// What a person did on a [`Timeline`].
+#[derive(Debug, Clone, PartialEq)]
+pub enum TimelineAction {
+    Seek(f32),
+    /// These keys are picked now.
+    Select(Vec<(String, f32)>),
+    /// Move the picked keys by so many seconds.
+    Move(f32),
+    Delete,
+}
+
+impl TimelineAction {
+    /// The `(action, value)` pair the editor sends for this edit.
+    pub fn to_event(&self, timeline: &str) -> (String, Value) {
+        let (kind, value) = match self {
+            Self::Seek(time) => ("seek", serde_json::json!(time)),
+            Self::Select(keys) => ("select", serde_json::json!(keys)),
+            Self::Move(by) => ("move", serde_json::json!(by)),
+            Self::Delete => ("delete", Value::Null),
+        };
+        (format!("{timeline}:{kind}"), value)
+    }
+}
+
+/// Parse a time line event: its id and what was done.
+pub fn timeline_action(action: &str, value: &Value) -> Option<(String, TimelineAction)> {
+    let (id, kind) = action.split_once(':')?;
+    let number = || value.as_f64().map(|value| value as f32);
+    let parsed = match kind {
+        "seek" => TimelineAction::Seek(number()?),
+        "select" => TimelineAction::Select(serde_json::from_value(value.clone()).ok()?),
+        "move" => TimelineAction::Move(number()?),
+        "delete" => TimelineAction::Delete,
+        _ => return None,
+    };
+    Some((id.to_owned(), parsed))
 }
 
 fn default_plot() -> f32 {
@@ -855,6 +925,10 @@ impl Ui {
             });
         }
         self
+    }
+
+    pub fn timeline(timeline: Timeline) -> Self {
+        Self::Timeline(timeline)
     }
 
     /// A line chart (see [`Ui::Plot`]).

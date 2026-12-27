@@ -907,6 +907,10 @@ impl Behaviors {
         Ok(())
     }
 
+    pub(crate) fn replace_clip(&self, path: &str, clip: &Arc<axiom_animation::model::ModelClip>) {
+        lock(&self.cell).clips.replace(path, clip);
+    }
+
     /// Wait for the background calls of modules.
     pub(crate) fn settle(&self) {
         let host = lock(&self.cell);

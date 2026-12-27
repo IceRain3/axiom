@@ -203,10 +203,17 @@ impl Workspace {
                         .then(|| (NodeIndex(index), drop_split(rect, point)))
                 })
         });
+        // The time line needs width: it opens beside the Console.
+        let wide = crate::wasm_panels::animation_tab().map(EditorTab::Panel);
+        let beside = if wide == Some(tab) {
+            EditorTab::Console
+        } else {
+            EditorTab::Inspector
+        };
         // Extension panels (Lighting) open as a tab beside the Inspector,
         // like Unity, so the Scene keeps its size.
         let beside_inspector = matches!(tab, EditorTab::Panel(_))
-            .then(|| self.dock.find_main_surface_tab(&EditorTab::Inspector))
+            .then(|| self.dock.find_main_surface_tab(&beside))
             .flatten()
             .map(|(node, _)| (node, None));
         let (node, split) = target.or(beside_inspector).unwrap_or_else(|| {

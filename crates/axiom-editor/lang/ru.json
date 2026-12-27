@@ -1,4 +1,11 @@
 {
+ "the clip shows this object: turn recording on in the Animation window, or close the clip to change the scene": "этот объект показывает клип: включите запись в окне «Анимация» или закройте клип, чтобы менять сцену",
+ "the clip {} was made for another skeleton: save a copy for this one to edit it": "клип {} сделан для другого скелета: сделайте копию для этого, чтобы править",
+ "only a hand or a foot can be held; name them in the avatar of the model": "закрепить можно только кисть или ступню; отметьте их в аватаре модели",
+ "the object hangs on this very arm or leg: hold it at something else": "объект висит на этой же руке или ноге: закрепите за другим",
+ "the limb cannot reach there": "рука или нога туда не достаёт",
+ "the Animator has no clips: make a new one": "у аниматора нет клипов: создайте новый",
+ "no clip is open in the Animation window": "в окне «Анимация» не открыт клип",
  "the clip {} was made for other proportions (the hips at {}, here at {}) and is carried over to the bones of this one. Left out: shifts of {}; turns of {}; sizes of {}. To play it as it is, make the avatar of the model Generic": "клип {} сделан для других пропорций (таз на высоте {}, здесь {}) и перенесён на кости этой модели. Не сыграны: сдвиги {}; повороты {}; размеры {}. Чтобы клип играл как есть, выберите в аватаре модели тип «Обычный»",
  "the clip {} was made for another skeleton and is carried over to the bones of this one. Left out: shifts of {}; turns of {}; sizes of {}. To play it as it is, make the avatar of the model Generic": "клип {} сделан для другого скелета и перенесён на кости этой модели. Не сыграны: сдвиги {}; повороты {}; размеры {}. Чтобы клип играл как есть, выберите в аватаре модели тип «Обычный»",
  "{} — скрипт выключен до перезапуска игры": "{t} — скрипт выключен до перезапуска игры",

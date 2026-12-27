@@ -1,0 +1,649 @@
+//! The Animation window (Unity's Animation): the time line of a clip of an
+//! Animator. The Scene view shows the clip at the time of the line; with
+//! recording on, bones and objects moved there get keys, or, with the whole
+//! clip chosen, are moved in all of it. Everything is done by commands of
+//! `project_session`; the picked keys live here.
+use axiom_plugin_sdk::prelude::*;
+use axiom_plugin_sdk::ui::{timeline_action, Timeline, TimelineAction, TimelineRow};
+
+const PANEL: &str = "animation";
+const CONTEXT: &str = "project_session.animation_window";
+const LINE: &str = "keys";
+const RATES: [&str; 4] = ["24", "30", "60", "120"];
+
+#[derive(Default)]
+struct AnimationWindow {
+    /// Object (that of the Animator: everything) and time.
+    picked: Vec<(u64, f32)>,
+    /// The clip they are of.
+    clip: String,
+}
+
+fn list<'a>(value: &'a Value, key: &str) -> impl Iterator<Item = &'a Value> {
+    value[key].as_array().into_iter().flatten()
+}
+
+fn text<'a>(value: &'a Value, key: &str) -> &'a str {
+    value[key].as_str().unwrap_or_default()
+}
+
+fn on(value: &Value, key: &str) -> bool {
+    value[key].as_bool().unwrap_or(false)
+}
+
+fn number(value: &Value, key: &str) -> f32 {
+    value[key].as_f64().unwrap_or_default() as f32
+}
+
+/// A bone without the name of its set: "mixamorig:Hips".
+fn short(name: &str) -> String {
+    name.rsplit(':').next().unwrap_or(name).to_owned()
+}
+
+fn clip_label(clip: &Value) -> String {
+    let path = text(clip, "path");
+    let name = clip["name"].as_str();
+    let name = name.unwrap_or_else(|| path.rsplit('/').next().unwrap_or(path));
+    let mark = if on(clip, "changed") { " *" } else { "" };
+    format!("{name}{mark}")
+}
+
+/// Clips with their labels, each label once.
+fn clip_labels(context: &Value) -> Vec<(String, String)> {
+    let mut labels: Vec<(String, String)> = Vec::new();
+    for clip in list(context, "clips") {
+        let mut label = clip_label(clip);
+        if labels.iter().any(|(known, _)| *known == label) {
+            label = format!("{label} — {}", text(clip, "path"));
+        }
+        labels.push((label, text(clip, "path").to_owned()));
+    }
+    labels
+}
+
+fn closed(context: &Value) -> Ui {
+    let mut rows = Vec::new();
+    let near = &context["near"];
+    if near.is_object() {
+        rows.push(Ui::heading(text(near, "name")));
+        for clip in list(near, "clips") {
+            let action = format!("open/{}/{}", near["id"], text(clip, "path"));
+            rows.push(Ui::row([
+                Ui::button("Открыть", &action).disabled(clip["name"].is_null()),
+                Ui::label(clip_label(clip)),
+            ]));
+        }
+        rows.push(Ui::button("Новый клип", &format!("new/{}", near["id"])));
+    } else if let Some(id) = context["selected"].as_u64() {
+        rows.push(Ui::heading(text(context, "selected_name")));
+        rows.push(
+            Ui::button("Новый клип", &format!("new/{id}"))
+                .with_hint("Объект получит аниматор и пустой клип, запись включится"),
+        );
+    } else {
+        rows.push(Ui::hint(
+            "Выберите объект с аниматором или что-нибудь под ним.",
+        ));
+    }
+    rows.push(Ui::hint(
+        "Окно показывает клип на любом кадре прямо в сцене. С включённой записью сдвиг или поворот кости мышкой ставит ключ.",
+    ));
+    Ui::column(rows)
+}
+
+impl AnimationWindow {
+    fn panel(&mut self, context: &Value) -> Ui {
+        if !on(context, "open") {
+            self.picked.clear();
+            return closed(context);
+        }
+        if self.clip != text(context, "clip") {
+            self.clip = text(context, "clip").to_owned();
+            self.picked.clear();
+        }
+        let mut rows = vec![self.transport(context), self.options(context)];
+        rows.extend(notes(context));
+        if on(context, "whole") {
+            rows.extend(also(context));
+        }
+        rows.push(self.line(context));
+        rows.push(self.keys(context));
+        rows.extend(ends(context));
+        Ui::column(rows)
+    }
+
+    fn transport(&self, context: &Value) -> Ui {
+        let labels = clip_labels(context);
+        let clip = labels.iter().find(|(_, path)| *path == self.clip);
+        let playing = on(context, "playing");
+        let recording = on(context, "recording");
+        let time = f64::from(number(context, "time"));
+        Ui::row([
+            Ui::label(text(context, "name")),
+            Ui::select(
+                "",
+                clip.map_or("", |(label, _)| label),
+                labels.iter().map(|(label, _)| label.clone()),
+                "clip",
+            ),
+            Ui::button("Запись", "record")
+                .selected(recording)
+                .with_hint("Кости и объекты, сдвинутые в сцене, меняют клип, а не сцену"),
+            Ui::button("|◀", "previous").with_hint("К предыдущему ключу"),
+            Ui::button(if playing { "■" } else { "▶" }, "play").selected(playing),
+            Ui::button("▶|", "next").with_hint("К следующему ключу"),
+            Ui::number("Время", time, 0.01, "time"),
+            Ui::button("Закрыть", "close"),
+        ])
+    }
+
+    fn options(&self, context: &Value) -> Ui {
+        let changed = list(context, "clips").any(|clip| on(clip, "changed"));
+        let rate = number(context, "rate").to_string();
+        let whole = on(context, "whole");
+        Ui::row([
+            Ui::button("Ключ на кадре", "keyed")
+                .selected(!whole)
+                .with_hint("Правка ставит ключ на этом кадре"),
+            Ui::button("Сдвинуть весь клип", "whole")
+                .selected(whole)
+                .with_hint("Правка прибавляется ко всем кадрам, движение остаётся прежним"),
+            Ui::checkbox("IK", on(context, "ik"), "ik"),
+            Ui::checkbox("Все кости", on(context, "all_bones"), "all_bones"),
+            Ui::number(
+                "Длина",
+                f64::from(number(context, "duration")),
+                0.01,
+                "length",
+            ),
+            Ui::select("", rate, RATES.map(str::to_owned), "rate"),
+            Ui::button("Сохранить", "save").disabled(!changed),
+            Ui::menu(
+                "Ещё",
+                [
+                    MenuItem::new("Сохранить копию вместо этого клипа", "copy", false),
+                    MenuItem::new("Сохранить копию рядом", "beside", false),
+                    MenuItem::new("Новый клип", &format!("new/{}", context["id"]), false),
+                    MenuItem::new("Вернуть как в файле", "revert", false),
+                ],
+            ),
+        ])
+    }
+
+    fn line(&self, context: &Value) -> Ui {
+        let times = |value: &Value| -> Vec<f32> {
+            let times = list(value, "times").filter_map(Value::as_f64);
+            times.map(|time| time as f32).collect()
+        };
+        let mut rows = vec![TimelineRow {
+            id: context["id"].to_string(),
+            label: "Все ключи".into(),
+            times: times(context),
+        }];
+        rows.extend(list(context, "rows").map(|row| TimelineRow {
+            id: row["id"].to_string(),
+            label: short(text(row, "name")),
+            times: times(row),
+        }));
+        let picked = self.picked.iter();
+        Ui::timeline(Timeline {
+            id: LINE.into(),
+            height: (rows.len() as f32 * 18.0 + 26.0).clamp(80.0, 420.0),
+            rows,
+            time: number(context, "time"),
+            duration: number(context, "duration"),
+            rate: number(context, "rate"),
+            selected: picked.map(|(id, time)| (id.to_string(), *time)).collect(),
+        })
+    }
+
+    fn keys(&self, context: &Value) -> Ui {
+        let none = self.picked.is_empty();
+        let foreign = on(context, "foreign");
+        Ui::row([
+            Ui::button("Добавить ключ", "add")
+                .disabled(foreign)
+                .with_hint(
+                    "Ключ выбранным костям, а если ни одна не выбрана — всем, кого двигает клип",
+                ),
+            Ui::button("Копировать сюда", "copy_here")
+                .disabled(none)
+                .with_hint("Копии выбранных ключей встанут с этого кадра"),
+            Ui::button("Удалить", "delete").disabled(none),
+            Ui::label(if none {
+                "Ключи не выбраны".to_owned()
+            } else {
+                format!("Выбрано ключей: {}", self.picked.len())
+            }),
+        ])
+    }
+
+    fn event(&mut self, event: UiEvent) -> PluginResult<()> {
+        if event.panel != PANEL {
+            return Err(PluginError::invalid(format!("no panel {}", event.panel)));
+        }
+        let call = |command: &str, input: Value| {
+            host::call(&format!("project_session.{command}"), input).map(|_| ())
+        };
+        let view = |input: Value| call("set_animation_view", input);
+        let action = event.action.as_str();
+        if let Some(rest) = action.strip_prefix("open/") {
+            let (id, path) = rest
+                .split_once('/')
+                .ok_or_else(|| PluginError::invalid("open needs a clip"))?;
+            let id: u64 = id.parse().map_err(|_| PluginError::invalid("bad object"))?;
+            return call("open_animation", json!({"id": id, "clip": path}));
+        }
+        if let Some(id) = action.strip_prefix("new/") {
+            let id: u64 = id.parse().map_err(|_| PluginError::invalid("bad object"))?;
+            return call("new_animation", json!({ "id": id }));
+        }
+        let context = host::call(CONTEXT, json!({}))?;
+        if !on(&context, "open") {
+            return Err(PluginError::invalid("no clip is open"));
+        }
+        let time = number(&context, "time");
+        let expect = || {
+            let number = event.value.as_f64().filter(|value| value.is_finite());
+            number.ok_or_else(|| PluginError::invalid("expected a number"))
+        };
+        if let Some((_, action)) = timeline_action(action, &event.value) {
+            return match action {
+                TimelineAction::Seek(time) => view(json!({"time": time, "playing": false})),
+                TimelineAction::Select(keys) => {
+                    let keys = keys.into_iter();
+                    self.picked = keys
+                        .filter_map(|(id, time)| Some((id.parse().ok()?, time)))
+                        .collect();
+                    Ok(())
+                }
+                TimelineAction::Move(by) => {
+                    call(
+                        "animation_keys",
+                        json!({"action": "move", "keys": self.picked, "by": by}),
+                    )?;
+                    let first = self.picked.iter().map(|(_, time)| *time);
+                    let by = by.max(-first.fold(f32::MAX, f32::min));
+                    self.picked.iter_mut().for_each(|(_, time)| *time += by);
+                    Ok(())
+                }
+                TimelineAction::Delete => self.delete(&call),
+            };
+        }
+        match action {
+            "close" => call("open_animation", json!({ "id": null })),
+            "clip" => {
+                let labels = clip_labels(&context);
+                let clip = labels.iter().find(|(label, _)| event.value == *label);
+                let (_, path) = clip.ok_or_else(|| PluginError::invalid("unknown clip"))?;
+                call("open_animation", json!({"id": context["id"], "clip": path}))
+            }
+            "record" => view(json!({ "recording": !on(&context, "recording") })),
+            "play" => view(json!({ "playing": !on(&context, "playing") })),
+            "previous" | "next" => {
+                let times = list(&context, "times").filter_map(Value::as_f64);
+                let times: Vec<f32> = times.map(|time| time as f32).collect();
+                let to = if action == "next" {
+                    times.iter().find(|key| **key > time + 5e-4)
+                } else {
+                    times.iter().rev().find(|key| **key < time - 5e-4)
+                };
+                match to {
+                    Some(to) => view(json!({"time": to, "playing": false})),
+                    None => Ok(()),
+                }
+            }
+            "time" => view(json!({"time": expect()?.max(0.0), "playing": false})),
+            "keyed" => view(json!({ "whole": false })),
+            "whole" => view(json!({ "whole": true })),
+            "ik" | "all_bones" => {
+                let value = event.value.as_bool();
+                let value = value.ok_or_else(|| PluginError::invalid("expected a boolean"))?;
+                let mut input = json!({});
+                input[action] = json!(value);
+                view(input)
+            }
+            "rate" => {
+                let rate = event
+                    .value
+                    .as_str()
+                    .and_then(|rate| rate.parse::<f32>().ok());
+                let rate = rate.ok_or_else(|| PluginError::invalid("bad rate"))?;
+                view(json!({ "rate": rate }))
+            }
+            "length" => call(
+                "set_animation_length",
+                json!({ "duration": expect()?.max(0.01) }),
+            ),
+            "save" => call("save_animation", json!({})),
+            "copy" => call("save_animation", json!({"copy": true, "replace": true})),
+            "beside" => call("save_animation", json!({"copy": true, "replace": false})),
+            "revert" => call("revert_animation", json!({})),
+            "add" => {
+                let chosen = list(&context, "rows").filter_map(|row| row["id"].as_u64());
+                let mut ids: Vec<u64> = chosen.collect();
+                if on(&context, "all_bones") || ids.is_empty() {
+                    ids = context["id"].as_u64().into_iter().collect();
+                }
+                let keys: Vec<(u64, f32)> = ids.into_iter().map(|id| (id, time)).collect();
+                call("animation_keys", json!({"action": "add", "keys": keys}))
+            }
+            "copy_here" => {
+                let first = self.picked.iter().map(|(_, time)| *time);
+                let by = time - first.fold(f32::MAX, f32::min);
+                call(
+                    "animation_keys",
+                    json!({"action": "copy", "keys": self.picked, "by": by}),
+                )?;
+                self.picked.iter_mut().for_each(|(_, time)| *time += by);
+                Ok(())
+            }
+            "delete" => self.delete(&call),
+            "hold_all" => call("pin_bone", json!({ "apply": true })),
+            other => {
+                if let Some(path) = other.strip_prefix("also/") {
+                    let also = list(&context, "also").filter_map(Value::as_str);
+                    let mut also: Vec<&str> = also.filter(|known| *known != path).collect();
+                    if event.value.as_bool().unwrap_or(false) {
+                        also.push(path);
+                    }
+                    return view(json!({ "also": also }));
+                }
+                let (hold, id) = match other.split_once('/') {
+                    Some(("hold", id)) => (true, id),
+                    Some(("release", id)) => (false, id),
+                    _ => return Err(PluginError::invalid(format!("unknown action {other}"))),
+                };
+                let id: u64 = id.parse().map_err(|_| PluginError::invalid("bad object"))?;
+                let target = if hold {
+                    context["selected"].clone()
+                } else {
+                    Value::Null
+                };
+                call("pin_bone", json!({"id": id, "target": target}))
+            }
+        }
+    }
+
+    fn delete(&mut self, call: &dyn Fn(&str, Value) -> PluginResult<()>) -> PluginResult<()> {
+        call(
+            "animation_keys",
+            json!({"action": "delete", "keys": self.picked}),
+        )?;
+        self.picked.clear();
+        Ok(())
+    }
+}
+
+/// What to know before the clip is changed.
+fn notes(context: &Value) -> Vec<Ui> {
+    let mut rows = Vec::new();
+    if on(context, "foreign") {
+        rows.push(Ui::row([
+            Ui::hint("Клип сделан для другого скелета, править можно его копию для этого."),
+            Ui::button("Сделать копию", "copy"),
+        ]));
+    } else if on(context, "imported") {
+        rows.push(Ui::row([
+            Ui::hint(
+                "⚠ Клип создан импортом модели: повторный импорт его затрёт. Лучше править копию.",
+            ),
+            Ui::button("Сделать копию", "copy"),
+        ]));
+    }
+    if on(context, "in_game") {
+        rows.push(Ui::hint(
+            "Идёт игра: сцена показывает её, но правки ключей и клипов видны в ней сразу.",
+        ));
+    }
+    rows
+}
+
+/// Other clips that get the same change.
+fn also(context: &Value) -> Option<Ui> {
+    let chosen: Vec<&str> = list(context, "also").filter_map(Value::as_str).collect();
+    let own = text(context, "clip");
+    let others = list(context, "clips").filter(|clip| text(clip, "path") != own);
+    let boxes: Vec<Ui> = others
+        .map(|clip| {
+            let path = text(clip, "path");
+            Ui::checkbox(
+                clip_label(clip),
+                chosen.contains(&path),
+                &format!("also/{path}"),
+            )
+        })
+        .collect();
+    (!boxes.is_empty()).then(|| Ui::property("Заодно в клипах", [Ui::column(boxes)]))
+}
+
+/// Hands and feet held at objects.
+fn ends(context: &Value) -> Vec<Ui> {
+    let selected = context["selected"].as_u64();
+    let mut rows = Vec::new();
+    let mut any = false;
+    for end in list(context, "ends") {
+        let id = end["id"].as_u64().unwrap_or_default();
+        let held = &end["held"];
+        let row = if held.is_object() {
+            any = true;
+            vec![
+                Ui::label(format!("держится за «{}»", short(text(held, "name")))),
+                Ui::button("Отпустить", &format!("release/{id}")),
+            ]
+        } else if selected.is_some_and(|target| target != id) {
+            let name = short(text(context, "selected_name"));
+            vec![Ui::button(
+                format!("Закрепить за «{name}»"),
+                &format!("hold/{id}"),
+            )]
+        } else {
+            vec![Ui::hint("выберите объект, за который держаться")]
+        };
+        rows.push(Ui::property(short(text(end, "name")), [Ui::row(row)]));
+    }
+    if any {
+        rows.push(
+            Ui::button("Прижать во всём клипе", "hold_all")
+                .with_hint("Закреплённые кисти и ступни встанут к своим объектам на каждом кадре"),
+        );
+    }
+    rows
+}
+
+impl Plugin for AnimationWindow {
+    fn describe() -> Description {
+        Description::new().panel_with_context(PANEL, "Анимация", CONTEXT)
+    }
+
+    fn invoke(&mut self, name: &str, input: Value) -> PluginResult {
+        match name {
+            "ui_panel" => {
+                let requested = input.get("panel").and_then(Value::as_str).unwrap_or(PANEL);
+                if requested != PANEL {
+                    return Err(PluginError::invalid(format!("no panel {requested}")));
+                }
+                let context = input.get("context").cloned().unwrap_or(Value::Null);
+                serde_json::to_value(self.panel(&context))
+                    .map_err(|error| PluginError::invalid(error.to_string()))
+            }
+            "ui_event" => {
+                self.event(parse(input)?)?;
+                Ok(Value::Null)
+            }
+            _ => Err(PluginError::unknown_command(name)),
+        }
+    }
+}
+
+axiom_plugin!(AnimationWindow);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axiom_plugin_sdk::host::mock;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    fn context() -> Value {
+        json!({
+            "open": true, "in_game": false, "selected": 9, "selected_name": "Цевьё", "near": null,
+            "id": 4, "name": "Солдат",
+            "clips": [
+                {"path": "Hero/anim-0.aanim", "name": "Idle", "error": null, "changed": false},
+                {"path": "Hero/Fire.aanim", "name": "Fire", "error": null, "changed": true}],
+            "clip": "Hero/anim-0.aanim", "clip_name": "Idle", "time": 0.5, "duration": 2.0,
+            "rate": 30.0, "playing": false, "recording": false, "whole": false, "ik": true,
+            "all_bones": false, "also": [], "changed": false, "imported": true, "foreign": false,
+            "moved": 65, "times": [0.0, 0.5, 1.0, 2.0],
+            "rows": [{"id": 7, "name": "Кисть", "times": [0.0, 1.0]}],
+            "ends": [{"id": 7, "name": "Кисть", "held": null},
+                {"id": 8, "name": "Ступня", "held": {"id": 3, "name": "Пол"}}]
+        })
+    }
+
+    fn show(window: &mut AnimationWindow, context: &Value) -> String {
+        let input = json!({"panel": PANEL, "context": context});
+        window.invoke("ui_panel", input).unwrap().to_string()
+    }
+
+    #[test]
+    fn shows_a_clip_and_what_to_open() {
+        let mut window = AnimationWindow::default();
+        let ui = show(&mut window, &context());
+        for part in [
+            "Солдат",
+            "Fire *",
+            "повторный импорт его затрёт",
+            "Все ключи",
+            "Кисть",
+            "Закрепить за «Цевьё»",
+            "держится за «Пол»",
+            "hold_all",
+        ] {
+            assert!(ui.contains(part), "{part}");
+        }
+        assert!(!ui.contains("Заодно в клипах"));
+        let mut other = context();
+        (other["whole"], other["foreign"]) = (json!(true), json!(true));
+        let ui = show(&mut window, &other);
+        assert!(ui.contains("also/Hero/Fire.aanim") && ui.contains("другого скелета"));
+        let near = json!({"id": 4, "name": "Солдат", "clips": context()["clips"]});
+        let ui = show(&mut window, &json!({"open": false, "near": near}));
+        assert!(ui.contains("open/4/Hero/Fire.aanim") && ui.contains("new/4"));
+        let ui = show(
+            &mut window,
+            &json!({"open": false, "selected": 9, "near": null}),
+        );
+        assert!(ui.contains("new/9"));
+        show(&mut window, &Value::Null);
+    }
+
+    #[test]
+    fn sends_what_is_done() {
+        let calls = Rc::new(RefCell::new(Vec::new()));
+        let log = calls.clone();
+        mock::install(move |name, input| {
+            if name == CONTEXT {
+                return Ok(context());
+            }
+            let name = name.trim_start_matches("project_session.").to_owned();
+            log.borrow_mut().push((name, input));
+            Ok(Value::Null)
+        });
+        let mut window = AnimationWindow::default();
+        show(&mut window, &context());
+        let mut send = |action: &str, value: Value| {
+            let input = json!({"panel": PANEL, "action": action, "value": value});
+            window.invoke("ui_event", input)?;
+            Ok::<_, PluginError>(calls.borrow_mut().pop())
+        };
+        let mut sends = |action: &str, value: Value, command: &str, input: Value| {
+            let sent = send(action, value).unwrap().unwrap();
+            assert_eq!((sent.0.as_str(), sent.1), (command, input), "{action}");
+        };
+        let view = "set_animation_view";
+        sends("record", Value::Null, view, json!({"recording": true}));
+        sends(
+            "next",
+            Value::Null,
+            view,
+            json!({"time": 1.0, "playing": false}),
+        );
+        sends(
+            "previous",
+            Value::Null,
+            view,
+            json!({"time": 0.0, "playing": false}),
+        );
+        sends(
+            "keys:seek",
+            json!(1.5),
+            view,
+            json!({"time": 1.5, "playing": false}),
+        );
+        sends("whole", Value::Null, view, json!({"whole": true}));
+        sends("all_bones", json!(true), view, json!({"all_bones": true}));
+        sends("rate", json!("60"), view, json!({"rate": 60.0}));
+        sends(
+            "also/Hero/Fire.aanim",
+            json!(true),
+            view,
+            json!({"also": ["Hero/Fire.aanim"]}),
+        );
+        let open = json!({"id": 4, "clip": "Hero/Fire.aanim"});
+        sends("clip", json!("Fire *"), "open_animation", open.clone());
+        sends(
+            "open/4/Hero/Fire.aanim",
+            Value::Null,
+            "open_animation",
+            open,
+        );
+        sends("new/4", Value::Null, "new_animation", json!({"id": 4}));
+        sends(
+            "copy",
+            Value::Null,
+            "save_animation",
+            json!({"copy": true, "replace": true}),
+        );
+        sends(
+            "hold/7",
+            Value::Null,
+            "pin_bone",
+            json!({"id": 7, "target": 9}),
+        );
+        sends(
+            "release/8",
+            Value::Null,
+            "pin_bone",
+            json!({"id": 8, "target": null}),
+        );
+        let add = json!({"action": "add", "keys": [[7, 0.5]]});
+        sends("add", Value::Null, "animation_keys", add);
+        // Keys are picked, moved, copied and deleted.
+        assert!(send("keys:select", json!([["7", 1.0], ["4", 2.0]]))
+            .unwrap()
+            .is_none());
+        let sent = send("keys:move", json!(-0.5)).unwrap().unwrap().1;
+        assert_eq!(
+            sent,
+            json!({"action": "move", "keys": [[7, 1.0], [4, 2.0]], "by": -0.5})
+        );
+        let sent = send("copy_here", Value::Null).unwrap().unwrap().1;
+        assert_eq!(
+            sent,
+            json!({"action": "copy", "keys": [[7, 0.5], [4, 1.5]], "by": 0.0})
+        );
+        let sent = send("keys:delete", Value::Null).unwrap().unwrap().1;
+        assert_eq!(sent["action"], "delete");
+        for (action, value) in [
+            ("clip", json!("Nobody")),
+            ("time", json!("x")),
+            ("dance", Value::Null),
+            ("hold/x", Value::Null),
+        ] {
+            assert!(send(action, value).is_err(), "{action}");
+        }
+        mock::clear();
+    }
+}
