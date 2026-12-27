@@ -868,7 +868,7 @@ mod tests {
                 "bones": ["Rig", "Rig/Pelvis", "Rig/A/End", "Rig/B/End"]}})
         };
         let mut plugin = AssetSection::default();
-        let mut send = |plugin: &mut AssetSection, action: &str, value: Value| {
+        let send = |plugin: &mut AssetSection, action: &str, value: Value| {
             plugin.invoke(
                 "ui_event",
                 json!({"panel": PANEL, "action": action, "value": value}),
