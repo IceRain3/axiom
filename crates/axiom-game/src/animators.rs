@@ -3,12 +3,13 @@
 //! path from the Animator's object, so every placed copy of a model
 //! animates its own bones. Settings are authored data; playback runs at the
 //! fixed step without JSON or allocation per frame.
-use axiom_animation::model::{BoundClip, Clock, ModelClip, Pose, Rig, RigNode, Wrap};
+use axiom_animation::avatar::Avatar;
+use axiom_animation::model::{BoundClip, Clock, ModelClip, Pose, Property, Rig, RigNode, Wrap};
 use axiom_core::{Error, Result};
 use axiom_scene::Document;
 use glam::Mat4;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 pub const MAX_ANIMATORS: usize = 512;
@@ -49,6 +50,11 @@ pub struct AnimatorSettings {
     /// Clips of their own over the main one, in order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub layers: Vec<AnimatorLayer>,
+    /// The avatar (`.aavatar`) of its skeleton: how its bones stand in rest
+    /// and which part of a body each is. None: found by the names of the
+    /// bones and from how they stand in the scene.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avatar: Option<String>,
 }
 
 /// Plays a clip of its own on some of the bones, over the main one.
@@ -113,15 +119,19 @@ impl Default for AnimatorSettings {
             speed: 1.0,
             wrap: Default::default(),
             layers: Vec::new(),
+            avatar: None,
         }
     }
 }
 
 /// A relative clip path inside the asset root.
 pub fn valid_clip_path(path: &str) -> bool {
+    path.to_ascii_lowercase().ends_with(".aanim") && inside(path)
+}
+
+fn inside(path: &str) -> bool {
     !path.is_empty()
         && path.len() <= 512
-        && path.to_ascii_lowercase().ends_with(".aanim")
         && !path.starts_with(['/', '\\'])
         && !path.contains(':')
         && !path.split(['/', '\\']).any(|part| part == "..")
@@ -132,6 +142,13 @@ impl AnimatorSettings {
         if let Some(path) = self.clips.iter().find(|path| !valid_clip_path(path)) {
             return Err(Error(format!(
                 "animation clip {path} must be an .aanim file under the project"
+            )));
+        }
+        let avatar = self.avatar.as_ref();
+        let avatar = avatar.filter(|path| !path.ends_with(".aavatar") || !inside(path));
+        if let Some(path) = avatar {
+            return Err(Error(format!(
+                "the avatar {path} must be an .aavatar file under the project"
             )));
         }
         if self.clip >= self.clips.len().max(1) {
@@ -494,6 +511,7 @@ struct Animator {
     /// Node id of each rig node.
     nodes: Vec<u32>,
     clips: Vec<Arc<BoundClip>>,
+    avatar: Option<Arc<Avatar>>,
     settings: AnimatorSettings,
     /// Scripts may have changed it.
     speed: f32,
@@ -712,6 +730,33 @@ pub struct SceneAnimators {
     lookup: BTreeMap<u32, (usize, usize)>,
     /// Some objects have no Animator any more.
     lost: bool,
+    /// Clips whose movements were not all carried over, told once each.
+    notes: Vec<String>,
+    noted: BTreeSet<String>,
+}
+
+/// What of a clip a character does not do, in words.
+fn dropped(clip: &BoundClip) -> Option<String> {
+    const NAMED: usize = 8;
+    let (reason, bones) = clip.dropped()?;
+    let of = |property: Property| {
+        let bones = bones.iter().filter(|(_, what)| *what == property);
+        let names: Vec<&str> = bones.map(|(bone, _)| bone.as_str()).collect();
+        match names.len() {
+            0 => "—".to_owned(),
+            count if count > NAMED => {
+                format!("{} + {}", names[..NAMED].join(", "), count - NAMED)
+            }
+            _ => names.join(", "),
+        }
+    };
+    Some(format!(
+        "the clip {} {reason} and is carried over to the bones of this one. Left out: shifts of {}; turns of {}; sizes of {}. To play it as it is, make the avatar of the model Generic",
+        clip.name(),
+        of(Property::Translation),
+        of(Property::Rotation),
+        of(Property::Scale),
+    ))
 }
 
 impl SceneAnimators {
@@ -721,6 +766,16 @@ impl SceneAnimators {
         document: &Document,
         components: &BTreeMap<u32, AnimatorSettings>,
         clips: &BTreeMap<String, Arc<ModelClip>>,
+    ) -> Result<Self> {
+        Self::with_avatars(document, components, clips, &BTreeMap::new())
+    }
+
+    /// [`Self::new`] with the avatars the components name.
+    pub fn with_avatars(
+        document: &Document,
+        components: &BTreeMap<u32, AnimatorSettings>,
+        clips: &BTreeMap<String, Arc<ModelClip>>,
+        avatars: &BTreeMap<String, Arc<Avatar>>,
     ) -> Result<Self> {
         if components.len() > MAX_ANIMATORS {
             return Err(Error(format!(
@@ -774,10 +829,18 @@ impl SceneAnimators {
             let rig = Rig::new(rig)?;
             // Copies of one object, like the instances of a prefab, have the
             // same bones under the same names.
-            let same = result
-                .animators
-                .last()
-                .filter(|last| last.settings.clips == settings.clips && last.rig == rig);
+            let same = result.animators.last().filter(|last| {
+                last.settings.clips == settings.clips
+                    && last.settings.avatar == settings.avatar
+                    && last.rig == rig
+            });
+            let avatar = match &settings.avatar {
+                Some(path) => {
+                    let avatar = avatars.get(path).cloned();
+                    Some(avatar.ok_or_else(|| Error(format!("the avatar {path} is not loaded")))?)
+                }
+                None => None,
+            };
             let bound = match same {
                 Some(last) => last.clips.clone(),
                 None => settings
@@ -787,7 +850,10 @@ impl SceneAnimators {
                         let clip = clips
                             .get(path)
                             .ok_or_else(|| Error(format!("animation clip {path} is not loaded")))?;
-                        BoundClip::bind(clip.clone(), &rig).map(Arc::new)
+                        clip.validate()?;
+                        let clip = BoundClip::bind_avatar(clip.clone(), &rig, avatar.as_deref());
+                        result.note(&clip);
+                        Ok(Arc::new(clip))
                     })
                     .collect::<Result<Vec<_>>>()?,
             };
@@ -800,6 +866,7 @@ impl SceneAnimators {
                 root,
                 nodes,
                 clips: bound,
+                avatar,
                 settings: settings.clone(),
                 speed: settings.speed,
                 layers: Vec::new(),
@@ -829,6 +896,24 @@ impl SceneAnimators {
             .iter_mut()
             .for_each(|animator| animator.changed = true);
         self.animators.append(&mut others);
+        other.notes.into_iter().for_each(|note| self.tell(note));
+    }
+
+    fn note(&mut self, clip: &BoundClip) {
+        if let Some(note) = dropped(clip) {
+            self.tell(note);
+        }
+    }
+
+    fn tell(&mut self, note: String) {
+        if self.noted.insert(note.clone()) {
+            self.notes.push(note);
+        }
+    }
+
+    /// What is to be told about clips since the last time.
+    pub(crate) fn take_notes(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.notes)
     }
 
     /// Take out those of the objects `mine` accepts.
@@ -850,7 +935,7 @@ impl SceneAnimators {
         Self {
             lookup: lookup(&out),
             animators: out,
-            lost: false,
+            ..Self::default()
         }
     }
 
@@ -1066,9 +1151,11 @@ impl SceneAnimators {
             return Ok(());
         }
         let animator = self.of(node)?;
-        let clip = BoundClip::bind_valid(clip, &animator.rig);
-        animator.clips.push(Arc::new(clip));
+        let avatar = animator.avatar.as_deref();
+        let clip = Arc::new(BoundClip::bind_avatar(clip, &animator.rig, avatar));
+        animator.clips.push(clip.clone());
         animator.settings.clips.push(path.to_owned());
+        self.note(&clip);
         Ok(())
     }
 
@@ -1134,6 +1221,9 @@ pub struct ClipReport {
     pub mapped: usize,
     /// Channels whose bone is not found (played as is).
     pub missing: usize,
+    /// What a retargeted clip moves that is not carried over, with the
+    /// reason; None: nothing.
+    pub dropped: Option<String>,
 }
 
 /// Bind each loaded clip of `settings` to the hierarchy under `root`.
@@ -1143,6 +1233,7 @@ pub fn clip_reports(
     root: u32,
     settings: &AnimatorSettings,
     clips: &BTreeMap<String, Arc<ModelClip>>,
+    avatars: &BTreeMap<String, Arc<Avatar>>,
 ) -> Vec<ClipReport> {
     let loaded = AnimatorSettings {
         clips: settings
@@ -1154,8 +1245,8 @@ pub fn clip_reports(
         clip: 0,
         ..settings.clone()
     };
-    let Ok(animators) = SceneAnimators::new(document, &BTreeMap::from([(root, loaded)]), clips)
-    else {
+    let components = BTreeMap::from([(root, loaded)]);
+    let Ok(animators) = SceneAnimators::with_avatars(document, &components, clips, avatars) else {
         return Vec::new();
     };
     animators
@@ -1172,6 +1263,7 @@ pub fn clip_reports(
                     retargeted: clip.retargeted(),
                     mapped: clip.mapped(),
                     missing: clip.missing(),
+                    dropped: dropped(clip),
                 })
                 .collect()
         })
@@ -1186,7 +1278,7 @@ pub fn clip_name(clips: &BTreeMap<String, Arc<ModelClip>>, path: &str) -> Option
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axiom_animation::model::{Channel, Property};
+    use axiom_animation::model::Channel;
     use axiom_animation::Interpolation;
     use axiom_scene::{Node, Transform};
 
@@ -1229,6 +1321,7 @@ mod tests {
                     ],
                 }],
                 skeleton: Vec::new(),
+                avatar: None,
             })
         };
         BTreeMap::from([
@@ -1409,6 +1502,7 @@ mod tests {
                 duration: seconds,
                 channels: channels.collect(),
                 skeleton: Vec::new(),
+                avatar: None,
             })
         };
         let (hips, arm) = ("Armature/Hips", "Armature/Hips/Arm");
@@ -1603,5 +1697,106 @@ mod tests {
         let alone =
             SceneAnimators::new(&document(), &BTreeMap::from([(1, settings)]), &clips).unwrap();
         assert!(alone.local(3).is_none() && alone.local(4).is_some());
+    }
+
+    /// What a clip loses on the way to other bones is told once, whoever
+    /// has it, and an avatar that is not there stops the game from starting.
+    #[test]
+    fn lost_movements_are_told_once() {
+        let mut nodes = Vec::new();
+        let bones = [
+            ("Hips", None, [0.0, 1.0, 0.0]),
+            ("Chest", Some(0), [0.0, 0.4, 0.0]),
+            ("Arm.L", Some(1), [0.2, 0.0, 0.0]),
+            ("ForeArm.L", Some(2), [0.3, 0.0, 0.0]),
+            ("Arm.R", Some(1), [-0.2, 0.0, 0.0]),
+            ("ForeArm.R", Some(4), [-0.3, 0.0, 0.0]),
+            ("UpLeg.L", Some(0), [0.1, 0.0, 0.0]),
+            ("Leg.L", Some(6), [0.0, -0.5, 0.0]),
+            ("UpLeg.R", Some(0), [-0.1, 0.0, 0.0]),
+            ("Leg.R", Some(8), [0.0, -0.5, 0.0]),
+        ];
+        let mut skeleton: Vec<axiom_animation::model::RestBone> = Vec::new();
+        for (name, parent, translation) in bones {
+            let above = parent.map_or(String::new(), |parent: usize| {
+                format!("{}/", skeleton[parent].path)
+            });
+            skeleton.push(axiom_animation::model::RestBone {
+                path: format!("{above}{name}"),
+                parent,
+                translation,
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                scale: [1.0; 3],
+            });
+        }
+        for figure in 0..2 {
+            let first = figure * 100 + 1;
+            let node = |id, name: &str, parent, translation| Node {
+                id,
+                name: name.into(),
+                parent,
+                transform: Transform {
+                    translation,
+                    ..Default::default()
+                },
+                asset: None,
+            };
+            nodes.push(node(first, "Figure", None, [0.0; 3]));
+            for (at, (name, parent, place)) in bones.iter().enumerate() {
+                let parent = parent.map_or(first, |parent| first + 1 + parent as u32);
+                let place = if at == 0 { [0.0, 0.9, 0.0] } else { *place };
+                nodes.push(node(first + 1 + at as u32, name, Some(parent), place));
+            }
+        }
+        let scene = axiom_scene::Scene::new(Document { version: 1, nodes }).unwrap();
+        let clip = Arc::new(ModelClip {
+            version: 1,
+            name: "Walk".into(),
+            duration: 1.0,
+            channels: vec![Channel {
+                path: skeleton[3].path.clone(),
+                property: Property::Translation,
+                interpolation: Default::default(),
+                times: vec![0.0, 1.0],
+                values: vec![[0.3, 0.0, 0.0, 0.0], [0.3, 0.2, 0.0, 0.0]],
+            }],
+            skeleton: skeleton.clone(),
+            avatar: None,
+        });
+        let start = |avatar: Option<&str>, known: bool| {
+            let settings = AnimatorSettings {
+                clips: vec!["Walk.aanim".into()],
+                avatar: avatar.map(str::to_owned),
+                ..Default::default()
+            };
+            let components = BTreeMap::from([(1, settings.clone()), (101, settings)]);
+            let clips = BTreeMap::from([("Walk.aanim".to_owned(), clip.clone())]);
+            let own = Arc::new(Avatar::of(skeleton.clone()));
+            let avatars = known.then(|| ("Hero.aavatar".to_owned(), own));
+            let rules = crate::Rules::physics_only(vec![]);
+            crate::Game::with_setup(&scene, &rules, |setup| {
+                setup.set_behaviors(&[])?;
+                setup.set_avatar_animators(
+                    &components,
+                    &clips,
+                    &avatars.clone().into_iter().collect(),
+                )
+            })
+        };
+        let mut game = start(None, false).unwrap();
+        crate::script_tests::steps(&mut game, 5);
+        let told = game.drain_script_logs();
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert_eq!(told[0].kind, crate::behaviors::LogKind::Warning);
+        for part in ["Walk", "at 1.000, here at 0.900", "shifts of ForeArm.L;"] {
+            assert!(told[0].text.contains(part), "{}", told[0].text);
+        }
+        // With the avatar the clip is played as it is.
+        let mut game = start(Some("Hero.aavatar"), true).unwrap();
+        crate::script_tests::steps(&mut game, 5);
+        assert!(game.drain_script_logs().is_empty());
+        let error = start(Some("Hero.aavatar"), false).err().unwrap();
+        assert!(error.0.contains("Hero.aavatar"), "{error}");
+        assert!(start(Some("../Hero.aavatar"), true).is_err());
     }
 }

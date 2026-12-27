@@ -735,10 +735,22 @@ impl GameSetup<'_> {
         components: &BTreeMap<u32, animators::AnimatorSettings>,
         clips: &BTreeMap<String, std::sync::Arc<axiom_animation::model::ModelClip>>,
     ) -> Result<()> {
+        self.set_avatar_animators(components, clips, &BTreeMap::new())
+    }
+
+    /// [`Self::set_animators`] with the avatars the components name.
+    pub fn set_avatar_animators(
+        &mut self,
+        components: &BTreeMap<u32, animators::AnimatorSettings>,
+        clips: &BTreeMap<String, std::sync::Arc<axiom_animation::model::ModelClip>>,
+        avatars: &BTreeMap<String, std::sync::Arc<axiom_animation::avatar::Avatar>>,
+    ) -> Result<()> {
         if !self.animators.is_empty() {
             return Err(Error("Animators are already installed".into()));
         }
-        *self.animators = animators::SceneAnimators::new(self.scene.document(), components, clips)?;
+        let document = self.scene.document();
+        *self.animators =
+            animators::SceneAnimators::with_avatars(document, components, clips, avatars)?;
         Ok(())
     }
 
@@ -1958,6 +1970,7 @@ impl Game {
         self.guard.shift(std::mem::take(&mut self.stage.shifted));
         self.step_navigation()?;
         self.step_mesh_colliders()?;
+        self.tell_of_clips();
         let worlds = self.stage.carry_static_children()?;
         self.step_physics_before(worlds)?;
         let stage = &mut self.stage;
@@ -2001,6 +2014,21 @@ impl Game {
         // Rules of the old kind may have moved bodies since.
         self.stage.hold(worlds.filter(|_| self.script.is_none()));
         Ok(())
+    }
+
+    /// Clips that lost movements on the way to other bones.
+    fn tell_of_clips(&mut self) {
+        for text in self.stage.animators.take_notes() {
+            let warning = behaviors::ScriptLog {
+                kind: behaviors::LogKind::Warning,
+                path: String::new(),
+                line: None,
+                text,
+            };
+            if let Ok(mut faults) = self.faults.lock() {
+                faults.push(warning);
+            }
+        }
     }
 
     /// Colliders of runtime meshes; a mesh none can be made of is told
@@ -4727,6 +4755,7 @@ mod tests {
                     values: vec![[0.0; 4], [0.0, 0.0, z, 0.0]],
                 }],
                 skeleton: Vec::new(),
+                avatar: None,
             })
         };
         let clips = BTreeMap::from([

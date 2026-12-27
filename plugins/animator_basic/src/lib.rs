@@ -89,6 +89,11 @@ fn section(context: &Value) -> Ui {
             "⚠ — часть костей клипа не найдена в этой модели; они не двигаются.",
         ));
     }
+    for clip in &clips {
+        if let Some(dropped) = clip["dropped"].as_str() {
+            rows.push(Ui::hint(format!("⚠ {dropped}")));
+        }
+    }
     let used: Vec<&str> = clips
         .iter()
         .filter_map(|clip| clip["path"].as_str())
@@ -110,6 +115,23 @@ fn section(context: &Value) -> Ui {
                 std::iter::once(ADD.to_owned()).chain(available),
                 &action("add_clip"),
             )],
+        ));
+    }
+    let avatars = context["avatars"].as_array().into_iter().flatten();
+    let avatars: Vec<&str> = avatars.filter_map(Value::as_str).collect();
+    let avatar = settings["avatar"].as_str();
+    if avatar.is_some() || !avatars.is_empty() {
+        let own = avatar.filter(|own| !avatars.contains(own));
+        let options = [NONE].into_iter().chain(own).chain(avatars);
+        rows.push(Ui::property(
+            "Аватар",
+            [Ui::select(
+                "",
+                avatar.unwrap_or(NONE),
+                options.map(str::to_owned),
+                &action("avatar"),
+            )
+            .with_hint("Тип скелета и поза покоя; можно взять у другой модели с теми же костями")],
         ));
     }
     rows.extend([
@@ -322,6 +344,10 @@ fn apply(
                 .as_bool()
                 .ok_or_else(|| PluginError::invalid(format!("{field} expects a boolean")))?);
         }
+        "avatar" => {
+            let path = value.as_str().filter(|path| *path != NONE);
+            settings["avatar"] = json!(path);
+        }
         "start" => settings["clip"] = json!(index()?),
         "remove_clip" => {
             let index = index()?;
@@ -524,6 +550,29 @@ mod tests {
         let ui = text(&section(&broken));
         assert!(ui.contains("⚠ Idle") && ui.contains("не найдена"));
         assert_eq!(section(&json!({"id": 4, "settings": null})), Ui::column([]));
+    }
+
+    #[test]
+    fn picks_an_avatar_and_tells_what_a_clip_loses() {
+        let mut context = context();
+        assert!(!text(&section(&context)).contains("avatar/4"));
+        context["avatars"] = json!(["Dog/avatar.aavatar"]);
+        context["settings"]["avatar"] = json!("Gone/avatar.aavatar");
+        context["clips"][0]["dropped"] = json!("shifts of Foot.L");
+        let ui = text(&section(&context));
+        for part in [
+            "avatar/4",
+            "Dog/avatar.aavatar",
+            "Gone/avatar.aavatar",
+            "⚠ shifts of Foot.L",
+        ] {
+            assert!(ui.contains(part), "{part}");
+        }
+        let mut settings = context["settings"].clone();
+        apply(&mut settings, "avatar", None, &json!("Dog/avatar.aavatar")).unwrap();
+        assert_eq!(settings["avatar"], "Dog/avatar.aavatar");
+        apply(&mut settings, "avatar", None, &json!(NONE)).unwrap();
+        assert!(settings["avatar"].is_null());
     }
 
     #[test]

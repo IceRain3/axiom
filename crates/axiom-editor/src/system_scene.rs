@@ -454,7 +454,6 @@ struct EditAnimation {
     root: u32,
     clip: usize,
     revision: u64,
-    clips: BTreeMap<String, Arc<axiom_animation::model::ModelClip>>,
     animators: axiom_game::animators::SceneAnimators,
     clock: Instant,
 }
@@ -3648,11 +3647,7 @@ impl Viewport {
             let time = current
                 .and_then(|edit| edit.animators.status(root))
                 .map_or(0.0, |status| status.time);
-            let mut clips = self
-                .edit_animation
-                .take()
-                .map(|edit| edit.clips)
-                .unwrap_or_default();
+            self.edit_animation = None;
             let result = (|| -> Result<EditAnimation> {
                 let project = session.project();
                 let mut settings = project
@@ -3664,20 +3659,19 @@ impl Viewport {
                 // The preview loops the clip from its start.
                 settings.looping = true;
                 settings.play_on_start = false;
+                let mut clips = BTreeMap::new();
                 for path in &settings.clips {
-                    if !clips.contains_key(path) {
-                        let clip = session
-                            .clip(path)
-                            .map_err(|error| Error(format!("{path}: {error}")))?;
-                        clips.insert(path.clone(), clip);
-                    }
+                    let clip = session.clip(path);
+                    let clip = clip.map_err(|error| Error(format!("{path}: {error}")))?;
+                    clips.insert(path.clone(), clip);
                 }
-                clips.retain(|path, _| settings.clips.contains(path));
+                let avatars = project.load_avatars(session.root())?;
                 let scene = project.validated_scene()?;
-                let mut animators = axiom_game::animators::SceneAnimators::new(
+                let mut animators = axiom_game::animators::SceneAnimators::with_avatars(
                     scene.document(),
                     &BTreeMap::from([(root, settings)]),
                     &clips,
+                    &avatars,
                 )?;
                 animators.preview(root, Some(clip))?;
                 animators.seek(root, time);
@@ -3685,7 +3679,6 @@ impl Viewport {
                     root,
                     clip,
                     revision,
-                    clips,
                     animators,
                     clock: Instant::now(),
                 })

@@ -196,8 +196,7 @@ const MAX_CONSOLE: usize = 1000;
 /// A prefab file as read: modification time, size and content.
 type CachedPrefab = (Option<std::time::SystemTime>, u64, axiom_project::Prefab);
 type CachedClip = (
-    Option<std::time::SystemTime>,
-    u64,
+    [Option<(Option<std::time::SystemTime>, u64)>; 2],
     std::result::Result<std::sync::Arc<axiom_animation::model::ModelClip>, String>,
 );
 /// How each clip of an Animator binds to its object: (project revision,
@@ -1532,12 +1531,16 @@ impl ProjectSession {
         let file = axiom_assets::resolve_file(&self.root, std::path::Path::new(path))
             .map_err(|error| error.0)?;
         let metadata = std::fs::metadata(&file).map_err(|error| error.to_string())?;
-        let stamp = (metadata.modified().ok(), metadata.len());
+        // Its avatar is read with it.
+        let avatar = axiom_animation::model::ModelClip::avatar_file(&file);
+        let avatar = avatar.and_then(|file| std::fs::metadata(file).ok());
+        let stamp = [Some(metadata), avatar]
+            .map(|file| file.map(|file| (file.modified().ok(), file.len())));
         let Ok(mut cache) = self.clip_cache.lock() else {
             return Err("clip cache poisoned".into());
         };
-        if let Some((modified, len, clip)) = cache.get(path) {
-            if (*modified, *len) == stamp {
+        if let Some((known, clip)) = cache.get(path) {
+            if *known == stamp {
                 return clip.clone();
             }
         }
@@ -1547,7 +1550,7 @@ impl ProjectSession {
         if cache.len() > 64 {
             cache.clear();
         }
-        cache.insert(path.to_owned(), (stamp.0, stamp.1, clip.clone()));
+        cache.insert(path.to_owned(), (stamp, clip.clone()));
         clip
     }
 
@@ -1584,7 +1587,9 @@ impl ProjectSession {
             .validated_scene()
             .ok()
             .map(|scene| {
-                axiom_game::animators::clip_reports(scene.document(), id, settings, &clips)
+                let avatars = self.project.load_avatars(&self.root).unwrap_or_default();
+                let document = scene.document();
+                axiom_game::animators::clip_reports(document, id, settings, &clips, &avatars)
             })
             .unwrap_or_default();
         if let Ok(mut cache) = self.animator_reports.lock() {

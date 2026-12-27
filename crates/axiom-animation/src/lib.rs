@@ -1,6 +1,7 @@
 //! Bounded transform clips and deterministic, device-independent playback.
 #![forbid(unsafe_code)]
 
+pub mod avatar;
 mod blend;
 mod commands;
 #[cfg(feature = "gltf-skin")]

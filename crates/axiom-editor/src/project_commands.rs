@@ -1309,7 +1309,8 @@ pub fn animator(session: &ProjectSession, id: u32) -> Result<Value> {
                     "channels": info.channels,
                     "retargeted": report.is_some_and(|report| report.retargeted),
                     "mapped": report.map_or(0, |report| report.mapped),
-                    "missing": report.map_or(0, |report| report.missing)})
+                    "missing": report.map_or(0, |report| report.missing),
+                    "dropped": report.and_then(|report| report.dropped.as_ref())})
             }
             Err(error) => json!({"path": path, "error": error}),
         })
@@ -1325,6 +1326,7 @@ pub fn animator(session: &ProjectSession, id: u32) -> Result<Value> {
         "settings": settings,
         "clips": clips,
         "available": animation_files(session),
+        "avatars": files_of(session, "avatar"),
         "preview": preview,
         "playing": session.is_playing(),
         "selection": selection_of(session, id),
@@ -1451,11 +1453,15 @@ pub fn physics(
 
 /// Animation clip files (`.aanim`) of the project, at most 256.
 pub fn animation_files(session: &ProjectSession) -> Vec<String> {
+    files_of(session, "animation")
+}
+
+fn files_of(session: &ProjectSession, kind: &str) -> Vec<String> {
     files(session)["entries"]
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|entry| entry["kind"] == "animation")
+        .filter(|entry| entry["kind"] == kind)
         .filter_map(|entry| entry["path"].as_str().map(str::to_owned))
         .take(256)
         .collect()
@@ -1463,7 +1469,7 @@ pub fn animation_files(session: &ProjectSession) -> Vec<String> {
 
 /// Clips for a new Animator: the `.aanim` files beside the meshes under
 /// the object (an imported model's folder).
-fn default_clips(session: &ProjectSession, id: u32) -> Vec<String> {
+fn default_clips(session: &ProjectSession, id: u32) -> (Vec<String>, Option<String>) {
     let project = session.project();
     let mut inside = std::collections::BTreeSet::from([id]);
     let mut folders = std::collections::BTreeSet::new();
@@ -1486,7 +1492,11 @@ fn default_clips(session: &ProjectSession, id: u32) -> Vec<String> {
                 .is_some_and(|(folder, _)| folders.contains(&format!("{folder}/")))
         })
         .collect();
-    clips
+    let avatar = files_of(session, "avatar").into_iter().find(|path| {
+        path.rsplit_once('/')
+            .is_some_and(|(folder, _)| folders.contains(&format!("{folder}/")))
+    });
+    (clips, avatar)
 }
 
 /// Start to build the open scene in the background.
@@ -2792,7 +2802,7 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
     )?;
     context.read_command(
         "animator",
-        "Animator section context: {id, settings: {clips: [.aanim paths], clip (start index), play_on_start, looping, speed, layers: [{name, bones: [names or paths], weight 0..1, additive, looping, clip (start index or null)}]} or null, clips: [{path, name, duration, channels, retargeted (made for another humanoid skeleton and retargeted), mapped (bones it drives then), missing (channels without a bone)} or {path, error}], available: [.aanim files], preview: clip index or null, playing, selection}.",
+        "Animator section context: {id, settings: {clips: [.aanim paths], clip (start index), play_on_start, looping, speed, layers: [{name, bones: [names or paths], weight 0..1, additive, looping, clip (start index or null)}]} or null, clips: [{path, name, duration, channels, retargeted (made for another humanoid skeleton and retargeted), mapped (bones it drives then), missing (channels without a bone), dropped (what a retargeted clip loses and why, or null)} or {path, error}], available: [.aanim files], avatars: [.aavatar files], preview: clip index or null, playing, selection}.",
         json!({"type":"object","properties":{"id":{"type":"integer"}},"required":["id"],"additionalProperties":false}),
         json!({"type":"object"}),
         |services, input| {
@@ -2811,8 +2821,10 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
             if session.project().animators.components.contains_key(&id) {
                 return Ok(Value::Null);
             }
+            let (clips, avatar) = default_clips(session, id);
             let settings = axiom_project::AnimatorSettings {
-                clips: default_clips(session, id),
+                clips,
+                avatar,
                 ..Default::default()
             };
             session.set_animator(id, Some(settings))?;
@@ -2821,7 +2833,7 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
     )?;
     context.command(
         "set_animator",
-        "Replace an object's Animator settings: clips (list of .aanim paths under the project, at most 64), clip (index played on start), play_on_start, looping, speed (-10..10; negative plays backwards). Clips animate the object's children by name path (Armature/Hips/...). Validated and undoable.",
+        "Replace an object's Animator settings: clips (list of .aanim paths under the project, at most 64), clip (index played on start), play_on_start, looping, speed (-10..10; negative plays backwards), avatar (an .aavatar file or null: how the skeleton stands in rest and which bone is which part of a body; see edit_avatar). Clips animate the object's children by name path (Armature/Hips/...). Validated and undoable.",
         json!({"type":"object","properties":{"id":{"type":"integer"},"settings":{"type":"object"}},"required":["id","settings"],"additionalProperties":false}),
         json!({"type":"null"}),
         |services, input| {
@@ -3769,6 +3781,16 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
             }
             let Import { path } = parse(input)?;
             crate::authoring::models::reimport(session_mut(services)?, &path)
+        },
+    )?;
+    context.command(
+        "edit_avatar",
+        "Change the avatar of a model (path: the .fbx/.gltf/.glb or its avatar.aavatar): kind humanoid (clips of other humanoids are carried over to its bones), generic (clips play as they are, with every shift of every bone) or none; part (hips, neck, head, L./R. shoulder, upper_arm, lower_arm, hand, upper_leg, lower_leg, foot, toes, thumb1..3, index1..3, middle1..3, ring1..3, little1..3; e.g. L.foot) with bone (a path of its skeleton, null: none); detect true finds the parts anew by the names of the bones, and makes the file for a model imported before. Written to the file at once (not undoable). The import makes it; Animators name it in their settings (avatar). Returns {path, kind, parts: [{part, bone, required}], missing: [parts a humanoid needs], bones: [paths]}.",
+        json!({"type":"object","properties":{"path":{"type":"string"},"kind":{"enum":["humanoid","generic","none",null]},"part":{"type":["string","null"]},"bone":{"type":["string","null"]},"detect":{"type":"boolean"}},"required":["path"],"additionalProperties":false}),
+        json!({"type":"object"}),
+        |services, input| {
+            let edit: crate::authoring::models::AvatarEdit = parse(input)?;
+            crate::authoring::models::edit_avatar(session_mut(services)?, &edit)
         },
     )?;
     context.command(

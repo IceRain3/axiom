@@ -252,6 +252,11 @@ impl Project {
                     let libraries = Self::read_libraries(root, &path, &source)?;
                     open.extend(libraries.into_iter().map(|(library, _)| (library, None)));
                 }
+                // Clips are played by the avatar of their model.
+                Some("aanim") => {
+                    let avatar = crate::clip_avatar(root, &path);
+                    open.extend(avatar.map(|path| (path, None)));
+                }
                 Some("aprefab") => {
                     let prefab = crate::Prefab::load(root, &path)?;
                     let value =

@@ -134,6 +134,7 @@ fn kind_name(kind: &str) -> &'static str {
         "model" => "Модель",
         "audio" => "Аудио",
         "animation" => "Анимация",
+        "avatar" => "Аватар",
         "data" => "Данные",
         "text" => "Текст",
         _ => "Файл",

@@ -41,6 +41,7 @@
     "asset_inspector": [
       "call:project_session.asset",
       "call:project_session.create_data_asset",
+      "call:project_session.edit_avatar",
       "call:project_session.edit_material",
       "call:project_session.import_model",
       "call:project_session.preview_clip",

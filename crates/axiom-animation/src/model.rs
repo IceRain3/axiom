@@ -20,6 +20,9 @@ use std::io::Read;
 use std::path::Path;
 use std::sync::Arc;
 
+use crate::avatar::{Avatar, AvatarKind, AVATAR_FILE};
+use crate::humanoid::Humanoid;
+
 pub const MODEL_CLIP_VERSION: u32 = 1;
 pub const MAX_CHANNELS: usize = 2048;
 /// Keys across all channels of one clip.
@@ -64,6 +67,9 @@ pub struct ModelClip {
     /// to retarget it onto other skeletons. Empty in hand-written clips.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skeleton: Vec<RestBone>,
+    /// The avatar of the model it was made for: the file beside it.
+    #[serde(skip)]
+    pub avatar: Option<Arc<Avatar>>,
 }
 
 /// One node of a clip's source skeleton in its rest pose.
@@ -79,6 +85,25 @@ pub struct RestBone {
     /// Quaternion x, y, z, w.
     pub rotation: [f32; 4],
     pub scale: [f32; 3],
+}
+
+/// Whether the bones list parents first and stand in finite places.
+pub(crate) fn check_skeleton(skeleton: &[RestBone]) -> Result<()> {
+    for (index, bone) in skeleton.iter().enumerate() {
+        if bone.parent.is_some_and(|parent| parent >= index)
+            || bone.path.chars().count() > 1024
+            || bone
+                .translation
+                .iter()
+                .chain(&bone.rotation)
+                .chain(&bone.scale)
+                .any(|value| !value.is_finite() || value.abs() > 1e6)
+            || Quat::from_array(bone.rotation).length_squared() < 1e-8
+        {
+            return Err(Error("invalid animation skeleton".into()));
+        }
+    }
+    Ok(())
 }
 
 fn read_bounded(path: &Path) -> Result<Vec<u8>> {
@@ -122,20 +147,7 @@ impl ModelClip {
         if self.skeleton.len() > MAX_RIG_NODES {
             return Err(Error("animation skeleton has too many bones".into()));
         }
-        for (index, bone) in self.skeleton.iter().enumerate() {
-            if bone.parent.is_some_and(|parent| parent >= index)
-                || bone.path.chars().count() > 1024
-                || bone
-                    .translation
-                    .iter()
-                    .chain(&bone.rotation)
-                    .chain(&bone.scale)
-                    .any(|value| !value.is_finite() || value.abs() > 1e6)
-                || Quat::from_array(bone.rotation).length_squared() < 1e-8
-            {
-                return Err(Error("invalid animation skeleton".into()));
-            }
-        }
+        check_skeleton(&self.skeleton)?;
         let mut keys = 0usize;
         for channel in &self.channels {
             if channel.path.chars().count() > 1024 {
@@ -185,8 +197,21 @@ impl ModelClip {
         Ok(clip)
     }
 
+    /// The avatar beside a clip, when there is one: [`Self::load`] reads it
+    /// too.
+    pub fn avatar_file(path: &Path) -> Option<std::path::PathBuf> {
+        let file = path.parent()?.join(AVATAR_FILE);
+        file.is_file().then_some(file)
+    }
+
+    /// A clip with the avatar of its model.
     pub fn load(path: &Path) -> Result<Self> {
-        Self::from_json(&read_bounded(path)?)
+        let mut clip = Self::from_json(&read_bounded(path)?)?;
+        if let Some(file) = Self::avatar_file(path) {
+            let told = |error: Error| Error(format!("{AVATAR_FILE}: {}", error.0));
+            clip.avatar = Some(Arc::new(Avatar::load(&file).map_err(told)?));
+        }
+        Ok(clip)
     }
 
     pub fn to_json(&self) -> Result<Vec<u8>> {
@@ -404,7 +429,7 @@ impl Rig {
 
 /// A bone name without namespace, case or separators ("mixamorig:Left_Arm"
 /// → "leftarm").
-fn bone_key(name: &str) -> String {
+pub(crate) fn bone_key(name: &str) -> String {
     name.rsplit(':')
         .next()
         .unwrap_or(name)
@@ -432,6 +457,74 @@ struct Retarget {
     /// Rig hips, source hips and hip height ratio (target / source).
     hips: Option<(usize, usize, f32)>,
     mapped: usize,
+    /// With an avatar: what keeps the feet on the legs and on the floor.
+    stance: Option<Stance>,
+    /// What of the clip is not carried over: bones and what they do.
+    dropped: Vec<(String, Property)>,
+    /// Why the clip is not played as it is.
+    reason: String,
+}
+
+/// What an avatar adds to a retargeting.
+#[derive(Debug, Clone)]
+struct Stance {
+    /// Where the hips of the rig and of the source are in the rest pose.
+    hips: [Vec3; 2],
+    /// By rig node that takes part: how far it is from its parent in rest.
+    offsets: Vec<Option<Vec3>>,
+    legs: Vec<Leg>,
+}
+
+#[derive(Debug, Clone)]
+struct Leg {
+    upper: usize,
+    lower: usize,
+    foot: usize,
+    /// The end of the shin, in its space.
+    ankle: Vec3,
+    /// The foot does not hang on the shin.
+    apart: bool,
+    /// Toes that do not hang on the foot, and where they are in its space.
+    toes: Option<(usize, Vec3)>,
+    source_foot: usize,
+    /// Where the feet stand in rest, of the rig and of the source.
+    rest: [Vec3; 2],
+}
+
+impl Leg {
+    fn of(
+        side: char,
+        humanoids: [&Humanoid; 2],
+        parents: &[Option<usize>],
+        matrices: [&[Mat4]; 2],
+    ) -> Option<Self> {
+        let slot = |part: &str| format!("{side}.{part}");
+        let of = |humanoid: &Humanoid, part: &str| humanoid.slots.get(&slot(part)).copied();
+        let [target, source] = humanoids;
+        let (upper, lower) = (of(target, "upper_leg")?, of(target, "lower_leg")?);
+        let (foot, source_foot) = (of(target, "foot")?, of(source, "foot")?);
+        let at = |matrices: &[Mat4], bone: usize| matrices[bone].w_axis.truncate();
+        let inside = |bone: usize, of: usize| {
+            matrices[0][of]
+                .inverse()
+                .transform_point3(at(matrices[0], bone))
+        };
+        let under = |bone: usize, of: usize| {
+            std::iter::successors(Some(bone), |bone| parents[*bone]).any(|bone| bone == of)
+        };
+        let toes = of(target, "toes").filter(|toes| !under(*toes, foot));
+        let ankle = inside(foot, lower);
+        (under(lower, upper) && ankle.is_finite()).then(|| Self {
+            upper,
+            lower,
+            foot,
+            ankle,
+            apart: !under(foot, lower),
+            toes: toes.map(|toes| (toes, inside(toes, foot))),
+            source_foot,
+            rest: [at(matrices[0], foot), at(matrices[1], source_foot)],
+        })
+    }
 }
 
 /// Root-space rest matrices of a parents-first skeleton.
@@ -457,8 +550,14 @@ fn world_rotations(parents: &[Option<usize>], rotations: &[Quat]) -> Vec<Quat> {
 impl Retarget {
     /// None when either skeleton is not a humanoid, or when both are the
     /// same skeleton (then the clip plays as is).
-    fn new(clip: &ModelClip, rig: &Rig) -> Option<Self> {
-        use crate::humanoid::{detect, next_slot, Bones};
+    fn new(clip: &ModelClip, rig: &Rig, avatar: Option<&Avatar>) -> Option<Self> {
+        use crate::humanoid::{detect, detect_all, next_slot, Bones};
+        // The avatar of the clip's model counts along with one of the rig.
+        let own = avatar.and(clip.avatar.as_deref());
+        let other = |avatar: &Avatar| avatar.kind != AvatarKind::Humanoid;
+        if avatar.is_some_and(other) || own.is_some_and(other) {
+            return None;
+        }
         if clip.skeleton.is_empty() {
             return None;
         }
@@ -468,19 +567,30 @@ impl Retarget {
             .iter()
             .map(|bone| bone.path.rsplit('/').next().unwrap_or(&bone.path))
             .collect();
-        let source = detect(&Bones {
-            names: source_names.clone(),
-            parents: parents.clone(),
-        })?;
+        let find = if avatar.is_some() { detect_all } else { detect };
+        let source = match own {
+            Some(own) => {
+                let place = |path: &str| clip.skeleton.iter().position(|bone| bone.path == path);
+                own.humanoid(&parents, place)?
+            }
+            None => find(&Bones {
+                names: source_names.clone(),
+                parents: parents.clone(),
+            })?,
+        };
         let rig_parents: Vec<Option<usize>> = rig.nodes.iter().map(|node| node.parent).collect();
-        let target = detect(&Bones {
-            names: rig.nodes.iter().map(|node| node.name.as_str()).collect(),
-            parents: rig_parents.clone(),
-        })?;
+        let target = match avatar {
+            Some(avatar) => avatar.humanoid(&rig_parents, |path| rig.find_loose(path))?,
+            None => detect(&Bones {
+                names: rig.nodes.iter().map(|node| node.name.as_str()).collect(),
+                parents: rig_parents.clone(),
+            })?,
+        };
         let rest: Vec<(Vec3, Quat, Vec3)> = clip
             .skeleton
             .iter()
             .map(|bone| {
+                let bone = own.and_then(|own| own.rest(&bone.path)).unwrap_or(bone);
                 (
                     Vec3::from(bone.translation),
                     Quat::from_array(bone.rotation).normalize(),
@@ -496,13 +606,39 @@ impl Retarget {
                 .map(|(_, rotation, _)| *rotation)
                 .collect::<Vec<_>>(),
         );
+        // How the bones stand in rest: as the avatar says, else as in the
+        // scene.
+        let known: Vec<Option<&RestBone>> = match avatar {
+            Some(avatar) => (0..rig.len())
+                .map(|index| avatar.rest(&rig.path(index)))
+                .collect(),
+            None => vec![None; rig.len()],
+        };
         let rig_rest: Vec<(Vec3, Quat, Vec3)> = rig
             .nodes
             .iter()
-            .map(|node| (node.translation, node.rotation, node.scale))
+            .zip(&known)
+            .map(|(node, known)| match known {
+                Some(bone) => (
+                    Vec3::from(bone.translation),
+                    Quat::from_array(bone.rotation).normalize(),
+                    node.scale,
+                ),
+                None => (node.translation, node.rotation, node.scale),
+            })
             .collect();
-        let mut rig_rest_root = rig_rest.clone();
+        let mut rig_rest_root = rig_rest;
         rig_rest_root[0] = (Vec3::ZERO, Quat::IDENTITY, Vec3::ONE);
+        // Bones scaled in the scene are the same skeleton still.
+        let made: Vec<(Vec3, Quat, Vec3)> = rig_rest_root
+            .iter()
+            .zip(&known)
+            .map(|(rest, known)| {
+                let scale = known.map_or(rest.2, |bone| Vec3::from(bone.scale));
+                (rest.0, rest.1, scale)
+            })
+            .collect();
+        let made = rest_matrices(&rig_parents, &made);
         let target_matrices = rest_matrices(&rig_parents, &rig_rest_root);
         let target_world = world_rotations(
             &rig_parents,
@@ -546,13 +682,13 @@ impl Retarget {
             bone_key(&rig.nodes[*target_bone].name) == bone_key(source_names[*source_bone])
         });
         let same_proportions = close(
-            hips_height(&target_matrices, &target),
+            hips_height(&made, &target),
             hips_height(&source_matrices, &source),
         ) && ["L.upper_arm", "L.lower_arm", "L.upper_leg", "L.lower_leg"]
             .iter()
             .all(|slot| {
                 match (
-                    length(&target_matrices, &target, slot),
+                    length(&made, &target, slot),
                     length(&source_matrices, &source, slot),
                 ) {
                     (Some(a), Some(b)) => close(a, b),
@@ -562,6 +698,18 @@ impl Retarget {
         if same_names && same_proportions {
             return None;
         }
+        let heights = [
+            hips_height(&made, &target),
+            hips_height(&source_matrices, &source),
+        ];
+        let reason = if same_names {
+            format!(
+                "was made for other proportions (the hips at {:.3}, here at {:.3})",
+                heights[1], heights[0]
+            )
+        } else {
+            "was made for another skeleton".to_owned()
+        };
         // Each target bone's rest turned to point like the source's.
         let pair_of = |slot: &str| {
             pairs
@@ -632,12 +780,85 @@ impl Retarget {
             .enumerate()
             .filter_map(|(channel, data)| {
                 let bone = *index_of.get(data.path.as_str())?;
-                let used = data.property == Property::Rotation
+                let used = avatar.is_some()
+                    || data.property == Property::Rotation
                     || (data.property == Property::Translation && bone == source_hips);
                 used.then_some((bone, channel))
             })
             .collect();
+        let position = |matrices: &[Mat4], bone: usize| matrices[bone].w_axis.truncate();
+        let stance = avatar.map(|_| Stance {
+            hips: [
+                position(&target_matrices, target_hips),
+                position(&source_matrices, source_hips),
+            ],
+            offsets: rig_rest_root
+                .iter()
+                .zip(&pair_list)
+                .map(|(rest, pair)| pair.map(|_| rest.0))
+                .collect(),
+            legs: ['L', 'R']
+                .into_iter()
+                .filter_map(|side| {
+                    let matrices = [&target_matrices[..], &source_matrices[..]];
+                    Leg::of(side, [&target, &source], &rig_parents, matrices)
+                })
+                .collect(),
+        });
+        // What the clip moves and nothing here follows.
+        let mut follows = vec![false; parents.len()];
+        for (source, _) in pair_list.iter().flatten() {
+            follows[*source] = true;
+        }
+        for bone in (0..parents.len()).rev() {
+            if let Some(parent) = parents[bone].filter(|_| follows[bone]) {
+                follows[parent] = true;
+            }
+        }
+        let above_hips: Vec<usize> =
+            std::iter::successors(Some(source_hips), |bone| parents[*bone]).collect();
+        let feet: Vec<usize> = stance
+            .iter()
+            .flat_map(|stance| stance.legs.iter().map(|leg| leg.source_foot))
+            .collect();
+        let mut dropped = Vec::new();
+        for channel in &clip.channels {
+            let Some(&bone) = index_of.get(channel.path.as_str()) else {
+                continue;
+            };
+            let shifts = match avatar {
+                Some(_) => above_hips.contains(&bone) || feet.contains(&bone),
+                None => bone == source_hips,
+            };
+            let (translation, rotation, scale) = rest[bone];
+            let far = |from: Vec3, most: f32| {
+                let value = |value: &[f32; 4]| Vec3::new(value[0], value[1], value[2]);
+                let mut values = channel.values.iter();
+                values.any(|key| value(key).distance(from) > most)
+            };
+            let world = source_matrices[bone].x_axis.truncate().length().max(1e-6);
+            let grown = world / rest[bone].2.x.abs().max(1e-6);
+            let (carried, moves) = match channel.property {
+                Property::Translation => (
+                    shifts,
+                    far(translation, 0.01 * heights[1].abs().max(1e-3) / grown),
+                ),
+                Property::Rotation => {
+                    let mut values = channel.values.iter();
+                    let turned = values
+                        .any(|key| Quat::from_array(*key).normalize().dot(rotation).abs() < 0.9998);
+                    (follows[bone], turned)
+                }
+                Property::Scale => (false, far(scale, 0.02)),
+            };
+            if moves && !carried {
+                dropped.push((source_names[bone].to_owned(), channel.property));
+            }
+        }
         Some(Self {
+            stance,
+            dropped,
+            reason,
             rest_inverse: source_world
                 .iter()
                 .map(|rotation| rotation.inverse())
@@ -676,6 +897,11 @@ impl BoundClip {
     /// [`Self::bind`] for a clip that is known to be valid, as
     /// [`ModelClip::load`] gives it.
     pub fn bind_valid(clip: Arc<ModelClip>, rig: &Rig) -> Self {
+        Self::bind_avatar(clip, rig, None)
+    }
+
+    /// [`Self::bind_valid`] on the bones of a model with an avatar.
+    pub fn bind_avatar(clip: Arc<ModelClip>, rig: &Rig, avatar: Option<&Avatar>) -> Self {
         let mut bindings = Vec::with_capacity(clip.channels.len());
         let mut missing = 0;
         for (index, channel) in clip.channels.iter().enumerate() {
@@ -684,7 +910,7 @@ impl BoundClip {
                 None => missing += 1,
             }
         }
-        let retarget = Retarget::new(&clip, rig);
+        let retarget = Retarget::new(&clip, rig, avatar);
         if retarget.is_some() {
             missing = 0;
         }
@@ -719,6 +945,13 @@ impl BoundClip {
     /// Whether the clip is retargeted from another humanoid skeleton.
     pub fn retargeted(&self) -> bool {
         self.retarget.is_some()
+    }
+
+    /// Why the clip is retargeted, and what it moves that is not carried
+    /// over by that: bones with what they do.
+    pub fn dropped(&self) -> Option<(&str, &[(String, Property)])> {
+        let retarget = self.retarget.as_ref()?;
+        (!retarget.dropped.is_empty()).then_some((&retarget.reason, &retarget.dropped[..]))
     }
 
     /// Rig bones a retargeted clip drives.
@@ -886,7 +1119,9 @@ impl Pose {
                 Property::Translation => {
                     self.source_local[bone].0 = Vec3::new(value[0], value[1], value[2])
                 }
-                Property::Scale => {}
+                Property::Scale => {
+                    self.source_local[bone].2 = Vec3::new(value[0], value[1], value[2])
+                }
             }
         }
         self.source_world.clear();
@@ -905,6 +1140,10 @@ impl Pose {
         self.matrices[0] = Mat4::IDENTITY;
         for (index, node) in rig.nodes.iter().enumerate().skip(1) {
             let parent = node.parent.unwrap_or(0);
+            let stance = retarget.stance.as_ref();
+            if let Some(offset) = stance.and_then(|stance| stance.offsets[index]) {
+                self.translation[index] = offset;
+            }
             if let Some((source, aligned)) = retarget.pairs[index] {
                 let world = (self.source_world[source] * retarget.rest_inverse[source] * aligned)
                     .normalize();
@@ -915,7 +1154,11 @@ impl Pose {
             }
             if let Some((hips, source, ratio)) = retarget.hips {
                 if hips == index {
-                    let target = self.source_matrices[source].w_axis.truncate() * ratio;
+                    let now = self.source_matrices[source].w_axis.truncate();
+                    let target = match &retarget.stance {
+                        Some(stance) => stance.hips[0] + (now - stance.hips[1]) * ratio,
+                        None => now * ratio,
+                    };
                     let local = self.matrices[parent].inverse().transform_point3(target);
                     if local.is_finite() {
                         self.translation[index] = local;
@@ -928,6 +1171,79 @@ impl Pose {
                 self.translation[index],
             );
             self.matrices[index] = self.matrices[parent] * local;
+        }
+        if let Some(stance) = &retarget.stance {
+            let ratio = retarget.hips.map_or(1.0, |(.., ratio)| ratio);
+            self.stand(rig, stance, ratio);
+        }
+    }
+
+    /// Bend the legs so that the feet are where the source has them, as high
+    /// above the floor for its size, and put loose feet on the legs.
+    fn stand(&mut self, rig: &Rig, stance: &Stance, ratio: f32) {
+        let mut loose = Vec::new();
+        for leg in &stance.legs {
+            let at = |matrices: &[Mat4], bone: usize| matrices[bone].w_axis.truncate();
+            let hip = at(&self.matrices, leg.upper);
+            let knee = at(&self.matrices, leg.lower);
+            let ankle = self.matrices[leg.lower].transform_point3(leg.ankle);
+            let moved = at(&self.source_matrices, leg.source_foot) - leg.rest[1];
+            let goal = leg.rest[0] + moved * ratio;
+            let (thigh, shin) = (hip.distance(knee), knee.distance(ankle));
+            let Some(line) = (goal - hip).try_normalize() else {
+                continue;
+            };
+            if thigh < 1e-6 || shin < 1e-6 || !goal.is_finite() {
+                continue;
+            }
+            // As far as the leg goes.
+            let most = (thigh + shin) * 0.9999;
+            let least = ((thigh - shin).abs() * 1.0001).min(most);
+            let reach = hip.distance(goal).clamp(least, most);
+            let goal = hip + line * reach;
+            // The knee stays on the side where it is.
+            let swing = match (ankle - hip).try_normalize() {
+                Some(now) => Quat::from_rotation_arc(now, line),
+                None => Quat::IDENTITY,
+            };
+            let side = swing * (knee - hip);
+            let side = (side - line * side.dot(line))
+                .try_normalize()
+                .unwrap_or_else(|| line.any_orthonormal_vector());
+            let along = (thigh * thigh + reach * reach - shin * shin) / (2.0 * reach);
+            let out = (thigh * thigh - along * along).max(0.0).sqrt();
+            let bent = hip + line * along + side * out;
+            let turn = |from: Vec3, to: Vec3| {
+                Quat::from_rotation_arc(from.normalize_or(line), to.normalize_or(line))
+            };
+            // Turn the thigh, the shin, and the foot back to where it looks.
+            let first = turn(knee - hip, bent - hip);
+            let second = turn(first * (ankle - knee), goal - bent) * first;
+            let parent = |bone: usize| self.world[rig.nodes[bone].parent.unwrap_or(0)];
+            let upper = parent(leg.upper).inverse() * first * self.world[leg.upper];
+            let lower = (first * parent(leg.lower)).inverse() * second * self.world[leg.lower];
+            if !leg.apart {
+                let foot = (second * parent(leg.foot)).inverse() * self.world[leg.foot];
+                self.rotation[leg.foot] = foot.normalize();
+            }
+            self.rotation[leg.upper] = upper.normalize();
+            self.rotation[leg.lower] = lower.normalize();
+            if leg.apart {
+                loose.push((leg.foot, leg.lower, leg.ankle));
+            }
+            if let Some((toes, from)) = leg.toes {
+                loose.push((toes, leg.foot, from));
+            }
+        }
+        self.place(rig);
+        for (bone, of, from) in loose {
+            let place = self.matrices[of].transform_point3(from);
+            let parent = self.matrices[rig.nodes[bone].parent.unwrap_or(0)];
+            let local = parent.inverse().transform_point3(place);
+            if local.is_finite() {
+                self.translation[bone] = local;
+                self.place(rig);
+            }
         }
     }
 
@@ -1395,6 +1711,7 @@ mod tests {
                 },
             ],
             skeleton: Vec::new(),
+            avatar: None,
         }
     }
 
@@ -1545,6 +1862,7 @@ mod tests {
                 },
             ],
             skeleton,
+            avatar: None,
         };
         let mut nodes = vec![RigNode {
             name: "Hero".into(),

@@ -2,6 +2,7 @@
 //! Settings are authored data; clips are `.aanim` files from model import,
 //! loaded when a game starts and played by `axiom_game::animators`.
 use crate::Project;
+use axiom_animation::avatar::{Avatar, AVATAR_FILE};
 use axiom_animation::model::ModelClip;
 use axiom_assets::cache::SharedFiles;
 use axiom_core::{Error, Result};
@@ -74,6 +75,34 @@ impl Animators {
             .chain(self.legacy.values())
             .flat_map(|settings| settings.clips.iter().map(String::as_str))
     }
+
+    /// Every avatar named by a component.
+    pub fn avatar_paths(&self) -> impl Iterator<Item = &str> {
+        let players = self.components.values().chain(self.legacy.values());
+        players.filter_map(|settings| settings.avatar.as_deref())
+    }
+}
+
+/// The avatar in the folder of a clip, by its path in the asset root.
+pub fn clip_avatar(root: &Path, clip: &str) -> Option<String> {
+    let file = root.join(clip);
+    ModelClip::avatar_file(&file)?;
+    let folder = clip.rsplit_once('/').map(|(folder, _)| folder);
+    Some(folder.map_or_else(
+        || AVATAR_FILE.to_owned(),
+        |folder| format!("{folder}/{AVATAR_FILE}"),
+    ))
+}
+
+/// Load an avatar under the asset root; it is parsed once while somebody
+/// has it.
+pub fn load_avatar(root: &Path, path: &str) -> Result<Arc<Avatar>> {
+    static SHARED: LazyLock<SharedFiles<Avatar>> = LazyLock::new(Default::default);
+    let told = |error: Error| Error(format!("avatar {path}: {}", error.0));
+    let file = axiom_assets::resolve_file(root, Path::new(path)).map_err(told)?;
+    SHARED.get(&file, || {
+        Ok((Avatar::load(&file).map_err(told)?, Vec::new()))
+    })
 }
 
 /// Load one clip file under the asset root.
@@ -85,7 +114,7 @@ pub fn load_clip(root: &Path, path: &str) -> Result<Arc<ModelClip>> {
     SHARED.get(&file, || {
         let clip = ModelClip::load(&file)
             .map_err(|error| Error(format!("animation clip {path}: {}", error.0)))?;
-        Ok((clip, Vec::new()))
+        Ok((clip, ModelClip::avatar_file(&file).into_iter().collect()))
     })
 }
 
@@ -155,6 +184,17 @@ impl Project {
             )));
         }
         Ok(clips)
+    }
+
+    /// Load every avatar the Animators name.
+    pub fn load_avatars(&self, root: &Path) -> Result<BTreeMap<String, Arc<Avatar>>> {
+        let mut avatars = BTreeMap::new();
+        for path in self.animators.avatar_paths() {
+            if !avatars.contains_key(path) {
+                avatars.insert(path.to_owned(), load_avatar(root, path)?);
+            }
+        }
+        Ok(avatars)
     }
 }
 

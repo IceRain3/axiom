@@ -21,6 +21,10 @@ const NONE: &str = "—";
 struct AssetSection {
     /// The material file the panel shows; events edit it.
     path: Option<String>,
+    /// The fingers of an avatar are listed too.
+    fingers: bool,
+    /// The bones the lists offer, by what they are called there.
+    bones: Vec<(String, String)>,
 }
 
 fn number(value: &Value, pointer: &str, default: f64) -> f64 {
@@ -253,7 +257,140 @@ fn data_panel(context: &Value) -> Ui {
     )
 }
 
-fn panel(context: &Value) -> Ui {
+const KINDS: [(&str, &str); 3] = [
+    ("humanoid", "Гуманоид"),
+    ("generic", "Обычный"),
+    ("none", "Нет"),
+];
+
+/// A part of the body in words: "L.upper_arm".
+fn part_name(part: &str) -> String {
+    let (side, name) = match part.split_once('.') {
+        Some(("L", name)) => (" (Л)", name),
+        Some((_, name)) => (" (П)", name),
+        None => ("", part),
+    };
+    let finger = name.trim_end_matches(|c: char| c.is_ascii_digit());
+    let word = match finger {
+        "hips" => "Таз",
+        "neck" => "Шея",
+        "head" => "Голова",
+        "shoulder" => "Ключица",
+        "upper_arm" => "Плечо",
+        "lower_arm" => "Предплечье",
+        "hand" => "Кисть",
+        "upper_leg" => "Бедро",
+        "lower_leg" => "Голень",
+        "foot" => "Ступня",
+        "toes" => "Носок",
+        "thumb" => "Большой палец",
+        "index" => "Указательный",
+        "middle" => "Средний",
+        "ring" => "Безымянный",
+        "little" => "Мизинец",
+        other => other,
+    };
+    let number = &name[finger.len()..];
+    let space = if number.is_empty() { "" } else { " " };
+    format!("{word}{space}{number}{side}")
+}
+
+fn is_finger(part: &str) -> bool {
+    part.ends_with(|c: char| c.is_ascii_digit())
+}
+
+/// What the lists call the bones, with their paths: the name, and the path
+/// too where several have it.
+fn bone_labels(avatar: &Value) -> Vec<(String, String)> {
+    let bones = avatar["bones"].as_array().into_iter().flatten();
+    let paths: Vec<&str> = bones.filter_map(Value::as_str).collect();
+    let mut counts = std::collections::BTreeMap::new();
+    for path in &paths {
+        *counts.entry(file_name(path)).or_insert(0) += 1;
+    }
+    let label = |path: &str| match counts[file_name(path)] {
+        1 => file_name(path).to_owned(),
+        _ => format!("{} — {path}", file_name(path)),
+    };
+    paths
+        .iter()
+        .map(|path| (label(path), path.to_string()))
+        .collect()
+}
+
+/// The skeleton of a model: its type and which bone is which part.
+fn avatar_panel(avatar: &Value, fingers: bool) -> Ui {
+    let mut rows = Vec::new();
+    if let Some(error) = avatar["error"].as_str() {
+        rows.push(Ui::hint(format!("Не удалось прочитать: {error}")));
+    } else {
+        let kind = avatar["kind"].as_str().unwrap_or_default();
+        let shown = KINDS.iter().find(|(name, _)| *name == kind);
+        rows.push(Ui::property(
+            "Тип",
+            [Ui::select(
+                "",
+                shown.map_or(kind, |(_, label)| label),
+                KINDS.iter().map(|(_, label)| label.to_string()),
+                "avatar_kind",
+            )],
+        ));
+        rows.push(Ui::hint(match kind {
+            "humanoid" => "Клипы других людей переносятся на эти кости, ступни остаются на полу.",
+            _ => "Клипы играют как есть, со всеми сдвигами костей, без переноса.",
+        }));
+        if kind == "humanoid" {
+            let missing = avatar["missing"].as_array().into_iter().flatten();
+            let missing: Vec<String> = missing.filter_map(Value::as_str).map(part_name).collect();
+            if !missing.is_empty() {
+                rows.push(Ui::hint(format!(
+                    "⚠ Не найдены обязательные кости: {}. Пока их нет, клипы играют без переноса.",
+                    missing.join(", ")
+                )));
+            }
+            let known = bone_labels(avatar);
+            let labels = known.iter().map(|(label, _)| label.clone());
+            let bones: Vec<String> = [NONE.to_owned()].into_iter().chain(labels).collect();
+            for entry in avatar["parts"].as_array().into_iter().flatten() {
+                let part = entry["part"].as_str().unwrap_or_default();
+                if is_finger(part) && !fingers {
+                    continue;
+                }
+                let bone = entry["bone"].as_str();
+                let shown = known.iter().find(|(_, path)| Some(path.as_str()) == bone);
+                let needed = bone.is_none() && entry["required"].as_bool().unwrap_or(false);
+                let mark = if needed { "⚠ " } else { "" };
+                rows.push(Ui::property(
+                    format!("{mark}{}", part_name(part)),
+                    [Ui::select(
+                        "",
+                        shown.map_or(NONE, |(label, _)| label),
+                        bones.clone(),
+                        &format!("avatar_part/{part}"),
+                    )],
+                ));
+            }
+            rows.push(Ui::button(
+                if fingers {
+                    "Скрыть пальцы"
+                } else {
+                    "Показать пальцы"
+                },
+                "avatar_fingers",
+            ));
+            rows.push(
+                Ui::button("Определить заново", "avatar_detect")
+                    .with_hint("Найти части тела по именам костей; ручные замены пропадут"),
+            );
+        }
+    }
+    Ui::component("asset/avatar", "Аватар", "animator", [], rows)
+}
+
+fn panel(context: &Value, fingers: bool) -> Ui {
+    if context["kind"] == "avatar" && context["avatar"].is_object() {
+        return avatar_panel(&context["avatar"], fingers);
+    }
     if let Some(error) = context["error"].as_str() {
         return Ui::hint(format!("Не удалось прочитать: {error}"));
     }
@@ -370,7 +507,19 @@ fn panel(context: &Value) -> Ui {
                      Перетаскивание в Сцену импортирует автоматически."
                 )));
             }
-            Ui::component("asset/gltf", "Модель", "model", [], rows)
+            let avatar = &context["avatar"];
+            let imported = model["imported"].as_bool().unwrap_or(false);
+            if imported && !avatar.is_object() {
+                rows.push(Ui::button("Создать аватар", "avatar_detect").with_hint(
+                    "Тип скелета и поза покоя, чтобы переносить клипы с других моделей",
+                ));
+            }
+            let model = Ui::component("asset/gltf", "Модель", "model", [], rows);
+            if avatar.is_object() {
+                Ui::column([model, avatar_panel(avatar, fingers)])
+            } else {
+                model
+            }
         }
         Some(_) if context["model"].is_object() => Ui::component(
             "asset/model",
@@ -445,6 +594,10 @@ fn apply(material: &mut Value, field: &str, value: &Value) -> PluginResult<()> {
     Ok(())
 }
 
+fn edit_avatar(input: Value) -> PluginResult {
+    host::call("project_session.edit_avatar", input)
+}
+
 impl AssetSection {
     fn event(&mut self, event: UiEvent) -> PluginResult<()> {
         if event.panel != PANEL {
@@ -466,6 +619,30 @@ impl AssetSection {
             }
             "reimport" => {
                 host::call("project_session.reimport_model", json!({ "path": path }))?;
+            }
+            "avatar_fingers" => self.fingers = !self.fingers,
+            "avatar_detect" => {
+                edit_avatar(json!({"path": path, "detect": true}))?;
+            }
+            "avatar_kind" => {
+                let kind = KINDS.iter().find(|(_, label)| event.value == *label);
+                let (kind, _) = kind.ok_or_else(|| PluginError::invalid("unknown type"))?;
+                edit_avatar(json!({"path": path, "kind": kind}))?;
+            }
+            field if field.starts_with("avatar_part/") => {
+                let part = &field["avatar_part/".len()..];
+                let bone = match event.value.as_str().filter(|bone| *bone != NONE) {
+                    Some(label) => {
+                        let known = self.bones.iter().find(|(known, _)| known == label);
+                        let known = known.map(|(_, path)| path);
+                        Some(
+                            known
+                                .ok_or_else(|| PluginError::invalid(format!("no bone {label}")))?,
+                        )
+                    }
+                    None => None,
+                };
+                edit_avatar(json!({"path": path, "part": part, "bone": bone}))?;
             }
             "create_data" => {
                 host::call(
@@ -558,8 +735,9 @@ impl Plugin for AssetSection {
                     .filter(|context| context.is_object())
                     .cloned()
                     .unwrap_or(Value::Null);
+                self.bones = bone_labels(&context["avatar"]);
                 self.path = context["path"].as_str().map(str::to_owned);
-                serde_json::to_value(panel(&context))
+                serde_json::to_value(panel(&context, self.fingers))
                     .map_err(|error| PluginError::invalid(error.to_string()))
             }
             "ui_event" => {
@@ -667,6 +845,85 @@ mod tests {
             .iter()
             .any(|(name, input)| name == "project_session.preview_clip"
                 && input["path"] == "Materials/Red.amat"));
+        mock::clear();
+    }
+
+    #[test]
+    fn avatars_are_shown_and_edited() {
+        let calls = Rc::new(RefCell::new(Vec::new()));
+        let log = calls.clone();
+        mock::install(move |name, input| {
+            log.borrow_mut().push((name.to_owned(), input));
+            Ok(Value::Null)
+        });
+        let context = |kind: &str| {
+            json!({"path": "Models/Hero.fbx", "kind": "model",
+            "model_file": {"prefab": "Models/Hero.aprefab", "imported": true, "clips": []},
+            "avatar": {"path": "Models/Hero/avatar.aavatar", "kind": kind,
+                "parts": [{"part": "hips", "bone": "Rig/Pelvis", "required": true},
+                    {"part": "L.foot", "bone": null, "required": false},
+                    {"part": "R.upper_arm", "bone": null, "required": true},
+                    {"part": "L.index1", "bone": null, "required": false}],
+                "missing": ["R.upper_arm"],
+                "bones": ["Rig", "Rig/Pelvis", "Rig/A/End", "Rig/B/End"]}})
+        };
+        let mut plugin = AssetSection::default();
+        let mut send = |plugin: &mut AssetSection, action: &str, value: Value| {
+            plugin.invoke(
+                "ui_event",
+                json!({"panel": PANEL, "action": action, "value": value}),
+            )
+        };
+        let ui = show(&mut plugin, context("humanoid"));
+        for part in [
+            "Гуманоид",
+            "Таз",
+            "\"Pelvis\"",
+            "End — Rig/B/End",
+            "⚠ Плечо (П)",
+            "Ступня (Л)",
+            "avatar_detect",
+        ] {
+            assert!(ui.contains(part), "{part}");
+        }
+        assert!(!ui.contains("Указательный"));
+        send(&mut plugin, "avatar_fingers", Value::Null).unwrap();
+        assert!(show(&mut plugin, context("humanoid")).contains("Указательный 1 (Л)"));
+        let ui = show(&mut plugin, context("generic"));
+        assert!(ui.contains("без переноса") && !ui.contains("avatar_part"));
+        send(&mut plugin, "avatar_kind", json!("Обычный")).unwrap();
+        assert!(send(&mut plugin, "avatar_kind", json!("Дракон")).is_err());
+        send(&mut plugin, "avatar_part/L.foot", json!("End — Rig/B/End")).unwrap();
+        assert!(send(&mut plugin, "avatar_part/L.foot", json!("Nobody")).is_err());
+        send(&mut plugin, "avatar_part/L.foot", json!(NONE)).unwrap();
+        send(&mut plugin, "avatar_detect", Value::Null).unwrap();
+        let path = "Models/Hero.fbx";
+        let inputs: Vec<Value> = calls
+            .borrow()
+            .iter()
+            .map(|(_, input)| input.clone())
+            .collect();
+        assert_eq!(
+            inputs,
+            [
+                json!({"path": path, "kind": "generic"}),
+                json!({"path": path, "part": "L.foot", "bone": "Rig/B/End"}),
+                json!({"path": path, "part": "L.foot", "bone": null}),
+                json!({"path": path, "detect": true}),
+            ]
+        );
+        assert!(calls
+            .borrow()
+            .iter()
+            .all(|(name, _)| name == "project_session.edit_avatar"));
+        // The file itself, and a model imported before there were avatars.
+        let mut file = context("humanoid");
+        file["kind"] = json!("avatar");
+        file["model_file"] = Value::Null;
+        assert!(show(&mut plugin, file).contains("avatar_part/hips"));
+        let mut old = context("humanoid");
+        old["avatar"] = Value::Null;
+        assert!(show(&mut plugin, old).contains("Создать аватар"));
         mock::clear();
     }
 

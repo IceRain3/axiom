@@ -598,6 +598,7 @@ fn kind_name(kind: &str) -> &'static str {
         "folder" => "Папка",
         "scene" => "Сцена",
         "script" => "Скрипт",
+        "avatar" => "Аватар",
         "shader" => "Шейдер",
         "image" => "Изображение",
         "model" => "Модель",

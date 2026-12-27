@@ -20,7 +20,7 @@ pub struct Humanoid {
 }
 
 /// Required slots: a humanoid has two arms and two legs.
-const REQUIRED: [&str; 8] = [
+pub(crate) const REQUIRED: [&str; 8] = [
     "L.upper_arm",
     "R.upper_arm",
     "L.lower_arm",
@@ -163,8 +163,8 @@ fn common_ancestor(parents: &[Option<usize>], a: usize, b: usize) -> Option<usiz
         .find(|bone| of_a.contains(bone))
 }
 
-/// Detect a humanoid, or None when arms and legs are not all found.
-pub fn detect(bones: &Bones<'_>) -> Option<Humanoid> {
+/// The bone of each slot a name stands for; the spine is left out.
+pub(crate) fn named(bones: &Bones<'_>) -> BTreeMap<String, usize> {
     let mut slots: BTreeMap<String, usize> = BTreeMap::new();
     for (index, name) in bones.names.iter().enumerate() {
         let Some(slot) = classify(name) else {
@@ -181,11 +181,48 @@ pub fn detect(bones: &Bones<'_>) -> Option<Humanoid> {
             slots.insert(slot, index);
         }
     }
+    slots
+}
+
+/// Detect a humanoid, or None when arms and legs are not all found.
+pub fn detect(bones: &Bones<'_>) -> Option<Humanoid> {
+    let mut found = detect_all(bones)?;
+    // Slots outside their limb's chain (a misnamed bone) are dropped.
+    let (parents, hips) = (&bones.parents, found.slots["hips"]);
+    found
+        .slots
+        .retain(|slot, bone| slot == "hips" || ancestors(parents, *bone).contains(&hips));
+    Some(found)
+}
+
+/// [`detect`] with feet that do not hang on the legs: some rigs have them
+/// beside the hips and shift them.
+pub(crate) fn detect_all(bones: &Bones<'_>) -> Option<Humanoid> {
+    let mut slots = named(bones);
+    // Where the legs meet, whatever that bone is called.
+    slots.remove("hips");
+    from_slots(slots, &bones.parents)
+}
+
+/// Whether a part may be apart from the limb it belongs to.
+fn loose(slot: &str) -> bool {
+    slot.ends_with(".foot") || slot.ends_with(".toes")
+}
+
+/// A humanoid of known parts: the hips, if they are not among them, are
+/// where the legs meet, and the spine leads from there to where the arms
+/// meet.
+pub(crate) fn from_slots(
+    mut slots: BTreeMap<String, usize>,
+    parents: &[Option<usize>],
+) -> Option<Humanoid> {
     if REQUIRED.iter().any(|slot| !slots.contains_key(*slot)) {
         return None;
     }
-    let parents = &bones.parents;
-    let hips = common_ancestor(parents, slots["L.upper_leg"], slots["R.upper_leg"])?;
+    let hips = match slots.get("hips") {
+        Some(hips) => *hips,
+        None => common_ancestor(parents, slots["L.upper_leg"], slots["R.upper_leg"])?,
+    };
     let chest = common_ancestor(parents, slots["L.upper_arm"], slots["R.upper_arm"])?;
     // The spine runs from above the hips up to the chest.
     let mut spine: Vec<usize> = ancestors(parents, chest)
@@ -206,8 +243,9 @@ pub fn detect(bones: &Bones<'_>) -> Option<Humanoid> {
             }
         }
     }
-    // Slots outside their limb's chain (a misnamed bone) are dropped.
-    slots.retain(|slot, bone| slot == "hips" || ancestors(parents, *bone).contains(&hips));
+    slots.retain(|slot, bone| {
+        slot == "hips" || loose(slot) || ancestors(parents, *bone).contains(&hips)
+    });
     Some(Humanoid { slots, spine })
 }
 

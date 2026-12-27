@@ -156,7 +156,7 @@ fn kind_color(kind: &str) -> Color32 {
         "graphic_raycaster" => Color32::from_rgb(230, 130, 200),
         "trigger" => Color32::from_rgb(250, 210, 90),
         "gamepad" | "players" => Color32::from_rgb(150, 200, 120),
-        "animator" | "animation" => Color32::from_rgb(120, 210, 160),
+        "animator" | "animation" | "avatar" => Color32::from_rgb(120, 210, 160),
         "keyboard" | "axis" => Color32::from_rgb(150, 200, 120),
         "window" => Color32::from_rgb(130, 170, 230),
         "prefab" => Color32::from_rgb(96, 168, 250),
@@ -437,7 +437,7 @@ pub(crate) fn paint_icon(painter: &egui::Painter, rect: Rect, kind: &str, visual
                 Rect::from_min_size(frame.min, Vec2::new(frame.width(), frame.height() * 0.24));
             painter.rect_filled(bar, size * 0.06, color);
         }
-        "animator" | "animation" => {
+        "animator" | "animation" | "avatar" => {
             // A running figure.
             let w = r.width();
             let at = |x: f32, y: f32| Pos2::new(r.left() + w * x, r.top() + r.height() * y);

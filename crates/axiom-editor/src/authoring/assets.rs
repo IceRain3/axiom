@@ -75,6 +75,10 @@ pub fn context(session: &ProjectSession, path: &str) -> Result<Value> {
                 })
                 .collect();
             context["model_file"] = json!({"prefab": prefab, "imported": imported, "clips": clips});
+            context["avatar"] = crate::authoring::models::avatar_context(session, path);
+        }
+        "avatar" => {
+            context["avatar"] = crate::authoring::models::avatar_context(session, path);
         }
         "data" if path.ends_with(".adata") => {
             context["data_asset"] = crate::authoring::data::context(session, path);

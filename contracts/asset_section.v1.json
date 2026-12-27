@@ -1,7 +1,7 @@
 {
   "role": "asset_section",
   "revision": 1,
-  "description": "Inspector section for the selected resource (asset inspector). ui_panel receives {panel: \"section\", context: <project_session.asset result or null>}: {path, kind, size, dir, uses, material (a .amat definition), resources, image: {width, height}, audio: {seconds, sample_rate}, previewing, model: {vertices, triangles}, error}. ui_event uses project_session.edit_material (with the file path as name) and preview_clip. Kinds without details render nothing.",
+  "description": "Inspector section for the selected resource (asset inspector). ui_panel receives {panel: \"section\", context: <project_session.asset result or null>}: {path, kind, size, dir, uses, material (a .amat definition), resources, image: {width, height}, audio: {seconds, sample_rate}, previewing, model: {vertices, triangles}, avatar: {path, kind, parts: [{part, bone, required}], missing, bones} or {path, error} of a model or an .aavatar file, error}. ui_event uses project_session.edit_material (with the file path as name), edit_avatar and preview_clip. Kinds without details render nothing.",
   "commands": [
     {
       "name": "ui_panel",

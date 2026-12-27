@@ -95,7 +95,9 @@ fn dependencies(
     }
     for clip in project.animators.clip_paths() {
         paths.insert(PathBuf::from(clip));
+        paths.extend(axiom_project::clip_avatar(root, clip).map(PathBuf::from));
     }
+    paths.extend(project.animators.avatar_paths().map(PathBuf::from));
     for material in project.surfaces.materials.values() {
         paths.extend(material.dependencies().map(PathBuf::from));
     }
@@ -708,10 +710,13 @@ mod tests {
         let staged = [
             directory.join("assets/Models/skin/skin-0.askin").is_file(),
             directory.join("assets/Models/skin/anim-0.aanim").is_file(),
+            directory
+                .join("assets/Models/skin/avatar.aavatar")
+                .is_file(),
         ];
         std::fs::remove_dir_all(&root).unwrap();
         result.unwrap();
-        assert_eq!(staged, [true, true]);
+        assert_eq!(staged, [true; 3]);
     }
 
     #[test]

@@ -4,10 +4,13 @@
 //! hierarchy. Dropping a model into the Scene or Hierarchy places that
 //! prefab (importing first when needed). Source files are never modified.
 use crate::shell::ProjectSession;
+use axiom_animation::avatar::{Avatar, AvatarKind, AVATAR_FILE};
+use axiom_animation::model::{ModelSkin, RestBone};
 use axiom_assets::Manifest;
 use axiom_core::{Error, Result};
 use axiom_scene::{Document, Node, Scene, Transform};
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use std::path::Path;
 
 pub fn is_model(path: &str) -> bool {
@@ -27,6 +30,7 @@ pub fn reimport(session: &mut ProjectSession, path: &str) -> Result<Value> {
     let folder = prefab.trim_end_matches(".aprefab").to_owned();
     // Resolve inside the asset root before touching anything.
     crate::authoring::files::resolve(&root, path, false)?;
+    let before = read_avatar(&root, &folder);
     let backup = |name: &str| root.join(format!("{name}.reimport-backup"));
     let moved: Vec<&str> = [prefab.as_str(), folder.as_str()]
         .into_iter()
@@ -37,7 +41,7 @@ pub fn reimport(session: &mut ProjectSession, path: &str) -> Result<Value> {
         let _ = std::fs::remove_file(backup(name));
         std::fs::rename(root.join(name), backup(name)).map_err(|error| Error(error.to_string()))?;
     }
-    let result = import(session, path);
+    let result = import_keeping(session, path, before);
     for name in &moved {
         let saved = backup(name);
         if result.is_ok() {
@@ -64,6 +68,15 @@ pub fn prefab_path(path: &str) -> Option<String> {
 /// Convert `path` (a .gltf, .glb or .fbx under the asset root). Returns
 /// `{prefab, folder, nodes, meshes, triangles, warnings}`.
 pub fn import(session: &mut ProjectSession, path: &str) -> Result<Value> {
+    import_keeping(session, path, None)
+}
+
+/// [`import`], with what was corrected in the avatar of a former one.
+fn import_keeping(
+    session: &mut ProjectSession,
+    path: &str,
+    before: Option<Avatar>,
+) -> Result<Value> {
     if !is_model(path) {
         return Err(Error(format!("{path} is not a .gltf, .glb or .fbx model")));
     }
@@ -87,7 +100,7 @@ pub fn import(session: &mut ProjectSession, path: &str) -> Result<Value> {
         axiom_assets::gltf_import::convert(&source)?
     };
     package.write_new(&root.join(&folder))?;
-    let result = finish(session, &folder, &prefab, path);
+    let result = finish(session, &folder, &prefab, path, before.as_ref());
     if result.is_err() {
         let _ = std::fs::remove_dir_all(root.join(&folder));
         let _ = std::fs::remove_file(root.join(&prefab));
@@ -137,6 +150,7 @@ fn finish(
     folder: &str,
     prefab: &str,
     source: &str,
+    before: Option<&Avatar>,
 ) -> Result<(usize, usize)> {
     let root = session.root();
     let directory = root.join(folder);
@@ -190,6 +204,27 @@ fn finish(
             *asset = prefixed(asset);
         }
     }
+    let mut avatar = None;
+    let bones: Vec<_> = nodes
+        .iter()
+        .filter(|node| node.id != wrapper)
+        .map(|node| Bone {
+            id: node.id,
+            parent: node.parent.filter(|parent| *parent != wrapper),
+            name: &node.name,
+            transform: &node.transform,
+            asset: node.asset.as_deref(),
+        })
+        .collect();
+    if let Some(mut made) = avatar_of(root, &bones, !clips.is_empty())? {
+        if let Some(before) = before {
+            made.keep(before);
+        }
+        let file = prefixed(AVATAR_FILE);
+        std::fs::write(root.join(&file), made.to_json()?)
+            .map_err(|error| Error(error.to_string()))?;
+        avatar = Some(file);
+    }
     let name = Path::new(source).file_stem().map_or_else(
         || "Model".into(),
         |stem| stem.to_string_lossy().into_owned(),
@@ -222,6 +257,7 @@ fn finish(
     if !clips.is_empty() {
         let settings = axiom_project::AnimatorSettings {
             clips: clips.into_iter().map(|(_, path)| path).collect(),
+            avatar,
             ..Default::default()
         };
         project = project.stage_animator(wrapper, Some(settings))?;
@@ -229,6 +265,175 @@ fn finish(
     project.validate_assets(root)?;
     project.export_prefab(wrapper)?.save(root, prefab)?;
     Ok((count, meshes))
+}
+
+/// An object of a model.
+struct Bone<'a> {
+    id: u32,
+    parent: Option<u32>,
+    name: &'a str,
+    transform: &'a Transform,
+    asset: Option<&'a str>,
+}
+
+/// The avatar of a model's objects, parents first; None when no bones hold
+/// a mesh of it and it is not `animated` either.
+fn avatar_of(root: &Path, objects: &[Bone<'_>], animated: bool) -> Result<Option<Avatar>> {
+    if objects.len() > axiom_animation::model::MAX_RIG_NODES {
+        return Ok(None);
+    }
+    let mut places: BTreeMap<u32, usize> = BTreeMap::new();
+    let mut nodes: Vec<RestBone> = Vec::new();
+    let mut skins = Vec::new();
+    for object in objects {
+        let parent = object
+            .parent
+            .and_then(|parent| places.get(&parent).copied());
+        let (scale, rotation, translation) =
+            object.transform.matrix()?.to_scale_rotation_translation();
+        places.insert(object.id, nodes.len());
+        if let Some(asset) = object.asset.filter(|asset| asset.ends_with(".json")) {
+            let bytes =
+                std::fs::read(root.join(asset)).map_err(|error| Error(error.to_string()))?;
+            let manifest: Manifest =
+                serde_json::from_slice(&bytes).map_err(|error| Error(error.to_string()))?;
+            if let Some(skin) = manifest.skin {
+                skins.push((nodes.len(), ModelSkin::load(&root.join(skin))?));
+            }
+        }
+        nodes.push(RestBone {
+            path: match parent {
+                Some(parent) => format!("{}/{}", nodes[parent].path, object.name),
+                None => object.name.to_owned(),
+            },
+            parent,
+            translation: translation.to_array(),
+            rotation: rotation.to_array(),
+            scale: scale.to_array(),
+        });
+    }
+    if skins.is_empty() && !animated {
+        return Ok(None);
+    }
+    let skins: Vec<_> = skins.iter().map(|(node, skin)| (*node, skin)).collect();
+    Ok(Some(Avatar::of_model(nodes, &skins)))
+}
+
+fn read_avatar(root: &Path, folder: &str) -> Option<Avatar> {
+    Avatar::load(&root.join(folder).join(AVATAR_FILE)).ok()
+}
+
+/// The avatar of a resource: an `.aavatar` file is its own, a model has one
+/// in its folder (which may not be there yet).
+pub fn avatar_path(path: &str) -> Option<String> {
+    if path.ends_with(".aavatar") {
+        return Some(path.to_owned());
+    }
+    let prefab = prefab_path(path).filter(|_| is_model(path))?;
+    let folder = prefab.trim_end_matches(".aprefab");
+    Some(format!("{folder}/{AVATAR_FILE}"))
+}
+
+/// What the inspector shows of an avatar.
+pub fn avatar_context(session: &ProjectSession, path: &str) -> Value {
+    let Some(file) = avatar_path(path).filter(|file| session.root().join(file).is_file()) else {
+        return Value::Null;
+    };
+    let avatar = match Avatar::load(&session.root().join(&file)) {
+        Ok(avatar) => avatar,
+        Err(error) => return json!({"path": file, "error": error.0}),
+    };
+    let parts: Vec<Value> = Avatar::parts()
+        .map(|part| {
+            json!({
+                "part": part,
+                "bone": avatar.parts.get(&part),
+                "required": Avatar::required(&part),
+            })
+        })
+        .collect();
+    let bones: Vec<&String> = avatar.skeleton.iter().map(|bone| &bone.path).collect();
+    json!({
+        "path": file,
+        "kind": avatar.kind,
+        "parts": parts,
+        "missing": avatar.missing(),
+        "bones": bones,
+    })
+}
+
+/// A change of an avatar.
+#[derive(Debug, Default, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AvatarEdit {
+    /// The model file, or the `.aavatar` itself.
+    pub path: String,
+    #[serde(default)]
+    pub kind: Option<AvatarKind>,
+    /// Another bone for a part of the body; no `bone`: it has none.
+    #[serde(default)]
+    pub part: Option<String>,
+    #[serde(default)]
+    pub bone: Option<String>,
+    /// Find the parts anew by the names; for a model imported before there
+    /// were avatars also make the file.
+    #[serde(default)]
+    pub detect: bool,
+}
+
+pub fn edit_avatar(session: &mut ProjectSession, edit: &AvatarEdit) -> Result<Value> {
+    let root = session.root().to_path_buf();
+    crate::authoring::files::resolve(&root, &edit.path, false)?;
+    let path = avatar_path(&edit.path)
+        .ok_or_else(|| Error(format!("{} is not a model or an avatar", edit.path)))?;
+    let file = root.join(&path);
+    let mut avatar = if file.is_file() {
+        Avatar::load(&file)?
+    } else if edit.detect {
+        let prefab = prefab_path(&edit.path).unwrap_or_default();
+        let prefab = axiom_project::Prefab::load(&root, &prefab)?;
+        let objects = prefab.clip.objects.iter();
+        // The first is the model itself.
+        let top = prefab.clip.objects.first().map(|object| object.key);
+        let bones: Vec<_> = objects
+            .skip(1)
+            .map(|object| Bone {
+                id: object.key,
+                parent: object.parent.filter(|parent| Some(*parent) != top),
+                name: &object.name,
+                transform: &object.transform,
+                asset: object.asset.as_deref(),
+            })
+            .collect();
+        avatar_of(&root, &bones, true)?
+            .ok_or_else(|| Error(format!("{} has too many objects for an avatar", edit.path)))?
+    } else {
+        return Err(Error(format!(
+            "{} has no avatar yet: make one with detect",
+            edit.path
+        )));
+    };
+    if edit.detect {
+        avatar.detect();
+    }
+    if let Some(kind) = edit.kind {
+        avatar.kind = kind;
+    }
+    if let Some(part) = &edit.part {
+        avatar.set_part(part, edit.bone.as_deref())?;
+    }
+    let bytes = avatar.to_json()?;
+    let temporary = file.with_extension(format!("aavatar.{}.tmp", std::process::id()));
+    let written = std::fs::write(&temporary, bytes)
+        .and_then(|()| std::fs::rename(&temporary, &file))
+        .map_err(|error| Error(error.to_string()));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&temporary);
+    }
+    written?;
+    session.files_changed();
+    session.script_source_changed()?;
+    Ok(avatar_context(session, &path))
 }
 
 /// The prefab for a dropped model: imported now unless done before.
@@ -368,6 +573,105 @@ mod tests {
             "the joint turns towards +Y: {turned:?}"
         );
         drop(runtime);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn avatars_are_made_corrected_kept_and_shared() {
+        let root = std::env::temp_dir().join(format!("axiom-avatars-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("Models")).unwrap();
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/gltf/skin.gltf");
+        for name in ["a.gltf", "b.gltf"] {
+            std::fs::copy(&source, root.join("Models").join(name)).unwrap();
+        }
+        std::fs::write(root.join("notes.txt"), "").unwrap();
+        let mut session = ProjectSession::new(&root).unwrap();
+        import(&mut session, "Models/a.gltf").unwrap();
+        import(&mut session, "Models/b.gltf").unwrap();
+        let file = "Models/a/avatar.aavatar";
+        let shown = avatar_context(&session, "Models/a.gltf");
+        assert_eq!(
+            (&shown["path"], &shown["kind"]),
+            (&json!(file), &json!("generic"))
+        );
+        let bones = shown["bones"].as_array().unwrap().clone();
+        assert!(bones.contains(&json!("Root/Joint")), "{bones:?}");
+        assert!(shown["missing"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("hips")));
+        let edit = |path: &str| AvatarEdit {
+            path: path.into(),
+            ..Default::default()
+        };
+        // By hand, on the model or on the file itself.
+        let hips = AvatarEdit {
+            kind: Some(AvatarKind::Humanoid),
+            part: Some("hips".into()),
+            bone: Some("Root/Joint".into()),
+            ..edit("Models/a.gltf")
+        };
+        let before = session.revision();
+        let shown = edit_avatar(&mut session, &hips).unwrap();
+        assert_eq!(
+            shown["parts"][0],
+            json!({"part": "hips", "bone": "Root/Joint", "required": true})
+        );
+        assert!(session.revision() > before, "reports are made anew");
+        assert_eq!(avatar_context(&session, file), shown);
+        for (path, part, bone) in [
+            (file, "tail", "Root"),
+            (file, "hips", "Root/Nobody"),
+            ("notes.txt", "hips", "Root"),
+            ("Models/none.gltf", "hips", "Root"),
+        ] {
+            let bad = AvatarEdit {
+                part: Some(part.into()),
+                bone: Some(bone.into()),
+                ..edit(path)
+            };
+            assert!(edit_avatar(&mut session, &bad).is_err(), "{path} {part}");
+        }
+        // Another import keeps it; finding anew does not.
+        reimport(&mut session, "Models/a.gltf").unwrap();
+        assert_eq!(avatar_context(&session, file), shown);
+        let detect = AvatarEdit {
+            detect: true,
+            ..edit(file)
+        };
+        let shown = edit_avatar(&mut session, &detect).unwrap();
+        assert!(shown["parts"][0]["bone"].is_null());
+        // A model imported before there were avatars gets one.
+        std::fs::remove_file(root.join("Models/b/avatar.aavatar")).unwrap();
+        assert!(avatar_context(&session, "Models/b.gltf").is_null());
+        assert!(edit_avatar(&mut session, &edit("Models/b.gltf")).is_err());
+        let detect = AvatarEdit {
+            detect: true,
+            ..edit("Models/b.gltf")
+        };
+        let made = edit_avatar(&mut session, &detect).unwrap();
+        let sorted = |bones: &Value| {
+            let mut bones: Vec<String> = serde_json::from_value(bones.clone()).unwrap();
+            bones.sort();
+            bones
+        };
+        assert_eq!(sorted(&made["bones"]), sorted(&json!(bones)));
+        // The avatar of one model on the other, then one that is gone.
+        let prefab = prefab_for(&mut session, "Models/b.gltf").unwrap();
+        let id = crate::authoring::prefabs::instantiate(&mut session, &prefab, None, None).unwrap();
+        let mut settings = session.project().animators.components[&id].clone();
+        assert_eq!(settings.avatar.as_deref(), Some("Models/b/avatar.aavatar"));
+        settings.avatar = Some(file.into());
+        session.set_animator(id, Some(settings.clone())).unwrap();
+        session.project().start_game(&root).unwrap();
+        settings.avatar = Some("Models/none.aavatar".into());
+        assert!(session
+            .project()
+            .stage_animator(id, Some(settings))
+            .unwrap()
+            .validate_assets(&root)
+            .is_err());
         std::fs::remove_dir_all(&root).unwrap();
     }
 
