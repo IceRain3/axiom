@@ -176,15 +176,24 @@ pub fn default_actions() -> Vec<InputAction> {
     ]
 }
 
-/// The compiled action map and the key name of each control slot.
+/// The compiled action map and the key name of each control slot: every
+/// control there is, those of the actions first, so that the player may
+/// choose others.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CompiledInput {
     pub map: ActionMap,
-    /// `slots[i]` is the key bound to control `i`.
+    /// `slots[i]` is the key of control `i`.
     pub slots: Vec<String>,
 }
 
 impl CompiledInput {
+    /// Whether an action of the project is bound to a gamepad.
+    pub fn uses_gamepads(&self) -> bool {
+        let bindings = self.map.actions.iter().flat_map(|action| &action.bindings);
+        let mut names = bindings.filter_map(|own| self.slots.get(usize::from(own.control)));
+        names.any(|name| axiom_input::keys::is_pad_name(name))
+    }
+
     pub fn slot(&self, key: &str) -> Option<u16> {
         self.slots
             .iter()
@@ -318,6 +327,11 @@ impl ProjectSettings {
         };
         map.validate()
             .map_err(|_| Error("action names must be unique lower_case_words".into()))?;
+        for name in axiom_input::keys::control_names() {
+            if !slots.iter().any(|slot| slot == name) {
+                slots.push(name.to_owned());
+            }
+        }
         Ok(CompiledInput { map, slots })
     }
 
@@ -440,10 +454,12 @@ mod tests {
         assert_eq!(compiled.map.actions.len(), 4);
         assert_eq!(
             compiled.slots.len(),
-            14,
-            "ten keys and four gamepad controls"
+            axiom_input::keys::control_names().count(),
+            "every control, those of the actions first"
         );
+        assert_eq!(compiled.slot("PadRB"), Some(13));
         assert_eq!(compiled.slot("A"), Some(0));
+        assert!(compiled.uses_gamepads());
         let mut state = axiom_input::InputState::new(compiled.map.clone()).unwrap();
         state
             .set_control(compiled.slot("Left").unwrap(), 1.0)

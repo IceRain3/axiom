@@ -4,7 +4,8 @@ use axiom_core::{
     Application, ApplicationState, Engine, Error, FrameReport, Phase, Plugin, PluginContext,
     Result, Services,
 };
-use axiom_input::{Action, ActionMap, Binding, ControlValue, InputPlugin, InputState};
+pub use axiom_input::ControlValue;
+use axiom_input::{Action, ActionMap, Binding, InputPlugin, InputState};
 use axiom_scene::Scene;
 use serde_json::json;
 
@@ -123,7 +124,8 @@ impl Plugin for GamePlugin<'_> {
             let (game, input) = services
                 .get_pair_mut::<Game, InputState>()
                 .ok_or_else(|| Error("missing game or input service".into()))?;
-            game.step_sampled(input)
+            game.step_sampled(input)?;
+            rebind(game, input)
         })?;
         context.read_command(
             "status",
@@ -154,6 +156,14 @@ impl Plugin for GamePlugin<'_> {
                 }))
             },
         )
+    }
+}
+
+/// Give the actions the keys that scripts or the player chose.
+fn rebind(game: &mut Game, input: &mut InputState) -> Result<()> {
+    match game.take_action_map() {
+        Some(map) => input.rebind(map),
+        None => Ok(()),
     }
 }
 
@@ -271,9 +281,27 @@ impl GameRuntime {
 
     /// The pointer over the game view this frame (Event System input).
     pub fn set_pointer(&mut self, pointer: crate::events::PointerInput) {
-        if let Some(game) = self.app.engine_mut().services_mut().get_mut::<Game>() {
-            game.set_pointer(pointer);
+        let Some(game) = self.app.engine_mut().services_mut().get_mut::<Game>() else {
+            return;
+        };
+        game.set_pointer(pointer);
+        // A turn of the wheel is a press like that of a key.
+        if let Some(control) = game.turn_wheel(pointer.scroll) {
+            for value in [1.0, 0.0] {
+                // A game that ended has no use for it.
+                let _ = self.set_control(control, value);
+            }
         }
+    }
+
+    /// Say what the controls are called (`names[i]` is control `i`): then
+    /// the player can choose keys for the actions. For games started with
+    /// the input settings of a project.
+    pub fn name_controls(&mut self, names: Vec<String>) -> Result<()> {
+        let map = self.input().map().clone();
+        let game = self.app.engine_mut().services_mut().get_mut::<Game>();
+        game.ok_or_else(|| Error("missing game service".into()))?
+            .name_controls(names, map)
     }
 
     /// A keyboard key for scripts (see [`Game::set_key`]).
@@ -414,7 +442,12 @@ impl GameRuntime {
 
     /// See [`Game::set_app_choices`].
     pub fn set_app_choices(&mut self, chosen: crate::app::AppChoices) {
-        self.change(|game| game.set_app_choices(chosen));
+        let pair = self.app.engine_mut().services_mut();
+        if let Some((game, input)) = pair.get_pair_mut::<Game, InputState>() {
+            game.set_app_choices(chosen);
+            // What was read from the file was checked.
+            let _ = rebind(game, input);
+        }
     }
 
     /// See [`Game::set_window`].
@@ -473,8 +506,12 @@ impl GameRuntime {
     fn go(&mut self, elapsed_seconds: f64) -> Result<FrameReport> {
         let report = self.app.advance(elapsed_seconds)?;
         if !report.paused {
-            if let Some(game) = self.app.engine_mut().services_mut().get_mut::<Game>() {
-                game.frame(report.alpha as f32, report.delta_seconds as f32)?;
+            let services = self.app.engine_mut().services_mut();
+            if let Some((game, input)) = services.get_pair_mut::<Game, InputState>() {
+                input.sample_frame();
+                let (share, dt) = (report.alpha as f32, report.delta_seconds as f32);
+                game.frame_sampled(share, dt, Some(input))?;
+                rebind(game, input)?;
             }
         }
         Ok(report)

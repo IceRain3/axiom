@@ -528,7 +528,11 @@ impl Project {
     pub fn start_project_game(&self, root: &Path, input: &CompiledInput) -> Result<GameRuntime> {
         match self.rules.as_ref().map(|rules| rules.version) {
             // Legacy rules (v1/v2) move their player with move_x/move_z.
-            None | Some(1 | 2 | 4) => self.start_game_with(root, input.map.clone(), |_| Ok(())),
+            None | Some(1 | 2 | 4) => {
+                let mut game = self.start_game_with(root, input.map.clone(), |_| Ok(()))?;
+                game.name_controls(input.slots.clone())?;
+                Ok(game)
+            }
             Some(_) => Err(Error(
                 "native game rules require a custom linked player".into(),
             )),

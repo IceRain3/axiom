@@ -269,6 +269,8 @@ pub enum CallArgument {
     Flag(bool),
     /// An object id (a clicked Button).
     Id(u32),
+    /// `()`: it was given up.
+    Nothing,
 }
 
 fn argument(stage: &Stage, argument: &CallArgument) -> Dynamic {
@@ -278,6 +280,7 @@ fn argument(stage: &Stage, argument: &CallArgument) -> Dynamic {
         CallArgument::Text(text) => Dynamic::from(ImmutableString::from(text.as_str())),
         CallArgument::Flag(on) => Dynamic::from(*on),
         CallArgument::Id(id) => Dynamic::from(stage.id_of(*id)),
+        CallArgument::Nothing => Dynamic::UNIT,
         CallArgument::Player(player) => {
             let mut map = Map::new();
             map.insert(
@@ -299,15 +302,21 @@ fn argument(stage: &Stage, argument: &CallArgument) -> Dynamic {
 pub(crate) fn action_maps(
     state: Option<&axiom_input::InputState>,
     names: &axiom_input::InputState,
+    in_frame: bool,
 ) -> (Map, Map, Map) {
     let (mut values, mut pressed, mut released) = (Map::new(), Map::new(), Map::new());
-    for (name, value) in names.iter() {
+    for (name, _) in names.iter() {
         let value = state
-            .and_then(|state| state.action(name).ok())
-            .unwrap_or_else(|| {
-                let _ = value;
-                axiom_input::ActionValue::default()
-            });
+            .and_then(|state| {
+                if !in_frame {
+                    return state.action(name).ok();
+                }
+                let mut actions = state.frame_iter();
+                actions
+                    .find(|(own, _)| *own == name)
+                    .map(|(_, value)| value)
+            })
+            .unwrap_or_default();
         values.insert(name.into(), Dynamic::from(value.value));
         pressed.insert(name.into(), Dynamic::from(value.pressed));
         released.insert(name.into(), Dynamic::from(value.released));
@@ -1164,15 +1173,39 @@ impl Behaviors {
 
     /// Call `frame_update` of the running scripts, `dt` seconds after the
     /// frame before. Presses, the wheel and the mouse are those since then.
-    pub(crate) fn frame(&mut self, stage: &mut Stage, dt: f32) -> Result<()> {
+    pub(crate) fn frame(
+        &mut self,
+        stage: &mut Stage,
+        dt: f32,
+        actions: Option<&axiom_input::InputState>,
+    ) -> Result<()> {
         let tick = std::mem::replace(&mut stage.dt, dt);
         stage.devices.swap_frame();
         let cell = &self.cell;
         {
             let mut host = lock(cell);
-            // Edges of actions belong to ticks.
-            host.frame.pressed.clear();
-            host.frame.released.clear();
+            // Edges of a tick are not those of a frame.
+            let frame = &mut host.frame;
+            if let Some(actions) = actions {
+                let maps = action_maps(Some(actions), actions, true);
+                (frame.values, frame.pressed, frame.released) = maps;
+                let axis = |name: &str| {
+                    let mut actions = actions.frame_iter();
+                    let own = actions.find(|(own, _)| *own == name);
+                    own.map_or(0.0, |(_, value)| value.value)
+                };
+                frame.input = Vec2::new(axis("move_x"), axis("move_z"));
+                if frame.actions.is_some() {
+                    frame.actions = Some(actions.clone());
+                }
+            } else {
+                let edges = frame
+                    .pressed
+                    .values_mut()
+                    .chain(frame.released.values_mut());
+                edges.for_each(|edge| *edge = Dynamic::FALSE);
+            }
+            frame.between_ticks = true;
             std::mem::swap(&mut host.stage, stage);
             std::mem::swap(&mut host.scripts, &mut self.instances);
         }
@@ -1202,6 +1235,7 @@ impl Behaviors {
         };
         let result = run();
         let mut host = lock(cell);
+        host.frame.between_ticks = false;
         std::mem::swap(&mut host.stage, stage);
         std::mem::swap(&mut host.scripts, &mut self.instances);
         if result.is_err() {

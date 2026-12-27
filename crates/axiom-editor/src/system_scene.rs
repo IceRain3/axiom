@@ -264,14 +264,96 @@ impl Orbit {
 /// held; mouse buttons count only over the Game view.
 fn key_held(input: &egui::InputState, keys: &GameKeys, name: &str, over: bool) -> bool {
     use egui::PointerButton;
+    // A click between two frames counts.
+    let button = |button| {
+        over && (input.pointer.button_down(button) || input.pointer.button_pressed(button))
+    };
     match name {
-        "Shift" => input.modifiers.shift,
-        "Ctrl" => input.modifiers.ctrl,
-        "Alt" => input.modifiers.alt,
-        "MouseLeft" => over && input.pointer.button_down(PointerButton::Primary),
-        "MouseRight" => over && input.pointer.button_down(PointerButton::Secondary),
-        "MouseMiddle" => over && input.pointer.button_down(PointerButton::Middle),
-        _ => egui_key(name).is_some_and(|key| keys.held.contains(&key)),
+        "Mouse4" => button(PointerButton::Extra1),
+        "Mouse5" => button(PointerButton::Extra2),
+        "MouseLeft" => button(PointerButton::Primary),
+        "MouseRight" => button(PointerButton::Secondary),
+        "MouseMiddle" => button(PointerButton::Middle),
+        _ => match (&keys.physical, axiom_game::desktop::key_code(name)) {
+            (Some(keys), Some(code)) => {
+                keys.held.contains(&code) || keys.changed.contains(&(code, true))
+            }
+            (Some(_), None) => false,
+            (None, _) => match name {
+                "Shift" => input.modifiers.shift,
+                "Ctrl" => input.modifiers.ctrl,
+                "Alt" => input.modifiers.alt,
+                _ => egui_key(name).is_some_and(|key| keys.held.contains(&key)),
+            },
+        },
+    }
+}
+
+/// The keys of the keyboard as the window has them. egui does not tell the
+/// right Shift from the left one, nor the digits of the numpad from others.
+#[derive(Default, Clone)]
+pub(crate) struct PhysicalKeys {
+    held: std::collections::BTreeSet<winit::keyboard::KeyCode>,
+    changed: Vec<(winit::keyboard::KeyCode, bool)>,
+}
+
+impl PhysicalKeys {
+    fn id() -> egui::Id {
+        egui::Id::new("axiom_physical_keys")
+    }
+
+    /// Keep what an event of the window says for the game view in it.
+    pub(crate) fn note(context: &egui::Context, event: &winit::event::WindowEvent) {
+        use winit::event::WindowEvent;
+        let key = match event {
+            WindowEvent::KeyboardInput { event, .. } if !event.repeat => match event.physical_key {
+                winit::keyboard::PhysicalKey::Code(code) => Some((code, event.state.is_pressed())),
+                _ => return,
+            },
+            WindowEvent::Focused(false) => None,
+            _ => return,
+        };
+        context.data_mut(|data| {
+            let keys = data.get_temp_mut_or_default::<Self>(Self::id());
+            keys.put(key);
+        });
+    }
+
+    /// A key went down or up; None: all are let go.
+    fn put(&mut self, key: Option<(winit::keyboard::KeyCode, bool)>) {
+        // Nobody asks while no game view is there.
+        if self.changed.len() > 256 {
+            self.changed.clear();
+        }
+        match key {
+            Some((code, true)) => {
+                if self.held.insert(code) {
+                    self.changed.push((code, true));
+                }
+            }
+            Some((code, false)) => {
+                if self.held.remove(&code) {
+                    self.changed.push((code, false));
+                }
+            }
+            None => {
+                let held = std::mem::take(&mut self.held);
+                self.changed
+                    .extend(held.into_iter().map(|code| (code, false)));
+            }
+        }
+    }
+
+    /// The keys with what changed since the last time; None: no window
+    /// tells.
+    fn take(context: &egui::Context) -> Option<Self> {
+        context.data_mut(|data| {
+            data.get_temp::<Self>(Self::id())?;
+            let keys = data.get_temp_mut_or_default::<Self>(Self::id());
+            let taken = keys.clone();
+            keys.changed.clear();
+            Some(taken)
+        })
     }
 }
 
@@ -280,6 +362,8 @@ fn key_held(input: &egui::InputState, keys: &GameKeys, name: &str, over: bool) -
 #[derive(Default)]
 struct GameKeys {
     held: std::collections::BTreeSet<egui::Key>,
+    /// Those of the window, when it tells.
+    physical: Option<PhysicalKeys>,
 }
 
 impl GameKeys {
@@ -1284,7 +1368,9 @@ impl Viewport {
             gamepads: match axiom_game::desktop::GamepadDevices::new(&input.slots) {
                 Ok(pads) => pads,
                 Err(error) => {
-                    self.notice = format!("Геймпады недоступны: {error}");
+                    if input.uses_gamepads() {
+                        self.notice = format!("Геймпады недоступны: {error}");
+                    }
                     None
                 }
             },
@@ -1615,11 +1701,15 @@ impl Viewport {
         // Held keys are reported by the focused Game tab every frame.
         let mut controls = std::mem::take(&mut self.controls);
         controls.resize(preview.slots.len(), false);
-        for (slot, down) in controls.into_iter().enumerate() {
-            preview
-                .runtime
-                .set_control(slot as u16, if down { 1.0 } else { 0.0 })?;
-        }
+        let controls: Vec<_> = controls
+            .into_iter()
+            .enumerate()
+            .map(|(slot, down)| axiom_game::runtime::ControlValue {
+                control: slot as u16,
+                value: f32::from(u8::from(down)),
+            })
+            .collect();
+        preview.runtime.set_controls(&controls)?;
         if dt > 0.0 {
             let tick = preview.runtime.game().world().tick();
             let started = Instant::now();
@@ -2387,6 +2477,7 @@ impl Viewport {
     fn script_keys(&mut self, ui: &egui::Ui, active: bool) {
         // Also without the focus: what is released then is not held later.
         let (events, modifiers) = ui.input(|input| (self.game_keys.follow(input), input.modifiers));
+        self.game_keys.physical = PhysicalKeys::take(ui.ctx());
         let Some(preview) = &mut self.preview else {
             return;
         };
@@ -2395,6 +2486,14 @@ impl Viewport {
             return;
         }
         let typing = preview.runtime.game().typing();
+        if let Some(keys) = &self.game_keys.physical {
+            for (code, pressed) in &keys.changed {
+                if !(typing && *pressed) || *code == winit::keyboard::KeyCode::Escape {
+                    preview.runtime.set_key(&format!("{code:?}"), *pressed);
+                }
+            }
+            return;
+        }
         for (key, pressed) in events {
             // Letters typed into an Input Field are not the game's; Escape
             // types nothing.
@@ -4705,11 +4804,45 @@ mod tests {
     #[test]
     fn every_project_key_name_maps_to_an_egui_input() {
         for name in axiom_project::KEY_NAMES {
-            let special = name.starts_with("Mouse") || matches!(name, "Shift" | "Ctrl" | "Alt");
-            assert!(special || egui_key(name).is_some(), "{name}");
+            // The runtime makes presses of the wheel.
+            let mouse = name.starts_with("Mouse") || name.starts_with("Wheel");
+            assert!(
+                mouse || axiom_game::desktop::key_code(name).is_some(),
+                "{name}"
+            );
         }
         assert_eq!(egui_key("W"), Some(egui::Key::W));
     }
+
+    #[test]
+    fn the_window_tells_keys_apart() {
+        use winit::keyboard::KeyCode;
+        let context = egui::Context::default();
+        assert!(PhysicalKeys::take(&context).is_none());
+        let put = |key| {
+            context.data_mut(|data| {
+                let keys = data.get_temp_mut_or_default::<PhysicalKeys>(PhysicalKeys::id());
+                keys.put(key);
+            })
+        };
+        put(Some((KeyCode::ShiftRight, true)));
+        put(Some((KeyCode::Numpad7, true)));
+        put(Some((KeyCode::Numpad7, false)));
+        let keys = GameKeys {
+            physical: PhysicalKeys::take(&context),
+            ..Default::default()
+        };
+        let input = egui::InputState::default();
+        let held = |name: &str| key_held(&input, &keys, name, false);
+        assert!(held("RightShift") && !held("Shift"));
+        // A tap between two frames counts.
+        assert!(held("Numpad7") && !held("7"));
+        put(None);
+        let keys = PhysicalKeys::take(&context).unwrap();
+        assert_eq!(keys.changed, [(KeyCode::ShiftRight, false)]);
+        assert!(keys.held.is_empty());
+    }
+
     #[test]
     fn orbit_is_bounded_and_valid() {
         let mut orbit = Orbit::default();

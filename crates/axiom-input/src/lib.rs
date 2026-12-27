@@ -26,6 +26,7 @@ pub struct Binding {
 #[serde(deny_unknown_fields)]
 pub struct Action {
     pub name: String,
+    /// None: nothing does it now.
     pub bindings: Vec<Binding>,
 }
 
@@ -59,7 +60,6 @@ impl ActionMap {
                     .bytes()
                     .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
                 || !names.insert(&action.name)
-                || action.bindings.is_empty()
                 || action.bindings.len() > MAX_BINDINGS
             {
                 return Err(Error("invalid or duplicate input action".into()));
@@ -105,6 +105,9 @@ pub struct InputState {
     controls: [f32; MAX_CONTROLS],
     actions: Vec<ActionValue>,
     staged: Vec<ActionValue>,
+    /// The same from frame to frame.
+    frame: Vec<ActionValue>,
+    frame_staged: Vec<ActionValue>,
     tick: u64,
 }
 
@@ -122,6 +125,8 @@ impl InputState {
             map,
             controls: [0.0; MAX_CONTROLS],
             staged: actions.clone(),
+            frame: actions.clone(),
+            frame_staged: actions.clone(),
             actions,
             tick: 0,
         })
@@ -130,6 +135,32 @@ impl InputState {
     /// Rebinding starts a new input epoch, clearing raw values and tick edges.
     pub fn replace_map(&mut self, map: ActionMap) -> Result<()> {
         *self = Self::new(map)?;
+        Ok(())
+    }
+
+    /// Other bindings for the same actions while a game goes on: what is held
+    /// stays held, and an action whose key is down already is not pressed by
+    /// that.
+    pub fn rebind(&mut self, map: ActionMap) -> Result<()> {
+        map.validate()?;
+        let old = std::mem::replace(&mut self.map, map);
+        let take = |values: &[ActionValue]| -> Vec<ActionValue> {
+            let actions = self.map.actions.iter();
+            let place = |name: &String| old.actions.iter().position(|own| own.name == *name);
+            let known = actions.map(|action| Some(values[place(&action.name)?]));
+            known.map(Option::unwrap_or_default).collect()
+        };
+        self.actions = take(&self.actions);
+        self.staged = take(&self.staged);
+        self.frame = take(&self.frame);
+        self.frame_staged = take(&self.frame_staged);
+        for (at, action) in self.map.actions.iter().enumerate() {
+            let (value, active) = Self::value(&self.controls, action);
+            for staged in [&mut self.staged[at], &mut self.frame_staged[at]] {
+                staged.released |= staged.active && !active;
+                (staged.value, staged.active) = (value, active);
+            }
+        }
         Ok(())
     }
 
@@ -184,23 +215,31 @@ impl InputState {
         self.controls.fill(0.0);
         self.actions.fill(ActionValue::default());
         self.staged.fill(ActionValue::default());
+        self.frame.fill(ActionValue::default());
+        self.frame_staged.fill(ActionValue::default());
+    }
+
+    fn value(controls: &[f32; MAX_CONTROLS], action: &Action) -> (f32, bool) {
+        let bindings = action.bindings.iter();
+        let value = bindings
+            .map(|binding| controls[usize::from(binding.control)] * binding.scale)
+            .sum::<f32>()
+            .clamp(-1.0, 1.0);
+        (value, value.abs() >= ACTIVE_THRESHOLD)
     }
 
     fn refresh_staged(&mut self) {
-        for (action, previous) in self.map.actions.iter().zip(&mut self.staged) {
-            let value = action
-                .bindings
-                .iter()
-                .map(|binding| self.controls[usize::from(binding.control)] * binding.scale)
-                .sum::<f32>()
-                .clamp(-1.0, 1.0);
-            let active = value.abs() >= ACTIVE_THRESHOLD;
-            *previous = ActionValue {
-                value,
-                active,
-                pressed: previous.pressed || (active && !previous.active),
-                released: previous.released || (!active && previous.active),
-            };
+        let staged = self.staged.iter_mut().zip(&mut self.frame_staged);
+        for (action, (tick, frame)) in self.map.actions.iter().zip(staged) {
+            let (value, active) = Self::value(&self.controls, action);
+            for previous in [tick, frame] {
+                *previous = ActionValue {
+                    value,
+                    active,
+                    pressed: previous.pressed || (active && !previous.active),
+                    released: previous.released || (!active && previous.active),
+                };
+            }
         }
     }
 
@@ -218,6 +257,22 @@ impl InputState {
         }
         self.tick = tick;
         Ok(())
+    }
+
+    /// Publish what happened since the last frame, for [`Self::frame_iter`];
+    /// ticks do not notice.
+    pub fn sample_frame(&mut self) {
+        for (action, staged) in self.frame.iter_mut().zip(&mut self.frame_staged) {
+            *action = *staged;
+            staged.pressed = false;
+            staged.released = false;
+        }
+    }
+
+    /// The actions as of the last [`Self::sample_frame`].
+    pub fn frame_iter(&self) -> impl Iterator<Item = (&str, ActionValue)> + '_ {
+        let actions = self.map.actions.iter().zip(self.frame.iter().copied());
+        actions.map(|(action, value)| (action.name.as_str(), value))
     }
 
     pub fn action(&self, name: &str) -> Result<ActionValue> {
@@ -401,6 +456,58 @@ mod tests {
         }
         assert!(input.set_control(0, 1.1).is_err());
         assert!(input.action("missing").is_err());
+    }
+
+    #[test]
+    fn frames_have_edges_of_their_own() {
+        let mut input = InputState::new(map()).unwrap();
+        let seen = |input: &InputState| input.frame_iter().next().unwrap().1;
+        input.set_control(1, 1.0).unwrap();
+        input.sample_frame();
+        assert!(seen(&input).pressed && seen(&input).value == 1.0);
+        input.sample_frame();
+        assert!(!seen(&input).pressed && seen(&input).active);
+        // The tick that comes later still has it.
+        input.sample().unwrap();
+        assert!(input.action("move_x").unwrap().pressed);
+        input.set_control(1, 0.0).unwrap();
+        input.sample().unwrap();
+        input.sample_frame();
+        assert!(seen(&input).released);
+    }
+
+    #[test]
+    fn rebinding_keeps_what_is_held_and_presses_nothing() {
+        let mut input = InputState::new(map()).unwrap();
+        input.set_control(1, 1.0).unwrap();
+        input.set_control(7, 1.0).unwrap();
+        input.sample().unwrap();
+        // The action goes over to a key that is down.
+        let mut other = map();
+        other.actions[0].bindings = vec![Binding {
+            control: 7,
+            scale: -1.0,
+        }];
+        input.rebind(other.clone()).unwrap();
+        input.sample().unwrap();
+        let now = input.action("move_x").unwrap();
+        assert_eq!((now.value, now.pressed, now.released), (-1.0, false, false));
+        input.set_control(7, 0.0).unwrap();
+        input.sample().unwrap();
+        assert!(input.action("move_x").unwrap().released);
+        // To none at all: what was held is let go.
+        input.set_control(7, 1.0).unwrap();
+        input.sample().unwrap();
+        other.actions[0].bindings.clear();
+        input.rebind(other).unwrap();
+        input.sample().unwrap();
+        let now = input.action("move_x").unwrap();
+        assert!(now.released && now.value == 0.0);
+        assert_eq!(input.tick(), 5);
+        let mut wrong = map();
+        wrong.actions[0].name.clear();
+        assert!(input.rebind(wrong).is_err());
+        assert!(input.map().actions[0].bindings.is_empty());
     }
 
     #[test]

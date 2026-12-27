@@ -207,6 +207,7 @@
 | --- | --- | --- |
 | `ctx.input_x`, `ctx.input_z` | Ч | движение, от −1 до 1 |
 | `ctx.input`, `ctx.pressed`, `ctx.released` | Ч | действия: `ctx.pressed.fire` |
+| `ctx.actions`, `ctx.listening` | Ч | имена действий; ждёт ли игра клавишу |
 | `ctx.typed` | Ч | буквы, набранные с прошлого такта, в раскладке игрока; пусто, пока набирают в поле ввода |
 | `ctx.mouse`, `ctx.mouse_x`, `ctx.mouse_y` | Ч | мышь в пикселях от левого верхнего угла |
 | `ctx.mouse_dx`, `ctx.mouse_dy`, `ctx.scroll` | Ч | движение мыши и колесо за такт |
@@ -218,6 +219,8 @@
 | `ctx.screen`, `ctx.rect` | Ч | размер экрана; место элемента интерфейса `[x, y, ширина, высота]` |
 
 Функции: `ctx.key(имя)`, `ctx.key_down(имя)`, `ctx.key_up(имя)`, `ctx.mouse_button(n)`, `ctx.mouse_down(n)`, `ctx.mouse_up(n)`, `ctx.mouse_hit()`, `ctx.mouse_ray()`, `ctx.screen_ray(x, y)`, `ctx.to_screen(точка)`. Подробно: [[События и ввод|События-и-ввод]].
+
+Клавиши действий: `ctx.bindings(действие)`, `ctx.set_bindings(действие, клавиши)`, `ctx.reset_bindings(действие)`, `ctx.key_actions(клавиша)`, `ctx.key_title(клавиша, "ru")`, `ctx.listen_key(секунды)`, `ctx.stop_listening()`. Подробно: [[Назначение клавиш|Назначение-клавиш]].
 
 `ctx.mouse_ray()` и `ctx.screen_ray(x, y)` возвращают `()`, пока у игры нет картинки: в первом такте, в `start` и в сцене, которую считают без окна и камеры. `ctx.mouse_hit()` возвращает `()` и тогда, когда под мышью пусто. Проверяйте: `let ray = ctx.mouse_ray(); if ray != () { … }`. Проверка `project check` ставит мышь в середину кадра главной камеры, и луч там есть со второго такта.
 

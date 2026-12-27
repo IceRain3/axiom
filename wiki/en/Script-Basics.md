@@ -70,7 +70,7 @@ fn frame_update(ctx) {
 }
 ```
 
-- `ctx.dt` is the time since the last frame here, and `ctx.mouse_dx`, `ctx.scroll` and `ctx.key_down` tell what happened since then. Read the mouse either in `frame_update` or in `update`: both see the same movement.
+- `ctx.dt` is the time since the last frame here, and `ctx.mouse_dx`, `ctx.scroll`, `ctx.key_down` and `ctx.pressed` tell what happened since then. Read the mouse either in `frame_update` or in `update`: both see the same movement.
 - Objects are where they are seen here. A camera that puts itself beside the player does not tremble.
 - Leave walking, forces and the rules of the game in `update`: it runs exactly 60 times a second on every computer.
 

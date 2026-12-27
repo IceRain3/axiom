@@ -317,6 +317,7 @@ fn driver(source: &str) -> String {
             | "submit" | "cancel" | "move" => event,
             "player_joined" | "player_left" => "#{index: 0, id: 2, device: \"keyboard\"}",
             "click" | "signal" => "\"play\"",
+            "key_heard" => "()",
             "net_message" => "#{ peer: 1, data: floats([1, 2, 3]).to_bytes(), fast: true }",
             "net_disconnect" => "#{ peer: 1, reason: \"left\" }",
             _ => "1",

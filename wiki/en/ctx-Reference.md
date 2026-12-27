@@ -207,6 +207,7 @@ Functions: `ctx.contact_with(id)`, `ctx.raycast(…)`, `ctx.raycast_all(…)`, `
 | --- | --- | --- |
 | `ctx.input_x`, `ctx.input_z` | R | movement, from −1 to 1 |
 | `ctx.input`, `ctx.pressed`, `ctx.released` | R | actions: `ctx.pressed.fire` |
+| `ctx.actions`, `ctx.listening` | R | the names of the actions; whether the game waits for a key |
 | `ctx.typed` | R | letters typed since the last tick, in the layout of the player; empty while an input field is typed into |
 | `ctx.mouse`, `ctx.mouse_x`, `ctx.mouse_y` | R | the mouse in pixels from the top left corner |
 | `ctx.mouse_dx`, `ctx.mouse_dy`, `ctx.scroll` | R | mouse movement and wheel in this tick |
@@ -218,6 +219,8 @@ Functions: `ctx.contact_with(id)`, `ctx.raycast(…)`, `ctx.raycast_all(…)`, `
 | `ctx.screen`, `ctx.rect` | R | the size of the screen; an element's place `[x, y, width, height]` |
 
 Functions: `ctx.key(name)`, `ctx.key_down(name)`, `ctx.key_up(name)`, `ctx.mouse_button(n)`, `ctx.mouse_down(n)`, `ctx.mouse_up(n)`, `ctx.mouse_hit()`, `ctx.mouse_ray()`, `ctx.screen_ray(x, y)`, `ctx.to_screen(point)`. More: [[Events and Input|Events-and-Input]].
+
+Keys of actions: `ctx.bindings(action)`, `ctx.set_bindings(action, keys)`, `ctx.reset_bindings(action)`, `ctx.key_actions(key)`, `ctx.key_title(key, "en")`, `ctx.listen_key(seconds)`, `ctx.stop_listening()`. More: [[Key Bindings|Key-Bindings]].
 
 `ctx.mouse_ray()` and `ctx.screen_ray(x, y)` give `()` while the game has no picture: in the first tick, in `start`, and in a scene that runs without a window and a camera. `ctx.mouse_hit()` also gives `()` when nothing is under the mouse. Check for it: `let ray = ctx.mouse_ray(); if ray != () { … }`. `project check` puts the mouse in the middle of the main camera's view, and there is a ray from the second tick on.
 

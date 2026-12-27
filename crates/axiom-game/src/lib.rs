@@ -6,6 +6,7 @@ pub mod app;
 #[cfg(feature = "audio")]
 pub mod audio;
 pub mod behaviors;
+pub mod bindings;
 pub mod buffers;
 pub mod cloth;
 pub mod constraints;
@@ -1544,6 +1545,31 @@ impl Game {
 
     pub fn set_app_choices(&mut self, chosen: app::AppChoices) {
         self.stage.app.chosen = chosen;
+        if let Some(bindings) = &mut self.stage.bindings {
+            bindings.choose(&self.stage.app.chosen);
+        }
+    }
+
+    /// The controls are those of these names, and scripts may give actions
+    /// others than `map` has.
+    pub fn name_controls(&mut self, names: Vec<String>, map: axiom_input::ActionMap) -> Result<()> {
+        let mut bindings = bindings::Bindings::new(names, map)?;
+        bindings.choose(&self.stage.app.chosen);
+        self.stage.bindings = Some(Box::new(bindings));
+        Ok(())
+    }
+
+    /// Other bindings for the actions, when they were changed since the last
+    /// call.
+    pub(crate) fn take_action_map(&mut self) -> Option<axiom_input::ActionMap> {
+        self.stage.bindings.as_mut()?.take_map()
+    }
+
+    /// The control of a turn of the wheel (see [`GameRuntime::set_pointer`]).
+    ///
+    /// [`GameRuntime::set_pointer`]: runtime::GameRuntime::set_pointer
+    pub(crate) fn turn_wheel(&mut self, lines: f32) -> Option<u16> {
+        self.stage.bindings.as_mut()?.turn_wheel(lines)
     }
 
     /// The window as it is: pixels inside, and whether it fills the screen.
@@ -1613,7 +1639,10 @@ impl Game {
     }
 
     /// The pointer over the game view this frame (Event System input).
-    pub fn set_pointer(&mut self, pointer: events::PointerInput) {
+    pub fn set_pointer(&mut self, mut pointer: events::PointerInput) {
+        if let Some(bindings) = &mut self.stage.bindings {
+            bindings.filter_pointer(&mut pointer, self.stage.devices.pointer.buttons);
+        }
         if pointer.size.iter().all(|v| v.is_finite() && *v >= 1.0) {
             self.stage.screen = pointer.size;
         }
@@ -1626,6 +1655,13 @@ impl Game {
     /// A key of the keyboard went down or up (`ctx.key("W")`); names are
     /// those of the input settings (`KeyW`, `Space`, `ArrowUp`…).
     pub fn set_key(&mut self, name: &str, down: bool) {
+        let bindings = self.stage.bindings.as_mut();
+        if let Some(bindings) = bindings.filter(|own| down && own.is_listening()) {
+            if stage::key_name(name) == "Escape" {
+                bindings.end(None);
+            }
+            return;
+        }
         self.stage.devices.set_key(name, down);
     }
 
@@ -1637,12 +1673,16 @@ impl Game {
     /// Whether scripts read the Escape key: then hosts leave it to them
     /// instead of closing the game.
     pub fn uses_escape(&self) -> bool {
-        self.stage.devices.escape_used
+        let listening = self.stage.bindings.as_ref();
+        self.stage.devices.escape_used || listening.is_some_and(|own| own.is_listening())
     }
 
     /// Release every key (the game lost the focus).
     pub fn clear_keys(&mut self) {
         self.stage.devices.clear_keys();
+        if let Some(bindings) = &mut self.stage.bindings {
+            bindings.clear();
+        }
     }
 
     /// Looks scripts changed on an object: colour, light, camera, sound.
@@ -1778,6 +1818,9 @@ impl Game {
             events.reset();
         }
         self.stage.players.reset();
+        if let Some(bindings) = &mut self.stage.bindings {
+            bindings.restart();
+        }
         if let Some(navigation) = &mut self.stage.navigation {
             navigation.reset();
         }
@@ -1879,6 +1922,12 @@ impl Game {
             return Ok(());
         }
         self.stage.frame += 1;
+        if let Some(bindings) = &mut self.stage.bindings {
+            bindings.pass_time(FIXED_DT);
+            if let Some(input) = input {
+                bindings.sample_menu(input.tick())?;
+            }
+        }
         // Lines without a time are for the frames between two ticks.
         let time = self.stage.time;
         self.stage.lines.retain(|line| line.until > time);
@@ -1945,6 +1994,17 @@ impl Game {
         self.stage.release();
         if let Some(input) = input {
             calls.extend(self.step_players(input)?);
+        }
+        let heard = self.stage.bindings.as_mut();
+        if let Some((node, name)) = heard.and_then(|bindings| bindings.take_heard()) {
+            calls.push(behaviors::ScriptCall {
+                node,
+                function: "on_key_heard".into(),
+                argument: name.map_or(
+                    behaviors::CallArgument::Nothing,
+                    behaviors::CallArgument::Text,
+                ),
+            });
         }
         let status = self.event_status().unwrap_or_default();
         let stage = &mut self.stage;
@@ -2489,7 +2549,14 @@ impl Game {
         updates: &[axiom_input::ControlValue],
         map: &axiom_input::ActionMap,
     ) -> Result<Vec<axiom_input::ControlValue>> {
-        self.stage.players.set_device_controls(device, updates, map)
+        let Some(bindings) = &mut self.stage.bindings else {
+            return self.stage.players.set_device_controls(device, updates, map);
+        };
+        let passed = bindings.filter(device, updates);
+        let players = &mut self.stage.players;
+        let merged = players.set_device_controls(device, &passed, map)?;
+        bindings.feed_menu(&merged)?;
+        Ok(merged)
     }
 
     /// A gamepad (device 1–4) was connected or disconnected.
@@ -2626,9 +2693,32 @@ impl Game {
         // Presses count once per sampled input, however many steps run.
         let fresh = input.is_some_and(|input| self.event_input_tick != Some(input.tick()));
         self.event_input_tick = input.map(|input| input.tick());
+        // Menus go by the actions of the project, and by the arrows and
+        // Enter whatever these are.
+        let menu = self.stage.bindings.as_ref().map(|own| own.menu());
+        let module = runtime.components().input_modules.values().next();
+        let module = module.cloned().unwrap_or_default();
+        let devices = &self.stage.devices;
+        let key = |name: &str| stage::has_key(&devices.keys, name);
+        let tapped = |name: &str| stage::has_key(&devices.keys_down, name);
+        let along = |less: &str, more: &str| {
+            let on = |name: &str| f32::from(u8::from(key(name) || tapped(name)));
+            on(more) - on(less)
+        };
         let actions = |name: &str| {
-            let value = input?.action(name).ok()?;
-            Some((value.value, value.pressed && fresh))
+            let value = menu.or(input).and_then(|input| input.action(name).ok());
+            let (mut value, mut pressed) =
+                value.map_or((0.0, false), |value| (value.value, value.pressed && fresh));
+            if menu.is_some() {
+                if name == module.horizontal {
+                    value += along("Left", "Right");
+                }
+                if name == module.vertical {
+                    value += along("Up", "Down");
+                }
+                pressed |= name == module.submit && tapped("Enter");
+            }
+            Some((value.clamp(-1.0, 1.0), pressed))
         };
         // An open dropdown's list takes the next press.
         let pointer = *runtime.pointer();
@@ -2800,6 +2890,17 @@ impl Game {
     /// after the frame before: run `frame_update` of the scripts and work
     /// out where everything is seen.
     pub fn frame(&mut self, share: f32, dt: f32) -> Result<()> {
+        self.frame_sampled(share, dt, None)
+    }
+
+    /// [`Self::frame`] with the actions as of this frame.
+    pub fn frame_sampled(
+        &mut self,
+        share: f32,
+        dt: f32,
+        input: Option<&axiom_input::InputState>,
+    ) -> Result<()> {
+        self.stage.players.sample_frame();
         self.stage.begin_frame(share);
         let mut result = Ok(());
         let dt = dt * self.stage.time_scale;
@@ -2809,7 +2910,7 @@ impl Game {
                 ran = true;
                 // Without smoothing the matrices of the tick are held.
                 self.stage.held = None;
-                result = behaviors.frame(&mut self.stage, dt);
+                result = behaviors.frame(&mut self.stage, dt, input);
             }
         }
         self.stage.devices.frame = Default::default();

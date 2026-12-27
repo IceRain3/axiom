@@ -54,7 +54,8 @@ impl Package {
         #[cfg(feature = "desktop-gamepad")]
         let game = {
             let (game, error) = game.with_gamepads(&self.input.slots);
-            if let Some(error) = error {
+            // Nobody misses what no action uses.
+            if let Some(error) = error.filter(|_| self.input.uses_gamepads()) {
                 eprintln!("AXIOM: playing without gamepads: {error}");
             }
             game

@@ -192,6 +192,17 @@ pub fn key_code(name: &str) -> Option<KeyCode> {
             '7' => KeyCode::Digit7,
             '8' => KeyCode::Digit8,
             '9' => KeyCode::Digit9,
+            '`' => KeyCode::Backquote,
+            '-' => KeyCode::Minus,
+            '=' => KeyCode::Equal,
+            '[' => KeyCode::BracketLeft,
+            ']' => KeyCode::BracketRight,
+            '\\' => KeyCode::Backslash,
+            ';' => KeyCode::Semicolon,
+            '\'' => KeyCode::Quote,
+            ',' => KeyCode::Comma,
+            '.' => KeyCode::Period,
+            '/' => KeyCode::Slash,
             _ => return None,
         })
     };
@@ -215,6 +226,34 @@ pub fn key_code(name: &str) -> Option<KeyCode> {
         "F2" => KeyCode::F2,
         "F3" => KeyCode::F3,
         "F4" => KeyCode::F4,
+        "F5" => KeyCode::F5,
+        "F6" => KeyCode::F6,
+        "F7" => KeyCode::F7,
+        "F8" => KeyCode::F8,
+        "F9" => KeyCode::F9,
+        "F10" => KeyCode::F10,
+        "F11" => KeyCode::F11,
+        "F12" => KeyCode::F12,
+        "CapsLock" => KeyCode::CapsLock,
+        "RightShift" => KeyCode::ShiftRight,
+        "RightCtrl" => KeyCode::ControlRight,
+        "RightAlt" => KeyCode::AltRight,
+        "Numpad0" => KeyCode::Numpad0,
+        "Numpad1" => KeyCode::Numpad1,
+        "Numpad2" => KeyCode::Numpad2,
+        "Numpad3" => KeyCode::Numpad3,
+        "Numpad4" => KeyCode::Numpad4,
+        "Numpad5" => KeyCode::Numpad5,
+        "Numpad6" => KeyCode::Numpad6,
+        "Numpad7" => KeyCode::Numpad7,
+        "Numpad8" => KeyCode::Numpad8,
+        "Numpad9" => KeyCode::Numpad9,
+        "NumpadAdd" => KeyCode::NumpadAdd,
+        "NumpadSubtract" => KeyCode::NumpadSubtract,
+        "NumpadMultiply" => KeyCode::NumpadMultiply,
+        "NumpadDivide" => KeyCode::NumpadDivide,
+        "NumpadDecimal" => KeyCode::NumpadDecimal,
+        "NumpadEnter" => KeyCode::NumpadEnter,
         _ => return None,
     })
 }
@@ -233,6 +272,10 @@ impl DesktopControls {
                 "MouseLeft" => controls.mouse.push((MouseButton::Left, slot)),
                 "MouseRight" => controls.mouse.push((MouseButton::Right, slot)),
                 "MouseMiddle" => controls.mouse.push((MouseButton::Middle, slot)),
+                "Mouse4" => controls.mouse.push((MouseButton::Back, slot)),
+                "Mouse5" => controls.mouse.push((MouseButton::Forward, slot)),
+                // The runtime makes presses of the turns of the wheel.
+                "WheelUp" | "WheelDown" => {}
                 // Gamepads are devices of their own (see GamepadDevices).
                 name if axiom_input::keys::is_pad_name(name) => {}
                 _ => controls.keyboard.push((
@@ -2349,7 +2392,13 @@ impl DesktopGame {
         // Bound keys go to the game. Games run without a build have Space
         // (pause) and R (restart) for the keys they do not use.
         if let Some(slot) = self.settings.controls.key(key) {
-            return self.runtime.set_control(slot, f32::from(u8::from(pressed)));
+            self.runtime
+                .set_control(slot, f32::from(u8::from(pressed)))?;
+            let actions = &self.runtime.input().map().actions;
+            let mut bindings = actions.iter().flat_map(|action| &action.bindings);
+            if bindings.any(|binding| binding.control == slot) {
+                return Ok(());
+            }
         }
         // A shipped game (it has a title) leaves every key to its scripts.
         if self.settings.window.title.is_some() || !pressed || repeat {
@@ -2849,10 +2898,16 @@ mod tests {
         assert_eq!(named.key(KeyCode::ShiftLeft), Some(3));
         assert_eq!(named.button(MouseButton::Left), Some(2));
         for name in axiom_input::keys::KEY_NAMES {
-            assert!(
-                name.starts_with("Mouse") || key_code(name).is_some(),
-                "{name}"
-            );
+            // The runtime makes presses of the wheel.
+            let mouse = name.starts_with("Mouse") || name.starts_with("Wheel");
+            assert!(mouse || key_code(name).is_some(), "{name}");
+        }
+        let all: Vec<String> = axiom_input::keys::control_names()
+            .map(str::to_owned)
+            .collect();
+        let all = DesktopControls::from_slots(&all).unwrap();
+        for button in [MouseButton::Back, MouseButton::Forward] {
+            assert!(all.button(button).is_some());
         }
         assert!(DesktopControls::from_slots(&["Escape".to_string()]).is_err());
     }

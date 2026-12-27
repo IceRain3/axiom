@@ -1461,6 +1461,7 @@ impl NativeUiWindow {
         if let WindowEvent::CursorMoved { position, .. } = event {
             self.cursor = Some(*position);
         }
+        crate::system_scene::PhysicalKeys::note(&self.context, event);
         let response = self.input.on_window_event(&self.window, event);
         if matches!(
             event,

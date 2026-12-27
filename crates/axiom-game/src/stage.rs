@@ -334,20 +334,49 @@ impl Devices {
 /// `Shift`), whatever a host or script calls it (`w`, `KeyW`, `ArrowUp`,
 /// `ShiftLeft`).
 pub(crate) fn key_name(name: &str) -> String {
+    let sign = match name {
+        "Backquote" | "Backtick" => "`",
+        "Minus" => "-",
+        "Equal" | "Equals" => "=",
+        "BracketLeft" | "OpenBracket" => "[",
+        "BracketRight" | "CloseBracket" => "]",
+        "Backslash" => "\\",
+        "Semicolon" => ";",
+        "Quote" => "'",
+        "Comma" => ",",
+        "Period" => ".",
+        "Slash" => "/",
+        _ => name,
+    };
     let short = ["Key", "Digit", "Num", "Arrow"]
         .iter()
         .find_map(|prefix| name.strip_prefix(prefix))
         .filter(|rest| rest.len() == 1 || name.starts_with("Arrow"))
-        .unwrap_or(name);
+        .unwrap_or(sign);
     match short {
-        "ShiftLeft" | "ShiftRight" => "Shift".into(),
-        "ControlLeft" | "ControlRight" | "Control" => "Ctrl".into(),
-        "AltLeft" | "AltRight" => "Alt".into(),
+        "ShiftLeft" => "Shift".into(),
+        "ShiftRight" => "RightShift".into(),
+        "ControlLeft" | "Control" => "Ctrl".into(),
+        "ControlRight" => "RightCtrl".into(),
+        "AltLeft" => "Alt".into(),
+        "AltRight" => "RightAlt".into(),
         "Esc" => "Escape".into(),
-        "Return" | "NumpadEnter" => "Enter".into(),
+        "Return" => "Enter".into(),
         _ if short.len() == 1 => short.to_ascii_uppercase(),
         _ => short.into(),
     }
+}
+
+/// Whether a set of keys has one, or its twin: "Shift" is either of them.
+pub(crate) fn has_key(keys: &BTreeSet<String>, name: &str) -> bool {
+    let twin = match name {
+        "Shift" => "RightShift",
+        "Ctrl" => "RightCtrl",
+        "Alt" => "RightAlt",
+        "Enter" => "NumpadEnter",
+        _ => return keys.contains(name),
+    };
+    keys.contains(name) || keys.contains(twin)
 }
 
 /// Materials scripts asked for ahead of time.
@@ -421,6 +450,8 @@ pub(crate) struct Stage {
     /// Numbers for all shaders of the project.
     pub game_values: [f32; 16],
     pub app: crate::app::App,
+    /// The keys of the actions, in a game with input settings.
+    pub bindings: Option<Box<crate::bindings::Bindings>>,
     /// Ticks since the start, paused ones too.
     pub frame: u64,
     pub cursor: Cursor,

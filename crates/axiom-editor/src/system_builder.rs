@@ -114,6 +114,22 @@ fn dependencies(
     Ok(paths)
 }
 
+/// Whether a script among the files of a game gives actions other keys.
+fn lets_choose_keys(directory: &Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(directory) else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        let path = entry.path();
+        if path.is_dir() {
+            return lets_choose_keys(&path);
+        }
+        path.extension().is_some_and(|kind| kind == "rhai")
+            && std::fs::read_to_string(&path)
+                .is_ok_and(|text| text.contains("set_bindings") || text.contains("listen_key"))
+    })
+}
+
 /// Texts of licences that go with the files of a game: those in the same
 /// folders as the files and in the folders above, such as
 /// `Fonts/Inter-OFL.txt` with `Fonts/Inter.ttf`.
@@ -310,8 +326,8 @@ fn build(
         let _ = warn.send(glued);
         let target = workspace.join("target");
         let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
-        // Gamepads come in when an action is bound to one (on Linux they
-        // need the libudev development package).
+        // Gamepads come in when an action is bound to one or the player may
+        // choose keys (on Linux they need the libudev development package).
         let pads = axiom_project::ProjectSettings::load(root).is_ok_and(|settings| {
             settings.input.iter().any(|action| {
                 action
@@ -320,7 +336,7 @@ fn build(
                     .chain(&action.positive)
                     .any(|key| axiom_project::PAD_NAMES.contains(&key.as_str()))
             })
-        });
+        }) || lets_choose_keys(&directory);
         let features = match (options.sound, pads) {
             (true, true) => "desktop-audio,desktop-gamepad",
             (true, false) => "desktop-audio",

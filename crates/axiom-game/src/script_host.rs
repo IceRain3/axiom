@@ -52,6 +52,8 @@ pub(crate) struct Frame {
     pub released: Map,
     /// The action state, for objects with a device of their own.
     pub actions: Option<axiom_input::InputState>,
+    /// `frame_update` runs, not a tick.
+    pub between_ticks: bool,
     pub contacts: BTreeMap<u32, ObjectContacts>,
     pub status: EventStatus,
 }
@@ -306,6 +308,8 @@ pub const CTX_KEYS: &[&str] = &[
     "input",
     "pressed",
     "released",
+    "actions",
+    "listening",
     "mouse",
     "mouse_x",
     "mouse_y",
@@ -1811,13 +1815,24 @@ impl Host {
             _ if crate::app::APP_KEYS.contains(&key) => {
                 stage.app.get(key, stage.frame as f64 * crate::FIXED_DT)
             }
+            "listening" => {
+                let bindings = stage.bindings.as_ref();
+                Dynamic::from(bindings.is_some_and(|bindings| bindings.is_listening()))
+            }
+            "actions" => {
+                let bindings = stage.bindings.iter();
+                let names = bindings.flat_map(|bindings| bindings.actions());
+                let names: rhai::Array = names.map(|name| Dynamic::from(name.to_owned())).collect();
+                Dynamic::from(names)
+            }
             "input_x" => Dynamic::from(frame.input.x),
             "input_z" => Dynamic::from(frame.input.y),
             "input" | "pressed" | "released" => {
                 // A Player Input object reads its own device.
                 if let (Some(_), Some(actions)) = (player(), &frame.actions) {
                     let state = stage.players.input_for(instance.node, actions).flatten();
-                    let (values, pressed, released) = crate::behaviors::action_maps(state, actions);
+                    let (values, pressed, released) =
+                        crate::behaviors::action_maps(state, actions, frame.between_ticks);
                     return Some(Dynamic::from(match key {
                         "input" => values,
                         "pressed" => pressed,

@@ -53,6 +53,9 @@ pub struct AppChoices {
     /// Of the sounds of a group.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub group_volumes: BTreeMap<String, f32>,
+    /// Keys of actions where they are not those of the project.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub bindings: BTreeMap<String, crate::bindings::KeyChoice>,
 }
 
 /// The group of sounds that name no other.
@@ -89,6 +92,10 @@ impl AppChoices {
             .retain(|name, volume| valid_group(name) && loud(volume));
         if self.group_volumes.len() > GROUPS {
             self.group_volumes.clear();
+        }
+        self.bindings.retain(|_, choice| choice.check().is_ok());
+        if self.bindings.len() > axiom_input::MAX_ACTIONS {
+            self.bindings.clear();
         }
         self
     }

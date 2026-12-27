@@ -410,13 +410,24 @@ impl PlayerRuntime {
         self.players.iter().find(|player| player.node == node)
     }
 
+    /// Every device as of this frame (see [`InputState::sample_frame`]).
+    pub fn sample_frame(&mut self) {
+        self.devices.iter_mut().for_each(InputState::sample_frame);
+    }
+
     /// The action state of a device.
     pub fn device(&self, device: usize) -> Option<&InputState> {
         self.devices.get(device)
     }
 
     fn ensure_map(&mut self, map: &ActionMap) -> Result<()> {
-        if self.map.as_ref() != Some(map) {
+        if self.map.as_ref() != Some(map) && !self.devices.is_empty() {
+            // The player chose other keys: what is held stays held.
+            for state in &mut self.devices {
+                state.rebind(map.clone())?;
+            }
+            self.map = Some(map.clone());
+        } else if self.map.as_ref() != Some(map) {
             self.devices = (0..MAX_DEVICES)
                 .map(|_| InputState::new(map.clone()))
                 .collect::<Result<_>>()?;

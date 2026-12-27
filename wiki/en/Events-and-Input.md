@@ -22,6 +22,8 @@ fn update(ctx) {
 
 `ctx.input_x` and `ctx.input_z` are short for `move_x` and `move_z`. Along Z, «forward» is −1.
 
+To let the player choose the keys: [[Key Bindings|Key-Bindings]].
+
 ### A key directly
 
 For trying things out and for keys the player will not change:
@@ -34,7 +36,7 @@ fn update(ctx) {
 }
 ```
 
-Names: letters and digits, `Space`, `Enter`, `Tab`, `Escape`, `Shift`, `Ctrl`, `Alt`, `Up`, `Down`, `Left`, `Right`, `F1`… If scripts ask for `Escape`, this key no longer closes the game. A built game takes no other keys for itself.
+Names: letters and digits, `Space`, `Enter`, `Tab`, `Escape`, `Shift`, `Ctrl`, `Alt`, `Up`, `Down`, `Left`, `Right`, `F1`… The whole list is in [[Key Bindings|Key-Bindings]]. If scripts ask for `Escape`, this key no longer closes the game. A built game takes no other keys for itself.
 
 ### The mouse directly
 

@@ -432,6 +432,68 @@ mod tests {
         }
     }
 
+    /// Whatever the player makes of the actions, menus go by those of the
+    /// project, the arrows and Enter.
+    #[test]
+    fn no_choice_of_keys_breaks_a_menu() {
+        let mut game = play(
+            r#"fn start(ctx) { ctx.state.got = []; ctx.state.at = ""; }
+            fn chosen(ctx, button) { ctx.state.got.push(button.name); }
+            fn update(ctx) {
+                if ctx.frame == 3 { ctx.select = ctx.find("A"); }
+                if ctx.frame == 1 {
+                    ctx.set_bindings("jump", ["F"]);
+                    ctx.set_bindings("move_x", []);
+                    ctx.set_bindings("move_z", #{ minus: [], plus: [] });
+                }
+                ctx.state.at = if ctx.selected == -1 { "" } else { ctx.selected.name };
+            }"#,
+        );
+        let mut input = keys();
+        let names = ["D", "S", "Space", "F"].map(str::to_owned);
+        game.name_controls(names.into(), input.map().clone())
+            .unwrap();
+        let step = |game: &mut Game, input: &mut axiom_input::InputState| {
+            input.sample().unwrap();
+            game.step_sampled(input).unwrap();
+            if let Some(map) = game.take_action_map() {
+                input.rebind(map).unwrap();
+            }
+        };
+        (0..8).for_each(|_| step(&mut game, &mut input));
+        assert_eq!(text(&game, 1, "at"), "A");
+        assert!(input.map().actions[0].bindings.is_empty());
+        // The keys of the project, which do nothing in the game now.
+        let mut tap = |game: &mut Game, key: &str, control: Option<u16>| {
+            for value in [1.0, 0.0] {
+                game.set_key(key, value > 0.5);
+                if let Some(control) = control {
+                    let values = [axiom_input::ControlValue { control, value }];
+                    let map = input.map().clone();
+                    let merged = game.set_device_controls(0, &values, &map).unwrap();
+                    input.set_controls(&merged).unwrap();
+                }
+                step(game, &mut input);
+                step(game, &mut input);
+            }
+            text(game, 1, "at")
+        };
+        assert_eq!(tap(&mut game, "D", Some(0)), "B");
+        assert_eq!(tap(&mut game, "ArrowDown", None), "D");
+        assert_eq!(tap(&mut game, "ArrowLeft", None), "C");
+        assert_eq!(tap(&mut game, "ArrowUp", None), "A");
+        assert_eq!(text(&game, 1, "got"), "[]");
+        tap(&mut game, "ArrowRight", None);
+        tap(&mut game, "ArrowDown", None);
+        tap(&mut game, "Enter", None);
+        tap(&mut game, "NumpadEnter", None);
+        tap(&mut game, "Space", Some(2));
+        assert_eq!(text(&game, 1, "got"), r#"["D", "D", "D"]"#);
+        // The key of the player does not submit.
+        tap(&mut game, "F", Some(3));
+        assert_eq!(text(&game, 1, "got"), r#"["D", "D", "D"]"#);
+    }
+
     #[test]
     fn keys_go_from_control_to_control_once_one_is_selected() {
         let mut game = play(

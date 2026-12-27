@@ -1265,6 +1265,178 @@ fn queries(engine: &mut Engine, cell: &Cell) {
     });
 }
 
+/// Seconds that `ctx.listen_key` waits, when not told.
+const LISTEN: f32 = 10.0;
+
+/// Keys the player chooses.
+fn bindings(engine: &mut Engine, cell: &Cell) {
+    use crate::bindings::Bindings;
+    fn with<R>(
+        cell: &Cell,
+        work: impl FnOnce(&mut Bindings, &mut crate::app::AppChoices) -> Outcome<R>,
+    ) -> Outcome<R> {
+        let mut host = lock(cell);
+        let stage = &mut host.stage;
+        match &mut stage.bindings {
+            Some(bindings) => work(bindings, &mut stage.app.chosen),
+            None => fail("the keys of actions can be changed in a game with input settings only"),
+        }
+    }
+    let names = |value: Option<&Dynamic>| -> Outcome<Option<Vec<String>>> {
+        let Some(value) = value else {
+            return Ok(None);
+        };
+        let wrong = || fail("the keys of an action are a list of names, like [\"W\", \"Up\"]");
+        let Some(list) = value.read_lock::<rhai::Array>() else {
+            return wrong();
+        };
+        let list = list.iter().map(|name| name.clone().into_string());
+        list.collect::<std::result::Result<_, _>>()
+            .map(Some)
+            .or_else(|_| wrong())
+    };
+    let list = |names: Vec<String>| -> Dynamic {
+        Dynamic::from(
+            names
+                .into_iter()
+                .map(Dynamic::from)
+                .collect::<rhai::Array>(),
+        )
+    };
+    let shared = cell.clone();
+    engine.register_fn(
+        "bindings",
+        move |_: &mut Ctx, action: ImmutableString| -> Outcome<Dynamic> {
+            with(&shared, |bindings, _| {
+                let Some(keys) = bindings.now(&action) else {
+                    return Ok(Dynamic::UNIT);
+                };
+                let mut map = Map::new();
+                map.insert("minus".into(), list(keys.minus));
+                map.insert("plus".into(), list(keys.plus));
+                Ok(Dynamic::from(map))
+            })
+        },
+    );
+    let shared = cell.clone();
+    engine.register_fn(
+        "set_bindings",
+        move |_: &mut Ctx, action: ImmutableString, keys: Dynamic| -> Outcome<()> {
+            let (minus, plus) = match keys.read_lock::<Map>() {
+                Some(map) => {
+                    if let Some(other) = map
+                        .keys()
+                        .find(|key| !["minus", "plus"].contains(&key.as_str()))
+                    {
+                        return fail(format!(
+                            "the keys of an action are minus and plus, not {other}"
+                        ));
+                    }
+                    (names(map.get("minus"))?, names(map.get("plus"))?)
+                }
+                None => (None, names(Some(&keys))?),
+            };
+            with(&shared, |bindings, chosen| {
+                bindings.set(chosen, &action, minus, plus)
+            })
+        },
+    );
+    let shared = cell.clone();
+    engine.register_fn("reset_bindings", move |_: &mut Ctx| -> Outcome<()> {
+        with(&shared, |bindings, chosen| bindings.reset(chosen, None))
+    });
+    let shared = cell.clone();
+    engine.register_fn(
+        "reset_bindings",
+        move |_: &mut Ctx, action: ImmutableString| -> Outcome<()> {
+            with(&shared, |bindings, chosen| {
+                bindings.reset(chosen, Some(&action))
+            })
+        },
+    );
+    let shared = cell.clone();
+    engine.register_fn(
+        "key_actions",
+        move |_: &mut Ctx, key: ImmutableString| -> Outcome<Dynamic> {
+            with(&shared, |bindings, _| {
+                let users = bindings.users(&known_key(&key)?);
+                Ok(list(users.into_iter().map(str::to_owned).collect()))
+            })
+        },
+    );
+    fn known_key(name: &str) -> Outcome<String> {
+        if axiom_input::keys::is_control_name(name) {
+            return Ok(name.to_owned());
+        }
+        let known = crate::stage::key_name(name);
+        if axiom_input::keys::is_control_name(&known) || known == "Escape" {
+            return Ok(known);
+        }
+        fail(format!("there is no key {name}"))
+    }
+    let title = |key: &str, language: &str| -> Outcome<String> {
+        let key = known_key(key)?;
+        match language {
+            "ru" | "en" => Ok(axiom_input::keys::title(&key, language == "ru")),
+            _ => fail(format!(
+                "keys have titles in \"ru\" and \"en\", not in \"{language}\""
+            )),
+        }
+    };
+    engine.register_fn("key_title", move |_: &mut Ctx, key: ImmutableString| {
+        title(&key, "en")
+    });
+    engine.register_fn(
+        "key_title",
+        move |_: &mut Ctx, key: ImmutableString, language: ImmutableString| title(&key, &language),
+    );
+    fn listen(cell: &Cell, ctx: &Ctx, seconds: f32, sticks: bool) -> Outcome<()> {
+        if !(0.1..=600.0).contains(&seconds) {
+            return fail(format!(
+                "listen_key waits 0.1 to 600 seconds, not {seconds}"
+            ));
+        }
+        let node = ctx.node;
+        with(cell, |bindings, _| {
+            bindings.listen(node, f64::from(seconds), sticks);
+            Ok(())
+        })
+    }
+    let shared = cell.clone();
+    engine.register_fn("listen_key", move |ctx: &mut Ctx| {
+        listen(&shared, ctx, LISTEN, false)
+    });
+    let shared = cell.clone();
+    engine.register_fn(
+        "listen_key",
+        move |ctx: &mut Ctx, options: Dynamic| -> Outcome<()> {
+            let Some(map) = options.read_lock::<Map>() else {
+                let seconds = want("listen_key", "seconds", &options, number(&options))?;
+                return listen(&shared, ctx, seconds, false);
+            };
+            if let Some(other) = map
+                .keys()
+                .find(|key| !["seconds", "sticks"].contains(&key.as_str()))
+            {
+                return fail(format!("listen_key knows seconds and sticks, not {other}"));
+            }
+            let seconds = match map.get("seconds") {
+                Some(value) => want("listen_key", "seconds", value, number(value))?,
+                None => LISTEN,
+            };
+            let sticks = map.get("sticks").and_then(|value| value.as_bool().ok());
+            listen(&shared, ctx, seconds, sticks.unwrap_or(false))
+        },
+    );
+    let shared = cell.clone();
+    engine.register_fn("stop_listening", move |_: &mut Ctx| -> Outcome<()> {
+        with(&shared, |bindings, _| {
+            bindings.end(None);
+            Ok(())
+        })
+    });
+}
+
 fn devices(engine: &mut Engine, cell: &Cell) {
     for (name, kind) in [("key", 0), ("key_down", 1), ("key_up", 2)] {
         let shared = cell.clone();
@@ -1277,9 +1449,10 @@ fn devices(engine: &mut Engine, cell: &Cell) {
                 1 => &devices.keys_down,
                 _ => &devices.keys_up,
             };
-            set.contains(&key)
+            crate::stage::has_key(set, &key)
         });
     }
+    bindings(engine, cell);
     // 0 the left button, 1 the right one, 2 the wheel.
     for (name, kind) in [("mouse_button", 0), ("mouse_down", 1), ("mouse_up", 2)] {
         let shared = cell.clone();
